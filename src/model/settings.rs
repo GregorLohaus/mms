@@ -28,6 +28,7 @@ pub struct Settings {
     pub preview_volume: f32,
     pub audio_export: AudioExport,
     pub video_quality: u32,
+    pub auto_warp: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +39,7 @@ impl Default for Settings {
             preview_volume: -6.0,
             audio_export: AudioExport::Wav,
             video_quality: 20,
+            auto_warp: true,
         }
     }
 }

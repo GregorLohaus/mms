@@ -9,7 +9,6 @@ use super::automation::lane_editor;
 use super::axis::{self, TimeAxis};
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
-use crate::media_cache::Peaks;
 use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool};
 use crate::media_cache::MediaCache;
 
@@ -119,7 +118,7 @@ pub struct Filmstrip<'a> {
 }
 
 pub struct Waveform<'a> {
-    pub peaks: &'a Peaks,
+    pub buffer: &'a crate::audio_data::AudioBuffer,
     pub seconds_per_beat: f64,
 }
 
@@ -190,9 +189,18 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
             }
             ClipContent::Audio(media) => match wave {
                 Some(w) => {
-                    let t0 = clip.offset * w.seconds_per_beat;
-                    let t1 = (clip.offset + clip.length) * w.seconds_per_beat;
-                    super::preview::paint_waveform(&painter, content, w.peaks, t0, t1, ink);
+                    let rate = w.buffer.rate as f64;
+                    let pos_at = |x: f32| media.source_at(clip.offset + axis.beat(x) - clip.start, w.seconds_per_beat) * rate;
+                    super::preview::paint_samples(&painter, content, w.buffer, &pos_at, ink);
+                    if media.warped() {
+                        painter.text(
+                            pos2(content.right() - 4.0, content.top() + 2.0),
+                            Align2::RIGHT_TOP,
+                            media.stretch.label(),
+                            FontId::proportional(9.5),
+                            ink,
+                        );
+                    }
                 }
                 None => {
                     painter.line_segment(
@@ -214,8 +222,8 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
                     while x < content.right() {
                         let f = Rect::from_min_max(pos2(x, content.top() + 1.0), pos2(x + frame_w, content.bottom() - 1.0));
                         if f.right() >= visible.left() && f.left() <= visible.right() {
-                            let beat = axis.beat(x) - clip.start + clip.offset;
-                            let index = ((beat * film.seconds_per_beat / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
+                            let source = media.source_at(axis.beat(x + frame_w * 0.5) - clip.start + clip.offset, film.seconds_per_beat);
+                            let index = ((source / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
                             painter.image(film.frames[index], f, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(if clip.muted { 90 } else { 235 }));
                         }
                         x += frame_w;
@@ -644,6 +652,7 @@ impl Arranger {
             let track = Self::row_at(rows, pos.y).map(|r| r.track());
             match super::media::import_file(project, video, track, beat, &file.0) {
                 Ok(id) => {
+                    super::media::queue_auto_warp(project, session, id);
                     session.selection.select_clip(id, false);
                     session.selection.track = project.clip_track(id).map(|t| t.id);
                     let name = file.0.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -744,12 +753,12 @@ impl Arranger {
                             aspect: *aspect,
                             seconds_per_beat: 60.0 / project.tempo,
                         });
-                        let peaks = match &clip.content {
-                            ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.peaks(p)),
+                        let decoded = match &clip.content {
+                            ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.audio(p)),
                             _ => None,
                         };
-                        let wave = peaks.as_deref().map(|peaks| Waveform {
-                            peaks,
+                        let wave = decoded.as_deref().map(|buffer| Waveform {
+                            buffer,
                             seconds_per_beat: 60.0 / project.tempo,
                         });
                         paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id), film, wave);
@@ -938,6 +947,7 @@ impl Arranger {
                                 let id = clip.id;
                                 project.tracks[track].clips.push(clip);
                                 super::media::fit_length(project, id, video);
+                                super::media::queue_auto_warp(project, session, id);
                                 session.action_label = Some(format!("Import {}", kind.label()));
                                 session.selection.select_clip(id, false);
                                 session.open_clip(project, id);
@@ -1163,6 +1173,7 @@ impl Arranger {
         for path in dropped {
             match super::media::import_file(project, video, track, start, &path) {
                 Ok(id) => {
+                    super::media::queue_auto_warp(project, session, id);
                     session.selection.clips.insert(id);
                     track = project.clip_track(id).and_then(|t| project.track_index(t.id));
                     start = project.clip(id).map_or(start, |c| c.end());

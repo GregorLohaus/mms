@@ -18,6 +18,8 @@ struct Rig {
     meters: rtrb::Consumer<Meter>,
     shared: Arc<Shared>,
     known: HashSet<Uid>,
+    media: Option<crate::media_cache::MediaCache>,
+    regions: HashSet<snapshot::RegionKey>,
 }
 
 impl Rig {
@@ -34,11 +36,13 @@ impl Rig {
             meters,
             shared,
             known: HashSet::new(),
+            media: None,
+            regions: HashSet::new(),
         }
     }
 
     fn sync(&mut self, project: &Project, looping: bool) {
-        let snapshot = snapshot::build(project, looping, SR, &mut self.known, None);
+        let snapshot = snapshot::build(project, looping, SR, &mut self.known, None, self.media.as_mut(), &mut self.regions);
         assert!(self.commands.push(Command::Snapshot(snapshot)).is_ok());
     }
 
@@ -178,4 +182,89 @@ fn bench_demo() {
     let total = start.elapsed().as_secs_f64();
     let budget = BLOCK as f64 / SR as f64;
     println!("avg load {:.1}% worst {:.1}%", total / blocks as f64 / budget * 100.0, worst / budget * 100.0);
+}
+
+fn capture(rig: &mut Rig, seconds: f32) -> Vec<f32> {
+    let mut buf = vec![0f32; BLOCK * 2];
+    let mut out = Vec::new();
+    for _ in 0..(seconds * SR / BLOCK as f32) as usize {
+        rig.renderer.process(&mut buf);
+        out.extend(buf.chunks_exact(2).map(|f| f[0]));
+    }
+    out
+}
+
+fn crossings(signal: &[f32]) -> f32 {
+    signal.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * SR / signal.len() as f32
+}
+
+fn rms(signal: &[f32]) -> f32 {
+    (signal.iter().map(|x| x * x).sum::<f32>() / signal.len().max(1) as f32).sqrt()
+}
+
+fn audio_project(mode: crate::model::StretchMode, warp: Option<f64>, kind: crate::model::ClipKind) -> (Project, Rig) {
+    use crate::model::{ClipContent, WarpMarker};
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let t = project.add_track("Audio");
+    let path = std::path::PathBuf::from("/virtual/sine.wav");
+    let mut clip = project.new_clip(kind, 2.0, 4.0);
+    if let ClipContent::Audio(m) | ClipContent::Video(m) = &mut clip.content {
+        m.path = Some(path.clone());
+        m.stretch = mode;
+        if let Some(seconds) = warp {
+            m.markers = vec![
+                WarpMarker { id: 1, beat: 0.0, source: 0.0 },
+                WarpMarker { id: 2, beat: 4.0, source: seconds },
+            ];
+        }
+    }
+    project.track_mut(t).unwrap().clips.push(clip);
+    let mut rig = Rig::new();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    let n = (SR * 6.0) as usize;
+    let sine: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.5).collect();
+    media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, sine.clone(), sine));
+    rig.media = Some(media);
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play).ok();
+    (project, rig)
+}
+
+#[test]
+fn audio_clip_plays_only_inside_its_span() {
+    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let out = capture(&mut rig, 4.0);
+    let s = |t: f32| (t * SR) as usize;
+    assert!(rms(&out[..s(0.95)]) < 1e-6, "audio before clip start");
+    let body = &out[s(1.1)..s(2.9)];
+    assert!((crossings(body) - 440.0).abs() < 2.0, "{}", crossings(body));
+    assert!(rms(body) > 0.3, "{}", rms(body));
+    assert!(rms(&out[s(3.05)..]) < 1e-6, "audio after clip end");
+}
+
+#[test]
+fn warped_clips_keep_or_change_pitch_by_mode() {
+    use crate::model::StretchMode::*;
+    for (mode, expected, kind) in [
+        (Tonal, 440.0, crate::model::ClipKind::Audio),
+        (Stretch, 440.0, crate::model::ClipKind::Audio),
+        (Repitch, 220.0, crate::model::ClipKind::Audio),
+        (Tonal, 440.0, crate::model::ClipKind::Video),
+        (Repitch, 220.0, crate::model::ClipKind::Video),
+    ] {
+        let (_, mut rig) = audio_project(mode, Some(1.0), kind);
+        let out = capture(&mut rig, 4.0);
+        let body = &out[(1.3 * SR) as usize..(2.7 * SR) as usize];
+        let f = crossings(body);
+        assert!((f - expected).abs() < 4.0, "{kind:?} {mode:?}: {f} Hz");
+        assert!(rms(body) > 0.2, "{mode:?}: rms {}", rms(body));
+    }
+}
+
+#[test]
+fn video_clip_audio_plays() {
+    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Video);
+    let out = capture(&mut rig, 3.0);
+    assert!(rms(&out[(1.2 * SR) as usize..(2.8 * SR) as usize]) > 0.3);
 }

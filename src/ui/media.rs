@@ -1,11 +1,7 @@
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
-
-use super::{theme, widgets};
-use crate::model::{ClipContent, ClipKind, Project, Uid};
-use crate::session::Session;
 use crate::media_cache::MediaCache;
+use crate::model::{ClipContent, ClipKind, Project, Uid};
 
 pub fn pick(kind: ClipKind) -> Option<PathBuf> {
     rfd::FileDialog::new()
@@ -70,91 +66,8 @@ pub fn fit_length(project: &mut Project, clip_id: Uid, video: &mut MediaCache) {
     }
 }
 
-pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, clip_id: Uid, video: &mut MediaCache) {
-    let playhead = session.transport.playhead;
-    let Some((ti, ci)) = project.locate_clip(clip_id) else { return };
-    let clip = &mut project.tracks[ti].clips[ci];
-    let kind = clip.kind();
-    let (color, start, length) = (clip.color, clip.start, clip.length);
-    let mut chosen = false;
-
-    let preview = ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(260.0);
-            widgets::section_label(ui, &format!("{} clip", kind.label()));
-            let media = match &mut clip.content {
-                ClipContent::Audio(m) | ClipContent::Video(m) => m,
-                ClipContent::Midi(_) => return,
-            };
-            ui.label(RichText::new("Source").color(theme::TEXT_DIM));
-            ui.horizontal(|ui| {
-                if ui.button("Choose…").clicked()
-                    && let Some(path) = pick(kind)
-                {
-                    media.path = Some(path);
-                    chosen = true;
-                }
-                if media.path.is_some() && ui.small_button("🗙").on_hover_text("Clear").clicked() {
-                    media.path = None;
-                }
-            });
-            let shown = media
-                .path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map_or("No file".to_string(), |n| n.to_string_lossy().into_owned());
-            ui.add(egui::Label::new(RichText::new(shown).color(theme::TEXT).size(11.0)).truncate())
-                .on_hover_text(media.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
-            if let Some(path) = media.path.clone() {
-                match (video.info(&path), video.error(&path)) {
-                    (Some(info), _) => {
-                        let detail = if kind == ClipKind::Video {
-                            format!("{}×{} · {:.2} fps · {}", info.width, info.height, info.fps, super::axis::format_time(info.duration))
-                        } else {
-                            super::axis::format_time(info.duration)
-                        };
-                        ui.label(RichText::new(detail).color(theme::TEXT_DIM).size(11.0));
-                    }
-                    (None, Some(e)) => {
-                        ui.add(egui::Label::new(RichText::new(e).color(theme::ARM).size(11.0)).truncate());
-                    }
-                    _ => {
-                        ui.label(RichText::new("Probing…").color(theme::TEXT_DIM).size(11.0));
-                    }
-                }
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(if kind == ClipKind::Audio { "Gain" } else { "Level" }).color(theme::TEXT_DIM));
-                ui.add(egui::Slider::new(&mut media.gain, 0.0..=2.0).fixed_decimals(2));
-            });
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("Source offset  {:.2} beats", clip.offset)).color(theme::TEXT_DIM));
-        });
-        ui.separator();
-        let avail = ui.available_size();
-        match kind {
-            ClipKind::Video => {
-                let h = avail.y.min(avail.x * 9.0 / 16.0).max(60.0);
-                let (rect, _) = ui.allocate_exact_size(vec2(h * 16.0 / 9.0, h), Sense::hover());
-                Some(rect)
-            }
-            _ => {
-                let (rect, _) = ui.allocate_exact_size(avail, Sense::hover());
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 4.0, theme::PANEL_DARK);
-                painter.line_segment([pos2(rect.left(), rect.center().y), pos2(rect.right(), rect.center().y)], Stroke::new(1.0, color.gamma_multiply(0.6)));
-                painter.text(rect.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, "Audio playback is not wired up yet", FontId::proportional(12.0), theme::TEXT_DIM);
-                None
-            }
-        }
-    });
-    if let Some(rect) = preview.inner {
-        let beat = if playhead >= start && playhead < start + length { playhead } else { start };
-        super::preview::composite(ui, rect, project, beat, Some(clip_id), video);
-    }
-    if chosen {
-        fit_length(project, clip_id, video);
-        session.action_label = Some("Set Media".into());
+pub fn queue_auto_warp(project: &Project, session: &mut crate::session::Session, id: Uid) {
+    if project.settings.auto_warp && project.clip(id).is_some_and(|c| c.kind() == ClipKind::Audio) {
+        session.auto_warp.push(id);
     }
 }

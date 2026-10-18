@@ -1,6 +1,8 @@
 mod app;
 mod audio;
+mod audio_data;
 mod control;
+mod demo;
 mod export;
 mod file;
 mod history;

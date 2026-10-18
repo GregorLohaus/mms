@@ -13,6 +13,7 @@ png = "0.18"
 quick-xml = "0.41"
 rfd = "0.17"
 rtrb = "0.4.0"
+rustfft = "6.4.1"
 vst3 = "0.3"
 x11rb = "0.13"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

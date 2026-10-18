@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 
+use std::sync::Arc;
+
+use crate::audio_data::AudioBuffer;
 use crate::plugin::Waker;
 
 const MAX_WIDTH: u32 = 960;
@@ -197,18 +200,21 @@ impl Stream {
         })
     }
 
-    fn pull(&mut self, time: f64) -> Option<Vec<u8>> {
-        let mut latest = None;
+    fn pull(&mut self, time: f64) -> Vec<(f64, Vec<u8>)> {
+        let mut latest: Vec<(f64, Vec<u8>)> = Vec::new();
         loop {
             let next = self.start + self.received as f64 / self.fps;
-            if self.current.is_some() && next > time + 0.5 / self.fps {
+            if self.current.is_some_and(|c| c >= time - 1e-6) {
                 break;
             }
             match self.rx.try_recv() {
                 Ok(buf) => {
                     self.received += 1;
                     self.current = Some(next);
-                    latest = Some(buf);
+                    latest.push((next, buf));
+                    if latest.len() > 2 {
+                        latest.remove(0);
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -232,7 +238,8 @@ const MAX_STREAMS: usize = 4;
 
 struct Decoder {
     stream: Stream,
-    texture: Option<TextureHandle>,
+    older: Option<(TextureHandle, f64)>,
+    newer: Option<(TextureHandle, f64)>,
     used: Instant,
 }
 
@@ -241,8 +248,98 @@ impl Decoder {
         let s = &self.stream;
         let fps = s.fps;
         let current = s.current.unwrap_or(s.start);
-        time >= s.start - 1e-6 && time + 0.5 / fps >= current && time <= current + 1.5 && !(s.ended && time > current + 1.0 / fps)
+        let oldest = self.older.as_ref().map_or(current, |o| o.1);
+        time >= s.start - 1e-6 && time + 0.5 / fps >= oldest && time <= current + 1.5 && !(s.ended && time > current + 1.0 / fps)
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub older: TextureId,
+    pub newer: TextureId,
+    pub mix: f32,
+    pub aspect: f32,
+}
+
+impl Frame {
+    pub fn nearest(&self) -> TextureId {
+        if self.mix >= 0.5 { self.newer } else { self.older }
+    }
+}
+
+pub enum Flow {
+    Ready(PathBuf),
+    Rendering(f32),
+    Failed(String),
+}
+
+struct FlowJob {
+    progress: Arc<std::sync::atomic::AtomicU32>,
+    rx: Receiver<Result<PathBuf, String>>,
+}
+
+fn flow_cache_path(path: &Path, info: &Info) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let meta = std::fs::metadata(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    meta.len().hash(&mut h);
+    meta.modified().ok().hash(&mut h);
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))?;
+    let (w, _) = info.decode_size();
+    Some(base.join("mms").join("flow").join(format!("{:016x}-{w}.mp4", h.finish())))
+}
+
+fn render_flow(source: PathBuf, target: PathBuf, info: Info, progress: Arc<std::sync::atomic::AtomicU32>) -> Result<PathBuf, String> {
+    use std::io::BufRead;
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = target.with_extension("tmp.mp4");
+    let (w, h) = info.decode_size();
+    let fps = (info.fps * 4.0).min(240.0);
+    let mut child = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(&source)
+        .args([
+            "-an",
+            "-vf",
+            &format!("scale={w}:{h},minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "16",
+            "-pix_fmt",
+            "yuv420p",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+        ])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
+                let p = (us / 1e6 / info.duration.max(1e-3)).clamp(0.0, 1.0) as f32;
+                progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("optical flow failed").to_string());
+    }
+    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    Ok(target)
 }
 
 struct Thumbs {
@@ -261,9 +358,22 @@ struct Source {
     used: Instant,
 }
 
+struct AudioEntry {
+    buffer: Option<Result<Arc<AudioBuffer>, String>>,
+    rx: Option<Receiver<Result<AudioBuffer, String>>>,
+    transients: Option<Arc<Vec<f64>>>,
+    transients_rx: Option<Receiver<Vec<f64>>>,
+    grid: Option<Option<Arc<crate::audio_data::BeatGrid>>>,
+    grid_rx: Option<Receiver<Option<crate::audio_data::BeatGrid>>>,
+}
+
 pub struct MediaCache {
     sources: HashMap<PathBuf, Source>,
     waker: Waker,
+    audio: HashMap<PathBuf, AudioEntry>,
+    rate: u32,
+    generation: u64,
+    flows: HashMap<PathBuf, Result<Result<PathBuf, String>, FlowJob>>,
 }
 
 fn extract_thumbs(path: PathBuf, info: Info) -> (f64, Vec<ColorImage>) {
@@ -307,6 +417,10 @@ impl MediaCache {
         Self {
             sources: HashMap::new(),
             waker,
+            audio: HashMap::new(),
+            rate: 48000,
+            generation: 0,
+            flows: HashMap::new(),
         }
     }
 
@@ -357,7 +471,45 @@ impl MediaCache {
         source.info.clone()?.ok()
     }
 
-    pub fn frame(&mut self, ctx: &egui::Context, path: &Path, time: f64) -> Option<(TextureId, f32)> {
+    pub fn flow(&mut self, path: &Path) -> Flow {
+        if let Some(Err(job)) = self.flows.get(path) {
+            match job.rx.try_recv() {
+                Ok(result) => {
+                    self.flows.insert(path.to_path_buf(), Ok(result));
+                }
+                Err(_) => {
+                    return Flow::Rendering(f32::from_bits(job.progress.load(std::sync::atomic::Ordering::Relaxed)));
+                }
+            }
+        }
+        match self.flows.get(path) {
+            Some(Ok(Ok(p))) => return Flow::Ready(p.clone()),
+            Some(Ok(Err(e))) => return Flow::Failed(e.clone()),
+            _ => {}
+        }
+        let Some(info) = self.info(path) else { return Flow::Rendering(0.0) };
+        if !info.has_video {
+            return Flow::Failed("no video stream".into());
+        }
+        let Some(target) = flow_cache_path(path, &info) else {
+            return Flow::Failed("no cache directory".into());
+        };
+        if target.is_file() {
+            self.flows.insert(path.to_path_buf(), Ok(Ok(target.clone())));
+            return Flow::Ready(target);
+        }
+        let progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (tx, rx) = channel();
+        let (source, waker, p) = (path.to_path_buf(), self.waker.clone(), progress.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(render_flow(source, target, info, p));
+            waker();
+        });
+        self.flows.insert(path.to_path_buf(), Err(FlowJob { progress, rx }));
+        Flow::Rendering(0.0)
+    }
+
+    pub fn frame(&mut self, ctx: &egui::Context, path: &Path, time: f64) -> Option<Frame> {
         let waker = self.waker.clone();
         let source = self.source(path);
         let info = source.info.clone()?.ok()?;
@@ -370,10 +522,12 @@ impl MediaCache {
         let index = match source.decoders.iter().position(|d| d.accepts(time)) {
             Some(i) => i,
             None => {
-                let stream = Stream::spawn(path, &info, time, waker)?;
+                let aligned = ((time * fps) + 1e-6).floor() / fps;
+                let stream = Stream::spawn(path, &info, aligned, waker)?;
                 let decoder = Decoder {
                     stream,
-                    texture: None,
+                    older: None,
+                    newer: None,
                     used: now,
                 };
                 if source.decoders.len() < MAX_STREAMS {
@@ -381,25 +535,39 @@ impl MediaCache {
                     source.decoders.len() - 1
                 } else {
                     let (i, _) = source.decoders.iter().enumerate().min_by_key(|(_, d)| d.used)?;
-                    let texture = source.decoders[i].texture.take();
-                    source.decoders[i] = Decoder { texture, ..decoder };
+                    let older = source.decoders[i].older.take();
+                    let newer = source.decoders[i].newer.take();
+                    source.decoders[i] = Decoder { older, newer, ..decoder };
                     i
                 }
             }
         };
         let decoder = &mut source.decoders[index];
         decoder.used = now;
-        if let Some(buf) = decoder.stream.pull(time) {
-            let (w, h) = info.decode_size();
+        let (w, h) = info.decode_size();
+        for (t, buf) in decoder.stream.pull(time) {
             let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &buf);
-            match &mut decoder.texture {
-                Some(t) => t.set(image, TextureOptions::LINEAR),
+            std::mem::swap(&mut decoder.older, &mut decoder.newer);
+            match &mut decoder.newer {
+                Some((texture, at)) => {
+                    texture.set(image, TextureOptions::LINEAR);
+                    *at = t;
+                }
                 None => {
-                    decoder.texture = Some(ctx.load_texture(format!("video:{}:{index}", path.display()), image, TextureOptions::LINEAR))
+                    let name = format!("video:{}:{index}:{}", path.display(), decoder.older.is_some() as u8);
+                    decoder.newer = Some((ctx.load_texture(name, image, TextureOptions::LINEAR), t));
                 }
             }
         }
-        decoder.texture.as_ref().map(|t| (t.id(), info.aspect()))
+        let (newer, tn) = decoder.newer.as_ref().map(|(t, at)| (t.id(), *at))?;
+        let (older, to) = decoder.older.as_ref().map_or((newer, tn), |(t, at)| (t.id(), *at));
+        let mix = if tn > to + 1e-9 { ((time - to) / (tn - to)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        Some(Frame {
+            older,
+            newer,
+            mix,
+            aspect: info.aspect(),
+        })
     }
 
     pub fn thumbnails(&mut self, ctx: &egui::Context, path: &Path) -> Option<(Vec<TextureId>, f64, f32)> {
@@ -458,10 +626,199 @@ impl MediaCache {
         source.peaks.clone().flatten()
     }
 
+    pub fn set_rate(&mut self, rate: u32) {
+        if rate != self.rate && rate > 0 {
+            self.rate = rate;
+            self.audio.clear();
+            self.generation += 1;
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn poll_audio(&mut self) {
+        let mut done = false;
+        for entry in self.audio.values_mut() {
+            if let Some(rx) = &entry.rx
+                && let Ok(result) = rx.try_recv()
+            {
+                entry.buffer = Some(result.map(Arc::new));
+                entry.rx = None;
+                done = true;
+            }
+            if let Some(rx) = &entry.transients_rx
+                && let Ok(t) = rx.try_recv()
+            {
+                entry.transients = Some(Arc::new(t));
+                entry.transients_rx = None;
+                done = true;
+            }
+            if let Some(rx) = &entry.grid_rx
+                && let Ok(g) = rx.try_recv()
+            {
+                entry.grid = Some(g.map(Arc::new));
+                entry.grid_rx = None;
+                done = true;
+            }
+        }
+        if done {
+            self.generation += 1;
+        }
+    }
+
+    fn audio_entry(&mut self, path: &Path) -> &mut AudioEntry {
+        let rate = self.rate;
+        let waker = self.waker.clone();
+        self.audio.entry(path.to_path_buf()).or_insert_with(|| {
+            let (tx, rx) = channel();
+            let p = path.to_path_buf();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::audio_data::decode(&p, rate));
+                waker();
+            });
+            AudioEntry {
+                buffer: None,
+                rx: Some(rx),
+                transients: None,
+                transients_rx: None,
+                grid: None,
+                grid_rx: None,
+            }
+        })
+    }
+
+    pub fn audio(&mut self, path: &Path) -> Option<Arc<AudioBuffer>> {
+        self.audio_entry(path).buffer.clone()?.ok()
+    }
+
+    pub fn audio_error(&mut self, path: &Path) -> Option<String> {
+        self.audio_entry(path).buffer.clone()?.err()
+    }
+
+    pub fn transients(&mut self, path: &Path) -> Option<Arc<Vec<f64>>> {
+        let waker = self.waker.clone();
+        let buffer = self.audio(path)?;
+        let entry = self.audio_entry(path);
+        if entry.transients.is_none() && entry.transients_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::audio_data::transients(&buffer));
+                waker();
+            });
+            entry.transients_rx = Some(rx);
+        }
+        entry.transients.clone()
+    }
+
+    pub fn beat_grid(&mut self, path: &Path) -> Option<Option<Arc<crate::audio_data::BeatGrid>>> {
+        let waker = self.waker.clone();
+        if self.audio_error(path).is_some() {
+            return Some(None);
+        }
+        let buffer = self.audio(path)?;
+        let entry = self.audio_entry(path);
+        if let Some(rx) = &entry.grid_rx
+            && let Ok(g) = rx.try_recv()
+        {
+            entry.grid = Some(g.map(Arc::new));
+            entry.grid_rx = None;
+        }
+        if entry.grid.is_none() && entry.grid_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::audio_data::beat_grid(&buffer));
+                waker();
+            });
+            entry.grid_rx = Some(rx);
+        }
+        entry.grid.clone()
+    }
+
+    #[cfg(test)]
+    pub fn insert_audio(&mut self, path: &Path, buffer: AudioBuffer) {
+        self.audio.insert(
+            path.to_path_buf(),
+            AudioEntry {
+                buffer: Some(Ok(Arc::new(buffer))),
+                rx: None,
+                transients: None,
+                transients_rx: None,
+                grid: None,
+                grid_rx: None,
+            },
+        );
+        self.generation += 1;
+    }
+
     pub fn collect(&mut self) {
         let now = Instant::now();
         for source in self.sources.values_mut() {
             source.decoders.retain(|d| now.duration_since(d.used) < Duration::from_secs(3));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(dir: &Path, name: &str, fps: u32, seconds: f32) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        let ok = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=duration={seconds}:size=160x90:rate={fps}"), "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        path
+    }
+
+    fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..600 {
+            if let Some(v) = f() {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out")
+    }
+
+    #[test]
+    #[ignore]
+    fn blend_returns_bracketing_frames() {
+        let dir = std::env::temp_dir().join(format!("mms-frames-{}", std::process::id()));
+        let path = clip(&dir, "ten.mp4", 10, 2.0);
+        let ctx = egui::Context::default();
+        let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+        wait(|| cache.info(&path));
+        let frame = wait(|| cache.frame(&ctx, &path, 0.25).filter(|f| f.older != f.newer));
+        assert!((frame.mix - 0.5).abs() < 0.05, "mix {}", frame.mix);
+        let exact = wait(|| cache.frame(&ctx, &path, 0.3));
+        assert!(exact.mix > 0.95, "mix {}", exact.mix);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn optical_flow_renders_four_times_the_frames() {
+        let dir = std::env::temp_dir().join(format!("mms-flow-{}", std::process::id()));
+        let path = clip(&dir, "flow.mp4", 10, 1.0);
+        let cache_dir = dir.join("cache");
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache_dir) };
+        let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+        wait(|| cache.info(&path));
+        let flow = wait(|| match cache.flow(&path) {
+            Flow::Ready(p) => Some(p),
+            Flow::Failed(e) => panic!("{e}"),
+            Flow::Rendering(_) => None,
+        });
+        assert!(flow.starts_with(&cache_dir));
+        let info = probe(&flow).unwrap();
+        assert!((info.fps - 40.0).abs() < 0.5, "{}", info.fps);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

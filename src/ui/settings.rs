@@ -55,6 +55,9 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                 ui.add(egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1));
             });
             ui.add_space(8.0);
+            widgets::section_label(ui, "Import");
+            ui.checkbox(&mut settings.auto_warp, "Detect tempo and warp audio to the grid when importing");
+            ui.add_space(8.0);
             widgets::section_label(ui, "Export");
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Audio clips as").color(theme::TEXT_DIM));

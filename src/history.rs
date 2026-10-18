@@ -245,6 +245,7 @@ pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
             ("point", _) => format!("{verb} Automation {}", plural(n, "Point", "Points")),
             ("lane", _) => format!("{verb} Automation Lane"),
             ("root", _) => format!("{verb} Browser Folder"),
+            ("warp", _) => format!("{verb} {}", plural(n, "Stretch Marker", "Stretch Markers")),
             (other, _) => format!("{verb} {}", titled(other)),
         };
     }
@@ -260,6 +261,9 @@ pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
         ("clip", "muted") => "Mute Clip".into(),
         ("clip", "name") => "Rename Clip".into(),
         ("clip", "path") => "Set Media".into(),
+        ("clip", "stretch") => "Stretch Mode".into(),
+        ("clip", "picture") => "Picture Mode".into(),
+        ("warp", _) => "Move Stretch Marker".into(),
         ("note", "start") | ("note", "pitch") => format!("Move {}", plural(n, "Note", "Notes")),
         ("note", "length") => format!("Resize {}", plural(n, "Note", "Notes")),
         ("note", "velocity") => "Change Velocity".into(),

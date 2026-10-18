@@ -4,7 +4,7 @@ mod device;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, ParamTarget};
-pub use clip::{Clip, ClipContent, ClipKind, Note, fresh_note_id, split_note};
+pub use clip::{Clip, ClipContent, ClipKind, Note, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef};
 pub use settings::{AudioExport, Settings, default_roots};
 
@@ -536,5 +536,68 @@ mod tests {
         let right = m.notes.iter().find(|n| n.id == id).unwrap();
         assert_eq!((right.start, right.length), (1.5, 1.5));
         assert_ne!(right.id, m.notes[0].id);
+    }
+}
+
+#[cfg(test)]
+mod warp_tests {
+    use super::*;
+    use crate::model::clip::MediaRef;
+
+    #[test]
+    fn warp_map_interpolates_and_inverts() {
+        let mut m = MediaRef { stretch: StretchMode::Tonal, ..Default::default() };
+        m.ensure_markers(8.0, 0.5);
+        assert_eq!(m.source_at(4.0, 0.5), 2.0);
+        let id = m.add_marker(4.0, 0.5).unwrap();
+        m.move_marker(id, 2.0);
+        assert!((m.source_at(2.0, 0.5) - 2.0).abs() < 1e-9);
+        assert!((m.source_at(1.0, 0.5) - 1.0).abs() < 1e-9);
+        assert!((m.source_at(5.0, 0.5) - 3.0).abs() < 1e-9);
+        for beat in [0.0, 0.7, 2.0, 3.3, 7.9, 10.0] {
+            let s = m.source_at(beat, 0.5);
+            assert!((m.beat_at(s, 0.5) - beat).abs() < 1e-9, "{beat}");
+        }
+        m.move_marker(id, 100.0);
+        assert!(m.markers[1].beat < m.markers[2].beat);
+        m.stretch = StretchMode::Off;
+        assert_eq!(m.source_at(4.0, 0.5), 2.0);
+    }
+
+    #[test]
+    fn warp_to_beats_puts_downbeats_on_bar_lines() {
+        let bpm = 97.0;
+        let spb = 60.0 / bpm;
+        let beats: Vec<f64> = (0..16).map(|k| 1.3 + k as f64 * spb).collect();
+        let mut m = MediaRef::default();
+        let end = m.warp_to_beats(&beats, 2, bpm, 4, 1.3 + 16.0 * spb);
+        assert_eq!(m.stretch, StretchMode::Stretch);
+        let first = m.markers[0].beat;
+        assert!(first >= 1.3 * bpm / 60.0);
+        assert_eq!((m.markers[2].beat as i64) % 4, 0);
+        for (k, t) in beats.iter().enumerate() {
+            assert!((m.beat_at(*t, 0.5) - (first + k as f64)).abs() < 1e-9);
+        }
+        assert!((end - (first + 16.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn quantize_snaps_transients_to_grid() {
+        let mut m = MediaRef::default();
+        let spb = 0.5;
+        let transients = [0.52, 0.98, 1.27, 2.01, 3.3];
+        let n = m.quantize(&transients, 8.0, 1.0, 1.0, spb);
+        assert_eq!(n, 5);
+        assert_eq!(m.stretch, StretchMode::Stretch);
+        for t in [0.52, 0.98, 2.01] {
+            let beat = m.beat_at(t, spb);
+            assert!((beat - beat.round()).abs() < 1e-9, "{t} -> {beat}");
+        }
+        let half = MediaRef::default().quantize(&[0.55], 8.0, 1.0, 0.5, spb);
+        assert_eq!(half, 1);
+        let mut h = MediaRef::default();
+        h.quantize(&[0.55], 8.0, 1.0, 0.5, spb);
+        assert!((h.beat_at(0.55, spb) - 1.05).abs() < 1e-9);
+        assert!(h.markers.windows(2).all(|w| w[0].beat < w[1].beat && w[0].source < w[1].source));
     }
 }

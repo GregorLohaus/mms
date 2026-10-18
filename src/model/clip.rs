@@ -93,6 +93,9 @@ impl MidiData {
 pub struct MediaRef {
     pub path: Option<PathBuf>,
     pub gain: f32,
+    pub stretch: StretchMode,
+    pub picture: PictureMode,
+    pub markers: Vec<WarpMarker>,
 }
 
 impl Default for MediaRef {
@@ -100,7 +103,227 @@ impl Default for MediaRef {
         Self {
             path: None,
             gain: 1.0,
+            stretch: StretchMode::Off,
+            picture: PictureMode::Hold,
+            markers: Vec::new(),
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum PictureMode {
+    Hold,
+    Blend,
+    Flow,
+}
+
+impl PictureMode {
+    pub const ALL: [PictureMode; 3] = [PictureMode::Hold, PictureMode::Blend, PictureMode::Flow];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PictureMode::Hold => "hold",
+            PictureMode::Blend => "blend",
+            PictureMode::Flow => "flow",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PictureMode::Hold => "Hold",
+            PictureMode::Blend => "Blend",
+            PictureMode::Flow => "Flow",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == key)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum StretchMode {
+    Off,
+    Repitch,
+    Beats,
+    Stretch,
+    Tonal,
+}
+
+impl StretchMode {
+    pub const ALL: [StretchMode; 5] = [
+        StretchMode::Off,
+        StretchMode::Repitch,
+        StretchMode::Beats,
+        StretchMode::Stretch,
+        StretchMode::Tonal,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            StretchMode::Off => "off",
+            StretchMode::Repitch => "repitch",
+            StretchMode::Beats => "beats",
+            StretchMode::Stretch => "stretch",
+            StretchMode::Tonal => "tonal",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StretchMode::Off => "Off",
+            StretchMode::Repitch => "Repitch",
+            StretchMode::Beats => "Beats",
+            StretchMode::Stretch => "Stretch",
+            StretchMode::Tonal => "Tonal",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == key)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WarpMarker {
+    pub id: u32,
+    pub beat: f64,
+    pub source: f64,
+}
+
+fn segment(markers: &[WarpMarker], i: usize) -> (f64, f64, f64) {
+    let (a, b) = (markers[i], markers[i + 1]);
+    let slope = (b.source - a.source) / (b.beat - a.beat).max(1e-9);
+    (a.beat, a.source, slope)
+}
+
+pub fn warp_source(markers: &[WarpMarker], beat: f64, seconds_per_beat: f64) -> f64 {
+    if markers.len() < 2 {
+        let base = markers.first().map_or((0.0, 0.0), |m| (m.beat, m.source));
+        return base.1 + (beat - base.0) * seconds_per_beat;
+    }
+    let i = markers.partition_point(|m| m.beat <= beat).saturating_sub(1).min(markers.len() - 2);
+    let (b0, s0, slope) = segment(markers, i);
+    s0 + (beat - b0) * slope
+}
+
+pub fn warp_beat(markers: &[WarpMarker], source: f64, seconds_per_beat: f64) -> f64 {
+    if markers.len() < 2 {
+        let base = markers.first().map_or((0.0, 0.0), |m| (m.beat, m.source));
+        return base.0 + (source - base.1) / seconds_per_beat.max(1e-9);
+    }
+    let i = markers.partition_point(|m| m.source <= source).saturating_sub(1).min(markers.len() - 2);
+    let (b0, s0, slope) = segment(markers, i);
+    b0 + (source - s0) / slope.max(1e-12)
+}
+
+impl MediaRef {
+    pub fn warped(&self) -> bool {
+        self.stretch != StretchMode::Off && self.markers.len() >= 2
+    }
+
+    pub fn source_at(&self, beat: f64, seconds_per_beat: f64) -> f64 {
+        if self.warped() {
+            warp_source(&self.markers, beat, seconds_per_beat)
+        } else {
+            beat * seconds_per_beat
+        }
+    }
+
+    pub fn beat_at(&self, source: f64, seconds_per_beat: f64) -> f64 {
+        if self.warped() {
+            warp_beat(&self.markers, source, seconds_per_beat)
+        } else {
+            source / seconds_per_beat
+        }
+    }
+
+    pub fn next_marker_id(&self) -> u32 {
+        self.markers.iter().map(|m| m.id).max().map_or(1, |m| m + 1)
+    }
+
+    pub fn ensure_markers(&mut self, length: f64, seconds_per_beat: f64) {
+        if self.markers.len() >= 2 {
+            return;
+        }
+        let end = length.max(1e-3);
+        self.markers = vec![
+            WarpMarker { id: 1, beat: 0.0, source: 0.0 },
+            WarpMarker { id: 2, beat: end, source: end * seconds_per_beat },
+        ];
+    }
+
+    pub fn add_marker(&mut self, beat: f64, seconds_per_beat: f64) -> Option<u32> {
+        if self.markers.iter().any(|m| (m.beat - beat).abs() < 1e-6) {
+            return None;
+        }
+        let source = self.source_at(beat, seconds_per_beat);
+        let id = self.next_marker_id();
+        let at = self.markers.partition_point(|m| m.beat < beat);
+        self.markers.insert(at, WarpMarker { id, beat, source });
+        Some(id)
+    }
+
+    pub fn enable_warp(&mut self, length: f64, seconds_per_beat: f64) {
+        if self.stretch == StretchMode::Off {
+            self.stretch = StretchMode::Stretch;
+        }
+        self.ensure_markers(length, seconds_per_beat);
+    }
+
+    pub fn quantize(&mut self, transients: &[f64], length: f64, grid: f64, strength: f64, seconds_per_beat: f64) -> usize {
+        self.enable_warp(length, seconds_per_beat);
+        let first = self.markers[0];
+        let last = *self.markers.last().unwrap();
+        let mut placed: Vec<WarpMarker> = vec![first];
+        for &t in transients {
+            if t <= first.source + 1e-4 || t >= last.source - 1e-4 {
+                continue;
+            }
+            let beat = self.beat_at(t, seconds_per_beat);
+            let target = if grid > 0.0 { (beat / grid).round() * grid } else { beat };
+            let new_beat = beat + (target - beat) * strength.clamp(0.0, 1.0);
+            let prev = placed.last().unwrap();
+            if new_beat <= prev.beat + 1e-3 || new_beat >= last.beat - 1e-3 {
+                continue;
+            }
+            placed.push(WarpMarker { id: 0, beat: new_beat, source: t });
+        }
+        placed.push(last);
+        let count = placed.len() - 2;
+        let mut next = self.next_marker_id();
+        for m in placed.iter_mut().filter(|m| m.id == 0) {
+            m.id = next;
+            next += 1;
+        }
+        self.markers = placed;
+        count
+    }
+
+    pub fn warp_to_beats(&mut self, beats: &[f64], downbeat: usize, bpm: f64, beats_per_bar: u32, duration: f64) -> f64 {
+        let bpb = beats_per_bar.max(1) as i64;
+        let natural = (beats[0] * bpm / 60.0 - 1e-6).ceil().max(0.0) as i64;
+        let shift = (0..bpb).map(|d| natural + d).find(|s| (downbeat as i64 + s).rem_euclid(bpb) == 0).unwrap_or(natural);
+        self.markers = beats
+            .iter()
+            .enumerate()
+            .map(|(k, &source)| WarpMarker {
+                id: k as u32 + 1,
+                beat: (shift + k as i64) as f64,
+                source,
+            })
+            .collect();
+        if self.stretch == StretchMode::Off {
+            self.stretch = StretchMode::Stretch;
+        }
+        warp_beat(&self.markers, duration, 60.0 / bpm)
+    }
+
+    pub fn move_marker(&mut self, id: u32, beat: f64) {
+        let Some(i) = self.markers.iter().position(|m| m.id == id) else { return };
+        let lo = if i > 0 { self.markers[i - 1].beat + 1e-3 } else { f64::MIN };
+        let hi = self.markers.get(i + 1).map_or(f64::MAX, |m| m.beat - 1e-3);
+        self.markers[i].beat = beat.clamp(lo, hi.max(lo));
     }
 }
 

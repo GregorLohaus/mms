@@ -4,7 +4,7 @@ use super::arranger::Arranger;
 use super::automation::lane_editor;
 use super::axis;
 use super::piano_roll::PianoRoll;
-use super::{devices, media, theme};
+use super::{devices, theme};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
 use crate::history::History;
@@ -16,6 +16,7 @@ const LIST_W: f32 = 210.0;
 #[derive(Default)]
 pub struct Detail {
     piano_roll: PianoRoll,
+    audio: super::audio_editor::AudioEditor,
 }
 
 impl Detail {
@@ -82,7 +83,7 @@ impl Detail {
         };
         match project.clip(id).map(|c| c.kind()) {
             Some(ClipKind::Midi) => self.piano_roll.show(ui, project, session, id),
-            Some(_) => media::show(ui, project, session, id, video),
+            Some(_) => self.audio.show(ui, project, session, id, video),
             None => {}
         }
     }

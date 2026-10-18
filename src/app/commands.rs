@@ -70,6 +70,13 @@ browse [dir]
 preview-file <path> | preview-stop [close]
 import-file <track|new> <beat> <path>
 export-clip <clip> <dir> | exports | status
+stretch <clip> off|repitch|beats|stretch|tonal
+picture <clip> hold|blend|flow | flow <clip>
+transients <clip> | markers <clip>
+beatgrid <clip> | warp-grid <clip>
+quantize <clip> [strength 0..1]
+marker-move <clip> <marker> <beat>
+snap Off|1 Bar|1/2|1/4|1/8|1/16|1/32
 history [entry]
 history-jump <n>
 tool pointer|time|pen|erase|slice
@@ -164,14 +171,16 @@ impl App {
             }
         }
         for (i, track) in self.project.tracks.iter().enumerate() {
+            let level = self.session.meters.get(&track.id).map_or(0.0, |m| m[0].max(m[1]));
             let _ = writeln!(
                 out,
-                "track {i} id={} \"{}\" mute={} solo={} clips={}",
+                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}",
                 track.id.0,
                 track.name,
                 track.mute,
                 track.solo,
-                track.clips.len()
+                track.clips.len(),
+                level
             );
             for d in &track.devices {
                 let kind = d.plugin.as_ref().map_or("builtin", |p| p.format.key());
@@ -469,6 +478,7 @@ impl App {
                 let beat: f64 = arg(args, 2, "beat")?;
                 let path = PathBuf::from(args.get(3).ok_or("missing path")?);
                 let id = crate::ui::media::import_file(&mut self.project, &mut self.video, track, beat, &path)?;
+                crate::ui::media::queue_auto_warp(&self.project, &mut self.session, id);
                 self.session.action_label = Some("Import File".into());
                 ok(format!("{}", id.0))
             }
@@ -480,6 +490,128 @@ impl App {
             }
             "exports" => ok(format!("{} running", self.exports.len())),
             "status" => ok(self.session.status.as_ref().map(|s| s.0.clone()).unwrap_or_default()),
+            "stretch" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let mode = args.get(2).and_then(|m| crate::model::StretchMode::from_key(m)).ok_or("expected off|repitch|beats|stretch|tonal")?;
+                let spb = 60.0 / self.project.tempo;
+                let clip = self.project.clip_mut(id).ok_or("no such clip")?;
+                let end = clip.offset + clip.length;
+                let (crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = &mut clip.content else {
+                    return Err("not an audio or video clip".into());
+                };
+                m.stretch = mode;
+                if mode != crate::model::StretchMode::Off {
+                    m.ensure_markers(end, spb);
+                }
+                self.session.action_label = Some("Stretch Mode".into());
+                ok("")
+            }
+            "picture" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let mode = args.get(2).and_then(|m| crate::model::PictureMode::from_key(m)).ok_or("expected hold|blend|flow")?;
+                let Some(crate::model::ClipContent::Video(m)) = self.project.clip_mut(id).map(|c| &mut c.content) else {
+                    return Err("not a video clip".into());
+                };
+                m.picture = mode;
+                self.session.action_label = Some("Picture Mode".into());
+                ok("")
+            }
+            "flow" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let Some(crate::model::ClipContent::Video(m)) = self.project.clip(id).map(|c| &c.content) else {
+                    return Err("not a video clip".into());
+                };
+                let path = m.path.clone().ok_or("clip has no media")?;
+                ok(match self.video.flow(&path) {
+                    crate::media_cache::Flow::Ready(p) => format!("ready {}", p.display()),
+                    crate::media_cache::Flow::Rendering(p) => format!("rendering {:.0}%", p * 100.0),
+                    crate::media_cache::Flow::Failed(e) => format!("failed {e}"),
+                })
+            }
+            "beatgrid" | "warp-grid" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let path = match self.project.clip(id).map(|c| &c.content) {
+                    Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) => m.path.clone().ok_or("clip has no media")?,
+                    _ => return Err("not an audio or video clip".into()),
+                };
+                let grid = self.video.beat_grid(&path).ok_or("still analysing")?.ok_or("no steady tempo found")?;
+                let bpb = self.project.beats_per_bar;
+                if command == "beatgrid" {
+                    let beats: Vec<String> = grid.beats.iter().take(16).map(|b| format!("{b:.4}")).collect();
+                    return Ok(ok(format!(
+                        "bpm={:.3} steady={} beats={} downbeat={} first: {}",
+                        grid.bpm,
+                        grid.steady,
+                        grid.beats.len(),
+                        grid.downbeat(bpb as usize),
+                        beats.join(" ")
+                    )));
+                }
+                let duration = self.video.audio(&path).ok_or("still decoding")?.duration();
+                let clip = self.project.clip_mut(id).ok_or("no such clip")?;
+                let offset = clip.offset;
+                let (crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = &mut clip.content else { unreachable!() };
+                let end = m.warp_to_beats(&grid.beats, grid.downbeat(bpb as usize), grid.bpm, bpb, duration);
+                clip.length = (end - offset).max(1.0 / 32.0);
+                self.session.action_label = Some("Warp to Grid".into());
+                ok(format!("{:.2} BPM", grid.bpm))
+            }
+            "transients" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let path = match self.project.clip(id).map(|c| &c.content) {
+                    Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) => m.path.clone().ok_or("clip has no media")?,
+                    _ => return Err("not an audio or video clip".into()),
+                };
+                let t = self.video.transients(&path).ok_or("still analysing")?;
+                ok(t.iter().map(|t| format!("{t:.4}")).collect::<Vec<_>>().join(" "))
+            }
+            "quantize" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let strength: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                let grid = match self.session.snap {
+                    crate::session::Snap::Grid(g) => g,
+                    crate::session::Snap::Off => 0.25,
+                };
+                let spb = 60.0 / self.project.tempo;
+                let path = match self.project.clip(id).map(|c| &c.content) {
+                    Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) => m.path.clone().ok_or("clip has no media")?,
+                    _ => return Err("not an audio or video clip".into()),
+                };
+                let t = self.video.transients(&path).ok_or("still analysing")?;
+                let clip = self.project.clip_mut(id).ok_or("no such clip")?;
+                let end = clip.offset + clip.length;
+                let (crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = &mut clip.content else { unreachable!() };
+                let n = m.quantize(&t, end, grid, strength, spb);
+                self.session.action_label = Some("Quantize Audio".into());
+                ok(format!("{n} markers"))
+            }
+            "markers" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = self.project.clip(id).map(|c| &c.content) else {
+                    return Err("not an audio or video clip".into());
+                };
+                let mut out = format!("mode={} picture={} warped={}\n", m.stretch.key(), m.picture.key(), m.warped());
+                for w in &m.markers {
+                    let _ = writeln!(out, "{} beat={:.4} source={:.4}", w.id, w.beat, w.source);
+                }
+                ok(out.trim_end().to_string())
+            }
+            "marker-move" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let marker: u32 = arg(args, 2, "marker id")?;
+                let beat: f64 = arg(args, 3, "beat")?;
+                let Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = self.project.clip_mut(id).map(|c| &mut c.content) else {
+                    return Err("not an audio or video clip".into());
+                };
+                m.move_marker(marker, beat);
+                self.session.action_label = Some("Warp".into());
+                ok("")
+            }
+            "snap" => {
+                let label = args.get(1).ok_or("missing grid")?;
+                self.session.snap = crate::session::Snap::OPTIONS.iter().find(|(_, l)| l == label).map(|(s, _)| *s).ok_or("expected Off|1 Bar|1/2|1/4|1/8|1/16|1/32")?;
+                ok("")
+            }
             "add-track" => {
                 let name = args.get(1).cloned().unwrap_or_else(|| format!("Track {}", self.project.tracks.len() + 1));
                 let id = self.project.add_track(name);

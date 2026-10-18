@@ -55,7 +55,8 @@ impl App {
             let ctx = cc.egui_ctx.clone();
             std::sync::Arc::new(move || ctx.request_repaint())
         };
-        let project = Project::demo();
+        let mut project = Project::demo();
+        crate::demo::attach_media(&mut project);
         let selection = crate::session::Selection {
             track: project.tracks.first().map(|t| t.id),
             ..Default::default()
@@ -350,6 +351,36 @@ impl App {
         }
     }
 
+    fn auto_warp(&mut self) {
+        let pending = std::mem::take(&mut self.session.auto_warp);
+        for id in pending {
+            let path = match self.project.clip(id).map(|c| &c.content) {
+                Some(crate::model::ClipContent::Audio(m)) if m.markers.is_empty() => m.path.clone(),
+                _ => None,
+            };
+            let Some(path) = path else { continue };
+            let grid = match self.video.beat_grid(&path) {
+                None => {
+                    self.session.auto_warp.push(id);
+                    continue;
+                }
+                Some(None) => {
+                    self.session.status = Some(("No tempo found to warp to".into(), std::time::Instant::now()));
+                    continue;
+                }
+                Some(Some(g)) => g,
+            };
+            let Some(duration) = self.video.audio(&path).map(|b| b.duration()) else { continue };
+            let bpb = self.project.beats_per_bar;
+            let Some(clip) = self.project.clip_mut(id) else { continue };
+            let crate::model::ClipContent::Audio(m) = &mut clip.content else { continue };
+            let end = m.warp_to_beats(&grid.beats, grid.downbeat(bpb as usize), grid.bpm, bpb, duration);
+            clip.length = (end - clip.offset).max(1.0 / 32.0);
+            self.session.action_label = Some(format!("Auto-warp ({:.1} BPM)", grid.bpm));
+            self.session.status = Some((format!("Warped {} from {:.1} BPM", clip.name, grid.bpm), std::time::Instant::now()));
+        }
+    }
+
     fn sync_preview(&mut self) {
         if self.session.transport.playing
             && let Some(preview) = &mut self.session.preview_file
@@ -437,7 +468,8 @@ impl App {
                 TransportCommand::Seek(beat) => self.audio.seek(beat),
             }
         }
-        self.audio.sync(&self.project, transport.looping);
+        self.video.poll_audio();
+        self.audio.sync(&self.project, transport.looping, &mut self.video);
         if self.audio.is_running() {
             if transport.playing
                 && let Some(beat) = self.audio.playhead()
@@ -612,6 +644,7 @@ impl eframe::App for App {
                     let track = session.selection.track.and_then(|t| project.track_index(t));
                     match crate::ui::media::import_file(project, video, track, session.transport.playhead, &path) {
                         Ok(id) => {
+                            crate::ui::media::queue_auto_warp(project, session, id);
                             session.selection.select_clip(id, false);
                             session.selection.track = project.clip_track(id).map(|t| t.id);
                             let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -632,6 +665,7 @@ impl eframe::App for App {
         }
         self.file_ui(ctx);
         self.run_exports();
+        self.auto_warp();
         self.sync_preview();
         self.sync_plugins(ctx);
         self.video.collect();

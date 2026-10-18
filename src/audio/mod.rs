@@ -1,6 +1,7 @@
 pub mod dsp;
 mod render;
 mod snapshot;
+pub mod stretch;
 #[cfg(test)]
 mod tests;
 
@@ -106,7 +107,8 @@ pub struct AudioEngine {
     shared: Arc<Shared>,
     stream_error: Arc<Mutex<Option<String>>>,
     known: HashSet<Uid>,
-    synced: Option<(Project, bool)>,
+    regions: HashSet<snapshot::RegionKey>,
+    synced: Option<(Project, bool, u64)>,
     seq: u64,
     pub settings: Settings,
     pub status: Option<Status>,
@@ -139,6 +141,7 @@ impl AudioEngine {
             shared: Arc::new(Shared::default()),
             stream_error: Arc::new(Mutex::new(None)),
             known: HashSet::new(),
+            regions: HashSet::new(),
             synced: None,
             seq: 0,
             settings: Settings::default(),
@@ -186,6 +189,7 @@ impl AudioEngine {
         self.shared.xruns.store(0, Ordering::Relaxed);
         self.status = None;
         self.known.clear();
+        self.regions.clear();
         self.synced = None;
         self.meters.clear();
         match self.open() {
@@ -359,7 +363,7 @@ impl AudioEngine {
         Some(f64::from_bits(self.shared.playhead.load(Ordering::Relaxed)))
     }
 
-    pub fn sync(&mut self, project: &Project, looping: bool) {
+    pub fn sync(&mut self, project: &Project, looping: bool, media: &mut crate::media_cache::MediaCache) {
         let Some(running) = &mut self.running else { return };
         while let Ok(old) = running.garbage.pop() {
             drop(old);
@@ -375,19 +379,31 @@ impl AudioEngine {
         {
             self.error = Some(err);
         }
+        media.set_rate(running.sample_rate as u32);
+        let generation = media.generation();
         if self
             .synced
             .as_ref()
-            .is_some_and(|(p, l)| p == project && *l == looping)
+            .is_some_and(|(p, l, g)| p == project && *l == looping && *g == generation)
         {
             return;
         }
         let mut known = self.known.clone();
+        let mut regions = self.regions.clone();
         self.plugins.retain(project);
-        let snapshot = snapshot::build(project, looping, running.sample_rate, &mut known, Some(&mut self.plugins));
+        let snapshot = snapshot::build(
+            project,
+            looping,
+            running.sample_rate,
+            &mut known,
+            Some(&mut self.plugins),
+            Some(media),
+            &mut regions,
+        );
         if running.commands.push(Command::Snapshot(snapshot)).is_ok() {
             self.known = known;
-            self.synced = Some((project.clone(), looping));
+            self.regions = regions;
+            self.synced = Some((project.clone(), looping, media.generation()));
         }
     }
 

@@ -144,7 +144,12 @@ fn clip_element(clip: &Clip) -> Element {
         })),
         ClipContent::Audio(media) | ClipContent::Video(media) => el
             .attr_opt("path", media.path.as_ref().map(|p| p.display().to_string()))
-            .attr("gain", media.gain),
+            .attr("gain", media.gain)
+            .attr("stretch", media.stretch.key())
+            .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
+            .children(media.markers.iter().map(|m| {
+                Element::new("warp").attr("id", m.id).attr("beat", m.beat).attr("source", m.source)
+            })),
     }
 }
 
@@ -224,6 +229,7 @@ fn settings_element(s: &Settings) -> Element {
         .attr("previewVolume", s.preview_volume)
         .attr("audioExport", s.audio_export.key())
         .attr("videoQuality", s.video_quality)
+        .attr("autoWarp", s.auto_warp)
         .children(s.browser_roots.iter().map(|r| Element::new("root").attr("path", r.display())))
 }
 
@@ -234,6 +240,7 @@ fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     s.preview_volume = el.parse_or("previewVolume", s.preview_volume)?;
     s.audio_export = el.get("audioExport").and_then(AudioExport::from_key).unwrap_or(s.audio_export);
     s.video_quality = el.parse_or("videoQuality", s.video_quality)?;
+    s.auto_warp = el.parse_or("autoWarp", s.auto_warp)?;
     s.browser_roots = el.all("root").filter_map(|r| r.get("path")).map(PathBuf::from).collect();
     Ok(s)
 }
@@ -302,6 +309,15 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
         ClipContent::Audio(media) | ClipContent::Video(media) => {
             media.path = el.get("path").map(PathBuf::from);
             media.gain = el.parse_or("gain", 1.0)?;
+            media.stretch = el.get("stretch").and_then(crate::model::StretchMode::from_key).unwrap_or(crate::model::StretchMode::Off);
+            media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
+            for w in el.all("warp") {
+                media.markers.push(crate::model::WarpMarker {
+                    id: w.parse("id")?,
+                    beat: w.parse("beat")?,
+                    source: w.parse("source")?,
+                });
+            }
         }
     }
     Ok(clip)
@@ -471,6 +487,10 @@ mod tests {
         if let ClipContent::Video(media) = &mut project.tracks[4].clips[0].content {
             media.path = Some("/tmp/some file.mp4".into());
             media.gain = 0.5;
+            media.picture = crate::model::PictureMode::Flow;
+            media.stretch = crate::model::StretchMode::Tonal;
+            media.ensure_markers(8.0, 0.5);
+            media.add_marker(3.0, 0.5);
         }
         let bytes = to_bytes(&project, &Selection::default(), None).unwrap();
         let loaded = from_bytes(&bytes).unwrap().project;

@@ -3,8 +3,9 @@ use eframe::egui::{
 };
 
 use super::theme;
-use crate::media_cache::{MediaCache, Peaks};
-use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Track, Uid};
+use crate::audio_data::AudioBuffer;
+use crate::media_cache::{Flow, MediaCache, Peaks};
+use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, PictureMode, Project, Track, Uid};
 use crate::session::{PreviewCommand, Session};
 
 struct Look {
@@ -83,12 +84,26 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
     if look.opacity <= 0.001 {
         return;
     }
-    let local = project.beats_to_seconds(beat - clip.start + clip.offset).max(0.0);
-    let frame = media.path.as_deref().and_then(|p| video.frame(ui.ctx(), p, local));
+    let local = media.source_at(beat - clip.start + clip.offset, 60.0 / project.tempo).max(0.0);
+    let frame = media.path.as_deref().and_then(|p| match media.picture {
+        PictureMode::Flow => match video.flow(p) {
+            Flow::Ready(flow) => video.frame(ui.ctx(), &flow, local).or_else(|| video.frame(ui.ctx(), p, local)),
+            _ => video.frame(ui.ctx(), p, local),
+        },
+        _ => video.frame(ui.ctx(), p, local),
+    });
     match frame {
-        Some((texture, aspect)) => {
-            let corners = quad(canvas, aspect, &look);
-            textured(painter, texture, corners, tint(&look));
+        Some(frame) => {
+            let corners = quad(canvas, frame.aspect, &look);
+            match media.picture {
+                PictureMode::Hold => textured(painter, frame.nearest(), corners, tint(&look)),
+                PictureMode::Blend | PictureMode::Flow => {
+                    textured(painter, frame.older, corners, tint(&look));
+                    if frame.mix > 0.0 && frame.newer != frame.older {
+                        textured(painter, frame.newer, corners, tint(&look).gamma_multiply(frame.mix));
+                    }
+                }
+            }
             if look.brightness > 0.0 {
                 let glow = Color32::from_white_alpha((look.brightness.min(1.0) * look.opacity * 200.0) as u8);
                 painter.add(Shape::convex_polygon(corners.to_vec(), glow, Stroke::NONE));
@@ -146,6 +161,52 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
     painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
 }
 
+pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
+    let visible = painter.clip_rect().intersect(rect);
+    if visible.width() <= 0.0 {
+        return;
+    }
+    let mid = rect.center().y;
+    let half = rect.height() * 0.48;
+    let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
+    let x0 = visible.left().floor() as i32;
+    let x1 = visible.right().ceil() as i32;
+    let span = (pos_at(x1 as f32) - pos_at(x0 as f32)).abs() / (x1 - x0).max(1) as f64;
+    if span >= 1.0 {
+        for x in x0..x1 {
+            let a = pos_at(x as f32);
+            let b = pos_at(x as f32 + 1.0);
+            if let Some([lo, hi]) = buffer.range(a.min(b), a.max(b)) {
+                let px = x as f32 + 0.5;
+                painter.line_segment([pos2(px, y(hi)), pos2(px, y(lo).max(y(hi) + 1.0))], Stroke::new(1.0, color));
+            }
+        }
+        return;
+    }
+    let mut points = Vec::new();
+    for x in x0 - 1..=x1 {
+        let a = pos_at(x as f32);
+        let b = pos_at(x as f32 + 1.0);
+        let mut k = a.ceil() as i64;
+        while (k as f64) < b {
+            if k >= 0 && (k as usize) < buffer.len() {
+                let px = x as f32 + ((k as f64 - a) / (b - a)) as f32;
+                points.push(pos2(px, y(buffer.sample(k as usize))));
+            }
+            k += 1;
+        }
+    }
+    if points.len() > 1 {
+        painter.add(Shape::line(points.clone(), Stroke::new(1.2, color)));
+    }
+    if span < 1.0 / 6.0 {
+        for p in points {
+            painter.circle_filled(p, 2.0, color);
+        }
+    }
+    painter.line_segment([pos2(visible.left(), mid), pos2(visible.right(), mid)], Stroke::new(1.0, color.gamma_multiply(0.25)));
+}
+
 pub fn paint_waveform(painter: &egui::Painter, rect: Rect, peaks: &Peaks, t0: f64, t1: f64, color: Color32) {
     let width = rect.width().max(1.0) as usize;
     let span = (t1 - t0) / width as f64;
@@ -198,7 +259,8 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     }
     match info {
         Some(i) if i.has_video => {
-            if let Some((texture, aspect)) = media.frame(ui.ctx(), &path, now) {
+            if let Some(frame) = media.frame(ui.ctx(), &path, now) {
+                let (texture, aspect) = (frame.nearest(), frame.aspect);
                 let fit = if aspect >= canvas.aspect_ratio() {
                     vec2(canvas.width(), canvas.width() / aspect)
                 } else {

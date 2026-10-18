@@ -26,6 +26,7 @@ pub struct Renderer {
     frame: u64,
     halted: bool,
     preview: Option<(Consumer<f32>, f32)>,
+    scratch: Block,
 }
 
 fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor> {
@@ -37,7 +38,20 @@ fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor
         .and_then(|d| d.processor.take())
 }
 
+fn take_stretcher(old: &mut Snapshot, id: crate::model::Uid, mode: crate::model::StretchMode) -> Option<Box<dyn super::stretch::Stretcher>> {
+    old.tracks
+        .iter_mut()
+        .flat_map(|t| t.regions.iter_mut())
+        .find(|r| r.id == id && r.mode == mode && r.stretcher.is_some())
+        .and_then(|r| r.stretcher.take())
+}
+
 fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
+    for region in &mut new.regions {
+        if region.stretcher.is_none() {
+            region.stretcher = take_stretcher(old, region.id, region.mode);
+        }
+    }
     for slot in &mut new.devices {
         if slot.processor.is_none() {
             slot.processor = take_processor(old, slot.id);
@@ -64,6 +78,11 @@ fn stop_plugins(snapshot: &mut Snapshot) {
 }
 
 fn reset_track(track: &mut TrackSnapshot, hard: bool) {
+    for region in &mut track.regions {
+        if let Some(s) = &mut region.stretcher {
+            s.reset();
+        }
+    }
     for slot in &mut track.devices {
         match &mut slot.processor {
             Some(Processor::Instrument(i)) if hard => i.kill_all(),
@@ -144,6 +163,7 @@ impl Renderer {
             frame: 0,
             halted: false,
             preview: None,
+            scratch: Block::default(),
         }
     }
 
@@ -207,6 +227,35 @@ impl Renderer {
         for track in &mut self.snapshot.tracks {
             update_values(track, ctx.beat);
             track.state.block.clear();
+            if playing {
+                let samples_per_beat = self.sample_rate as f64 * 60.0 / self.snapshot.tempo;
+                let spb = 60.0 / self.snapshot.tempo;
+                for region in &mut track.regions {
+                    if region.end <= ctx.beat || region.start >= end {
+                        continue;
+                    }
+                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, gain, start, end: stop, .. } = region;
+                    let Some(stretcher) = stretcher else { continue };
+                    let rate = buffer.rate as f64;
+                    let offset = *offset;
+                    let warped = markers.len() >= 2;
+                    let map = |n: f64| -> f64 {
+                        let beat = offset + n / samples_per_beat;
+                        let seconds = if warped { crate::model::warp_source(markers, beat, spb) } else { beat * spb };
+                        seconds * rate
+                    };
+                    let n0 = ((ctx.beat - *start) * samples_per_beat).round() as i64;
+                    let total = (*stop - *start) * samples_per_beat;
+                    self.scratch.clear();
+                    stretcher.render(buffer, n0, len, &map, slices, *gain, &mut self.scratch);
+                    for j in 0..len {
+                        let n = (n0 + j as i64) as f64;
+                        let env = (n / 64.0).min((total - n) / 64.0).clamp(0.0, 1.0) as f32;
+                        track.state.block.l[j] += self.scratch.l[j] * env;
+                        track.state.block.r[j] += self.scratch.r[j] * env;
+                    }
+                }
+            }
             self.notes_a.clear();
             if playing {
                 let first = track.notes.partition_point(|(b, _)| *b < ctx.beat);

@@ -1,0 +1,706 @@
+use std::fmt::Write;
+use std::path::PathBuf;
+
+use eframe::egui::{self, ViewportCommand};
+
+use super::App;
+use crate::control::split;
+use crate::model::{Device, PluginFormat, Uid};
+use crate::session::{DetailTab, MainView};
+
+pub enum Reply {
+    Now(String),
+    Screenshot(PathBuf),
+    Input(Vec<(egui::Modifiers, Vec<egui::Event>)>),
+}
+
+fn modifiers(args: &[String]) -> egui::Modifiers {
+    let mut m = egui::Modifiers::NONE;
+    for a in args {
+        match a.as_str() {
+            "shift" => m.shift = true,
+            "ctrl" => {
+                m.ctrl = true;
+                m.command = true;
+            }
+            "alt" => m.alt = true,
+            _ => {}
+        }
+    }
+    m
+}
+
+fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool, m: egui::Modifiers) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: m,
+    }
+}
+
+const HELP: &str = "\
+ping
+help
+state
+play | pause | stop | seek <beat> | tempo <bpm> | loop on|off
+view arrange|mix
+panel inspector|detail|preview on|off
+clips
+notes <clip>
+select-clips <clip>...
+open-clip <clip>
+set-media <clip> <path>
+tab clip|devices|automation|history
+select <track>
+add-track [name]
+plugins
+rescan-plugins
+add-plugin <track> <plugin index|name> [clap|vst3]
+add-device <track> <builtin name>
+remove-device <device>
+editor <device> open|close
+params <device> [filter]
+set-param <device> <param index> <0..1>
+undo | redo
+settings | show-settings [off]
+settings-root add|remove <path>
+settings-set autoplay|volume|audio-export|video-quality <value>
+browse [dir]
+preview-file <path> | preview-stop [close]
+import-file <track|new> <beat> <path>
+export-clip <clip> <dir> | exports | status
+history [entry]
+history-jump <n>
+tool pointer|time|pen|erase|slice
+select-time <start> <end> <track>...
+delete-time | duplicate-time
+split
+slice <clip> <beat>
+history-verify
+new | open <path> | save [path]
+screenshot <path.png>
+move <x> <y>
+click <x> <y> [right] [double] [shift|ctrl|alt]
+drag <x1> <y1> <x2> <y2> [steps] [shift|ctrl|alt]
+key <name> [shift|ctrl|alt]
+quit";
+
+fn ok(text: impl Into<String>) -> Reply {
+    let text = text.into();
+    Reply::Now(if text.is_empty() { "ok".into() } else { format!("ok\n{text}") })
+}
+
+fn err(text: impl std::fmt::Display) -> Reply {
+    Reply::Now(format!("error {text}"))
+}
+
+fn arg<T: std::str::FromStr>(args: &[String], i: usize, what: &str) -> Result<T, String> {
+    args.get(i)
+        .ok_or_else(|| format!("missing {what}"))?
+        .parse()
+        .map_err(|_| format!("invalid {what}: {}", args[i]))
+}
+
+impl App {
+    fn track_index(&self, args: &[String], i: usize) -> Result<usize, String> {
+        let index: usize = arg(args, i, "track index")?;
+        if index < self.project.tracks.len() {
+            Ok(index)
+        } else {
+            Err(format!("no track {index}"))
+        }
+    }
+
+    fn device(&self, args: &[String], i: usize) -> Result<(usize, &Device), String> {
+        let id = Uid(arg(args, i, "device id")?);
+        self.project
+            .tracks
+            .iter()
+            .enumerate()
+            .find_map(|(t, track)| track.devices.iter().find(|d| d.id == id).map(|d| (t, d)))
+            .ok_or_else(|| format!("no device {}", id.0))
+    }
+
+    fn state(&mut self) -> String {
+        let mut out = String::new();
+        let t = &self.session.transport;
+        let (a, b) = self.project.loop_range;
+        let _ = writeln!(
+            out,
+            "transport playing={} playhead={:.3} tempo={} loop={} {}..{}",
+            t.playing,
+            t.playhead,
+            self.project.tempo,
+            if t.looping { "on" } else { "off" },
+            a,
+            b
+        );
+        let _ = writeln!(
+            out,
+            "view {:?} tab {:?} track={} file={}",
+            self.session.main_view,
+            self.session.detail_tab,
+            self.session
+                .selection
+                .track
+                .and_then(|id| self.project.track(id))
+                .map_or("-".into(), |t| t.name.clone()),
+            self.path.as_ref().map_or("-".into(), |p| p.display().to_string())
+        );
+        match &self.audio.status {
+            Some(s) => {
+                let _ = writeln!(
+                    out,
+                    "audio {} {}Hz load={:.0}% xruns={}",
+                    s.host,
+                    s.sample_rate,
+                    self.audio.load() * 100.0,
+                    self.audio.xruns()
+                );
+            }
+            None => {
+                let _ = writeln!(out, "audio stopped {}", self.audio.error.clone().unwrap_or_default());
+            }
+        }
+        for (i, track) in self.project.tracks.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "track {i} id={} \"{}\" mute={} solo={} clips={}",
+                track.id.0,
+                track.name,
+                track.mute,
+                track.solo,
+                track.clips.len()
+            );
+            for d in &track.devices {
+                let kind = d.plugin.as_ref().map_or("builtin", |p| p.format.key());
+                let editor = if self.audio.plugins.editor_open(d.id) { " editor=open" } else { "" };
+                let error = self
+                    .audio
+                    .plugins
+                    .errors
+                    .get(&d.id)
+                    .map_or(String::new(), |e| format!(" error=\"{e}\""));
+                let _ = writeln!(
+                    out,
+                    "  device id={} \"{}\" {} {} params={}{}{}{}",
+                    d.id.0,
+                    d.name,
+                    d.kind.key(),
+                    kind,
+                    d.params.len(),
+                    if d.enabled { "" } else { " disabled" },
+                    editor,
+                    error
+                );
+            }
+        }
+        let _ = write!(
+            out,
+            "plugins {}{}",
+            self.session.plugin_list.len(),
+            if self.session.scanning_plugins { " scanning" } else { "" }
+        );
+        out
+    }
+
+    pub(super) fn handle_command(&mut self, ctx: &egui::Context, line: &str) -> Reply {
+        let args = split(line);
+        let Some(command) = args.first().map(String::as_str) else {
+            return err("empty command");
+        };
+        match self.run(ctx, command, &args) {
+            Ok(reply) => reply,
+            Err(e) => err(e),
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, command: &str, args: &[String]) -> Result<Reply, String> {
+        let transport = &mut self.session.transport;
+        Ok(match command {
+            "ping" => ok("pong"),
+            "help" => ok(HELP),
+            "state" => ok(self.state()),
+            "play" => {
+                if !transport.playing {
+                    transport.play();
+                }
+                ok("")
+            }
+            "pause" => {
+                if transport.playing {
+                    transport.pause();
+                }
+                ok("")
+            }
+            "stop" => {
+                transport.stop();
+                ok("")
+            }
+            "seek" => {
+                transport.seek(arg(args, 1, "beat")?);
+                ok("")
+            }
+            "loop" => {
+                transport.looping = args.get(1).map(String::as_str) == Some("on");
+                ok("")
+            }
+            "tempo" => {
+                self.project.tempo = arg::<f64>(args, 1, "bpm")?.clamp(20.0, 400.0);
+                ok("")
+            }
+            "view" => {
+                self.session.main_view = match args.get(1).map(String::as_str) {
+                    Some("mix") => MainView::Mix,
+                    Some("arrange") => MainView::Arrange,
+                    _ => return Err("expected arrange|mix".into()),
+                };
+                ok("")
+            }
+            "tab" => {
+                self.session.detail_tab = match args.get(1).map(String::as_str) {
+                    Some("clip") => DetailTab::Clip,
+                    Some("devices") => DetailTab::Devices,
+                    Some("automation") => DetailTab::Automation,
+                    Some("history") => DetailTab::History,
+                    _ => return Err("expected clip|devices|automation|history".into()),
+                };
+                self.session.show_detail = true;
+                ok("")
+            }
+            "select" => {
+                let t = self.track_index(args, 1)?;
+                self.session.selection.track = Some(self.project.tracks[t].id);
+                ok("")
+            }
+            "clips" => {
+                let mut out = String::new();
+                for (t, track) in self.project.tracks.iter().enumerate() {
+                    for c in &track.clips {
+                        let media = match &c.content {
+                            crate::model::ClipContent::Midi(m) => format!("notes={}", m.notes.len()),
+                            crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => {
+                                format!("media={}", m.path.as_ref().map_or("-".into(), |p| p.display().to_string()))
+                            }
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{} track={t} {} \"{}\" start={} length={} offset={} {media}",
+                            c.id.0,
+                            c.kind().label(),
+                            c.name,
+                            c.start,
+                            c.length,
+                            c.offset
+                        );
+                    }
+                }
+                ok(out.trim_end().to_string())
+            }
+            "notes" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let clip = self.project.clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let crate::model::ClipContent::Midi(m) = &clip.content else { return Err("not a MIDI clip".into()) };
+                let mut out = String::new();
+                for n in &m.notes {
+                    let sel = if self.session.selection.notes.contains(&n.id) { "*" } else { " " };
+                    let _ = writeln!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}", n.id, n.pitch, n.start, n.length, n.velocity);
+                }
+                ok(out.trim_end().to_string())
+            }
+            "select-clips" => {
+                self.session.selection.clips.clear();
+                for a in &args[1..] {
+                    let id = Uid(a.parse().map_err(|_| format!("invalid clip id {a}"))?);
+                    self.project.locate_clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                    self.session.selection.clips.insert(id);
+                }
+                ok("")
+            }
+            "open-clip" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                self.project.locate_clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                self.session.open_clip(&self.project, id);
+                self.session.selection.clips = [id].into();
+                ok("")
+            }
+            "set-media" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let path = PathBuf::from(args.get(2).ok_or("missing path")?);
+                let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                match &mut clip.content {
+                    crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => m.path = Some(path),
+                    _ => return Err("not a media clip".into()),
+                }
+                crate::ui::media::fit_length(&mut self.project, id, &mut self.video);
+                self.session.action_label = Some("Set Media".into());
+                ok(format!("length={}", self.project.clip(id).map_or(0.0, |c| c.length)))
+            }
+            "panel" => {
+                let on = args.get(2).map(String::as_str) != Some("off");
+                match args.get(1).map(String::as_str) {
+                    Some("inspector") => self.session.show_inspector = on,
+                    Some("detail") => self.session.show_detail = on,
+                    Some("preview") => self.session.show_preview = on,
+                    _ => return Err("expected inspector|detail|preview".into()),
+                }
+                ok("")
+            }
+            "tool" => {
+                self.session.tool = args
+                    .get(1)
+                    .and_then(|t| crate::session::Tool::from_key(t))
+                    .ok_or("expected pointer|time|pen|erase|slice")?;
+                ok("")
+            }
+            "select-time" => {
+                let start: f64 = arg(args, 1, "start")?;
+                let end: f64 = arg(args, 2, "end")?;
+                let mut tracks = std::collections::BTreeSet::new();
+                for i in 3..args.len() {
+                    tracks.insert(self.project.tracks[self.track_index(args, i)?].id);
+                }
+                self.session.selection.time = Some(crate::session::TimeSelection { start: start.min(end), end: start.max(end) });
+                self.session.selection.time_tracks = tracks;
+                ok("")
+            }
+            "delete-time" | "duplicate-time" | "split" | "slice" => {
+                let selection = &mut self.session.selection;
+                let label = match command {
+                    "delete-time" => crate::ops::delete_time(&mut self.project, selection),
+                    "duplicate-time" => crate::ops::duplicate_time(&mut self.project, selection),
+                    "split" if selection.time.is_some() => crate::ops::split_time(&mut self.project, selection),
+                    "split" => crate::ops::split_at_playhead(&mut self.project, selection, self.session.transport.playhead),
+                    _ => {
+                        let clip = Uid(arg(args, 1, "clip id")?);
+                        let at: f64 = arg(args, 2, "beat")?;
+                        crate::ops::slice(&mut self.project, selection, Some(clip), at, false)
+                    }
+                }
+                .ok_or("nothing to do")?;
+                self.session.action_label = Some(label.into());
+                ok(label)
+            }
+            "settings" => {
+                let s = &self.project.settings;
+                let mut out = format!(
+                    "autoplay={} volume={} audio-export={} video-quality={}\n",
+                    s.preview_autoplay,
+                    s.preview_volume,
+                    s.audio_export.key(),
+                    s.video_quality
+                );
+                for r in &s.browser_roots {
+                    let _ = writeln!(out, "root {}", r.display());
+                }
+                ok(out.trim_end().to_string())
+            }
+            "settings-root" => {
+                let path = PathBuf::from(args.get(2).ok_or("missing path")?);
+                let roots = &mut self.project.settings.browser_roots;
+                match args.get(1).map(String::as_str) {
+                    Some("add") if !roots.contains(&path) => roots.push(path),
+                    Some("add") => {}
+                    Some("remove") => roots.retain(|r| *r != path),
+                    _ => return Err("expected add|remove".into()),
+                }
+                ok("")
+            }
+            "settings-set" => {
+                let value = args.get(2).ok_or("missing value")?;
+                let s = &mut self.project.settings;
+                match args.get(1).map(String::as_str) {
+                    Some("autoplay") => s.preview_autoplay = value == "true" || value == "on",
+                    Some("volume") => s.preview_volume = value.parse().map_err(|_| "invalid volume")?,
+                    Some("audio-export") => s.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
+                    Some("video-quality") => s.video_quality = value.parse().map_err(|_| "invalid quality")?,
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality".into()),
+                }
+                ok("")
+            }
+            "show-settings" => {
+                self.session.show_settings = args.get(1).map(String::as_str) != Some("off");
+                ok("")
+            }
+            "browse" => {
+                let mut out = String::new();
+                match args.get(1) {
+                    None => {
+                        for r in &self.project.settings.browser_roots {
+                            let _ = writeln!(out, "dir {}", r.display());
+                        }
+                    }
+                    Some(dir) => {
+                        let dir = PathBuf::from(dir);
+                        self.browser.refresh(Some(&dir));
+                        self.browser.expand(&dir);
+                        for (path, is_dir) in self.browser.list(&dir) {
+                            let _ = writeln!(out, "{} {}", if is_dir { "dir" } else { "file" }, path.display());
+                        }
+                    }
+                }
+                ok(out.trim_end().to_string())
+            }
+            "preview-file" => {
+                let path = PathBuf::from(args.get(1).ok_or("missing path")?);
+                let mut preview = crate::session::FilePreview::new(path.clone());
+                if self.project.settings.preview_autoplay {
+                    self.session.preview_command = Some(preview.play());
+                }
+                self.session.preview_file = Some(preview);
+                self.browser.selected = Some(path);
+                ok("")
+            }
+            "preview-stop" => {
+                if let Some(p) = &mut self.session.preview_file {
+                    self.session.preview_command = Some(p.pause());
+                }
+                if args.get(1).map(String::as_str) == Some("close") {
+                    self.session.preview_file = None;
+                }
+                ok("")
+            }
+            "import-file" => {
+                let track = match args.get(1).map(String::as_str) {
+                    Some("new") => None,
+                    _ => Some(self.track_index(args, 1)?),
+                };
+                let beat: f64 = arg(args, 2, "beat")?;
+                let path = PathBuf::from(args.get(3).ok_or("missing path")?);
+                let id = crate::ui::media::import_file(&mut self.project, &mut self.video, track, beat, &path)?;
+                self.session.action_label = Some("Import File".into());
+                ok(format!("{}", id.0))
+            }
+            "export-clip" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let dir = PathBuf::from(args.get(2).ok_or("missing folder")?);
+                self.session.export_requests.push((vec![id], dir));
+                ok("queued")
+            }
+            "exports" => ok(format!("{} running", self.exports.len())),
+            "status" => ok(self.session.status.as_ref().map(|s| s.0.clone()).unwrap_or_default()),
+            "add-track" => {
+                let name = args.get(1).cloned().unwrap_or_else(|| format!("Track {}", self.project.tracks.len() + 1));
+                let id = self.project.add_track(name);
+                self.session.selection.track = Some(id);
+                ok(format!("{}", self.project.tracks.len() - 1))
+            }
+            "plugins" => {
+                let mut out = String::new();
+                for (i, p) in self.session.plugin_list.iter().enumerate() {
+                    let _ = writeln!(
+                        out,
+                        "{i} {} \"{}\" \"{}\" {} {}",
+                        p.format.key(),
+                        p.name,
+                        p.vendor,
+                        if p.instrument { "instrument" } else { "effect" },
+                        p.path.display()
+                    );
+                }
+                ok(out.trim_end().to_string())
+            }
+            "rescan-plugins" => {
+                self.session.rescan_plugins = true;
+                ok("")
+            }
+            "add-plugin" => {
+                let t = self.track_index(args, 1)?;
+                let query = args.get(2).ok_or("missing plugin")?;
+                let format = args.get(3).and_then(|f| PluginFormat::from_key(f));
+                let info = match query.parse::<usize>() {
+                    Ok(i) => self.session.plugin_list.get(i).cloned(),
+                    Err(_) => self
+                        .session
+                        .plugin_list
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(query) && format.is_none_or(|f| f == p.format))
+                        .cloned(),
+                }
+                .ok_or_else(|| format!("no plugin {query}"))?;
+                let id = self.project.new_id();
+                let device = self.audio.plugins.create_device(id, &info)?;
+                self.project.tracks[t].insert_device(device);
+                self.session.selection.track = Some(self.project.tracks[t].id);
+                ok(format!("{}", id.0))
+            }
+            "add-device" => {
+                let t = self.track_index(args, 1)?;
+                let name = args.get(2).ok_or("missing device name")?;
+                let id = self.project.new_id();
+                let device = Device::create(name, id).ok_or_else(|| format!("unknown device {name}"))?;
+                self.project.tracks[t].insert_device(device);
+                ok(format!("{}", id.0))
+            }
+            "remove-device" => {
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                self.project.tracks[t].remove_device(id);
+                self.session.selection.prune(&self.project);
+                ok("")
+            }
+            "editor" => {
+                let (t, d) = self.device(args, 1)?;
+                let (id, title) = (d.id, format!("{} — {}", d.name, self.project.tracks[t].name));
+                match args.get(2).map(String::as_str) {
+                    Some("close") => self.audio.plugins.close_editor(id),
+                    _ => self.audio.plugins.open_editor(id, &title)?,
+                }
+                ok("")
+            }
+            "params" => {
+                let (_, d) = self.device(args, 1)?;
+                let filter = args.get(2).map(|f| f.to_lowercase());
+                let mut out = String::new();
+                for (i, p) in d.params.iter().enumerate() {
+                    if filter.as_ref().is_some_and(|f| !p.name.to_lowercase().contains(f)) {
+                        continue;
+                    }
+                    let _ = writeln!(out, "{i} id={} \"{}\" {:.4} {}", p.id, p.name, p.value, p.format(p.value));
+                }
+                ok(out.trim_end().to_string())
+            }
+            "set-param" => {
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let index: usize = arg(args, 2, "param index")?;
+                let value: f32 = arg(args, 3, "value")?;
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).unwrap();
+                let param = device.params.get_mut(index).ok_or_else(|| format!("no param {index}"))?;
+                param.value = value.clamp(0.0, 1.0);
+                ok(param.format(param.value))
+            }
+            "move" => {
+                let p = egui::pos2(arg(args, 1, "x")?, arg(args, 2, "y")?);
+                Reply::Input(vec![(egui::Modifiers::NONE, vec![egui::Event::PointerMoved(p)])])
+            }
+            "click" => {
+                let p = egui::pos2(arg(args, 1, "x")?, arg(args, 2, "y")?);
+                let rest = &args[3..];
+                let m = modifiers(rest);
+                let button = if rest.iter().any(|a| a == "right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                let times = if rest.iter().any(|a| a == "double") { 2 } else { 1 };
+                let mut batches = vec![(m, vec![egui::Event::PointerMoved(p)])];
+                for _ in 0..times {
+                    batches.push((m, vec![pointer(p, button, true, m)]));
+                    batches.push((m, vec![pointer(p, button, false, m)]));
+                }
+                batches.push((m, Vec::new()));
+                Reply::Input(batches)
+            }
+            "drag" => {
+                let a = egui::pos2(arg(args, 1, "x1")?, arg(args, 2, "y1")?);
+                let b = egui::pos2(arg(args, 3, "x2")?, arg(args, 4, "y2")?);
+                let steps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(12).max(1);
+                let m = modifiers(&args[5..]);
+                let mut batches = vec![
+                    (m, vec![egui::Event::PointerMoved(a)]),
+                    (m, vec![pointer(a, egui::PointerButton::Primary, true, m)]),
+                ];
+                for i in 1..=steps {
+                    batches.push((m, vec![egui::Event::PointerMoved(a.lerp(b, i as f32 / steps as f32))]));
+                }
+                batches.push((m, vec![pointer(b, egui::PointerButton::Primary, false, m)]));
+                batches.push((m, Vec::new()));
+                Reply::Input(batches)
+            }
+            "key" => {
+                let name = args.get(1).ok_or("missing key")?;
+                let key = egui::Key::from_name(name).ok_or_else(|| format!("unknown key {name}"))?;
+                let m = modifiers(&args[2..]);
+                let event = |pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: m,
+                };
+                Reply::Input(vec![(m, vec![event(true)]), (m, vec![event(false)]), (m, Vec::new())])
+            }
+            "undo" => {
+                self.history.undo(&mut self.project, &mut self.session.selection);
+                self.session.selection.prune(&self.project);
+                ok("")
+            }
+            "redo" => {
+                self.history.redo(&mut self.project, &mut self.session.selection);
+                self.session.selection.prune(&self.project);
+                ok("")
+            }
+            "new" => {
+                self.new_document();
+                ok("")
+            }
+            "history" if args.len() > 1 => {
+                let n: usize = arg(args, 1, "entry")?;
+                let entry = self.history.entries().get(n.wrapping_sub(1)).ok_or("no such entry")?;
+                let mut out = format!("{} ({} ops)\n", entry.label, entry.ops.len());
+                for op in &entry.ops {
+                    let _ = writeln!(out, "{}", crate::history::op_summary(op));
+                }
+                ok(out.trim_end().to_string())
+            }
+            "history" => {
+                let mut out = String::new();
+                let _ = writeln!(out, "{} entries cursor={}", self.history.entries().len(), self.history.cursor());
+                for (i, e) in self.history.entries().iter().enumerate() {
+                    let mark = if i + 1 == self.history.cursor() { ">" } else { " " };
+                    let _ = writeln!(out, "{mark}{} {} ({} ops)", i + 1, e.label, e.ops.len());
+                }
+                ok(out.trim_end().to_string())
+            }
+            "history-jump" => {
+                let target: usize = arg(args, 1, "history index")?;
+                self.history.jump(target, &mut self.project, &mut self.session.selection)?;
+                ok("")
+            }
+            "history-verify" => {
+                let (replayed, selection) = self.history.replay(self.history.cursor())?;
+                let mut current = self.project.clone();
+                for d in current.tracks.iter_mut().chain(std::iter::once(&mut current.master)).flat_map(|t| &mut t.devices) {
+                    if let Some(p) = &mut d.plugin {
+                        p.state = None;
+                    }
+                }
+                if replayed != current {
+                    return Err("replayed project differs from current project".into());
+                }
+                if selection != self.session.selection {
+                    return Err("replayed selection differs from current selection".into());
+                }
+                ok(format!("replayed {} entries from an empty document", self.history.cursor()))
+            }
+            "open" => {
+                let path = PathBuf::from(args.get(1).ok_or("missing path")?);
+                self.open_path(&path);
+                match self.file_error.take() {
+                    Some(e) => return Err(e),
+                    None => ok(""),
+                }
+            }
+            "save" => {
+                let path = match args.get(1) {
+                    Some(p) => PathBuf::from(p),
+                    None => self.path.clone().ok_or("project has no path yet")?,
+                };
+                if !self.save_to(path) {
+                    return Err(self.file_error.take().unwrap_or_default());
+                }
+                ok(self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default())
+            }
+            "screenshot" => {
+                let path = PathBuf::from(args.get(1).ok_or("missing path")?);
+                ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
+                ctx.request_repaint();
+                Reply::Screenshot(path)
+            }
+            "quit" => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                ok("")
+            }
+            other => return Err(format!("unknown command {other} (try help)")),
+        })
+    }
+}

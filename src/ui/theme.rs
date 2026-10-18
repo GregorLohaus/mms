@@ -21,6 +21,7 @@ pub const SELECT: Color32 = Color32::from_rgb(255, 255, 255);
 pub const MUTE: Color32 = Color32::from_rgb(232, 180, 50);
 pub const SOLO: Color32 = Color32::from_rgb(80, 170, 240);
 pub const ARM: Color32 = Color32::from_rgb(230, 70, 70);
+pub const LIVE: Color32 = Color32::from_rgb(110, 200, 110);
 
 pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();

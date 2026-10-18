@@ -6,7 +6,9 @@ use crate::session::Session;
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
     let bpb = project.beats_per_bar;
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let width = ui.available_width();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_max_width(width);
         let clip_id = session
             .selection
             .clips
@@ -23,7 +25,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             widgets::section_label(ui, &format!("{} clip", clip.kind().label()));
             ui.horizontal(|ui| {
                 egui::color_picker::color_edit_button_srgba(ui, &mut clip.color, Alpha::Opaque);
-                ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(ui.available_width()));
             });
             egui::Grid::new("clip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label(RichText::new("Start").color(theme::TEXT_DIM));
@@ -46,7 +48,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                     }
                     ClipContent::Audio(m) | ClipContent::Video(m) => {
                         ui.label(RichText::new("Source").color(theme::TEXT_DIM));
-                        ui.label(m.path.as_ref().map_or("—".into(), |p| p.display().to_string()));
+                        let name = m
+                            .path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map_or("—".into(), |n| n.to_string_lossy().into_owned());
+                        let full = m.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                        ui.add(egui::Label::new(name).truncate()).on_hover_text(full);
                         ui.end_row();
                     }
                 }
@@ -58,7 +66,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             widgets::section_label(ui, "Track");
             ui.horizontal(|ui| {
                 egui::color_picker::color_edit_button_srgba(ui, &mut track.color, Alpha::Opaque);
-                ui.add(egui::TextEdit::singleline(&mut track.name).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut track.name).desired_width(ui.available_width()));
             });
             egui::Grid::new("track_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label(RichText::new("Height").color(theme::TEXT_DIM));

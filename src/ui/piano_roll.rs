@@ -7,7 +7,8 @@ use eframe::egui::{
 
 use super::axis::{self, TimeAxis};
 use super::theme;
-use crate::model::{ClipContent, Note, Project, Uid};
+use crate::model::{ClipContent, Note, Project, Uid, fresh_note_id, split_note};
+use crate::session::Tool;
 use crate::session::{Focus, Session};
 
 const KEY_W: f32 = 56.0;
@@ -37,6 +38,7 @@ enum Drag {
         origin: Pos2,
         base: BTreeSet<usize>,
     },
+    Erase,
 }
 
 pub struct PianoRoll {
@@ -134,6 +136,12 @@ impl PianoRoll {
             self.clip = Some(clip_id);
             self.reset_view(grid, notes, clip_offset, clip_length);
         }
+        self.selected = notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| session.selection.notes.contains(&n.id))
+            .map(|(i, _)| i)
+            .collect();
         self.axis.left = grid.left();
         axis::wheel(ui, Rect::from_min_max(full.min, grid.max), &mut self.axis, &mut self.scroll_y);
         self.scroll_y = self.scroll_y.clamp(0.0, (128.0 * self.note_h - grid.height()).max(0.0));
@@ -146,7 +154,81 @@ impl PianoRoll {
             session.focus = Focus::Detail;
         }
 
-        if response.drag_started_by(egui::PointerButton::Primary)
+        let tool = session.tool;
+        if tool != Tool::Pointer {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if response.drag_started_by(egui::PointerButton::Primary)
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                let beat = self.axis.beat(origin.x);
+                match tool {
+                    Tool::Pen if self.hit(grid, notes, origin).is_none() => {
+                        let pitch = self.y_pitch(grid, origin.y).clamp(0, 127) as u8;
+                        let start = snap.floor(beat, bypass).max(0.0);
+                        let mut note = Note::new(pitch, start, snap.min_length(), 0.8);
+                        note.id = fresh_note_id(notes);
+                        notes.push(note);
+                        let index = notes.len() - 1;
+                        self.selected = BTreeSet::from([index]);
+                        session.action_label = Some("Draw Note".into());
+                        self.drag = Drag::Resize {
+                            primary: index,
+                            items: vec![(index, snap.min_length())],
+                            start,
+                        };
+                    }
+                    Tool::Erase => {
+                        self.drag = Drag::Erase;
+                        if let Some((i, _)) = self.hit(grid, notes, origin) {
+                            notes.remove(i);
+                            self.selected.clear();
+                            session.action_label = Some("Erase Notes".into());
+                        }
+                    }
+                    Tool::Time => {
+                        self.drag = Drag::Marquee {
+                            origin: pos2(origin.x, grid.top()),
+                            base: if shift { self.selected.clone() } else { BTreeSet::new() },
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if response.clicked()
+                && let Some(pos) = pointer
+            {
+                let beat = self.axis.beat(pos.x);
+                let hit = self.hit(grid, notes, pos);
+                match (tool, hit) {
+                    (Tool::Pen, None) => {
+                        let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
+                        let start = snap.floor(beat, bypass).max(0.0);
+                        let mut note = Note::new(pitch, start, self.last_length, 0.8);
+                        note.id = fresh_note_id(notes);
+                        notes.push(note);
+                        self.selected = BTreeSet::from([notes.len() - 1]);
+                        session.action_label = Some("Draw Note".into());
+                    }
+                    (Tool::Pen, Some((i, _))) => self.selected = BTreeSet::from([i]),
+                    (Tool::Erase, Some((i, _))) => {
+                        notes.remove(i);
+                        self.selected.clear();
+                        session.action_label = Some("Erase Note".into());
+                    }
+                    (Tool::Slice, Some((i, _))) => {
+                        if let Some(id) = split_note(notes, i, snap.apply(beat, bypass)) {
+                            self.selected = notes.iter().enumerate().filter(|(_, n)| n.id == id).map(|(j, _)| j).collect();
+                            session.action_label = Some("Slice Note".into());
+                        }
+                    }
+                    (Tool::Time, _) => self.selected.clear(),
+                    _ => {}
+                }
+            }
+        }
+
+        if tool == Tool::Pointer
+            && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let (shift, copy) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -162,7 +244,10 @@ impl PianoRoll {
                         Edge::Body => {
                             if copy {
                                 let dups: Vec<Note> = self.selected.iter().map(|i| notes[*i].clone()).collect();
-                                notes.extend(dups);
+                                for mut dup in dups {
+                                    dup.id = fresh_note_id(notes);
+                                    notes.push(dup);
+                                }
                             }
                             Drag::Move {
                                 anchor_beat: self.axis.beat(origin.x),
@@ -214,7 +299,15 @@ impl PianoRoll {
                     self.last_length = new_len;
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 }
+                Drag::Erase => {
+                    if let Some((i, _)) = self.hit(grid, notes, pos) {
+                        notes.remove(i);
+                        self.selected.clear();
+                        session.action_label = Some("Erase Notes".into());
+                    }
+                }
                 Drag::Marquee { origin, base } => {
+                    let pos = if tool == Tool::Time { pos2(pos.x, grid.bottom()) } else { pos };
                     let area = Rect::from_two_pos(*origin, pos);
                     let mut selected = base.clone();
                     for (i, n) in notes.iter().enumerate() {
@@ -231,7 +324,8 @@ impl PianoRoll {
             self.drag = Drag::None;
         }
 
-        if response.clicked()
+        if tool == Tool::Pointer
+            && response.clicked()
             && let Some(pos) = pointer
         {
             let shift = ui.input(|i| i.modifiers.shift);
@@ -251,7 +345,8 @@ impl PianoRoll {
             }
         }
 
-        if response.double_clicked()
+        if tool == Tool::Pointer
+            && response.double_clicked()
             && let Some(pos) = pointer
         {
             match self.hit(grid, notes, pos) {
@@ -262,7 +357,9 @@ impl PianoRoll {
                 None => {
                     let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
                     let start = snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
-                    notes.push(Note::new(pitch, start, self.last_length, 0.8));
+                    let mut note = Note::new(pitch, start, self.last_length, 0.8);
+                    note.id = fresh_note_id(notes);
+                    notes.push(note);
                     self.selected = BTreeSet::from([notes.len() - 1]);
                 }
             }
@@ -270,9 +367,18 @@ impl PianoRoll {
 
         if matches!(self.drag, Drag::None)
             && let Some(pos) = response.hover_pos()
-            && let Some((_, Edge::Right)) = self.hit(grid, notes, pos)
         {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            match tool {
+                Tool::Pointer => {
+                    if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    }
+                }
+                Tool::Time => ui.ctx().set_cursor_icon(CursorIcon::Text),
+                Tool::Pen => ui.ctx().set_cursor_icon(CursorIcon::Alias),
+                Tool::Erase => ui.ctx().set_cursor_icon(CursorIcon::NoDrop),
+                Tool::Slice => ui.ctx().set_cursor_icon(CursorIcon::Cell),
+            }
         }
 
         if session.focus == Focus::Detail && !ui.ctx().wants_keyboard_input() {
@@ -347,6 +453,7 @@ impl PianoRoll {
 
         self.keyboard(ui, keys, grid);
         self.velocity_lane(ui, velocity, notes, color);
+        session.selection.notes = self.selected.iter().filter_map(|i| notes.get(*i)).map(|n| n.id).collect();
 
         let painter = ui.painter_at(full);
         let corner = Rect::from_min_max(full.min, pos2(grid.left(), ruler.bottom()));
@@ -450,6 +557,7 @@ impl PianoRoll {
             let base = notes.len();
             for mut n in picked {
                 n.start += hi - lo;
+                n.id = fresh_note_id(notes);
                 notes.push(n);
             }
             self.selected = (base..notes.len()).collect();

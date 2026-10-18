@@ -1,0 +1,298 @@
+use eframe::egui::{
+    self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+
+use super::theme;
+use crate::media_cache::{MediaCache, Peaks};
+use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Track, Uid};
+use crate::session::{PreviewCommand, Session};
+
+struct Look {
+    x: f32,
+    y: f32,
+    scale: f32,
+    rotation: f32,
+    opacity: f32,
+    brightness: f32,
+    saturation: f32,
+}
+
+fn device_value(track: &Track, device: &str, param: &str, beat: f64, fallback: f32) -> f32 {
+    let Some(d) = track.devices.iter().find(|d| d.enabled && d.name == device) else {
+        return fallback;
+    };
+    let Some(index) = d.params.iter().position(|p| p.name == param) else {
+        return fallback;
+    };
+    let p = &d.params[index];
+    let v = track
+        .automated_value(ParamTarget::Device { device: d.id, param: index }, beat)
+        .unwrap_or(p.value);
+    p.denormalize(v)
+}
+
+fn look(track: &Track, beat: f64) -> Look {
+    Look {
+        x: device_value(track, "Transform", "X", beat, 0.0) / 100.0,
+        y: device_value(track, "Transform", "Y", beat, 0.0) / 100.0,
+        scale: device_value(track, "Transform", "Scale", beat, 100.0) / 100.0,
+        rotation: device_value(track, "Transform", "Rotation", beat, 0.0).to_radians(),
+        opacity: (device_value(track, "Transform", "Opacity", beat, 100.0) / 100.0).clamp(0.0, 1.0),
+        brightness: device_value(track, "Color", "Brightness", beat, 0.0) / 100.0,
+        saturation: device_value(track, "Color", "Saturation", beat, 100.0) / 100.0,
+    }
+}
+
+fn quad(canvas: Rect, aspect: f32, look: &Look) -> [Pos2; 4] {
+    let fit = if aspect >= canvas.aspect_ratio() {
+        vec2(canvas.width(), canvas.width() / aspect)
+    } else {
+        vec2(canvas.height() * aspect, canvas.height())
+    };
+    let half = fit * 0.5 * look.scale;
+    let center = canvas.center() + vec2(look.x * canvas.width() / 2.0, -look.y * canvas.height() / 2.0);
+    let rot = egui::emath::Rot2::from_angle(look.rotation);
+    [
+        center + rot * vec2(-half.x, -half.y),
+        center + rot * vec2(half.x, -half.y),
+        center + rot * vec2(half.x, half.y),
+        center + rot * vec2(-half.x, half.y),
+    ]
+}
+
+fn tint(look: &Look) -> Color32 {
+    let b = (1.0 + look.brightness.min(0.0)).clamp(0.0, 1.0);
+    let a = look.opacity;
+    Color32::from_rgba_unmultiplied((255.0 * b) as u8, (255.0 * b) as u8, (255.0 * b) as u8, (255.0 * a) as u8)
+}
+
+fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4], color: Color32) {
+    let mut mesh = Mesh::with_texture(texture);
+    let uvs = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+    for (p, uv) in corners.iter().zip(uvs) {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv, color });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache) {
+    let ClipContent::Video(media) = &clip.content else { return };
+    let look = look(track, beat);
+    if look.opacity <= 0.001 {
+        return;
+    }
+    let local = project.beats_to_seconds(beat - clip.start + clip.offset).max(0.0);
+    let frame = media.path.as_deref().and_then(|p| video.frame(ui.ctx(), p, local));
+    match frame {
+        Some((texture, aspect)) => {
+            let corners = quad(canvas, aspect, &look);
+            textured(painter, texture, corners, tint(&look));
+            if look.brightness > 0.0 {
+                let glow = Color32::from_white_alpha((look.brightness.min(1.0) * look.opacity * 200.0) as u8);
+                painter.add(Shape::convex_polygon(corners.to_vec(), glow, Stroke::NONE));
+            }
+            if look.saturation < 0.99 {
+                let gray = Color32::from_gray(128).gamma_multiply((1.0 - look.saturation).clamp(0.0, 1.0) * 0.6 * look.opacity);
+                painter.add(Shape::convex_polygon(corners.to_vec(), gray, Stroke::NONE));
+            }
+        }
+        None => {
+            let corners = quad(canvas, 16.0 / 9.0, &look);
+            let fill = clip.color.gamma_multiply(0.8 * look.opacity);
+            painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::new(1.0, Color32::from_white_alpha(60))));
+            let status = match media.path.as_deref() {
+                None => "No media".to_string(),
+                Some(p) => video.error(p).map_or("Loading…".into(), |e| e.lines().next().unwrap_or("Error").to_string()),
+            };
+            let center = Rect::from_points(&corners).center();
+            painter.text(center - vec2(0.0, 8.0), Align2::CENTER_CENTER, &clip.name, FontId::proportional(14.0), Color32::WHITE);
+            painter.text(center + vec2(0.0, 10.0), Align2::CENTER_CENTER, status, FontId::proportional(11.0), Color32::from_white_alpha(170));
+        }
+    }
+}
+
+pub fn canvas(rect: Rect) -> Rect {
+    let aspect = 16.0 / 9.0;
+    let size = if rect.aspect_ratio() > aspect {
+        vec2(rect.height() * aspect, rect.height())
+    } else {
+        vec2(rect.width(), rect.width() / aspect)
+    };
+    Rect::from_center_size(rect.center(), size)
+}
+
+pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Option<Uid>, video: &mut MediaCache) {
+    let canvas = canvas(rect);
+    let painter = ui.painter_at(canvas);
+    painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    let any_solo = project.tracks.iter().any(|t| t.solo);
+    for track in project.tracks.iter().rev() {
+        if only.is_none() && (track.mute || (any_solo && !track.solo)) {
+            continue;
+        }
+        for clip in &track.clips {
+            let inside = match only {
+                Some(id) => clip.id == id,
+                None => !clip.muted && clip.kind() == crate::model::ClipKind::Video && beat >= clip.start && beat < clip.end(),
+            };
+            if inside {
+                let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
+                layer(ui, &painter, canvas, project, track, clip, at, video);
+            }
+        }
+    }
+    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+}
+
+pub fn paint_waveform(painter: &egui::Painter, rect: Rect, peaks: &Peaks, t0: f64, t1: f64, color: Color32) {
+    let width = rect.width().max(1.0) as usize;
+    let span = (t1 - t0) / width as f64;
+    let mid = rect.center().y;
+    let half = rect.height() / 2.0;
+    for i in 0..width {
+        let from = t0 + i as f64 * span;
+        if let Some([lo, hi]) = peaks.range(from, from + span) {
+            let x = rect.left() + i as f32 + 0.5;
+            let top = mid - hi.clamp(-1.0, 1.0) * half;
+            let bottom = mid - lo.clamp(-1.0, 1.0) * half;
+            painter.line_segment([pos2(x, top), pos2(x, bottom.max(top + 1.0))], Stroke::new(1.0, color));
+        }
+    }
+}
+
+fn format(seconds: f64) -> String {
+    let s = seconds.max(0.0);
+    format!("{}:{:04.1}", (s / 60.0).floor() as u64, s % 60.0)
+}
+
+fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
+    let Some(preview) = session.preview_file.as_mut() else { return };
+    let path = preview.path.clone();
+    let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(egui::RichText::new(&name).strong().color(theme::TEXT)).truncate())
+            .on_hover_text(path.display().to_string());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Timeline").on_hover_text("Back to the timeline preview").clicked() {
+                close = true;
+            }
+        });
+    });
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    let canvas = canvas(rect);
+    let painter = ui.painter_at(canvas);
+    painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    let info = media.info(&path);
+    let mut command = None;
+    let duration = info.map_or(0.0, |i| i.duration);
+    let mut now = preview.now();
+    if preview.playing() && duration > 0.0 && now >= duration {
+        preview.anchor = None;
+        preview.position = duration;
+        now = duration;
+        command = Some(PreviewCommand::Stop);
+    }
+    match info {
+        Some(i) if i.has_video => {
+            if let Some((texture, aspect)) = media.frame(ui.ctx(), &path, now) {
+                let fit = if aspect >= canvas.aspect_ratio() {
+                    vec2(canvas.width(), canvas.width() / aspect)
+                } else {
+                    vec2(canvas.height() * aspect, canvas.height())
+                };
+                let r = Rect::from_center_size(canvas.center(), fit);
+                textured(&painter, texture, [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], Color32::WHITE);
+            }
+        }
+        Some(_) => match media.peaks(&path) {
+            Some(peaks) => {
+                let wave = canvas.shrink2(vec2(8.0, canvas.height() * 0.15));
+                paint_waveform(&painter, wave, &peaks, 0.0, duration, ClipKind::Audio.default_color());
+                let x = wave.left() + wave.width() * (now / duration.max(1e-6)) as f32;
+                painter.line_segment([pos2(x, canvas.top()), pos2(x, canvas.bottom())], Stroke::new(1.0, theme::PLAYHEAD));
+            }
+            None => {
+                painter.text(canvas.center(), Align2::CENTER_CENTER, "Reading audio…", FontId::proportional(12.0), theme::TEXT_DIM);
+            }
+        },
+        None => {
+            let text = media.error(&path).map_or("Probing…".to_string(), |e| e.lines().next().unwrap_or("Error").to_string());
+            painter.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::TEXT_DIM);
+        }
+    }
+    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let label = if preview.playing() { "⏸" } else { "▶" };
+        if ui.button(label).clicked() {
+            command = Some(if preview.playing() {
+                preview.pause()
+            } else {
+                if duration > 0.0 && now >= duration - 0.01 {
+                    preview.position = 0.0;
+                }
+                preview.play()
+            });
+        }
+        ui.label(egui::RichText::new(format!("{} / {}", format(now), format(duration))).monospace().size(11.0).color(theme::TEXT_DIM));
+    });
+    let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::click_and_drag());
+    let painter = ui.painter_at(bar);
+    painter.rect_filled(bar, 3.0, theme::PANEL_DARK);
+    if duration > 0.0 {
+        let frac = (now / duration).clamp(0.0, 1.0) as f32;
+        painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, theme::ACCENT.gamma_multiply(0.6));
+        if (response.clicked() || response.dragged())
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * duration;
+            if let Some(c) = preview.seek(t) {
+                command = Some(c);
+            }
+        }
+    }
+    if preview.playing() {
+        ui.ctx().request_repaint();
+    }
+    if close {
+        if preview.playing() {
+            command = Some(PreviewCommand::Stop);
+        }
+        session.preview_file = None;
+    }
+    if command.is_some() {
+        session.preview_command = command;
+    }
+}
+
+pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut MediaCache) {
+    if session.preview_file.is_some() {
+        file_panel(ui, session, media);
+        return;
+    }
+    let playhead = session.transport.playhead;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    composite(ui, rect, project, playhead, None, media);
+    ui.add_space(4.0);
+    let seconds = project.beats_to_seconds(playhead);
+    ui.label(
+        egui::RichText::new(super::axis::format_time(seconds))
+            .monospace()
+            .color(theme::TEXT_DIM),
+    );
+    let active: Vec<String> = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+        .filter(|(_, c)| c.kind() == crate::model::ClipKind::Video && playhead >= c.start && playhead < c.end())
+        .map(|(t, c)| format!("{} · {}", t.name, c.name))
+        .collect();
+    for line in active {
+        ui.add(egui::Label::new(egui::RichText::new(line).size(11.0).color(theme::TEXT_DIM)).truncate());
+    }
+}

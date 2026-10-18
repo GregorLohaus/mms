@@ -1,14 +1,38 @@
 use eframe::egui::{self, RichText, Ui};
 
 use super::{axis, theme};
+use crate::audio::AudioEngine;
 use crate::history::History;
 use crate::model::Project;
-use crate::session::{MainView, Session, Snap};
+use crate::session::{FileAction, MainView, Session, Snap, Tool};
 
-pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, history: &mut History) {
+pub fn show(
+    ui: &mut Ui,
+    project: &mut Project,
+    session: &mut Session,
+    history: &mut History,
+    audio: &AudioEngine,
+) {
     ui.horizontal_centered(|ui| {
         ui.label(RichText::new("mms").strong().size(15.0).color(theme::ACCENT));
-        ui.add_space(8.0);
+        ui.menu_button("File", |ui| {
+            for (action, label, shortcut) in [
+                (FileAction::New, "New Project", "Ctrl+N"),
+                (FileAction::Open, "Open…", "Ctrl+O"),
+                (FileAction::Save, "Save", "Ctrl+S"),
+                (FileAction::SaveAs, "Save As…", "Ctrl+Shift+S"),
+                (FileAction::Quit, "Quit", "Ctrl+Q"),
+            ] {
+                if action == FileAction::Quit {
+                    ui.separator();
+                }
+                if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+                    session.file_request = Some(action);
+                    ui.close();
+                }
+            }
+        });
+        ui.add_space(4.0);
         for (view, label) in [(MainView::Arrange, "ARRANGE"), (MainView::Mix, "MIX")] {
             let selected = session.main_view == view;
             if ui
@@ -21,11 +45,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         ui.separator();
 
         if ui.add_enabled(history.can_undo(), egui::Button::new("⟲")).on_hover_text("Undo (Ctrl+Z)").clicked() {
-            history.undo(project);
+            history.undo(project, &mut session.selection);
             session.selection.prune(project);
         }
         if ui.add_enabled(history.can_redo(), egui::Button::new("⟳")).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
-            history.redo(project);
+            history.redo(project, &mut session.selection);
             session.selection.prune(project);
         }
         ui.separator();
@@ -84,9 +108,47 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
                 }
             });
 
+        ui.separator();
+        for (tool, label, key) in Tool::ALL {
+            let selected = session.tool == tool;
+            if ui
+                .selectable_label(selected, RichText::new(label).size(11.0))
+                .on_hover_text(format!("{label} tool ({key})"))
+                .clicked()
+            {
+                session.tool = tool;
+            }
+        }
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.toggle_value(&mut session.show_settings, "Settings").on_hover_text("Project settings");
+            ui.toggle_value(&mut session.show_preview, "Preview").on_hover_text("Preview and browser");
             ui.toggle_value(&mut session.show_detail, "Detail").on_hover_text("Bottom panel");
             ui.toggle_value(&mut session.show_inspector, "Inspector");
+            if let Some((message, at)) = &session.status {
+                if at.elapsed().as_secs_f32() < 5.0 {
+                    ui.add(egui::Label::new(RichText::new(message).size(11.0).color(theme::TEXT_DIM)).truncate());
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                } else {
+                    session.status = None;
+                }
+            }
+            ui.separator();
+            let (dot, text) = match &audio.status {
+                Some(status) => (
+                    if audio.error.is_some() || audio.xruns() > 0 { theme::MUTE } else { theme::LIVE },
+                    format!("{} · {} kHz · {:.0}%", status.host, status.sample_rate as f32 / 1000.0, audio.load() * 100.0),
+                ),
+                None => (theme::ARM, "No audio".to_string()),
+            };
+            let label = RichText::new(format!("⏺ {text}")).size(11.0).color(dot);
+            if ui
+                .selectable_label(session.show_audio_settings, label)
+                .on_hover_text(audio.error.clone().unwrap_or_else(|| "Audio settings".into()))
+                .clicked()
+            {
+                session.show_audio_settings = !session.show_audio_settings;
+            }
         });
     });
 }

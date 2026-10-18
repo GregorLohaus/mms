@@ -1,10 +1,12 @@
 mod automation;
 mod clip;
 mod device;
+mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, ParamTarget};
-pub use clip::{Clip, ClipContent, ClipKind, Note};
-pub use device::{Device, DeviceKind, Param};
+pub use clip::{Clip, ClipContent, ClipKind, Note, fresh_note_id, split_note};
+pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef};
+pub use settings::{AudioExport, Settings, default_roots};
 
 use eframe::egui::Color32;
 
@@ -121,6 +123,17 @@ impl Track {
             .and_then(|l| l.value_at(beat))
     }
 
+    pub fn insert_device(&mut self, device: Device) {
+        let rank = |k: DeviceKind| DeviceKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
+        let new = rank(device.kind);
+        let at = self
+            .devices
+            .iter()
+            .rposition(|d| rank(d.kind) <= new)
+            .map_or(0, |i| i + 1);
+        self.devices.insert(at, device);
+    }
+
     pub fn remove_device(&mut self, id: Uid) {
         self.devices.retain(|d| d.id != id);
         self.automation
@@ -144,6 +157,7 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub master: Track,
     pub loop_range: (f64, f64),
+    pub settings: Settings,
 }
 
 impl Project {
@@ -155,9 +169,18 @@ impl Project {
             tracks: Vec::new(),
             master: Track::new(Uid(0), "Master", Color32::from_gray(180)),
             loop_range: (0.0, 16.0),
+            settings: Settings::default(),
         };
         project.master.id = project.new_id();
         project
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    pub fn reserve_ids(&mut self, next: u64) {
+        self.next_id = self.next_id.max(next);
     }
 
     pub fn new_id(&mut self) -> Uid {
@@ -171,6 +194,10 @@ impl Project {
         let color = PALETTE[self.tracks.len() % PALETTE.len()];
         self.tracks.push(Track::new(id, name, color));
         id
+    }
+
+    pub fn track_index(&self, id: Uid) -> Option<usize> {
+        self.tracks.iter().position(|t| t.id == id)
     }
 
     pub fn track(&self, id: Uid) -> Option<&Track> {
@@ -222,6 +249,70 @@ impl Project {
         }
     }
 
+    pub fn split_clip(&mut self, id: Uid, beat: f64) -> Option<Uid> {
+        let (t, c) = self.locate_clip(id)?;
+        let clip = self.tracks[t].clips[c].clone();
+        if beat <= clip.start + 1e-9 || beat >= clip.end() - 1e-9 {
+            return None;
+        }
+        let mut right = clip.trimmed(beat, clip.end())?;
+        right.id = self.new_id();
+        let new = right.id;
+        self.tracks[t].clips[c].length = beat - clip.start;
+        self.tracks[t].clips.insert(c + 1, right);
+        Some(new)
+    }
+
+    pub fn split_at(&mut self, beat: f64, ids: &[Uid]) -> Vec<Uid> {
+        ids.iter().filter_map(|id| self.split_clip(*id, beat)).collect()
+    }
+
+    pub fn clips_in_range(&self, start: f64, end: f64, tracks: &[Uid]) -> Vec<Uid> {
+        self.tracks
+            .iter()
+            .filter(|t| tracks.contains(&t.id))
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.start < end && c.end() > start)
+            .map(|c| c.id)
+            .collect()
+    }
+
+    pub fn delete_range(&mut self, start: f64, end: f64, tracks: &[Uid]) {
+        for id in self.clips_in_range(start, end, tracks) {
+            self.split_clip(id, end);
+            if let Some(right) = self.split_clip(id, start) {
+                self.remove_clips(&[right]);
+            } else if let Some(clip) = self.clip(id)
+                && clip.start >= start - 1e-9
+                && clip.end() <= end + 1e-9
+            {
+                self.remove_clips(&[id]);
+            }
+        }
+    }
+
+    pub fn duplicate_range(&mut self, start: f64, end: f64, tracks: &[Uid]) -> Vec<Uid> {
+        let len = end - start;
+        let mut out = Vec::new();
+        for t in 0..self.tracks.len() {
+            if !tracks.contains(&self.tracks[t].id) {
+                continue;
+            }
+            let copies: Vec<Clip> = self.tracks[t]
+                .clips
+                .iter()
+                .filter_map(|c| c.trimmed(start, end))
+                .collect();
+            for mut copy in copies {
+                copy.id = self.new_id();
+                copy.start += len;
+                out.push(copy.id);
+                self.tracks[t].clips.push(copy);
+            }
+        }
+        out
+    }
+
     pub fn duplicate_clips(&mut self, ids: &[Uid]) -> Vec<Uid> {
         let mut clips: Vec<(usize, Clip)> = ids
             .iter()
@@ -257,6 +348,18 @@ impl Project {
         Clip::new(id, format!("{} {}", kind.label(), count + 1), kind, start, length)
     }
 
+    pub fn media_clip(&mut self, path: &std::path::Path, start: f64, length: f64) -> Option<Clip> {
+        let kind = ClipKind::from_path(path)?;
+        let mut clip = self.new_clip(kind, start, length);
+        if let Some(stem) = path.file_stem() {
+            clip.name = stem.to_string_lossy().into_owned();
+        }
+        if let ClipContent::Audio(media) | ClipContent::Video(media) = &mut clip.content {
+            media.path = Some(path.to_path_buf());
+        }
+        Some(clip)
+    }
+
     pub fn end_beat(&self) -> f64 {
         self.tracks
             .iter()
@@ -272,6 +375,7 @@ impl Project {
     pub fn demo() -> Self {
         let mut p = Self::empty();
         p.tempo = 124.0;
+        p.settings.browser_roots = default_roots();
 
         let drums = p.add_track("Drums");
         let bass = p.add_track("Bass");
@@ -284,26 +388,26 @@ impl Project {
         if let ClipContent::Midi(m) = &mut kick.content {
             for i in 0..16 {
                 let b = i as f64;
-                m.notes.push(Note::new(36, b, 0.25, 0.9));
+                m.add(Note::new(36, b, 0.25, 0.9));
                 if i % 2 == 1 {
-                    m.notes.push(Note::new(38, b, 0.25, 0.8));
+                    m.add(Note::new(38, b, 0.25, 0.8));
                 }
-                m.notes.push(Note::new(42, b + 0.5, 0.25, 0.5));
+                m.add(Note::new(42, b + 0.5, 0.25, 0.5));
             }
         }
         let synth = p.new_id();
         let comp = p.new_id();
         let t = p.track_mut(drums).unwrap();
         t.clips.push(kick);
-        t.devices.push(Device::create("Sampler", synth).unwrap());
+        t.devices.push(Device::create("Drum Synth", synth).unwrap());
         t.devices.push(Device::create("Compressor", comp).unwrap());
 
         let mut line = p.new_clip(ClipKind::Midi, 8.0, 16.0);
         line.name = "Bassline".into();
         if let ClipContent::Midi(m) = &mut line.content {
-            let pattern = [36u8, 36, 43, 41, 36, 36, 39, 41];
+            let pattern = [48u8, 48, 55, 53, 48, 48, 51, 53];
             for (i, pitch) in pattern.iter().cycle().take(32).enumerate() {
-                m.notes.push(Note::new(*pitch, i as f64 * 0.5, 0.4, 0.75));
+                m.add(Note::new(*pitch, i as f64 * 0.5, 0.4, 0.75));
             }
         }
         let poly = p.new_id();
@@ -314,9 +418,9 @@ impl Project {
         t.devices.push(Device::create("Delay", delay).unwrap());
         let lane = t.ensure_lane(ParamTarget::Device { device: poly, param: 1 });
         t.automation[lane].points = vec![
-            AutomationPoint::new(8.0, 0.2),
+            AutomationPoint::new(8.0, 0.45),
             AutomationPoint::new(16.0, 0.8),
-            AutomationPoint::new(20.0, 0.5),
+            AutomationPoint::new(20.0, 0.6),
             AutomationPoint::new(24.0, 0.9),
         ];
         t.automation_open = true;
@@ -327,7 +431,7 @@ impl Project {
             let progression = [[60u8, 63, 67], [58, 62, 65], [56, 60, 63], [55, 58, 62]];
             for (i, chord) in progression.iter().enumerate() {
                 for pitch in chord {
-                    m.notes.push(Note::new(*pitch, i as f64 * 4.0, 3.5, 0.6));
+                    m.add(Note::new(*pitch, i as f64 * 4.0, 3.5, 0.6));
                 }
             }
         }
@@ -366,5 +470,71 @@ impl Project {
         ];
 
         p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::clip::MidiData;
+
+    fn project() -> (Project, Uid, Uid) {
+        let mut p = Project::empty();
+        let t = p.add_track("A");
+        let clip = p.new_clip(ClipKind::Video, 4.0, 8.0);
+        let id = clip.id;
+        p.track_mut(t).unwrap().clips.push(clip);
+        (p, t, id)
+    }
+
+    #[test]
+    fn split_clip_keeps_content_aligned() {
+        let (mut p, _, id) = project();
+        let right = p.split_clip(id, 6.0).unwrap();
+        let (l, r) = (p.clip(id).unwrap(), p.clip(right).unwrap());
+        assert_eq!((l.start, l.length, l.offset), (4.0, 2.0, 0.0));
+        assert_eq!((r.start, r.length, r.offset), (6.0, 6.0, 2.0));
+        assert!(p.split_clip(id, 4.0).is_none());
+        assert!(p.split_clip(id, 99.0).is_none());
+    }
+
+    #[test]
+    fn delete_range_trims_splits_and_removes() {
+        let (mut p, t, id) = project();
+        p.delete_range(6.0, 8.0, &[t]);
+        let clips = &p.track(t).unwrap().clips;
+        let spans: Vec<(f64, f64, f64)> = clips.iter().map(|c| (c.start, c.end(), c.offset)).collect();
+        assert_eq!(spans, vec![(4.0, 6.0, 0.0), (8.0, 12.0, 4.0)]);
+        assert_eq!(clips[0].id, id);
+        p.delete_range(0.0, 100.0, &[t]);
+        assert!(p.track(t).unwrap().clips.is_empty());
+    }
+
+    #[test]
+    fn delete_range_ignores_other_tracks() {
+        let (mut p, _, id) = project();
+        let other = p.add_track("B");
+        p.delete_range(0.0, 100.0, &[other]);
+        assert!(p.clip(id).is_some());
+    }
+
+    #[test]
+    fn duplicate_range_copies_after_range() {
+        let (mut p, t, _) = project();
+        let new = p.duplicate_range(2.0, 6.0, &[t]);
+        assert_eq!(new.len(), 1);
+        let c = p.clip(new[0]).unwrap();
+        assert_eq!((c.start, c.length, c.offset), (8.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn split_note_preserves_total_length() {
+        let mut m = MidiData::default();
+        m.add(Note::new(60, 1.0, 2.0, 0.5));
+        let id = split_note(&mut m.notes, 0, 1.5).unwrap();
+        assert_eq!(m.notes[0].length, 0.5);
+        let right = m.notes.iter().find(|n| n.id == id).unwrap();
+        assert_eq!((right.start, right.length), (1.5, 1.5));
+        assert_ne!(right.id, m.notes[0].id);
     }
 }

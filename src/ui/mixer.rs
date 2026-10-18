@@ -23,7 +23,13 @@ fn strip(ui: &mut Ui, track: &mut Track, session: &mut Session, is_master: bool)
                 param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
                 let height = (ui.available_height() - 52.0).clamp(80.0, 320.0);
                 let automated = track.automated_value(ParamTarget::Volume, session.transport.playhead);
-                widgets::fader(ui, &mut track.volume, automated, height);
+                let peak = session.meters.get(&track.id).copied().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    widgets::fader(ui, &mut track.volume, automated, height);
+                    let (rect, _) = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
+                    widgets::paint_meter(ui.painter(), rect.shrink2(vec2(0.0, 6.0)), peak);
+                });
                 let shown = automated.unwrap_or(track.volume.value);
                 ui.label(RichText::new(track.volume.format(shown)).monospace().size(10.0).color(theme::TEXT_DIM));
                 if !is_master {

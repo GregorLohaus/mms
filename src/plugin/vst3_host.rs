@@ -1,0 +1,1215 @@
+use std::cell::{Cell, UnsafeCell};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use vst3::Steinberg::Linux::{
+    IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait,
+};
+use vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
+use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent};
+use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
+use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsHidden, kIsReadOnly};
+use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::{
+    kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid,
+};
+use vst3::Steinberg::Vst::ProcessModes_::kRealtime;
+use vst3::Steinberg::Vst::RestartFlags_::{kParamValuesChanged, kReloadComponent};
+use vst3::Steinberg::Vst::SymbolicSampleSizes_::kSample32;
+use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::*;
+use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
+
+use super::window::X11;
+use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
+use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
+use crate::model::PluginFormat;
+
+fn ascii(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn utf16(buf: &[TChar]) -> String {
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn write_utf16(src: &str, dst: &mut [TChar]) {
+    let mut n = 0;
+    for (d, s) in dst.iter_mut().zip(src.encode_utf16()) {
+        *d = s;
+        n += 1;
+    }
+    if let Some(end) = dst.get_mut(n.min(dst.len().saturating_sub(1))) {
+        *end = 0;
+    }
+}
+
+fn tuid_hex(id: &TUID) -> String {
+    id.iter().map(|b| format!("{:02X}", *b as u8)).collect()
+}
+
+fn parse_tuid(hex: &str) -> Option<TUID> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut out: TUID = [0; 16];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()? as c_char;
+    }
+    Some(out)
+}
+
+fn guid(id: &TUID) -> [u8; 16] {
+    id.map(|b| b as u8)
+}
+
+struct Module {
+    factory: Option<ComPtr<IPluginFactory>>,
+    exit: Option<unsafe extern "C" fn() -> bool>,
+    _lib: libloading::Library,
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        self.factory = None;
+        unsafe {
+            if let Some(exit) = self.exit {
+                exit();
+            }
+        }
+    }
+}
+
+fn binary_path(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        let stem = path.file_stem().map(|s| s.to_os_string()).unwrap_or_default();
+        let mut bin = path.join("Contents").join(format!("{}-linux", std::env::consts::ARCH)).join(stem);
+        bin.set_extension("so");
+        bin
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn load_module(path: &Path) -> Result<Module, String> {
+    unsafe {
+        let lib = libloading::Library::new(binary_path(path)).map_err(|e| e.to_string())?;
+        if let Ok(entry) = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0")
+            && !entry(ptr::null_mut())
+        {
+            return Err("ModuleEntry failed".into());
+        }
+        let exit = lib
+            .get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0")
+            .ok()
+            .map(|f| *f);
+        let get = lib
+            .get::<unsafe extern "C" fn() -> *mut IPluginFactory>(b"GetPluginFactory\0")
+            .map_err(|e| e.to_string())?;
+        let factory = ComPtr::from_raw(get()).ok_or("GetPluginFactory returned null")?;
+        Ok(Module {
+            factory: Some(factory),
+            exit,
+            _lib: lib,
+        })
+    }
+}
+
+const AUDIO_CLASS: &str = "Audio Module Class";
+
+pub fn scan(path: &Path) -> Result<Vec<PluginInfo>, String> {
+    let module = load_module(path)?;
+    let mut infos = Vec::new();
+    unsafe {
+        let f = module.factory.as_ref().ok_or("No factory")?;
+        let mut factory_info: PFactoryInfo = std::mem::zeroed();
+        f.getFactoryInfo(&mut factory_info);
+        let factory_vendor = ascii(&factory_info.vendor);
+        let f2 = f.cast::<IPluginFactory2>();
+        for i in 0..f.countClasses() {
+            let mut info: PClassInfo = std::mem::zeroed();
+            if f.getClassInfo(i, &mut info) != kResultOk || ascii(&info.category) != AUDIO_CLASS {
+                continue;
+            }
+            let mut vendor = factory_vendor.clone();
+            let mut instrument = false;
+            if let Some(f2) = &f2 {
+                let mut info2: PClassInfo2 = std::mem::zeroed();
+                if f2.getClassInfo2(i, &mut info2) == kResultOk {
+                    instrument = ascii(&info2.subCategories).split('|').any(|c| c == "Instrument");
+                    let v = ascii(&info2.vendor);
+                    if !v.is_empty() {
+                        vendor = v;
+                    }
+                }
+            }
+            infos.push(PluginInfo {
+                format: PluginFormat::Vst3,
+                id: tuid_hex(&info.cid),
+                name: ascii(&info.name),
+                vendor,
+                path: path.to_path_buf(),
+                instrument,
+            });
+        }
+    }
+    Ok(infos)
+}
+
+#[derive(Clone)]
+enum Attr {
+    Int(i64),
+    Float(f64),
+    String(Vec<TChar>),
+    Binary(Vec<u8>),
+}
+
+#[derive(Default)]
+struct AttributeList {
+    values: Mutex<HashMap<String, Attr>>,
+}
+
+impl Class for AttributeList {
+    type Interfaces = (IAttributeList,);
+}
+
+unsafe fn attr_key(id: IAttributeList_::AttrID) -> String {
+    if id.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned()
+}
+
+impl IAttributeListTrait for AttributeList {
+    unsafe fn setInt(&self, id: IAttributeList_::AttrID, value: int64) -> tresult {
+        self.values.lock().unwrap().insert(unsafe { attr_key(id) }, Attr::Int(value));
+        kResultOk
+    }
+
+    unsafe fn getInt(&self, id: IAttributeList_::AttrID, value: *mut int64) -> tresult {
+        match self.values.lock().unwrap().get(&unsafe { attr_key(id) }) {
+            Some(Attr::Int(v)) => {
+                unsafe { *value = *v };
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+
+    unsafe fn setFloat(&self, id: IAttributeList_::AttrID, value: f64) -> tresult {
+        self.values.lock().unwrap().insert(unsafe { attr_key(id) }, Attr::Float(value));
+        kResultOk
+    }
+
+    unsafe fn getFloat(&self, id: IAttributeList_::AttrID, value: *mut f64) -> tresult {
+        match self.values.lock().unwrap().get(&unsafe { attr_key(id) }) {
+            Some(Attr::Float(v)) => {
+                unsafe { *value = *v };
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+
+    unsafe fn setString(&self, id: IAttributeList_::AttrID, string: *const TChar) -> tresult {
+        let mut v = Vec::new();
+        let mut p = string;
+        unsafe {
+            while !p.is_null() && *p != 0 {
+                v.push(*p);
+                p = p.add(1);
+            }
+        }
+        v.push(0);
+        self.values.lock().unwrap().insert(unsafe { attr_key(id) }, Attr::String(v));
+        kResultOk
+    }
+
+    unsafe fn getString(&self, id: IAttributeList_::AttrID, string: *mut TChar, size: uint32) -> tresult {
+        match self.values.lock().unwrap().get(&unsafe { attr_key(id) }) {
+            Some(Attr::String(v)) => {
+                let n = v.len().min(size as usize / 2);
+                unsafe { ptr::copy_nonoverlapping(v.as_ptr(), string, n) };
+                if n > 0 {
+                    unsafe { *string.add(n - 1) = 0 };
+                }
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+
+    unsafe fn setBinary(&self, id: IAttributeList_::AttrID, data: *const c_void, size: uint32) -> tresult {
+        let bytes = unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) }.to_vec();
+        self.values.lock().unwrap().insert(unsafe { attr_key(id) }, Attr::Binary(bytes));
+        kResultOk
+    }
+
+    unsafe fn getBinary(&self, id: IAttributeList_::AttrID, data: *mut *const c_void, size: *mut uint32) -> tresult {
+        match self.values.lock().unwrap().get(&unsafe { attr_key(id) }) {
+            Some(Attr::Binary(v)) => {
+                unsafe {
+                    *data = v.as_ptr() as *const c_void;
+                    *size = v.len() as uint32;
+                }
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+}
+
+struct Message {
+    id: Mutex<Option<CString>>,
+    attributes: ComWrapper<AttributeList>,
+}
+
+impl Class for Message {
+    type Interfaces = (IMessage,);
+}
+
+impl IMessageTrait for Message {
+    unsafe fn getMessageID(&self) -> FIDString {
+        self.id.lock().unwrap().as_ref().map_or(ptr::null(), |s| s.as_ptr())
+    }
+
+    unsafe fn setMessageID(&self, id: FIDString) {
+        *self.id.lock().unwrap() = (!id.is_null()).then(|| unsafe { CStr::from_ptr(id) }.to_owned());
+    }
+
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        self.attributes
+            .as_com_ref::<IAttributeList>()
+            .map_or(ptr::null_mut(), |r| r.as_ptr())
+    }
+}
+
+struct HostApp;
+
+impl Class for HostApp {
+    type Interfaces = (IHostApplication,);
+}
+
+impl IHostApplicationTrait for HostApp {
+    unsafe fn getName(&self, name: *mut String128) -> tresult {
+        unsafe { write_utf16("mms", &mut *name) };
+        kResultOk
+    }
+
+    unsafe fn createInstance(&self, cid: *mut TUID, iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
+        let (cid, iid) = unsafe { (guid(&*cid), guid(&*iid)) };
+        let created = if cid == IMessage::IID && iid == IMessage::IID {
+            ComWrapper::new(Message {
+                id: Mutex::new(None),
+                attributes: ComWrapper::new(AttributeList::default()),
+            })
+            .to_com_ptr::<IMessage>()
+            .map(|p| p.into_raw() as *mut c_void)
+        } else if cid == IAttributeList::IID && iid == IAttributeList::IID {
+            ComWrapper::new(AttributeList::default())
+                .to_com_ptr::<IAttributeList>()
+                .map(|p| p.into_raw() as *mut c_void)
+        } else {
+            None
+        };
+        match created {
+            Some(p) => {
+                unsafe { *obj = p };
+                kResultOk
+            }
+            None => {
+                unsafe { *obj = ptr::null_mut() };
+                kNoInterface
+            }
+        }
+    }
+}
+
+struct Handler {
+    events: Arc<Mutex<Vec<PluginEvent>>>,
+    waker: Waker,
+}
+
+impl Class for Handler {
+    type Interfaces = (IComponentHandler,);
+}
+
+impl IComponentHandlerTrait for Handler {
+    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
+        self.events.lock().unwrap().push(PluginEvent::Value { id, plain: value });
+        (self.waker)();
+        kResultOk
+    }
+
+    unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
+        if flags & (kParamValuesChanged | kReloadComponent) as int32 != 0 {
+            self.events.lock().unwrap().push(PluginEvent::Rescan);
+            (self.waker)();
+        }
+        kResultOk
+    }
+}
+
+struct Frame {
+    resize: Mutex<Option<(u32, u32)>>,
+    fds: Mutex<Vec<(ComPtr<IEventHandler>, i32)>>,
+    timers: Mutex<Vec<(ComPtr<ITimerHandler>, Duration, Instant)>>,
+    waker: Waker,
+}
+
+impl Class for Frame {
+    type Interfaces = (IPlugFrame, IRunLoop);
+}
+
+impl IPlugFrameTrait for Frame {
+    unsafe fn resizeView(&self, _view: *mut IPlugView, size: *mut ViewRect) -> tresult {
+        let Some(r) = (unsafe { size.as_ref() }) else { return kInvalidArgument };
+        *self.resize.lock().unwrap() = Some(((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32));
+        (self.waker)();
+        kResultOk
+    }
+}
+
+impl IRunLoopTrait for Frame {
+    unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: Linux::FileDescriptor) -> tresult {
+        let Some(h) = (unsafe { ComRef::from_raw(handler) }) else { return kInvalidArgument };
+        self.fds.lock().unwrap().push((h.to_com_ptr(), fd));
+        (self.waker)();
+        kResultOk
+    }
+
+    unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
+        self.fds.lock().unwrap().retain(|(h, _)| h.as_ptr() != handler);
+        kResultOk
+    }
+
+    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, ms: Linux::TimerInterval) -> tresult {
+        let Some(h) = (unsafe { ComRef::from_raw(handler) }) else { return kInvalidArgument };
+        let period = Duration::from_millis(ms.max(1));
+        self.timers.lock().unwrap().push((h.to_com_ptr(), period, Instant::now() + period));
+        (self.waker)();
+        kResultOk
+    }
+
+    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
+        self.timers.lock().unwrap().retain(|(h, _, _)| h.as_ptr() != handler);
+        kResultOk
+    }
+}
+
+struct Stream {
+    data: Mutex<(Vec<u8>, usize)>,
+}
+
+impl Class for Stream {
+    type Interfaces = (IBStream,);
+}
+
+impl Stream {
+    fn new(data: Vec<u8>) -> ComWrapper<Stream> {
+        ComWrapper::new(Stream {
+            data: Mutex::new((data, 0)),
+        })
+    }
+}
+
+impl IBStreamTrait for Stream {
+    unsafe fn read(&self, buffer: *mut c_void, n: int32, read: *mut int32) -> tresult {
+        let mut d = self.data.lock().unwrap();
+        let (data, pos) = &mut *d;
+        let count = (n.max(0) as usize).min(data.len().saturating_sub(*pos));
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr().add(*pos), buffer as *mut u8, count) };
+        *pos += count;
+        if !read.is_null() {
+            unsafe { *read = count as int32 };
+        }
+        kResultOk
+    }
+
+    unsafe fn write(&self, buffer: *mut c_void, n: int32, written: *mut int32) -> tresult {
+        let mut d = self.data.lock().unwrap();
+        let (data, pos) = &mut *d;
+        let bytes = unsafe { std::slice::from_raw_parts(buffer as *const u8, n.max(0) as usize) };
+        let end = *pos + bytes.len();
+        if data.len() < end {
+            data.resize(end, 0);
+        }
+        data[*pos..end].copy_from_slice(bytes);
+        *pos = end;
+        if !written.is_null() {
+            unsafe { *written = n };
+        }
+        kResultOk
+    }
+
+    unsafe fn seek(&self, offset: int64, mode: int32, result: *mut int64) -> tresult {
+        let mut d = self.data.lock().unwrap();
+        let (data, pos) = &mut *d;
+        let base = match mode as u32 {
+            IBStream_::IStreamSeekMode_::kIBSeekSet => 0,
+            IBStream_::IStreamSeekMode_::kIBSeekCur => *pos as i64,
+            _ => data.len() as i64,
+        };
+        *pos = (base + offset).clamp(0, data.len() as i64) as usize;
+        if !result.is_null() {
+            unsafe { *result = *pos as int64 };
+        }
+        kResultOk
+    }
+
+    unsafe fn tell(&self, out: *mut int64) -> tresult {
+        if !out.is_null() {
+            unsafe { *out = self.data.lock().unwrap().1 as int64 };
+        }
+        kResultOk
+    }
+}
+
+struct Queue {
+    id: Cell<ParamID>,
+    points: UnsafeCell<[(int32, ParamValue); 16]>,
+    len: Cell<usize>,
+}
+
+impl Class for Queue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for Queue {
+    unsafe fn getParameterId(&self) -> ParamID {
+        self.id.get()
+    }
+
+    unsafe fn getPointCount(&self) -> int32 {
+        self.len.get() as int32
+    }
+
+    unsafe fn getPoint(&self, index: int32, offset: *mut int32, value: *mut ParamValue) -> tresult {
+        if index < 0 || index as usize >= self.len.get() {
+            return kInvalidArgument;
+        }
+        let (o, v) = unsafe { (*self.points.get())[index as usize] };
+        unsafe {
+            *offset = o;
+            *value = v;
+        }
+        kResultOk
+    }
+
+    unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
+        let n = self.len.get();
+        if n >= 16 {
+            return kResultFalse;
+        }
+        unsafe { (*self.points.get())[n] = (offset, value) };
+        self.len.set(n + 1);
+        if !index.is_null() {
+            unsafe { *index = n as int32 };
+        }
+        kResultOk
+    }
+}
+
+struct Changes {
+    queues: Vec<ComWrapper<Queue>>,
+    used: Cell<usize>,
+}
+
+impl Class for Changes {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl Changes {
+    fn new(capacity: usize) -> ComWrapper<Changes> {
+        ComWrapper::new(Changes {
+            queues: (0..capacity)
+                .map(|_| {
+                    ComWrapper::new(Queue {
+                        id: Cell::new(0),
+                        points: UnsafeCell::new([(0, 0.0); 16]),
+                        len: Cell::new(0),
+                    })
+                })
+                .collect(),
+            used: Cell::new(0),
+        })
+    }
+
+    fn clear(&self) {
+        self.used.set(0);
+    }
+
+    fn queue_ptr(&self, index: usize) -> *mut IParamValueQueue {
+        self.queues[index]
+            .as_com_ref::<IParamValueQueue>()
+            .map_or(ptr::null_mut(), |r| r.as_ptr())
+    }
+}
+
+impl IParameterChangesTrait for Changes {
+    unsafe fn getParameterCount(&self) -> int32 {
+        self.used.get() as int32
+    }
+
+    unsafe fn getParameterData(&self, index: int32) -> *mut IParamValueQueue {
+        if index < 0 || index as usize >= self.used.get() {
+            return ptr::null_mut();
+        }
+        self.queue_ptr(index as usize)
+    }
+
+    unsafe fn addParameterData(&self, id: *const ParamID, index: *mut int32) -> *mut IParamValueQueue {
+        let id = unsafe { *id };
+        let used = self.used.get();
+        let slot = match self.queues[..used].iter().position(|q| q.id.get() == id) {
+            Some(i) => i,
+            None if used < self.queues.len() => {
+                let q = &self.queues[used];
+                q.id.set(id);
+                q.len.set(0);
+                self.used.set(used + 1);
+                used
+            }
+            None => return ptr::null_mut(),
+        };
+        if !index.is_null() {
+            unsafe { *index = slot as int32 };
+        }
+        self.queue_ptr(slot)
+    }
+}
+
+struct Events {
+    events: UnsafeCell<Vec<Event>>,
+}
+
+impl Class for Events {
+    type Interfaces = (IEventList,);
+}
+
+impl IEventListTrait for Events {
+    unsafe fn getEventCount(&self) -> int32 {
+        unsafe { (*self.events.get()).len() as int32 }
+    }
+
+    unsafe fn getEvent(&self, index: int32, e: *mut Event) -> tresult {
+        let events = unsafe { &*self.events.get() };
+        match events.get(index as usize) {
+            Some(ev) if index >= 0 => {
+                unsafe { *e = *ev };
+                kResultOk
+            }
+            _ => kInvalidArgument,
+        }
+    }
+
+    unsafe fn addEvent(&self, e: *mut Event) -> tresult {
+        let events = unsafe { &mut *self.events.get() };
+        if events.len() < events.capacity() {
+            events.push(unsafe { *e });
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+}
+
+struct Inner {
+    component: ComPtr<IComponent>,
+    processor: ComPtr<IAudioProcessor>,
+    controller: Option<ComPtr<IEditController>>,
+    separate: bool,
+    connections: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
+    active: AtomicBool,
+    _module: Arc<Module>,
+}
+
+unsafe impl Send for Inner {}
+unsafe impl Sync for Inner {}
+
+impl Inner {
+    fn deactivate(&self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            unsafe { self.component.setActive(0) };
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.deactivate();
+        unsafe {
+            if let Some((a, b)) = &self.connections {
+                a.disconnect(b.as_ptr());
+                b.disconnect(a.as_ptr());
+            }
+            if let Some(c) = &self.controller {
+                c.setComponentHandler(ptr::null_mut());
+                if self.separate {
+                    c.terminate();
+                }
+            }
+            self.component.terminate();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Loader {
+    modules: HashMap<PathBuf, Arc<Module>>,
+}
+
+impl Loader {
+    pub fn instantiate(&mut self, path: &Path, id: &str, waker: Waker) -> Result<Box<dyn Instance>, String> {
+        let module = match self.modules.get(path) {
+            Some(m) => m.clone(),
+            None => {
+                let m = Arc::new(load_module(path)?);
+                self.modules.insert(path.to_path_buf(), m.clone());
+                m
+            }
+        };
+        let cid = parse_tuid(id).ok_or("Invalid VST3 class id")?;
+        let host = ComWrapper::new(HostApp);
+        let host_unknown = host.as_com_ref::<IHostApplication>().unwrap().as_ptr() as *mut FUnknown;
+        unsafe {
+            let factory = module.factory.as_ref().ok_or("No factory")?;
+            let mut obj = ptr::null_mut();
+            if factory.createInstance(cid.as_ptr(), IComponent::IID.as_ptr() as *const c_char, &mut obj) != kResultOk {
+                return Err("Could not create VST3 component".into());
+            }
+            let component = ComPtr::<IComponent>::from_raw(obj as *mut IComponent).ok_or("Null component")?;
+            if component.initialize(host_unknown) != kResultOk {
+                return Err("VST3 component failed to initialize".into());
+            }
+            let processor = component
+                .cast::<IAudioProcessor>()
+                .ok_or("Component is not an audio processor")?;
+            let mut separate = false;
+            let controller = match component.cast::<IEditController>() {
+                Some(c) => Some(c),
+                None => {
+                    let mut ccid: TUID = [0; 16];
+                    let mut obj = ptr::null_mut();
+                    if component.getControllerClassId(&mut ccid) == kResultOk
+                        && factory.createInstance(ccid.as_ptr(), IEditController::IID.as_ptr() as *const c_char, &mut obj)
+                            == kResultOk
+                    {
+                        let c = ComPtr::<IEditController>::from_raw(obj as *mut IEditController);
+                        if let Some(c) = &c {
+                            c.initialize(host_unknown);
+                            separate = true;
+                        }
+                        c
+                    } else {
+                        None
+                    }
+                }
+            };
+            let connections = match (&controller, separate) {
+                (Some(c), true) => match (component.cast::<IConnectionPoint>(), c.cast::<IConnectionPoint>()) {
+                    (Some(a), Some(b)) => {
+                        a.connect(b.as_ptr());
+                        b.connect(a.as_ptr());
+                        Some((a, b))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let handler = ComWrapper::new(Handler {
+                events: events.clone(),
+                waker: waker.clone(),
+            });
+            if let Some(c) = &controller {
+                let state = Stream::new(Vec::new());
+                let stream = state.as_com_ref::<IBStream>().unwrap().as_ptr();
+                if component.getState(stream) == kResultOk {
+                    state.seek(0, IBStream_::IStreamSeekMode_::kIBSeekSet as int32, ptr::null_mut());
+                    c.setComponentState(stream);
+                }
+                c.setComponentHandler(handler.as_com_ref::<IComponentHandler>().unwrap().as_ptr());
+            }
+            let count = |media, dir| component.getBusCount(media, dir);
+            let bus_channels = |dir| -> Vec<u32> {
+                (0..count(kAudio as MediaType, dir as BusDirection))
+                    .map(|i| {
+                        let mut info: BusInfo = std::mem::zeroed();
+                        component.getBusInfo(kAudio as MediaType, dir as BusDirection, i, &mut info);
+                        info.channelCount.max(0) as u32
+                    })
+                    .collect()
+            };
+            let inputs = bus_channels(kInput);
+            let outputs = bus_channels(kOutput);
+            let event_inputs = count(kEvent as MediaType, kInput as BusDirection);
+            Ok(Box::new(Vst3Instance {
+                inner: Arc::new(Inner {
+                    component,
+                    processor,
+                    controller,
+                    separate,
+                    connections,
+                    active: AtomicBool::new(false),
+                    _module: module,
+                }),
+                _host: host,
+                _handler: handler,
+                events,
+                frame: ComWrapper::new(Frame {
+                    resize: Mutex::new(None),
+                    fds: Mutex::new(Vec::new()),
+                    timers: Mutex::new(Vec::new()),
+                    waker,
+                }),
+                view: None,
+                inputs,
+                outputs,
+                event_inputs,
+            }))
+        }
+    }
+}
+
+struct Vst3Instance {
+    inner: Arc<Inner>,
+    _host: ComWrapper<HostApp>,
+    _handler: ComWrapper<Handler>,
+    events: Arc<Mutex<Vec<PluginEvent>>>,
+    frame: ComWrapper<Frame>,
+    view: Option<ComPtr<IPlugView>>,
+    inputs: Vec<u32>,
+    outputs: Vec<u32>,
+    event_inputs: int32,
+}
+
+impl Instance for Vst3Instance {
+    fn params(&mut self) -> Vec<ParamInfo> {
+        let Some(c) = &self.inner.controller else { return Vec::new() };
+        let mut out = Vec::new();
+        unsafe {
+            for i in 0..c.getParameterCount() {
+                let mut info: ParameterInfo = std::mem::zeroed();
+                if c.getParameterInfo(i, &mut info) != kResultOk {
+                    continue;
+                }
+                let flags = info.flags as u32;
+                if flags & kCanAutomate as u32 == 0 || flags & (kIsHidden | kIsReadOnly) as u32 != 0 {
+                    continue;
+                }
+                out.push(ParamInfo {
+                    id: info.id,
+                    name: utf16(&info.title),
+                    min: 0.0,
+                    max: 1.0,
+                    default: info.defaultNormalizedValue,
+                    value: c.getParamNormalized(info.id),
+                });
+            }
+        }
+        out
+    }
+
+    fn processor(&mut self, sample_rate: f32, param_ids: Vec<u32>, send_initial: bool) -> Option<Box<dyn PluginProcessor>> {
+        let inner = &self.inner;
+        inner.deactivate();
+        unsafe {
+            let mut ins: Vec<SpeakerArrangement> = self.inputs.iter().map(|_| SpeakerArr::kStereo).collect();
+            let mut outs: Vec<SpeakerArrangement> = self.outputs.iter().map(|_| SpeakerArr::kStereo).collect();
+            inner.processor.setBusArrangements(ins.as_mut_ptr(), ins.len() as int32, outs.as_mut_ptr(), outs.len() as int32);
+            let c = &inner.component;
+            for (i, ch) in self.inputs.iter_mut().enumerate() {
+                let mut info: BusInfo = std::mem::zeroed();
+                c.getBusInfo(kAudio as MediaType, kInput as BusDirection, i as int32, &mut info);
+                *ch = info.channelCount.max(0) as u32;
+            }
+            for (i, ch) in self.outputs.iter_mut().enumerate() {
+                let mut info: BusInfo = std::mem::zeroed();
+                c.getBusInfo(kAudio as MediaType, kOutput as BusDirection, i as int32, &mut info);
+                *ch = info.channelCount.max(0) as u32;
+            }
+            if !self.inputs.is_empty() {
+                c.activateBus(kAudio as MediaType, kInput as BusDirection, 0, 1);
+            }
+            if !self.outputs.is_empty() {
+                c.activateBus(kAudio as MediaType, kOutput as BusDirection, 0, 1);
+            }
+            if self.event_inputs > 0 {
+                c.activateBus(kEvent as MediaType, kInput as BusDirection, 0, 1);
+            }
+            let mut setup = ProcessSetup {
+                processMode: kRealtime as int32,
+                symbolicSampleSize: kSample32 as int32,
+                maxSamplesPerBlock: SLICE as int32,
+                sampleRate: sample_rate as f64,
+            };
+            if inner.processor.setupProcessing(&mut setup) != kResultOk {
+                return None;
+            }
+            if c.setActive(1) != kResultOk {
+                return None;
+            }
+        }
+        inner.active.store(true, Ordering::Release);
+        Some(Box::new(Vst3Processor::new(
+            inner.clone(),
+            &self.inputs,
+            &self.outputs,
+            param_ids,
+            send_initial,
+            sample_rate,
+        )))
+    }
+
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        unsafe {
+            let component = Stream::new(Vec::new());
+            if self.inner.component.getState(component.as_com_ref::<IBStream>()?.as_ptr()) != kResultOk {
+                return None;
+            }
+            let controller = Stream::new(Vec::new());
+            if let Some(c) = &self.inner.controller {
+                c.getState(controller.as_com_ref::<IBStream>()?.as_ptr());
+            }
+            let a = std::mem::take(&mut component.data.lock().unwrap().0);
+            let b = std::mem::take(&mut controller.data.lock().unwrap().0);
+            let mut out = Vec::with_capacity(a.len() + b.len() + 16);
+            out.extend_from_slice(&(a.len() as u64).to_le_bytes());
+            out.extend_from_slice(&a);
+            out.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            out.extend_from_slice(&b);
+            Some(out)
+        }
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        let take = |pos: &mut usize| -> Option<Vec<u8>> {
+            let len = u64::from_le_bytes(data.get(*pos..*pos + 8)?.try_into().ok()?) as usize;
+            *pos += 8;
+            let chunk = data.get(*pos..*pos + len)?.to_vec();
+            *pos += len;
+            Some(chunk)
+        };
+        let mut pos = 0;
+        let (Some(a), b) = (take(&mut pos), take(&mut pos)) else { return false };
+        unsafe {
+            let component = Stream::new(a.clone());
+            let Some(stream) = component.as_com_ref::<IBStream>() else { return false };
+            if self.inner.component.setState(stream.as_ptr()) != kResultOk {
+                return false;
+            }
+            if let Some(c) = &self.inner.controller {
+                let sync = Stream::new(a);
+                if let Some(s) = sync.as_com_ref::<IBStream>() {
+                    c.setComponentState(s.as_ptr());
+                }
+                if let Some(b) = b.filter(|b| !b.is_empty()) {
+                    let ctrl = Stream::new(b);
+                    if let Some(s) = ctrl.as_com_ref::<IBStream>() {
+                        c.setState(s.as_ptr());
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn has_editor(&mut self) -> bool {
+        self.inner.controller.is_some()
+    }
+
+    fn open_editor(&mut self, x11: &X11, title: &str) -> Result<Editor, String> {
+        let c = self.inner.controller.as_ref().ok_or("Plugin has no editor")?;
+        unsafe {
+            let raw = c.createView(c"editor".as_ptr());
+            let view = ComPtr::<IPlugView>::from_raw(raw).ok_or("Plugin has no editor")?;
+            if view.isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) != kResultOk {
+                return Err("Editor does not support X11".into());
+            }
+            view.setFrame(self.frame.as_com_ref::<IPlugFrame>().unwrap().as_ptr());
+            let mut rect: ViewRect = std::mem::zeroed();
+            view.getSize(&mut rect);
+            let (w, h) = ((rect.right - rect.left).max(64) as u32, (rect.bottom - rect.top).max(64) as u32);
+            let resizable = view.canResize() == kResultTrue;
+            let window = x11.create(title, w, h, resizable)?;
+            if view.attached(window as usize as *mut c_void, kPlatformTypeX11EmbedWindowID) != kResultOk {
+                view.setFrame(ptr::null_mut());
+                x11.destroy(window);
+                return Err("Editor failed to attach".into());
+            }
+            self.view = Some(view);
+            Ok(Editor { window, resizable })
+        }
+    }
+
+    fn close_editor(&mut self) {
+        if let Some(view) = self.view.take() {
+            unsafe {
+                view.removed();
+                view.setFrame(ptr::null_mut());
+            }
+        }
+    }
+
+    fn editor_resized(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        let view = self.view.as_ref()?;
+        unsafe {
+            if view.canResize() != kResultTrue {
+                return None;
+            }
+            let mut rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: width as int32,
+                bottom: height as int32,
+            };
+            view.checkSizeConstraint(&mut rect);
+            view.onSize(&mut rect);
+            Some(((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32))
+        }
+    }
+
+    fn take_resize(&mut self) -> Option<(u32, u32)> {
+        let (w, h) = self.frame.resize.lock().unwrap().take()?;
+        if let Some(view) = &self.view {
+            let mut rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: w as int32,
+                bottom: h as int32,
+            };
+            unsafe { view.onSize(&mut rect) };
+        }
+        Some((w, h))
+    }
+
+    fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
+        events.append(&mut self.events.lock().unwrap());
+        let fds: Vec<(ComPtr<IEventHandler>, i32)> = self.frame.fds.lock().unwrap().clone();
+        if !fds.is_empty() {
+            let mut polls: Vec<libc::pollfd> = fds
+                .iter()
+                .map(|(_, fd)| libc::pollfd {
+                    fd: *fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            if unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, 0) } > 0 {
+                for ((handler, fd), p) in fds.iter().zip(&polls) {
+                    if p.revents != 0 {
+                        unsafe { handler.onFDIsSet(*fd) };
+                    }
+                }
+            }
+        }
+        let now = Instant::now();
+        let due: Vec<ComPtr<ITimerHandler>> = {
+            let mut timers = self.frame.timers.lock().unwrap();
+            timers
+                .iter_mut()
+                .filter(|(_, _, next)| *next <= now)
+                .map(|(h, period, next)| {
+                    *next = now + *period;
+                    h.clone()
+                })
+                .collect()
+        };
+        for h in due {
+            unsafe { h.onTimer() };
+        }
+        let mut wait = self
+            .frame
+            .timers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, _, next)| next.saturating_duration_since(now))
+            .min();
+        if !self.frame.fds.lock().unwrap().is_empty() || self.view.is_some() {
+            wait = Some(wait.map_or(Duration::from_millis(10), |w| w.min(Duration::from_millis(10))));
+        }
+        wait
+    }
+
+    fn set_param(&mut self, id: u32, plain: f64) {
+        if let Some(c) = &self.inner.controller {
+            unsafe { c.setParamNormalized(id, plain) };
+        }
+    }
+}
+
+impl Drop for Vst3Instance {
+    fn drop(&mut self) {
+        self.close_editor();
+    }
+}
+
+struct Vst3Processor {
+    inner: Arc<Inner>,
+    started: bool,
+    notes: NoteTracker,
+    params: ParamTracker,
+    events: ComWrapper<Events>,
+    changes: ComWrapper<Changes>,
+    out_changes: ComWrapper<Changes>,
+    inputs: Vec<Port>,
+    outputs: Vec<Port>,
+    in_buses: Vec<AudioBusBuffers>,
+    out_buses: Vec<AudioBusBuffers>,
+    sample_rate: f64,
+}
+
+unsafe impl Send for Vst3Processor {}
+
+fn bus(port: &mut Port) -> AudioBusBuffers {
+    AudioBusBuffers {
+        numChannels: port.pointers.len() as int32,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: port.pointers.as_mut_ptr(),
+        },
+    }
+}
+
+impl Vst3Processor {
+    fn new(inner: Arc<Inner>, inputs: &[u32], outputs: &[u32], param_ids: Vec<u32>, send_initial: bool, sample_rate: f32) -> Self {
+        let mut inputs: Vec<Port> = inputs.iter().map(|c| Port::new(*c)).collect();
+        let mut outputs: Vec<Port> = outputs.iter().map(|c| Port::new(*c)).collect();
+        let in_buses = inputs.iter_mut().map(bus).collect();
+        let out_buses = outputs.iter_mut().map(bus).collect();
+        Self {
+            inner,
+            started: false,
+            notes: NoteTracker::default(),
+            params: ParamTracker::new(param_ids, send_initial),
+            events: ComWrapper::new(Events {
+                events: UnsafeCell::new(Vec::with_capacity(512)),
+            }),
+            changes: Changes::new(1024),
+            out_changes: Changes::new(64),
+            inputs,
+            outputs,
+            in_buses,
+            out_buses,
+            sample_rate: sample_rate as f64,
+        }
+    }
+}
+
+impl PluginProcessor for Vst3Processor {
+    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block) {
+        let processor = &self.inner.processor;
+        if !self.started {
+            unsafe { processor.setProcessing(1) };
+            self.started = true;
+        }
+        unsafe { (*self.events.events.get()).clear() };
+        let events = &self.events;
+        let push = |on: bool, p: u8, v: f32| {
+            let list = unsafe { &mut *events.events.get() };
+            if list.len() < list.capacity() {
+                let mut e: Event = unsafe { std::mem::zeroed() };
+                e.r#type = if on { kNoteOnEvent } else { kNoteOffEvent } as uint16;
+                if on {
+                    e.__field0.noteOn = NoteOnEvent {
+                        channel: 0,
+                        pitch: p as int16,
+                        tuning: 0.0,
+                        velocity: v,
+                        length: 0,
+                        noteId: -1,
+                    };
+                } else {
+                    e.__field0.noteOff = NoteOffEvent {
+                        channel: 0,
+                        pitch: p as int16,
+                        velocity: 0.0,
+                        noteId: -1,
+                        tuning: 0.0,
+                    };
+                }
+                list.push(e);
+            }
+        };
+        self.notes.offs(ctx.beat, |p| push(false, p, 0.0));
+        self.notes.ons(notes, |p| push(false, p, 0.0), |p, v| push(true, p, v));
+
+        self.changes.clear();
+        let changes = &self.changes;
+        self.params.changes(params, ctx.frame, |id, value| unsafe {
+            let mut index = 0;
+            if !changes.addParameterData(&id, &mut index).is_null() {
+                let q = &changes.queues[index as usize];
+                q.len.set(0);
+                q.addPoint(0, value, ptr::null_mut());
+            }
+        });
+        self.out_changes.clear();
+
+        super::fill_inputs(&mut self.inputs, buf, ctx.len);
+        let mut context: ProcessContext = unsafe { std::mem::zeroed() };
+        context.state = (kTempoValid | kProjectTimeMusicValid | kTimeSigValid) as uint32
+            | if ctx.playing { kPlaying as uint32 } else { 0 };
+        context.sampleRate = self.sample_rate;
+        context.projectTimeSamples = ctx.frame as i64;
+        context.continousTimeSamples = ctx.frame as i64;
+        context.projectTimeMusic = ctx.beat;
+        context.tempo = ctx.tempo;
+        context.timeSigNumerator = 4;
+        context.timeSigDenominator = 4;
+
+        let mut data = ProcessData {
+            processMode: kRealtime as int32,
+            symbolicSampleSize: kSample32 as int32,
+            numSamples: ctx.len as int32,
+            numInputs: self.in_buses.len() as int32,
+            numOutputs: self.out_buses.len() as int32,
+            inputs: self.in_buses.as_mut_ptr(),
+            outputs: self.out_buses.as_mut_ptr(),
+            inputParameterChanges: self.changes.as_com_ref::<IParameterChanges>().map_or(ptr::null_mut(), |r| r.as_ptr()),
+            outputParameterChanges: self
+                .out_changes
+                .as_com_ref::<IParameterChanges>()
+                .map_or(ptr::null_mut(), |r| r.as_ptr()),
+            inputEvents: self.events.as_com_ref::<IEventList>().map_or(ptr::null_mut(), |r| r.as_ptr()),
+            outputEvents: ptr::null_mut(),
+            processContext: &mut context,
+        };
+        let result = unsafe { processor.process(&mut data) };
+        if result == kResultOk {
+            super::take_outputs(&self.outputs, self.inputs.is_empty(), buf, ctx.len);
+        }
+    }
+
+    fn release_all(&mut self) {
+        self.notes.release_all();
+    }
+
+    fn stop(&mut self) {
+        if std::mem::take(&mut self.started) {
+            unsafe { self.inner.processor.setProcessing(0) };
+        }
+    }
+}
+
+impl Drop for Vst3Processor {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

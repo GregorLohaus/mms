@@ -9,7 +9,9 @@ use super::automation::lane_editor;
 use super::axis::{self, TimeAxis};
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
-use crate::session::{Focus, Session};
+use crate::media_cache::Peaks;
+use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool};
+use crate::media_cache::MediaCache;
 
 const HEADER_W: f32 = 210.0;
 const RULER_H: f32 = 26.0;
@@ -46,6 +48,11 @@ enum Drag {
     Loop {
         anchor: f64,
     },
+    Time {
+        anchor: f64,
+        anchor_y: f32,
+    },
+    Erase,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +88,7 @@ pub struct Arranger {
     drag: Drag,
     context: Option<ContextTarget>,
     pub content_rect: Rect,
+    new_track_hint: bool,
 }
 
 impl Default for Arranger {
@@ -91,6 +99,7 @@ impl Default for Arranger {
             drag: Drag::None,
             context: None,
             content_rect: Rect::NOTHING,
+            new_track_hint: false,
         }
     }
 }
@@ -102,7 +111,19 @@ fn clip_rect(axis: &TimeAxis, row: Rect, clip: &Clip) -> Rect {
     )
 }
 
-pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, selected: bool) {
+pub struct Filmstrip<'a> {
+    pub frames: &'a [egui::TextureId],
+    pub interval: f64,
+    pub aspect: f32,
+    pub seconds_per_beat: f64,
+}
+
+pub struct Waveform<'a> {
+    pub peaks: &'a Peaks,
+    pub seconds_per_beat: f64,
+}
+
+pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect.expand(1.0)));
     let body = theme::clip_body(clip.color, selected, clip.muted);
     painter.rect_filled(rect, 3.0, body);
@@ -167,20 +188,40 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
                     );
                 }
             }
-            ClipContent::Audio(media) => {
-                painter.line_segment(
-                    [
-                        pos2(content.left(), content.center().y),
-                        pos2(content.right(), content.center().y),
-                    ],
-                    Stroke::new(1.0, ink.gamma_multiply(0.6)),
-                );
-                media_label(&painter, content, media.path.as_deref(), ink);
-            }
+            ClipContent::Audio(media) => match wave {
+                Some(w) => {
+                    let t0 = clip.offset * w.seconds_per_beat;
+                    let t1 = (clip.offset + clip.length) * w.seconds_per_beat;
+                    super::preview::paint_waveform(&painter, content, w.peaks, t0, t1, ink);
+                }
+                None => {
+                    painter.line_segment(
+                        [
+                            pos2(content.left(), content.center().y),
+                            pos2(content.right(), content.center().y),
+                        ],
+                        Stroke::new(1.0, ink.gamma_multiply(0.6)),
+                    );
+                    media_label(&painter, content, media.path.as_deref(), ink);
+                }
+            },
             ClipContent::Video(media) => {
-                let frame_w = (content.height() * 16.0 / 9.0).max(8.0);
+                let frame_w = (content.height() * film.as_ref().map_or(16.0 / 9.0, |f| f.aspect)).max(8.0);
                 let mut x = content.left();
                 let mut alt = false;
+                if let Some(film) = film.as_ref().filter(|f| !f.frames.is_empty()) {
+                    let visible = painter.clip_rect();
+                    while x < content.right() {
+                        let f = Rect::from_min_max(pos2(x, content.top() + 1.0), pos2(x + frame_w, content.bottom() - 1.0));
+                        if f.right() >= visible.left() && f.left() <= visible.right() {
+                            let beat = axis.beat(x) - clip.start + clip.offset;
+                            let index = ((beat * film.seconds_per_beat / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
+                            painter.image(film.frames[index], f, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(if clip.muted { 90 } else { 235 }));
+                        }
+                        x += frame_w;
+                    }
+                    x = content.right();
+                }
                 while x < content.right() {
                     let f = Rect::from_min_max(
                         pos2(x + 1.0, content.top() + 3.0),
@@ -269,7 +310,7 @@ impl Arranger {
         })
     }
 
-    pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
+    pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let ruler = Rect::from_min_max(pos2(full.left() + HEADER_W, full.top()), pos2(full.right(), full.top() + RULER_H));
@@ -292,7 +333,7 @@ impl Arranger {
         let bypass = ui.input(|i| i.modifiers.alt);
 
         self.ruler(ui, ruler, project, session, bypass);
-        self.content(ui, content, &rows, project, session, bypass);
+        self.content(ui, content, &rows, project, session, bypass, video);
         self.lanes(ui, content, &rows, project, session);
         self.headers(ui, headers, &rows, project, session);
 
@@ -311,6 +352,8 @@ impl Arranger {
         axis::draw_playhead(&painter, content, &self.axis, session.transport.playhead);
         axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead);
         painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0, theme::SEPARATOR));
+
+        self.dropped_files(ui, content, &rows, project, session, video);
 
         if session.focus == Focus::Arranger && !ui.ctx().wants_keyboard_input() {
             self.keys(ui, project, session);
@@ -359,7 +402,8 @@ impl Arranger {
         }
     }
 
-    fn content(&mut self, ui: &mut Ui, rect: Rect, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn content(&mut self, ui: &mut Ui, rect: Rect, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool, video: &mut MediaCache) {
         let response = ui.interact(rect, ui.id().with("content"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::BG);
@@ -394,7 +438,12 @@ impl Arranger {
             session.focus = Focus::Arranger;
         }
 
-        if response.drag_started_by(egui::PointerButton::Primary)
+        if session.tool != Tool::Pointer {
+            self.tool_input(ui, &response, rows, project, session, bypass);
+        }
+
+        if session.tool == Tool::Pointer
+            && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let shift = ui.input(|i| i.modifiers.shift);
@@ -425,6 +474,10 @@ impl Arranger {
                                     project.locate_clip(*id).map(|(t, c)| (*id, t, project.tracks[t].clips[c].start))
                                 })
                                 .collect();
+                            egui::DragAndDrop::set_payload(
+                                ui.ctx(),
+                                ClipDrag(session.selection.clips.iter().copied().collect()),
+                            );
                             Drag::Move {
                                 anchor_beat: self.axis.beat(origin.x),
                                 anchor_track: Self::track_at_clamped(rows, origin.y),
@@ -450,7 +503,17 @@ impl Arranger {
         {
             let snap = session.snap;
             match &self.drag {
+                Drag::Move { items, .. } if !rect.contains(pos) => {
+                    for (id, track, start) in items {
+                        project.move_clip_to_track(*id, *track);
+                        if let Some(clip) = project.clip_mut(*id) {
+                            clip.start = *start;
+                        }
+                    }
+                    self.new_track_hint = false;
+                }
                 Drag::Move { anchor_beat, anchor_track, primary, items } => {
+                    self.new_track_hint = rows.last().is_some_and(|r| pos.y > r.rect().bottom());
                     let primary_start = items.iter().find(|i| i.0 == *primary).map_or(0.0, |i| i.2);
                     let min_start = items.iter().map(|i| i.2).fold(f64::MAX, f64::min);
                     let target = snap.apply(primary_start + self.axis.beat(pos.x) - anchor_beat, bypass);
@@ -502,14 +565,96 @@ impl Arranger {
                     }
                     session.selection.clips = selected;
                 }
+                Drag::Time { anchor, anchor_y } => {
+                    let beat = snap.apply(self.axis.beat(pos.x), bypass).max(0.0);
+                    let (start, end) = if beat >= *anchor { (*anchor, beat) } else { (beat, *anchor) };
+                    let (top, bottom) = (anchor_y.min(pos.y), anchor_y.max(pos.y));
+                    session.selection.time_tracks = rows
+                        .iter()
+                        .filter(|r| r.rect().bottom() > top && r.rect().top() < bottom)
+                        .map(|r| project.tracks[r.track()].id)
+                        .collect();
+                    session.selection.time = (end - start > 1e-9).then_some(TimeSelection { start, end });
+                    ui.ctx().set_cursor_icon(CursorIcon::Text);
+                }
+                Drag::Erase => {
+                    if let Some((id, _)) = self.hit_clip(project, rows, pos) {
+                        project.remove_clips(&[id]);
+                        session.selection.prune(project);
+                        session.action_label = Some("Erase Clips".into());
+                    }
+                }
                 _ => {}
             }
         }
         if response.drag_stopped() {
+            if let Drag::Move { items, .. } = &self.drag
+                && self.new_track_hint
+                && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| rect.contains(p))
+            {
+                let lo = items.iter().map(|i| i.1).min().unwrap_or(0);
+                let hi = items.iter().map(|i| i.1).max().unwrap_or(0);
+                let base = project.tracks.len();
+                for k in 0..=(hi - lo) {
+                    let n = project.tracks.len() + 1;
+                    let name = items
+                        .iter()
+                        .find(|i| i.1 == lo + k)
+                        .and_then(|i| project.clip(i.0))
+                        .map_or(format!("Track {n}"), |c| c.name.clone());
+                    project.add_track(name);
+                }
+                for (id, track, _) in items {
+                    project.move_clip_to_track(*id, base + (track - lo));
+                }
+                session.selection.track = project.tracks.get(base).map(|t| t.id);
+                session.action_label = Some("Move to New Track".into());
+            }
+            self.new_track_hint = false;
             self.drag = Drag::None;
         }
 
-        if response.clicked()
+        let latest = ui.input(|i| i.pointer.latest_pos());
+        if response.dnd_hover_payload::<FileDrag>().is_some()
+            && let Some(pos) = latest
+        {
+            let beat = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+            let row = Self::row_at(rows, pos.y).map(|r| {
+                let t = r.track();
+                rows.iter().find(|x| matches!(x, Row::Track { index, .. } if *index == t)).map_or(r.rect(), |x| x.rect())
+            });
+            let target = row.unwrap_or_else(|| {
+                let top = rows.last().map_or(rect.top(), |r| r.rect().bottom());
+                Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 64.0))
+            });
+            painter.rect_filled(target, 0.0, theme::ACCENT.gamma_multiply(0.08));
+            let ghost = Rect::from_min_max(
+                pos2(self.axis.x(beat), target.top() + 2.0),
+                pos2(self.axis.x(beat + project.beats_per_bar as f64), target.bottom() - 2.0),
+            );
+            painter.rect_stroke(ghost, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            if row.is_none() {
+                painter.text(target.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::ACCENT);
+            }
+        }
+        if let Some(file) = response.dnd_release_payload::<FileDrag>()
+            && let Some(pos) = latest
+        {
+            let beat = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+            let track = Self::row_at(rows, pos.y).map(|r| r.track());
+            match super::media::import_file(project, video, track, beat, &file.0) {
+                Ok(id) => {
+                    session.selection.select_clip(id, false);
+                    session.selection.track = project.clip_track(id).map(|t| t.id);
+                    let name = file.0.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                    session.action_label = Some(format!("Import {name}"));
+                }
+                Err(e) => session.status = Some((e, std::time::Instant::now())),
+            }
+        }
+
+        if session.tool == Tool::Pointer
+            && response.clicked()
             && let Some(pos) = pointer
         {
             let shift = ui.input(|i| i.modifiers.shift);
@@ -530,7 +675,8 @@ impl Arranger {
             }
         }
 
-        if response.double_clicked()
+        if session.tool == Tool::Pointer
+            && response.double_clicked()
             && let Some(pos) = pointer
         {
             match self.hit_clip(project, rows, pos) {
@@ -570,7 +716,7 @@ impl Arranger {
                 },
             });
         }
-        response.context_menu(|ui| self.context_menu(ui, project, session));
+        response.context_menu(|ui| self.context_menu(ui, project, session, video));
 
         if matches!(self.drag, Drag::None)
             && let Some(pos) = response.hover_pos()
@@ -588,7 +734,25 @@ impl Arranger {
                 for clip in &project.tracks[*index].clips {
                     let cr = clip_rect(&self.axis, *r, clip);
                     if cr.intersects(rect) {
-                        paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id));
+                        let strip = match &clip.content {
+                            ClipContent::Video(m) => m.path.as_deref().and_then(|p| video.thumbnails(ui.ctx(), p)),
+                            _ => None,
+                        };
+                        let film = strip.as_ref().map(|(frames, interval, aspect)| Filmstrip {
+                            frames,
+                            interval: *interval,
+                            aspect: *aspect,
+                            seconds_per_beat: 60.0 / project.tempo,
+                        });
+                        let peaks = match &clip.content {
+                            ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.peaks(p)),
+                            _ => None,
+                        };
+                        let wave = peaks.as_deref().map(|peaks| Waveform {
+                            peaks,
+                            seconds_per_beat: 60.0 / project.tempo,
+                        });
+                        paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id), film, wave);
                     }
                 }
             }
@@ -601,9 +765,131 @@ impl Arranger {
             painter.rect_filled(area, 0.0, theme::SELECT.gamma_multiply(0.06));
             painter.rect_stroke(area, 0.0, Stroke::new(1.0, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
         }
+
+        if self.new_track_hint {
+            let top = rows.last().map_or(rect.top(), |r| r.rect().bottom());
+            let hint = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 64.0));
+            painter.rect_filled(hint, 0.0, theme::ACCENT.gamma_multiply(0.08));
+            painter.text(hint.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::ACCENT);
+        }
+
+        if let Some(time) = session.selection.time {
+            let (x0, x1) = (self.axis.x(time.start), self.axis.x(time.end));
+            for row in rows {
+                if let Row::Track { index, rect: r } = row
+                    && session.selection.time_tracks.contains(&project.tracks[*index].id)
+                {
+                    let band = Rect::from_x_y_ranges(x0..=x1, r.y_range());
+                    painter.rect_filled(band, 0.0, theme::SELECT.gamma_multiply(0.12));
+                }
+            }
+            for x in [x0, x1] {
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, theme::SELECT.gamma_multiply(0.6)));
+            }
+        }
+
+        if let Some(pos) = response.hover_pos() {
+            match session.tool {
+                Tool::Slice => {
+                    ui.ctx().set_cursor_icon(CursorIcon::Cell);
+                    if let Some(Row::Track { rect: r, .. }) = Self::row_at(rows, pos.y)
+                        && self.hit_clip(project, rows, pos).is_some()
+                    {
+                        let x = self.axis.x(session.snap.apply(self.axis.beat(pos.x), bypass));
+                        painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.5, theme::SELECT));
+                    }
+                }
+                Tool::Time if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Text),
+                Tool::Pen if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Alias),
+                Tool::Erase => ui.ctx().set_cursor_icon(CursorIcon::NoDrop),
+                _ => {}
+            }
+        }
     }
 
-    fn context_menu(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
+    fn tool_input(&mut self, ui: &mut Ui, response: &egui::Response, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool) {
+        let snap = session.snap;
+        let shift = ui.input(|i| i.modifiers.shift);
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            let beat = self.axis.beat(origin.x);
+            match session.tool {
+                Tool::Time => {
+                    self.drag = Drag::Time {
+                        anchor: snap.apply(beat, bypass).max(0.0),
+                        anchor_y: origin.y,
+                    };
+                }
+                Tool::Pen => {
+                    if self.hit_clip(project, rows, origin).is_none()
+                        && let Some(Row::Track { index, .. }) = Self::row_at(rows, origin.y)
+                    {
+                        let start = snap.floor(beat, bypass).max(0.0);
+                        let length = snap.min_length();
+                        let clip = project.new_clip(ClipKind::Midi, start, length);
+                        let id = clip.id;
+                        project.tracks[index].clips.push(clip);
+                        session.selection.select_clip(id, false);
+                        session.selection.track = Some(project.tracks[index].id);
+                        session.action_label = Some("Draw Clip".into());
+                        self.drag = Drag::Resize { clip: id, edge: Edge::Right, start, length, offset: 0.0 };
+                    }
+                }
+                Tool::Erase => {
+                    self.drag = Drag::Erase;
+                    if let Some((id, _)) = self.hit_clip(project, rows, origin) {
+                        project.remove_clips(&[id]);
+                        session.selection.prune(project);
+                        session.action_label = Some("Erase Clips".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let beat = self.axis.beat(pos.x);
+            let hit = self.hit_clip(project, rows, pos);
+            match session.tool {
+                Tool::Time => {
+                    session.selection.time = None;
+                    session.transport.seek(snap.apply(beat, bypass).max(0.0));
+                }
+                Tool::Pen => match hit {
+                    Some((id, _)) => session.selection.select_clip(id, shift),
+                    None => {
+                        if let Some(Row::Track { index, .. }) = Self::row_at(rows, pos.y) {
+                            let start = snap.floor(beat, bypass).max(0.0);
+                            let clip = project.new_clip(ClipKind::Midi, start, project.beats_per_bar as f64);
+                            let id = clip.id;
+                            project.tracks[index].clips.push(clip);
+                            session.selection.select_clip(id, false);
+                            session.selection.track = Some(project.tracks[index].id);
+                            session.action_label = Some("Draw Clip".into());
+                        }
+                    }
+                },
+                Tool::Erase => {
+                    if let Some((id, _)) = hit {
+                        project.remove_clips(&[id]);
+                        session.selection.prune(project);
+                        session.action_label = Some("Erase Clip".into());
+                    }
+                }
+                Tool::Slice => {
+                    let at = snap.apply(beat, bypass);
+                    if let Some(label) = crate::ops::slice(project, &mut session.selection, hit.map(|h| h.0), at, shift) {
+                        session.action_label = Some(label.into());
+                    }
+                }
+                Tool::Pointer => {}
+            }
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
         match self.context {
             Some(ContextTarget::Clip(id)) => {
                 let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
@@ -640,6 +926,22 @@ impl Arranger {
                             session.selection.select_clip(id, false);
                             session.open_clip(project, id);
                             ui.close();
+                        }
+                    }
+                    ui.separator();
+                    for kind in [ClipKind::Video, ClipKind::Audio] {
+                        if ui.button(format!("Import {}…", kind.label())).clicked() {
+                            ui.close();
+                            if let Some(path) = super::media::pick(kind)
+                                && let Some(clip) = project.media_clip(&path, beat, project.beats_per_bar as f64 * 4.0)
+                            {
+                                let id = clip.id;
+                                project.tracks[track].clips.push(clip);
+                                super::media::fit_length(project, id, video);
+                                session.action_label = Some(format!("Import {}", kind.label()));
+                                session.selection.select_clip(id, false);
+                                session.open_clip(project, id);
+                            }
                         }
                     }
                     ui.separator();
@@ -766,6 +1068,8 @@ impl Arranger {
                         );
                     }
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+                    let peak = session.meters.get(&track.id).copied().unwrap_or_default();
+                    widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
                     let chips = Rect::from_min_size(pos2(rect.right() - 92.0, rect.top() + 4.0), vec2(88.0, 18.0));
                     if chips.intersects(area) {
                         let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -830,17 +1134,86 @@ impl Arranger {
         ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn dropped_files(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session, video: &mut MediaCache) {
+        let (hovering, dropped, pos) = ui.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
+                i.pointer.latest_pos(),
+            )
+        });
+        let Some(pos) = pos.filter(|p| content.contains(*p)) else { return };
+        let track = Self::row_at(rows, pos.y).map(|r| r.track());
+        if hovering {
+            let r = match track {
+                Some(t) => rows.iter().find(|r| matches!(r, Row::Track { index, .. } if *index == t)).map(|r| r.rect()),
+                None => None,
+            };
+            if let Some(r) = r {
+                ui.painter_at(content).rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.12));
+            }
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        let mut start = session.snap.floor(self.axis.beat(pos.x), false).max(0.0);
+        let mut track = track;
+        session.selection.clips.clear();
+        for path in dropped {
+            match super::media::import_file(project, video, track, start, &path) {
+                Ok(id) => {
+                    session.selection.clips.insert(id);
+                    track = project.clip_track(id).and_then(|t| project.track_index(t.id));
+                    start = project.clip(id).map_or(start, |c| c.end());
+                }
+                Err(e) => session.status = Some((e, std::time::Instant::now())),
+            }
+        }
+        session.selection.track = track.map(|t| project.tracks[t].id);
+        session.action_label = Some("Import Media".into());
+    }
+
     fn keys(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
         let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
-        let (delete, duplicate, all, escape, mute) = ui.input_mut(|i| {
+        let (delete, duplicate, all, escape, mute, split, loop_range) = ui.input_mut(|i| {
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
                 i.consume_key(egui::Modifiers::COMMAND, Key::D),
                 i.consume_key(egui::Modifiers::COMMAND, Key::A),
                 i.key_pressed(Key::Escape),
                 i.modifiers.is_none() && i.key_pressed(Key::M),
+                i.consume_key(egui::Modifiers::COMMAND, Key::E),
+                i.consume_key(egui::Modifiers::COMMAND, Key::L),
             )
         });
+        if let Some(time) = session.selection.time {
+            let label = if delete {
+                crate::ops::delete_time(project, &mut session.selection)
+            } else if duplicate {
+                crate::ops::duplicate_time(project, &mut session.selection)
+            } else if split {
+                crate::ops::split_time(project, &mut session.selection)
+            } else {
+                None
+            };
+            if let Some(label) = label {
+                session.action_label = Some(label.into());
+            }
+            if loop_range {
+                project.loop_range = (time.start, time.end);
+                session.transport.looping = true;
+            }
+            if escape {
+                session.selection.time = None;
+            }
+            return;
+        }
+        if split
+            && let Some(label) = crate::ops::split_at_playhead(project, &mut session.selection, session.transport.playhead)
+        {
+            session.action_label = Some(label.into());
+        }
         if delete && !ids.is_empty() {
             project.remove_clips(&ids);
             session.selection.prune(project);

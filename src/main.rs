@@ -1,10 +1,25 @@
 mod app;
+mod audio;
+mod control;
+mod export;
+mod file;
 mod history;
+mod midi_file;
 mod model;
+mod ops;
+mod plugin;
 mod session;
 mod ui;
+mod media_cache;
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(control::SUBCOMMAND) {
+        std::process::exit(control::run_client(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some(plugin::scan::SUBCOMMAND) {
+        std::process::exit(plugin::scan::run_subcommand(&args[2..]));
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("mms")
@@ -12,5 +27,10 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
-    eframe::run_native("mms", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    eframe::run_native(
+        "mms",
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, path)))),
+    )
 }

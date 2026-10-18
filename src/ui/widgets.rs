@@ -119,6 +119,38 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     response.on_hover_text(param.format(shown))
 }
 
+pub fn meter_level(peak: f32) -> f32 {
+    if peak <= 1e-4 {
+        return 0.0;
+    }
+    ((20.0 * peak.log10() + 60.0) / 66.0).clamp(0.0, 1.0)
+}
+
+pub fn paint_meter(painter: &egui::Painter, rect: Rect, peak: [f32; 2]) {
+    painter.rect_filled(rect, 1.0, theme::PANEL_DARK);
+    let gap = 1.0;
+    let w = (rect.width() - gap) / 2.0;
+    for (ch, level) in peak.iter().enumerate() {
+        let x = rect.left() + ch as f32 * (w + gap);
+        let h = meter_level(*level) * rect.height();
+        if h <= 0.0 {
+            continue;
+        }
+        let color = if *level >= 1.0 {
+            theme::ARM
+        } else if *level >= 0.5 {
+            theme::MUTE
+        } else {
+            theme::LIVE
+        };
+        painter.rect_filled(
+            Rect::from_min_max(pos2(x, rect.bottom() - h), pos2(x + w, rect.bottom())),
+            0.0,
+            color,
+        );
+    }
+}
+
 pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::click());
     if response.clicked() {

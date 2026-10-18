@@ -1,0 +1,498 @@
+mod clap_host;
+pub mod scan;
+mod vst3_host;
+mod window;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::audio::dsp::{Block, NoteOn, PluginProcessor, SLICE};
+use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Uid};
+use window::{WindowEvent, X11};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginInfo {
+    pub format: PluginFormat,
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub path: PathBuf,
+    pub instrument: bool,
+}
+
+impl PluginInfo {
+    pub fn kind(&self) -> DeviceKind {
+        if self.instrument {
+            DeviceKind::Instrument
+        } else {
+            DeviceKind::AudioFx
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamInfo {
+    pub id: u32,
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub value: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PluginEvent {
+    Value { id: u32, plain: f64 },
+    Rescan,
+}
+
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+pub struct Editor {
+    pub window: u32,
+    pub resizable: bool,
+}
+
+pub trait Instance {
+    fn params(&mut self) -> Vec<ParamInfo>;
+    fn processor(&mut self, sample_rate: f32, param_ids: Vec<u32>, send_initial: bool) -> Option<Box<dyn PluginProcessor>>;
+    fn save_state(&mut self) -> Option<Vec<u8>>;
+    fn load_state(&mut self, data: &[u8]) -> bool;
+    fn has_editor(&mut self) -> bool;
+    fn open_editor(&mut self, x11: &X11, title: &str) -> Result<Editor, String>;
+    fn close_editor(&mut self);
+    fn editor_resized(&mut self, width: u32, height: u32) -> Option<(u32, u32)>;
+    fn take_resize(&mut self) -> Option<(u32, u32)>;
+    fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration>;
+    fn set_param(&mut self, id: u32, plain: f64);
+}
+
+pub struct NoteTracker {
+    end: [f64; 128],
+    on: [bool; 128],
+    release: bool,
+}
+
+impl Default for NoteTracker {
+    fn default() -> Self {
+        Self {
+            end: [0.0; 128],
+            on: [false; 128],
+            release: false,
+        }
+    }
+}
+
+impl NoteTracker {
+    pub fn release_all(&mut self) {
+        self.release = true;
+    }
+
+    pub fn offs(&mut self, beat: f64, mut off: impl FnMut(u8)) {
+        let release = std::mem::take(&mut self.release);
+        for pitch in 0..128 {
+            if self.on[pitch] && (release || self.end[pitch] <= beat) {
+                self.on[pitch] = false;
+                off(pitch as u8);
+            }
+        }
+    }
+
+    pub fn ons(&mut self, notes: &[NoteOn], mut off: impl FnMut(u8), mut on: impl FnMut(u8, f32)) {
+        for n in notes {
+            let p = n.pitch as usize & 127;
+            if self.on[p] {
+                off(n.pitch);
+            }
+            self.on[p] = true;
+            self.end[p] = n.end;
+            on(n.pitch, n.velocity);
+        }
+    }
+}
+
+pub struct ParamTracker {
+    ids: Vec<u32>,
+    index: HashMap<u32, usize>,
+    last: Vec<f32>,
+    hold: Vec<u64>,
+    primed: bool,
+}
+
+impl ParamTracker {
+    pub fn new(ids: Vec<u32>, send_initial: bool) -> Self {
+        let index = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        Self {
+            last: vec![f32::NAN; ids.len()],
+            hold: vec![0; ids.len()],
+            index,
+            ids,
+            primed: send_initial,
+        }
+    }
+
+    pub fn changes(&mut self, values: &[f32], now: u64, mut emit: impl FnMut(u32, f64)) {
+        let n = values.len().min(self.ids.len());
+        if !self.primed {
+            self.last[..n].copy_from_slice(&values[..n]);
+            self.primed = true;
+            return;
+        }
+        for (i, (value, last)) in values[..n].iter().zip(&mut self.last[..n]).enumerate() {
+            if value != last {
+                *last = *value;
+                if now >= self.hold[i] {
+                    emit(self.ids[i], *value as f64);
+                }
+            }
+        }
+    }
+
+    pub fn plugin_set(&mut self, id: u32, value: f64, until: u64) {
+        if let Some(&i) = self.index.get(&id) {
+            self.last[i] = value as f32;
+            self.hold[i] = until;
+        }
+    }
+
+    pub fn plugin_hold(&mut self, id: u32, until: u64) {
+        if let Some(&i) = self.index.get(&id) {
+            self.hold[i] = until;
+        }
+    }
+}
+
+pub struct Port {
+    pub channels: Vec<[f32; SLICE]>,
+    pub pointers: Vec<*mut f32>,
+}
+
+impl Port {
+    pub fn new(count: u32) -> Self {
+        let mut channels: Vec<[f32; SLICE]> = (0..count).map(|_| [0.0; SLICE]).collect();
+        let pointers = channels.iter_mut().map(|c| c.as_mut_ptr()).collect();
+        Self { channels, pointers }
+    }
+}
+
+pub fn fill_inputs(inputs: &mut [Port], buf: &Block, len: usize) {
+    for (i, port) in inputs.iter_mut().enumerate() {
+        let count = port.channels.len();
+        for (c, data) in port.channels.iter_mut().enumerate() {
+            for (s, x) in data.iter_mut().take(len).enumerate() {
+                *x = match (i, count, c) {
+                    (0, 1, _) => (buf.l[s] + buf.r[s]) * 0.5,
+                    (0, _, 0) => buf.l[s],
+                    (0, _, 1) => buf.r[s],
+                    _ => 0.0,
+                };
+            }
+        }
+    }
+}
+
+pub fn take_outputs(outputs: &[Port], add: bool, buf: &mut Block, len: usize) {
+    let Some(port) = outputs.first() else { return };
+    let Some(left) = port.channels.first() else { return };
+    let right = port.channels.get(1).unwrap_or(left);
+    for s in 0..len {
+        if add {
+            buf.l[s] += left[s];
+            buf.r[s] += right[s];
+        } else {
+            buf.l[s] = left[s];
+            buf.r[s] = right[s];
+        }
+    }
+}
+
+pub fn device_params(infos: &[ParamInfo]) -> Vec<Param> {
+    infos
+        .iter()
+        .map(|p| {
+            let (min, max) = (p.min as f32, p.max as f32);
+            let span = if max > min { max - min } else { 1.0 };
+            let mut param = Param::new(&p.name, min, max, p.default as f32, "");
+            param.id = p.id;
+            param.value = ((p.value as f32 - min) / span).clamp(0.0, 1.0);
+            param
+        })
+        .collect()
+}
+
+struct Slot {
+    instance: Box<dyn Instance>,
+    editor: Option<Editor>,
+    next_idle: Instant,
+    pushed: HashMap<u32, f64>,
+}
+
+pub struct PluginHost {
+    clap: clap_host::Loader,
+    vst3: vst3_host::Loader,
+    slots: HashMap<Uid, Slot>,
+    x11: Option<X11>,
+    waker: Waker,
+    pub errors: HashMap<Uid, String>,
+    graveyard: HashMap<Uid, Arc<[u8]>>,
+}
+
+fn pin_x11_libraries() {
+    static PINNED: std::sync::Once = std::sync::Once::new();
+    PINNED.call_once(|| {
+        for name in [
+            "libX11.so.6",
+            "libXext.so.6",
+            "libXrandr.so.2",
+            "libXinerama.so.1",
+            "libXcursor.so.1",
+            "libXrender.so.1",
+        ] {
+            if let Ok(lib) = unsafe { libloading::Library::new(name) } {
+                std::mem::forget(lib);
+            }
+        }
+    });
+}
+
+impl PluginHost {
+    pub fn new(waker: Waker) -> Self {
+        pin_x11_libraries();
+        Self {
+            clap: clap_host::Loader::default(),
+            vst3: vst3_host::Loader::default(),
+            slots: HashMap::new(),
+            x11: None,
+            waker,
+            errors: HashMap::new(),
+            graveyard: HashMap::new(),
+        }
+    }
+
+    fn instantiate(&mut self, format: PluginFormat, path: &std::path::Path, id: &str) -> Result<Box<dyn Instance>, String> {
+        match format {
+            PluginFormat::Clap => self.clap.instantiate(path, id, self.waker.clone()),
+            PluginFormat::Vst3 => self.vst3.instantiate(path, id, self.waker.clone()),
+        }
+    }
+
+    fn insert(&mut self, id: Uid, instance: Box<dyn Instance>) {
+        self.slots.insert(
+            id,
+            Slot {
+                instance,
+                editor: None,
+                next_idle: Instant::now(),
+                pushed: HashMap::new(),
+            },
+        );
+    }
+
+    pub fn create_device(&mut self, id: Uid, info: &PluginInfo) -> Result<Device, String> {
+        let mut instance = self.instantiate(info.format, &info.path, &info.id)?;
+        let params = device_params(&instance.params());
+        self.insert(id, instance);
+        Ok(Device {
+            id,
+            name: info.name.clone(),
+            kind: info.kind(),
+            enabled: true,
+            params,
+            plugin: Some(PluginRef {
+                format: info.format,
+                id: info.id.clone(),
+                path: info.path.clone(),
+                state: None,
+            }),
+        })
+    }
+
+    pub fn processor(&mut self, device: &Device, sample_rate: f32) -> Option<Box<dyn PluginProcessor>> {
+        let plugin = device.plugin.as_ref()?;
+        let mut send_initial = false;
+        if !self.slots.contains_key(&device.id) {
+            match self.instantiate(plugin.format, &plugin.path, &plugin.id) {
+                Ok(mut instance) => {
+                    let state = self.graveyard.remove(&device.id).or_else(|| plugin.state.clone());
+                    match state {
+                        Some(state) => {
+                            instance.load_state(&state);
+                        }
+                        None => send_initial = true,
+                    }
+                    self.errors.remove(&device.id);
+                    self.insert(device.id, instance);
+                }
+                Err(e) => {
+                    self.errors.insert(device.id, e);
+                    return None;
+                }
+            }
+        }
+        let slot = self.slots.get_mut(&device.id)?;
+        if send_initial {
+            for param in &device.params {
+                let plain = param.denormalize(param.value) as f64;
+                slot.instance.set_param(param.id, plain);
+                slot.pushed.insert(param.id, plain);
+            }
+        }
+        let ids = device.params.iter().map(|p| p.id).collect();
+        let processor = slot.instance.processor(sample_rate, ids, send_initial);
+        if processor.is_none() {
+            self.errors.insert(device.id, "Plugin failed to activate".into());
+        }
+        processor
+    }
+
+    pub fn retain(&mut self, project: &Project) {
+        let live: std::collections::HashSet<Uid> = project
+            .tracks
+            .iter()
+            .chain(std::iter::once(&project.master))
+            .flat_map(|t| t.devices.iter())
+            .filter(|d| d.plugin.is_some())
+            .map(|d| d.id)
+            .collect();
+        let dead: Vec<Uid> = self.slots.keys().filter(|id| !live.contains(id)).copied().collect();
+        for id in dead {
+            self.close_editor(id);
+            if let Some(mut slot) = self.slots.remove(&id)
+                && let Some(state) = slot.instance.save_state()
+            {
+                self.graveyard.insert(id, state.into());
+            }
+        }
+        self.errors.retain(|id, _| live.contains(id));
+    }
+
+    pub fn editor_open(&self, id: Uid) -> bool {
+        self.slots.get(&id).is_some_and(|s| s.editor.is_some())
+    }
+
+    pub fn has_editor(&mut self, id: Uid) -> bool {
+        self.slots.get_mut(&id).is_some_and(|s| s.instance.has_editor())
+    }
+
+    pub fn open_editor(&mut self, id: Uid, title: &str) -> Result<(), String> {
+        if self.x11.is_none() {
+            self.x11 = Some(X11::connect()?);
+        }
+        let x11 = self.x11.as_ref().unwrap();
+        let slot = self.slots.get_mut(&id).ok_or("Plugin is not loaded")?;
+        if slot.editor.is_none() {
+            slot.editor = Some(slot.instance.open_editor(x11, title)?);
+        }
+        Ok(())
+    }
+
+    pub fn close_editor(&mut self, id: Uid) {
+        if let Some(slot) = self.slots.get_mut(&id)
+            && let Some(editor) = slot.editor.take()
+        {
+            slot.instance.close_editor();
+            if let Some(x11) = &self.x11 {
+                x11.destroy(editor.window);
+            }
+        }
+    }
+
+    pub fn idle(&mut self) -> (Vec<(Uid, PluginEvent)>, Option<Duration>) {
+        let mut out = Vec::new();
+        if let Some(x11) = &self.x11 {
+            for event in x11.poll() {
+                let (window, size) = match event {
+                    WindowEvent::Close(w) => (w, None),
+                    WindowEvent::Resized(w, width, height) => (w, Some((width, height))),
+                };
+                let Some((&id, slot)) = self
+                    .slots
+                    .iter_mut()
+                    .find(|(_, s)| s.editor.as_ref().is_some_and(|e| e.window == window))
+                else {
+                    continue;
+                };
+                match size {
+                    None => {
+                        slot.instance.close_editor();
+                        slot.editor = None;
+                        x11.destroy(window);
+                        let _ = id;
+                    }
+                    Some((w, h)) => {
+                        if let Some((aw, ah)) = slot.instance.editor_resized(w, h)
+                            && (aw, ah) != (w, h)
+                        {
+                            x11.resize(window, aw, ah, true);
+                        }
+                    }
+                }
+            }
+        }
+        let now = Instant::now();
+        let mut next: Option<Duration> = None;
+        let mut events = Vec::new();
+        for (id, slot) in &mut self.slots {
+            if let (Some(x11), Some(editor)) = (&self.x11, &slot.editor)
+                && let Some((w, h)) = slot.instance.take_resize()
+            {
+                x11.resize(editor.window, w, h, editor.resizable);
+            }
+            if now >= slot.next_idle || slot.editor.is_some() {
+                events.clear();
+                let wait = slot.instance.idle(&mut events);
+                for event in &events {
+                    if let PluginEvent::Value { id: pid, plain } = event {
+                        slot.pushed.insert(*pid, *plain);
+                    }
+                    out.push((*id, *event));
+                }
+                let wait = wait.unwrap_or(Duration::from_millis(250));
+                slot.next_idle = now + wait;
+            }
+            let wait = slot.next_idle.saturating_duration_since(now);
+            next = Some(next.map_or(wait, |n| n.min(wait)));
+        }
+        (out, next)
+    }
+
+    pub fn push_params(&mut self, project: &Project, playhead: f64) {
+        for track in project.tracks.iter().chain(std::iter::once(&project.master)) {
+            for device in track.devices.iter().filter(|d| d.plugin.is_some()) {
+                let Some(slot) = self.slots.get_mut(&device.id) else { continue };
+                for (index, param) in device.params.iter().enumerate() {
+                    let target = crate::model::ParamTarget::Device { device: device.id, param: index };
+                    let normalized = track.automated_value(target, playhead).unwrap_or(param.value);
+                    let plain = param.denormalize(normalized) as f64;
+                    let previous = slot.pushed.insert(param.id, plain);
+                    if previous.is_some_and(|p| (p - plain).abs() > 1e-9) {
+                        slot.instance.set_param(param.id, plain);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn with_states(&mut self, project: &Project) -> Project {
+        let mut project = project.clone();
+        for track in project.tracks.iter_mut().chain(std::iter::once(&mut project.master)) {
+            for device in &mut track.devices {
+                let (Some(plugin), Some(slot)) = (&mut device.plugin, self.slots.get_mut(&device.id)) else {
+                    continue;
+                };
+                if let Some(state) = slot.instance.save_state() {
+                    plugin.state = Some(state.into());
+                }
+            }
+        }
+        project
+    }
+
+    pub fn rescan_params(&mut self, id: Uid) -> Option<Vec<ParamInfo>> {
+        self.slots.get_mut(&id).map(|s| s.instance.params())
+    }
+}

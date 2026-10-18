@@ -1,0 +1,1180 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
+
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::*;
+use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::gui::*;
+use clap_sys::ext::log::*;
+use clap_sys::ext::note_ports::*;
+use clap_sys::ext::params::*;
+use clap_sys::ext::posix_fd_support::*;
+use clap_sys::ext::state::*;
+use clap_sys::ext::thread_check::*;
+use clap_sys::ext::timer_support::*;
+use clap_sys::factory::plugin_factory::*;
+use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::clap_plugin;
+use clap_sys::plugin_features::CLAP_PLUGIN_FEATURE_INSTRUMENT;
+use clap_sys::process::clap_process;
+use clap_sys::stream::{clap_istream, clap_ostream};
+use clap_sys::version::CLAP_VERSION;
+
+use super::window::X11;
+use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
+use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
+use crate::model::PluginFormat;
+
+thread_local! {
+    static AUDIO_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+fn cstr(p: *const c_char) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+fn name_from(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+struct Module {
+    _lib: libloading::Library,
+    entry: *const clap_plugin_entry,
+    factory: *const clap_plugin_factory,
+}
+
+unsafe impl Send for Module {}
+unsafe impl Sync for Module {}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(deinit) = (*self.entry).deinit {
+                deinit();
+            }
+        }
+    }
+}
+
+fn load_module(path: &Path) -> Result<Module, String> {
+    unsafe {
+        let lib = libloading::Library::new(path).map_err(|e| e.to_string())?;
+        let entry = *lib
+            .get::<*const clap_plugin_entry>(b"clap_entry\0")
+            .map_err(|e| e.to_string())?;
+        if entry.is_null() {
+            return Err("clap_entry is null".into());
+        }
+        let c_path = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        let init = (*entry).init.ok_or("Missing init")?;
+        if !init(c_path.as_ptr()) {
+            return Err("Plugin entry init failed".into());
+        }
+        let get_factory = (*entry).get_factory.ok_or("Missing get_factory")?;
+        let factory = get_factory(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
+        if factory.is_null() {
+            if let Some(deinit) = (*entry).deinit {
+                deinit();
+            }
+            return Err("No plugin factory".into());
+        }
+        Ok(Module {
+            _lib: lib,
+            entry,
+            factory,
+        })
+    }
+}
+
+pub fn scan(path: &Path) -> Result<Vec<PluginInfo>, String> {
+    let module = load_module(path)?;
+    let mut infos = Vec::new();
+    unsafe {
+        let f = &*module.factory;
+        let count = f.get_plugin_count.map_or(0, |c| c(module.factory));
+        for i in 0..count {
+            let Some(get) = f.get_plugin_descriptor else { break };
+            let d = get(module.factory, i);
+            if d.is_null() {
+                continue;
+            }
+            let d = &*d;
+            let mut instrument = false;
+            if !d.features.is_null() {
+                let mut p = d.features;
+                while !(*p).is_null() {
+                    let feature = CStr::from_ptr(*p);
+                    if feature == CLAP_PLUGIN_FEATURE_INSTRUMENT {
+                        instrument = true;
+                    }
+                    p = p.add(1);
+                }
+            }
+            infos.push(PluginInfo {
+                format: PluginFormat::Clap,
+                id: cstr(d.id),
+                name: cstr(d.name),
+                vendor: cstr(d.vendor),
+                path: path.to_path_buf(),
+                instrument,
+            });
+        }
+    }
+    Ok(infos)
+}
+
+struct Timer {
+    id: clap_id,
+    period: Duration,
+    next: Instant,
+}
+
+struct HostData {
+    main_thread: ThreadId,
+    callback: AtomicBool,
+    rescan: AtomicBool,
+    flush: AtomicBool,
+    resize: Mutex<Option<(u32, u32)>>,
+    closed: AtomicBool,
+    fds: Mutex<Vec<(i32, clap_posix_fd_flags)>>,
+    timers: Mutex<Vec<Timer>>,
+    next_timer: AtomicU32,
+    waker: Waker,
+}
+
+struct Host {
+    raw: clap_host,
+    data: HostData,
+}
+
+unsafe fn host_data<'a>(host: *const clap_host) -> &'a HostData {
+    unsafe { &(*((*host).host_data as *const Host)).data }
+}
+
+unsafe extern "C" fn get_extension(_host: *const clap_host, id: *const c_char) -> *const c_void {
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_LOG {
+        &HOST_LOG as *const _ as *const c_void
+    } else if id == CLAP_EXT_THREAD_CHECK {
+        &HOST_THREAD_CHECK as *const _ as *const c_void
+    } else if id == CLAP_EXT_PARAMS {
+        &HOST_PARAMS as *const _ as *const c_void
+    } else if id == CLAP_EXT_GUI {
+        &HOST_GUI as *const _ as *const c_void
+    } else if id == CLAP_EXT_POSIX_FD_SUPPORT {
+        &HOST_FD as *const _ as *const c_void
+    } else if id == CLAP_EXT_TIMER_SUPPORT {
+        &HOST_TIMER as *const _ as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &HOST_STATE as *const _ as *const c_void
+    } else if id == CLAP_EXT_AUDIO_PORTS {
+        &HOST_AUDIO_PORTS as *const _ as *const c_void
+    } else if id == CLAP_EXT_NOTE_PORTS {
+        &HOST_NOTE_PORTS as *const _ as *const c_void
+    } else {
+        ptr::null()
+    }
+}
+
+unsafe extern "C" fn request_restart(_host: *const clap_host) {}
+
+unsafe extern "C" fn request_process(_host: *const clap_host) {}
+
+unsafe extern "C" fn request_callback(host: *const clap_host) {
+    let data = unsafe { host_data(host) };
+    data.callback.store(true, Ordering::Release);
+    (data.waker)();
+}
+
+unsafe extern "C" fn log(_host: *const clap_host, severity: clap_log_severity, msg: *const c_char) {
+    if severity >= CLAP_LOG_WARNING {
+        eprintln!("[clap] {}", cstr(msg));
+    }
+}
+
+unsafe extern "C" fn is_main_thread(host: *const clap_host) -> bool {
+    unsafe { host_data(host) }.main_thread == std::thread::current().id()
+}
+
+unsafe extern "C" fn is_audio_thread(_host: *const clap_host) -> bool {
+    AUDIO_THREAD.with(|a| a.get())
+}
+
+unsafe extern "C" fn params_rescan(host: *const clap_host, _flags: clap_param_rescan_flags) {
+    unsafe { host_data(host) }.rescan.store(true, Ordering::Release);
+}
+
+unsafe extern "C" fn params_clear(_host: *const clap_host, _id: clap_id, _flags: clap_param_clear_flags) {}
+
+unsafe extern "C" fn params_request_flush(host: *const clap_host) {
+    let data = unsafe { host_data(host) };
+    data.flush.store(true, Ordering::Release);
+    (data.waker)();
+}
+
+unsafe extern "C" fn gui_resize_hints_changed(_host: *const clap_host) {}
+
+unsafe extern "C" fn gui_request_resize(host: *const clap_host, width: u32, height: u32) -> bool {
+    let data = unsafe { host_data(host) };
+    *data.resize.lock().unwrap() = Some((width, height));
+    (data.waker)();
+    true
+}
+
+unsafe extern "C" fn gui_request_show(_host: *const clap_host) -> bool {
+    false
+}
+
+unsafe extern "C" fn gui_request_hide(_host: *const clap_host) -> bool {
+    false
+}
+
+unsafe extern "C" fn gui_closed(host: *const clap_host, _was_destroyed: bool) {
+    unsafe { host_data(host) }.closed.store(true, Ordering::Release);
+}
+
+unsafe extern "C" fn register_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    let mut fds = unsafe { host_data(host) }.fds.lock().unwrap();
+    fds.retain(|(f, _)| *f != fd);
+    fds.push((fd, flags));
+    true
+}
+
+unsafe extern "C" fn modify_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    let mut fds = unsafe { host_data(host) }.fds.lock().unwrap();
+    match fds.iter_mut().find(|(f, _)| *f == fd) {
+        Some(entry) => {
+            entry.1 = flags;
+            true
+        }
+        None => false,
+    }
+}
+
+unsafe extern "C" fn unregister_fd(host: *const clap_host, fd: i32) -> bool {
+    let mut fds = unsafe { host_data(host) }.fds.lock().unwrap();
+    let before = fds.len();
+    fds.retain(|(f, _)| *f != fd);
+    fds.len() != before
+}
+
+unsafe extern "C" fn register_timer(host: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
+    let data = unsafe { host_data(host) };
+    let id = data.next_timer.fetch_add(1, Ordering::Relaxed);
+    let period = Duration::from_millis(period_ms.max(1) as u64);
+    data.timers.lock().unwrap().push(Timer {
+        id,
+        period,
+        next: Instant::now() + period,
+    });
+    unsafe { *timer_id = id };
+    (data.waker)();
+    true
+}
+
+unsafe extern "C" fn unregister_timer(host: *const clap_host, timer_id: clap_id) -> bool {
+    let mut timers = unsafe { host_data(host) }.timers.lock().unwrap();
+    let before = timers.len();
+    timers.retain(|t| t.id != timer_id);
+    timers.len() != before
+}
+
+unsafe extern "C" fn state_mark_dirty(_host: *const clap_host) {}
+
+unsafe extern "C" fn audio_ports_is_rescan_flag_supported(_host: *const clap_host, _flag: u32) -> bool {
+    false
+}
+
+unsafe extern "C" fn audio_ports_rescan(_host: *const clap_host, _flags: u32) {}
+
+unsafe extern "C" fn note_ports_supported_dialects(_host: *const clap_host) -> clap_note_dialect {
+    CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI
+}
+
+unsafe extern "C" fn note_ports_rescan(_host: *const clap_host, _flags: u32) {}
+
+static HOST_LOG: clap_host_log = clap_host_log { log: Some(log) };
+static HOST_THREAD_CHECK: clap_host_thread_check = clap_host_thread_check {
+    is_main_thread: Some(is_main_thread),
+    is_audio_thread: Some(is_audio_thread),
+};
+static HOST_PARAMS: clap_host_params = clap_host_params {
+    rescan: Some(params_rescan),
+    clear: Some(params_clear),
+    request_flush: Some(params_request_flush),
+};
+static HOST_GUI: clap_host_gui = clap_host_gui {
+    resize_hints_changed: Some(gui_resize_hints_changed),
+    request_resize: Some(gui_request_resize),
+    request_show: Some(gui_request_show),
+    request_hide: Some(gui_request_hide),
+    closed: Some(gui_closed),
+};
+static HOST_FD: clap_host_posix_fd_support = clap_host_posix_fd_support {
+    register_fd: Some(register_fd),
+    modify_fd: Some(modify_fd),
+    unregister_fd: Some(unregister_fd),
+};
+static HOST_TIMER: clap_host_timer_support = clap_host_timer_support {
+    register_timer: Some(register_timer),
+    unregister_timer: Some(unregister_timer),
+};
+static HOST_STATE: clap_host_state = clap_host_state {
+    mark_dirty: Some(state_mark_dirty),
+};
+static HOST_AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports {
+    is_rescan_flag_supported: Some(audio_ports_is_rescan_flag_supported),
+    rescan: Some(audio_ports_rescan),
+};
+static HOST_NOTE_PORTS: clap_host_note_ports = clap_host_note_ports {
+    supported_dialects: Some(note_ports_supported_dialects),
+    rescan: Some(note_ports_rescan),
+};
+
+const HOST_NAME: &CStr = c"mms";
+const HOST_VENDOR: &CStr = c"mms";
+const HOST_URL: &CStr = c"";
+const HOST_VERSION: &CStr = c"0.1.0";
+
+struct Inner {
+    plugin: *const clap_plugin,
+    host: Box<Host>,
+    active: AtomicBool,
+    _module: Arc<Module>,
+}
+
+unsafe impl Send for Inner {}
+unsafe impl Sync for Inner {}
+
+impl Inner {
+    fn ext<T>(&self, id: &CStr) -> Option<&T> {
+        unsafe {
+            let get = (*self.plugin).get_extension?;
+            let p = get(self.plugin, id.as_ptr()) as *const T;
+            p.as_ref()
+        }
+    }
+
+    fn deactivate(&self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            unsafe {
+                if let Some(f) = (*self.plugin).deactivate {
+                    f(self.plugin);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.deactivate();
+        unsafe {
+            if let Some(destroy) = (*self.plugin).destroy {
+                destroy(self.plugin);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Loader {
+    modules: HashMap<PathBuf, Arc<Module>>,
+}
+
+impl Loader {
+    pub fn instantiate(&mut self, path: &Path, id: &str, waker: Waker) -> Result<Box<dyn Instance>, String> {
+        let module = match self.modules.get(path) {
+            Some(m) => m.clone(),
+            None => {
+                let m = Arc::new(load_module(path)?);
+                self.modules.insert(path.to_path_buf(), m.clone());
+                m
+            }
+        };
+        let mut host = Box::new(Host {
+            raw: clap_host {
+                clap_version: CLAP_VERSION,
+                host_data: ptr::null_mut(),
+                name: HOST_NAME.as_ptr(),
+                vendor: HOST_VENDOR.as_ptr(),
+                url: HOST_URL.as_ptr(),
+                version: HOST_VERSION.as_ptr(),
+                get_extension: Some(get_extension),
+                request_restart: Some(request_restart),
+                request_process: Some(request_process),
+                request_callback: Some(request_callback),
+            },
+            data: HostData {
+                main_thread: std::thread::current().id(),
+                callback: AtomicBool::new(false),
+                rescan: AtomicBool::new(false),
+                flush: AtomicBool::new(false),
+                resize: Mutex::new(None),
+                closed: AtomicBool::new(false),
+                fds: Mutex::new(Vec::new()),
+                timers: Mutex::new(Vec::new()),
+                next_timer: AtomicU32::new(1),
+                waker,
+            },
+        });
+        host.raw.host_data = &*host as *const Host as *mut c_void;
+        let c_id = CString::new(id).map_err(|e| e.to_string())?;
+        let plugin = unsafe {
+            let f = &*module.factory;
+            let create = f.create_plugin.ok_or("Factory cannot create plugins")?;
+            create(module.factory, &host.raw, c_id.as_ptr())
+        };
+        if plugin.is_null() {
+            return Err(format!("Plugin {id} could not be created"));
+        }
+        let ok = unsafe { (*plugin).init.is_some_and(|init| init(plugin)) };
+        if !ok {
+            unsafe {
+                if let Some(destroy) = (*plugin).destroy {
+                    destroy(plugin);
+                }
+            }
+            return Err(format!("Plugin {id} failed to initialize"));
+        }
+        Ok(Box::new(ClapInstance {
+            inner: Arc::new(Inner {
+                plugin,
+                host,
+                active: AtomicBool::new(false),
+                _module: module,
+            }),
+            events: None,
+            gui: false,
+            can_resize: false,
+        }))
+    }
+}
+
+struct ClapInstance {
+    inner: Arc<Inner>,
+    events: Option<rtrb::Consumer<PluginEvent>>,
+    gui: bool,
+    can_resize: bool,
+}
+
+struct OStream(Vec<u8>);
+
+unsafe extern "C" fn ostream_write(stream: *const clap_ostream, buffer: *const c_void, size: u64) -> i64 {
+    let out = unsafe { &mut *((*stream).ctx as *mut OStream) };
+    let bytes = unsafe { std::slice::from_raw_parts(buffer as *const u8, size as usize) };
+    out.0.extend_from_slice(bytes);
+    size as i64
+}
+
+struct IStream<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+unsafe extern "C" fn istream_read(stream: *const clap_istream, buffer: *mut c_void, size: u64) -> i64 {
+    let input = unsafe { &mut *((*stream).ctx as *mut IStream) };
+    let n = (input.data.len() - input.pos).min(size as usize);
+    unsafe {
+        ptr::copy_nonoverlapping(input.data.as_ptr().add(input.pos), buffer as *mut u8, n);
+    }
+    input.pos += n;
+    n as i64
+}
+
+impl ClapInstance {
+    fn gui_ext(&self) -> Option<&clap_plugin_gui> {
+        self.inner.ext::<clap_plugin_gui>(CLAP_EXT_GUI)
+    }
+
+    fn port_channels(&self, input: bool) -> Vec<u32> {
+        let Some(ports) = self.inner.ext::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) else {
+            return if input { Vec::new() } else { vec![2] };
+        };
+        let p = self.inner.plugin;
+        unsafe {
+            let count = ports.count.map_or(0, |c| c(p, input));
+            (0..count)
+                .map(|i| {
+                    let mut info: clap_audio_port_info = std::mem::zeroed();
+                    match ports.get {
+                        Some(get) if get(p, i, input, &mut info) => info.channel_count,
+                        _ => 2,
+                    }
+                })
+                .collect()
+        }
+    }
+
+    fn cookies(&self, ids: &[u32]) -> Vec<usize> {
+        let mut map = HashMap::new();
+        if let Some(params) = self.inner.ext::<clap_plugin_params>(CLAP_EXT_PARAMS) {
+            let p = self.inner.plugin;
+            unsafe {
+                for i in 0..params.count.map_or(0, |c| c(p)) {
+                    let mut info: clap_param_info = std::mem::zeroed();
+                    if params.get_info.is_some_and(|g| g(p, i, &mut info)) {
+                        map.insert(info.id, info.cookie as usize);
+                    }
+                }
+            }
+        }
+        ids.iter().map(|id| map.get(id).copied().unwrap_or(0)).collect()
+    }
+
+    fn midi_only(&self) -> bool {
+        let Some(ports) = self.inner.ext::<clap_plugin_note_ports>(CLAP_EXT_NOTE_PORTS) else {
+            return false;
+        };
+        let p = self.inner.plugin;
+        unsafe {
+            if ports.count.map_or(0, |c| c(p, true)) == 0 {
+                return false;
+            }
+            let mut info: clap_note_port_info = std::mem::zeroed();
+            match ports.get {
+                Some(get) if get(p, 0, true, &mut info) => {
+                    info.supported_dialects & CLAP_NOTE_DIALECT_CLAP == 0
+                }
+                _ => false,
+            }
+        }
+    }
+
+    fn flush(&mut self, events: &mut Vec<PluginEvent>) {
+        let Some(params) = self.inner.ext::<clap_plugin_params>(CLAP_EXT_PARAMS) else { return };
+        let Some(flush) = params.flush else { return };
+        let mut queue = InQueue::default();
+        let mut out = OutQueue::default();
+        let in_events = queue.list();
+        let out_events = out.list();
+        unsafe { flush(self.inner.plugin, &in_events, &out_events) };
+        for e in out.events.drain(..) {
+            if let OutEvent::Value(id, plain) = e {
+                events.push(PluginEvent::Value { id, plain });
+            }
+        }
+    }
+}
+
+impl Instance for ClapInstance {
+    fn params(&mut self) -> Vec<ParamInfo> {
+        let Some(params) = self.inner.ext::<clap_plugin_params>(CLAP_EXT_PARAMS) else {
+            return Vec::new();
+        };
+        let p = self.inner.plugin;
+        let mut out = Vec::new();
+        unsafe {
+            let count = params.count.map_or(0, |c| c(p));
+            for i in 0..count {
+                let mut info: clap_param_info = std::mem::zeroed();
+                if !params.get_info.is_some_and(|g| g(p, i, &mut info)) {
+                    continue;
+                }
+                if info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY) != 0
+                    || info.flags & CLAP_PARAM_IS_AUTOMATABLE == 0
+                {
+                    continue;
+                }
+                let mut value = info.default_value;
+                if let Some(get) = params.get_value {
+                    get(p, info.id, &mut value);
+                }
+                out.push(ParamInfo {
+                    id: info.id,
+                    name: name_from(&info.name),
+                    min: info.min_value,
+                    max: info.max_value,
+                    default: info.default_value,
+                    value,
+                });
+            }
+        }
+        out
+    }
+
+    fn processor(&mut self, sample_rate: f32, param_ids: Vec<u32>, send_initial: bool) -> Option<Box<dyn PluginProcessor>> {
+        self.inner.deactivate();
+        let ok = unsafe {
+            (*self.inner.plugin)
+                .activate
+                .is_some_and(|a| a(self.inner.plugin, sample_rate as f64, 1, SLICE as u32))
+        };
+        if !ok {
+            return None;
+        }
+        self.inner.active.store(true, Ordering::Release);
+        let inputs = self.port_channels(true);
+        let outputs = self.port_channels(false);
+        let (tx, rx) = rtrb::RingBuffer::new(4096);
+        self.events = Some(rx);
+        let cookies = self.cookies(&param_ids);
+        Some(Box::new(ClapProcessor::new(
+            self.inner.clone(),
+            inputs,
+            outputs,
+            self.midi_only(),
+            param_ids.into_iter().zip(cookies).collect(),
+            send_initial,
+            sample_rate,
+            tx,
+        )))
+    }
+
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        let state = self.inner.ext::<clap_plugin_state>(CLAP_EXT_STATE)?;
+        let mut out = OStream(Vec::new());
+        let stream = clap_ostream {
+            ctx: &mut out as *mut OStream as *mut c_void,
+            write: Some(ostream_write),
+        };
+        let ok = unsafe { state.save.is_some_and(|s| s(self.inner.plugin, &stream)) };
+        ok.then_some(out.0)
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> bool {
+        let Some(state) = self.inner.ext::<clap_plugin_state>(CLAP_EXT_STATE) else {
+            return false;
+        };
+        let mut input = IStream { data, pos: 0 };
+        let stream = clap_istream {
+            ctx: &mut input as *mut IStream as *mut c_void,
+            read: Some(istream_read),
+        };
+        unsafe { state.load.is_some_and(|l| l(self.inner.plugin, &stream)) }
+    }
+
+    fn has_editor(&mut self) -> bool {
+        let Some(gui) = self.gui_ext() else { return false };
+        unsafe {
+            gui.is_api_supported
+                .is_some_and(|f| f(self.inner.plugin, CLAP_WINDOW_API_X11.as_ptr(), false))
+        }
+    }
+
+    fn open_editor(&mut self, x11: &X11, title: &str) -> Result<Editor, String> {
+        let gui = *self.gui_ext().ok_or("Plugin has no GUI")?;
+        let p = self.inner.plugin;
+        unsafe {
+            if !gui.create.is_some_and(|c| c(p, CLAP_WINDOW_API_X11.as_ptr(), false)) {
+                return Err("Plugin could not create its editor".into());
+            }
+            self.gui = true;
+            self.inner.host.data.closed.store(false, Ordering::Release);
+            let (mut w, mut h) = (640u32, 480u32);
+            if let Some(get_size) = gui.get_size {
+                get_size(p, &mut w, &mut h);
+            }
+            self.can_resize = gui.can_resize.is_some_and(|c| c(p));
+            let window = x11.create(title, w, h, self.can_resize)?;
+            let parent = clap_window {
+                api: CLAP_WINDOW_API_X11.as_ptr(),
+                specific: clap_window_handle { x11: window as _ },
+            };
+            if !gui.set_parent.is_some_and(|s| s(p, &parent)) {
+                x11.destroy(window);
+                self.close_editor();
+                return Err("Plugin refused the editor window".into());
+            }
+            if let Some(show) = gui.show {
+                show(p);
+            }
+            Ok(Editor {
+                window,
+                resizable: self.can_resize,
+            })
+        }
+    }
+
+    fn close_editor(&mut self) {
+        if !std::mem::take(&mut self.gui) {
+            return;
+        }
+        if let Some(gui) = self.gui_ext().copied() {
+            unsafe {
+                if let Some(hide) = gui.hide {
+                    hide(self.inner.plugin);
+                }
+                if let Some(destroy) = gui.destroy {
+                    destroy(self.inner.plugin);
+                }
+            }
+        }
+    }
+
+    fn editor_resized(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if !self.gui || !self.can_resize {
+            return None;
+        }
+        let gui = *self.gui_ext()?;
+        let (mut w, mut h) = (width, height);
+        unsafe {
+            if let Some(adjust) = gui.adjust_size {
+                adjust(self.inner.plugin, &mut w, &mut h);
+            }
+            if let Some(set) = gui.set_size {
+                set(self.inner.plugin, w, h);
+            }
+        }
+        Some((w, h))
+    }
+
+    fn take_resize(&mut self) -> Option<(u32, u32)> {
+        self.inner.host.data.resize.lock().unwrap().take()
+    }
+
+    fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
+        let inner = self.inner.clone();
+        let data = &inner.host.data;
+        if data.callback.swap(false, Ordering::AcqRel) {
+            unsafe {
+                if let Some(f) = (*self.inner.plugin).on_main_thread {
+                    f(self.inner.plugin);
+                }
+            }
+        }
+        if data.rescan.swap(false, Ordering::AcqRel) {
+            events.push(PluginEvent::Rescan);
+        }
+        if data.flush.swap(false, Ordering::AcqRel) && !self.inner.active.load(Ordering::Acquire) {
+            self.flush(events);
+        }
+        if let Some(rx) = &mut self.events {
+            while let Ok(e) = rx.pop() {
+                events.push(e);
+            }
+        }
+        let fds: Vec<(i32, u32)> = data.fds.lock().unwrap().clone();
+        if !fds.is_empty()
+            && let Some(support) = self.inner.ext::<clap_plugin_posix_fd_support>(CLAP_EXT_POSIX_FD_SUPPORT)
+            && let Some(on_fd) = support.on_fd
+        {
+            let mut polls: Vec<libc::pollfd> = fds
+                .iter()
+                .map(|(fd, flags)| libc::pollfd {
+                    fd: *fd,
+                    events: (if flags & CLAP_POSIX_FD_READ != 0 { libc::POLLIN } else { 0 })
+                        | (if flags & CLAP_POSIX_FD_WRITE != 0 { libc::POLLOUT } else { 0 }),
+                    revents: 0,
+                })
+                .collect();
+            let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, 0) };
+            if ready > 0 {
+                for p in polls.iter().filter(|p| p.revents != 0) {
+                    let mut flags = 0;
+                    if p.revents & libc::POLLIN != 0 {
+                        flags |= CLAP_POSIX_FD_READ;
+                    }
+                    if p.revents & libc::POLLOUT != 0 {
+                        flags |= CLAP_POSIX_FD_WRITE;
+                    }
+                    if p.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                        flags |= CLAP_POSIX_FD_ERROR;
+                    }
+                    unsafe { on_fd(self.inner.plugin, p.fd, flags) };
+                }
+            }
+        }
+        let now = Instant::now();
+        let due: Vec<clap_id> = {
+            let mut timers = data.timers.lock().unwrap();
+            timers
+                .iter_mut()
+                .filter(|t| t.next <= now)
+                .map(|t| {
+                    t.next = now + t.period;
+                    t.id
+                })
+                .collect()
+        };
+        if !due.is_empty()
+            && let Some(support) = self.inner.ext::<clap_plugin_timer_support>(CLAP_EXT_TIMER_SUPPORT)
+            && let Some(on_timer) = support.on_timer
+        {
+            for id in due {
+                unsafe { on_timer(self.inner.plugin, id) };
+            }
+        }
+        if data.closed.swap(false, Ordering::AcqRel) {
+            self.gui = false;
+        }
+        let mut wait: Option<Duration> = data
+            .timers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.next.saturating_duration_since(now))
+            .min();
+        if !data.fds.lock().unwrap().is_empty() || self.gui {
+            wait = Some(wait.map_or(Duration::from_millis(10), |w| w.min(Duration::from_millis(10))));
+        }
+        wait
+    }
+
+    fn set_param(&mut self, _id: u32, _plain: f64) {}
+}
+
+impl Drop for ClapInstance {
+    fn drop(&mut self) {
+        self.close_editor();
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union EventSlot {
+    header: clap_event_header,
+    note: clap_event_note,
+    midi: clap_event_midi,
+    param: clap_event_param_value,
+    transport: clap_event_transport,
+}
+
+struct InQueue {
+    events: Vec<EventSlot>,
+    len: usize,
+}
+
+impl Default for InQueue {
+    fn default() -> Self {
+        Self {
+            events: vec![unsafe { std::mem::zeroed() }; 1024],
+            len: 0,
+        }
+    }
+}
+
+unsafe extern "C" fn in_size(list: *const clap_input_events) -> u32 {
+    unsafe { (*((*list).ctx as *const InQueue)).len as u32 }
+}
+
+unsafe extern "C" fn in_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
+    let q = unsafe { &*((*list).ctx as *const InQueue) };
+    if (index as usize) < q.len {
+        unsafe { &q.events[index as usize].header }
+    } else {
+        ptr::null()
+    }
+}
+
+impl InQueue {
+    fn push(&mut self, slot: EventSlot) {
+        if self.len < self.events.len() {
+            self.events[self.len] = slot;
+            self.len += 1;
+        }
+    }
+
+    fn list(&mut self) -> clap_input_events {
+        clap_input_events {
+            ctx: self as *mut InQueue as *mut c_void,
+            size: Some(in_size),
+            get: Some(in_get),
+        }
+    }
+}
+
+enum OutEvent {
+    Value(u32, f64),
+    Begin(u32),
+    End(u32),
+}
+
+#[derive(Default)]
+struct OutQueue {
+    events: Vec<OutEvent>,
+}
+
+unsafe extern "C" fn out_push(list: *const clap_output_events, event: *const clap_event_header) -> bool {
+    let q = unsafe { &mut *((*list).ctx as *mut OutQueue) };
+    let h = unsafe { &*event };
+    if h.space_id != CLAP_CORE_EVENT_SPACE_ID || q.events.len() >= q.events.capacity().max(256) {
+        return true;
+    }
+    match h.type_ {
+        CLAP_EVENT_PARAM_VALUE => {
+            let e = unsafe { &*(event as *const clap_event_param_value) };
+            q.events.push(OutEvent::Value(e.param_id, e.value));
+        }
+        CLAP_EVENT_PARAM_GESTURE_BEGIN => {
+            let e = unsafe { &*(event as *const clap_event_param_gesture) };
+            q.events.push(OutEvent::Begin(e.param_id));
+        }
+        CLAP_EVENT_PARAM_GESTURE_END => {
+            let e = unsafe { &*(event as *const clap_event_param_gesture) };
+            q.events.push(OutEvent::End(e.param_id));
+        }
+        _ => {}
+    }
+    true
+}
+
+impl OutQueue {
+    fn list(&mut self) -> clap_output_events {
+        clap_output_events {
+            ctx: self as *mut OutQueue as *mut c_void,
+            try_push: Some(out_push),
+        }
+    }
+}
+
+impl Port {
+    fn buffer(&mut self) -> clap_audio_buffer {
+        clap_audio_buffer {
+            data32: self.pointers.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: self.pointers.len() as u32,
+            latency: 0,
+            constant_mask: 0,
+        }
+    }
+}
+
+struct ClapProcessor {
+    inner: Arc<Inner>,
+    started: bool,
+    notes: NoteTracker,
+    params: ParamTracker,
+    queue: InQueue,
+    out: OutQueue,
+    inputs: Vec<Port>,
+    outputs: Vec<Port>,
+    in_buffers: Vec<clap_audio_buffer>,
+    out_buffers: Vec<clap_audio_buffer>,
+    midi: bool,
+    hold: u64,
+    cookies: HashMap<u32, usize>,
+    tx: rtrb::Producer<PluginEvent>,
+}
+
+unsafe impl Send for ClapProcessor {}
+
+impl ClapProcessor {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        inner: Arc<Inner>,
+        inputs: Vec<u32>,
+        outputs: Vec<u32>,
+        midi: bool,
+        params: Vec<(u32, usize)>,
+        send_initial: bool,
+        sample_rate: f32,
+        tx: rtrb::Producer<PluginEvent>,
+    ) -> Self {
+        let param_ids = params.iter().map(|(id, _)| *id).collect();
+        let cookies = params.into_iter().collect();
+        let mut inputs: Vec<Port> = inputs.into_iter().map(Port::new).collect();
+        let mut outputs: Vec<Port> = outputs.into_iter().map(Port::new).collect();
+        let in_buffers = inputs.iter_mut().map(|p| p.buffer()).collect();
+        let out_buffers = outputs.iter_mut().map(|p| p.buffer()).collect();
+        Self {
+            inner,
+            started: false,
+            notes: NoteTracker::default(),
+            params: ParamTracker::new(param_ids, send_initial),
+            queue: InQueue::default(),
+            out: OutQueue {
+                events: Vec::with_capacity(512),
+            },
+            inputs,
+            outputs,
+            in_buffers,
+            out_buffers,
+            midi,
+            hold: (sample_rate / 4.0) as u64,
+            cookies,
+            tx,
+        }
+    }
+
+    fn note(&mut self, on: bool, pitch: u8, velocity: f32) {
+        let header = |size: usize, type_| clap_event_header {
+            size: size as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_,
+            flags: 0,
+        };
+        let slot = if self.midi {
+            EventSlot {
+                midi: clap_event_midi {
+                    header: header(std::mem::size_of::<clap_event_midi>(), CLAP_EVENT_MIDI),
+                    port_index: 0,
+                    data: [
+                        if on { 0x90 } else { 0x80 },
+                        pitch & 127,
+                        if on { ((velocity * 127.0) as u8).clamp(1, 127) } else { 0 },
+                    ],
+                },
+            }
+        } else {
+            EventSlot {
+                note: clap_event_note {
+                    header: header(
+                        std::mem::size_of::<clap_event_note>(),
+                        if on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
+                    ),
+                    note_id: -1,
+                    port_index: 0,
+                    channel: 0,
+                    key: pitch as i16,
+                    velocity: velocity as f64,
+                },
+            }
+        };
+        self.queue.push(slot);
+    }
+}
+
+impl PluginProcessor for ClapProcessor {
+    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block) {
+        AUDIO_THREAD.with(|a| a.set(true));
+        let plugin = self.inner.plugin;
+        if !self.started {
+            self.started = unsafe { (*plugin).start_processing.is_none_or(|s| s(plugin)) };
+            if !self.started {
+                return;
+            }
+        }
+        self.queue.len = 0;
+        let mut transport: clap_event_transport = unsafe { std::mem::zeroed() };
+        transport.header = clap_event_header {
+            size: std::mem::size_of::<clap_event_transport>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_TRANSPORT,
+            flags: 0,
+        };
+        transport.flags = CLAP_TRANSPORT_HAS_TEMPO
+            | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+            | if ctx.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 };
+        transport.tempo = ctx.tempo;
+        transport.song_pos_beats = (ctx.beat * CLAP_BEATTIME_FACTOR as f64) as i64;
+        transport.tsig_num = 4;
+        transport.tsig_denom = 4;
+        self.queue.push(EventSlot { transport });
+
+        let mut pending: [(bool, u8, f32); 256] = [(false, 0, 0.0); 256];
+        let mut count = 0;
+        let mut push = |on: bool, pitch: u8, vel: f32| {
+            if count < pending.len() {
+                pending[count] = (on, pitch, vel);
+                count += 1;
+            }
+        };
+        self.notes.offs(ctx.beat, |p| push(false, p, 0.0));
+        let mut ons: [(bool, u8, f32); 256] = [(false, 0, 0.0); 256];
+        let mut n_ons = 0;
+        self.notes.ons(
+            notes,
+            |p| push(false, p, 0.0),
+            |p, v| {
+                if n_ons < ons.len() {
+                    ons[n_ons] = (true, p, v);
+                    n_ons += 1;
+                }
+            },
+        );
+        for &(on, pitch, vel) in pending[..count].iter().chain(ons[..n_ons].iter()) {
+            self.note(on, pitch, vel);
+        }
+        let mut changes: [(u32, f64); 1024] = [(0, 0.0); 1024];
+        let mut n_changes = 0;
+        self.params.changes(params, ctx.frame, |id, value| {
+            if n_changes < changes.len() {
+                changes[n_changes] = (id, value);
+                n_changes += 1;
+            }
+        });
+        for &(id, value) in &changes[..n_changes] {
+            self.queue.push(EventSlot {
+                param: clap_event_param_value {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_value>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: id,
+                    cookie: self.cookies.get(&id).copied().unwrap_or(0) as *mut c_void,
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value,
+                },
+            });
+        }
+
+        super::fill_inputs(&mut self.inputs, buf, ctx.len);
+
+        self.out.events.clear();
+        let in_events = self.queue.list();
+        let out_events = self.out.list();
+        let process = clap_process {
+            steady_time: ctx.frame as i64,
+            frames_count: ctx.len as u32,
+            transport: unsafe { &self.queue.events[0].transport },
+            audio_inputs: self.in_buffers.as_ptr(),
+            audio_outputs: self.out_buffers.as_mut_ptr(),
+            audio_inputs_count: self.in_buffers.len() as u32,
+            audio_outputs_count: self.out_buffers.len() as u32,
+            in_events: &in_events,
+            out_events: &out_events,
+        };
+        let status = unsafe { (*plugin).process.map_or(0, |p| p(plugin, &process)) };
+
+        if status != clap_sys::process::CLAP_PROCESS_ERROR {
+            super::take_outputs(&self.outputs, self.inputs.is_empty(), buf, ctx.len);
+        }
+
+        for e in self.out.events.drain(..) {
+            match e {
+                OutEvent::Value(id, plain) => {
+                    self.params.plugin_set(id, plain, ctx.frame + self.hold);
+                    let _ = self.tx.push(PluginEvent::Value { id, plain });
+                }
+                OutEvent::Begin(id) => self.params.plugin_hold(id, u64::MAX),
+                OutEvent::End(id) => self.params.plugin_hold(id, ctx.frame + self.hold),
+            }
+        }
+    }
+
+    fn release_all(&mut self) {
+        self.notes.release_all();
+    }
+
+    fn stop(&mut self) {
+        if std::mem::take(&mut self.started) {
+            unsafe {
+                if let Some(stop) = (*self.inner.plugin).stop_processing {
+                    stop(self.inner.plugin);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ClapProcessor {
+    fn drop(&mut self) {
+        if AUDIO_THREAD.with(|a| a.get()) {
+            self.stop();
+        }
+    }
+}

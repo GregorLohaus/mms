@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use super::Uid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -10,11 +13,24 @@ pub enum DeviceKind {
 
 impl DeviceKind {
     pub const ALL: [DeviceKind; 4] = [
-        DeviceKind::Instrument,
         DeviceKind::NoteFx,
+        DeviceKind::Instrument,
         DeviceKind::AudioFx,
         DeviceKind::VideoFx,
     ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DeviceKind::Instrument => "instrument",
+            DeviceKind::NoteFx => "note-fx",
+            DeviceKind::AudioFx => "audio-fx",
+            DeviceKind::VideoFx => "video-fx",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -26,31 +42,68 @@ impl DeviceKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Curve {
+    Linear,
+    Square,
+    Log,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Param {
+    pub id: u32,
     pub name: String,
     pub value: f32,
     pub default: f32,
     pub min: f32,
     pub max: f32,
     pub unit: &'static str,
+    pub curve: Curve,
 }
 
 impl Param {
     pub fn new(name: &str, min: f32, max: f32, default: f32, unit: &'static str) -> Self {
-        let normalized = ((default - min) / (max - min)).clamp(0.0, 1.0);
-        Self {
+        Self::with_curve(name, min, max, default, unit, Curve::Linear)
+    }
+
+    pub fn with_curve(
+        name: &str,
+        min: f32,
+        max: f32,
+        default: f32,
+        unit: &'static str,
+        curve: Curve,
+    ) -> Self {
+        let mut param = Self {
+            id: 0,
             name: name.into(),
-            value: normalized,
-            default: normalized,
+            value: 0.0,
+            default: 0.0,
             min,
             max,
             unit,
+            curve,
+        };
+        param.default = param.normalize(default);
+        param.value = param.default;
+        param
+    }
+
+    pub fn normalize(&self, value: f32) -> f32 {
+        let linear = ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
+        match self.curve {
+            Curve::Linear => linear,
+            Curve::Square => linear.sqrt(),
+            Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
         }
     }
 
     pub fn denormalize(&self, value: f32) -> f32 {
-        self.min + value * (self.max - self.min)
+        match self.curve {
+            Curve::Linear => self.min + value * (self.max - self.min),
+            Curve::Square => self.min + value * value * (self.max - self.min),
+            Curve::Log => self.min * (self.max / self.min).powf(value),
+        }
     }
 
     pub fn format(&self, value: f32) -> String {
@@ -66,6 +119,44 @@ impl Param {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum PluginFormat {
+    Clap,
+    Vst3,
+}
+
+impl PluginFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            PluginFormat::Clap => "CLAP",
+            PluginFormat::Vst3 => "VST3",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PluginFormat::Clap => "clap",
+            PluginFormat::Vst3 => "vst3",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "clap" => Some(PluginFormat::Clap),
+            "vst3" => Some(PluginFormat::Vst3),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct PluginRef {
+    pub format: PluginFormat,
+    pub id: String,
+    pub path: PathBuf,
+    pub state: Option<Arc<[u8]>>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Device {
     pub id: Uid,
@@ -73,12 +164,13 @@ pub struct Device {
     pub kind: DeviceKind,
     pub enabled: bool,
     pub params: Vec<Param>,
+    pub plugin: Option<PluginRef>,
 }
 
 impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Sampler"],
+            DeviceKind::Instrument => &["Polysynth", "Drum Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Delay", "Reverb"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur"],
@@ -91,19 +183,19 @@ impl Device {
                 DeviceKind::Instrument,
                 vec![
                     Param::new("Osc Mix", 0.0, 100.0, 50.0, "%"),
-                    Param::new("Cutoff", 20.0, 20000.0, 4000.0, "Hz"),
+                    Param::with_curve("Cutoff", 20.0, 20000.0, 2400.0, "Hz", Curve::Log),
                     Param::new("Resonance", 0.0, 100.0, 20.0, "%"),
-                    Param::new("Attack", 0.0, 2000.0, 5.0, "ms"),
-                    Param::new("Release", 0.0, 4000.0, 300.0, "ms"),
+                    Param::with_curve("Attack", 0.0, 2000.0, 5.0, "ms", Curve::Square),
+                    Param::with_curve("Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
                 ],
             ),
-            "Sampler" => (
+            "Drum Synth" => (
                 DeviceKind::Instrument,
                 vec![
-                    Param::new("Pitch", -24.0, 24.0, 0.0, "st"),
-                    Param::new("Start", 0.0, 100.0, 0.0, "%"),
-                    Param::new("Attack", 0.0, 2000.0, 0.0, "ms"),
-                    Param::new("Release", 0.0, 4000.0, 100.0, "ms"),
+                    Param::new("Tune", -12.0, 12.0, 0.0, "st"),
+                    Param::new("Decay", 10.0, 200.0, 100.0, "%"),
+                    Param::new("Tone", 0.0, 100.0, 50.0, "%"),
+                    Param::new("Level", -24.0, 6.0, 0.0, "dB"),
                 ],
             ),
             "Arpeggiator" => (
@@ -132,15 +224,15 @@ impl Device {
                 vec![
                     Param::new("Threshold", -60.0, 0.0, -12.0, "dB"),
                     Param::new("Ratio", 1.0, 20.0, 4.0, ":1"),
-                    Param::new("Attack", 0.1, 100.0, 10.0, "ms"),
-                    Param::new("Release", 10.0, 1000.0, 100.0, "ms"),
+                    Param::with_curve("Attack", 0.1, 100.0, 10.0, "ms", Curve::Log),
+                    Param::with_curve("Release", 10.0, 1000.0, 100.0, "ms", Curve::Log),
                     Param::new("Makeup", 0.0, 24.0, 0.0, "dB"),
                 ],
             ),
             "Delay" => (
                 DeviceKind::AudioFx,
                 vec![
-                    Param::new("Time", 1.0, 2000.0, 375.0, "ms"),
+                    Param::with_curve("Time", 1.0, 2000.0, 375.0, "ms", Curve::Log),
                     Param::new("Feedback", 0.0, 100.0, 35.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 25.0, "%"),
                 ],
@@ -149,7 +241,7 @@ impl Device {
                 DeviceKind::AudioFx,
                 vec![
                     Param::new("Size", 0.0, 100.0, 50.0, "%"),
-                    Param::new("Decay", 0.1, 20.0, 2.5, "s"),
+                    Param::with_curve("Decay", 0.1, 20.0, 2.5, "s", Curve::Log),
                     Param::new("Damping", 0.0, 100.0, 40.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 20.0, "%"),
                 ],
@@ -185,6 +277,7 @@ impl Device {
             kind,
             enabled: true,
             params,
+            plugin: None,
         })
     }
 }

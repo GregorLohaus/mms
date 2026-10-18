@@ -1,0 +1,51 @@
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AudioExport {
+    Wav,
+    Flac,
+}
+
+impl AudioExport {
+    pub const ALL: [AudioExport; 2] = [AudioExport::Wav, AudioExport::Flac];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            AudioExport::Wav => "wav",
+            AudioExport::Flac => "flac",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == key)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Settings {
+    pub browser_roots: Vec<PathBuf>,
+    pub preview_autoplay: bool,
+    pub preview_volume: f32,
+    pub audio_export: AudioExport,
+    pub video_quality: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            browser_roots: Vec::new(),
+            preview_autoplay: true,
+            preview_volume: -6.0,
+            audio_export: AudioExport::Wav,
+            video_quality: 20,
+        }
+    }
+}
+
+pub fn default_roots() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let found: Vec<PathBuf> = ["Music", "Videos"].iter().map(|d| home.join(d)).filter(|p| p.is_dir()).collect();
+    if found.is_empty() { vec![home] } else { found }
+}

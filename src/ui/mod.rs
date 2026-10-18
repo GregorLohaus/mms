@@ -1,12 +1,17 @@
 pub mod arranger;
+pub mod audio_settings;
+pub mod browser;
 pub mod automation;
 pub mod axis;
+pub mod cursor;
 pub mod detail;
 pub mod devices;
 pub mod inspector;
 pub mod media;
 pub mod mixer;
 pub mod piano_roll;
+pub mod preview;
+pub mod settings;
 pub mod theme;
 pub mod transport;
 pub mod widgets;

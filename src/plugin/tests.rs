@@ -1,0 +1,241 @@
+use std::sync::Arc;
+
+use super::{PluginHost, PluginInfo, scan};
+use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
+use crate::model::{PluginFormat, Project, Uid};
+
+const SR: f32 = 48000.0;
+
+fn find(format: PluginFormat, name: &str) -> Option<PluginInfo> {
+    scan::bundles()
+        .into_iter()
+        .filter(|(f, _)| *f == format)
+        .filter_map(|(f, p)| scan::scan_in_process(f, &p).ok())
+        .flatten()
+        .find(|i| i.name.contains(name))
+}
+
+fn render(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f32, note: Option<u8>) -> f32 {
+    let mut peak = 0f32;
+    let mut frame = 0u64;
+    let beats_per_sample = 120.0 / 60.0 / SR as f64;
+    let mut block = Block::default();
+    for i in 0..(seconds * SR / SLICE as f32) as usize {
+        let ctx = Context {
+            sample_rate: SR,
+            beat: frame as f64 * beats_per_sample,
+            beats_per_sample,
+            len: SLICE,
+            tempo: 120.0,
+            playing: true,
+            frame,
+        };
+        let notes: Vec<NoteOn> = match note {
+            Some(pitch) if i == 0 => vec![NoteOn { pitch, velocity: 0.9, end: 1.0 }],
+            _ => Vec::new(),
+        };
+        block.clear();
+        processor.process(&ctx, &notes, values, &mut block);
+        for s in 0..SLICE {
+            assert!(block.l[s].is_finite() && block.r[s].is_finite());
+            peak = peak.max(block.l[s].abs()).max(block.r[s].abs());
+        }
+        frame += SLICE as u64;
+    }
+    peak
+}
+
+fn exercise(format: PluginFormat) {
+    let Some(info) = find(format, "Odin") else {
+        eprintln!("skipping: no Odin2 {format:?} plugin installed");
+        return;
+    };
+    assert!(info.instrument, "{info:?}");
+    let mut host = PluginHost::new(Arc::new(|| {}));
+    let device = host.create_device(Uid(10), &info).expect("instantiate");
+    assert!(device.params.len() > 10, "only {} params", device.params.len());
+    let values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+    let mut processor = host.processor(&device, SR).expect("activate");
+    let silent = render(processor.as_mut(), &values, 0.2, None);
+    let loud = render(processor.as_mut(), &values, 1.0, Some(60));
+    assert!(silent < 0.01, "{format:?} idle peak {silent}");
+    assert!(loud > 0.01, "{format:?} note peak {loud}");
+
+    let mut project = Project::empty();
+    project.add_track("Synth");
+    project.tracks[0].devices.push(device);
+    let saved = host.with_states(&project);
+    let state = saved.tracks[0].devices[0].plugin.as_ref().unwrap().state.clone();
+    assert!(state.as_ref().is_some_and(|s| !s.is_empty()), "{format:?} produced no state");
+    drop(processor);
+
+    let mut fresh = PluginHost::new(Arc::new(|| {}));
+    let restored = fresh.processor(&saved.tracks[0].devices[0], SR);
+    assert!(restored.is_some(), "{format:?} failed to restore from state");
+}
+
+#[test]
+fn odin2_clap_and_vst3() {
+    exercise(PluginFormat::Clap);
+    exercise(PluginFormat::Vst3);
+}
+
+#[test]
+#[ignore]
+fn odin2_editor_with_param_changes() {
+    for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+        let Some(info) = find(format, "Odin") else { continue };
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let device = host.create_device(Uid(20), &info).expect("instantiate");
+        let mut values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let mut processor = host.processor(&device, SR).expect("activate");
+        host.open_editor(Uid(20), "test").expect("editor");
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
+        let audio = std::thread::spawn(move || {
+            let mut current = rx.recv().unwrap();
+            let mut peak = 0f32;
+            for _ in 0..60 {
+                while let Ok(v) = rx.try_recv() {
+                    current = v;
+                }
+                peak = peak.max(render(processor.as_mut(), &current, 0.05, Some(60)));
+            }
+            processor.stop();
+            peak
+        });
+        tx.send(values.clone()).unwrap();
+        let start = std::time::Instant::now();
+        let mut step = 0;
+        while start.elapsed() < std::time::Duration::from_secs(3) {
+            let (_events, _) = host.idle();
+            values[0] = device.params[0].denormalize((step % 100) as f32 / 100.0);
+            tx.send(values.clone()).ok();
+            step += 1;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let peak = audio.join().expect("audio thread panicked");
+        host.close_editor(Uid(20));
+        assert!(peak > 0.0, "{format:?}");
+        eprintln!("{format:?} ok, peak {peak}");
+    }
+}
+
+#[test]
+#[ignore]
+fn odin2_teardown_like_app() {
+    for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+        let Some(info) = find(format, "Odin") else { continue };
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let device = host.create_device(Uid(30), &info).expect("instantiate");
+        let values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let processor = host.processor(&device, SR).expect("activate");
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let audio = std::thread::spawn(move || {
+            let mut p = processor;
+            render(p.as_mut(), &values, 0.3, Some(60));
+            wait.recv().unwrap();
+            p.stop();
+            p
+        });
+        host.retain(&Project::empty());
+        go.send(()).unwrap();
+        let processor = audio.join().unwrap();
+        drop(processor);
+        eprintln!("{format:?} torn down");
+        let again = host.create_device(Uid(31), &info).expect("reinstantiate");
+        let p = host.processor(&again, SR).expect("reactivate");
+        drop(p);
+        host.retain(&Project::empty());
+        eprintln!("{format:?} recreated and torn down");
+    }
+}
+
+#[test]
+#[ignore]
+fn odin2_both_formats_alive_then_torn_down() {
+    let (Some(clap), Some(vst3)) = (find(PluginFormat::Clap, "Odin"), find(PluginFormat::Vst3, "Odin")) else { return };
+    let mut host = PluginHost::new(Arc::new(|| {}));
+    let a = host.create_device(Uid(40), &clap).expect("clap");
+    let b = host.create_device(Uid(41), &vst3).expect("vst3");
+    let va: Vec<f32> = a.params.iter().map(|p| p.denormalize(p.value)).collect();
+    let vb: Vec<f32> = b.params.iter().map(|p| p.denormalize(p.value)).collect();
+    let pa = host.processor(&a, SR).expect("clap activate");
+    let pb = host.processor(&b, SR).expect("vst3 activate");
+    let (pa, pb) = std::thread::spawn(move || {
+        let (mut pa, mut pb) = (pa, pb);
+        for _ in 0..10 {
+            render(pa.as_mut(), &va, 0.05, Some(60));
+            render(pb.as_mut(), &vb, 0.05, Some(60));
+        }
+        pa.stop();
+        pb.stop();
+        (pa, pb)
+    })
+    .join()
+    .unwrap();
+    let saved = {
+        let mut project = Project::empty();
+        project.add_track("t");
+        project.tracks[0].devices.push(a.clone());
+        project.tracks[0].devices.push(b.clone());
+        host.with_states(&project)
+    };
+    host.retain(&Project::empty());
+    eprintln!("instances removed");
+    drop(pa);
+    eprintln!("clap processor dropped");
+    drop(pb);
+    eprintln!("vst3 processor dropped");
+    let pa = host.processor(&saved.tracks[0].devices[0], SR).expect("clap restore");
+    let pb = host.processor(&saved.tracks[0].devices[1], SR).expect("vst3 restore");
+    drop((pa, pb));
+    eprintln!("restored");
+}
+
+#[test]
+#[ignore]
+fn odin2_state_survives_remove_and_undo() {
+    for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+        let Some(info) = find(format, "Odin") else { continue };
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let mut device = host.create_device(Uid(50), &info).expect("instantiate");
+        let index = 3;
+        let target = 0.37;
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let processor = host.processor(&device, SR).expect("activate");
+        let original = values.clone();
+        values[index] = device.params[index].denormalize(target);
+        let audio = std::thread::spawn(move || {
+            let mut p = processor;
+            render(p.as_mut(), &original, 0.01, None);
+            render(p.as_mut(), &values, 0.05, None);
+            wait.recv().unwrap();
+            p.stop();
+            p
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        device.params[index].value = target;
+        let mut project = Project::empty();
+        project.add_track("t");
+        host.retain(&project);
+        go.send(()).unwrap();
+        drop(audio.join().unwrap());
+        let restored = host.processor(&device, SR).expect("reinstantiate from graveyard");
+        let value = host.rescan_params(Uid(50)).unwrap()[index].value as f32;
+        let normalized = device.params[index].normalize(value);
+        assert!((normalized - target).abs() < 0.01, "{format:?} graveyard restore gave {normalized}");
+        drop(restored);
+
+        let mut fresh = PluginHost::new(Arc::new(|| {}));
+        let values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let mut processor = fresh.processor(&device, SR).expect("fresh instance");
+        render(processor.as_mut(), &values, 0.05, None);
+        processor.stop();
+        drop(processor);
+        let value = fresh.rescan_params(Uid(50)).unwrap()[index].value as f32;
+        let normalized = device.params[index].normalize(value);
+        assert!((normalized - target).abs() < 0.01, "{format:?} initial push gave {normalized}");
+        eprintln!("{format:?} ok");
+    }
+}

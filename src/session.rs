@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::model::{Project, Uid};
@@ -9,11 +10,112 @@ pub enum MainView {
     Mix,
 }
 
+pub struct FileDrag(pub PathBuf);
+
+pub struct ClipDrag(pub Vec<Uid>);
+
+pub enum PreviewCommand {
+    Play(PathBuf, f64),
+    Stop,
+}
+
+pub struct FilePreview {
+    pub path: PathBuf,
+    pub position: f64,
+    pub anchor: Option<(Instant, f64)>,
+}
+
+impl FilePreview {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            position: 0.0,
+            anchor: None,
+        }
+    }
+
+    pub fn playing(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    pub fn now(&self) -> f64 {
+        match self.anchor {
+            Some((at, from)) => from + at.elapsed().as_secs_f64(),
+            None => self.position,
+        }
+    }
+
+    pub fn play(&mut self) -> PreviewCommand {
+        let from = self.now();
+        self.anchor = Some((Instant::now(), from));
+        PreviewCommand::Play(self.path.clone(), from)
+    }
+
+    pub fn pause(&mut self) -> PreviewCommand {
+        self.position = self.now();
+        self.anchor = None;
+        PreviewCommand::Stop
+    }
+
+    pub fn seek(&mut self, position: f64) -> Option<PreviewCommand> {
+        self.position = position.max(0.0);
+        if self.playing() {
+            self.anchor = None;
+            Some(self.play())
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Pointer,
+    Time,
+    Pen,
+    Erase,
+    Slice,
+}
+
+impl Tool {
+    pub const ALL: [(Tool, &'static str, &'static str); 5] = [
+        (Tool::Pointer, "Select", "1"),
+        (Tool::Time, "Time", "2"),
+        (Tool::Pen, "Pen", "3"),
+        (Tool::Erase, "Erase", "4"),
+        (Tool::Slice, "Slice", "5"),
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Pointer => "pointer",
+            Tool::Time => "time",
+            Tool::Pen => "pen",
+            Tool::Erase => "erase",
+            Tool::Slice => "slice",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Tool> {
+        Tool::ALL.iter().map(|t| t.0).find(|t| t.key() == key)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileAction {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Quit,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DetailTab {
     Clip,
     Devices,
     Automation,
+    History,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,12 +170,21 @@ impl Snap {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TimeSelection {
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Default, Clone, PartialEq, Debug)]
 pub struct Selection {
     pub track: Option<Uid>,
     pub clips: BTreeSet<Uid>,
     pub detail_clip: Option<Uid>,
     pub lane: Option<(Uid, usize)>,
+    pub notes: BTreeSet<u32>,
+    pub time: Option<TimeSelection>,
+    pub time_tracks: BTreeSet<Uid>,
 }
 
 impl Selection {
@@ -105,7 +216,22 @@ impl Selection {
         {
             self.lane = None;
         }
+        match self.detail_clip.and_then(|id| project.clip(id)).map(|c| &c.content) {
+            Some(crate::model::ClipContent::Midi(m)) => self.notes.retain(|n| m.notes.iter().any(|x| x.id == *n)),
+            _ => self.notes.clear(),
+        }
+        self.time_tracks.retain(|id| project.track(*id).is_some());
+        if self.time.is_none() {
+            self.time_tracks.clear();
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TransportCommand {
+    Play,
+    Pause,
+    Seek(f64),
 }
 
 pub struct Transport {
@@ -114,6 +240,7 @@ pub struct Transport {
     pub follow: bool,
     pub playhead: f64,
     pub play_origin: f64,
+    pub commands: Vec<TransportCommand>,
     last_tick: Option<Instant>,
 }
 
@@ -125,6 +252,7 @@ impl Default for Transport {
             follow: true,
             playhead: 0.0,
             play_origin: 0.0,
+            commands: Vec::new(),
             last_tick: None,
         }
     }
@@ -143,25 +271,27 @@ impl Transport {
         self.playing = true;
         self.play_origin = self.playhead;
         self.last_tick = Some(Instant::now());
+        self.commands.push(TransportCommand::Play);
     }
 
     pub fn pause(&mut self) {
         self.playing = false;
         self.last_tick = None;
+        self.commands.push(TransportCommand::Pause);
     }
 
     pub fn stop(&mut self) {
+        let target = if self.playing { self.play_origin } else { 0.0 };
         if self.playing {
             self.pause();
-            self.playhead = self.play_origin;
-        } else {
-            self.playhead = 0.0;
         }
+        self.seek(target);
     }
 
     pub fn seek(&mut self, beat: f64) {
         self.playhead = beat.max(0.0);
         self.play_origin = self.playhead;
+        self.commands.push(TransportCommand::Seek(self.playhead));
     }
 
     pub fn tick(&mut self, tempo: f64, loop_range: (f64, f64)) {
@@ -191,6 +321,22 @@ pub struct Session {
     pub focus: Focus,
     pub show_inspector: bool,
     pub show_detail: bool,
+    pub show_audio_settings: bool,
+    pub show_preview: bool,
+    pub file_request: Option<FileAction>,
+    pub action_label: Option<String>,
+    pub tool: Tool,
+    pub history_jump: Option<usize>,
+    pub preview_file: Option<FilePreview>,
+    pub preview_command: Option<PreviewCommand>,
+    pub show_settings: bool,
+    pub export_requests: Vec<(Vec<Uid>, PathBuf)>,
+    pub status: Option<(String, Instant)>,
+    pub plugin_list: Vec<crate::plugin::PluginInfo>,
+    pub scanning_plugins: bool,
+    pub rescan_plugins: bool,
+    pub plugin_error: Option<String>,
+    pub meters: HashMap<Uid, [f32; 2]>,
 }
 
 impl Default for Session {
@@ -204,6 +350,22 @@ impl Default for Session {
             focus: Focus::Arranger,
             show_inspector: true,
             show_detail: true,
+            show_audio_settings: false,
+            show_preview: true,
+            file_request: None,
+            action_label: None,
+            tool: Tool::Pointer,
+            history_jump: None,
+            preview_file: None,
+            preview_command: None,
+            show_settings: false,
+            export_requests: Vec::new(),
+            status: None,
+            plugin_list: Vec::new(),
+            scanning_plugins: false,
+            rescan_plugins: false,
+            plugin_error: None,
+            meters: HashMap::new(),
         }
     }
 }

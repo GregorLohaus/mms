@@ -1,0 +1,127 @@
+use eframe::egui::{self, RichText};
+
+use super::theme;
+use crate::audio::{self, AudioEngine, BufferSize};
+use crate::session::Session;
+
+#[derive(Clone, Default)]
+struct DeviceCache {
+    host: Option<cpal::HostId>,
+    devices: Vec<String>,
+}
+
+pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine) {
+    if !session.show_audio_settings {
+        return;
+    }
+    let cache_id = egui::Id::new("audio_device_cache");
+    let mut open = true;
+    egui::Window::new("Audio")
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            let hosts = audio::available_hosts();
+            let mut settings = engine.settings.clone();
+            let current_host = settings
+                .host
+                .or_else(|| hosts.first().copied());
+
+            let mut cache: DeviceCache = ui.data(|d| d.get_temp(cache_id)).unwrap_or_default();
+            if cache.host != current_host {
+                cache = DeviceCache {
+                    host: current_host,
+                    devices: current_host.map(audio::output_devices).unwrap_or_default(),
+                };
+            }
+
+            egui::Grid::new("audio_settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Driver").color(theme::TEXT_DIM));
+                egui::ComboBox::from_id_salt("audio_host")
+                    .width(240.0)
+                    .selected_text(settings.host.map_or("Automatic", audio::host_name))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut settings.host, None, "Automatic");
+                        for host in &hosts {
+                            ui.selectable_value(&mut settings.host, Some(*host), audio::host_name(*host));
+                        }
+                    });
+                ui.end_row();
+
+                ui.label(RichText::new("Output").color(theme::TEXT_DIM));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("audio_device")
+                        .width(210.0)
+                        .selected_text(settings.device.clone().unwrap_or_else(|| "Default".into()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut settings.device, None, "Default");
+                            for name in &cache.devices {
+                                ui.selectable_value(&mut settings.device, Some(name.clone()), name);
+                            }
+                        });
+                    if ui.small_button("⟳").on_hover_text("Rescan devices").clicked() {
+                        cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Buffer").color(theme::TEXT_DIM));
+                egui::ComboBox::from_id_salt("audio_buffer")
+                    .width(240.0)
+                    .selected_text(settings.buffer.label())
+                    .show_ui(ui, |ui| {
+                        for option in BufferSize::OPTIONS {
+                            ui.selectable_value(&mut settings.buffer, option, option.label());
+                        }
+                    });
+                ui.end_row();
+            });
+
+            if settings.host != engine.settings.host {
+                settings.device = None;
+            }
+            ui.data_mut(|d| d.insert_temp(cache_id, cache));
+            if settings != engine.settings {
+                engine.settings = settings;
+                engine.restart();
+            }
+
+            ui.separator();
+            match &engine.status {
+                Some(status) => {
+                    egui::Grid::new("audio_status").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                        for (label, value) in [
+                            ("Driver", status.host.clone()),
+                            ("Device", status.device.clone()),
+                            ("Format", format!("{} Hz · {} ch · {}", status.sample_rate, status.channels, status.format)),
+                            ("Buffer", status.buffer.map_or("Driver default".into(), |n| {
+                                format!("{n} samples ({:.1} ms)", n as f32 / status.sample_rate as f32 * 1000.0)
+                            })),
+                            ("DSP load", format!("{:.0}%", engine.load() * 100.0)),
+                            ("Dropouts", engine.xruns().to_string()),
+                        ] {
+                            ui.label(RichText::new(label).color(theme::TEXT_DIM));
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                    });
+                }
+                None => {
+                    ui.label(RichText::new("Audio engine stopped").color(theme::TEXT_DIM));
+                }
+            }
+            if let Some(error) = &engine.error {
+                ui.label(RichText::new(error).color(theme::ARM));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Restart").clicked() {
+                    engine.restart();
+                }
+                if engine.is_running() && ui.button("Stop").clicked() {
+                    engine.stop();
+                }
+            });
+        });
+    session.show_audio_settings = open;
+}

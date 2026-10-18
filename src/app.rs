@@ -1,11 +1,21 @@
-use eframe::egui::{self, Frame, Key, Margin, Modifiers};
+use std::path::{Path, PathBuf};
 
+use eframe::egui::{self, Frame, Key, Margin, Modifiers, RichText, ViewportCommand};
+
+mod commands;
+
+use crate::audio::AudioEngine;
+use crate::control::{Request, Server};
+use commands::Reply;
+use crate::file;
 use crate::history::History;
 use crate::model::Project;
-use crate::session::{MainView, Session};
+use crate::plugin::PluginEvent;
+use crate::plugin::scan::Scanner;
+use crate::session::{FileAction, MainView, Session, TransportCommand};
 use crate::ui::arranger::Arranger;
 use crate::ui::detail::Detail;
-use crate::ui::{inspector, mixer, theme, transport};
+use crate::ui::{audio_settings, cursor, inspector, mixer, theme, transport};
 
 pub struct App {
     project: Project,
@@ -13,31 +23,471 @@ pub struct App {
     history: History,
     arranger: Arranger,
     detail: Detail,
+    audio: AudioEngine,
+    scanner: Scanner,
+    video: crate::media_cache::MediaCache,
+    browser: crate::ui::browser::Browser,
+    exports: Vec<crate::export::Job>,
+    control: Option<Server>,
+    screenshots: Vec<(PathBuf, std::sync::mpsc::Sender<String>)>,
+    input_queue: std::collections::VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
+    input_replies: Vec<std::sync::mpsc::Sender<String>>,
+    path: Option<PathBuf>,
+    saved: Project,
+    pending: Option<FileAction>,
+    file_error: Option<String>,
+    allow_close: bool,
+    title: String,
+}
+
+fn new_project() -> Project {
+    let mut project = Project::empty();
+    project.settings.browser_roots = crate::model::default_roots();
+    project.add_track("Track 1");
+    project.add_track("Track 2");
+    project
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
+        let waker: crate::plugin::Waker = {
+            let ctx = cc.egui_ctx.clone();
+            std::sync::Arc::new(move || ctx.request_repaint())
+        };
         let project = Project::demo();
-        let history = History::new(&project);
-        let mut session = Session::default();
-        session.selection.track = project.tracks.first().map(|t| t.id);
-        if let Some(clip) = project.tracks.get(1).and_then(|t| t.clips.first()) {
-            session.open_clip(&project, clip.id);
-            session.selection.clips.insert(clip.id);
-        }
-        Self {
+        let selection = crate::session::Selection {
+            track: project.tracks.first().map(|t| t.id),
+            ..Default::default()
+        };
+        let mut app = Self {
+            history: History::start(&project, &selection, "Demo Project"),
+            saved: project.clone(),
             project,
-            session,
-            history,
+            session: Session::default(),
             arranger: Arranger::default(),
             detail: Detail::default(),
+            audio: AudioEngine::new(waker.clone()),
+            scanner: Scanner::start(waker.clone(), false),
+            video: crate::media_cache::MediaCache::new(waker.clone()),
+            browser: Default::default(),
+            exports: Vec::new(),
+            control: Server::start(waker)
+                .inspect_err(|e| eprintln!("control socket disabled: {e}"))
+                .ok(),
+            screenshots: Vec::new(),
+            input_queue: Default::default(),
+            input_replies: Vec::new(),
+            path: None,
+            pending: None,
+            file_error: None,
+            allow_close: false,
+            title: String::new(),
+        };
+        app.session.selection = selection;
+        if let Some(path) = path {
+            app.open_path(&path);
+        }
+        app
+    }
+
+    fn dirty(&self) -> bool {
+        self.project != self.saved
+    }
+
+    fn replace_project(&mut self, project: Project, selection: crate::session::Selection, history: History, path: Option<PathBuf>) {
+        if self.session.transport.playing {
+            self.session.transport.pause();
+        }
+        self.session.transport.seek(0.0);
+        self.history = history;
+        self.saved = project.clone();
+        self.project = project;
+        self.path = path;
+        self.session.selection = selection;
+        self.session.selection.prune(&self.project);
+    }
+
+    fn new_document(&mut self) {
+        let project = new_project();
+        let selection = crate::session::Selection {
+            track: project.tracks.first().map(|t| t.id),
+            ..Default::default()
+        };
+        let history = History::start(&project, &selection, "New Project");
+        self.replace_project(project, selection, history, None);
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        match file::load(path) {
+            Ok(loaded) => {
+                let history = match loaded.history {
+                    Some((entries, cursor)) => History::restore(entries, cursor, &loaded.project, &loaded.selection),
+                    None => History::start(&loaded.project, &loaded.selection, "Open Project"),
+                };
+                self.replace_project(loaded.project, loaded.selection, history, Some(path.to_path_buf()));
+                self.file_error = None;
+            }
+            Err(e) => self.file_error = Some(format!("Could not open project: {e}")),
+        }
+    }
+
+    fn save_to(&mut self, path: PathBuf) -> bool {
+        let path = if path.extension().is_some_and(|e| e == file::EXTENSION) {
+            path
+        } else {
+            path.with_extension(file::EXTENSION)
+        };
+        let project = self.audio.plugins.with_states(&self.project);
+        match file::save(&project, &self.session.selection, Some(&self.history), &path) {
+            Ok(()) => {
+                self.saved = self.project.clone();
+                self.path = Some(path);
+                self.file_error = None;
+                true
+            }
+            Err(e) => {
+                self.file_error = Some(format!("Could not save project: {e}"));
+                false
+            }
+        }
+    }
+
+    fn file_dialog(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new().add_filter("mms project", &[file::EXTENSION]);
+        match self.path.as_ref().and_then(|p| p.parent()) {
+            Some(dir) => dialog.set_directory(dir),
+            None => dialog,
+        }
+    }
+
+    fn save(&mut self, choose: bool) -> bool {
+        match (&self.path, choose) {
+            (Some(path), false) => self.save_to(path.clone()),
+            _ => {
+                let name = self
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map_or("Untitled.mmsp".into(), |n| n.to_string_lossy().into_owned());
+                match self.file_dialog().set_file_name(name).save_file() {
+                    Some(path) => self.save_to(path),
+                    None => false,
+                }
+            }
+        }
+    }
+
+    fn perform(&mut self, ctx: &egui::Context, action: FileAction) {
+        match action {
+            FileAction::New => self.new_document(),
+            FileAction::Open => {
+                if let Some(path) = self.file_dialog().pick_file() {
+                    self.open_path(&path);
+                }
+            }
+            FileAction::Save => {
+                self.save(false);
+            }
+            FileAction::SaveAs => {
+                self.save(true);
+            }
+            FileAction::Quit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn request(&mut self, ctx: &egui::Context, action: FileAction) {
+        let discards = matches!(action, FileAction::New | FileAction::Open | FileAction::Quit);
+        if discards && self.dirty() {
+            self.pending = Some(action);
+        } else {
+            self.perform(ctx, action);
+        }
+    }
+
+    fn file_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.dirty() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.pending = Some(FileAction::Quit);
+        }
+        if let Some(action) = self.session.file_request.take() {
+            self.request(ctx, action);
+        }
+        if let Some(action) = self.pending {
+            let name = self.display_name();
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Save changes to \"{name}\"?")).strong().size(14.0));
+                ui.label(RichText::new("Your changes will be lost if you don't save them.").color(theme::TEXT_DIM));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button("Don't Save").clicked() {
+                        choice = Some(false);
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.pending = None;
+                    }
+                });
+            });
+            if let Some(save) = choice {
+                self.pending = None;
+                if !save || self.save(false) {
+                    self.perform(ctx, action);
+                }
+            }
+        }
+        if let Some(error) = self.session.plugin_error.take() {
+            self.file_error = Some(error);
+        }
+        if let Some(error) = self.file_error.clone() {
+            egui::Modal::new(egui::Id::new("file_error")).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new(error).color(theme::ARM));
+                ui.add_space(8.0);
+                if ui.button("OK").clicked() {
+                    self.file_error = None;
+                }
+            });
+        }
+        let title = format!("{}{} — mms", self.display_name(), if self.dirty() { " •" } else { "" });
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    fn display_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn serve_control(&mut self, ctx: &egui::Context) {
+        if self.input_queue.is_empty() {
+            for reply in self.input_replies.drain(..) {
+                let _ = reply.send("ok".into());
+            }
+        } else {
+            ctx.request_repaint();
+        }
+        let shots: Vec<(egui::UserData, std::sync::Arc<egui::ColorImage>)> = ctx.input(|i| {
+            i.raw
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Screenshot { user_data, image, .. } => Some((user_data.clone(), image.clone())),
+                    _ => None,
+                })
+                .collect()
+        });
+        if let Some((_, image)) = shots.last() {
+            for (path, reply) in self.screenshots.drain(..) {
+                let _ = reply.send(match crate::control::write_png(&path, image) {
+                    Ok(()) => format!("ok\n{}", path.display()),
+                    Err(e) => format!("error {e}"),
+                });
+            }
+        }
+        let requests: Vec<Request> = self.control.as_ref().map(|c| c.requests()).unwrap_or_default();
+        for request in requests {
+            match self.handle_command(ctx, &request.line) {
+                Reply::Now(text) => {
+                    let _ = request.reply.send(text);
+                }
+                Reply::Screenshot(path) => self.screenshots.push((path, request.reply)),
+                Reply::Input(batches) => {
+                    self.input_queue.extend(batches);
+                    self.input_replies.push(request.reply);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    fn run_exports(&mut self) {
+        for (ids, dir) in std::mem::take(&mut self.session.export_requests) {
+            for id in ids {
+                match crate::export::export_clip(&self.project, id, &dir) {
+                    Ok(crate::export::Export::Done(path)) => {
+                        self.browser.refresh(Some(&dir));
+                        self.browser.expand(&dir);
+                        self.session.status = Some((format!("Exported {}", path.display()), std::time::Instant::now()));
+                    }
+                    Ok(crate::export::Export::Pending(job)) => {
+                        self.session.status = Some((format!("Exporting {}…", job.name), std::time::Instant::now()));
+                        self.exports.push(job);
+                    }
+                    Err(e) => self.session.status = Some((format!("Export failed: {e}"), std::time::Instant::now())),
+                }
+            }
+        }
+        let mut finished = Vec::new();
+        self.exports.retain(|job| match job.poll() {
+            Some(result) => {
+                finished.push((job.dir.clone(), result));
+                false
+            }
+            None => true,
+        });
+        for (dir, result) in finished {
+            self.browser.refresh(Some(&dir));
+            self.browser.expand(&dir);
+            self.session.status = Some((
+                match result {
+                    Ok(path) => format!("Exported {}", path.display()),
+                    Err(e) => format!("Export failed: {e}"),
+                },
+                std::time::Instant::now(),
+            ));
+        }
+    }
+
+    fn sync_preview(&mut self) {
+        if self.session.transport.playing
+            && let Some(preview) = &mut self.session.preview_file
+            && preview.playing()
+        {
+            self.session.preview_command = Some(preview.pause());
+        }
+        match self.session.preview_command.take() {
+            Some(crate::session::PreviewCommand::Play(path, at)) => {
+                let has_audio = self.video.info_blocking(&path).is_some_and(|i| i.has_audio);
+                self.audio.preview_stop();
+                if has_audio {
+                    self.audio.preview_play(&path, at, self.project.settings.preview_volume);
+                }
+            }
+            Some(crate::session::PreviewCommand::Stop) => self.audio.preview_stop(),
+            None => {}
+        }
+    }
+
+    fn sync_plugins(&mut self, ctx: &egui::Context) {
+        if self.session.rescan_plugins {
+            self.session.rescan_plugins = false;
+            self.scanner = Scanner::start(
+                {
+                    let ctx = ctx.clone();
+                    std::sync::Arc::new(move || ctx.request_repaint())
+                },
+                true,
+            );
+        }
+        if self.scanner.poll() {
+            self.session.plugin_list = self.scanner.plugins.clone();
+        }
+        self.session.scanning_plugins = self.scanner.scanning();
+        let (events, wait) = self.audio.plugins.idle();
+        for (device_id, event) in events {
+            let Some(device) = self
+                .project
+                .tracks
+                .iter_mut()
+                .chain(std::iter::once(&mut self.project.master))
+                .flat_map(|t| t.devices.iter_mut())
+                .find(|d| d.id == device_id)
+            else {
+                continue;
+            };
+            match event {
+                PluginEvent::Value { id, plain } => {
+                    if let Some(param) = device.params.iter_mut().find(|p| p.id == id) {
+                        let value = param.normalize(plain as f32);
+                        if (value - param.value).abs() > 1e-5 {
+                            param.value = value;
+                        }
+                    }
+                }
+                PluginEvent::Rescan => {
+                    if let Some(infos) = self.audio.plugins.rescan_params(device_id) {
+                        for info in infos {
+                            if let Some(param) = device.params.iter_mut().find(|p| p.id == info.id) {
+                                let value = param.normalize(info.value as f32);
+                                if (value - param.value).abs() > 1e-5 {
+                                    param.value = value;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.audio
+            .plugins
+            .push_params(&self.project, self.session.transport.playhead);
+        if let Some(wait) = wait {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    fn sync_audio(&mut self, ctx: &egui::Context) {
+        let transport = &mut self.session.transport;
+        for command in transport.commands.drain(..) {
+            match command {
+                TransportCommand::Play => self.audio.play(),
+                TransportCommand::Pause => self.audio.pause(),
+                TransportCommand::Seek(beat) => self.audio.seek(beat),
+            }
+        }
+        self.audio.sync(&self.project, transport.looping);
+        if self.audio.is_running() {
+            if transport.playing
+                && let Some(beat) = self.audio.playhead()
+            {
+                transport.playhead = beat;
+            }
+        } else {
+            transport.tick(self.project.tempo, self.project.loop_range);
+        }
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        self.audio.decay_meters((-dt * 6.0).exp());
+        self.session.meters.clone_from(&self.audio.meters);
+        if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
+            ctx.request_repaint();
         }
     }
 
     fn global_keys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
+        }
+        let file = ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+                Some(FileAction::SaveAs)
+            } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+                Some(FileAction::Save)
+            } else if i.consume_key(Modifiers::COMMAND, Key::O) {
+                Some(FileAction::Open)
+            } else if i.consume_key(Modifiers::COMMAND, Key::N) {
+                Some(FileAction::New)
+            } else if i.consume_key(Modifiers::COMMAND, Key::Q) {
+                Some(FileAction::Quit)
+            } else {
+                None
+            }
+        });
+        if file.is_some() {
+            self.session.file_request = file;
+        }
+        let tool = ctx.input(|i| {
+            if i.modifiers.any() {
+                return None;
+            }
+            [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
+                .iter()
+                .position(|k| i.key_pressed(*k))
+                .map(|n| crate::session::Tool::ALL[n].0)
+        });
+        if let Some(tool) = tool {
+            self.session.tool = tool;
         }
         let (play, undo, redo, view) = ctx.input_mut(|i| {
             (
@@ -52,11 +502,11 @@ impl App {
             self.session.transport.toggle();
         }
         if undo {
-            self.history.undo(&mut self.project);
+            self.history.undo(&mut self.project, &mut self.session.selection);
             self.session.selection.prune(&self.project);
         }
         if redo {
-            self.history.redo(&mut self.project);
+            self.history.redo(&mut self.project, &mut self.session.selection);
             self.session.selection.prune(&self.project);
         }
         if view {
@@ -69,14 +519,16 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.global_keys(ctx);
-        self.session
-            .transport
-            .tick(self.project.tempo, self.project.loop_range);
-        if self.session.transport.playing {
-            ctx.request_repaint();
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some((modifiers, events)) = self.input_queue.pop_front() {
+            raw_input.modifiers = modifiers;
+            raw_input.events.extend(events);
         }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.serve_control(ctx);
+        self.global_keys(ctx);
 
         let Self {
             project,
@@ -84,12 +536,18 @@ impl eframe::App for App {
             history,
             arranger,
             detail,
+            audio,
+            video,
+            browser,
+            ..
         } = self;
 
         egui::TopBottomPanel::top("transport")
             .exact_height(36.0)
             .frame(Frame::new().fill(theme::HEADER).inner_margin(Margin::symmetric(10, 4)))
-            .show(ctx, |ui| transport::show(ui, project, session, history));
+            .show(ctx, |ui| transport::show(ui, project, session, history, audio));
+
+        audio_settings::show(ctx, session, audio);
 
         if session.show_inspector {
             egui::SidePanel::left("inspector")
@@ -100,24 +558,84 @@ impl eframe::App for App {
                 .show(ctx, |ui| inspector::show(ui, project, session));
         }
 
+        crate::ui::settings::show(ctx, project, session);
+        let mut browser_actions = Vec::new();
+        if session.show_preview {
+            egui::SidePanel::right("preview")
+                .resizable(true)
+                .default_width(380.0)
+                .width_range(220.0..=900.0)
+                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(10)))
+                .show(ctx, |ui| {
+                    crate::ui::widgets::section_label(ui, "Preview");
+                    crate::ui::preview::panel(ui, project, session, video);
+                    ui.add_space(6.0);
+                    ui.separator();
+                    browser_actions = browser.show(ui, project, session);
+                });
+        }
+
         if session.show_detail {
             egui::TopBottomPanel::bottom("detail")
                 .resizable(true)
                 .default_height(320.0)
                 .height_range(140.0..=800.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(0, 4)))
-                .show(ctx, |ui| detail.show(ui, project, session, arranger));
+                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 0, right: 0, top: 7, bottom: 4 }))
+                .show(ctx, |ui| detail.show(ui, project, session, arranger, &mut audio.plugins, video, history));
         }
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG))
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin {
+                left: if session.show_inspector { 7 } else { 0 },
+                right: if session.show_preview { 7 } else { 0 },
+                top: 0,
+                bottom: if session.show_detail { 7 } else { 0 },
+            }))
             .show(ctx, |ui| match session.main_view {
-                MainView::Arrange => arranger.show(ui, project, session),
+                MainView::Arrange => arranger.show(ui, project, session, video),
                 MainView::Mix => mixer::show(ui, project, session),
             });
 
+        for action in browser_actions {
+            match action {
+                crate::ui::browser::Action::Preview(path) => {
+                    if session.preview_file.as_ref().is_some_and(|p| p.playing()) {
+                        session.preview_command = Some(crate::session::PreviewCommand::Stop);
+                    }
+                    let mut preview = crate::session::FilePreview::new(path);
+                    if project.settings.preview_autoplay && !session.transport.playing {
+                        session.preview_command = Some(preview.play());
+                    }
+                    session.preview_file = Some(preview);
+                }
+                crate::ui::browser::Action::Insert(path) => {
+                    let track = session.selection.track.and_then(|t| project.track_index(t));
+                    match crate::ui::media::import_file(project, video, track, session.transport.playhead, &path) {
+                        Ok(id) => {
+                            session.selection.select_clip(id, false);
+                            session.selection.track = project.clip_track(id).map(|t| t.id);
+                            let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                            session.action_label = Some(format!("Import {name}"));
+                        }
+                        Err(e) => session.status = Some((e, std::time::Instant::now())),
+                    }
+                }
+                crate::ui::browser::Action::Export(ids, dir) => session.export_requests.push((ids, dir)),
+            }
+        }
         session.selection.prune(project);
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input();
-        history.commit(project, interacting);
+        let label = if interacting { None } else { session.action_label.take() };
+        history.commit(project, &session.selection, interacting, label);
+        if let Some(target) = session.history_jump.take() {
+            let _ = history.jump(target, project, &mut session.selection);
+        }
+        self.file_ui(ctx);
+        self.run_exports();
+        self.sync_preview();
+        self.sync_plugins(ctx);
+        self.video.collect();
+        self.sync_audio(ctx);
+        cursor::paint(ctx);
     }
 }

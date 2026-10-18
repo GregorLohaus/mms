@@ -1,0 +1,531 @@
+pub mod xml;
+
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+
+use eframe::egui::Color32;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::model::{
+    AudioExport, AutomationLane, AutomationPoint, Clip, ClipContent, ClipKind, Device, DeviceKind, Note,
+    Param, ParamTarget, PluginFormat, PluginRef, Project, Settings, Track, Uid,
+};
+use crate::history::{self, History};
+use crate::session::{Selection, TimeSelection};
+use xml::Element;
+
+pub const EXTENSION: &str = "mmsp";
+const MIMETYPE: &str = "application/x-mms-project";
+const VERSION: u32 = 1;
+
+fn color_hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+fn parse_color(s: &str) -> Result<Color32, String> {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    let v = u32::from_str_radix(hex, 16).map_err(|_| format!("Invalid color {s}"))?;
+    if hex.len() != 6 {
+        return Err(format!("Invalid color {s}"));
+    }
+    Ok(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+fn target_element(track: &Track, target: ParamTarget) -> Element {
+    match target {
+        ParamTarget::Volume => Element::new("lane").attr("target", "volume"),
+        ParamTarget::Pan => Element::new("lane").attr("target", "pan"),
+        ParamTarget::Device { device, param } => {
+            let found = track
+                .devices
+                .iter()
+                .find(|d| d.id == device)
+                .and_then(|d| d.params.get(param).map(|p| (d.plugin.is_some(), p)));
+            Element::new("lane")
+                .attr("target", "device")
+                .attr("device", device.0)
+                .attr_opt("param", found.map(|(_, p)| p.name.clone()))
+                .attr_opt("paramId", found.filter(|(plugin, _)| *plugin).map(|(_, p)| p.id))
+        }
+    }
+}
+
+fn state_entry(device: Uid) -> String {
+    format!("plugins/{}.state", device.0)
+}
+
+fn device_element(d: &Device, with_state: bool) -> Element {
+    let el = Element::new("device")
+        .attr("id", d.id.0)
+        .attr("type", &d.name)
+        .attr("enabled", d.enabled);
+    match &d.plugin {
+        None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))),
+        Some(plugin) => el
+            .attr("kind", d.kind.key())
+            .attr("pluginFormat", plugin.format.key())
+            .attr("pluginId", &plugin.id)
+            .attr("pluginPath", plugin.path.display())
+            .attr_opt("state", plugin.state.as_ref().filter(|_| with_state).map(|_| state_entry(d.id)))
+            .children(d.params.iter().map(|p| {
+                Element::new("param")
+                    .attr("id", p.id)
+                    .attr("name", &p.name)
+                    .attr("min", p.min)
+                    .attr("max", p.max)
+                    .attr("default", p.denormalize(p.default))
+                    .attr("value", p.value)
+            })),
+    }
+}
+
+fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Option<Device>, String> {
+    let id = ids.read(d)?;
+    let Some(format) = d.get("pluginFormat") else {
+        let Some(mut device) = Device::create(d.req("type")?, id) else {
+            return Ok(None);
+        };
+        device.enabled = d.parse_or("enabled", true)?;
+        for p in d.all("param") {
+            let name = p.req("name")?;
+            if let Some(param) = device.params.iter_mut().find(|x| x.name == name) {
+                param.value = p.parse::<f32>("value")?.clamp(0.0, 1.0);
+            }
+        }
+        return Ok(Some(device));
+    };
+    let format = PluginFormat::from_key(format).ok_or_else(|| format!("Unknown plugin format {format}"))?;
+    let mut params = Vec::new();
+    for p in d.all("param") {
+        let mut param = Param::new(p.req("name")?, p.parse("min")?, p.parse("max")?, p.parse("default")?, "");
+        param.id = p.parse("id")?;
+        param.value = p.parse::<f32>("value")?.clamp(0.0, 1.0);
+        params.push(param);
+    }
+    Ok(Some(Device {
+        id,
+        name: d.req("type")?.to_string(),
+        kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
+        enabled: d.parse_or("enabled", true)?,
+        params,
+        plugin: Some(PluginRef {
+            format,
+            id: d.req("pluginId")?.to_string(),
+            path: PathBuf::from(d.req("pluginPath")?),
+            state: d.get("state").and_then(blobs).map(Into::into),
+        }),
+    }))
+}
+
+fn clip_element(clip: &Clip) -> Element {
+    let kind = match clip.kind() {
+        ClipKind::Midi => "midi",
+        ClipKind::Audio => "audio",
+        ClipKind::Video => "video",
+    };
+    let el = Element::new("clip")
+        .attr("id", clip.id.0)
+        .attr("kind", kind)
+        .attr("name", &clip.name)
+        .attr("color", color_hex(clip.color))
+        .attr("start", clip.start)
+        .attr("length", clip.length)
+        .attr("offset", clip.offset)
+        .attr("muted", clip.muted);
+    match &clip.content {
+        ClipContent::Midi(midi) => el.children(midi.notes.iter().map(|n| {
+            Element::new("note")
+                .attr("id", n.id)
+                .attr("pitch", n.pitch)
+                .attr("start", n.start)
+                .attr("length", n.length)
+                .attr("velocity", n.velocity)
+        })),
+        ClipContent::Audio(media) | ClipContent::Video(media) => el
+            .attr_opt("path", media.path.as_ref().map(|p| p.display().to_string()))
+            .attr("gain", media.gain),
+    }
+}
+
+fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
+    Element::new(name)
+        .attr("id", track.id.0)
+        .attr("name", &track.name)
+        .attr("color", color_hex(track.color))
+        .attr("mute", track.mute)
+        .attr("solo", track.solo)
+        .attr("arm", track.arm)
+        .attr("height", track.height)
+        .attr("automationOpen", track.automation_open)
+        .child(Element::new("volume").attr("value", track.volume.value))
+        .child(Element::new("pan").attr("value", track.pan.value))
+        .child(Element::new("clips").children(track.clips.iter().map(clip_element)))
+        .child(Element::new("devices").children(track.devices.iter().map(|d| device_element(d, with_state))))
+        .child(Element::new("automation").children(track.automation.iter().map(|lane| {
+            target_element(track, lane.target).children(lane.points.iter().map(|p| {
+                Element::new("point").attr("beat", p.beat).attr("value", p.value)
+            }))
+        })))
+}
+
+fn ids_string<'a>(ids: impl Iterator<Item = &'a Uid>) -> Option<String> {
+    let s = ids.map(|i| i.0.to_string()).collect::<Vec<_>>().join(" ");
+    (!s.is_empty()).then_some(s)
+}
+
+fn selection_element(s: &Selection) -> Element {
+    Element::new("selection")
+        .attr_opt("track", s.track.map(|t| t.0))
+        .attr_opt("clips", ids_string(s.clips.iter()))
+        .attr_opt("clip", s.detail_clip.map(|c| c.0))
+        .attr_opt("lane", s.lane.map(|(t, l)| format!("{}:{l}", t.0)))
+        .attr_opt(
+            "notes",
+            Some(s.notes.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty()),
+        )
+        .attr_opt("timeStart", s.time.map(|t| t.start))
+        .attr_opt("timeEnd", s.time.map(|t| t.end))
+        .attr_opt("timeTracks", ids_string(s.time_tracks.iter()))
+}
+
+fn parse_ids<T: std::str::FromStr>(s: Option<&str>) -> Result<Vec<T>, String> {
+    s.unwrap_or_default()
+        .split_whitespace()
+        .map(|v| v.parse().map_err(|_| format!("invalid id list {v}")))
+        .collect()
+}
+
+fn read_selection(el: Option<&Element>) -> Result<Selection, String> {
+    let Some(el) = el else { return Ok(Selection::default()) };
+    let mut s = Selection {
+        track: el.get("track").map(|v| v.parse().map(Uid)).transpose().map_err(|_| "invalid selection track")?,
+        clips: parse_ids::<u64>(el.get("clips"))?.into_iter().map(Uid).collect(),
+        detail_clip: el.get("clip").map(|v| v.parse().map(Uid)).transpose().map_err(|_| "invalid selection clip")?,
+        notes: parse_ids::<u32>(el.get("notes"))?.into_iter().collect(),
+        time_tracks: parse_ids::<u64>(el.get("timeTracks"))?.into_iter().map(Uid).collect(),
+        ..Selection::default()
+    };
+    if let Some((t, l)) = el.get("lane").and_then(|v| v.split_once(':')) {
+        s.lane = Some((Uid(t.parse().map_err(|_| "invalid lane")?), l.parse().map_err(|_| "invalid lane")?));
+    }
+    if let (Some(start), Some(end)) = (el.get("timeStart"), el.get("timeEnd")) {
+        s.time = Some(TimeSelection {
+            start: start.parse().map_err(|_| "invalid time selection")?,
+            end: end.parse().map_err(|_| "invalid time selection")?,
+        });
+    }
+    Ok(s)
+}
+
+fn settings_element(s: &Settings) -> Element {
+    Element::new("settings")
+        .attr("previewAutoplay", s.preview_autoplay)
+        .attr("previewVolume", s.preview_volume)
+        .attr("audioExport", s.audio_export.key())
+        .attr("videoQuality", s.video_quality)
+        .children(s.browser_roots.iter().map(|r| Element::new("root").attr("path", r.display())))
+}
+
+fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
+    let mut s = Settings::default();
+    let Some(el) = el else { return Ok(s) };
+    s.preview_autoplay = el.parse_or("previewAutoplay", s.preview_autoplay)?;
+    s.preview_volume = el.parse_or("previewVolume", s.preview_volume)?;
+    s.audio_export = el.get("audioExport").and_then(AudioExport::from_key).unwrap_or(s.audio_export);
+    s.video_quality = el.parse_or("videoQuality", s.video_quality)?;
+    s.browser_roots = el.all("root").filter_map(|r| r.get("path")).map(PathBuf::from).collect();
+    Ok(s)
+}
+
+pub fn document(project: &Project, selection: &Selection, with_state: bool) -> Element {
+    Element::new("mmsp")
+        .attr("version", VERSION)
+        .child(
+            Element::new("project")
+                .attr("tempo", project.tempo)
+                .attr("beatsPerBar", project.beats_per_bar)
+                .attr("loopStart", project.loop_range.0)
+                .attr("loopEnd", project.loop_range.1)
+                .attr("nextId", project.next_id())
+                .child(Element::new("tracks").children(project.tracks.iter().map(|t| track_element("track", t, with_state))))
+                .child(track_element("master", &project.master, with_state))
+                .child(settings_element(&project.settings)),
+        )
+        .child(selection_element(selection))
+}
+
+pub fn to_xml(project: &Project, selection: &Selection) -> Vec<u8> {
+    let mut doc = document(project, selection, true);
+    doc.attrs.push(("generator".into(), concat!("mms ", env!("CARGO_PKG_VERSION")).into()));
+    doc.to_xml()
+}
+
+struct Ids(u64);
+
+impl Ids {
+    fn read(&mut self, el: &Element) -> Result<Uid, String> {
+        let id: u64 = el.parse("id")?;
+        self.0 = self.0.max(id + 1);
+        Ok(Uid(id))
+    }
+}
+
+fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
+    let kind = match el.req("kind")? {
+        "midi" => ClipKind::Midi,
+        "audio" => ClipKind::Audio,
+        "video" => ClipKind::Video,
+        other => return Err(format!("Unknown clip kind {other}")),
+    };
+    let mut clip = Clip::new(
+        ids.read(el)?,
+        el.req("name")?.to_string(),
+        kind,
+        el.parse("start")?,
+        el.parse("length")?,
+    );
+    clip.color = parse_color(el.req("color")?)?;
+    clip.offset = el.parse_or("offset", 0.0)?;
+    clip.muted = el.parse_or("muted", false)?;
+    match &mut clip.content {
+        ClipContent::Midi(midi) => {
+            for n in el.all("note") {
+                let mut note = Note::new(n.parse("pitch")?, n.parse("start")?, n.parse("length")?, n.parse_or("velocity", 0.8)?);
+                note.id = match n.get("id") {
+                    Some(_) => n.parse("id")?,
+                    None => crate::model::fresh_note_id(&midi.notes),
+                };
+                midi.notes.push(note);
+            }
+        }
+        ClipContent::Audio(media) | ClipContent::Video(media) => {
+            media.path = el.get("path").map(PathBuf::from);
+            media.gain = el.parse_or("gain", 1.0)?;
+        }
+    }
+    Ok(clip)
+}
+
+fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Track, String> {
+    let mut track = Track::new(ids.read(el)?, el.req("name")?, parse_color(el.req("color")?)?);
+    track.mute = el.parse_or("mute", false)?;
+    track.solo = el.parse_or("solo", false)?;
+    track.arm = el.parse_or("arm", false)?;
+    track.height = el.parse_or("height", 64.0)?;
+    track.automation_open = el.parse_or("automationOpen", false)?;
+    if let Some(v) = el.find("volume") {
+        track.volume.value = v.parse("value")?;
+    }
+    if let Some(p) = el.find("pan") {
+        track.pan.value = p.parse("value")?;
+    }
+    for c in el.nested("clips", "clip") {
+        track.clips.push(read_clip(c, ids)?);
+    }
+    for d in el.nested("devices", "device") {
+        if let Some(device) = read_device(d, ids, blobs)? {
+            track.devices.push(device);
+        }
+    }
+    for l in el.nested("automation", "lane") {
+        let target = match l.req("target")? {
+            "volume" => ParamTarget::Volume,
+            "pan" => ParamTarget::Pan,
+            "device" => {
+                let device = Uid(l.parse("device")?);
+                let param_id: Option<u32> = l.get("paramId").and_then(|v| v.parse().ok());
+                let name = l.get("param").unwrap_or_default();
+                let Some(param) = track.devices.iter().find(|d| d.id == device).and_then(|d| {
+                    d.params
+                        .iter()
+                        .position(|p| param_id.map_or(p.name == name, |id| p.id == id))
+                }) else {
+                    continue;
+                };
+                ParamTarget::Device { device, param }
+            }
+            other => return Err(format!("Unknown automation target {other}")),
+        };
+        let mut lane = AutomationLane::new(target);
+        for p in l.all("point") {
+            lane.points.push(AutomationPoint::new(p.parse("beat")?, p.parse("value")?));
+        }
+        lane.sort();
+        track.automation.push(lane);
+    }
+    Ok(track)
+}
+
+pub fn read_document(root: &Element) -> Result<(Project, Selection), String> {
+    read_document_with(root, &mut |_| None)
+}
+
+fn from_xml_with(text: &str, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(Project, Selection), String> {
+    read_document_with(&Element::from_xml(text)?, blobs)
+}
+
+fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(Project, Selection), String> {
+    if root.name != "mmsp" {
+        return Err("Not an mms project".into());
+    }
+    let version: u32 = root.parse("version")?;
+    if version > VERSION {
+        return Err(format!("Project was saved by a newer version of mms (format {version})"));
+    }
+    let el = root.find("project").ok_or("Missing <project>")?;
+    let mut ids = Ids(1);
+    let mut project = Project::empty();
+    project.tempo = el.parse("tempo")?;
+    project.beats_per_bar = el.parse("beatsPerBar")?;
+    project.loop_range = (el.parse("loopStart")?, el.parse("loopEnd")?);
+    project.tracks = el
+        .nested("tracks", "track")
+        .map(|t| read_track(t, &mut ids, blobs))
+        .collect::<Result<_, _>>()?;
+    if let Some(master) = el.find("master") {
+        project.master = read_track(master, &mut ids, blobs)?;
+    }
+    project.settings = read_settings(el.find("settings"))?;
+    project.reserve_ids(ids.0.max(el.parse_or("nextId", 0)?));
+    let selection = read_selection(root.find("selection"))?;
+    Ok((project, selection))
+}
+
+pub struct Loaded {
+    pub project: Project,
+    pub selection: Selection,
+    pub history: Option<(Vec<history::Entry>, usize)>,
+}
+
+pub fn to_bytes(project: &Project, selection: &Selection, history: Option<&History>) -> Result<Vec<u8>, String> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let err = |e: zip::result::ZipError| e.to_string();
+    zip.start_file("mimetype", stored).map_err(err)?;
+    zip.write_all(MIMETYPE.as_bytes()).map_err(|e| e.to_string())?;
+    zip.start_file("project.xml", deflated).map_err(err)?;
+    zip.write_all(&to_xml(project, selection)).map_err(|e| e.to_string())?;
+    if let Some(history) = history {
+        zip.start_file("history.xml", deflated).map_err(err)?;
+        zip.write_all(&history::to_element(history).to_xml()).map_err(|e| e.to_string())?;
+    }
+    for device in project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices) {
+        if let Some(state) = device.plugin.as_ref().and_then(|p| p.state.as_ref()) {
+            zip.start_file(state_entry(device.id), stored).map_err(err)?;
+            zip.write_all(state).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(zip.finish().map_err(err)?.into_inner())
+}
+
+pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not a valid .{EXTENSION} file: {e}"))?;
+    let mut text = String::new();
+    archive
+        .by_name("project.xml")
+        .map_err(|_| "Archive has no project.xml".to_string())?
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    let (project, selection) = from_xml_with(&text, &mut |name| {
+        let mut data = Vec::new();
+        archive.by_name(name).ok()?.read_to_end(&mut data).ok()?;
+        Some(data)
+    })?;
+    let mut history_text = String::new();
+    let history = match archive.by_name("history.xml") {
+        Ok(mut f) => {
+            f.read_to_string(&mut history_text).map_err(|e| e.to_string())?;
+            Some(history::from_element(&Element::from_xml(&history_text)?)?)
+        }
+        Err(_) => None,
+    };
+    Ok(Loaded {
+        project,
+        selection,
+        history,
+    })
+}
+
+pub fn save(project: &Project, selection: &Selection, history: Option<&History>, path: &Path) -> Result<(), String> {
+    let bytes = to_bytes(project, selection, history)?;
+    let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn load(path: &Path) -> Result<Loaded, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    from_bytes(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_round_trips() {
+        let mut project = Project::demo();
+        project.tracks[0].clips[0].name = "Quotes \" & <brackets>".into();
+        if let ClipContent::Video(media) = &mut project.tracks[4].clips[0].content {
+            media.path = Some("/tmp/some file.mp4".into());
+            media.gain = 0.5;
+        }
+        let bytes = to_bytes(&project, &Selection::default(), None).unwrap();
+        let loaded = from_bytes(&bytes).unwrap().project;
+        assert_eq!(loaded, project);
+    }
+
+    #[test]
+    fn archive_starts_with_stored_mimetype() {
+        let bytes = to_bytes(&Project::demo(), &Selection::default(), None).unwrap();
+        assert_eq!(&bytes[30..38], b"mimetype");
+        assert!(bytes.windows(MIMETYPE.len()).any(|w| w == MIMETYPE.as_bytes()));
+    }
+
+    #[test]
+    fn save_and_load_from_disk() {
+        let dir = std::env::temp_dir().join(format!("mms-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.mmsp");
+        let project = Project::demo();
+        save(&project, &Selection::default(), None, &path).unwrap();
+        assert!(!path.with_extension("mmsp.tmp").exists());
+        assert_eq!(load(&path).unwrap().project, project);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn plugin_devices_round_trip_with_state() {
+        let mut project = Project::demo();
+        let id = project.new_id();
+        let mut params = vec![Param::new("Cutoff", 20.0, 20000.0, 1000.0, ""), Param::new("Mix", 0.0, 1.0, 0.5, "")];
+        params[0].id = 7;
+        params[1].id = 9;
+        params[1].value = 0.25;
+        project.tracks[1].devices.push(Device {
+            id,
+            name: "Odin2".into(),
+            kind: DeviceKind::Instrument,
+            enabled: true,
+            params,
+            plugin: Some(PluginRef {
+                format: PluginFormat::Clap,
+                id: "com.example.odin".into(),
+                path: "/usr/lib/clap/Odin2.clap".into(),
+                state: Some(vec![0u8, 1, 2, 255, 128].into()),
+            }),
+        });
+        let lane = project.tracks[1].ensure_lane(ParamTarget::Device { device: id, param: 1 });
+        project.tracks[1].automation[lane].points.push(AutomationPoint::new(1.0, 0.5));
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        assert_eq!(loaded, project);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(from_bytes(b"not a zip").is_err());
+        assert!(from_xml_with("<other/>", &mut |_| None).is_err());
+    }
+}

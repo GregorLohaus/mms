@@ -1,0 +1,102 @@
+use eframe::egui::{self, RichText, Ui, color_picker::Alpha};
+
+use super::{axis, theme, widgets};
+use crate::model::{ClipContent, Project};
+use crate::session::Session;
+
+pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
+    let bpb = project.beats_per_bar;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        let clip_id = session
+            .selection
+            .clips
+            .iter()
+            .next()
+            .copied()
+            .filter(|_| session.selection.clips.len() == 1)
+            .or(session.selection.detail_clip);
+        if session.selection.clips.len() > 1 {
+            widgets::section_label(ui, "Selection");
+            ui.label(format!("{} clips selected", session.selection.clips.len()));
+            ui.add_space(8.0);
+        } else if let Some(clip) = clip_id.and_then(|id| project.clip_mut(id)) {
+            widgets::section_label(ui, &format!("{} clip", clip.kind().label()));
+            ui.horizontal(|ui| {
+                egui::color_picker::color_edit_button_srgba(ui, &mut clip.color, Alpha::Opaque);
+                ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(f32::INFINITY));
+            });
+            egui::Grid::new("clip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new("Start").color(theme::TEXT_DIM));
+                ui.add(egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_position(v, bpb).trim().to_string()));
+                ui.end_row();
+                ui.label(RichText::new("Length").color(theme::TEXT_DIM));
+                ui.add(egui::DragValue::new(&mut clip.length).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb)));
+                ui.end_row();
+                ui.label(RichText::new("Offset").color(theme::TEXT_DIM));
+                ui.add(egui::DragValue::new(&mut clip.offset).speed(0.05).fixed_decimals(2));
+                ui.end_row();
+                ui.label(RichText::new("Muted").color(theme::TEXT_DIM));
+                ui.checkbox(&mut clip.muted, "");
+                ui.end_row();
+                match &clip.content {
+                    ClipContent::Midi(m) => {
+                        ui.label(RichText::new("Notes").color(theme::TEXT_DIM));
+                        ui.label(m.notes.len().to_string());
+                        ui.end_row();
+                    }
+                    ClipContent::Audio(m) | ClipContent::Video(m) => {
+                        ui.label(RichText::new("Source").color(theme::TEXT_DIM));
+                        ui.label(m.path.as_ref().map_or("—".into(), |p| p.display().to_string()));
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+
+        if let Some(track) = session.selection.track.and_then(|id| project.track_mut(id)) {
+            widgets::section_label(ui, "Track");
+            ui.horizontal(|ui| {
+                egui::color_picker::color_edit_button_srgba(ui, &mut track.color, Alpha::Opaque);
+                ui.add(egui::TextEdit::singleline(&mut track.name).desired_width(f32::INFINITY));
+            });
+            egui::Grid::new("track_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new("Height").color(theme::TEXT_DIM));
+                ui.add(egui::Slider::new(&mut track.height, 32.0..=200.0).show_value(false));
+                ui.end_row();
+                ui.label(RichText::new("Clips").color(theme::TEXT_DIM));
+                ui.label(track.clips.len().to_string());
+                ui.end_row();
+                ui.label(RichText::new("Devices").color(theme::TEXT_DIM));
+                ui.label(track.devices.len().to_string());
+                ui.end_row();
+                ui.label(RichText::new("Lanes").color(theme::TEXT_DIM));
+                ui.label(track.automation.len().to_string());
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut track.mute, "Mute");
+                ui.toggle_value(&mut track.solo, "Solo");
+                ui.toggle_value(&mut track.arm, "Arm");
+            });
+            ui.add_space(10.0);
+        }
+
+        widgets::section_label(ui, "Project");
+        egui::Grid::new("project_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label(RichText::new("Length").color(theme::TEXT_DIM));
+            ui.label(axis::format_length(project.end_beat(), bpb));
+            ui.end_row();
+            ui.label(RichText::new("Duration").color(theme::TEXT_DIM));
+            ui.label(axis::format_time(project.beats_to_seconds(project.end_beat())));
+            ui.end_row();
+            ui.label(RichText::new("Loop").color(theme::TEXT_DIM));
+            ui.label(format!(
+                "{} – {}",
+                axis::format_position(project.loop_range.0, bpb).trim(),
+                axis::format_position(project.loop_range.1, bpb).trim()
+            ));
+            ui.end_row();
+        });
+    });
+}

@@ -1,0 +1,12 @@
+pub mod arranger;
+pub mod automation;
+pub mod axis;
+pub mod detail;
+pub mod devices;
+pub mod inspector;
+pub mod media;
+pub mod mixer;
+pub mod piano_roll;
+pub mod theme;
+pub mod transport;
+pub mod widgets;

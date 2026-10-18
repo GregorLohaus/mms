@@ -1,0 +1,168 @@
+use eframe::egui::{self, Rect, RichText, Sense, Stroke, Ui, pos2};
+
+use super::arranger::Arranger;
+use super::automation::lane_editor;
+use super::axis;
+use super::piano_roll::PianoRoll;
+use super::{devices, media, theme};
+use crate::model::{ClipKind, ParamTarget, Project};
+use crate::session::{DetailTab, Focus, Session};
+
+const LIST_W: f32 = 210.0;
+
+#[derive(Default)]
+pub struct Detail {
+    piano_roll: PianoRoll,
+}
+
+impl Detail {
+    pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, arranger: &mut Arranger) {
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (DetailTab::Clip, "CLIP"),
+                (DetailTab::Devices, "DEVICES"),
+                (DetailTab::Automation, "AUTOMATION"),
+            ] {
+                let selected = session.detail_tab == tab;
+                let text = RichText::new(label).size(11.0).strong().color(if selected { theme::ACCENT } else { theme::TEXT_DIM });
+                if ui.selectable_label(selected, text).clicked() {
+                    session.detail_tab = tab;
+                }
+            }
+            ui.separator();
+            let context = match session.detail_tab {
+                DetailTab::Clip => session
+                    .selection
+                    .detail_clip
+                    .and_then(|id| project.clip(id))
+                    .map(|c| format!("{} · {}", c.kind().label(), c.name)),
+                _ => session.selection.track.and_then(|id| project.track(id)).map(|t| t.name.clone()),
+            };
+            if let Some(text) = context {
+                ui.label(RichText::new(text).color(theme::TEXT));
+            }
+        });
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, theme::SEPARATOR));
+        ui.add_space(2.0);
+
+        let hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        if hovered && ui.input(|i| i.pointer.any_pressed()) {
+            session.focus = Focus::Detail;
+        }
+
+        match session.detail_tab {
+            DetailTab::Clip => self.clip_tab(ui, project, session),
+            DetailTab::Devices => devices::show(ui, project, session),
+            DetailTab::Automation => automation_tab(ui, project, session, arranger),
+        }
+    }
+
+    fn clip_tab(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
+        let Some(id) = session.selection.detail_clip else {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("Double-click a clip to edit it here").color(theme::TEXT_DIM));
+            });
+            return;
+        };
+        match project.clip(id).map(|c| c.kind()) {
+            Some(ClipKind::Midi) => self.piano_roll.show(ui, project, session, id),
+            Some(_) => media::show(ui, project, session, id),
+            None => {}
+        }
+    }
+}
+
+fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger: &mut Arranger) {
+    let Some(track_id) = session.selection.track else {
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new("Select a track to edit its automation").color(theme::TEXT_DIM));
+        });
+        return;
+    };
+    let bpb = project.beats_per_bar;
+    let snap = session.snap;
+    let Some(track) = project.track_mut(track_id) else { return };
+
+    let full = ui.available_rect_before_wrap();
+    ui.allocate_rect(full, Sense::hover());
+    let list = Rect::from_min_max(full.min, pos2(full.left() + LIST_W, full.bottom()));
+    let ruler = Rect::from_min_max(pos2(list.right(), full.top()), pos2(full.right(), full.top() + 20.0));
+    let editor = Rect::from_min_max(pos2(list.right(), ruler.bottom()), full.max);
+
+    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)));
+    list_ui.set_clip_rect(list);
+    let selected_lane = match session.selection.lane {
+        Some((t, l)) if t == track_id && l < track.automation.len() => Some(l),
+        _ => None,
+    };
+    let mut select = None;
+    let mut add = None;
+    egui::ScrollArea::vertical().id_salt("lanes").show(&mut list_ui, |ui| {
+        for (i, lane) in track.automation.iter().enumerate() {
+            let label = format!("{}  ({} pts)", track.param_label(lane.target), lane.points.len());
+            if ui.selectable_label(selected_lane == Some(i), label).clicked() {
+                select = Some(i);
+            }
+        }
+        ui.menu_button("+ Lane", |ui| {
+            let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
+            for d in &track.devices {
+                for p in 0..d.params.len() {
+                    targets.push(ParamTarget::Device { device: d.id, param: p });
+                }
+            }
+            for target in targets {
+                if track.lane_index(target).is_none() && ui.button(track.param_label(target)).clicked() {
+                    add = Some(target);
+                    ui.close();
+                }
+            }
+        });
+    });
+    if let Some(target) = add {
+        let lane = track.ensure_lane(target);
+        track.automation_open = true;
+        session.open_lane(track_id, lane);
+    } else if let Some(i) = select {
+        session.open_lane(track_id, i);
+    }
+    let selected_lane = selected_lane.or(select).or(if track.automation.is_empty() { None } else { Some(0) });
+
+    let mut view = arranger.axis;
+    view.left = editor.left();
+    let mut dummy = 0.0;
+    axis::wheel(ui, Rect::from_min_max(ruler.min, editor.max), &mut view, &mut dummy);
+    arranger.axis.scroll = view.scroll;
+    arranger.axis.px_per_beat = view.px_per_beat;
+
+    let painter = ui.painter_at(ruler);
+    axis::draw_ruler(&painter, ruler, &view, bpb, None, false);
+
+    match selected_lane {
+        Some(index) => {
+            let target = track.automation[index].target;
+            let Some(param) = track.param(target).cloned() else { return };
+            let color = track.color;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
+            child.set_clip_rect(editor);
+            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index], &param, &view, snap, color, bpb);
+            if response.is_pointer_button_down_on() {
+                session.focus = Focus::Detail;
+            }
+            let painter = ui.painter_at(editor);
+            painter.text(
+                editor.left_top() + egui::vec2(8.0, 6.0),
+                egui::Align2::LEFT_TOP,
+                format!("{}  ·  click to add · drag to move · right-click to delete", track.param_label(target)),
+                egui::FontId::proportional(10.5),
+                theme::TEXT_DIM,
+            );
+            axis::draw_playhead(&painter, editor, &view, session.transport.playhead);
+        }
+        None => {
+            ui.painter_at(editor).text(editor.center(), egui::Align2::CENTER_CENTER, "No automation lanes. Add one, or right-click a knob.", egui::FontId::proportional(12.0), theme::TEXT_DIM);
+        }
+    }
+    ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+}

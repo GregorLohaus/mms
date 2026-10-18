@@ -1,0 +1,479 @@
+use std::collections::BTreeSet;
+
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
+};
+
+use super::axis::{self, TimeAxis};
+use super::theme;
+use crate::model::{ClipContent, Note, Project, Uid};
+use crate::session::{Focus, Session};
+
+const KEY_W: f32 = 56.0;
+const RULER_H: f32 = 20.0;
+const VELOCITY_H: f32 = 56.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Body,
+    Right,
+}
+
+enum Drag {
+    None,
+    Move {
+        anchor_beat: f64,
+        anchor_pitch: i32,
+        primary: usize,
+        items: Vec<(usize, f64, u8)>,
+    },
+    Resize {
+        primary: usize,
+        items: Vec<(usize, f64)>,
+        start: f64,
+    },
+    Marquee {
+        origin: Pos2,
+        base: BTreeSet<usize>,
+    },
+}
+
+pub struct PianoRoll {
+    axis: TimeAxis,
+    scroll_y: f32,
+    note_h: f32,
+    selected: BTreeSet<usize>,
+    drag: Drag,
+    clip: Option<Uid>,
+    last_length: f64,
+}
+
+impl Default for PianoRoll {
+    fn default() -> Self {
+        Self {
+            axis: TimeAxis::new(60.0),
+            scroll_y: 0.0,
+            note_h: 12.0,
+            selected: BTreeSet::new(),
+            drag: Drag::None,
+            clip: None,
+            last_length: 1.0,
+        }
+    }
+}
+
+fn is_black(pitch: u8) -> bool {
+    matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+pub fn note_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[pitch as usize % 12], pitch as i32 / 12 - 2)
+}
+
+impl PianoRoll {
+    fn pitch_y(&self, grid: Rect, pitch: u8) -> f32 {
+        grid.top() - self.scroll_y + (127 - pitch as i32) as f32 * self.note_h
+    }
+
+    fn y_pitch(&self, grid: Rect, y: f32) -> i32 {
+        127 - ((y - grid.top() + self.scroll_y) / self.note_h).floor() as i32
+    }
+
+    fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
+        let y = self.pitch_y(grid, note.pitch);
+        Rect::from_min_max(
+            pos2(self.axis.x(note.start), y + 1.0),
+            pos2(self.axis.x(note.end()).max(self.axis.x(note.start) + 3.0), y + self.note_h),
+        )
+    }
+
+    fn hit(&self, grid: Rect, notes: &[Note], pos: Pos2) -> Option<(usize, Edge)> {
+        notes.iter().enumerate().rev().find_map(|(i, n)| {
+            let r = self.note_rect(grid, n);
+            if !r.contains(pos) {
+                return None;
+            }
+            let zone = (r.width() / 3.0).min(6.0);
+            Some((i, if pos.x >= r.right() - zone { Edge::Right } else { Edge::Body }))
+        })
+    }
+
+    fn reset_view(&mut self, grid: Rect, notes: &[Note], offset: f64, length: f64) {
+        self.selected.clear();
+        self.drag = Drag::None;
+        self.axis.left = grid.left();
+        self.axis.px_per_beat = ((grid.width() - 20.0) / length.max(1.0) as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM);
+        self.axis.scroll = offset.max(0.0);
+        let center = if notes.is_empty() {
+            60.0
+        } else {
+            notes.iter().map(|n| n.pitch as f32).sum::<f32>() / notes.len() as f32
+        };
+        self.scroll_y = (127.0 - center) * self.note_h - grid.height() / 2.0;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, clip_id: Uid) {
+        let bpb = project.beats_per_bar;
+        let playhead = session.transport.playhead;
+        let snap = session.snap;
+        let Some(clip) = project.clip_mut(clip_id) else { return };
+        let (clip_start, clip_offset, clip_length, color) = (clip.start, clip.offset, clip.length, clip.color);
+        let ClipContent::Midi(midi) = &mut clip.content else { return };
+        let notes = &mut midi.notes;
+
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_rect(full, Sense::hover());
+        let ruler = Rect::from_min_max(pos2(full.left() + KEY_W, full.top()), pos2(full.right(), full.top() + RULER_H));
+        let velocity = Rect::from_min_max(pos2(ruler.left(), full.bottom() - VELOCITY_H), full.right_bottom());
+        let grid = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), pos2(full.right(), velocity.top() - 1.0));
+        let keys = Rect::from_min_max(pos2(full.left(), grid.top()), pos2(grid.left(), grid.bottom()));
+
+        if self.clip != Some(clip_id) {
+            self.clip = Some(clip_id);
+            self.reset_view(grid, notes, clip_offset, clip_length);
+        }
+        self.axis.left = grid.left();
+        axis::wheel(ui, Rect::from_min_max(full.min, grid.max), &mut self.axis, &mut self.scroll_y);
+        self.scroll_y = self.scroll_y.clamp(0.0, (128.0 * self.note_h - grid.height()).max(0.0));
+        self.selected.retain(|i| *i < notes.len());
+
+        let bypass = ui.input(|i| i.modifiers.alt);
+        let response = ui.interact(grid, ui.id().with("piano_grid"), Sense::click_and_drag());
+        let pointer = response.interact_pointer_pos().or(response.hover_pos());
+        if response.is_pointer_button_down_on() || response.clicked() {
+            session.focus = Focus::Detail;
+        }
+
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            let (shift, copy) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+            self.drag = match self.hit(grid, notes, origin) {
+                Some((index, edge)) => {
+                    if !self.selected.contains(&index) {
+                        if !shift {
+                            self.selected.clear();
+                        }
+                        self.selected.insert(index);
+                    }
+                    match edge {
+                        Edge::Body => {
+                            if copy {
+                                let dups: Vec<Note> = self.selected.iter().map(|i| notes[*i].clone()).collect();
+                                notes.extend(dups);
+                            }
+                            Drag::Move {
+                                anchor_beat: self.axis.beat(origin.x),
+                                anchor_pitch: self.y_pitch(grid, origin.y),
+                                primary: index,
+                                items: self.selected.iter().map(|i| (*i, notes[*i].start, notes[*i].pitch)).collect(),
+                            }
+                        }
+                        Edge::Right => Drag::Resize {
+                            primary: index,
+                            items: self.selected.iter().map(|i| (*i, notes[*i].length)).collect(),
+                            start: notes[index].start,
+                        },
+                    }
+                }
+                None => Drag::Marquee {
+                    origin,
+                    base: if shift { self.selected.clone() } else { BTreeSet::new() },
+                },
+            };
+        }
+
+        if response.dragged()
+            && let Some(pos) = pointer
+        {
+            match &self.drag {
+                Drag::Move { anchor_beat, anchor_pitch, primary, items } => {
+                    let primary_start = items.iter().find(|i| i.0 == *primary).map_or(0.0, |i| i.1);
+                    let min_start = items.iter().map(|i| i.1).fold(f64::MAX, f64::min);
+                    let target = snap.apply(primary_start + self.axis.beat(pos.x) - anchor_beat, bypass);
+                    let delta = (target - primary_start).max(-min_start);
+                    let lo = items.iter().map(|i| i.2).min().unwrap_or(0) as i32;
+                    let hi = items.iter().map(|i| i.2).max().unwrap_or(0) as i32;
+                    let dp = (self.y_pitch(grid, pos.y) - anchor_pitch).clamp(-lo, 127 - hi);
+                    for (i, start, pitch) in items {
+                        notes[*i].start = start + delta;
+                        notes[*i].pitch = (*pitch as i32 + dp) as u8;
+                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                }
+                Drag::Resize { primary, items, start } => {
+                    let min = snap.min_length();
+                    let primary_len = items.iter().find(|i| i.0 == *primary).map_or(1.0, |i| i.1);
+                    let new_len = (snap.apply(self.axis.beat(pos.x), bypass) - start).max(min);
+                    let delta = new_len - primary_len;
+                    for (i, len) in items {
+                        notes[*i].length = (len + delta).max(min);
+                    }
+                    self.last_length = new_len;
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                }
+                Drag::Marquee { origin, base } => {
+                    let area = Rect::from_two_pos(*origin, pos);
+                    let mut selected = base.clone();
+                    for (i, n) in notes.iter().enumerate() {
+                        if self.note_rect(grid, n).intersects(area) {
+                            selected.insert(i);
+                        }
+                    }
+                    self.selected = selected;
+                }
+                Drag::None => {}
+            }
+        }
+        if response.drag_stopped() {
+            self.drag = Drag::None;
+        }
+
+        if response.clicked()
+            && let Some(pos) = pointer
+        {
+            let shift = ui.input(|i| i.modifiers.shift);
+            match self.hit(grid, notes, pos) {
+                Some((i, _)) => {
+                    if shift {
+                        if !self.selected.remove(&i) {
+                            self.selected.insert(i);
+                        }
+                    } else {
+                        self.selected = BTreeSet::from([i]);
+                    }
+                    self.last_length = notes[i].length;
+                }
+                None if !shift => self.selected.clear(),
+                None => {}
+            }
+        }
+
+        if response.double_clicked()
+            && let Some(pos) = pointer
+        {
+            match self.hit(grid, notes, pos) {
+                Some((i, _)) => {
+                    notes.remove(i);
+                    self.selected.clear();
+                }
+                None => {
+                    let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
+                    let start = snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+                    notes.push(Note::new(pitch, start, self.last_length, 0.8));
+                    self.selected = BTreeSet::from([notes.len() - 1]);
+                }
+            }
+        }
+
+        if matches!(self.drag, Drag::None)
+            && let Some(pos) = response.hover_pos()
+            && let Some((_, Edge::Right)) = self.hit(grid, notes, pos)
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+
+        if session.focus == Focus::Detail && !ui.ctx().wants_keyboard_input() {
+            self.keys(ui, notes, snap);
+        }
+
+        let painter = ui.painter_at(grid);
+        painter.rect_filled(grid, 0.0, theme::BG);
+        let lo_pitch = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
+        let hi_pitch = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
+        for pitch in lo_pitch..=hi_pitch {
+            let y = self.pitch_y(grid, pitch);
+            let row = Rect::from_min_size(pos2(grid.left(), y), vec2(grid.width(), self.note_h));
+            painter.rect_filled(row, 0.0, if is_black(pitch) { theme::ROW_ALT } else { theme::ROW });
+            if pitch % 12 == 0 {
+                painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, theme::GRID_BAR));
+            } else if pitch % 12 == 5 {
+                painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, theme::GRID_SUB));
+            }
+        }
+        axis::draw_grid(&painter, grid, &self.axis, bpb);
+        let outside = Color32::from_black_alpha(90);
+        let (cs, ce) = (self.axis.x(clip_offset), self.axis.x(clip_offset + clip_length));
+        painter.rect_filled(Rect::from_min_max(grid.min, pos2(cs.max(grid.left()), grid.bottom())), 0.0, outside);
+        painter.rect_filled(Rect::from_min_max(pos2(ce.min(grid.right()), grid.top()), grid.max), 0.0, outside);
+
+        let light = Color32::from_rgb(
+            (color.r() as u16 / 2 + 120) as u8,
+            (color.g() as u16 / 2 + 120) as u8,
+            (color.b() as u16 / 2 + 120) as u8,
+        );
+        for (i, note) in notes.iter().enumerate() {
+            let r = self.note_rect(grid, note);
+            if !r.intersects(grid) {
+                continue;
+            }
+            let selected = self.selected.contains(&i);
+            let base = if selected { light } else { color };
+            let fill = base.gamma_multiply(0.45 + 0.55 * note.velocity);
+            let fill = Color32::from_rgb(fill.r(), fill.g(), fill.b());
+            painter.rect_filled(r, 2.0, fill);
+            painter.rect_stroke(
+                r,
+                2.0,
+                Stroke::new(1.0, if selected { theme::SELECT } else { Color32::from_black_alpha(140) }),
+                StrokeKind::Inside,
+            );
+            if r.width() > 28.0 && self.note_h >= 10.0 {
+                painter.with_clip_rect(r.intersect(grid)).text(
+                    pos2(r.left() + 3.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    note_name(note.pitch),
+                    FontId::proportional(9.0),
+                    theme::contrast_text(fill),
+                );
+            }
+        }
+        if let Drag::Marquee { origin, .. } = &self.drag
+            && let Some(pos) = pointer
+        {
+            let area = Rect::from_two_pos(*origin, pos);
+            painter.rect_filled(area, 0.0, theme::SELECT.gamma_multiply(0.06));
+            painter.rect_stroke(area, 0.0, Stroke::new(1.0, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
+        }
+        let local_playhead = playhead - clip_start + clip_offset;
+        if playhead >= clip_start && playhead <= clip_start + clip_length {
+            axis::draw_playhead(&painter, grid, &self.axis, local_playhead);
+        }
+
+        let painter = ui.painter_at(ruler);
+        axis::draw_ruler(&painter, ruler, &self.axis, bpb, Some((clip_offset, clip_offset + clip_length)), true);
+
+        self.keyboard(ui, keys, grid);
+        self.velocity_lane(ui, velocity, notes, color);
+
+        let painter = ui.painter_at(full);
+        let corner = Rect::from_min_max(full.min, pos2(grid.left(), ruler.bottom()));
+        painter.rect_filled(corner, 0.0, theme::HEADER);
+        let vcorner = Rect::from_min_max(pos2(full.left(), velocity.top()), pos2(velocity.left(), full.bottom()));
+        painter.rect_filled(vcorner, 0.0, theme::PANEL);
+        painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::TEXT_DIM);
+    }
+
+    fn keyboard(&self, ui: &mut Ui, rect: Rect, grid: Rect) {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::PANEL);
+        let lo = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
+        let hi = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
+        for pitch in lo..=hi {
+            let y = self.pitch_y(grid, pitch);
+            let r = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.note_h));
+            if is_black(pitch) {
+                painter.rect_filled(Rect::from_min_size(r.min, vec2(rect.width() * 0.62, r.height())), 0.0, Color32::from_gray(26));
+            } else {
+                painter.rect_filled(r.shrink2(vec2(0.0, 0.5)), 0.0, Color32::from_gray(200));
+            }
+            if pitch % 12 == 0 {
+                painter.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::from_gray(90)));
+                painter.text(
+                    pos2(r.right() - 4.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    note_name(pitch),
+                    FontId::proportional(9.5),
+                    Color32::from_gray(60),
+                );
+            }
+        }
+        painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    }
+
+    fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color: Color32) {
+        let response = ui.interact(rect, ui.id().with("velocity"), Sense::click_and_drag());
+        if (response.dragged() || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let value = ((rect.bottom() - 3.0 - pos.y) / (rect.height() - 6.0)).clamp(0.0, 1.0);
+            let restrict = !self.selected.is_empty();
+            for (i, n) in notes.iter_mut().enumerate() {
+                if restrict && !self.selected.contains(&i) {
+                    continue;
+                }
+                if (self.axis.x(n.start) - pos.x).abs() <= 4.0 {
+                    n.velocity = value;
+                }
+            }
+        }
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
+        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, theme::SEPARATOR));
+        for (i, n) in notes.iter().enumerate() {
+            let x = self.axis.x(n.start);
+            if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
+                continue;
+            }
+            let top = rect.bottom() - 3.0 - n.velocity * (rect.height() - 6.0);
+            let c = if self.selected.contains(&i) { theme::SELECT } else { color };
+            painter.line_segment([pos2(x + 1.5, rect.bottom()), pos2(x + 1.5, top)], Stroke::new(3.0, c.gamma_multiply(0.7)));
+            painter.circle_filled(pos2(x + 1.5, top), 3.0, c);
+        }
+    }
+
+    fn keys(&mut self, ui: &mut Ui, notes: &mut Vec<Note>, snap: crate::session::Snap) {
+        let (delete, all, dup, escape, up, down, left, right, octave) = ui.input_mut(|i| {
+            (
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                i.consume_key(egui::Modifiers::COMMAND, Key::A),
+                i.consume_key(egui::Modifiers::COMMAND, Key::D),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.modifiers.shift,
+            )
+        });
+        if delete && !self.selected.is_empty() {
+            let mut i = 0;
+            notes.retain(|_| {
+                let keep = !self.selected.contains(&i);
+                i += 1;
+                keep
+            });
+            self.selected.clear();
+        }
+        if all {
+            self.selected = (0..notes.len()).collect();
+        }
+        if escape {
+            self.selected.clear();
+        }
+        if dup && !self.selected.is_empty() {
+            let picked: Vec<Note> = self.selected.iter().map(|i| notes[*i].clone()).collect();
+            let lo = picked.iter().map(|n| n.start).fold(f64::MAX, f64::min);
+            let hi = picked.iter().map(|n| n.end()).fold(f64::MIN, f64::max);
+            let base = notes.len();
+            for mut n in picked {
+                n.start += hi - lo;
+                notes.push(n);
+            }
+            self.selected = (base..notes.len()).collect();
+        }
+        let dp = match (up, down) {
+            (true, false) => if octave { 12 } else { 1 },
+            (false, true) => if octave { -12 } else { -1 },
+            _ => 0,
+        };
+        if dp != 0 && self.selected.iter().all(|i| (0..=127).contains(&(notes[*i].pitch as i32 + dp))) {
+            for i in &self.selected {
+                notes[*i].pitch = (notes[*i].pitch as i32 + dp) as u8;
+            }
+        }
+        let step = snap.min_length();
+        let dt = match (left, right) {
+            (true, false) => -step,
+            (false, true) => step,
+            _ => 0.0,
+        };
+        if dt != 0.0 && self.selected.iter().all(|i| notes[*i].start + dt >= 0.0) {
+            for i in &self.selected {
+                notes[*i].start += dt;
+            }
+        }
+    }
+}

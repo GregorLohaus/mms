@@ -959,6 +959,8 @@ struct ClapProcessor {
     hold: u64,
     cookies: HashMap<u32, usize>,
     tx: rtrb::Producer<PluginEvent>,
+    controls: [[u8; 3]; 64],
+    control_count: usize,
 }
 
 unsafe impl Send for ClapProcessor {}
@@ -998,6 +1000,8 @@ impl ClapProcessor {
             hold: (sample_rate / 4.0) as u64,
             cookies,
             tx,
+            controls: [[0; 3]; 64],
+            control_count: 0,
         }
     }
 
@@ -1093,6 +1097,22 @@ impl PluginProcessor for ClapProcessor {
         for &(on, pitch, vel) in pending[..count].iter().chain(ons[..n_ons].iter()) {
             self.note(on, pitch, vel);
         }
+        for i in 0..std::mem::take(&mut self.control_count) {
+            let data = self.controls[i];
+            self.queue.push(EventSlot {
+                midi: clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: 0,
+                    data,
+                },
+            });
+        }
         let mut changes: [(u32, f64); 1024] = [(0, 0.0); 1024];
         let mut n_changes = 0;
         self.params.changes(params, ctx.frame, |id, value| {
@@ -1158,6 +1178,17 @@ impl PluginProcessor for ClapProcessor {
 
     fn release_all(&mut self) {
         self.notes.release_all();
+    }
+
+    fn release_timed(&mut self) {
+        self.notes.release_timed();
+    }
+
+    fn midi(&mut self, message: [u8; 3]) {
+        if self.control_count < self.controls.len() {
+            self.controls[self.control_count] = message;
+            self.control_count += 1;
+        }
     }
 
     fn stop(&mut self) {

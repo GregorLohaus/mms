@@ -24,6 +24,8 @@ pub struct App {
     arranger: Arranger,
     detail: Detail,
     audio: AudioEngine,
+    midi: crate::midi_input::MidiInputs,
+    recorder: Option<(crate::recorder::Recorder, crate::session::Selection)>,
     scanner: Scanner,
     video: crate::media_cache::MediaCache,
     browser: crate::ui::browser::Browser,
@@ -61,6 +63,8 @@ impl App {
             track: project.tracks.first().map(|t| t.id),
             ..Default::default()
         };
+        let audio = AudioEngine::new(waker.clone());
+        let midi = crate::midi_input::MidiInputs::new(audio.live_sender(), waker.clone());
         let mut app = Self {
             history: History::start(&project, &selection, "Demo Project"),
             saved: project.clone(),
@@ -68,7 +72,9 @@ impl App {
             session: Session::default(),
             arranger: Arranger::default(),
             detail: Detail::default(),
-            audio: AudioEngine::new(waker.clone()),
+            audio,
+            midi,
+            recorder: None,
             scanner: Scanner::start(waker.clone(), false),
             video: crate::media_cache::MediaCache::new(waker.clone()),
             browser: Default::default(),
@@ -459,11 +465,75 @@ impl App {
         }
     }
 
+    fn sync_recording(&mut self) {
+        self.midi.poll();
+        let activity = self.midi.activity();
+        if activity != self.session.midi_activity.0 {
+            self.session.midi_activity = (activity, Some(std::time::Instant::now()));
+        }
+        self.audio.set_live_target(self.session.selection.track);
+        let played = self.audio.take_played();
+        let transport = &mut self.session.transport;
+        transport.counting = self.audio.counting_in();
+        let request = std::mem::take(&mut transport.record_request);
+        let stopped = !transport.playing;
+        if let Some((rec, _)) = &mut self.recorder {
+            rec.feed(&played, self.audio.lap());
+            if request || stopped || self.project.track(rec.track).is_none() || self.project.clip(rec.clip).is_none() {
+                let (rec, before) = self.recorder.take().unwrap();
+                let quantize = match (self.project.settings.input_quantize, self.session.snap) {
+                    (true, crate::session::Snap::Grid(g)) => Some(g),
+                    _ => None,
+                };
+                let playhead = self.session.transport.playhead;
+                match rec.finish(&mut self.project, playhead, quantize) {
+                    Some(label) => self.session.action_label = Some(label),
+                    None => self.session.selection = before,
+                }
+                self.session.transport.recording = false;
+                self.session.transport.recording_clip = None;
+                self.audio.silent = None;
+                self.session.selection.prune(&self.project);
+            } else {
+                rec.update(&mut self.project, transport.playhead);
+            }
+            return;
+        }
+        if !request {
+            return;
+        }
+        let Some(track) = self.session.selection.track.filter(|t| self.project.track_index(*t).is_some()) else {
+            self.session.status = Some(("Select a track to record into".into(), std::time::Instant::now()));
+            return;
+        };
+        let was_playing = self.session.transport.playing;
+        let options = crate::recorder::Options {
+            playhead: self.session.transport.playhead,
+            looping: self.session.transport.looping,
+            comping: self.project.settings.comping,
+            lap_base: if was_playing { self.audio.lap() } else { 0 },
+        };
+        let before = self.session.selection.clone();
+        let Some(rec) = crate::recorder::Recorder::start(&mut self.project, track, options) else { return };
+        if rec.comp {
+            self.audio.silent = Some(rec.clip);
+        }
+        self.session.selection.select_clip(rec.clip, false);
+        self.session.open_clip(&self.project, rec.clip);
+        self.session.transport.recording = true;
+        self.session.transport.recording_clip = Some(rec.clip);
+        self.recorder = Some((rec, before));
+        if !was_playing {
+            let count_in = self.project.settings.count_in as f64 * self.project.beats_per_bar as f64;
+            self.session.transport.play_with(count_in);
+        }
+    }
+
     fn sync_audio(&mut self, ctx: &egui::Context) {
         let transport = &mut self.session.transport;
         for command in transport.commands.drain(..) {
             match command {
-                TransportCommand::Play => self.audio.play(),
+                TransportCommand::Play(count_in) => self.audio.play(count_in),
                 TransportCommand::Pause => self.audio.pause(),
                 TransportCommand::Seek(beat) => self.audio.seek(beat),
             }
@@ -533,6 +603,9 @@ impl App {
         if play {
             self.session.transport.toggle();
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
+            self.session.transport.toggle_record();
+        }
         if undo {
             self.history.undo(&mut self.project, &mut self.session.selection);
             self.session.selection.prune(&self.project);
@@ -561,6 +634,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve_control(ctx);
         self.global_keys(ctx);
+        self.sync_recording();
 
         let Self {
             project,
@@ -571,6 +645,7 @@ impl eframe::App for App {
             audio,
             video,
             browser,
+            midi,
             ..
         } = self;
 
@@ -579,7 +654,7 @@ impl eframe::App for App {
             .frame(Frame::new().fill(theme::HEADER).inner_margin(Margin::symmetric(10, 4)))
             .show(ctx, |ui| transport::show(ui, project, session, history, audio));
 
-        audio_settings::show(ctx, session, audio);
+        audio_settings::show(ctx, session, audio, midi);
 
         if session.show_inspector {
             egui::SidePanel::left("inspector")
@@ -657,7 +732,7 @@ impl eframe::App for App {
             }
         }
         session.selection.prune(project);
-        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input();
+        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || self.recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);
         if let Some(target) = session.history_jump.take() {

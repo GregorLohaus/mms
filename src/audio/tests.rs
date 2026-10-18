@@ -42,7 +42,7 @@ impl Rig {
     }
 
     fn sync(&mut self, project: &Project, looping: bool) {
-        let snapshot = snapshot::build(project, looping, SR, &mut self.known, None, self.media.as_mut(), &mut self.regions);
+        let snapshot = snapshot::build(project, looping, None, SR, &mut self.known, None, self.media.as_mut(), &mut self.regions);
         assert!(self.commands.push(Command::Snapshot(snapshot)).is_ok());
     }
 
@@ -71,7 +71,7 @@ fn demo_project_produces_audio_and_advances() {
     let project = Project::demo();
     let mut rig = Rig::new();
     rig.sync(&project, false);
-    rig.commands.push(Command::Play).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     let (peak, energy) = rig.run(4.0);
     assert!(peak > 0.01 && peak < 1.0, "peak {peak}");
     assert!(energy > 1.0, "energy {energy}");
@@ -105,7 +105,7 @@ fn muted_tracks_are_silent() {
     }
     let mut rig = Rig::new();
     rig.sync(&project, false);
-    rig.commands.push(Command::Play).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     rig.run(0.2);
     let (peak, _) = rig.run(2.0);
     assert!(peak < 1e-6, "peak {peak}");
@@ -117,7 +117,7 @@ fn loop_wraps_playhead() {
     project.loop_range = (0.0, 4.0);
     let mut rig = Rig::new();
     rig.sync(&project, true);
-    rig.commands.push(Command::Play).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     rig.run(5.0);
     assert!(rig.playhead() < 4.0, "playhead {}", rig.playhead());
 }
@@ -127,7 +127,7 @@ fn snapshots_migrate_processors_and_return_garbage() {
     let mut project = Project::demo();
     let mut rig = Rig::new();
     rig.sync(&project, false);
-    rig.commands.push(Command::Play).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     rig.run(0.5);
     let id = project.new_id();
     project.tracks[1].devices.push(Device::create("Reverb", id).unwrap());
@@ -169,7 +169,7 @@ fn bench_demo() {
     let project = Project::demo();
     let mut rig = Rig::new();
     rig.sync(&project, false);
-    rig.commands.push(Command::Play).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     let mut buf = vec![0f32; BLOCK * 2];
     let blocks = (8.0 * SR / BLOCK as f32) as usize;
     let mut worst = 0f64;
@@ -227,7 +227,7 @@ fn audio_project(mode: crate::model::StretchMode, warp: Option<f64>, kind: crate
     media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, sine.clone(), sine));
     rig.media = Some(media);
     rig.sync(&project, false);
-    rig.commands.push(Command::Play).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     (project, rig)
 }
 
@@ -267,4 +267,178 @@ fn video_clip_audio_plays() {
     let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Video);
     let out = capture(&mut rig, 3.0);
     assert!(rms(&out[(1.2 * SR) as usize..(2.8 * SR) as usize]) > 0.3);
+}
+
+struct LiveRig {
+    rig: Rig,
+    live: rtrb::Producer<super::LiveEvent>,
+    played: rtrb::Consumer<super::Played>,
+}
+
+fn synth_project() -> (Project, Uid, Uid) {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let keys = project.add_track("Keys");
+    let other = project.add_track("Other");
+    for track in [keys, other] {
+        let id = project.new_id();
+        let index = project.track_index(track).unwrap();
+        project.tracks[index].devices.push(Device::create("Polysynth", id).unwrap());
+    }
+    (project, keys, other)
+}
+
+impl LiveRig {
+    fn new(project: &Project, target: Option<Uid>, looping: bool) -> Self {
+        let mut rig = Rig::new();
+        let (live, live_rx) = rtrb::RingBuffer::new(256);
+        let (played_tx, played) = rtrb::RingBuffer::new(256);
+        rig.renderer.connect_live(live_rx, played_tx, target);
+        rig.sync(project, looping);
+        Self { rig, live, played }
+    }
+
+    fn note(&mut self, pitch: u8, velocity: f32) {
+        self.live.push(super::LiveEvent::Note { pitch, velocity }).unwrap();
+    }
+
+    fn played(&mut self) -> Vec<super::Played> {
+        let mut out = Vec::new();
+        while let Ok(p) = self.played.pop() {
+            out.push(p);
+        }
+        out
+    }
+}
+
+#[test]
+fn live_notes_sound_while_stopped_and_release_on_note_off() {
+    let (project, keys, _) = synth_project();
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    assert_eq!(live.rig.run(0.1).0, 0.0);
+    live.note(60, 0.9);
+    let (peak, _) = live.rig.run(0.5);
+    assert!(peak > 0.05, "held note peak {peak}");
+    let (peak, _) = live.rig.run(0.5);
+    assert!(peak > 0.05, "note keeps sounding while held: {peak}");
+    live.note(60, 0.0);
+    live.rig.run(1.0);
+    let (peak, _) = live.rig.run(0.3);
+    assert!(peak < 1e-3, "released note decays: {peak}");
+    let played = live.played();
+    assert_eq!(played.len(), 2);
+    assert!(played.iter().all(|p| p.track == keys && !p.playing));
+}
+
+#[test]
+fn sustain_pedal_holds_notes_until_released() {
+    let (project, keys, _) = synth_project();
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    live.live.push(super::LiveEvent::Control { controller: 64, value: 127 }).unwrap();
+    live.note(64, 0.9);
+    live.rig.run(0.2);
+    live.note(64, 0.0);
+    live.rig.run(1.0);
+    assert!(live.rig.run(0.2).0 > 0.05, "pedal keeps the note");
+    live.live.push(super::LiveEvent::Control { controller: 64, value: 0 }).unwrap();
+    live.rig.run(1.0);
+    assert!(live.rig.run(0.2).0 < 1e-3);
+    let offs = live.played().iter().filter(|p| p.velocity == 0.0).count();
+    assert_eq!(offs, 1);
+}
+
+#[test]
+fn changing_target_releases_notes_on_the_old_track() {
+    let (project, keys, other) = synth_project();
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    live.note(60, 0.9);
+    live.rig.run(0.2);
+    live.rig.commands.push(Command::LiveTarget(Some(other))).ok();
+    live.rig.run(1.0);
+    assert!(live.rig.run(0.2).0 < 1e-3, "old track went quiet");
+    live.note(67, 0.9);
+    assert!(live.rig.run(0.2).0 > 0.05, "new target plays");
+    assert_eq!(live.played().last().map(|p| p.track), Some(other));
+}
+
+#[test]
+fn played_notes_carry_playhead_and_loop_lap() {
+    let (mut project, keys, _) = synth_project();
+    project.loop_range = (0.0, 2.0);
+    let mut live = LiveRig::new(&project, Some(keys), true);
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    live.rig.run(0.5);
+    live.note(60, 0.8);
+    live.rig.run(1.0);
+    live.note(60, 0.0);
+    live.rig.run(0.1);
+    let played = live.played();
+    assert_eq!(played.len(), 2);
+    assert!(played[0].playing && played[0].lap == 0);
+    assert!((played[0].beat - 1.0).abs() < 0.03, "on at {}", played[0].beat);
+    assert_eq!(played[1].lap, 1);
+    assert!((played[1].beat - 1.0).abs() < 0.05, "off at {}", played[1].beat);
+    assert_eq!(live.rig.shared.lap.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn held_live_notes_survive_loop_wraps() {
+    let (mut project, keys, _) = synth_project();
+    project.loop_range = (0.0, 1.0);
+    let mut live = LiveRig::new(&project, Some(keys), true);
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    live.note(60, 0.9);
+    live.rig.run(2.0);
+    assert!(live.rig.run(0.3).0 > 0.05);
+}
+
+#[test]
+fn count_in_clicks_before_the_playhead_moves() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    project.settings.metronome = true;
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 4.0 }).ok();
+    let (peak, _) = rig.run(1.0);
+    assert!(peak > 0.1, "count-in click {peak}");
+    assert_eq!(rig.playhead(), 0.0);
+    assert!(rig.shared.counting.load(Ordering::Relaxed));
+    rig.run(1.2);
+    assert!(!rig.shared.counting.load(Ordering::Relaxed));
+    assert!(rig.playhead() > 0.1);
+}
+
+#[test]
+fn metronome_clicks_on_every_beat() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    project.settings.metronome = true;
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut buf = vec![0f32; BLOCK * 2];
+    let mut onsets = Vec::new();
+    let mut quiet = true;
+    for block in 0..(2.0 * SR / BLOCK as f32) as usize {
+        rig.renderer.process(&mut buf);
+        for (i, x) in buf.iter().step_by(2).enumerate() {
+            if quiet && x.abs() > 0.05 {
+                onsets.push((block * BLOCK + i) as f32 / SR);
+                quiet = false;
+            } else if !quiet && x.abs() < 1e-4 {
+                quiet = true;
+            }
+        }
+    }
+    let starts: Vec<f32> = onsets.iter().copied().fold(Vec::new(), |mut v, t| {
+        if v.last().is_none_or(|l: &f32| t - l > 0.2) {
+            v.push(t);
+        }
+        v
+    });
+    assert_eq!(starts.len(), 4, "{starts:?}");
+    for (k, t) in starts.iter().enumerate() {
+        assert!((t - k as f32 * 0.5).abs() < 0.003, "click {k} at {t}");
+    }
 }

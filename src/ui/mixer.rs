@@ -46,6 +46,8 @@ fn strip(ui: &mut Ui, track: &mut Track, session: &mut Session, is_master: bool)
         .response;
     if ui.interact(response.rect, ui.id().with(("strip", track.id)), Sense::click()).clicked() {
         session.selection.track = Some(track.id);
+        session.detail_tab = crate::session::DetailTab::Devices;
+        session.show_detail = true;
     }
 }
 

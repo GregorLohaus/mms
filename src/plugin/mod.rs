@@ -75,6 +75,7 @@ pub struct NoteTracker {
     end: [f64; 128],
     on: [bool; 128],
     release: bool,
+    release_timed: bool,
 }
 
 impl Default for NoteTracker {
@@ -83,6 +84,7 @@ impl Default for NoteTracker {
             end: [0.0; 128],
             on: [false; 128],
             release: false,
+            release_timed: false,
         }
     }
 }
@@ -92,10 +94,16 @@ impl NoteTracker {
         self.release = true;
     }
 
+    pub fn release_timed(&mut self) {
+        self.release_timed = true;
+    }
+
     pub fn offs(&mut self, beat: f64, mut off: impl FnMut(u8)) {
         let release = std::mem::take(&mut self.release);
+        let timed = std::mem::take(&mut self.release_timed);
         for pitch in 0..128 {
-            if self.on[pitch] && (release || self.end[pitch] <= beat) {
+            let finite = self.end[pitch].is_finite();
+            if self.on[pitch] && (release || (timed && finite) || self.end[pitch] <= beat) {
                 self.on[pitch] = false;
                 off(pitch as u8);
             }
@@ -105,6 +113,13 @@ impl NoteTracker {
     pub fn ons(&mut self, notes: &[NoteOn], mut off: impl FnMut(u8), mut on: impl FnMut(u8, f32)) {
         for n in notes {
             let p = n.pitch as usize & 127;
+            if n.is_off() {
+                if self.on[p] && self.end[p].is_infinite() {
+                    self.on[p] = false;
+                    off(n.pitch);
+                }
+                continue;
+            }
             if self.on[p] {
                 off(n.pitch);
             }

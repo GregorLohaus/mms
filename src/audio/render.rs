@@ -8,7 +8,29 @@ use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, Processor, SLICE};
 use super::snapshot::{Snapshot, TrackSnapshot};
-use super::{Command, Meter, Shared};
+use super::{Command, LiveEvent, Meter, Played, Shared};
+use crate::model::Uid;
+
+const MAX_CONTROLS: usize = 64;
+
+struct Live {
+    events: Consumer<LiveEvent>,
+    played: Producer<Played>,
+    target: Option<Uid>,
+    down: [bool; 128],
+    sounding: [bool; 128],
+    sustain: bool,
+    notes: NoteBuffer,
+    controls: [[u8; 3]; MAX_CONTROLS],
+    control_count: usize,
+    release: Option<(Uid, NoteBuffer)>,
+}
+
+struct Click {
+    t: f32,
+    freq: f32,
+    active: bool,
+}
 
 pub struct Renderer {
     sample_rate: f32,
@@ -27,6 +49,11 @@ pub struct Renderer {
     halted: bool,
     preview: Option<(Consumer<f32>, f32)>,
     scratch: Block,
+    idle_beat: f64,
+    count_in: Option<(f64, f64)>,
+    lap: u32,
+    live: Option<Live>,
+    click: Click,
 }
 
 fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor> {
@@ -164,6 +191,135 @@ impl Renderer {
             halted: false,
             preview: None,
             scratch: Block::default(),
+            idle_beat: 0.0,
+            count_in: None,
+            lap: 0,
+            live: None,
+            click: Click { t: 1.0, freq: 1000.0, active: false },
+        }
+    }
+
+    pub fn connect_live(&mut self, events: Consumer<LiveEvent>, played: Producer<Played>, target: Option<Uid>) {
+        self.live = Some(Live {
+            events,
+            played,
+            target,
+            down: [false; 128],
+            sounding: [false; 128],
+            sustain: false,
+            notes: NoteBuffer::default(),
+            controls: [[0; 3]; MAX_CONTROLS],
+            control_count: 0,
+            release: None,
+        });
+    }
+
+    fn set_target(&mut self, target: Option<Uid>) {
+        let Some(live) = &mut self.live else { return };
+        if live.target == target {
+            return;
+        }
+        if let Some(old) = live.target {
+            let mut offs = NoteBuffer::default();
+            for pitch in 0..128u8 {
+                if live.sounding[pitch as usize] {
+                    offs.push(dsp::NoteOn::off(pitch));
+                }
+            }
+            live.release = Some((old, offs));
+        }
+        live.down = [false; 128];
+        live.sounding = [false; 128];
+        live.sustain = false;
+        live.target = target;
+    }
+
+    fn gather_live(&mut self) {
+        let playing = self.playing;
+        let beat = self.beat;
+        let lap = self.lap;
+        let Some(live) = &mut self.live else { return };
+        live.notes.clear();
+        live.control_count = 0;
+        let target = live.target;
+        let report = |live_played: &mut Producer<Played>, pitch: u8, velocity: f32| {
+            if let Some(track) = target {
+                let _ = live_played.push(Played { track, pitch, velocity, beat, lap, playing });
+            }
+        };
+        while let Ok(event) = live.events.pop() {
+            match event {
+                LiveEvent::Note { pitch, velocity } => {
+                    let p = pitch as usize & 127;
+                    if velocity > 0.0 {
+                        if live.sounding[p] {
+                            live.notes.push(dsp::NoteOn::off(pitch));
+                            report(&mut live.played, pitch, 0.0);
+                        }
+                        live.down[p] = true;
+                        live.sounding[p] = true;
+                        live.notes.push(dsp::NoteOn::held(pitch, velocity));
+                        report(&mut live.played, pitch, velocity);
+                    } else {
+                        live.down[p] = false;
+                        if live.sounding[p] && !live.sustain {
+                            live.sounding[p] = false;
+                            live.notes.push(dsp::NoteOn::off(pitch));
+                            report(&mut live.played, pitch, 0.0);
+                        }
+                    }
+                }
+                LiveEvent::Control { controller: 64, value } => {
+                    live.sustain = value >= 64;
+                    if !live.sustain {
+                        for p in 0..128usize {
+                            if live.sounding[p] && !live.down[p] {
+                                live.sounding[p] = false;
+                                live.notes.push(dsp::NoteOn::off(p as u8));
+                                report(&mut live.played, p as u8, 0.0);
+                            }
+                        }
+                    }
+                }
+                other => {
+                    if live.control_count < MAX_CONTROLS {
+                        live.controls[live.control_count] = other.message();
+                        live.control_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn metronome(&mut self, from: f64, to: f64, len: usize, bpb: u32) {
+        let bps = (to - from) / len.max(1) as f64;
+        let mut next = from.ceil();
+        if (from - from.round()).abs() < 1e-9 {
+            next = from.round();
+        }
+        let sr = self.sample_rate;
+        let block = &mut self.snapshot.master.state.block;
+        let at = |beat: f64| (((beat - from) / bps) as usize).min(len.saturating_sub(1));
+        let mut trigger = if next < to && bps > 0.0 { Some((at(next), next)) } else { None };
+        for i in 0..len {
+            if let Some((index, beat)) = trigger
+                && i == index
+            {
+                let accent = (beat.round() as i64).rem_euclid(bpb.max(1) as i64) == 0;
+                self.click = Click { t: 0.0, freq: if accent { 1600.0 } else { 1000.0 }, active: true };
+                let following = beat + 1.0;
+                trigger = if following < to { Some((at(following), following)) } else { None };
+            }
+            if self.click.active {
+                let env = (-self.click.t * 90.0).exp();
+                let v = (std::f32::consts::TAU * self.click.freq * self.click.t).sin() * env * 0.35;
+                block.l[i] += v;
+                block.r[i] += v;
+                self.click.t += 1.0 / sr;
+                if env < 1e-3 {
+                    self.click.active = false;
+                }
+            }
         }
     }
 
@@ -177,11 +333,24 @@ impl Renderer {
     fn handle_commands(&mut self) {
         while let Ok(command) = self.commands.pop() {
             match command {
-                Command::Play => self.playing = true,
+                Command::Play { count_in } => {
+                    self.reset_all(false);
+                    self.lap = 0;
+                    self.shared.lap.store(0, Ordering::Release);
+                    if count_in > 0.0 {
+                        self.count_in = Some((count_in, 0.0));
+                        self.shared.counting.store(true, Ordering::Release);
+                    } else {
+                        self.playing = true;
+                    }
+                }
                 Command::Pause => {
                     self.playing = false;
+                    self.count_in = None;
+                    self.shared.counting.store(false, Ordering::Release);
                     self.reset_all(false);
                 }
+                Command::LiveTarget(target) => self.set_target(target),
                 Command::Preview(samples, gain) => self.preview = Some((samples, gain)),
                 Command::PreviewStop => self.preview = None,
                 Command::Halt => {
@@ -211,9 +380,14 @@ impl Renderer {
 
     fn render_slice(&mut self, len: usize) {
         let beats_per_sample = self.snapshot.tempo / 60.0 / self.sample_rate as f64;
+        self.gather_live();
+        let clock = if self.playing { self.beat } else { self.idle_beat };
+        if !self.playing {
+            self.idle_beat += len as f64 * beats_per_sample;
+        }
         let ctx = Context {
             sample_rate: self.sample_rate,
-            beat: self.beat,
+            beat: clock,
             beats_per_sample,
             len,
             tempo: self.snapshot.tempo,
@@ -266,14 +440,29 @@ impl Renderer {
                     self.notes_a.push(*note);
                 }
             }
-            let TrackSnapshot { devices, state, .. } = track;
-            if playing {
-                for slot in devices.iter_mut().filter(|s| s.enabled) {
-                    if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
-                        self.notes_b.clear();
-                        fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
-                        std::mem::swap(&mut self.notes_a, &mut self.notes_b);
+            let mut controls: &[[u8; 3]] = &[];
+            if let Some(live) = &mut self.live {
+                if let Some((id, offs)) = &live.release
+                    && *id == track.id
+                {
+                    for n in offs.as_slice() {
+                        self.notes_a.push(*n);
                     }
+                    live.release = None;
+                }
+                if live.target == Some(track.id) {
+                    for n in live.notes.as_slice() {
+                        self.notes_a.push(*n);
+                    }
+                    controls = &live.controls[..live.control_count];
+                }
+            }
+            let TrackSnapshot { devices, state, .. } = track;
+            for slot in devices.iter_mut().filter(|s| s.enabled) {
+                if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
+                    self.notes_b.clear();
+                    fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
+                    std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                 }
             }
             for slot in devices.iter_mut().filter(|s| s.enabled) {
@@ -286,6 +475,9 @@ impl Renderer {
                     }
                     Some(Processor::Effect(fx)) => fx.process(&ctx, &slot.values, &mut state.block),
                     Some(Processor::Plugin(plugin)) => {
+                        for message in controls {
+                            plugin.midi(*message);
+                        }
                         plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut state.block)
                     }
                     _ => {}
@@ -303,13 +495,51 @@ impl Renderer {
         effects(master, &ctx);
         fader(master, &ctx);
 
-        if self.playing {
+        let bpb = self.snapshot.beats_per_bar;
+        if let Some((total, done)) = self.count_in {
+            let after = done + len as f64 * beats_per_sample;
+            self.metronome(done, after.min(total), len, bpb);
+            if after >= total {
+                self.count_in = None;
+                self.playing = true;
+                self.shared.counting.store(false, Ordering::Release);
+            } else {
+                self.count_in = Some((total, after));
+            }
+        } else if self.playing && self.snapshot.metronome {
+            let from = self.beat;
+            self.metronome(from, end, len, bpb);
+        } else if self.click.active {
+            self.metronome(0.5, 0.5, len, bpb);
+        }
+
+        if self.playing && self.count_in.is_none() && playing {
             let (loop_start, loop_end) = self.snapshot.loop_range;
             let before = self.beat;
             self.beat = end;
             if self.snapshot.looping && loop_end > loop_start && before < loop_end && self.beat >= loop_end {
                 self.beat = loop_start + (self.beat - loop_end);
-                self.reset_all(false);
+                self.lap += 1;
+                self.shared.lap.store(self.lap, Ordering::Release);
+                self.release_clips();
+            }
+        }
+    }
+
+    fn release_clips(&mut self) {
+        for track in self.snapshot.tracks.iter_mut().chain(std::iter::once(&mut self.snapshot.master)) {
+            for region in &mut track.regions {
+                if let Some(s) = &mut region.stretcher {
+                    s.reset();
+                }
+            }
+            for slot in &mut track.devices {
+                match &mut slot.processor {
+                    Some(Processor::Instrument(i)) => i.release_timed(),
+                    Some(Processor::Plugin(p)) => p.release_timed(),
+                    Some(Processor::NoteEffect(n)) => n.release_timed(),
+                    _ => {}
+                }
             }
         }
     }

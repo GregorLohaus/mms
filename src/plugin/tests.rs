@@ -239,3 +239,45 @@ fn odin2_state_survives_remove_and_undo() {
         eprintln!("{format:?} ok");
     }
 }
+
+fn render_events(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f32, notes: &[NoteOn], playing: bool) -> f32 {
+    let mut peak = 0f32;
+    let mut block = Block::default();
+    for i in 0..(seconds * SR / SLICE as f32) as usize {
+        let ctx = Context { sample_rate: SR, beat: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing, frame: (i * SLICE) as u64 };
+        block.clear();
+        processor.process(&ctx, if i == 0 { notes } else { &[] }, values, &mut block);
+        for s in 0..SLICE {
+            peak = peak.max(block.l[s].abs()).max(block.r[s].abs());
+        }
+    }
+    peak
+}
+
+fn live_notes(format: PluginFormat) {
+    let Some(info) = find(format, "Odin") else {
+        eprintln!("skipping: no Odin2 {format:?} plugin installed");
+        return;
+    };
+    let mut host = PluginHost::new(Arc::new(|| {}));
+    let device = host.create_device(Uid(50), &info).expect("instantiate");
+    let values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+    let mut processor = host.processor(&device, SR).expect("activate");
+    let held = render_events(processor.as_mut(), &values, 2.0, &[NoteOn::held(57, 0.9)], false);
+    assert!(held > 0.01, "{format:?} held note {held}");
+    let sustained = render_events(processor.as_mut(), &values, 0.3, &[], false);
+    assert!(sustained > 0.01, "{format:?} keeps holding while stopped {sustained}");
+    processor.midi([0xE0, 0, 96]);
+    processor.midi([0xB0, 1, 100]);
+    render_events(processor.as_mut(), &values, 0.1, &[], false);
+    render_events(processor.as_mut(), &values, 3.0, &[NoteOn::off(57)], false);
+    let after = render_events(processor.as_mut(), &values, 0.3, &[], false);
+    assert!(after < held * 0.05, "{format:?} released note still at {after}");
+}
+
+#[test]
+#[ignore]
+fn odin2_plays_live_notes_until_note_off() {
+    live_notes(PluginFormat::Clap);
+    live_notes(PluginFormat::Vst3);
+}

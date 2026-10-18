@@ -76,6 +76,8 @@ pub struct TrackSnapshot {
 
 pub struct Snapshot {
     pub tempo: f64,
+    pub beats_per_bar: u32,
+    pub metronome: bool,
     pub loop_range: (f64, f64),
     pub looping: bool,
     pub tracks: Vec<TrackSnapshot>,
@@ -86,13 +88,13 @@ impl Snapshot {
     pub fn empty() -> Box<Self> {
         let project = Project::empty();
         let mut known = HashSet::new();
-        build(&project, false, 48000.0, &mut known, None, None, &mut HashSet::new())
+        build(&project, false, None, 48000.0, &mut known, None, None, &mut HashSet::new())
     }
 }
 
-fn notes(track: &Track) -> Vec<(f64, NoteOn)> {
+fn notes(track: &Track, silent: Option<Uid>) -> Vec<(f64, NoteOn)> {
     let mut events = Vec::new();
-    for clip in track.clips.iter().filter(|c| !c.muted) {
+    for clip in track.clips.iter().filter(|c| !c.muted && Some(c.id) != silent) {
         let ClipContent::Midi(midi) = &clip.content else { continue };
         for note in &midi.notes {
             let rel = note.start - clip.offset;
@@ -125,6 +127,7 @@ struct Builder<'a> {
     media: Option<&'a mut MediaCache>,
     previous_regions: HashSet<RegionKey>,
     regions: &'a mut HashSet<RegionKey>,
+    silent: Option<Uid>,
 }
 
 fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
@@ -210,7 +213,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
     TrackSnapshot {
         id: track.id,
         regions: if with_notes { regions(track, b) } else { Vec::new() },
-        notes: if with_notes { notes(track) } else { Vec::new() },
+        notes: if with_notes { notes(track, b.silent) } else { Vec::new() },
         devices,
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
@@ -223,6 +226,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
 pub fn build(
     project: &Project,
     looping: bool,
+    silent: Option<Uid>,
     sample_rate: f32,
     known: &mut HashSet<Uid>,
     plugins: Option<&mut PluginHost>,
@@ -238,6 +242,7 @@ pub fn build(
         media,
         previous_regions: std::mem::take(regions),
         regions,
+        silent,
     };
     let any_solo = project.tracks.iter().any(|t| t.solo);
     let tracks = project
@@ -251,6 +256,8 @@ pub fn build(
     let master = track(&project.master, true, false, &mut b);
     Box::new(Snapshot {
         tempo: project.tempo,
+        beats_per_bar: project.beats_per_bar,
+        metronome: project.settings.metronome,
         loop_range: project.loop_range,
         looping,
         tracks,

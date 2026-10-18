@@ -118,6 +118,28 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }))
 }
 
+fn note_element(n: &Note) -> Element {
+    Element::new("note")
+        .attr("id", n.id)
+        .attr("pitch", n.pitch)
+        .attr("start", n.start)
+        .attr("length", n.length)
+        .attr("velocity", n.velocity)
+}
+
+fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
+    let mut notes = Vec::new();
+    for n in el.all("note") {
+        let mut note = Note::new(n.parse("pitch")?, n.parse("start")?, n.parse("length")?, n.parse_or("velocity", 0.8)?);
+        note.id = match n.get("id") {
+            Some(_) => n.parse("id")?,
+            None => crate::model::fresh_note_id(&notes),
+        };
+        notes.push(note);
+    }
+    Ok(notes)
+}
+
 fn clip_element(clip: &Clip) -> Element {
     let kind = match clip.kind() {
         ClipKind::Midi => "midi",
@@ -134,14 +156,10 @@ fn clip_element(clip: &Clip) -> Element {
         .attr("offset", clip.offset)
         .attr("muted", clip.muted);
     match &clip.content {
-        ClipContent::Midi(midi) => el.children(midi.notes.iter().map(|n| {
-            Element::new("note")
-                .attr("id", n.id)
-                .attr("pitch", n.pitch)
-                .attr("start", n.start)
-                .attr("length", n.length)
-                .attr("velocity", n.velocity)
-        })),
+        ClipContent::Midi(midi) => el
+            .children(midi.notes.iter().map(note_element))
+            .children(midi.takes.iter().map(|t| Element::new("take").attr("id", t.id).children(t.notes.iter().map(note_element))))
+            .children(midi.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
         ClipContent::Audio(media) | ClipContent::Video(media) => el
             .attr_opt("path", media.path.as_ref().map(|p| p.display().to_string()))
             .attr("gain", media.gain)
@@ -230,6 +248,10 @@ fn settings_element(s: &Settings) -> Element {
         .attr("audioExport", s.audio_export.key())
         .attr("videoQuality", s.video_quality)
         .attr("autoWarp", s.auto_warp)
+        .attr("metronome", s.metronome)
+        .attr("comping", s.comping)
+        .attr("countIn", s.count_in)
+        .attr("inputQuantize", s.input_quantize)
         .children(s.browser_roots.iter().map(|r| Element::new("root").attr("path", r.display())))
 }
 
@@ -241,6 +263,10 @@ fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     s.audio_export = el.get("audioExport").and_then(AudioExport::from_key).unwrap_or(s.audio_export);
     s.video_quality = el.parse_or("videoQuality", s.video_quality)?;
     s.auto_warp = el.parse_or("autoWarp", s.auto_warp)?;
+    s.metronome = el.parse_or("metronome", s.metronome)?;
+    s.comping = el.parse_or("comping", s.comping)?;
+    s.count_in = el.parse_or("countIn", s.count_in)?;
+    s.input_quantize = el.parse_or("inputQuantize", s.input_quantize)?;
     s.browser_roots = el.all("root").filter_map(|r| r.get("path")).map(PathBuf::from).collect();
     Ok(s)
 }
@@ -297,13 +323,12 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
     clip.muted = el.parse_or("muted", false)?;
     match &mut clip.content {
         ClipContent::Midi(midi) => {
-            for n in el.all("note") {
-                let mut note = Note::new(n.parse("pitch")?, n.parse("start")?, n.parse("length")?, n.parse_or("velocity", 0.8)?);
-                note.id = match n.get("id") {
-                    Some(_) => n.parse("id")?,
-                    None => crate::model::fresh_note_id(&midi.notes),
-                };
-                midi.notes.push(note);
+            midi.notes = read_notes(el)?;
+            for t in el.all("take") {
+                midi.takes.push(crate::model::Take { id: t.parse("id")?, notes: read_notes(t)? });
+            }
+            for c in el.all("comp") {
+                midi.comp.push(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? });
             }
         }
         ClipContent::Audio(media) | ClipContent::Video(media) => {
@@ -502,6 +527,27 @@ mod tests {
         let bytes = to_bytes(&Project::demo(), &Selection::default(), None).unwrap();
         assert_eq!(&bytes[30..38], b"mimetype");
         assert!(bytes.windows(MIMETYPE.len()).any(|w| w == MIMETYPE.as_bytes()));
+    }
+
+    #[test]
+    fn comped_takes_and_record_settings_round_trip() {
+        let mut project = Project::demo();
+        project.settings.metronome = true;
+        project.settings.comping = false;
+        project.settings.count_in = 2;
+        project.settings.input_quantize = true;
+        let clip = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| matches!(c.content, ClipContent::Midi(_))).unwrap();
+        let ClipContent::Midi(midi) = &mut clip.content else { unreachable!() };
+        midi.takes = vec![
+            crate::model::Take { id: 1, notes: vec![Note::new(60, 0.0, 1.0, 0.7)] },
+            crate::model::Take { id: 2, notes: vec![Note::new(62, 0.5, 0.5, 0.9), Note::new(64, 2.0, 1.0, 0.4)] },
+        ];
+        midi.comp = vec![
+            crate::model::CompSegment { start: 0.0, end: 2.0, take: 1 },
+            crate::model::CompSegment { start: 2.0, end: 4.0, take: 2 },
+        ];
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        assert_eq!(loaded, project);
     }
 
     #[test]

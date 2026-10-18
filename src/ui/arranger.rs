@@ -103,6 +103,15 @@ impl Default for Arranger {
     }
 }
 
+fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
+    session.open_clip(project, id);
+    if !session.transport.playing
+        && let Some(clip) = project.clip(id)
+    {
+        session.transport.seek(clip.start);
+    }
+}
+
 fn clip_rect(axis: &TimeAxis, row: Rect, clip: &Clip) -> Rect {
     Rect::from_min_max(
         pos2(axis.x(clip.start), row.top() + 1.0),
@@ -145,9 +154,10 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
         },
         head_color,
     );
-    let label = match clip.kind() {
-        ClipKind::Midi => clip.name.clone(),
-        kind => format!("{} · {}", kind.label(), clip.name),
+    let label = match &clip.content {
+        crate::model::ClipContent::Midi(m) if m.takes.len() > 1 => format!("{} · {} takes", clip.name, m.takes.len()),
+        crate::model::ClipContent::Midi(_) => clip.name.clone(),
+        _ => format!("{} · {}", clip.kind().label(), clip.name),
     };
     painter.with_clip_rect(head.intersect(painter.clip_rect())).text(
         pos2(head.left() + 4.0, head.center().y),
@@ -461,7 +471,7 @@ impl Arranger {
                     if !session.selection.clips.contains(&id) {
                         session.selection.select_clip(id, shift);
                     }
-                    session.selection.track = project.clip_track(id).map(|t| t.id);
+                    session.open_clip(project, id);
                     match edge {
                         Edge::Body => {
                             if copy {
@@ -670,9 +680,8 @@ impl Arranger {
             match self.hit_clip(project, rows, pos) {
                 Some((id, _)) => {
                     session.selection.select_clip(id, shift);
-                    session.selection.track = project.clip_track(id).map(|t| t.id);
-                    if session.selection.detail_clip.is_some() {
-                        session.selection.detail_clip = Some(id);
+                    if !shift {
+                        focus_clip(project, session, id);
                     }
                 }
                 None => {
@@ -762,6 +771,9 @@ impl Arranger {
                             seconds_per_beat: 60.0 / project.tempo,
                         });
                         paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id), film, wave);
+                        if session.transport.recording_clip == Some(clip.id) {
+                            painter.rect_stroke(cr, 3.0, Stroke::new(2.0, theme::ARM), StrokeKind::Inside);
+                        }
                     }
                 }
             }
@@ -867,7 +879,12 @@ impl Arranger {
                     session.transport.seek(snap.apply(beat, bypass).max(0.0));
                 }
                 Tool::Pen => match hit {
-                    Some((id, _)) => session.selection.select_clip(id, shift),
+                    Some((id, _)) => {
+                        session.selection.select_clip(id, shift);
+                        if !shift {
+                            focus_clip(project, session, id);
+                        }
+                    }
                     None => {
                         if let Some(Row::Track { index, .. }) = Self::row_at(rows, pos.y) {
                             let start = snap.floor(beat, bypass).max(0.0);
@@ -1017,12 +1034,9 @@ impl Arranger {
                     let track = &mut project.tracks[index];
                     let selected = session.selection.track == Some(track.id);
                     let response = ui.interact(visible, ui.id().with(("track_header", track.id)), Sense::click());
-                    if response.clicked() {
+                    if response.clicked() || response.double_clicked() {
                         session.selection.track = Some(track.id);
                         session.focus = Focus::Arranger;
-                    }
-                    if response.double_clicked() {
-                        session.selection.track = Some(track.id);
                         session.detail_tab = crate::session::DetailTab::Devices;
                         session.show_detail = true;
                     }

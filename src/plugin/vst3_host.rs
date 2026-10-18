@@ -1073,9 +1073,24 @@ struct Vst3Processor {
     in_buses: Vec<AudioBusBuffers>,
     out_buses: Vec<AudioBusBuffers>,
     sample_rate: f64,
+    midi_map: [Option<u32>; 130],
+    controls: [(u32, f64); 64],
+    control_count: usize,
 }
 
 unsafe impl Send for Vst3Processor {}
+
+fn midi_map(controller: Option<&ComPtr<IEditController>>) -> [Option<u32>; 130] {
+    let mut map = [None; 130];
+    let Some(mapping) = controller.and_then(|c| c.cast::<IMidiMapping>()) else { return map };
+    for (number, slot) in map.iter_mut().enumerate() {
+        let mut id: ParamID = 0;
+        if unsafe { mapping.getMidiControllerAssignment(0, 0, number as CtrlNumber, &mut id) } == kResultOk {
+            *slot = Some(id);
+        }
+    }
+    map
+}
 
 fn bus(port: &mut Port) -> AudioBusBuffers {
     AudioBusBuffers {
@@ -1089,6 +1104,7 @@ fn bus(port: &mut Port) -> AudioBusBuffers {
 
 impl Vst3Processor {
     fn new(inner: Arc<Inner>, inputs: &[u32], outputs: &[u32], param_ids: Vec<u32>, send_initial: bool, sample_rate: f32) -> Self {
+        let midi_map = midi_map(inner.controller.as_ref());
         let mut inputs: Vec<Port> = inputs.iter().map(|c| Port::new(*c)).collect();
         let mut outputs: Vec<Port> = outputs.iter().map(|c| Port::new(*c)).collect();
         let in_buses = inputs.iter_mut().map(bus).collect();
@@ -1108,6 +1124,9 @@ impl Vst3Processor {
             in_buses,
             out_buses,
             sample_rate: sample_rate as f64,
+            midi_map,
+            controls: [(0, 0.0); 64],
+            control_count: 0,
         }
     }
 }
@@ -1160,6 +1179,16 @@ impl PluginProcessor for Vst3Processor {
                 q.addPoint(0, value, ptr::null_mut());
             }
         });
+        for &(id, value) in &self.controls[..std::mem::take(&mut self.control_count)] {
+            unsafe {
+                let mut index = 0;
+                if !changes.addParameterData(&id, &mut index).is_null() {
+                    let q = &changes.queues[index as usize];
+                    q.len.set(0);
+                    q.addPoint(0, value, ptr::null_mut());
+                }
+            }
+        }
         self.out_changes.clear();
 
         super::fill_inputs(&mut self.inputs, buf, ctx.len);
@@ -1199,6 +1228,24 @@ impl PluginProcessor for Vst3Processor {
 
     fn release_all(&mut self) {
         self.notes.release_all();
+    }
+
+    fn release_timed(&mut self) {
+        self.notes.release_timed();
+    }
+
+    fn midi(&mut self, message: [u8; 3]) {
+        let (number, value) = match message[0] & 0xF0 {
+            0xB0 => (message[1] as usize, message[2] as f64 / 127.0),
+            0xE0 => (129, (((message[2] as u16) << 7) | message[1] as u16) as f64 / 16383.0),
+            _ => return,
+        };
+        if let Some(Some(id)) = self.midi_map.get(number)
+            && self.control_count < self.controls.len()
+        {
+            self.controls[self.control_count] = (*id, value);
+            self.control_count += 1;
+        }
     }
 
     fn stop(&mut self) {

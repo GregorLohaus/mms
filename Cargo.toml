@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 clap-sys = "0.5"
+midir = "0.11.1"
 cpal = "0.18"
 eframe = "0.33"
 libc = "0.2.191"

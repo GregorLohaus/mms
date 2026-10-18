@@ -1,0 +1,330 @@
+use std::collections::BTreeMap;
+
+use crate::audio::Played;
+use crate::model::{ClipContent, ClipKind, CompSegment, Note, Project, Take, Uid};
+
+const MIN_LENGTH: f64 = 1.0 / 64.0;
+
+pub struct Recorder {
+    pub track: Uid,
+    pub clip: Uid,
+    pub comp: bool,
+    created: bool,
+    range: Option<(f64, f64)>,
+    clip_start: f64,
+    offset: f64,
+    base: Vec<Note>,
+    base_takes: Vec<Take>,
+    base_comp: Vec<CompSegment>,
+    first_take: u32,
+    lap_base: u32,
+    lap: u32,
+    laps: BTreeMap<u32, Vec<Note>>,
+    open: [Option<(f64, f32, u32)>; 128],
+}
+
+pub struct Options {
+    pub playhead: f64,
+    pub looping: bool,
+    pub comping: bool,
+    pub lap_base: u32,
+}
+
+impl Recorder {
+    pub fn start(project: &mut Project, track: Uid, options: Options) -> Option<Self> {
+        let index = project.track_index(track)?;
+        let (ls, le) = project.loop_range;
+        let range = (options.looping && le > ls).then_some((ls, le));
+        let bar = project.beats_per_bar.max(1) as f64;
+        let existing = project.tracks[index].clips.iter().find(|c| {
+            c.kind() == ClipKind::Midi
+                && match range {
+                    Some((s, e)) => (c.start - s).abs() < 1e-6 && (c.end() - e).abs() < 1e-6,
+                    None => options.playhead >= c.start && options.playhead < c.end(),
+                }
+        });
+        let (clip, created) = match existing {
+            Some(c) => (c.id, false),
+            None => {
+                let (start, length) = match range {
+                    Some((s, e)) => (s, e - s),
+                    None => ((options.playhead / bar).floor() * bar, bar),
+                };
+                let mut clip = project.new_clip(ClipKind::Midi, start, length);
+                clip.name = "Recording".into();
+                let id = clip.id;
+                project.tracks[index].clips.push(clip);
+                (id, true)
+            }
+        };
+        let comp = range.is_some() && options.comping;
+        let c = project.clip_mut(clip)?;
+        let (clip_start, offset, length) = (c.start, c.offset, c.length);
+        let ClipContent::Midi(midi) = &mut c.content else { return None };
+        if comp && midi.takes.is_empty() && !midi.notes.is_empty() {
+            midi.takes.push(Take { id: 1, notes: midi.notes.clone() });
+            midi.comp = vec![CompSegment { start: offset, end: offset + length, take: 1 }];
+        }
+        Some(Self {
+            track,
+            clip,
+            comp,
+            created,
+            range,
+            clip_start,
+            offset,
+            base: midi.notes.clone(),
+            base_takes: midi.takes.clone(),
+            base_comp: midi.comp.clone(),
+            first_take: midi.next_take_id(),
+            lap_base: options.lap_base,
+            lap: 0,
+            laps: BTreeMap::new(),
+            open: [None; 128],
+        })
+    }
+
+    fn local(&self, beat: f64) -> f64 {
+        beat - self.clip_start + self.offset
+    }
+
+    fn close(&mut self, pitch: usize, end: f64) {
+        let Some((start, velocity, lap)) = self.open[pitch].take() else { return };
+        let end = match self.range {
+            Some((_, e)) if end < start => e,
+            _ => end,
+        };
+        let note = Note::new(pitch as u8, self.local(start), (end - start).max(MIN_LENGTH), velocity);
+        self.laps.entry(lap).or_default().push(note);
+    }
+
+    fn advance(&mut self, lap: u32) {
+        while self.lap < lap {
+            let next = self.lap + 1;
+            if let Some((s, e)) = self.range {
+                for pitch in 0..128 {
+                    if let Some((_, velocity, held)) = self.open[pitch]
+                        && held < next
+                    {
+                        self.close(pitch, e);
+                        self.open[pitch] = Some((s, velocity, next));
+                    }
+                }
+            }
+            self.lap = next;
+        }
+    }
+
+    pub fn feed(&mut self, events: &[Played], lap: u32) {
+        let track = self.track;
+        for e in events.iter().filter(|e| e.track == track && e.playing) {
+            let lap = e.lap.saturating_sub(self.lap_base);
+            self.advance(lap);
+            let p = e.pitch as usize & 127;
+            if e.velocity > 0.0 {
+                self.close(p, e.beat);
+                self.open[p] = Some((e.beat, e.velocity, self.lap));
+            } else {
+                self.close(p, e.beat);
+            }
+        }
+        self.advance(lap.saturating_sub(self.lap_base));
+    }
+
+    fn sounding(&self, playhead: f64) -> Vec<(u32, Note)> {
+        self.open
+            .iter()
+            .enumerate()
+            .filter_map(|(pitch, o)| {
+                let (start, velocity, lap) = (*o)?;
+                let end = if playhead >= start { playhead } else { self.range.map_or(start, |r| r.1) };
+                Some((lap, Note::new(pitch as u8, self.local(start), (end - start).max(MIN_LENGTH), velocity)))
+            })
+            .collect()
+    }
+
+    fn takes(&self, playhead: Option<f64>) -> BTreeMap<u32, Vec<Note>> {
+        let mut laps = self.laps.clone();
+        if let Some(playhead) = playhead {
+            for (lap, note) in self.sounding(playhead) {
+                laps.entry(lap).or_default().push(note);
+            }
+        }
+        for notes in laps.values_mut() {
+            notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+            for (i, n) in notes.iter_mut().enumerate() {
+                n.id = i as u32 + 1;
+            }
+        }
+        laps.retain(|_, notes| !notes.is_empty());
+        laps
+    }
+
+    fn write(&self, project: &mut Project, playhead: Option<f64>, grow_to: Option<f64>) -> usize {
+        let laps = self.takes(playhead);
+        let bar = project.beats_per_bar.max(1) as f64;
+        let Some(clip) = project.clip_mut(self.clip) else { return 0 };
+        if self.range.is_none()
+            && let Some(beat) = grow_to
+        {
+            let end = ((beat / bar).ceil() * bar).max(clip.end());
+            clip.length = end - clip.start;
+        }
+        let (offset, length) = (clip.offset, clip.length);
+        let ClipContent::Midi(midi) = &mut clip.content else { return 0 };
+        if self.comp {
+            midi.takes = self.base_takes.clone();
+            midi.comp = self.base_comp.clone();
+            midi.notes = self.base.clone();
+            for (lap, notes) in &laps {
+                midi.takes.push(Take { id: self.first_take + lap, notes: notes.clone() });
+            }
+            if let Some(lap) = laps.keys().last() {
+                midi.comp = Vec::new();
+                midi.notes.clear();
+                midi.comp_range(self.first_take + lap, offset, offset + length);
+            }
+        } else {
+            let mut notes = self.base.clone();
+            for n in laps.values().flatten() {
+                let mut n = n.clone();
+                n.id = crate::model::fresh_note_id(&notes);
+                notes.push(n);
+            }
+            midi.notes = notes;
+        }
+        laps.len()
+    }
+
+    pub fn update(&self, project: &mut Project, playhead: f64) {
+        self.write(project, Some(playhead), Some(playhead));
+    }
+
+    pub fn finish(mut self, project: &mut Project, playhead: f64, quantize: Option<f64>) -> Option<String> {
+        let end = match self.range {
+            Some((s, e)) if playhead < s || playhead > e => e,
+            _ => playhead,
+        };
+        for pitch in 0..128 {
+            self.close(pitch, end);
+        }
+        if let Some(grid) = quantize.filter(|g| *g > 0.0) {
+            for n in self.laps.values_mut().flatten() {
+                n.start = (n.start / grid).round() * grid;
+            }
+        }
+        let count = self.write(project, None, Some(end));
+        if count == 0 {
+            if self.created {
+                project.remove_clips(&[self.clip]);
+            }
+            return None;
+        }
+        if let Some(clip) = project.clip_mut(self.clip)
+            && let ClipContent::Midi(midi) = &mut clip.content
+            && midi.takes.len() == 1
+        {
+            midi.takes.clear();
+            midi.comp.clear();
+        }
+        Some(if self.comp && count > 1 { format!("Record {count} Takes") } else { "Record MIDI".into() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::MidiData;
+
+    fn played(track: Uid, pitch: u8, velocity: f32, beat: f64, lap: u32) -> Played {
+        Played { track, pitch, velocity, beat, lap, playing: true }
+    }
+
+    fn setup(looping: bool, comping: bool) -> (Project, Uid, Recorder) {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        project.loop_range = (4.0, 8.0);
+        let rec = Recorder::start(&mut project, track, Options { playhead: 4.0, looping, comping, lap_base: 0 }).unwrap();
+        (project, track, rec)
+    }
+
+    fn midi(project: &Project, id: Uid) -> &MidiData {
+        match &project.clip(id).unwrap().content {
+            ClipContent::Midi(m) => m,
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn linear_recording_grows_the_clip_and_quantizes() {
+        let (mut project, track, mut rec) = setup(false, true);
+        rec.feed(&[played(track, 60, 0.8, 4.1, 0), played(track, 60, 0.0, 5.0, 0), played(track, 64, 0.5, 9.9, 0)], 0);
+        rec.update(&mut project, 10.5);
+        let id = rec.clip;
+        assert_eq!(project.clip(id).unwrap().length, 8.0);
+        assert_eq!(midi(&project, id).notes.len(), 2);
+        let label = rec.finish(&mut project, 11.0, Some(0.25)).unwrap();
+        assert_eq!(label, "Record MIDI");
+        let notes = &midi(&project, id).notes;
+        assert_eq!(notes[0].start, 0.0);
+        assert!((notes[0].length - 0.9).abs() < 1e-9);
+        assert_eq!(notes[1].start, 6.0);
+        assert!((notes[1].length - 1.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn loop_recording_makes_one_take_per_lap_and_carries_held_notes() {
+        let (mut project, track, mut rec) = setup(true, true);
+        rec.feed(&[played(track, 60, 0.8, 4.0, 0), played(track, 60, 0.0, 5.0, 0)], 0);
+        rec.feed(&[played(track, 62, 0.8, 7.0, 0)], 0);
+        rec.feed(&[played(track, 62, 0.0, 4.5, 1), played(track, 65, 0.8, 6.0, 1), played(track, 65, 0.0, 6.5, 1)], 1);
+        rec.feed(&[], 2);
+        let id = rec.clip;
+        assert_eq!(rec.finish(&mut project, 5.0, None).unwrap(), "Record 2 Takes");
+        let m = midi(&project, id);
+        assert_eq!(m.takes.len(), 2);
+        assert_eq!(m.takes[0].notes.len(), 2);
+        assert_eq!(m.takes[1].notes.len(), 2);
+        assert!((m.takes[0].notes[1].length - 1.0).abs() < 1e-9);
+        assert!((m.takes[1].notes[0].start - 0.0).abs() < 1e-9 && (m.takes[1].notes[0].length - 0.5).abs() < 1e-9);
+        assert_eq!(m.comp, vec![CompSegment { start: 0.0, end: 4.0, take: m.takes[1].id }]);
+        assert_eq!(m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![62, 65]);
+    }
+
+    #[test]
+    fn comping_a_range_swaps_notes_from_another_take() {
+        let (mut project, track, mut rec) = setup(true, true);
+        rec.feed(&[played(track, 60, 0.8, 4.0, 0), played(track, 60, 0.0, 4.5, 0), played(track, 61, 0.8, 6.0, 0), played(track, 61, 0.0, 6.5, 0)], 0);
+        rec.feed(&[played(track, 70, 0.8, 4.0, 1), played(track, 70, 0.0, 4.5, 1), played(track, 71, 0.8, 6.0, 1), played(track, 71, 0.0, 6.5, 1)], 1);
+        let id = rec.clip;
+        rec.finish(&mut project, 7.0, None);
+        let Some(clip) = project.clip_mut(id) else { panic!() };
+        let ClipContent::Midi(m) = &mut clip.content else { panic!() };
+        let first = m.takes[0].id;
+        m.comp_range(first, 0.0, 2.0);
+        assert_eq!(m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60, 71]);
+        assert_eq!(m.comp.len(), 2);
+        assert_eq!(m.take_at(1.0), Some(first));
+        assert_eq!(m.take_at(3.0), Some(m.takes[1].id));
+    }
+
+    #[test]
+    fn overdub_loop_merges_laps_into_existing_clip() {
+        let (mut project, track, mut rec) = setup(true, false);
+        rec.feed(&[played(track, 36, 1.0, 4.0, 0), played(track, 36, 0.0, 4.25, 0)], 0);
+        rec.feed(&[played(track, 38, 1.0, 5.0, 1), played(track, 38, 0.0, 5.25, 1)], 1);
+        let id = rec.clip;
+        rec.finish(&mut project, 6.0, None);
+        let m = midi(&project, id);
+        assert!(m.takes.is_empty());
+        assert_eq!(m.notes.len(), 2);
+    }
+
+    #[test]
+    fn empty_recording_removes_new_clip() {
+        let (mut project, _, rec) = setup(true, true);
+        let id = rec.clip;
+        assert!(rec.finish(&mut project, 6.0, None).is_none());
+        assert!(project.clip(id).is_none());
+    }
+}

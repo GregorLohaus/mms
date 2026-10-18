@@ -71,9 +71,24 @@ impl Note {
     }
 }
 
+#[derive(Clone, PartialEq, Debug)]
+pub struct Take {
+    pub id: u32,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CompSegment {
+    pub start: f64,
+    pub end: f64,
+    pub take: u32,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct MidiData {
     pub notes: Vec<Note>,
+    pub takes: Vec<Take>,
+    pub comp: Vec<CompSegment>,
 }
 
 pub fn fresh_note_id(notes: &[Note]) -> u32 {
@@ -86,6 +101,52 @@ impl MidiData {
         let id = note.id;
         self.notes.push(note);
         id
+    }
+
+    pub fn next_take_id(&self) -> u32 {
+        self.takes.iter().map(|t| t.id).max().map_or(1, |m| m + 1)
+    }
+
+    #[cfg(test)]
+    pub fn take_at(&self, beat: f64) -> Option<u32> {
+        self.comp.iter().find(|s| beat >= s.start && beat < s.end).map(|s| s.take)
+    }
+
+    pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
+        if end <= start + 1e-9 {
+            return;
+        }
+        let Some(source) = self.takes.iter().find(|t| t.id == take) else { return };
+        let incoming: Vec<Note> = source.notes.iter().filter(|n| n.start >= start - 1e-9 && n.start < end - 1e-9).cloned().collect();
+        self.notes.retain(|n| n.start < start - 1e-9 || n.start >= end - 1e-9);
+        for mut note in incoming {
+            note.id = fresh_note_id(&self.notes);
+            self.notes.push(note);
+        }
+        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        let mut segments = Vec::new();
+        for s in &self.comp {
+            if s.end <= start || s.start >= end {
+                segments.push(*s);
+                continue;
+            }
+            if s.start < start {
+                segments.push(CompSegment { end: start, ..*s });
+            }
+            if s.end > end {
+                segments.push(CompSegment { start: end, ..*s });
+            }
+        }
+        segments.push(CompSegment { start, end, take });
+        segments.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut merged: Vec<CompSegment> = Vec::new();
+        for s in segments {
+            match merged.last_mut() {
+                Some(last) if last.take == s.take && (last.end - s.start).abs() < 1e-9 => last.end = s.end,
+                _ => merged.push(s),
+            }
+        }
+        self.comp = merged;
     }
 }
 

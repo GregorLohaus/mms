@@ -10,7 +10,7 @@ struct DeviceCache {
     devices: Vec<String>,
 }
 
-pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine) {
+pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine, midi: &mut crate::midi_input::MidiInputs) {
     if !session.show_audio_settings {
         return;
     }
@@ -122,6 +122,31 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                     engine.stop();
                 }
             });
+            ui.add_space(8.0);
+            ui.separator();
+            crate::ui::widgets::section_label(ui, "MIDI inputs");
+            if midi.ports.is_empty() {
+                ui.label(RichText::new("No MIDI devices found").color(theme::TEXT_DIM));
+            }
+            let mut toggle = None;
+            for port in &midi.ports {
+                ui.horizontal(|ui| {
+                    let mut enabled = port.enabled;
+                    if ui.checkbox(&mut enabled, &port.name).changed() {
+                        toggle = Some((port.name.clone(), enabled));
+                    }
+                    if port.enabled && !port.connected {
+                        ui.label(RichText::new("unavailable").size(11.0).color(theme::ARM));
+                    }
+                });
+            }
+            if let Some((name, enabled)) = toggle {
+                midi.set_enabled(&name, enabled);
+            }
+            if let Some(error) = &midi.error {
+                ui.label(RichText::new(error).size(11.0).color(theme::ARM));
+            }
+            ui.label(RichText::new("Input always plays the selected track.").size(11.0).color(theme::TEXT_DIM));
         });
     session.show_audio_settings = open;
 }

@@ -66,10 +66,48 @@ pub fn show(
         {
             t.toggle();
         }
+        let pulse = t.counting && (ui.input(|i| i.time) * 4.0).fract() < 0.5;
+        let record_color = if t.recording && !pulse { theme::ARM } else if t.recording { theme::ARM.gamma_multiply(0.4) } else { theme::TEXT_DIM };
+        if ui
+            .add(egui::Button::new(RichText::new("⏺").color(record_color)).selected(t.recording))
+            .on_hover_text("Record MIDI into the selected track (R)")
+            .clicked()
+        {
+            t.toggle_record();
+        }
+        if t.counting {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
         ui.toggle_value(&mut t.looping, "🔁").on_hover_text("Loop");
         ui.toggle_value(&mut t.follow, "⏭").on_hover_text("Follow playhead");
+        ui.toggle_value(&mut project.settings.metronome, RichText::new("Click").size(11.0)).on_hover_text("Metronome");
+        let mode = if project.settings.comping { "Comp" } else { "Overdub" };
+        ui.menu_button(RichText::new(mode).size(11.0), |ui| {
+            let settings = &mut project.settings;
+            ui.label(RichText::new("Loop recording").size(11.0).color(theme::TEXT_DIM));
+            ui.radio_value(&mut settings.comping, true, "Comp: one take per loop pass");
+            ui.radio_value(&mut settings.comping, false, "Overdub: merge passes into the clip");
+            ui.separator();
+            ui.label(RichText::new("Count-in").size(11.0).color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                for (bars, label) in [(0, "Off"), (1, "1 bar"), (2, "2 bars")] {
+                    ui.selectable_value(&mut settings.count_in, bars, label);
+                }
+            });
+            ui.separator();
+            ui.checkbox(&mut settings.input_quantize, "Quantize recorded notes to the grid");
+        })
+        .response
+        .on_hover_text("Recording options");
+        let lit = session.midi_activity.1.is_some_and(|at| at.elapsed().as_secs_f32() < 0.15);
+        if session.midi_activity.1.is_some_and(|at| at.elapsed().as_secs_f32() < 0.3) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        ui.label(RichText::new("MIDI").size(10.0).color(if lit { theme::LIVE } else { theme::TEXT_DIM.gamma_multiply(0.6) }))
+            .on_hover_text("MIDI input activity");
         ui.separator();
 
+        let t = &mut session.transport;
         ui.label(
             RichText::new(axis::format_position(t.playhead, project.beats_per_bar))
                 .monospace()

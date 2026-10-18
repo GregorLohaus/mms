@@ -29,6 +29,10 @@ pub struct Settings {
     pub audio_export: AudioExport,
     pub video_quality: u32,
     pub auto_warp: bool,
+    pub metronome: bool,
+    pub comping: bool,
+    pub count_in: u32,
+    pub input_quantize: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +44,10 @@ impl Default for Settings {
             audio_export: AudioExport::Wav,
             video_quality: 20,
             auto_warp: true,
+            metronome: false,
+            comping: true,
+            count_in: 0,
+            input_quantize: false,
         }
     }
 }

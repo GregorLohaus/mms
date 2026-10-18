@@ -18,9 +18,63 @@ use crate::plugin::{PluginHost, Waker};
 use render::Renderer;
 use snapshot::Snapshot;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LiveEvent {
+    Note { pitch: u8, velocity: f32 },
+    Control { controller: u8, value: u8 },
+    Bend(u16),
+}
+
+impl LiveEvent {
+    pub fn parse(message: &[u8]) -> Option<Self> {
+        let status = *message.first()? & 0xF0;
+        let a = message.get(1).copied().unwrap_or(0) & 0x7F;
+        let b = message.get(2).copied().unwrap_or(0) & 0x7F;
+        Some(match status {
+            0x90 if b > 0 => LiveEvent::Note { pitch: a, velocity: b as f32 / 127.0 },
+            0x80 | 0x90 => LiveEvent::Note { pitch: a, velocity: 0.0 },
+            0xB0 => LiveEvent::Control { controller: a, value: b },
+            0xE0 => LiveEvent::Bend(((b as u16) << 7) | a as u16),
+            _ => return None,
+        })
+    }
+
+    pub fn message(self) -> [u8; 3] {
+        match self {
+            LiveEvent::Note { pitch, velocity } if velocity > 0.0 => [0x90, pitch & 127, ((velocity * 127.0).round() as u8).clamp(1, 127)],
+            LiveEvent::Note { pitch, .. } => [0x80, pitch & 127, 0],
+            LiveEvent::Control { controller, value } => [0xB0, controller & 127, value & 127],
+            LiveEvent::Bend(v) => [0xE0, (v & 127) as u8, ((v >> 7) & 127) as u8],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Played {
+    pub track: Uid,
+    pub pitch: u8,
+    pub velocity: f32,
+    pub beat: f64,
+    pub lap: u32,
+    pub playing: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct LiveSender(Arc<Mutex<Option<rtrb::Producer<LiveEvent>>>>);
+
+impl LiveSender {
+    pub fn send(&self, event: LiveEvent) -> bool {
+        match self.0.lock() {
+            Ok(mut slot) => slot.as_mut().is_some_and(|p| p.push(event).is_ok()),
+            Err(_) => false,
+        }
+    }
+}
+
 pub enum Command {
-    Play,
+    Play { count_in: f64 },
     Pause,
+    LiveTarget(Option<Uid>),
     Seek { beat: f64, seq: u64 },
     Snapshot(Box<Snapshot>),
     Halt,
@@ -40,6 +94,8 @@ pub struct Shared {
     load: AtomicU32,
     xruns: AtomicU64,
     halted: std::sync::atomic::AtomicBool,
+    lap: AtomicU32,
+    counting: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,6 +155,7 @@ struct Running {
     commands: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Box<Snapshot>>,
     meters: rtrb::Consumer<Meter>,
+    played: rtrb::Consumer<Played>,
     sample_rate: f32,
 }
 
@@ -108,8 +165,11 @@ pub struct AudioEngine {
     stream_error: Arc<Mutex<Option<String>>>,
     known: HashSet<Uid>,
     regions: HashSet<snapshot::RegionKey>,
-    synced: Option<(Project, bool, u64)>,
+    synced: Option<(Project, bool, u64, Option<Uid>)>,
     seq: u64,
+    live: LiveSender,
+    target: Option<Uid>,
+    pub silent: Option<Uid>,
     pub settings: Settings,
     pub status: Option<Status>,
     pub error: Option<String>,
@@ -144,6 +204,9 @@ impl AudioEngine {
             regions: HashSet::new(),
             synced: None,
             seq: 0,
+            live: LiveSender::default(),
+            target: None,
+            silent: None,
             settings: Settings::default(),
             status: None,
             error: None,
@@ -223,7 +286,9 @@ impl AudioEngine {
         let (commands_tx, commands_rx) = rtrb::RingBuffer::new(1024);
         let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(256);
         let (meters_tx, meters_rx) = rtrb::RingBuffer::new(4096);
-        let renderer = Renderer::new(
+        let (live_tx, live_rx) = rtrb::RingBuffer::new(1024);
+        let (played_tx, played_rx) = rtrb::RingBuffer::new(4096);
+        let mut renderer = Renderer::new(
             config.sample_rate as f32,
             config.channels as usize,
             commands_rx,
@@ -231,6 +296,7 @@ impl AudioEngine {
             meters_tx,
             self.shared.clone(),
         );
+        renderer.connect_live(live_rx, played_tx, self.target);
         let stream = match format {
             SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
             SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
@@ -257,8 +323,12 @@ impl AudioEngine {
             commands: commands_tx,
             garbage: garbage_rx,
             meters: meters_rx,
+            played: played_rx,
             sample_rate: config.sample_rate as f32,
         });
+        if let Ok(mut slot) = self.live.0.lock() {
+            *slot = Some(live_tx);
+        }
         Ok(())
     }
 
@@ -342,8 +412,36 @@ impl AudioEngine {
         self.send(Command::PreviewStop);
     }
 
-    pub fn play(&mut self) {
-        self.send(Command::Play);
+    pub fn play(&mut self, count_in: f64) {
+        self.send(Command::Play { count_in });
+    }
+
+    pub fn live_sender(&self) -> LiveSender {
+        self.live.clone()
+    }
+
+    pub fn set_live_target(&mut self, target: Option<Uid>) {
+        if self.target != target && self.send(Command::LiveTarget(target)) {
+            self.target = target;
+        }
+    }
+
+    pub fn lap(&self) -> u32 {
+        self.shared.lap.load(Ordering::Acquire)
+    }
+
+    pub fn counting_in(&self) -> bool {
+        self.shared.counting.load(Ordering::Acquire)
+    }
+
+    pub fn take_played(&mut self) -> Vec<Played> {
+        let mut out = Vec::new();
+        if let Some(running) = &mut self.running {
+            while let Ok(p) = running.played.pop() {
+                out.push(p);
+            }
+        }
+        out
     }
 
     pub fn pause(&mut self) {
@@ -384,7 +482,7 @@ impl AudioEngine {
         if self
             .synced
             .as_ref()
-            .is_some_and(|(p, l, g)| p == project && *l == looping && *g == generation)
+            .is_some_and(|(p, l, g, s)| p == project && *l == looping && *g == generation && *s == self.silent)
         {
             return;
         }
@@ -394,6 +492,7 @@ impl AudioEngine {
         let snapshot = snapshot::build(
             project,
             looping,
+            self.silent,
             running.sample_rate,
             &mut known,
             Some(&mut self.plugins),
@@ -403,7 +502,7 @@ impl AudioEngine {
         if running.commands.push(Command::Snapshot(snapshot)).is_ok() {
             self.known = known;
             self.regions = regions;
-            self.synced = Some((project.clone(), looping, media.generation()));
+            self.synced = Some((project.clone(), looping, media.generation(), self.silent));
         }
     }
 

@@ -4,7 +4,7 @@ mod device;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, ParamTarget};
-pub use clip::{Clip, ClipContent, ClipKind, Note, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef};
 pub use settings::{AudioExport, Settings, default_roots};
 

@@ -43,7 +43,7 @@ const HELP: &str = "\
 ping
 help
 state
-play | pause | stop | seek <beat> | tempo <bpm> | loop on|off
+play | pause | stop | seek <beat> | tempo <bpm> | loop on|off [start end]
 view arrange|mix
 panel inspector|detail|preview on|off
 clips
@@ -65,7 +65,7 @@ set-param <device> <param index> <0..1>
 undo | redo
 settings | show-settings [off]
 settings-root add|remove <path>
-settings-set autoplay|volume|audio-export|video-quality <value>
+settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize <value>
 browse [dir]
 preview-file <path> | preview-stop [close]
 import-file <track|new> <beat> <path>
@@ -74,6 +74,9 @@ stretch <clip> off|repitch|beats|stretch|tonal
 picture <clip> hold|blend|flow | flow <clip>
 transients <clip> | markers <clip>
 beatgrid <clip> | warp-grid <clip>
+record [on|off] | midi-inputs | midi-input <name> on|off
+midi-send on <pitch> [vel 1-127] | off <pitch> | cc <n> <value> | bend <0-16383>
+takes <clip> | comp <clip> <take> <start> <end>
 quantize <clip> [strength 0..1]
 marker-move <clip> <marker> <beat>
 snap Off|1 Bar|1/2|1/4|1/8|1/16|1/32
@@ -135,8 +138,10 @@ impl App {
         let (a, b) = self.project.loop_range;
         let _ = writeln!(
             out,
-            "transport playing={} playhead={:.3} tempo={} loop={} {}..{}",
+            "transport playing={} recording={} counting={} playhead={:.3} tempo={} loop={} {}..{}",
             t.playing,
+            t.recording,
+            t.counting,
             t.playhead,
             self.project.tempo,
             if t.looping { "on" } else { "off" },
@@ -145,9 +150,10 @@ impl App {
         );
         let _ = writeln!(
             out,
-            "view {:?} tab {:?} track={} file={}",
+            "view {:?} tab {:?} detail-clip={} track={} file={}",
             self.session.main_view,
             self.session.detail_tab,
+            self.session.selection.detail_clip.map_or("-".into(), |c| c.0.to_string()),
             self.session
                 .selection
                 .track
@@ -247,12 +253,90 @@ impl App {
                 transport.stop();
                 ok("")
             }
+            "record" => {
+                let want = match args.get(1).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => !transport.recording,
+                };
+                if want != transport.recording {
+                    transport.toggle_record();
+                }
+                ok("")
+            }
+            "midi-inputs" => {
+                let mut out = String::new();
+                for p in &self.midi.ports {
+                    let _ = writeln!(out, "{} enabled={} connected={}", p.name, p.enabled, p.connected);
+                }
+                if let Some(e) = &self.midi.error {
+                    let _ = writeln!(out, "error {e}");
+                }
+                let _ = write!(out, "activity={} target={}", self.midi.activity(), self.session.selection.track.map_or("-".into(), |t| t.0.to_string()));
+                ok(out)
+            }
+            "midi-input" => {
+                let name = args.get(1).ok_or("missing port name")?;
+                let port = self.midi.ports.iter().find(|p| p.name.contains(name.as_str())).map(|p| p.name.clone()).ok_or("no such port")?;
+                self.midi.set_enabled(&port, args.get(2).map(String::as_str) != Some("off"));
+                ok(port)
+            }
+            "midi-send" => {
+                use crate::audio::LiveEvent;
+                let event = match args.get(1).map(String::as_str) {
+                    Some("on") => LiveEvent::Note { pitch: arg(args, 2, "pitch")?, velocity: arg::<f32>(args, 3, "velocity").unwrap_or(100.0) / 127.0 },
+                    Some("off") => LiveEvent::Note { pitch: arg(args, 2, "pitch")?, velocity: 0.0 },
+                    Some("cc") => LiveEvent::Control { controller: arg(args, 2, "controller")?, value: arg(args, 3, "value")? },
+                    Some("bend") => LiveEvent::Bend(arg(args, 2, "value")?),
+                    _ => return Err("expected on|off|cc|bend".into()),
+                };
+                if !self.midi.send(event) {
+                    return Err("audio engine not running".into());
+                }
+                ok("")
+            }
+            "takes" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let Some(crate::model::ClipContent::Midi(m)) = self.project.clip(id).map(|c| &c.content) else {
+                    return Err("not a MIDI clip".into());
+                };
+                let mut out = format!("notes={} takes={}\n", m.notes.len(), m.takes.len());
+                for t in &m.takes {
+                    let pitches: Vec<String> = t.notes.iter().map(|n| format!("{}@{:.3}+{:.3}", n.pitch, n.start, n.length)).collect();
+                    let _ = writeln!(out, "take {} {}", t.id, pitches.join(" "));
+                }
+                for c in &m.comp {
+                    let _ = writeln!(out, "comp {:.3}..{:.3} take {}", c.start, c.end, c.take);
+                }
+                let pitches: Vec<String> = m.notes.iter().map(|n| format!("{}@{:.3}+{:.3}", n.pitch, n.start, n.length)).collect();
+                let _ = write!(out, "active {}", pitches.join(" "));
+                ok(out)
+            }
+            "comp" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let take: u32 = arg(args, 2, "take id")?;
+                let (start, end): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
+                let Some(crate::model::ClipContent::Midi(m)) = self.project.clip_mut(id).map(|c| &mut c.content) else {
+                    return Err("not a MIDI clip".into());
+                };
+                if !m.takes.iter().any(|t| t.id == take) {
+                    return Err("no such take".into());
+                }
+                m.comp_range(take, start, end);
+                self.session.action_label = Some("Comp Takes".into());
+                ok("")
+            }
             "seek" => {
                 transport.seek(arg(args, 1, "beat")?);
                 ok("")
             }
             "loop" => {
                 transport.looping = args.get(1).map(String::as_str) == Some("on");
+                if let (Ok(start), Ok(end)) = (arg::<f64>(args, 2, "start"), arg::<f64>(args, 3, "end"))
+                    && end > start
+                {
+                    self.project.loop_range = (start.max(0.0), end);
+                }
                 ok("")
             }
             "tempo" => {
@@ -394,11 +478,15 @@ impl App {
             "settings" => {
                 let s = &self.project.settings;
                 let mut out = format!(
-                    "autoplay={} volume={} audio-export={} video-quality={}\n",
+                    "autoplay={} volume={} audio-export={} video-quality={} metronome={} comping={} count-in={} input-quantize={}\n",
                     s.preview_autoplay,
                     s.preview_volume,
                     s.audio_export.key(),
-                    s.video_quality
+                    s.video_quality,
+                    s.metronome,
+                    s.comping,
+                    s.count_in,
+                    s.input_quantize
                 );
                 for r in &s.browser_roots {
                     let _ = writeln!(out, "root {}", r.display());
@@ -424,7 +512,11 @@ impl App {
                     Some("volume") => s.preview_volume = value.parse().map_err(|_| "invalid volume")?,
                     Some("audio-export") => s.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
                     Some("video-quality") => s.video_quality = value.parse().map_err(|_| "invalid quality")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality".into()),
+                    Some("metronome") => s.metronome = value == "true" || value == "on",
+                    Some("comping") => s.comping = value == "true" || value == "on",
+                    Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
+                    Some("input-quantize") => s.input_quantize = value == "true" || value == "on",
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize".into()),
                 }
                 ok("")
             }

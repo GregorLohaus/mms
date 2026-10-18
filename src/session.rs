@@ -229,7 +229,7 @@ impl Selection {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TransportCommand {
-    Play,
+    Play(f64),
     Pause,
     Seek(f64),
 }
@@ -241,6 +241,10 @@ pub struct Transport {
     pub playhead: f64,
     pub play_origin: f64,
     pub commands: Vec<TransportCommand>,
+    pub recording: bool,
+    pub recording_clip: Option<Uid>,
+    pub counting: bool,
+    pub record_request: bool,
     last_tick: Option<Instant>,
 }
 
@@ -253,6 +257,10 @@ impl Default for Transport {
             playhead: 0.0,
             play_origin: 0.0,
             commands: Vec::new(),
+            recording: false,
+            recording_clip: None,
+            counting: false,
+            record_request: false,
             last_tick: None,
         }
     }
@@ -268,10 +276,18 @@ impl Transport {
     }
 
     pub fn play(&mut self) {
+        self.play_with(0.0);
+    }
+
+    pub fn play_with(&mut self, count_in: f64) {
         self.playing = true;
         self.play_origin = self.playhead;
         self.last_tick = Some(Instant::now());
-        self.commands.push(TransportCommand::Play);
+        self.commands.push(TransportCommand::Play(count_in));
+    }
+
+    pub fn toggle_record(&mut self) {
+        self.record_request = true;
     }
 
     pub fn pause(&mut self) {
@@ -338,6 +354,7 @@ pub struct Session {
     pub rescan_plugins: bool,
     pub plugin_error: Option<String>,
     pub meters: HashMap<Uid, [f32; 2]>,
+    pub midi_activity: (u64, Option<Instant>),
 }
 
 impl Default for Session {
@@ -368,6 +385,7 @@ impl Default for Session {
             rescan_plugins: false,
             plugin_error: None,
             meters: HashMap::new(),
+            midi_activity: (0, None),
         }
     }
 }

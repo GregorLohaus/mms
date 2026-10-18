@@ -31,6 +31,20 @@ pub struct NoteOn {
     pub end: f64,
 }
 
+impl NoteOn {
+    pub fn held(pitch: u8, velocity: f32) -> Self {
+        Self { pitch, velocity: velocity.max(1.0 / 127.0), end: f64::INFINITY }
+    }
+
+    pub fn off(pitch: u8) -> Self {
+        Self { pitch, velocity: 0.0, end: f64::NEG_INFINITY }
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.velocity <= 0.0
+    }
+}
+
 pub struct NoteBuffer {
     notes: [NoteOn; 128],
     len: usize,
@@ -79,6 +93,9 @@ pub struct Context {
 pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
     fn release_all(&mut self);
+    fn release_timed(&mut self) {
+        self.release_all();
+    }
     fn kill_all(&mut self);
     fn render(&mut self, ctx: &Context, params: &[f32], out: &mut Block);
 }
@@ -90,12 +107,19 @@ pub trait Effect: Send {
 pub trait NoteEffect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
     fn reset(&mut self);
+    fn release_timed(&mut self) {
+        self.reset();
+    }
 }
 
 pub trait PluginProcessor: Send {
     fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block);
     fn release_all(&mut self);
     fn stop(&mut self);
+    fn midi(&mut self, _message: [u8; 3]) {}
+    fn release_timed(&mut self) {
+        self.release_all();
+    }
 }
 
 pub enum Processor {
@@ -207,6 +231,12 @@ impl Polysynth {
 
 impl Instrument for Polysynth {
     fn note_on(&mut self, note: NoteOn, _params: &[f32]) {
+        if note.is_off() {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.pitch == note.pitch && v.end.is_infinite()) {
+                v.releasing = true;
+            }
+            return;
+        }
         self.counter += 1;
         let slot = self
             .voices
@@ -234,6 +264,12 @@ impl Instrument for Polysynth {
 
     fn release_all(&mut self) {
         for v in &mut self.voices {
+            v.releasing = true;
+        }
+    }
+
+    fn release_timed(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
             v.releasing = true;
         }
     }
@@ -345,6 +381,9 @@ impl DrumSynth {
 
 impl Instrument for DrumSynth {
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
+        if note.is_off() {
+            return;
+        }
         let tune = 2f32.powf(param(params, 0, 0.0) / 12.0);
         let decay_scale = param(params, 1, 100.0) / 100.0;
         let (kind, base, decay) = match note.pitch {
@@ -476,7 +515,12 @@ impl NoteEffect for Arpeggiator {
             }
         }
         for n in input.as_slice() {
-            if !self.held.as_slice().iter().any(|h| h.pitch == n.pitch) {
+            if n.is_off() {
+                if let Some(j) = self.held.as_slice().iter().position(|h| h.pitch == n.pitch && h.end.is_infinite()) {
+                    self.held.notes[j] = self.held.notes[self.held.len - 1];
+                    self.held.len -= 1;
+                }
+            } else if !self.held.as_slice().iter().any(|h| h.pitch == n.pitch) {
                 self.held.push(*n);
             }
         }
@@ -505,6 +549,14 @@ impl NoteEffect for Arpeggiator {
     fn reset(&mut self) {
         self.held.clear();
         self.step = 0;
+    }
+
+    fn release_timed(&mut self) {
+        let live: Vec<NoteOn> = self.held.as_slice().iter().filter(|n| n.end.is_infinite()).copied().collect();
+        self.held.clear();
+        for n in live {
+            self.held.push(n);
+        }
     }
 }
 

@@ -113,17 +113,9 @@ impl MidiData {
     }
 
     pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
-        if end <= start + 1e-9 {
+        if end <= start + 1e-9 || !self.takes.iter().any(|t| t.id == take) {
             return;
         }
-        let Some(source) = self.takes.iter().find(|t| t.id == take) else { return };
-        let incoming: Vec<Note> = source.notes.iter().filter(|n| n.start >= start - 1e-9 && n.start < end - 1e-9).cloned().collect();
-        self.notes.retain(|n| n.start < start - 1e-9 || n.start >= end - 1e-9);
-        for mut note in incoming {
-            note.id = fresh_note_id(&self.notes);
-            self.notes.push(note);
-        }
-        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
         let mut segments = Vec::new();
         for s in &self.comp {
             if s.end <= start || s.start >= end {
@@ -146,7 +138,43 @@ impl MidiData {
                 _ => merged.push(s),
             }
         }
+        let region = merged.iter().copied().find(|s| s.take == take && s.start <= start + 1e-9 && s.end >= end - 1e-9).unwrap_or(CompSegment { start, end, take });
         self.comp = merged;
+        self.replace_range(take, region.start, region.end);
+    }
+
+    fn replace_range(&mut self, take: u32, start: f64, end: f64) {
+        let mut kept = Vec::new();
+        for n in self.notes.drain(..) {
+            if n.end() <= start + 1e-9 || n.start >= end - 1e-9 {
+                kept.push(n);
+                continue;
+            }
+            if n.start < start - 1e-9 {
+                kept.push(Note { length: start - n.start, ..n.clone() });
+            }
+            if n.end() > end + 1e-9 {
+                kept.push(Note { id: 0, start: end, length: n.end() - end, ..n });
+            }
+        }
+        let Some(source) = self.takes.iter().find(|t| t.id == take) else { return };
+        for n in &source.notes {
+            let (a, b) = (n.start.max(start), n.end().min(end));
+            if b - a > 1e-6 {
+                kept.push(Note { id: 0, start: a, length: b - a, ..n.clone() });
+            }
+        }
+        kept.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        let mut used: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut next = kept.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        for n in &mut kept {
+            if n.id == 0 || !used.insert(n.id) {
+                n.id = next;
+                next += 1;
+                used.insert(n.id);
+            }
+        }
+        self.notes = kept;
     }
 }
 

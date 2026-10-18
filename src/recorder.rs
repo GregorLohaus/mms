@@ -309,6 +309,30 @@ mod tests {
     }
 
     #[test]
+    fn comped_ranges_cut_notes_at_the_selection_edges() {
+        let (mut project, track, mut rec) = setup(true, true);
+        rec.feed(&[played(track, 60, 0.8, 4.0, 0), played(track, 60, 0.0, 7.0, 0)], 0);
+        rec.feed(&[played(track, 72, 0.6, 4.5, 1), played(track, 72, 0.0, 7.5, 1)], 1);
+        let id = rec.clip;
+        rec.finish(&mut project, 7.9, None);
+        let Some(clip) = project.clip_mut(id) else { panic!() };
+        let ClipContent::Midi(m) = &mut clip.content else { panic!() };
+        let (first, second) = (m.takes[0].id, m.takes[1].id);
+        m.comp_range(first, 1.0, 2.0);
+        let notes: Vec<(u8, f64, f64)> = m.notes.iter().map(|n| (n.pitch, n.start, n.end())).collect();
+        assert_eq!(notes, vec![(72, 0.5, 1.0), (60, 1.0, 2.0), (72, 2.0, 3.5)]);
+        let mut ids: Vec<u32> = m.notes.iter().map(|n| n.id).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 3);
+        m.comp_range(first, 2.0, 2.5);
+        let notes: Vec<(u8, f64, f64)> = m.notes.iter().map(|n| (n.pitch, n.start, n.end())).collect();
+        assert_eq!(notes, vec![(72, 0.5, 1.0), (60, 1.0, 2.5), (72, 2.5, 3.5)]);
+        m.comp_range(second, 0.0, 4.0);
+        assert_eq!(m.notes.len(), 1);
+        assert_eq!((m.notes[0].start, m.notes[0].end()), (0.5, 3.5));
+    }
+
+    #[test]
     fn overdub_loop_merges_laps_into_existing_clip() {
         let (mut project, track, mut rec) = setup(true, false);
         rec.feed(&[played(track, 36, 1.0, 4.0, 0), played(track, 36, 0.0, 4.25, 0)], 0);

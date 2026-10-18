@@ -515,9 +515,14 @@ impl PianoRoll {
                     continue;
                 }
                 let y = lane.bottom() - 3.0 - (n.pitch - lo) as f32 / span * (lane.height() - 6.0);
-                let active = segments.iter().any(|&(a, b)| n.start >= a - 1e-9 && n.start < b - 1e-9);
-                let c = if active { color } else { theme::TEXT_DIM.gamma_multiply(0.7) };
-                painter.line_segment([pos2(x0.max(lane.left()), y), pos2(x1.min(lane.right()), y)], Stroke::new(2.0, c));
+                painter.line_segment([pos2(x0.max(lane.left()), y), pos2(x1.min(lane.right()), y)], Stroke::new(2.0, theme::TEXT_DIM.gamma_multiply(0.7)));
+                for &(a, b) in &segments {
+                    let (from, to) = (n.start.max(a), n.end().min(b));
+                    if to > from {
+                        let (fx, tx) = (self.axis.x(from).max(lane.left()), self.axis.x(to).max(self.axis.x(from) + 2.0).min(lane.right()));
+                        painter.line_segment([pos2(fx, y), pos2(tx, y)], Stroke::new(2.0, color));
+                    }
+                }
             }
             let label = Rect::from_min_max(r.min, pos2(lanes.left(), r.bottom()));
             let used = !segments.is_empty();

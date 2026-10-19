@@ -131,6 +131,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
             ClipContent::Midi(_) => None,
         })
+        .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.enabled).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
     paths.dedup();

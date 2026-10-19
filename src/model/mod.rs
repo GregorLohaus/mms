@@ -7,7 +7,7 @@ mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
-pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, quantize_grid};
+pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
@@ -775,7 +775,7 @@ impl Project {
         let four: Vec<Note> = (0..4).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
         let mut push: Vec<Note> = (0..16).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
         push.push(Note::new(36, 15.5, 0.25, 0.6));
-        device(&mut p, kick, "Drum Synth", &[(0, -2.0), (1, 120.0)]);
+        device(&mut p, kick, "Kick Synth", &[(kick::PITCH, 47.0), (kick::SWEEP, 30.0), (kick::SWEEP_TIME, 40.0), (kick::HOLD, 50.0), (kick::DECAY, 320.0), (kick::CURVE, 35.0), (kick::CLICK_TYPE, 1.0), (kick::CLICK_LEVEL, 40.0), (kick::DRIVE, 25.0), (kick::OUTPUT, -3.0)]);
         let parts = [
             clip(&mut p, ClipKind::Midi, "Kick", 0.0, 32.0, 4.0, &four),
             clip(&mut p, ClipKind::Midi, "Kick Push", 32.0, 64.0, 16.0, &push),
@@ -844,7 +844,7 @@ impl Project {
             }
             sub.push(Note::new(*root, at, 3.9, 0.6));
         }
-        let bass_synth = device(&mut p, bass, "Polysynth", &[(0, 30.0), (2, 35.0), (3, 2.0), (4, 120.0)]);
+        let bass_synth = device(&mut p, bass, "Polysynth", &[(poly::RESONANCE, 30.0), (poly::ATTACK, 2.0), (poly::DECAY, 260.0), (poly::SUSTAIN, 70.0), (poly::RELEASE, 120.0), (poly::FILTER_ENV, 35.0), (poly::F_DECAY, 220.0), (poly::osc(1, poly::ON), 1.0), (poly::osc(1, poly::OCTAVE), -1.0), (poly::osc(1, poly::LEVEL), 55.0)]);
         device(&mut p, bass, "Compressor", &[(0, -18.0), (1, 4.0), (4, 3.0)]);
         let parts = [
             clip(&mut p, ClipKind::Midi, "Bassline", 32.0, 64.0, 16.0, &line),
@@ -867,7 +867,7 @@ impl Project {
             .enumerate()
             .flat_map(|(i, c)| [(0.0, 1.25), (1.5, 1.25), (3.0, 0.75)].into_iter().flat_map(move |(t, len)| c.iter().map(move |&pitch| Note::new(pitch, i as f64 * 4.0 + t, len, 0.7))))
             .collect();
-        let chord_synth = device(&mut p, keys, "Polysynth", &[(0, 60.0), (2, 15.0), (3, 40.0), (4, 600.0)]);
+        let chord_synth = device(&mut p, keys, "Polysynth", &[(poly::RESONANCE, 15.0), (poly::ATTACK, 40.0), (poly::RELEASE, 600.0), (poly::osc(0, poly::UNISON), 3.0), (poly::osc(0, poly::DETUNE), 18.0), (poly::osc(1, poly::ON), 1.0), (poly::osc(1, poly::MODE), 1.0), (poly::osc(1, poly::TABLE), 2.0), (poly::osc(1, poly::POSITION), 40.0), (poly::osc(1, poly::LEVEL), 45.0)]);
         let chord_verb = device(&mut p, keys, "Reverb", &[(0, 70.0), (1, 3.5), (3, 22.0)]);
         let parts = [
             clip(&mut p, ClipKind::Midi, "Chords", 0.0, 32.0, 16.0, &sustained),
@@ -912,7 +912,7 @@ impl Project {
             (14.0, 2.0, 74),
         ];
         let melody: Vec<Note> = melody.iter().map(|&(t, len, pitch)| Note::new(pitch, t, len * 0.95, 0.75)).collect();
-        device(&mut p, lead, "Polysynth", &[(0, 80.0), (1, 3500.0), (2, 25.0), (3, 10.0), (4, 400.0)]);
+        device(&mut p, lead, "Polysynth", &[(poly::CUTOFF, 3500.0), (poly::RESONANCE, 25.0), (poly::ATTACK, 10.0), (poly::RELEASE, 400.0), (poly::GLIDE, 60.0), (poly::FILTER_ENV, 25.0), (poly::osc(0, poly::WAVE), 4.0), (poly::osc(0, poly::POSITION), 55.0), (poly::osc(1, poly::ON), 1.0), (poly::osc(1, poly::WAVE), 2.0), (poly::osc(1, poly::FINE), 8.0), (poly::osc(1, poly::LEVEL), 50.0)]);
         device(&mut p, lead, "Delay", &[(1, 40.0), (2, 28.0)]);
         device(&mut p, lead, "Reverb", &[(0, 60.0), (3, 25.0)]);
         let part = clip(&mut p, ClipKind::Midi, "Lead", 160.0, 32.0, 16.0, &melody);

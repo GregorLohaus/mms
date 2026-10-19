@@ -24,10 +24,27 @@ pub fn param_knob(
     color: Color32,
     session: &mut Session,
 ) {
+    let Some(name) = track.param(target).map(|p| p.name.clone()) else { return };
+    param_knob_labeled(ui, track, target, color, session, &name);
+}
+
+pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
     let automated = track.automated_value(target, session.transport.playhead);
     let Some(param) = track.param_mut(target) else { return };
-    let response = widgets::knob(ui, param, automated, color);
+    let response = widgets::knob_labeled(ui, param, automated, color, label).on_hover_text(param.name.clone());
     param_menu(response, track, target, session);
+}
+
+pub fn card_params(device: &Device) -> Vec<usize> {
+    if device.plugin.is_none() && device.name == "Polysynth" {
+        use crate::model::poly;
+        return vec![poly::VOLUME, poly::CUTOFF, poly::RESONANCE, poly::FILTER_ENV, poly::ATTACK, poly::RELEASE];
+    }
+    if device.plugin.is_none() && device.name == "Kick Synth" {
+        use crate::model::kick;
+        return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
+    }
+    (0..device.params.len()).collect()
 }
 
 fn param_menu(response: Response, track: &mut Track, target: ParamTarget, session: &mut Session) {
@@ -219,7 +236,7 @@ fn card_width(device: &Device, card_h: f32) -> f32 {
         return 280.0;
     }
     let rows = ((card_h - HEAD_H) / KNOB_H).floor().max(1.0) as usize;
-    let cols = device.params.len().div_ceil(rows).max(1);
+    let cols = card_params(device).len().div_ceil(rows).max(1);
     (cols as f32 * KNOB_W + 18.0).max(150.0)
 }
 
@@ -227,7 +244,7 @@ fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f
     let cap = if devices.iter().any(|d| d.plugin.is_some()) {
         f32::MAX
     } else {
-        devices.iter().map(|d| HEAD_H + d.params.len().div_ceil(2) as f32 * KNOB_H + 8.0).fold(CARD_MIN_H, f32::max)
+        devices.iter().map(|d| HEAD_H + card_params(d).len().div_ceil(2) as f32 * KNOB_H + 8.0).fold(CARD_MIN_H, f32::max)
     };
     let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
     let items = |card_h: f32| -> Vec<(Item, f32)> {
@@ -356,7 +373,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let rect = Rect::from_min_size(rect.min, vec2(w, card_h));
                             let (id, kind, name, params, format) = {
                                 let d = &track.devices[index];
-                                (d.id, d.kind, d.name.clone(), d.params.len(), d.plugin.as_ref().map(|p| p.format))
+                                (d.id, d.kind, d.name.clone(), card_params(d), d.plugin.as_ref().map(|p| p.format))
                             };
                             let accent = kind_color(kind);
                             card_frame(ui, rect, if dragging == Some(index) { theme::SELECT } else { accent });
@@ -408,10 +425,24 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     plugin_body(&mut ui, track, index, accent, session);
                                 }
                                 None => {
-                                    widgets::section_label(&mut ui, kind.label());
+                                    ui.horizontal(|ui| {
+                                        widgets::section_label(ui, kind.label());
+                                        if super::synth_editor::has_editor(&track.devices[index]) {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let open = session.synth_editors.contains(&id);
+                                                if ui.selectable_label(open, "Editor").on_hover_text("Open the editor window").clicked() {
+                                                    if open {
+                                                        session.synth_editors.remove(&id);
+                                                    } else {
+                                                        session.synth_editors.insert(id);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-                                        for param in 0..params {
+                                        for param in params {
                                             param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
                                         }
                                     });

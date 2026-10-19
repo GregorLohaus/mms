@@ -61,7 +61,14 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr("type", &d.name)
         .attr("enabled", d.enabled);
     match &d.plugin {
-        None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))),
+        None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
+            d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
+                Element::new("sample")
+                    .attr("slot", slot)
+                    .attr_opt("media", media.id.clone().or_else(|| media.path.as_deref().map(crate::media_store::id_for)))
+                    .attr_opt("file", media_name(media))
+            }),
+        ),
         Some(plugin) => el
             .attr("kind", d.kind.key())
             .attr("pluginFormat", plugin.format.key())
@@ -94,6 +101,13 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 param.value = p.parse::<f32>("value")?.clamp(0.0, 1.0);
             }
         }
+        for sample in d.all("sample") {
+            let slot: usize = sample.parse("slot")?;
+            if let (Some(target), Some(id)) = (device.samples.get_mut(slot), sample.get("media")) {
+                let path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(|| sample.get("file").map(PathBuf::from));
+                *target = Some(crate::model::MediaRef { id: Some(id.to_string()), path, ..Default::default() });
+            }
+        }
         return Ok(Some(device));
     };
     let Some(format) = PluginFormat::from_key(format) else { return Ok(None) };
@@ -109,6 +123,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }
     Ok(Some(Device {
         id,
+        samples: Vec::new(),
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -184,7 +199,7 @@ fn media_name(media: &crate::model::MediaRef) -> Option<String> {
 
 fn collect_media(el: &Element, out: &mut std::collections::BTreeMap<String, String>) {
     match el.name.as_str() {
-        "clip" => {
+        "clip" | "sample" => {
             if let Some(id) = el.get("media") {
                 out.entry(id.to_string()).or_insert_with(|| el.get("file").unwrap_or("media").to_string());
             }
@@ -700,6 +715,10 @@ mod tests {
             media.add_marker(3.0, 0.5);
         }
         project.tracks[1].clips[1].color = Some(Color32::from_rgb(10, 200, 30));
+        let synth = project.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|d| d.name == "Polysynth").unwrap();
+        let mut sample = crate::model::MediaRef::default();
+        sample.set_path("/tmp/some sample.wav".into());
+        synth.samples[2] = Some(sample);
         let bytes = to_bytes(&project, &Selection::default(), None).unwrap();
         let loaded = from_bytes(&bytes).unwrap().project;
         assert_eq!(loaded, project);
@@ -780,6 +799,7 @@ mod tests {
         params[1].value = 0.25;
         project.tracks[1].devices.push(Device {
             id,
+            samples: Vec::new(),
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,

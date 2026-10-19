@@ -1,0 +1,571 @@
+use std::f32::consts::{PI, TAU};
+use std::sync::{Arc, OnceLock};
+
+use rustfft::FftPlanner;
+use rustfft::num_complex::Complex;
+
+use super::dsp::{Block, Context, Instrument, NoteOn, midi_hz, param};
+use crate::audio_data::AudioBuffer;
+use crate::model::poly;
+
+const SIZE: usize = 2048;
+const FRAMES: usize = 16;
+const MIPS: usize = 10;
+const UNISON: usize = 5;
+const VOICES: usize = 16;
+
+pub struct Table {
+    frames: usize,
+    data: Vec<f32>,
+}
+
+impl Table {
+    fn build(frames: usize, shape: impl Fn(f32, f32) -> f32) -> Self {
+        let mut planner = FftPlanner::<f32>::new();
+        let forward = planner.plan_fft_forward(SIZE);
+        let inverse = planner.plan_fft_inverse(SIZE);
+        let mut data = vec![0.0; frames * MIPS * SIZE];
+        for f in 0..frames {
+            let t = if frames > 1 { f as f32 / (frames - 1) as f32 } else { 0.0 };
+            let mut spectrum: Vec<Complex<f32>> = (0..SIZE).map(|i| Complex::new(shape(t, i as f32 / SIZE as f32), 0.0)).collect();
+            forward.process(&mut spectrum);
+            spectrum[0] = Complex::new(0.0, 0.0);
+            let mut peak = 0f32;
+            for m in 0..MIPS {
+                let keep = (SIZE / 2) >> m;
+                let mut bins = spectrum.clone();
+                for (k, bin) in bins.iter_mut().enumerate() {
+                    let harmonic = k.min(SIZE - k);
+                    if harmonic > keep.max(1) || harmonic == SIZE / 2 {
+                        *bin = Complex::new(0.0, 0.0);
+                    }
+                }
+                inverse.process(&mut bins);
+                let out = &mut data[(f * MIPS + m) * SIZE..(f * MIPS + m + 1) * SIZE];
+                for (o, b) in out.iter_mut().zip(&bins) {
+                    *o = b.re / SIZE as f32;
+                }
+                if m == 0 {
+                    peak = out.iter().fold(0f32, |p, v| p.max(v.abs()));
+                }
+            }
+            if peak > 1e-6 {
+                for v in &mut data[f * MIPS * SIZE..(f + 1) * MIPS * SIZE] {
+                    *v /= peak;
+                }
+            }
+        }
+        Self { frames, data }
+    }
+
+    fn read(&self, frame: usize, mip: usize, phase: f32) -> f32 {
+        let base = (frame * MIPS + mip) * SIZE;
+        let x = phase * SIZE as f32;
+        let i = x as usize % SIZE;
+        let frac = x - x.floor();
+        let a = self.data[base + i];
+        let b = self.data[base + (i + 1) % SIZE];
+        a + (b - a) * frac
+    }
+
+    pub fn sample(&self, position: f32, mip: usize, phase: f32) -> f32 {
+        if self.frames == 1 {
+            return self.read(0, mip, phase);
+        }
+        let p = position.clamp(0.0, 1.0) * (self.frames - 1) as f32;
+        let f = (p as usize).min(self.frames - 2);
+        let frac = p - f as f32;
+        let a = self.read(f, mip, phase);
+        let b = self.read(f + 1, mip, phase);
+        a + (b - a) * frac
+    }
+}
+
+pub struct Tables {
+    pub classic: [Table; 4],
+    pub tables: [Table; 6],
+}
+
+fn saw(p: f32) -> f32 {
+    2.0 * p - 1.0
+}
+
+fn square(p: f32) -> f32 {
+    if p < 0.5 { 1.0 } else { -1.0 }
+}
+
+fn triangle(p: f32) -> f32 {
+    1.0 - 4.0 * (p - 0.5).abs()
+}
+
+fn pulse(width: f32, p: f32) -> f32 {
+    if p < width { 1.0 } else { -1.0 }
+}
+
+fn formant(t: f32, p: f32) -> f32 {
+    let vowels = [[800.0, 1150.0, 2900.0], [400.0, 1600.0, 2700.0], [300.0, 2300.0, 3000.0], [450.0, 800.0, 2830.0], [325.0, 700.0, 2530.0]];
+    let x = t * (vowels.len() - 1) as f32;
+    let i = (x as usize).min(vowels.len() - 2);
+    let frac = x - i as f32;
+    let f: Vec<f32> = (0..3).map(|k| vowels[i][k] + (vowels[i + 1][k] - vowels[i][k]) * frac).collect();
+    let mut v = 0.0;
+    for h in 1..=60 {
+        let hz = h as f32 * 110.0;
+        let amp: f32 = f.iter().zip([1.0, 0.7, 0.35]).map(|(c, g)| g * (-((hz - c) / (c * 0.12)).powi(2)).exp()).sum();
+        v += (TAU * h as f32 * p).sin() * (amp + 0.02) / (h as f32).sqrt();
+    }
+    v
+}
+
+pub fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| Tables {
+        classic: [
+            Table::build(1, |_, p| (TAU * p).sin()),
+            Table::build(1, |_, p| triangle(p)),
+            Table::build(1, |_, p| saw(p)),
+            Table::build(1, |_, p| square(p)),
+        ],
+        tables: [
+            Table::build(FRAMES, |t, p| {
+                let x = t * 3.0;
+                let shapes = [(TAU * p).sin(), triangle(p), saw(p), square(p)];
+                let i = (x as usize).min(2);
+                shapes[i] + (shapes[i + 1] - shapes[i]) * (x - i as f32)
+            }),
+            Table::build(FRAMES, |t, p| pulse(0.5 - 0.46 * t, p)),
+            Table::build(FRAMES, |t, p| {
+                let count = 1 + (t * 31.0) as usize;
+                (1..=count).map(|h| (TAU * h as f32 * p).sin() / (h as f32).powf(0.8)).sum()
+            }),
+            Table::build(FRAMES, formant),
+            Table::build(FRAMES, |t, p| saw((p * (1.0 + 4.0 * t)).fract())),
+            Table::build(FRAMES, |t, p| (TAU * p + 6.0 * t * (TAU * 2.0 * p).sin()).sin()),
+        ],
+    })
+}
+
+fn mip_for(freq: f32, sample_rate: f32) -> usize {
+    let harmonics = (0.5 * sample_rate / freq.max(1.0)).max(1.0);
+    let top = (SIZE / 2) as f32;
+    ((top / harmonics).log2().ceil().max(0.0) as usize).min(MIPS - 1)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Envelope {
+    level: f32,
+    stage: u8,
+}
+
+impl Envelope {
+    fn start(&mut self) {
+        self.stage = 1;
+    }
+
+    fn release(&mut self) {
+        if self.stage != 0 {
+            self.stage = 4;
+        }
+    }
+
+    fn next(&mut self, attack: f32, decay: f32, sustain: f32, release: f32) -> f32 {
+        match self.stage {
+            1 => {
+                self.level += attack;
+                if self.level >= 1.0 {
+                    self.level = 1.0;
+                    self.stage = 2;
+                }
+            }
+            2 => {
+                self.level = sustain + (self.level - sustain) * decay;
+                if (self.level - sustain).abs() < 1e-4 {
+                    self.level = sustain;
+                    self.stage = 3;
+                }
+            }
+            3 => self.level = sustain,
+            4 => {
+                self.level *= release;
+                if self.level < 1e-4 {
+                    self.level = 0.0;
+                    self.stage = 0;
+                }
+            }
+            _ => self.level = 0.0,
+        }
+        self.level
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Filter {
+    ic1: f32,
+    ic2: f32,
+}
+
+impl Filter {
+    fn run(&mut self, x: f32, g: f32, k: f32, mode: usize) -> f32 {
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let v3 = x - self.ic2;
+        let v1 = a1 * self.ic1 + a2 * v3;
+        let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        match mode {
+            1 => v1,
+            2 => x - k * v1 - v2,
+            _ => v2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    active: bool,
+    releasing: bool,
+    pitch: f32,
+    target: f32,
+    velocity: f32,
+    end: f64,
+    age: u64,
+    phases: [[f32; UNISON]; poly::OSC_COUNT],
+    positions: [[f64; UNISON]; poly::OSC_COUNT],
+    amp: Envelope,
+    env: Envelope,
+    filters: [Filter; 2],
+    noise: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Osc {
+    on: bool,
+    mode: usize,
+    wave: usize,
+    table: usize,
+    position: f32,
+    transpose: f32,
+    level: f32,
+    pan: f32,
+    unison: usize,
+    detune: f32,
+    root: f32,
+    looping: bool,
+}
+
+pub struct Polysynth {
+    voices: [Voice; VOICES],
+    counter: u64,
+    last: Option<f32>,
+    tables: &'static Tables,
+}
+
+impl Polysynth {
+    pub fn new() -> Self {
+        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables() }
+    }
+}
+
+fn read_osc(params: &[f32], i: usize) -> Osc {
+    let p = |field: usize, fallback: f32| param(params, poly::osc(i, field), fallback);
+    Osc {
+        on: p(poly::ON, if i == 0 { 1.0 } else { 0.0 }) >= 0.5,
+        mode: p(poly::MODE, 0.0).round() as usize,
+        wave: p(poly::WAVE, 2.0).round() as usize,
+        table: p(poly::TABLE, 0.0).round() as usize,
+        position: p(poly::POSITION, 0.0) / 100.0,
+        transpose: p(poly::OCTAVE, 0.0).round() * 12.0 + p(poly::SEMI, 0.0).round() + p(poly::FINE, 0.0) / 100.0,
+        level: p(poly::LEVEL, 80.0) / 100.0,
+        pan: p(poly::PAN, 0.0) / 100.0,
+        unison: (p(poly::UNISON, 1.0).round() as usize).clamp(1, UNISON),
+        detune: p(poly::DETUNE, 15.0) / 100.0,
+        root: p(poly::ROOT, 60.0).round(),
+        looping: p(poly::LOOP, 0.0) >= 0.5,
+    }
+}
+
+fn pan_gains(pan: f32) -> (f32, f32) {
+    let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
+    (a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2)
+}
+
+fn ms(ms: f32, sample_rate: f32) -> f32 {
+    (ms / 1000.0 * sample_rate).max(1.0)
+}
+
+impl Instrument for Polysynth {
+    fn note_on(&mut self, note: NoteOn, params: &[f32]) {
+        if note.is_off() {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.target == note.pitch as f32 && v.end.is_infinite()) {
+                v.releasing = true;
+            }
+            return;
+        }
+        self.counter += 1;
+        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
+            self.voices.iter().enumerate().min_by_key(|(_, v)| (!v.releasing, v.age)).map_or(0, |(i, _)| i)
+        });
+        let pitch = note.pitch as f32;
+        let glide = param(params, poly::GLIDE, 0.0) > 0.5;
+        let mut voice = Voice {
+            active: true,
+            pitch: if glide { self.last.unwrap_or(pitch) } else { pitch },
+            target: pitch,
+            velocity: note.velocity,
+            end: note.end,
+            age: self.counter,
+            noise: 0x9E37_79B9 ^ (self.counter as u32).wrapping_mul(2_654_435_761),
+            ..Voice::default()
+        };
+        for o in 0..poly::OSC_COUNT {
+            for u in 0..UNISON {
+                voice.noise ^= voice.noise << 13;
+                voice.noise ^= voice.noise >> 17;
+                voice.noise ^= voice.noise << 5;
+                voice.phases[o][u] = if u == 0 { 0.0 } else { voice.noise as f32 / u32::MAX as f32 };
+            }
+        }
+        voice.amp.start();
+        voice.env.start();
+        self.last = Some(pitch);
+        self.voices[slot] = voice;
+    }
+
+    fn release_all(&mut self) {
+        for v in &mut self.voices {
+            v.releasing = true;
+        }
+    }
+
+    fn release_timed(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
+            v.releasing = true;
+        }
+    }
+
+    fn kill_all(&mut self) {
+        for v in &mut self.voices {
+            v.active = false;
+        }
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
+        let sr = ctx.sample_rate;
+        let volume = 10f32.powf(param(params, poly::VOLUME, 0.0) / 20.0);
+        let cutoff = param(params, poly::CUTOFF, 2400.0);
+        let k = 2.0 - 1.95 * (param(params, poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0);
+        let mode = param(params, poly::FILTER, 0.0).round() as usize;
+        let env_amount = param(params, poly::FILTER_ENV, 0.0) / 100.0;
+        let track = param(params, poly::KEY_TRACK, 50.0) / 100.0;
+        let sensitivity = param(params, poly::VELOCITY, 70.0) / 100.0;
+        let amp = (1.0 / ms(param(params, poly::ATTACK, 5.0), sr), (-6.9 / ms(param(params, poly::DECAY, 400.0), sr)).exp(), param(params, poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(param(params, poly::RELEASE, 300.0), sr)).exp());
+        let fenv = (
+            1.0 / ms(param(params, poly::F_ATTACK, 5.0), sr),
+            (-6.9 / ms(param(params, poly::F_DECAY, 300.0), sr)).exp(),
+            param(params, poly::F_SUSTAIN, 0.0) / 100.0,
+            (-6.9 / ms(param(params, poly::F_RELEASE, 300.0), sr)).exp(),
+        );
+        let glide = (-6.9 / ms(param(params, poly::GLIDE, 0.0), sr)).exp();
+        let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|i| read_osc(params, i));
+        let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
+        let tables = self.tables;
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            if ctx.beat >= v.end {
+                v.releasing = true;
+            }
+            if v.releasing {
+                v.amp.release();
+                v.env.release();
+            }
+            let gain = 0.3 * volume * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f32).sqrt();
+            let mut i = 0;
+            while i < ctx.len {
+                let n = (ctx.len - i).min(16);
+                v.pitch = v.target + (v.pitch - v.target) * glide.powi(n as i32);
+                let env_level = v.env.level;
+                let hz = cutoff * 2f32.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0);
+                let g = (PI * hz.clamp(20.0, sr * 0.45) / sr).tan();
+                let mut plans = [[(0f32, 0f32, 0f32, 0usize); UNISON]; poly::OSC_COUNT];
+                for (o, osc) in oscs.iter().enumerate() {
+                    if !osc.on {
+                        continue;
+                    }
+                    for u in 0..osc.unison {
+                        let spread = if osc.unison > 1 { u as f32 / (osc.unison - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
+                        let freq = midi_hz(v.pitch + osc.transpose + spread * osc.detune);
+                        let (l, r) = pan_gains(osc.pan + spread * 0.7);
+                        let level = osc.level / (osc.unison as f32).sqrt();
+                        plans[o][u] = (freq, l * level, r * level, mip_for(freq, sr));
+                    }
+                }
+                for j in i..i + n {
+                    let a = v.amp.next(amp.0, amp.1, amp.2, amp.3);
+                    v.env.next(fenv.0, fenv.1, fenv.2, fenv.3);
+                    let (mut l, mut r) = (0f32, 0f32);
+                    for (o, osc) in oscs.iter().enumerate() {
+                        if !osc.on {
+                            continue;
+                        }
+                        for u in 0..osc.unison {
+                            let (freq, gl, gr, mip) = plans[o][u];
+                            match osc.mode {
+                                2 => {
+                                    let Some(Some(buffer)) = samples.get(o) else { continue };
+                                    let len = buffer.left.len();
+                                    if len < 2 {
+                                        continue;
+                                    }
+                                    let start = osc.position.clamp(0.0, 0.99) as f64 * len as f64;
+                                    let pos = &mut v.positions[o][u];
+                                    if *pos < start {
+                                        *pos = start;
+                                    }
+                                    if *pos >= (len - 1) as f64 {
+                                        if osc.looping {
+                                            *pos = start + (*pos - start) % ((len - 1) as f64 - start).max(1.0);
+                                        } else {
+                                            continue;
+                                        }
+                                    }
+                                    let idx = *pos as usize;
+                                    let frac = (*pos - idx as f64) as f32;
+                                    let sl = buffer.left[idx] + (buffer.left[idx + 1] - buffer.left[idx]) * frac;
+                                    let sr2 = buffer.right[idx] + (buffer.right[idx + 1] - buffer.right[idx]) * frac;
+                                    *pos += (freq / midi_hz(osc.root)) as f64 * buffer.rate as f64 / sr as f64;
+                                    l += sl * gl;
+                                    r += sr2 * gr;
+                                }
+                                _ => {
+                                    let phase = &mut v.phases[o][u];
+                                    let s = match (osc.mode, osc.wave) {
+                                        (1, _) => tables.tables[osc.table.min(5)].sample(osc.position, mip, *phase),
+                                        (_, 5) => {
+                                            v.noise ^= v.noise << 13;
+                                            v.noise ^= v.noise >> 17;
+                                            v.noise ^= v.noise << 5;
+                                            v.noise as f32 / u32::MAX as f32 * 2.0 - 1.0
+                                        }
+                                        (_, 4) => tables.tables[1].sample(osc.position, mip, *phase),
+                                        (_, w) => tables.classic[w.min(3)].sample(0.0, mip, *phase),
+                                    };
+                                    *phase += freq / sr;
+                                    if *phase >= 1.0 {
+                                        *phase -= phase.floor();
+                                    }
+                                    l += s * gl;
+                                    r += s * gr;
+                                }
+                            }
+                        }
+                    }
+                    let fl = v.filters[0].run(l, g, k, mode);
+                    let fr = v.filters[1].run(r, g, k, mode);
+                    out.l[j] += fl * a * gain;
+                    out.r[j] += fr * a * gain;
+                }
+                i += n;
+            }
+            if v.amp.stage == 0 {
+                v.active = false;
+            }
+        }
+    }
+}
+
+pub fn preview(mode: usize, wave: usize, table: usize, position: f32, points: usize) -> Vec<f32> {
+    let tables = tables();
+    (0..points)
+        .map(|i| {
+            let phase = i as f32 / points as f32;
+            match (mode, wave) {
+                (1, _) => tables.tables[table.min(5)].sample(position, 2, phase),
+                (_, 5) => ((i as f32 * 12.9898).sin() * 43758.545).fract() * 2.0 - 1.0,
+                (_, 4) => tables.tables[1].sample(position, 2, phase),
+                (_, w) => tables.classic[w.min(3)].sample(0.0, 2, phase),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = crate::model::Device::create("Polysynth", crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            d.params[*i].value = d.params[*i].normalize(*v);
+        }
+        d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    fn play(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], pitch: u8, seconds: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut synth = Polysynth::new();
+        synth.note_on(NoteOn::held(pitch, 0.9), params);
+        let rate = 48000.0;
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for frame in 0..(seconds * rate / super::super::dsp::SLICE as f32) as u64 {
+            let ctx = Context { sample_rate: rate, beat: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+            let mut block = Block::default();
+            synth.render(&ctx, params, samples, &mut block);
+            l.extend_from_slice(&block.l);
+            r.extend_from_slice(&block.r);
+        }
+        (l, r)
+    }
+
+    fn pitch_of(signal: &[f32]) -> f32 {
+        let body = &signal[signal.len() / 4..];
+        body.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * 48000.0 / body.len() as f32
+    }
+
+    fn rms(signal: &[f32]) -> f32 {
+        (signal.iter().map(|x| x * x).sum::<f32>() / signal.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn oscillators_play_in_tune_in_every_mode() {
+        let sine = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
+        let (l, r) = play(&sine, &[], 69, 0.5);
+        assert!((pitch_of(&l) - 440.0).abs() < 3.0, "{}", pitch_of(&l));
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()) && rms(&l) > 0.02);
+        let up = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::osc(0, poly::OCTAVE), 1.0), (poly::CUTOFF, 20000.0)]);
+        assert!((pitch_of(&play(&up, &[], 69, 0.5).0) - 880.0).abs() < 5.0);
+        let n = 48000;
+        let tone: Vec<f32> = (0..n).map(|i| (TAU * 220.0 * i as f32 / 48000.0).sin() * 0.8).collect();
+        let buffer = Some(Arc::new(AudioBuffer::new(48000, tone.clone(), tone)));
+        let sampler = values(&[(poly::osc(0, poly::MODE), 2.0), (poly::osc(0, poly::ROOT), 57.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
+        let (l, _) = play(&sampler, &[buffer.clone(), None, None], 69, 0.4);
+        assert!((pitch_of(&l) - 440.0).abs() < 4.0, "sample at {}", pitch_of(&l));
+        let silent = play(&sampler, &[None, None, None], 69, 0.2).0;
+        assert!(rms(&silent) < 1e-6);
+        let table = values(&[(poly::osc(0, poly::MODE), 1.0), (poly::osc(0, poly::TABLE), 3.0), (poly::osc(0, poly::POSITION), 70.0)]);
+        assert!(rms(&play(&table, &[], 48, 0.3).0) > 0.01);
+        let single = rms(&play(&values(&[]), &[], 60, 0.5).0);
+        let wide = play(&values(&[(poly::osc(0, poly::UNISON), 5.0), (poly::osc(0, poly::DETUNE), 30.0)]), &[], 60, 0.5);
+        let ratio = rms(&wide.0) / single;
+        assert!(ratio > 0.5 && ratio < 2.0, "{ratio}");
+        assert!(wide.0.iter().zip(&wide.1).any(|(a, b)| (a - b).abs() > 1e-3), "unison should spread in stereo");
+    }
+
+    #[test]
+    fn tables_are_band_limited_and_normalized() {
+        let t = tables();
+        for table in t.tables.iter().chain(&t.classic) {
+            for f in 0..table.frames {
+                let peak = (0..SIZE).map(|i| table.read(f, 0, i as f32 / SIZE as f32).abs()).fold(0f32, f32::max);
+                assert!((peak - 1.0).abs() < 1e-3 || peak < 1e-3, "{peak}");
+            }
+        }
+        let top = &t.classic[2];
+        let mut spectrum: Vec<Complex<f32>> = (0..SIZE).map(|i| Complex::new(top.read(0, MIPS - 1, i as f32 / SIZE as f32), 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(SIZE).process(&mut spectrum);
+        let above: f32 = spectrum[4..SIZE / 2].iter().map(|c| c.norm()).sum();
+        assert!(above < 1e-2, "{above}");
+        assert_eq!(mip_for(20.0, 48000.0), 0);
+        assert_eq!(mip_for(12000.0, 48000.0), MIPS - 1);
+    }
+}

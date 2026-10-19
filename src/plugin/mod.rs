@@ -341,6 +341,7 @@ impl PluginHost {
         let params = device_params(&instance.params());
         self.insert(id, instance);
         Ok(Device {
+            samples: Vec::new(),
             id,
             name: info.name.clone(),
             kind: info.kind(),

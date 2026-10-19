@@ -1,0 +1,312 @@
+use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+
+use super::dsp::{Block, Context, Instrument, NoteOn, param};
+use crate::audio_data::AudioBuffer;
+use crate::model::kick;
+
+const FADE: f32 = 0.003;
+
+#[derive(Clone, Copy)]
+struct Settings {
+    click: usize,
+    click_level: f32,
+    click_decay: f32,
+    click_tone: f32,
+    sub_level: f32,
+    pitch: f32,
+    key_track: bool,
+    sweep: f32,
+    sweep_time: f32,
+    sweep_curve: f32,
+    shape: f32,
+    attack: f32,
+    hold: f32,
+    decay: f32,
+    curve: f32,
+    drive_mode: usize,
+    drive: f32,
+    crush: f32,
+    tone: f32,
+    velocity: f32,
+    output: f32,
+}
+
+impl Settings {
+    fn read(params: &[f32]) -> Self {
+        let p = |i: usize, fallback: f32| param(params, i, fallback);
+        Self {
+            click: p(kick::CLICK_TYPE, 1.0).round() as usize,
+            click_level: p(kick::CLICK_LEVEL, 45.0) / 100.0,
+            click_decay: p(kick::CLICK_DECAY, 12.0).max(0.5) / 1000.0,
+            click_tone: p(kick::CLICK_TONE, 4000.0),
+            sub_level: p(kick::SUB_LEVEL, 90.0) / 100.0,
+            pitch: p(kick::PITCH, 48.0),
+            key_track: p(kick::KEY_TRACK, 0.0) >= 0.5,
+            sweep: p(kick::SWEEP, 30.0),
+            sweep_time: p(kick::SWEEP_TIME, 45.0).max(0.5) / 1000.0,
+            sweep_curve: p(kick::SWEEP_CURVE, 40.0) / 100.0,
+            shape: p(kick::SHAPE, 0.0) / 100.0,
+            attack: p(kick::ATTACK, 0.5) / 1000.0,
+            hold: p(kick::HOLD, 40.0) / 1000.0,
+            decay: p(kick::DECAY, 380.0).max(1.0) / 1000.0,
+            curve: p(kick::CURVE, 30.0) / 100.0,
+            drive_mode: p(kick::DRIVE_MODE, 0.0).round() as usize,
+            drive: p(kick::DRIVE, 20.0) / 100.0,
+            crush: p(kick::CRUSH, 0.0) / 100.0,
+            tone: p(kick::TONE, 20000.0),
+            velocity: p(kick::VELOCITY, 60.0) / 100.0,
+            output: 10f32.powf(p(kick::OUTPUT, 0.0) / 20.0),
+        }
+    }
+}
+
+pub fn amp_at(t: f32, attack: f32, hold: f32, decay: f32, curve: f32) -> f32 {
+    if t < attack {
+        return t / attack.max(1e-6);
+    }
+    let t = t - attack;
+    if t < hold {
+        return 1.0;
+    }
+    let x = (t - hold) / decay.max(1e-6);
+    if x >= 1.0 { 0.0 } else { (1.0 - x).powf(2f32.powf(curve.clamp(-1.0, 1.0) * 3.0)) }
+}
+
+pub fn sweep_at(t: f32, time: f32, curve: f32) -> f32 {
+    let x = (t / time.max(1e-6)).min(1.0);
+    (1.0 - x).powf(2f32.powf(curve.clamp(-1.0, 1.0) * 3.0))
+}
+
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    active: bool,
+    t: f32,
+    gain: f32,
+    base: f32,
+    phase: f32,
+    click_phase: f32,
+    fade: f32,
+    fading: bool,
+    band: [f32; 2],
+}
+
+pub struct KickSynth {
+    voices: [Voice; 2],
+    current: usize,
+    noise: u32,
+    lowpass: f32,
+    held: f32,
+    hold_count: f32,
+}
+
+impl KickSynth {
+    pub fn new() -> Self {
+        Self { voices: [Voice::default(); 2], current: 0, noise: 0x1234_5678, lowpass: 0.0, held: 0.0, hold_count: 0.0 }
+    }
+
+    fn noise(&mut self) -> f32 {
+        self.noise ^= self.noise << 13;
+        self.noise ^= self.noise >> 17;
+        self.noise ^= self.noise << 5;
+        self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0
+    }
+}
+
+fn drive(x: f32, mode: usize, amount: f32) -> f32 {
+    if amount <= 0.0 {
+        return x;
+    }
+    let g = 1.0 + amount * 14.0;
+    match mode {
+        1 => (x * g).clamp(-1.0, 1.0) / g.min(4.0).sqrt(),
+        2 => (x * g * PI / 2.0).sin() / (1.0 + amount),
+        _ => (x * g).tanh() / g.tanh(),
+    }
+}
+
+impl Instrument for KickSynth {
+    fn note_on(&mut self, note: NoteOn, params: &[f32]) {
+        if note.is_off() {
+            return;
+        }
+        let s = Settings::read(params);
+        let old = self.current;
+        if self.voices[old].active {
+            self.voices[old].fading = true;
+        }
+        self.current = 1 - old;
+        let base = if s.key_track { s.pitch * 2f32.powf((note.pitch as f32 - 36.0) / 12.0) } else { s.pitch };
+        let gain = 1.0 - s.velocity + s.velocity * note.velocity;
+        self.voices[self.current] = Voice { active: true, gain, base, fade: 1.0, ..Voice::default() };
+    }
+
+    fn release_all(&mut self) {}
+
+    fn kill_all(&mut self) {
+        for v in &mut self.voices {
+            v.active = false;
+        }
+    }
+
+    fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
+        let s = Settings::read(params);
+        let sr = ctx.sample_rate;
+        let dt = 1.0 / sr;
+        let end = s.attack + s.hold + s.decay;
+        let click_g = (PI * s.click_tone.clamp(20.0, sr * 0.45) / sr).tan();
+        let lp = 1.0 - (-TAU * s.tone.min(sr * 0.49) / sr).exp();
+        let bits = 2f32.powf(16.0 - s.crush * 13.0);
+        let step = 1.0 + s.crush * s.crush * 15.0;
+        for i in 0..ctx.len {
+            let mut mix = 0.0;
+            for k in 0..2 {
+                if !self.voices[k].active {
+                    continue;
+                }
+                let white = self.noise();
+                let v = &mut self.voices[k];
+                if v.fading {
+                    v.fade -= dt / FADE;
+                    if v.fade <= 0.0 {
+                        v.active = false;
+                        continue;
+                    }
+                }
+                let t = v.t;
+                let freq = v.base * 2f32.powf(s.sweep * sweep_at(t, s.sweep_time, s.sweep_curve) / 12.0);
+                v.phase = (v.phase + freq * dt).fract();
+                let sine = (TAU * v.phase).sin();
+                let body = if s.shape > 0.0 { (sine * (1.0 + s.shape * 8.0)).tanh() / (1.0 + s.shape * 8.0).tanh() } else { sine };
+                let sub = body * amp_at(t, s.attack, s.hold, s.decay, s.curve) * s.sub_level;
+                let env = (-t / s.click_decay).exp();
+                let click = match s.click {
+                    0 => {
+                        let k = 1.4;
+                        let a1 = 1.0 / (1.0 + click_g * (click_g + k));
+                        let a2 = click_g * a1;
+                        let a3 = click_g * a2;
+                        let v3 = white - v.band[1];
+                        let v1 = a1 * v.band[0] + a2 * v3;
+                        let v2 = v.band[1] + a2 * v.band[0] + a3 * v3;
+                        v.band[0] = 2.0 * v1 - v.band[0];
+                        v.band[1] = 2.0 * v2 - v.band[1];
+                        v1 * 2.0 * env
+                    }
+                    1 => {
+                        let n = t * s.click_tone;
+                        if n < 1.0 { (1.0 - n) * (PI * n * 2.0).cos() } else { 0.0 }
+                    }
+                    2 => {
+                        v.click_phase = (v.click_phase + s.click_tone * 0.5 * dt).fract();
+                        (TAU * v.click_phase).sin() * env * env
+                    }
+                    _ => {
+                        let f = 80.0 + s.click_tone * 2.0 * env * env;
+                        v.click_phase = (v.click_phase + f * dt).fract();
+                        (TAU * v.click_phase).sin() * env
+                    }
+                };
+                let mut x = (sub + click * s.click_level) * v.gain;
+                if v.fading {
+                    x *= v.fade;
+                }
+                mix += x;
+                v.t += dt;
+                if v.t > end && v.t > s.click_decay * 8.0 {
+                    v.active = false;
+                }
+            }
+            let mut x = drive(mix, s.drive_mode, s.drive);
+            if s.crush > 0.0 {
+                self.hold_count += 1.0;
+                if self.hold_count >= step {
+                    self.hold_count -= step;
+                    self.held = (x * bits).round() / bits;
+                }
+                x = self.held;
+            }
+            self.lowpass += (x - self.lowpass) * lp;
+            let y = self.lowpass * s.output * 0.8;
+            out.l[i] += y;
+            out.r[i] += y;
+        }
+    }
+}
+
+pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
+    let mut synth = KickSynth::new();
+    synth.note_on(NoteOn::held(36, 1.0), params);
+    let mut out = Vec::new();
+    let blocks = (seconds * rate / super::dsp::SLICE as f32).ceil() as u64;
+    for frame in 0..blocks {
+        let ctx = Context { sample_rate: rate, beat: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+        let mut block = Block::default();
+        synth.render(&ctx, params, &[], &mut block);
+        out.extend_from_slice(&block.l);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = crate::model::Device::create("Kick Synth", crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            d.params[*i].value = d.params[*i].normalize(*v);
+        }
+        d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn the_sub_follows_its_envelope_and_lands_on_pitch() {
+        let rate = 48000.0;
+        let dry = values(&[(kick::DRIVE, 0.0), (kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 0.0), (kick::HOLD, 300.0), (kick::DECAY, 200.0)]);
+        let out = preview(&dry, 0.7, rate);
+        let s = |t: f32| (t * rate) as usize;
+        let body = &out[s(0.05)..s(0.3)];
+        let crossings = body.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / 0.25;
+        assert!((crossings - 48.0).abs() < 3.0, "{crossings} Hz");
+        assert!(rms(body) > 0.3);
+        assert!(rms(&out[s(0.55)..]) < 1e-4, "tail should be silent after hold + decay");
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+    }
+
+    #[test]
+    fn the_sweep_starts_high_and_the_click_adds_a_transient() {
+        let rate = 48000.0;
+        let swept = preview(&values(&[(kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 36.0), (kick::SWEEP_TIME, 100.0)]), 0.3, rate);
+        let early = swept[..(0.02 * rate) as usize].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let late = swept[(0.2 * rate) as usize..(0.22 * rate) as usize].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        assert!(early > late * 3, "{early} vs {late}");
+        for click in 0..4 {
+            let with = preview(&values(&[(kick::CLICK_TYPE, click as f32), (kick::CLICK_LEVEL, 100.0), (kick::SUB_LEVEL, 0.0)]), 0.05, rate);
+            assert!(rms(&with[..(0.005 * rate) as usize]) > 0.01, "click {click} silent");
+        }
+    }
+
+    #[test]
+    fn retriggering_chokes_the_previous_hit_without_jumps() {
+        let params = values(&[]);
+        let mut synth = KickSynth::new();
+        synth.note_on(NoteOn::held(36, 1.0), &params);
+        let mut out = Vec::new();
+        for frame in 0..40 {
+            if frame == 20 {
+                synth.note_on(NoteOn::held(36, 1.0), &params);
+            }
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+            let mut block = Block::default();
+            synth.render(&ctx, &params, &[], &mut block);
+            out.extend_from_slice(&block.l);
+        }
+        assert!(synth.voices.iter().filter(|v| v.active).count() == 1);
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+}

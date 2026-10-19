@@ -555,7 +555,7 @@ impl Renderer {
                         for note in self.notes_a.as_slice() {
                             inst.note_on(*note, &slot.values);
                         }
-                        inst.render(&ctx, &slot.values, &mut state.block);
+                        inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
                     }
                     Some(Processor::Effect(fx)) => fx.process(&ctx, &slot.values, &mut state.block),
                     Some(Processor::Plugin(plugin)) => {

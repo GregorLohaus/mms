@@ -867,6 +867,7 @@ impl eframe::App for App {
         }
 
         crate::ui::settings::show(ctx, project, session);
+        crate::ui::synth_editor::show(ctx, project, session, video);
         crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
         if session.show_utilities {

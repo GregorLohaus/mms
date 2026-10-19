@@ -39,7 +39,7 @@ fn drag_value(ui: &Ui, response: &Response, value: &mut f32, default: f32, pixel
     changed
 }
 
-pub fn knob(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color32) -> Response {
+pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color32, name: &str) -> Response {
     let size = 34.0;
     let (rect, mut response) =
         ui.allocate_exact_size(vec2(size + 22.0, size + 30.0), Sense::click_and_drag());
@@ -78,7 +78,7 @@ pub fn knob(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color
     let label = if active {
         param.format(shown)
     } else {
-        param.name.clone()
+        name.to_string()
     };
     painter.text(
         pos2(rect.center().x, rect.bottom() - 14.0),

@@ -1,7 +1,9 @@
 pub mod dsp;
+pub mod kick;
 pub mod offline;
 mod render;
 mod snapshot;
+pub mod synth;
 pub use snapshot::Snapshot;
 pub mod stretch;
 #[cfg(test)]

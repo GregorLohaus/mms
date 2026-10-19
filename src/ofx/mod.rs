@@ -654,6 +654,7 @@ pub fn device_params(description: &Description) -> Vec<Param> {
 pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
     let description = describe(&info.path, &info.id)?;
     Ok(Device {
+        samples: Vec::new(),
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,

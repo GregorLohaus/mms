@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 pub const SLICE: usize = 64;
 
@@ -100,7 +100,7 @@ pub trait Instrument: Send {
         self.release_all();
     }
     fn kill_all(&mut self);
-    fn render(&mut self, ctx: &Context, params: &[f32], out: &mut Block);
+    fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], out: &mut Block);
 }
 
 pub trait Effect: Send {
@@ -137,7 +137,8 @@ pub enum Processor {
 
 pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
     Some(match name {
-        "Polysynth" => Processor::Instrument(Box::new(Polysynth::new())),
+        "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new())),
+        "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(DrumSynth::new())),
         "Transpose" => Processor::NoteEffect(Box::new(Transpose)),
         "Arpeggiator" => Processor::NoteEffect(Box::new(Arpeggiator::default())),
@@ -155,11 +156,11 @@ pub fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-fn midi_hz(pitch: f32) -> f32 {
+pub(super) fn midi_hz(pitch: f32) -> f32 {
     440.0 * 2f32.powf((pitch - 69.0) / 12.0)
 }
 
-fn param(params: &[f32], index: usize, fallback: f32) -> f32 {
+pub(super) fn param(params: &[f32], index: usize, fallback: f32) -> f32 {
     params.get(index).copied().unwrap_or(fallback)
 }
 
@@ -171,163 +172,6 @@ impl Noise {
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
         (self.0 as f32 / u32::MAX as f32) * 2.0 - 1.0
-    }
-}
-
-fn poly_blep(t: f32, dt: f32) -> f32 {
-    if t < dt {
-        let t = t / dt;
-        t + t - t * t - 1.0
-    } else if t > 1.0 - dt {
-        let t = (t - 1.0) / dt;
-        t * t + t + t + 1.0
-    } else {
-        0.0
-    }
-}
-
-#[derive(Default, Clone, Copy)]
-struct Svf {
-    ic1: f32,
-    ic2: f32,
-}
-
-impl Svf {
-    fn coefficients(cutoff: f32, k: f32, sample_rate: f32) -> (f32, f32, f32) {
-        let g = (PI * cutoff.clamp(20.0, sample_rate * 0.45) / sample_rate).tan();
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        (a1, a2, g * a2)
-    }
-
-    fn lowpass(&mut self, x: f32, (a1, a2, a3): (f32, f32, f32)) -> f32 {
-        let v3 = x - self.ic2;
-        let v1 = a1 * self.ic1 + a2 * v3;
-        let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
-        self.ic1 = 2.0 * v1 - self.ic1;
-        self.ic2 = 2.0 * v2 - self.ic2;
-        v2
-    }
-}
-
-#[derive(Default, Clone, Copy)]
-struct SynthVoice {
-    active: bool,
-    releasing: bool,
-    pitch: u8,
-    velocity: f32,
-    end: f64,
-    phase: f32,
-    env: f32,
-    age: u64,
-    filter: Svf,
-}
-
-pub struct Polysynth {
-    voices: [SynthVoice; 16],
-    counter: u64,
-}
-
-impl Polysynth {
-    fn new() -> Self {
-        Self {
-            voices: [SynthVoice::default(); 16],
-            counter: 0,
-        }
-    }
-}
-
-impl Instrument for Polysynth {
-    fn note_on(&mut self, note: NoteOn, _params: &[f32]) {
-        if note.is_off() {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.pitch == note.pitch && v.end.is_infinite()) {
-                v.releasing = true;
-            }
-            return;
-        }
-        self.counter += 1;
-        let slot = self
-            .voices
-            .iter()
-            .position(|v| !v.active)
-            .unwrap_or_else(|| {
-                self.voices
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, v)| (!v.releasing, v.age))
-                    .map_or(0, |(i, _)| i)
-            });
-        self.voices[slot] = SynthVoice {
-            active: true,
-            releasing: false,
-            pitch: note.pitch,
-            velocity: note.velocity,
-            end: note.end,
-            phase: 0.0,
-            env: 0.0,
-            age: self.counter,
-            filter: Svf::default(),
-        };
-    }
-
-    fn release_all(&mut self) {
-        for v in &mut self.voices {
-            v.releasing = true;
-        }
-    }
-
-    fn release_timed(&mut self) {
-        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
-            v.releasing = true;
-        }
-    }
-
-    fn kill_all(&mut self) {
-        for v in &mut self.voices {
-            v.active = false;
-        }
-    }
-
-    fn render(&mut self, ctx: &Context, params: &[f32], out: &mut Block) {
-        let mix = param(params, 0, 50.0) / 100.0;
-        let cutoff = param(params, 1, 2400.0);
-        let resonance = param(params, 2, 20.0) / 100.0;
-        let attack = (param(params, 3, 5.0) / 1000.0 * ctx.sample_rate).max(1.0);
-        let release = (param(params, 4, 300.0) / 1000.0 * ctx.sample_rate).max(1.0);
-        let attack_step = 1.0 / attack;
-        let release_coef = (-6.9 / release).exp();
-        let k = 2.0 - 1.95 * resonance.clamp(0.0, 1.0);
-        for v in self.voices.iter_mut().filter(|v| v.active) {
-            if ctx.beat >= v.end {
-                v.releasing = true;
-            }
-            let freq = midi_hz(v.pitch as f32);
-            let dt = freq / ctx.sample_rate;
-            let coefs = Svf::coefficients(cutoff * (0.6 + 0.6 * v.velocity), k, ctx.sample_rate);
-            let gain = 0.3 * v.velocity;
-            for i in 0..ctx.len {
-                if v.releasing {
-                    v.env *= release_coef;
-                } else {
-                    v.env = (v.env + attack_step).min(1.0);
-                }
-                let saw = 2.0 * v.phase - 1.0 - poly_blep(v.phase, dt);
-                let mut square = if v.phase < 0.5 { 1.0 } else { -1.0 };
-                square += poly_blep(v.phase, dt);
-                square -= poly_blep((v.phase + 0.5).fract(), dt);
-                v.phase += dt;
-                if v.phase >= 1.0 {
-                    v.phase -= 1.0;
-                }
-                let osc = saw * (1.0 - mix) + square * mix;
-                let s = v.filter.lowpass(osc, coefs) * v.env * gain;
-                out.l[i] += s;
-                out.r[i] += s;
-            }
-            if v.releasing && v.env < 1e-4 {
-                v.active = false;
-            }
-        }
     }
 }
 
@@ -439,7 +283,7 @@ impl Instrument for DrumSynth {
         }
     }
 
-    fn render(&mut self, ctx: &Context, params: &[f32], out: &mut Block) {
+    fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], out: &mut Block) {
         let tone = param(params, 2, 50.0) / 100.0;
         let level = db_to_gain(param(params, 3, 0.0)) * 0.28;
         let dt = 1.0 / ctx.sample_rate;

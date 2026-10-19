@@ -73,6 +73,8 @@ show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
 bounce
+synth-editor <track> [close]
+synth-sample <track> <osc> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-stop [close]
@@ -544,6 +546,31 @@ impl App {
                     let id = Uid(a.parse().map_err(|_| format!("invalid clip id {a}"))?);
                     self.project.locate_clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
                     self.session.selection.clips.insert(id);
+                }
+                ok("")
+            }
+            "synth-editor" => {
+                let t = self.track_index(args, 1)?;
+                let id = self.project.tracks[t].devices.iter().find(|d| crate::ui::synth_editor::has_editor(d)).map(|d| d.id).ok_or("no instrument with an editor on that track")?;
+                if args.get(2).map(String::as_str) == Some("close") {
+                    self.session.synth_editors.remove(&id);
+                } else {
+                    self.session.synth_editors.insert(id);
+                }
+                ok(id.0.to_string())
+            }
+            "synth-sample" => {
+                let t = self.track_index(args, 1)?;
+                let osc: usize = arg(args, 2, "oscillator")?;
+                let path = PathBuf::from(args.get(3).ok_or("missing path")?);
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
+                let slot = device.samples.get_mut(osc).ok_or("oscillator is 0, 1 or 2")?;
+                let mut media = crate::model::MediaRef::default();
+                media.set_path(path);
+                *slot = Some(media);
+                for (field, v) in [(crate::model::poly::MODE, 2.0), (crate::model::poly::ON, 1.0)] {
+                    let p = &mut device.params[crate::model::poly::osc(osc, field)];
+                    p.value = p.normalize(v);
                 }
                 ok("")
             }

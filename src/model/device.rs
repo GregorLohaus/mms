@@ -54,6 +54,7 @@ pub enum Curve {
     Linear,
     Square,
     Log,
+    Steps,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -110,7 +111,7 @@ impl Param {
         }
         let linear = ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
         match self.curve {
-            Curve::Linear => linear,
+            Curve::Linear | Curve::Steps => linear,
             Curve::Square => linear.sqrt(),
             Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
         }
@@ -119,6 +120,7 @@ impl Param {
     pub fn denormalize(&self, value: f32) -> f32 {
         match self.curve {
             Curve::Linear => self.min + value * (self.max - self.min),
+            Curve::Steps => (self.min + value * (self.max - self.min)).round(),
             Curve::Square => self.min + value * value * (self.max - self.min),
             Curve::Log => self.min * (self.max / self.min).powf(value),
         }
@@ -130,6 +132,10 @@ impl Param {
             return self.labels[(v.round().max(0.0) as usize).min(self.labels.len() - 1)].clone();
         }
         let range = self.max - self.min;
+        if self.curve == Curve::Steps {
+            let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
+            return format!("{sign}{v:.0} {}", self.unit).trim_end().to_string();
+        }
         if range >= 1000.0 {
             format!("{v:.0} {}", self.unit)
         } else if range >= 20.0 {
@@ -190,12 +196,83 @@ pub struct Device {
     pub enabled: bool,
     pub params: Vec<Param>,
     pub plugin: Option<PluginRef>,
+    pub samples: Vec<Option<super::MediaRef>>,
+}
+
+pub mod kick {
+    pub const CLICK_TYPE: usize = 0;
+    pub const CLICK_LEVEL: usize = 1;
+    pub const CLICK_DECAY: usize = 2;
+    pub const CLICK_TONE: usize = 3;
+    pub const SUB_LEVEL: usize = 4;
+    pub const PITCH: usize = 5;
+    pub const KEY_TRACK: usize = 6;
+    pub const SWEEP: usize = 7;
+    pub const SWEEP_TIME: usize = 8;
+    pub const SWEEP_CURVE: usize = 9;
+    pub const SHAPE: usize = 10;
+    pub const ATTACK: usize = 11;
+    pub const HOLD: usize = 12;
+    pub const DECAY: usize = 13;
+    pub const CURVE: usize = 14;
+    pub const DRIVE_MODE: usize = 15;
+    pub const DRIVE: usize = 16;
+    pub const CRUSH: usize = 17;
+    pub const TONE: usize = 18;
+    pub const VELOCITY: usize = 19;
+    pub const OUTPUT: usize = 20;
+    pub const CLICKS: [&str; 4] = ["Noise", "Impulse", "Tok", "Zap"];
+    pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
+}
+
+pub mod poly {
+    pub const VOLUME: usize = 0;
+    pub const CUTOFF: usize = 1;
+    pub const RESONANCE: usize = 2;
+    pub const ATTACK: usize = 3;
+    pub const RELEASE: usize = 4;
+    pub const DECAY: usize = 5;
+    pub const SUSTAIN: usize = 6;
+    pub const FILTER: usize = 7;
+    pub const FILTER_ENV: usize = 8;
+    pub const F_ATTACK: usize = 9;
+    pub const F_DECAY: usize = 10;
+    pub const F_SUSTAIN: usize = 11;
+    pub const F_RELEASE: usize = 12;
+    pub const KEY_TRACK: usize = 13;
+    pub const VELOCITY: usize = 14;
+    pub const GLIDE: usize = 15;
+    pub const OSC_BASE: usize = 16;
+    pub const OSC_COUNT: usize = 3;
+    pub const ON: usize = 0;
+    pub const MODE: usize = 1;
+    pub const WAVE: usize = 2;
+    pub const TABLE: usize = 3;
+    pub const POSITION: usize = 4;
+    pub const OCTAVE: usize = 5;
+    pub const SEMI: usize = 6;
+    pub const FINE: usize = 7;
+    pub const LEVEL: usize = 8;
+    pub const PAN: usize = 9;
+    pub const UNISON: usize = 10;
+    pub const DETUNE: usize = 11;
+    pub const ROOT: usize = 12;
+    pub const LOOP: usize = 13;
+    pub const OSC_PARAMS: usize = 14;
+    pub const MODES: [&str; 3] = ["Classic", "Wavetable", "Sample"];
+    pub const WAVES: [&str; 6] = ["Sine", "Triangle", "Saw", "Square", "Pulse", "Noise"];
+    pub const TABLES: [&str; 6] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM"];
+    pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
+
+    pub fn osc(index: usize, field: usize) -> usize {
+        OSC_BASE + index * OSC_PARAMS + field
+    }
 }
 
 impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Drum Synth"],
+            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Delay", "Reverb"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur"],
@@ -204,16 +281,8 @@ impl Device {
 
     pub fn create(name: &str, id: Uid) -> Option<Self> {
         let (kind, params) = match name {
-            "Polysynth" => (
-                DeviceKind::Instrument,
-                vec![
-                    Param::new("Osc Mix", 0.0, 100.0, 50.0, "%"),
-                    Param::with_curve("Cutoff", 20.0, 20000.0, 2400.0, "Hz", Curve::Log),
-                    Param::new("Resonance", 0.0, 100.0, 20.0, "%"),
-                    Param::with_curve("Attack", 0.0, 2000.0, 5.0, "ms", Curve::Square),
-                    Param::with_curve("Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
-                ],
-            ),
+            "Polysynth" => (DeviceKind::Instrument, polysynth_params()),
+            "Kick Synth" => (DeviceKind::Instrument, kick_params()),
             "Drum Synth" => (
                 DeviceKind::Instrument,
                 vec![
@@ -313,15 +382,93 @@ impl Device {
             name: name.into(),
             kind,
             enabled: true,
+            samples: if name == "Polysynth" { vec![None; poly::OSC_COUNT] } else { Vec::new() },
             params,
             plugin: None,
         })
     }
 }
 
+fn kick_params() -> Vec<Param> {
+    vec![
+        Param::choice("Click Type", &kick::CLICKS, 1),
+        Param::new("Click Level", 0.0, 100.0, 45.0, "%"),
+        Param::with_curve("Click Decay", 1.0, 200.0, 12.0, "ms", Curve::Square),
+        Param::with_curve("Click Tone", 200.0, 16000.0, 4000.0, "Hz", Curve::Log),
+        Param::new("Sub Level", 0.0, 100.0, 90.0, "%"),
+        Param::with_curve("Pitch", 25.0, 150.0, 48.0, "Hz", Curve::Log),
+        Param::choice("Key Track", &["Off", "On"], 0),
+        Param::new("Sweep", 0.0, 48.0, 30.0, "st"),
+        Param::with_curve("Sweep Time", 2.0, 400.0, 45.0, "ms", Curve::Square),
+        Param::new("Sweep Curve", -100.0, 100.0, 40.0, "%"),
+        Param::new("Shape", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Attack", 0.0, 50.0, 0.5, "ms", Curve::Square),
+        Param::with_curve("Hold", 0.0, 500.0, 40.0, "ms", Curve::Square),
+        Param::with_curve("Decay", 10.0, 3000.0, 380.0, "ms", Curve::Square),
+        Param::new("Curve", -100.0, 100.0, 30.0, "%"),
+        Param::choice("Drive Mode", &kick::DRIVES, 0),
+        Param::new("Drive", 0.0, 100.0, 20.0, "%"),
+        Param::new("Crush", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Tone", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
+        Param::new("Velocity", 0.0, 100.0, 60.0, "%"),
+        Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+    ]
+}
+
+fn polysynth_params() -> Vec<Param> {
+    let mut params = vec![
+        Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
+        Param::with_curve("Cutoff", 20.0, 20000.0, 2400.0, "Hz", Curve::Log),
+        Param::new("Resonance", 0.0, 100.0, 20.0, "%"),
+        Param::with_curve("Attack", 0.0, 2000.0, 5.0, "ms", Curve::Square),
+        Param::with_curve("Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
+        Param::with_curve("Decay", 1.0, 4000.0, 400.0, "ms", Curve::Square),
+        Param::new("Sustain", 0.0, 100.0, 100.0, "%"),
+        Param::choice("Filter", &poly::FILTERS, 0),
+        Param::new("Filter Env", -100.0, 100.0, 0.0, "%"),
+        Param::with_curve("Filter Attack", 0.0, 2000.0, 5.0, "ms", Curve::Square),
+        Param::with_curve("Filter Decay", 1.0, 4000.0, 300.0, "ms", Curve::Square),
+        Param::new("Filter Sustain", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Filter Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
+        Param::new("Key Track", 0.0, 100.0, 50.0, "%"),
+        Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+        Param::with_curve("Glide", 0.0, 1000.0, 0.0, "ms", Curve::Square),
+    ];
+    let defaults = [(true, 0, 2, 0.0, 80.0), (false, 0, 3, 0.0, 60.0), (false, 1, 0, -1.0, 50.0)];
+    for (i, (on, mode, wave, octave, level)) in defaults.into_iter().enumerate() {
+        let n = |s: &str| format!("Osc{} {s}", i + 1);
+        params.push(Param::choice(&n("On"), &["Off", "On"], on as usize));
+        params.push(Param::choice(&n("Mode"), &poly::MODES, mode));
+        params.push(Param::choice(&n("Wave"), &poly::WAVES, wave));
+        params.push(Param::choice(&n("Table"), &poly::TABLES, 0));
+        params.push(Param::new(&n("Position"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::with_curve(&n("Octave"), -3.0, 3.0, octave, "", Curve::Steps));
+        params.push(Param::with_curve(&n("Semi"), -12.0, 12.0, 0.0, "st", Curve::Steps));
+        params.push(Param::new(&n("Fine"), -100.0, 100.0, 0.0, "ct"));
+        params.push(Param::new(&n("Level"), 0.0, 100.0, level, "%"));
+        params.push(Param::new(&n("Pan"), -100.0, 100.0, 0.0, "%"));
+        params.push(Param::with_curve(&n("Unison"), 1.0, 5.0, 1.0, "", Curve::Steps));
+        params.push(Param::new(&n("Detune"), 0.0, 100.0, 15.0, "ct"));
+        params.push(Param::with_curve(&n("Root"), 24.0, 96.0, 60.0, "", Curve::Steps));
+        params.push(Param::choice(&n("Loop"), &["Off", "On"], 0));
+    }
+    params
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polysynth_layout_matches_its_indices() {
+        let d = Device::create("Polysynth", crate::model::Uid(1)).unwrap();
+        assert_eq!(d.params.len(), poly::osc(poly::OSC_COUNT, 0));
+        assert_eq!(d.params[poly::CUTOFF].name, "Cutoff");
+        assert_eq!(d.params[poly::RELEASE].name, "Release");
+        assert_eq!(d.params[poly::osc(1, poly::LOOP)].name, "Osc2 Loop");
+        assert_eq!(d.params[poly::osc(2, poly::OCTAVE)].format(d.params[poly::osc(2, poly::OCTAVE)].value), "-1");
+        assert_eq!(d.samples.len(), poly::OSC_COUNT);
+    }
 
     #[test]
     fn single_option_choices_stay_finite() {

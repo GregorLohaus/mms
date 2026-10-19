@@ -26,7 +26,9 @@ pub struct PluginInfo {
 
 impl PluginInfo {
     pub fn kind(&self) -> DeviceKind {
-        if self.instrument {
+        if self.format == PluginFormat::Ofx {
+            DeviceKind::VideoFx
+        } else if self.instrument {
             DeviceKind::Instrument
         } else {
             DeviceKind::AudioFx
@@ -254,6 +256,7 @@ pub struct PluginHost {
     waker: Waker,
     pub errors: HashMap<Uid, String>,
     graveyard: HashMap<Uid, Arc<[u8]>>,
+    offline: Option<Vec<Box<dyn Instance>>>,
 }
 
 fn pin_x11_libraries() {
@@ -285,6 +288,7 @@ impl PluginHost {
             waker,
             errors: HashMap::new(),
             graveyard: HashMap::new(),
+            offline: None,
         }
     }
 
@@ -292,6 +296,7 @@ impl PluginHost {
         match format {
             PluginFormat::Clap => self.clap.instantiate(path, id, self.waker.clone()),
             PluginFormat::Vst3 => self.vst3.instantiate(path, id, self.waker.clone()),
+            PluginFormat::Ofx => Err("OFX plugins process video".into()),
         }
     }
 
@@ -308,6 +313,9 @@ impl PluginHost {
     }
 
     pub fn create_device(&mut self, id: Uid, info: &PluginInfo) -> Result<Device, String> {
+        if info.format == PluginFormat::Ofx {
+            return crate::ofx::create_device(id, info);
+        }
         let mut instance = self.instantiate(info.format, &info.path, &info.id)?;
         let params = device_params(&instance.params());
         self.insert(id, instance);
@@ -326,7 +334,37 @@ impl PluginHost {
         })
     }
 
+    pub fn begin_offline(&mut self) {
+        self.offline = Some(Vec::new());
+    }
+
+    pub fn end_offline(&mut self) -> Vec<Box<dyn Instance>> {
+        self.offline.take().unwrap_or_default()
+    }
+
+    fn offline_processor(&mut self, device: &Device, sample_rate: f32) -> Option<Box<dyn PluginProcessor>> {
+        let plugin = device.plugin.as_ref()?;
+        let mut instance = self.instantiate(plugin.format, &plugin.path, &plugin.id).ok()?;
+        let state = self.slots.get_mut(&device.id).and_then(|s| s.instance.save_state()).map(Arc::from).or_else(|| plugin.state.clone());
+        let send_initial = match state {
+            Some(state) => !instance.load_state(&state),
+            None => true,
+        };
+        if send_initial {
+            for param in &device.params {
+                instance.set_param(param.id, param.denormalize(param.value) as f64);
+            }
+        }
+        let ids = device.params.iter().map(|p| p.id).collect();
+        let processor = instance.processor(sample_rate, ids, send_initial);
+        self.offline.as_mut()?.push(instance);
+        processor
+    }
+
     pub fn processor(&mut self, device: &Device, sample_rate: f32) -> Option<Box<dyn PluginProcessor>> {
+        if self.offline.is_some() {
+            return self.offline_processor(device, sample_rate);
+        }
         let plugin = device.plugin.as_ref()?;
         let mut send_initial = false;
         if !self.slots.contains_key(&device.id) {

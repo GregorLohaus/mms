@@ -238,8 +238,8 @@ const MAX_STREAMS: usize = 4;
 
 struct Decoder {
     stream: Stream,
-    older: Option<(TextureHandle, f64)>,
-    newer: Option<(TextureHandle, f64)>,
+    older: Option<(TextureHandle, f64, Arc<Vec<u8>>)>,
+    newer: Option<(TextureHandle, f64, Arc<Vec<u8>>)>,
     used: Instant,
 }
 
@@ -253,12 +253,15 @@ impl Decoder {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Frame {
     pub older: TextureId,
     pub newer: TextureId,
     pub mix: f32,
     pub aspect: f32,
+    pub pixels: Arc<Vec<u8>>,
+    pub size: [usize; 2],
+    pub fps: f64,
 }
 
 impl Frame {
@@ -363,6 +366,8 @@ struct AudioEntry {
     rx: Option<Receiver<Result<AudioBuffer, String>>>,
     transients: Option<Arc<Vec<f64>>>,
     transients_rx: Option<Receiver<Vec<f64>>>,
+    curves: Option<Arc<crate::audio_data::OnsetCurves>>,
+    curves_rx: Option<Receiver<crate::audio_data::OnsetCurves>>,
     grid: Option<Option<Arc<crate::audio_data::BeatGrid>>>,
     grid_rx: Option<Receiver<Option<crate::audio_data::BeatGrid>>>,
 }
@@ -374,6 +379,7 @@ pub struct MediaCache {
     rate: u32,
     generation: u64,
     flows: HashMap<PathBuf, Result<Result<PathBuf, String>, FlowJob>>,
+    pub ofx: crate::ofx::Rack,
 }
 
 fn extract_thumbs(path: PathBuf, info: Info) -> (f64, Vec<ColorImage>) {
@@ -416,6 +422,7 @@ impl MediaCache {
     pub fn new(waker: Waker) -> Self {
         Self {
             sources: HashMap::new(),
+            ofx: crate::ofx::Rack::new(waker.clone()),
             waker,
             audio: HashMap::new(),
             rate: 48000,
@@ -547,26 +554,31 @@ impl MediaCache {
         let (w, h) = info.decode_size();
         for (t, buf) in decoder.stream.pull(time) {
             let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &buf);
+            let buf = Arc::new(buf);
             std::mem::swap(&mut decoder.older, &mut decoder.newer);
             match &mut decoder.newer {
-                Some((texture, at)) => {
+                Some((texture, at, pixels)) => {
                     texture.set(image, TextureOptions::LINEAR);
                     *at = t;
+                    *pixels = buf;
                 }
                 None => {
                     let name = format!("video:{}:{index}:{}", path.display(), decoder.older.is_some() as u8);
-                    decoder.newer = Some((ctx.load_texture(name, image, TextureOptions::LINEAR), t));
+                    decoder.newer = Some((ctx.load_texture(name, image, TextureOptions::LINEAR), t, buf));
                 }
             }
         }
-        let (newer, tn) = decoder.newer.as_ref().map(|(t, at)| (t.id(), *at))?;
-        let (older, to) = decoder.older.as_ref().map_or((newer, tn), |(t, at)| (t.id(), *at));
+        let (newer, tn, newer_pixels) = decoder.newer.as_ref().map(|(t, at, p)| (t.id(), *at, p.clone()))?;
+        let (older, to, older_pixels) = decoder.older.as_ref().map_or((newer, tn, newer_pixels.clone()), |(t, at, p)| (t.id(), *at, p.clone()));
         let mix = if tn > to + 1e-9 { ((time - to) / (tn - to)).clamp(0.0, 1.0) as f32 } else { 1.0 };
         Some(Frame {
             older,
             newer,
             mix,
             aspect: info.aspect(),
+            pixels: if mix >= 0.5 { newer_pixels } else { older_pixels },
+            size: [w as usize, h as usize],
+            fps,
         })
     }
 
@@ -655,6 +667,13 @@ impl MediaCache {
                 entry.transients_rx = None;
                 done = true;
             }
+            if let Some(rx) = &entry.curves_rx
+                && let Ok(c) = rx.try_recv()
+            {
+                entry.curves = Some(Arc::new(c));
+                entry.curves_rx = None;
+                done = true;
+            }
             if let Some(rx) = &entry.grid_rx
                 && let Ok(g) = rx.try_recv()
             {
@@ -683,6 +702,8 @@ impl MediaCache {
                 rx: Some(rx),
                 transients: None,
                 transients_rx: None,
+                curves: None,
+                curves_rx: None,
                 grid: None,
                 grid_rx: None,
             }
@@ -695,6 +716,21 @@ impl MediaCache {
 
     pub fn audio_error(&mut self, path: &Path) -> Option<String> {
         self.audio_entry(path).buffer.clone()?.err()
+    }
+
+    pub fn onset_curves(&mut self, path: &Path) -> Option<Arc<crate::audio_data::OnsetCurves>> {
+        let waker = self.waker.clone();
+        let buffer = self.audio(path)?;
+        let entry = self.audio_entry(path);
+        if entry.curves.is_none() && entry.curves_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::audio_data::onset_curves(&buffer));
+                waker();
+            });
+            entry.curves_rx = Some(rx);
+        }
+        entry.curves.clone()
     }
 
     pub fn transients(&mut self, path: &Path) -> Option<Arc<Vec<f64>>> {
@@ -745,6 +781,8 @@ impl MediaCache {
                 rx: None,
                 transients: None,
                 transients_rx: None,
+                curves: None,
+                curves_rx: None,
                 grid: None,
                 grid_rx: None,
             },

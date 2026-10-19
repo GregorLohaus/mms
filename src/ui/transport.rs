@@ -25,6 +25,11 @@ pub fn show(
             ] {
                 if action == FileAction::Quit {
                     ui.separator();
+                    if ui.add(egui::Button::new("Render…").shortcut_text("Ctrl+R")).clicked() {
+                        session.show_render = true;
+                        ui.close();
+                    }
+                    ui.separator();
                 }
                 if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
                     session.file_request = Some(action);

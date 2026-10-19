@@ -78,6 +78,10 @@ pub struct Options {
 }
 
 impl Recorder {
+    pub fn kept_notes(&self) -> std::collections::HashSet<u32> {
+        if self.comp { Default::default() } else { self.base.iter().map(|n| n.id).collect() }
+    }
+
     pub fn start(project: &mut Project, track: Uid, options: Options) -> Option<Self> {
         let index = project.track_index(track)?;
         let (ls, le) = project.loop_range;

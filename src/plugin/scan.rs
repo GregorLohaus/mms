@@ -25,6 +25,15 @@ pub fn search_paths(format: PluginFormat) -> Vec<PathBuf> {
     let (var, dir) = match format {
         PluginFormat::Clap => ("CLAP_PATH", "clap"),
         PluginFormat::Vst3 => ("VST3_PATH", "vst3"),
+        PluginFormat::Ofx => {
+            let mut paths = env_paths("OFX_PLUGIN_PATH");
+            if let Some(home) = home() {
+                paths.push(home.join("OFX/Plugins"));
+            }
+            paths.push(PathBuf::from("/usr/OFX/Plugins"));
+            paths.push(PathBuf::from("/usr/local/OFX/Plugins"));
+            return paths;
+        }
     };
     let mut paths = env_paths(var);
     if let Some(home) = home() {
@@ -33,6 +42,26 @@ pub fn search_paths(format: PluginFormat) -> Vec<PathBuf> {
     paths.push(PathBuf::from(format!("/usr/lib/{dir}")));
     paths.push(PathBuf::from(format!("/usr/local/lib/{dir}")));
     paths
+}
+
+fn config_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config")))?;
+    Some(base.join("mms").join("config.xml"))
+}
+
+pub fn extra_paths() -> Vec<PathBuf> {
+    let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
+    let Ok(root) = Element::from_xml(&text) else { return Vec::new() };
+    root.all("pluginFolder").filter_map(|e| e.get("path")).map(PathBuf::from).collect()
+}
+
+pub fn save_extra_paths(paths: &[PathBuf]) -> Result<(), String> {
+    let path = config_path().ok_or("no config folder")?;
+    let root = Element::new("config").children(paths.iter().map(|p| Element::new("pluginFolder").attr("path", p.display())));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, root.to_xml()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn collect(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {
@@ -49,10 +78,11 @@ fn collect(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {
 
 pub fn bundles() -> Vec<(PluginFormat, PathBuf)> {
     let mut out = Vec::new();
-    for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+    for format in [PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Ofx] {
         let mut found = Vec::new();
-        for dir in search_paths(format) {
-            collect(&dir, format.key(), 3, &mut found);
+        let ext = if format == PluginFormat::Ofx { "bundle" } else { format.key() };
+        for dir in search_paths(format).into_iter().chain(extra_paths()) {
+            collect(&dir, ext, 3, &mut found);
         }
         found.sort();
         found.dedup();
@@ -86,6 +116,7 @@ pub fn scan_in_process(format: PluginFormat, path: &Path) -> Result<Vec<PluginIn
     match format {
         PluginFormat::Clap => super::clap_host::scan(path),
         PluginFormat::Vst3 => super::vst3_host::scan(path),
+        PluginFormat::Ofx => crate::ofx::scan(path),
     }
 }
 

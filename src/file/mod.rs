@@ -76,6 +76,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                     .attr("max", p.max)
                     .attr("default", p.denormalize(p.default))
                     .attr("value", p.value)
+                    .attr_opt("labels", (!p.labels.is_empty()).then(|| p.labels.join("|")))
             })),
     }
 }
@@ -99,6 +100,9 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     let mut params = Vec::new();
     for p in d.all("param") {
         let mut param = Param::new(p.req("name")?, p.parse("min")?, p.parse("max")?, p.parse("default")?, "");
+        if let Some(labels) = p.get("labels") {
+            param.labels = labels.split('|').map(String::from).collect();
+        }
         param.id = p.parse("id")?;
         param.value = p.parse::<f32>("value")?.clamp(0.0, 1.0);
         params.push(param);
@@ -258,6 +262,11 @@ fn settings_element(s: &Settings) -> Element {
         .attr("comping", s.comping)
         .attr("countIn", s.count_in)
         .attr("inputQuantize", s.input_quantize)
+        .attr("renderFormat", &s.render_format)
+        .attr("renderHeight", s.render_height)
+        .attr("renderFps", s.render_fps)
+        .attr("renderLoop", s.render_loop)
+        .attr("renderTail", s.render_tail)
         .children(s.browser_roots.iter().map(|r| Element::new("root").attr("path", r.display())))
 }
 
@@ -279,6 +288,11 @@ fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     s.comping = el.parse_or("comping", s.comping)?;
     s.count_in = el.parse_or("countIn", s.count_in)?;
     s.input_quantize = el.parse_or("inputQuantize", s.input_quantize)?;
+    s.render_format = el.get("renderFormat").unwrap_or(&s.render_format).to_string();
+    s.render_height = el.parse_or("renderHeight", s.render_height)?;
+    s.render_fps = el.parse_or("renderFps", s.render_fps)?;
+    s.render_loop = el.parse_or("renderLoop", s.render_loop)?;
+    s.render_tail = el.parse_or("renderTail", s.render_tail)?;
     s.browser_roots = el.all("root").filter_map(|r| r.get("path")).map(PathBuf::from).collect();
     Ok(s)
 }
@@ -577,6 +591,11 @@ mod tests {
         project.settings.comping = false;
         project.settings.count_in = 2;
         project.settings.input_quantize = true;
+        project.settings.render_format = "mp3".into();
+        project.settings.render_height = 720;
+        project.settings.render_fps = 25;
+        project.settings.render_loop = true;
+        project.settings.render_tail = 0.5;
         project.scale = Some(crate::model::Scale { root: 7, kind: crate::model::ScaleKind::Dorian });
         project.swing = 0.4;
         project.sections = vec![

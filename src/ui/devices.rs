@@ -115,14 +115,27 @@ fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, se
     let id = track.devices[index].id;
     let search_id = egui::Id::new(("plugin_search", id));
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
-    ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search parameters").desired_width(f32::INFINITY));
-    ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
+    let disabled = session.plugin_disabled.get(&id).cloned().unwrap_or_default();
+    let inactive_id = egui::Id::new(("plugin_inactive", id));
+    let mut show_inactive: bool = ui.data(|d| d.get_temp(inactive_id)).unwrap_or(false);
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search parameters").desired_width(ui.available_width() - if disabled.is_empty() { 0.0 } else { 70.0 }));
+        if !disabled.is_empty() {
+            ui.toggle_value(&mut show_inactive, RichText::new("Inactive").size(10.5))
+                .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()));
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(search_id, search.clone());
+        d.insert_temp(inactive_id, show_inactive);
+    });
     let needle = search.to_lowercase();
     let rows: Vec<usize> = track.devices[index]
         .params
         .iter()
         .enumerate()
         .filter(|(_, p)| needle.is_empty() || p.name.to_lowercase().contains(&needle))
+        .filter(|(_, p)| show_inactive || !disabled.contains(&p.id))
         .map(|(i, _)| i)
         .collect();
     let width = ui.available_width();
@@ -132,7 +145,10 @@ fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, se
         .show_rows(ui, 20.0, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for &param in &rows[range] {
-                param_row(ui, track, ParamTarget::Device { device: id, param }, accent, session, width - 10.0);
+                let off = disabled.contains(&track.devices[index].params[param].id);
+                ui.add_enabled_ui(!off, |ui| {
+                    param_row(ui, track, ParamTarget::Device { device: id, param }, accent, session, width - 10.0);
+                });
             }
         });
 }
@@ -141,8 +157,9 @@ fn plugin_menu(ui: &mut Ui, session: &mut Session, action: &mut Option<Action>) 
     if session.plugin_list.is_empty() {
         ui.label(RichText::new(if session.scanning_plugins { "Scanning…" } else { "No plugins found" }).color(theme::TEXT_DIM));
     }
-    for (label, instrument) in [("Instruments", true), ("Effects", false)] {
-        let list: Vec<&PluginInfo> = session.plugin_list.iter().filter(|p| p.instrument == instrument).collect();
+    for kind in [DeviceKind::Instrument, DeviceKind::AudioFx, DeviceKind::VideoFx] {
+        let label = kind.label();
+        let list: Vec<&PluginInfo> = session.plugin_list.iter().filter(|p| p.kind() == kind).collect();
         if list.is_empty() {
             continue;
         }
@@ -269,6 +286,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.add_space(6.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     ui.menu_button(RichText::new("+ Device").size(13.0), |ui| {
                         ui.menu_button("Plugins", |ui| plugin_menu(ui, session, &mut action));
                         ui.separator();

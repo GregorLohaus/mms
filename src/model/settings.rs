@@ -33,6 +33,11 @@ pub struct Settings {
     pub comping: bool,
     pub count_in: u32,
     pub input_quantize: bool,
+    pub render_format: String,
+    pub render_height: u32,
+    pub render_fps: u32,
+    pub render_loop: bool,
+    pub render_tail: f32,
 }
 
 impl Default for Settings {
@@ -48,6 +53,11 @@ impl Default for Settings {
             comping: true,
             count_in: 0,
             input_quantize: false,
+            render_format: "mp4".into(),
+            render_height: 1080,
+            render_fps: 30,
+            render_loop: false,
+            render_tail: 2.0,
         }
     }
 }

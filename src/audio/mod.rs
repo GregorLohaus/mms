@@ -1,6 +1,8 @@
 pub mod dsp;
+pub mod offline;
 mod render;
 mod snapshot;
+pub use snapshot::Snapshot;
 pub mod stretch;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,6 @@ use cpal::{FromSample, HostId, SampleFormat, SizedSample};
 use crate::model::{Project, Uid};
 use crate::plugin::{PluginHost, Waker};
 use render::Renderer;
-use snapshot::Snapshot;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LiveEvent {
@@ -165,11 +166,11 @@ pub struct AudioEngine {
     stream_error: Arc<Mutex<Option<String>>>,
     known: HashSet<Uid>,
     regions: HashSet<snapshot::RegionKey>,
-    synced: Option<(Project, bool, u64, Option<Uid>)>,
+    synced: Option<(Project, bool, u64, snapshot::Silent)>,
     seq: u64,
     live: LiveSender,
     target: Option<Uid>,
-    pub silent: Option<Uid>,
+    pub silent: snapshot::Silent,
     pub settings: Settings,
     pub status: Option<Status>,
     pub error: Option<String>,
@@ -492,7 +493,7 @@ impl AudioEngine {
         let snapshot = snapshot::build(
             project,
             looping,
-            self.silent,
+            self.silent.clone(),
             running.sample_rate,
             &mut known,
             Some(&mut self.plugins),
@@ -502,7 +503,7 @@ impl AudioEngine {
         if running.commands.push(Command::Snapshot(snapshot)).is_ok() {
             self.known = known;
             self.regions = regions;
-            self.synced = Some((project.clone(), looping, media.generation(), self.silent));
+            self.synced = Some((project.clone(), looping, media.generation(), self.silent.clone()));
         }
     }
 

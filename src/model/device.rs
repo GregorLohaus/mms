@@ -66,7 +66,7 @@ pub struct Param {
     pub max: f32,
     pub unit: &'static str,
     pub curve: Curve,
-    pub labels: &'static [&'static str],
+    pub labels: Arc<[String]>,
 }
 
 impl Param {
@@ -91,20 +91,23 @@ impl Param {
             max,
             unit,
             curve,
-            labels: &[],
+            labels: Arc::from(Vec::new()),
         };
         param.default = param.normalize(default);
         param.value = param.default;
         param
     }
 
-    pub fn choice(name: &str, labels: &'static [&'static str], default: usize) -> Self {
+    pub fn choice<S: AsRef<str>>(name: &str, labels: &[S], default: usize) -> Self {
         let mut param = Self::new(name, 0.0, labels.len().saturating_sub(1) as f32, default as f32, "");
-        param.labels = labels;
+        param.labels = labels.iter().map(|l| l.as_ref().to_string()).collect();
         param
     }
 
     pub fn normalize(&self, value: f32) -> f32 {
+        if self.max <= self.min || !value.is_finite() {
+            return 0.0;
+        }
         let linear = ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
         match self.curve {
             Curve::Linear => linear,
@@ -124,7 +127,7 @@ impl Param {
     pub fn format(&self, value: f32) -> String {
         let v = self.denormalize(value);
         if !self.labels.is_empty() {
-            return self.labels[(v.round().max(0.0) as usize).min(self.labels.len() - 1)].to_string();
+            return self.labels[(v.round().max(0.0) as usize).min(self.labels.len() - 1)].clone();
         }
         let range = self.max - self.min;
         if range >= 1000.0 {
@@ -141,6 +144,7 @@ impl Param {
 pub enum PluginFormat {
     Clap,
     Vst3,
+    Ofx,
 }
 
 impl PluginFormat {
@@ -148,6 +152,7 @@ impl PluginFormat {
         match self {
             PluginFormat::Clap => "CLAP",
             PluginFormat::Vst3 => "VST3",
+            PluginFormat::Ofx => "OFX",
         }
     }
 
@@ -155,6 +160,7 @@ impl PluginFormat {
         match self {
             PluginFormat::Clap => "clap",
             PluginFormat::Vst3 => "vst3",
+            PluginFormat::Ofx => "ofx",
         }
     }
 
@@ -162,6 +168,7 @@ impl PluginFormat {
         match key {
             "clap" => Some(PluginFormat::Clap),
             "vst3" => Some(PluginFormat::Vst3),
+            "ofx" => Some(PluginFormat::Ofx),
             _ => None,
         }
     }
@@ -309,5 +316,18 @@ impl Device {
             params,
             plugin: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_option_choices_stay_finite() {
+        let p = Param::choice("Preset", &["Clean Slate"], 0);
+        assert_eq!(p.value, 0.0);
+        assert_eq!(p.denormalize(p.value), 0.0);
+        assert_eq!(p.format(p.value), "Clean Slate");
     }
 }

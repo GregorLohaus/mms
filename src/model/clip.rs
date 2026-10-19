@@ -360,7 +360,13 @@ impl MediaRef {
         self.ensure_markers(length, seconds_per_beat);
     }
 
-    pub fn quantize(&mut self, transients: &[f64], length: f64, grid: f64, strength: f64, seconds_per_beat: f64) -> usize {
+    pub fn quantize_target(&self, source: f64, grid: f64, strength: f64, seconds_per_beat: f64, origin: f64) -> f64 {
+        let beat = self.beat_at(source, seconds_per_beat);
+        let target = if grid > 0.0 { ((origin + beat) / grid).round() * grid - origin } else { beat };
+        beat + (target - beat) * strength.clamp(0.0, 1.0)
+    }
+
+    pub fn quantize(&mut self, transients: &[f64], length: f64, grid: f64, strength: f64, seconds_per_beat: f64, origin: f64) -> usize {
         self.enable_warp(length, seconds_per_beat);
         let first = self.markers[0];
         let last = *self.markers.last().unwrap();
@@ -369,9 +375,7 @@ impl MediaRef {
             if t <= first.source + 1e-4 || t >= last.source - 1e-4 {
                 continue;
             }
-            let beat = self.beat_at(t, seconds_per_beat);
-            let target = if grid > 0.0 { (beat / grid).round() * grid } else { beat };
-            let new_beat = beat + (target - beat) * strength.clamp(0.0, 1.0);
+            let new_beat = self.quantize_target(t, grid, strength, seconds_per_beat, origin);
             let prev = placed.last().unwrap();
             if new_beat <= prev.beat + 1e-3 || new_beat >= last.beat - 1e-3 {
                 continue;
@@ -389,23 +393,29 @@ impl MediaRef {
         count
     }
 
-    pub fn warp_to_beats(&mut self, beats: &[f64], downbeat: usize, bpm: f64, beats_per_bar: u32, duration: f64) -> f64 {
+    pub fn beat_targets(beats: &[f64], downbeat: Option<usize>, bpm: f64, beats_per_bar: u32, origin: f64) -> Vec<f64> {
+        let Some(&first) = beats.first() else { return Vec::new() };
         let bpb = beats_per_bar.max(1) as i64;
-        let natural = (beats[0] * bpm / 60.0 - 1e-6).ceil().max(0.0) as i64;
-        let shift = (0..bpb).map(|d| natural + d).find(|s| (downbeat as i64 + s).rem_euclid(bpb) == 0).unwrap_or(natural);
+        let natural = origin + first * bpm / 60.0;
+        let base = natural.round() as i64;
+        let start = (base - bpb..=base + bpb)
+            .filter(|t| downbeat.is_none_or(|d| (t + d as i64).rem_euclid(bpb) == 0))
+            .min_by(|a, b| (*a as f64 - natural).abs().total_cmp(&(*b as f64 - natural).abs()))
+            .unwrap_or(base);
+        (0..beats.len()).map(|k| (start + k as i64) as f64 - origin).collect()
+    }
+
+    pub fn warp_to_beats(&mut self, beats: &[f64], downbeat: Option<usize>, bpm: f64, beats_per_bar: u32, origin: f64) {
+        let targets = Self::beat_targets(beats, downbeat, bpm, beats_per_bar, origin);
         self.markers = beats
             .iter()
+            .zip(targets)
             .enumerate()
-            .map(|(k, &source)| WarpMarker {
-                id: k as u32 + 1,
-                beat: (shift + k as i64) as f64,
-                source,
-            })
+            .map(|(k, (&source, beat))| WarpMarker { id: k as u32 + 1, beat, source })
             .collect();
         if self.stretch == StretchMode::Off {
             self.stretch = StretchMode::Stretch;
         }
-        warp_beat(&self.markers, duration, 60.0 / bpm)
     }
 
     pub fn move_marker(&mut self, id: u32, beat: f64) {
@@ -465,6 +475,22 @@ impl Clip {
 
     pub fn active_loop(&self) -> Option<(f64, f64)> {
         self.loop_region.filter(|(a, b)| b - a > 1e-6)
+    }
+
+    pub fn retime(&mut self, seconds_per_beat: f64, change: impl FnOnce(&mut MediaRef, f64)) {
+        let origin = self.start - self.offset;
+        let (offset, length, region) = (self.offset, self.length, self.loop_region);
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return };
+        let window = (m.source_at(offset, seconds_per_beat), m.source_at(offset + length, seconds_per_beat));
+        let looped = region.map(|(a, b)| (m.source_at(a, seconds_per_beat), m.source_at(b, seconds_per_beat)));
+        change(m, origin);
+        let from = m.beat_at(window.0, seconds_per_beat);
+        let to = m.beat_at(window.1, seconds_per_beat);
+        let looped = looped.map(|(a, b)| (m.beat_at(a, seconds_per_beat), m.beat_at(b, seconds_per_beat)));
+        self.start = (origin + from).max(0.0);
+        self.offset = self.start - origin;
+        self.length = (to - self.offset).max(1.0 / 32.0);
+        self.loop_region = looped;
     }
 
     pub fn content_at(&self, t: f64) -> f64 {

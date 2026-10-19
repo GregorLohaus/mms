@@ -6,7 +6,7 @@ mod scale;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
@@ -728,15 +728,39 @@ mod warp_tests {
         let spb = 60.0 / bpm;
         let beats: Vec<f64> = (0..16).map(|k| 1.3 + k as f64 * spb).collect();
         let mut m = MediaRef::default();
-        let end = m.warp_to_beats(&beats, 2, bpm, 4, 1.3 + 16.0 * spb);
+        m.warp_to_beats(&beats, Some(2), bpm, 4, 0.0);
         assert_eq!(m.stretch, StretchMode::Stretch);
         let first = m.markers[0].beat;
-        assert!(first >= 1.3 * bpm / 60.0);
+        assert!((first - 1.3 * bpm / 60.0).abs() <= 2.0);
         assert_eq!((m.markers[2].beat as i64) % 4, 0);
         for (k, t) in beats.iter().enumerate() {
             assert!((m.beat_at(*t, 0.5) - (first + k as f64)).abs() < 1e-9);
         }
-        assert!((end - (first + 16.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn warping_a_slice_keeps_its_audio_window() {
+        let spb = 0.5;
+        let mut clip = Clip::new(Uid(1), "Loop".into(), ClipKind::Audio, 8.0, 4.0);
+        clip.offset = 4.0;
+        let beats: Vec<f64> = (0..40).map(|k| 0.1 + k as f64 * 0.48).collect();
+        let window = |c: &Clip| match &c.content {
+            ClipContent::Audio(m) => (m.source_at(c.offset, spb), m.source_at(c.offset + c.length, spb)),
+            _ => unreachable!(),
+        };
+        let before = window(&clip);
+        clip.retime(spb, |m, origin| m.warp_to_beats(&beats, None, 125.0, 4, origin));
+        let after = window(&clip);
+        assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6, "{before:?} {after:?}");
+        assert!((clip.length - 4.0 * 0.5 / 0.48).abs() < 0.05, "slice became {} beats", clip.length);
+        assert_eq!(clip.start - clip.offset, 4.0);
+    }
+
+    #[test]
+    fn quantizing_follows_the_timeline_grid() {
+        let mut m = MediaRef::default();
+        m.quantize(&[0.6], 8.0, 1.0, 1.0, 0.5, 0.25);
+        assert!((m.beat_at(0.6, 0.5) - 0.75).abs() < 1e-9);
     }
 
     #[test]
@@ -744,17 +768,17 @@ mod warp_tests {
         let mut m = MediaRef::default();
         let spb = 0.5;
         let transients = [0.52, 0.98, 1.27, 2.01, 3.3];
-        let n = m.quantize(&transients, 8.0, 1.0, 1.0, spb);
+        let n = m.quantize(&transients, 8.0, 1.0, 1.0, spb, 0.0);
         assert_eq!(n, 5);
         assert_eq!(m.stretch, StretchMode::Stretch);
         for t in [0.52, 0.98, 2.01] {
             let beat = m.beat_at(t, spb);
             assert!((beat - beat.round()).abs() < 1e-9, "{t} -> {beat}");
         }
-        let half = MediaRef::default().quantize(&[0.55], 8.0, 1.0, 0.5, spb);
+        let half = MediaRef::default().quantize(&[0.55], 8.0, 1.0, 0.5, spb, 0.0);
         assert_eq!(half, 1);
         let mut h = MediaRef::default();
-        h.quantize(&[0.55], 8.0, 1.0, 0.5, spb);
+        h.quantize(&[0.55], 8.0, 1.0, 0.5, spb, 0.0);
         assert!((h.beat_at(0.55, spb) - 1.05).abs() < 1e-9);
         assert!(h.markers.windows(2).all(|w| w[0].beat < w[1].beat && w[0].source < w[1].source));
     }

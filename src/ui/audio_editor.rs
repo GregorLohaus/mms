@@ -5,7 +5,10 @@ use eframe::egui::{
 use super::axis::{self, TimeAxis};
 use super::{theme, widgets};
 use crate::media_cache::{Flow, MediaCache};
-use crate::model::{ClipContent, PictureMode, Project, StretchMode, Uid};
+use std::sync::Arc;
+
+use crate::audio_data::{Band, BeatGrid};
+use crate::model::{ClipContent, MediaRef, PictureMode, Project, StretchMode, Uid};
 use crate::session::{Focus, Session, Snap};
 
 const CONTROLS_W: f32 = 240.0;
@@ -13,14 +16,59 @@ const RULER_H: f32 = 18.0;
 const HANDLE_H: f32 = 14.0;
 const HIT: f32 = 6.0;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Groove {
+    Beats,
+    Hits,
+}
+
+enum Apply {
+    Warp(Vec<f64>, Option<usize>, f64),
+    Quantize(Arc<Vec<f64>>, f64),
+}
+
+type HitsKey = (std::path::PathBuf, Band, u32, u32);
+
 pub struct AudioEditor {
     axis: TimeAxis,
     clip: Option<Uid>,
     drag: Option<u32>,
-    show_transients: bool,
+    preview: bool,
     strength: f32,
     scroll: f32,
     panning: bool,
+    groove: Groove,
+    band: Band,
+    sensitivity: f32,
+    gap_ms: f32,
+    tempo_factor: i32,
+    downbeat_shift: i32,
+    align_bars: bool,
+    hits: Option<(HitsKey, Arc<Vec<f64>>)>,
+}
+
+fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usize, f64) {
+    let mut down = g.downbeat(bpb as usize);
+    let (beats, bpm) = match factor {
+        1 => {
+            let mut out = Vec::with_capacity(g.beats.len() * 2);
+            for w in g.beats.windows(2) {
+                out.push(w[0]);
+                out.push((w[0] + w[1]) * 0.5);
+            }
+            out.extend(g.beats.last());
+            down *= 2;
+            (out, g.bpm * 2.0)
+        }
+        -1 => {
+            let phase = down % 2;
+            down = (down - phase) / 2;
+            (g.beats.iter().skip(phase).step_by(2).copied().collect(), g.bpm / 2.0)
+        }
+        _ => (g.beats.clone(), g.bpm),
+    };
+    let down = (down as i32 + shift).rem_euclid(bpb.max(1) as i32) as usize;
+    (beats, down, bpm)
 }
 
 impl Default for AudioEditor {
@@ -29,10 +77,18 @@ impl Default for AudioEditor {
             axis: TimeAxis::new(60.0),
             clip: None,
             drag: None,
-            show_transients: true,
+            preview: true,
             strength: 1.0,
             scroll: 0.0,
             panning: false,
+            groove: Groove::Beats,
+            band: Band::Full,
+            sensitivity: 0.5,
+            gap_ms: 50.0,
+            tempo_factor: 0,
+            downbeat_shift: 0,
+            align_bars: true,
+            hits: None,
         }
     }
 }
@@ -54,7 +110,21 @@ impl AudioEditor {
         let film = if video { path.as_deref().and_then(|p| media.thumbnails(ui.ctx(), p)) } else { None };
         let has_audio = path.as_deref().and_then(|p| media.info(p)).is_none_or(|i| i.has_audio);
         let buffer = if has_audio { path.as_deref().and_then(|p| media.audio(p)) } else { None };
-        let transients = path.as_deref().and_then(|p| media.transients(p));
+        let curves = if has_audio { path.as_deref().and_then(|p| media.onset_curves(p)) } else { None };
+        let transients = match (&path, &curves, &buffer) {
+            (Some(p), Some(c), Some(b)) => {
+                let key = (p.clone(), self.band, self.sensitivity.to_bits(), self.gap_ms.to_bits());
+                match &self.hits {
+                    Some((k, hits)) if *k == key => Some(hits.clone()),
+                    _ => {
+                        let hits = Arc::new(crate::audio_data::pick_onsets(c, b, self.band, self.sensitivity, self.gap_ms as f64 / 1000.0));
+                        self.hits = Some((key, hits.clone()));
+                        Some(hits)
+                    }
+                }
+            }
+            _ => None,
+        };
         let grid = if has_audio { path.as_deref().and_then(|p| media.beat_grid(p)) } else { Some(None) };
         let bpb = project.beats_per_bar;
         let error = path.as_deref().and_then(|p| media.audio_error(p));
@@ -68,13 +138,14 @@ impl AudioEditor {
         let wave = Rect::from_min_max(pos2(canvas.left(), handles.bottom()), canvas.max);
 
         let mut label = None;
-        let mut new_length = None;
+        let mut apply: Option<Apply> = None;
         {
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(controls.shrink2(vec2(8.0, 2.0))));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(controls.shrink2(vec2(8.0, 2.0))));
+            egui::ScrollArea::vertical().id_salt(("audio_controls", clip_id)).auto_shrink([false, false]).show(&mut child, |ui| {
             let Some(clip) = project.clip_mut(clip_id) else { return };
             let (length, offset) = (clip.length, clip.offset);
             let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut clip.content else { return };
-            widgets::section_label(&mut ui, if video { "Video clip" } else { "Audio clip" });
+            widgets::section_label(ui, if video { "Video clip" } else { "Audio clip" });
             let name = m.path.as_ref().and_then(|p| p.file_name()).map_or("No file".into(), |n| n.to_string_lossy().into_owned());
             ui.add(egui::Label::new(RichText::new(name).color(theme::TEXT)).truncate());
             match (&buffer, &error) {
@@ -101,7 +172,7 @@ impl AudioEditor {
                 label = Some("Clip Loop");
             }
             ui.add_space(4.0);
-            widgets::section_label(&mut ui, "Stretch");
+            widgets::section_label(ui, "Stretch");
             ui.horizontal_wrapped(|ui| {
                 for mode in StretchMode::ALL {
                     if ui.selectable_label(m.stretch == mode, mode.label()).clicked() && m.stretch != mode {
@@ -115,7 +186,7 @@ impl AudioEditor {
             });
             if video {
                 ui.add_space(4.0);
-                widgets::section_label(&mut ui, "Picture");
+                widgets::section_label(ui, "Picture");
                 ui.horizontal(|ui| {
                     for mode in PictureMode::ALL {
                         let hint = match mode {
@@ -144,49 +215,92 @@ impl AudioEditor {
                 }
             }
             ui.add_space(4.0);
-            widgets::section_label(&mut ui, "Tempo");
-            let detected = match &grid {
-                None => "Detecting tempo…".to_string(),
-                Some(None) => "No steady tempo found".to_string(),
-                Some(Some(g)) => format!("{:.2} BPM {} · {} beats", g.bpm, if g.steady { "steady" } else { "varying" }, g.beats.len()),
-            };
-            ui.label(RichText::new(detected).size(11.0).color(theme::TEXT_DIM));
-            if ui
-                .add_enabled(matches!(grid, Some(Some(_))), egui::Button::new("Warp to Grid"))
-                .on_hover_text("Track the beats (kick-weighted) and stretch them onto the project grid")
-                .clicked()
-                && let Some(Some(g)) = &grid
-                && let Some(b) = &buffer
-            {
-                let end = m.warp_to_beats(&g.beats, g.downbeat(bpb as usize), g.bpm, bpb, b.duration());
-                new_length = Some((end - offset).max(1.0 / 32.0));
-                label = Some("Warp to Grid");
-            }
-            ui.add_space(4.0);
-            widgets::section_label(&mut ui, "Quantize hits");
+            widgets::section_label(ui, "Groove");
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Strength").color(theme::TEXT_DIM));
-                ui.add(egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                ui.selectable_value(&mut self.groove, Groove::Beats, "Beats").on_hover_text("Track the beat (kick-weighted) and warp it onto the grid");
+                ui.selectable_value(&mut self.groove, Groove::Hits, "Hits").on_hover_text("Detect individual hits and quantize them to the grid");
             });
-            let grid = match session.snap {
+            let grid_size = match session.snap {
                 Snap::Grid(g) => g,
                 Snap::Off => 0.25,
             };
-            ui.horizontal(|ui| {
-                let ready = transients.is_some();
-                if ui
-                    .add_enabled(ready, egui::Button::new(match (ready, has_audio) {
-                        (true, _) => "Quantize Hits",
-                        (false, true) => "Analysing…",
-                        (false, false) => "Quantize needs audio",
-                    }))
-                    .on_hover_text(format!("Snap transients to the {} grid", session.snap.label()))
-                    .clicked()
-                    && let Some(t) = &transients
-                {
-                    m.quantize(t, offset + length, grid, self.strength as f64, spb);
-                    label = Some("Quantize Audio");
+            match self.groove {
+                Groove::Beats => {
+                    let detected = match &grid {
+                        None => "Detecting beats…".to_string(),
+                        Some(None) => "No steady beat found".to_string(),
+                        Some(Some(g)) => {
+                            let (beats, _, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
+                            format!("{bpm:.2} BPM {} · {} beats", if g.steady { "steady" } else { "varying" }, beats.len())
+                        }
+                    };
+                    ui.label(RichText::new(detected).size(11.0).color(theme::TEXT_DIM));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Tempo").color(theme::TEXT_DIM));
+                        for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
+                            ui.selectable_value(&mut self.tempo_factor, factor, text).on_hover_text("Fix half- or double-time detection");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Downbeat").color(theme::TEXT_DIM));
+                        if ui.small_button("◀").clicked() {
+                            self.downbeat_shift -= 1;
+                        }
+                        ui.label(RichText::new(format!("{:+}", self.downbeat_shift)).monospace());
+                        if ui.small_button("▶").clicked() {
+                            self.downbeat_shift += 1;
+                        }
+                    });
+                    ui.checkbox(&mut self.align_bars, "Align downbeat to bar")
+                        .on_hover_text("Off: snap to the nearest beat so the clip barely moves (useful for slices)");
+                    if ui
+                        .add_enabled(matches!(grid, Some(Some(_))), egui::Button::new("Warp to Grid"))
+                        .on_hover_text("Stretch the detected beats onto the project grid (the preview shows where they land)")
+                        .clicked()
+                        && let Some(Some(g)) = &grid
+                    {
+                        let (beats, down, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
+                        apply = Some(Apply::Warp(beats, self.align_bars.then_some(down), bpm));
+                        label = Some("Warp to Grid");
+                    }
                 }
+                Groove::Hits => {
+                    egui::ComboBox::from_id_salt("hit_band").selected_text(self.band.label()).show_ui(ui, |ui| {
+                        for band in Band::ALL {
+                            ui.selectable_value(&mut self.band, band, band.label());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sensitivity").color(theme::TEXT_DIM));
+                        ui.add(egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Min gap").color(theme::TEXT_DIM));
+                        ui.add(egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Strength").color(theme::TEXT_DIM));
+                        ui.add(egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                    });
+                    let found = match (&transients, has_audio) {
+                        (Some(t), _) => format!("{} hits → {} grid", t.len(), session.snap.label()),
+                        (None, true) => "Analysing…".to_string(),
+                        (None, false) => "Needs audio".to_string(),
+                    };
+                    ui.label(RichText::new(found).size(11.0).color(theme::TEXT_DIM));
+                    if ui
+                        .add_enabled(transients.is_some(), egui::Button::new("Quantize Hits"))
+                        .on_hover_text("Move the detected hits toward the grid by the chosen strength")
+                        .clicked()
+                        && let Some(t) = &transients
+                    {
+                        apply = Some(Apply::Quantize(t.clone(), grid_size));
+                        label = Some("Quantize Audio");
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.preview, "Preview");
                 if ui.add_enabled(!m.markers.is_empty(), egui::Button::new("Reset")).on_hover_text("Remove all stretch markers").clicked() {
                     m.markers.clear();
                     if m.stretch != StretchMode::Off {
@@ -195,23 +309,22 @@ impl AudioEditor {
                     label = Some("Reset Stretch");
                 }
             });
-            ui.checkbox(&mut self.show_transients, "Show transients");
-            ui.label(
-                RichText::new(format!(
-                    "{} markers · {} transients",
-                    m.markers.len(),
-                    transients.as_ref().map_or(0, |t| t.len())
-                ))
-                .size(11.0)
-                .color(theme::TEXT_DIM),
-            );
+            ui.label(RichText::new(format!("{} stretch markers", m.markers.len())).size(11.0).color(theme::TEXT_DIM));
             ui.label(RichText::new("Drag the waveform to warp. Double-click adds a marker, right-click removes one.").size(10.5).color(theme::TEXT_DIM));
+            });
         }
 
-        if let Some(length) = new_length
+        if let Some(apply) = apply.take()
             && let Some(clip) = project.clip_mut(clip_id)
         {
-            clip.length = length;
+            let end = clip.offset + clip.length;
+            let strength = self.strength as f64;
+            clip.retime(spb, |m, origin| match apply {
+                Apply::Warp(beats, down, bpm) => m.warp_to_beats(&beats, down, bpm, bpb, origin),
+                Apply::Quantize(hits, grid) => {
+                    m.quantize(&hits, end, grid, strength, spb, origin);
+                }
+            });
         }
         let Some(clip) = project.clip(clip_id) else { return };
         let (start, length, offset, color) = (clip.start, clip.length, clip.offset, clip.color);
@@ -252,7 +365,7 @@ impl AudioEditor {
                 if let ClipContent::Audio(m) | ClipContent::Video(m) = &mut c.content {
                     m.enable_warp(end, spb);
                     let mut beat = self.axis.beat(origin.x);
-                    if self.show_transients
+                    if self.preview
                         && let Some(t) = &transients
                         && let Some(snapped) = t
                             .iter()
@@ -360,14 +473,42 @@ impl AudioEditor {
                 let rate = b.rate as f64;
                 let pos_at = |x: f32| m.source_at(self.axis.beat(x), spb) * rate;
                 super::preview::paint_samples(&painter, wave.shrink2(vec2(0.0, 6.0)), b, &pos_at, ink);
-                if self.show_transients
-                    && let Some(t) = &transients
-                {
-                    for &t in t.iter() {
-                        let x = self.axis.x(m.beat_at(t, spb));
-                        if x >= wave.left() && x <= wave.right() {
-                            painter.line_segment([pos2(x, wave.top()), pos2(x, wave.bottom())], Stroke::new(1.0, Color32::from_white_alpha(40)));
+                if self.preview {
+                    let origin = start - offset;
+                    let grid_size = match session.snap {
+                        Snap::Grid(g) => g,
+                        Snap::Off => 0.25,
+                    };
+                    let marks: Vec<(f64, f64, bool)> = match (self.groove, &grid, &transients) {
+                        (Groove::Beats, Some(Some(g)), _) => {
+                            let (beats, down, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
+                            let targets = MediaRef::beat_targets(&beats, self.align_bars.then_some(down), bpm, bpb, origin);
+                            beats
+                                .iter()
+                                .zip(targets)
+                                .enumerate()
+                                .map(|(k, (t, target))| (m.beat_at(*t, spb), target, (k + down) % bpb.max(1) as usize == 0))
+                                .collect()
                         }
+                        (Groove::Hits, _, Some(t)) => t.iter().map(|t| (m.beat_at(*t, spb), m.quantize_target(*t, grid_size, self.strength as f64, spb, origin), false)).collect(),
+                        _ => Vec::new(),
+                    };
+                    let tick = match self.groove {
+                        Groove::Beats => theme::ACCENT,
+                        Groove::Hits => theme::CLIP_LOOP,
+                    };
+                    let lane = wave.bottom() - 10.0;
+                    for (now, target, strong) in marks {
+                        let (x, tx) = (self.axis.x(now), self.axis.x(target));
+                        if x.max(tx) < wave.left() || x.min(tx) > wave.right() {
+                            continue;
+                        }
+                        let alpha = if strong { 0.9 } else { 0.45 };
+                        painter.line_segment([pos2(x, wave.top()), pos2(x, lane)], Stroke::new(if strong { 1.5 } else { 1.0 }, tick.gamma_multiply(alpha)));
+                        if (tx - x).abs() > 1.5 {
+                            painter.line_segment([pos2(x, lane), pos2(tx, lane + 6.0)], Stroke::new(1.0, tick.gamma_multiply(alpha)));
+                        }
+                        painter.circle_filled(pos2(tx, lane + 6.0), 2.0, tick.gamma_multiply(alpha));
                     }
                 }
             }

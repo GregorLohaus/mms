@@ -616,3 +616,54 @@ fn key_filter_snaps_notes_to_the_project_scale() {
     assert_eq!(run(0.0, &[NoteOn::off(61)], &mut fx), vec![]);
     assert_eq!(run(0.0, &[NoteOn::off(60)], &mut fx), vec![(60, true)]);
 }
+
+#[test]
+fn notes_at_the_loop_start_trigger_on_every_pass() {
+    let mut project = quantize_project(&[0.0], &[]);
+    project.loop_range = (0.0, 2.0);
+    let mut rig = Rig::new();
+    rig.sync(&project, true);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let heard = onsets(&capture(&mut rig, 3.0));
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    for (h, e) in heard.iter().zip([0.0, 2.0, 4.0]) {
+        assert!((h - e).abs() < 0.01, "{heard:?}");
+    }
+}
+
+#[test]
+fn playback_starting_inside_a_note_plays_it() {
+    let (mut project, keys, _) = synth_project();
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 8.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        m.add(crate::model::Note::new(60, 0.0, 6.0, 0.8));
+    }
+    project.track_mut(keys).unwrap().clips.push(clip);
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Seek { beat: 2.0, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let audio = capture(&mut rig, 0.5);
+    assert!(rms(&audio[..4800]) > 0.01, "chased note is silent");
+}
+
+#[test]
+fn recording_clip_keeps_old_notes_and_mutes_new_ones() {
+    let mut project = Project::empty();
+    let t = project.add_track("Keys");
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 4.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        m.add(crate::model::Note::new(60, 0.0, 1.0, 0.8));
+        m.add(crate::model::Note::new(64, 2.0, 1.0, 0.8));
+    }
+    let id = clip.id;
+    let kept = match &clip.content {
+        crate::model::ClipContent::Midi(m) => m.notes.iter().filter(|n| n.pitch == 60).map(|n| n.id).collect(),
+        _ => unreachable!(),
+    };
+    project.track_mut(t).unwrap().clips.push(clip);
+    let silent = Some((id, Arc::new(kept)));
+    let snapshot = snapshot::build(&project, false, silent, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let pitches: Vec<u8> = snapshot.tracks[0].notes.iter().map(|(_, n)| n.pitch).collect();
+    assert_eq!(pitches, vec![60]);
+}

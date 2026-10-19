@@ -1,0 +1,916 @@
+mod host;
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString, c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
+
+use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Uid};
+use crate::plugin::PluginInfo;
+use host::{Effect, OfxPlugin, PropSet, Status};
+
+const CONTEXTS: [&str; 2] = ["OfxImageEffectContextFilter", "OfxImageEffectContextGeneral"];
+
+#[derive(Clone, Debug)]
+pub struct ParamSpec {
+    pub id: u32,
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Description {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub params: Vec<ParamSpec>,
+}
+
+pub fn binary(bundle: &Path) -> Option<PathBuf> {
+    if bundle.is_file() {
+        return Some(bundle.to_path_buf());
+    }
+    let dir = bundle.join("Contents").join(if cfg!(target_arch = "x86_64") { "Linux-x86-64" } else { "Linux-x86" });
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "ofx"))
+}
+
+struct Library {
+    _lib: libloading::Library,
+    plugins: Vec<*const OfxPlugin>,
+}
+
+struct Plugin {
+    raw: *const OfxPlugin,
+    descriptor: Box<Effect>,
+    context: &'static str,
+}
+
+impl Plugin {
+    fn call(&self, action: &str, handle: *const c_void, args: Option<&mut PropSet>) -> Status {
+        call(self.raw, action, handle, args)
+    }
+}
+
+fn call(raw: *const OfxPlugin, action: &str, handle: *const c_void, args: Option<&mut PropSet>) -> Status {
+    let action = CString::new(action).unwrap();
+    let args = args.map_or(std::ptr::null_mut(), |a| a as *mut PropSet as *mut c_void);
+    let mut out = PropSet::default();
+    match unsafe { (*raw).main_entry } {
+        Some(entry) => unsafe { entry(action.as_ptr(), handle, args, &mut out as *mut PropSet as *mut c_void) },
+        None => host::FAILED,
+    }
+}
+
+fn ok(status: Status) -> bool {
+    status == host::OK || status == host::REPLY_DEFAULT
+}
+
+struct Instance {
+    plugin: (PathBuf, String),
+    effect: Box<Effect>,
+    size: (i32, i32),
+    host: HashMap<u32, f64>,
+    echo: HashMap<u32, f64>,
+    primed: bool,
+    state: Vec<u8>,
+    disabled: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Feedback {
+    pub values: Vec<(u32, f64)>,
+    pub disabled: Option<Vec<u32>>,
+    pub state: Option<Vec<u8>>,
+}
+
+fn unbounded(param: &host::Param) -> bool {
+    param.kind.starts_with("OfxParamTypeInteger")
+        && ["OfxParamPropMin", "OfxParamPropMax", "OfxParamPropDisplayMin", "OfxParamPropDisplayMax"]
+            .iter()
+            .all(|k| param.props.get_double(k, 0).is_none_or(|v| v.abs() >= 1e9))
+}
+
+fn hidden(param: &host::Param) -> bool {
+    let secret = param.props.get_int("OfxParamPropSecret", 0).unwrap_or(0) != 0;
+    (secret || param.textual() || unbounded(param)) && (param.dimensions() > 0 || param.textual())
+}
+
+fn save_state(effect: &Effect) -> Vec<u8> {
+    let mut out = String::new();
+    for p in effect.params.params.iter().filter(|p| hidden(p)) {
+        let values: Vec<String> = p.values.iter().map(|v| v.to_string()).collect();
+        let text = p.text.to_string_lossy().replace(['\t', '\n'], " ");
+        out.push_str(&format!("{}\t{}\t{}\n", p.name, values.join(","), text));
+    }
+    out.into_bytes()
+}
+
+fn load_state(effect: &mut Effect, state: &[u8]) {
+    for line in String::from_utf8_lossy(state).lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(name), Some(values), text) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Some(param) = effect.params.params.iter_mut().find(|p| p.name == name && hidden(p)) else { continue };
+        for (d, v) in values.split(',').enumerate().take(4) {
+            if let Ok(v) = v.parse() {
+                param.values[d] = v;
+            }
+        }
+        if param.textual() {
+            param.text = CString::new(text.unwrap_or_default()).unwrap_or_default();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Worker {
+    libraries: HashMap<PathBuf, Library>,
+    plugins: HashMap<(PathBuf, String), Plugin>,
+    instances: HashMap<Uid, Instance>,
+    feedback: Vec<(Uid, Feedback)>,
+}
+
+fn identifier(raw: *const OfxPlugin) -> String {
+    unsafe { CStr::from_ptr((*raw).identifier) }.to_string_lossy().into_owned()
+}
+
+fn api(raw: *const OfxPlugin) -> String {
+    unsafe { CStr::from_ptr((*raw).api) }.to_string_lossy().into_owned()
+}
+
+impl Worker {
+    fn library(&mut self, bundle: &Path) -> Result<&Library, String> {
+        if !self.libraries.contains_key(bundle) {
+            let path = binary(bundle).ok_or_else(|| format!("{}: no Linux binary in bundle", bundle.display()))?;
+            let lib = unsafe { libloading::Library::new(&path) }.map_err(|e| format!("{}: {e}", path.display()))?;
+            let plugins = unsafe {
+                if let Ok(set_host) = lib.get::<unsafe extern "C" fn(*const host::OfxHost) -> Status>(b"OfxSetHost") {
+                    set_host(host::host());
+                }
+                let count = lib.get::<unsafe extern "C" fn() -> c_int>(b"OfxGetNumberOfPlugins").map_err(|e| e.to_string())?;
+                let get = lib.get::<unsafe extern "C" fn(c_int) -> *const OfxPlugin>(b"OfxGetPlugin").map_err(|e| e.to_string())?;
+                (0..count()).map(|i| get(i)).filter(|p| !p.is_null()).collect()
+            };
+            self.libraries.insert(bundle.to_path_buf(), Library { _lib: lib, plugins });
+        }
+        Ok(&self.libraries[bundle])
+    }
+
+    fn identifiers(&mut self, bundle: &Path) -> Result<Vec<String>, String> {
+        let lib = self.library(bundle)?;
+        Ok(lib.plugins.iter().filter(|p| api(**p) == "OfxImageEffectPluginAPI").map(|p| identifier(*p)).collect())
+    }
+
+    fn plugin(&mut self, bundle: &Path, id: &str) -> Result<&Plugin, String> {
+        let key = (bundle.to_path_buf(), id.to_string());
+        if !self.plugins.contains_key(&key) {
+            let raw = *self
+                .library(bundle)?
+                .plugins
+                .iter()
+                .find(|p| api(**p) == "OfxImageEffectPluginAPI" && identifier(**p) == id)
+                .ok_or_else(|| format!("{id} not found in {}", bundle.display()))?;
+            if let Some(set_host) = unsafe { (*raw).set_host } {
+                unsafe { set_host(host::host()) };
+            }
+            let status = call(raw, "OfxActionLoad", std::ptr::null(), None);
+            if !ok(status) && status != host::UNSUPPORTED {
+                return Err(format!("{id}: load failed ({status})"));
+            }
+            let mut descriptor = Effect::descriptor();
+            let handle = &mut *descriptor as *mut Effect as *const c_void;
+            let status = call(raw, "OfxActionDescribe", handle, None);
+            if !ok(status) {
+                return Err(format!("{id}: describe failed ({status})"));
+            }
+            let supported = descriptor.props.all_strs("OfxImageEffectPropSupportedContexts");
+            let context = CONTEXTS
+                .into_iter()
+                .find(|c| supported.iter().any(|s| s == c))
+                .ok_or_else(|| format!("{id}: no filter context (supports {})", supported.join(", ")))?;
+            let mut args = PropSet::default();
+            args.strs("OfxImageEffectPropContext", &[context]);
+            let status = call(raw, "OfxImageEffectActionDescribeInContext", handle, Some(&mut args));
+            if !ok(status) {
+                return Err(format!("{id}: describe in context failed ({status})"));
+            }
+            self.plugins.insert(key.clone(), Plugin { raw, descriptor, context });
+        }
+        Ok(&self.plugins[&key])
+    }
+
+    fn describe(&mut self, bundle: &Path, id: &str) -> Result<Description, String> {
+        let plugin = self.plugin(bundle, id)?;
+        let props = &plugin.descriptor.props;
+        let label = props.get_str("OfxPropLabel", 0).filter(|s| !s.is_empty()).unwrap_or_else(|| id.to_string());
+        let vendor = props.get_str("OfxImageEffectPluginPropGrouping", 0).unwrap_or_default();
+        let mut params = Vec::new();
+        for (index, p) in plugin.descriptor.params.params.iter().enumerate() {
+            if p.props.get_int("OfxParamPropSecret", 0).unwrap_or(0) != 0 || unbounded(p) {
+                continue;
+            }
+            let label = p.props.get_str("OfxPropLabel", 0).filter(|s| !s.is_empty()).unwrap_or_else(|| p.name.clone());
+            let dims = p.dimensions();
+            let suffix = |d: usize| -> String {
+                if dims <= 1 {
+                    return String::new();
+                }
+                let dim = p.props.get_str("OfxParamPropDimensionLabel", d).unwrap_or_else(|| d.to_string());
+                format!(" {}", dim.to_uppercase())
+            };
+            match p.kind.as_str() {
+                "OfxParamTypeBoolean" => params.push(ParamSpec {
+                    id: (index as u32) << 2,
+                    name: label,
+                    min: 0.0,
+                    max: 1.0,
+                    default: p.props.get_double("OfxParamPropDefault", 0).unwrap_or(0.0),
+                    labels: vec!["Off".into(), "On".into()],
+                }),
+                "OfxParamTypeChoice" => {
+                    let labels = p.props.all_strs("OfxParamPropChoiceOption");
+                    if labels.is_empty() {
+                        continue;
+                    }
+                    params.push(ParamSpec {
+                        id: (index as u32) << 2,
+                        name: label,
+                        min: 0.0,
+                        max: (labels.len() - 1) as f64,
+                        default: p.props.get_double("OfxParamPropDefault", 0).unwrap_or(0.0),
+                        labels,
+                    });
+                }
+                _ if dims > 0 => {
+                    for d in 0..dims {
+                        let pick = |a: &str, b: &str, fallback: f64| {
+                            let v = p.props.get_double(a, d).filter(|v| v.abs() < 1e9).or_else(|| p.props.get_double(b, d).filter(|v| v.abs() < 1e9));
+                            v.unwrap_or(fallback)
+                        };
+                        let default = p.props.get_double("OfxParamPropDefault", d).unwrap_or(0.0);
+                        let rgb = p.kind.contains("RGB");
+                        let mut min = pick("OfxParamPropDisplayMin", "OfxParamPropMin", if rgb { 0.0 } else { default.min(0.0) - 1.0 });
+                        let mut max = pick("OfxParamPropDisplayMax", "OfxParamPropMax", if rgb { 1.0 } else { default.max(0.0) + 1.0 });
+                        if max <= min {
+                            max = min + 1.0;
+                        }
+                        min = min.min(default);
+                        max = max.max(default);
+                        params.push(ParamSpec { id: ((index as u32) << 2) | d as u32, name: format!("{label}{}", suffix(d)), min, max, default, labels: Vec::new() });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let groups: HashMap<&str, String> = plugin
+            .descriptor
+            .params
+            .params
+            .iter()
+            .filter(|p| p.kind == "OfxParamTypeGroup")
+            .map(|p| (p.name.as_str(), p.props.get_str("OfxPropLabel", 0).filter(|s| !s.is_empty()).unwrap_or_else(|| p.name.clone())))
+            .collect();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for p in &params {
+            *counts.entry(p.name.clone()).or_default() += 1;
+        }
+        for p in &mut params {
+            if counts[&p.name] > 1
+                && let Some(param) = plugin.descriptor.params.params.get((p.id >> 2) as usize)
+                && let Some(group) = param.props.get_str("OfxParamPropParent", 0).and_then(|g| groups.get(g.as_str()))
+            {
+                p.name = format!("{group} · {}", p.name);
+            }
+        }
+        Ok(Description { id: id.to_string(), name: label, vendor, params })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn instance(&mut self, device: Uid, bundle: &Path, id: &str, width: i32, height: i32, fps: f64, values: &[(u32, f64)], state: Option<&[u8]>) -> Result<&mut Instance, String> {
+        let key = (bundle.to_path_buf(), id.to_string());
+        let stale = self.instances.get(&device).is_some_and(|i| i.plugin != key || i.size != (width, height));
+        if stale {
+            self.destroy(device);
+        }
+        if !self.instances.contains_key(&device) {
+            let plugin = self.plugin(bundle, id)?;
+            let mut effect = plugin.descriptor.instance(plugin.context, width, height, fps);
+            let mut pushed = HashMap::new();
+            for (pid, value) in values {
+                if let Some(param) = effect.params.params.get_mut((pid >> 2) as usize) {
+                    let slot = &mut param.values[(pid & 3) as usize];
+                    if state.is_some() {
+                        *slot = *value;
+                    }
+                    pushed.insert(*pid, *slot);
+                }
+            }
+            if let Some(state) = state {
+                load_state(&mut effect, state);
+            }
+            let status = plugin.call("OfxActionCreateInstance", &mut *effect as *mut Effect as *const c_void, None);
+            if !ok(status) {
+                return Err(format!("{id}: create instance failed ({status})"));
+            }
+            plugin.call("OfxImageEffectActionGetClipPreferences", &mut *effect as *mut Effect as *const c_void, None);
+            let primed = state.is_some();
+            let state = save_state(&effect);
+            self.instances.insert(device, Instance { plugin: key, effect, size: (width, height), host: pushed, echo: HashMap::new(), primed, state, disabled: Vec::new() });
+        }
+        Ok(self.instances.get_mut(&device).unwrap())
+    }
+
+    fn destroy(&mut self, device: Uid) {
+        if let Some(mut instance) = self.instances.remove(&device)
+            && let Some(plugin) = self.plugins.get(&instance.plugin)
+        {
+            plugin.call("OfxActionDestroyInstance", &mut *instance.effect as *mut Effect as *const c_void, None);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render(&mut self, stage: &Stage, time: f64, fps: f64, input: &mut [f32], output: &mut [f32], width: i32, height: i32) -> Result<(), String> {
+        let plugin_key = (stage.path.clone(), stage.id.clone());
+        let instance = self.instance(stage.device, &stage.path, &stage.id, width, height, fps, &stage.values, stage.state.as_deref())?;
+        if !instance.primed {
+            instance.primed = true;
+            let warm = Stage { values: instance.host.iter().map(|(k, v)| (*k, *v)).collect(), ..stage.clone() };
+            self.render(&warm, time, fps, input, output, width, height)?;
+        }
+        let instance = self.instances.get_mut(&stage.device).ok_or("instance vanished")?;
+        let handle = &mut *instance.effect as *mut Effect as *const c_void;
+        let mut changed = Vec::new();
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a.abs().max(1.0);
+        for (pid, value) in &stage.values {
+            if !value.is_finite() || instance.host.get(pid).is_some_and(|v| close(*v, *value)) {
+                continue;
+            }
+            instance.host.insert(*pid, *value);
+            if instance.echo.remove(pid).is_some_and(|v| close(v, *value)) {
+                continue;
+            }
+            let (index, dim) = ((pid >> 2) as usize, (pid & 3) as usize);
+            if let Some(param) = instance.effect.params.params.get_mut(index) {
+                param.values[dim] = *value;
+                changed.push(param.name.clone());
+            }
+        }
+        let source = instance.effect.clip("Source").ok_or("plugin has no Source clip")?;
+        source.data = input.as_mut_ptr();
+        (source.width, source.height) = (width, height);
+        let out = instance.effect.clip("Output").ok_or("plugin has no Output clip")?;
+        out.data = output.as_mut_ptr();
+        (out.width, out.height) = (width, height);
+        *host::TIME.lock().unwrap() = time;
+        let plugin = &self.plugins[&plugin_key];
+        if std::env::var_os("MMS_OFX_DEBUG").is_some() && !changed.is_empty() {
+            eprintln!("ofx: pushing {changed:?}");
+        }
+        if !changed.is_empty() {
+            let reason = "OfxChangeUserEdited";
+            let mut begin = PropSet::default();
+            begin.strs("OfxPropChangeReason", &[reason]);
+            plugin.call("OfxActionBeginInstanceChanged", handle, Some(&mut begin));
+            for name in &changed {
+                let mut args = PropSet::default();
+                args.strs("OfxPropType", &["OfxTypeParameter"]);
+                args.strs("OfxPropName", &[name]);
+                args.strs("OfxPropChangeReason", &[reason]);
+                args.doubles("OfxPropTime", &[time]);
+                args.doubles("OfxImageEffectPropRenderScale", &[1.0, 1.0]);
+                plugin.call("OfxActionInstanceChanged", handle, Some(&mut args));
+            }
+            plugin.call("OfxActionEndInstanceChanged", handle, Some(&mut begin));
+        }
+        let mut sequence = PropSet::default();
+        sequence.doubles("OfxImageEffectPropFrameRange", &[time, time]);
+        sequence.doubles("OfxImageEffectPropFrameStep", &[1.0]);
+        sequence.ints("OfxPropIsInteractive", &[1]);
+        sequence.doubles("OfxImageEffectPropRenderScale", &[1.0, 1.0]);
+        sequence.ints("OfxImageEffectPropSequentialRenderStatus", &[0]);
+        sequence.ints("OfxImageEffectPropInteractiveRenderStatus", &[1]);
+        sequence.ints("OfxImageEffectPropRenderQualityDraft", &[0]);
+        plugin.call("OfxImageEffectActionBeginSequenceRender", handle, Some(&mut sequence));
+        let mut args = PropSet::default();
+        args.doubles("OfxPropTime", &[time]);
+        args.strs("OfxImageEffectPropFieldToRender", &["OfxImageFieldNone"]);
+        args.ints("OfxImageEffectPropRenderWindow", &[0, 0, width, height]);
+        args.doubles("OfxImageEffectPropRenderScale", &[1.0, 1.0]);
+        args.ints("OfxImageEffectPropSequentialRenderStatus", &[0]);
+        args.ints("OfxImageEffectPropInteractiveRenderStatus", &[1]);
+        args.ints("OfxImageEffectPropRenderQualityDraft", &[0]);
+        args.ints("OfxImageEffectPropNoSpatialAwareness", &[0]);
+        args.ints("OfxImageEffectPropThumbnailRender", &[0]);
+        for gpu in ["Cuda", "OpenCL", "OpenGL", "Metal"] {
+            args.ints(&format!("OfxImageEffectProp{gpu}Enabled"), &[0]);
+        }
+        args.ptr("OfxImageEffectPropMetalCommandQueue", std::ptr::null_mut());
+        args.ptr("OfxImageEffectPropCudaStream", std::ptr::null_mut());
+        args.ptr("OfxImageEffectPropOpenCLCommandQueue", std::ptr::null_mut());
+        let status = plugin.call("OfxImageEffectActionRender", handle, Some(&mut args));
+        plugin.call("OfxImageEffectActionEndSequenceRender", handle, Some(&mut sequence));
+        if let Some(instance) = self.instances.get_mut(&stage.device) {
+            for clip in &mut instance.effect.clips {
+                clip.data = std::ptr::null_mut();
+            }
+            if stage.device.0 & EXPORT == 0 {
+                let mut feedback = Feedback::default();
+                let mut disabled = Vec::new();
+                for (pid, _) in &stage.values {
+                    let Some(param) = instance.effect.params.params.get((pid >> 2) as usize) else { continue };
+                    let actual = param.values[(pid & 3) as usize];
+                    let believed = instance.host.get(pid).copied().unwrap_or(actual);
+                    let reported = instance.echo.get(pid).is_some_and(|v| (v - actual).abs() <= 1e-4 * actual.abs().max(1.0));
+                    if (actual - believed).abs() > 1e-4 * actual.abs().max(1.0) && !reported {
+                        feedback.values.push((*pid, actual));
+                        instance.echo.insert(*pid, actual);
+                    }
+                    if param.props.get_int("OfxParamPropEnabled", 0) == Some(0) {
+                        disabled.push(*pid);
+                    }
+                }
+                if disabled != instance.disabled {
+                    instance.disabled = disabled.clone();
+                    feedback.disabled = Some(disabled);
+                }
+                let state = save_state(&instance.effect);
+                if state != instance.state {
+                    instance.state = state.clone();
+                    feedback.state = Some(state);
+                }
+                self.feedback.push((stage.device, feedback));
+            }
+        }
+        if ok(status) {
+            Ok(())
+        } else {
+            let message = host::MESSAGES.lock().unwrap().pop();
+            Err(message.unwrap_or_else(|| format!("{}: render failed ({status})", stage.id)))
+        }
+    }
+
+    fn chain(&mut self, job: &RenderJob) -> Result<Vec<u8>, String> {
+        let (w, h) = (job.width as usize, job.height as usize);
+        let mut a = vec![0f32; w * h * 4];
+        for y in 0..h {
+            let src = &job.pixels[(h - 1 - y) * w * 4..(h - y) * w * 4];
+            for (d, s) in a[y * w * 4..(y + 1) * w * 4].iter_mut().zip(src) {
+                *d = *s as f32 / 255.0;
+            }
+        }
+        let mut b = vec![0f32; w * h * 4];
+        for stage in &job.chain {
+            b.iter_mut().for_each(|x| *x = 0.0);
+            self.render(stage, job.time, job.fps, &mut a, &mut b, w as i32, h as i32)?;
+            std::mem::swap(&mut a, &mut b);
+        }
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let dst = &mut out[(h - 1 - y) * w * 4..(h - y) * w * 4];
+            for (i, (d, s)) in dst.iter_mut().zip(&a[y * w * 4..(y + 1) * w * 4]).enumerate() {
+                *d = if i % 4 == 3 { 255 } else { (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 };
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stage {
+    pub device: Uid,
+    pub path: PathBuf,
+    pub id: String,
+    pub values: Vec<(u32, f64)>,
+    pub state: Option<Arc<[u8]>>,
+}
+
+struct RenderJob {
+    track: Uid,
+    key: u64,
+    width: u32,
+    height: u32,
+    pixels: Arc<Vec<u8>>,
+    time: f64,
+    fps: f64,
+    chain: Vec<Stage>,
+    reply: Sender<Done>,
+}
+
+enum Job {
+    Describe(PathBuf, String, Sender<Result<Description, String>>),
+    List(PathBuf, Sender<Result<Vec<String>, String>>),
+    Render(Box<RenderJob>),
+    Retain(HashSet<Uid>),
+    Destroy(Vec<Uid>),
+}
+
+struct Done {
+    track: Uid,
+    key: u64,
+    size: [usize; 2],
+    result: Result<Vec<u8>, String>,
+    feedback: Vec<(Uid, Feedback)>,
+}
+
+fn worker() -> Sender<Job> {
+    static SENDER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    SENDER
+        .get_or_init(|| {
+            let (tx, rx) = channel::<Job>();
+            std::thread::Builder::new()
+                .name("ofx".into())
+                .spawn(move || {
+                    let mut worker = Worker::default();
+                    let mut pending: Vec<Job> = Vec::new();
+                    while let Ok(job) = rx.recv() {
+                        pending.push(job);
+                        pending.extend(rx.try_iter());
+                        let mut latest: HashMap<Uid, usize> = HashMap::new();
+                        for (i, job) in pending.iter().enumerate() {
+                            if let Job::Render(r) = job {
+                                latest.insert(r.track, i);
+                            }
+                        }
+                        for (i, job) in pending.drain(..).enumerate() {
+                            match job {
+                                Job::Describe(path, id, reply) => {
+                                    let _ = reply.send(worker.describe(&path, &id));
+                                }
+                                Job::List(path, reply) => {
+                                    let _ = reply.send(worker.identifiers(&path));
+                                }
+                                Job::Destroy(devices) => {
+                                    for d in devices {
+                                        worker.destroy(d);
+                                    }
+                                }
+                                Job::Retain(live) => {
+                                    let dead: Vec<Uid> = worker.instances.keys().filter(|d| d.0 & EXPORT == 0 && !live.contains(d)).copied().collect();
+                                    for d in dead {
+                                        worker.destroy(d);
+                                    }
+                                }
+                                Job::Render(r) => {
+                                    if latest.get(&r.track) != Some(&i) {
+                                        let _ = r.reply.send(Done { track: r.track, key: u64::MAX, size: [0, 0], result: Err(String::new()), feedback: Vec::new() });
+                                        continue;
+                                    }
+                                    let started = std::time::Instant::now();
+                                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.chain(&r)))
+                                        .unwrap_or_else(|_| Err("OFX plugin panicked".into()));
+                                    if std::env::var_os("MMS_OFX_DEBUG").is_some() {
+                                        eprintln!("ofx: rendered {}x{} through {} stages in {:?}", r.width, r.height, r.chain.len(), started.elapsed());
+                                    }
+                                    let feedback = std::mem::take(&mut worker.feedback);
+                                    let _ = r.reply.send(Done { track: r.track, key: r.key, size: [r.width as usize, r.height as usize], result, feedback });
+                                }
+                            }
+                        }
+                    }
+                })
+                .expect("spawn ofx worker");
+            Mutex::new(tx)
+        })
+        .lock()
+        .unwrap()
+        .clone()
+}
+
+const EXPORT: u64 = 1 << 63;
+
+pub fn render_frame(pixels: Arc<Vec<u8>>, size: [usize; 2], time: f64, fps: f64, chain: &[Stage]) -> Result<Vec<u8>, String> {
+    let (tx, rx) = channel();
+    let chain = chain.iter().map(|s| Stage { device: Uid(s.device.0 | EXPORT), ..s.clone() }).collect();
+    let job = RenderJob { track: Uid(EXPORT), key: 0, width: size[0] as u32, height: size[1] as u32, pixels, time, fps, chain, reply: tx };
+    worker().send(Job::Render(Box::new(job))).map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(120)).map_err(|_| "OFX render timed out".to_string())?.result
+}
+
+pub fn release_export(devices: impl IntoIterator<Item = Uid>) {
+    let _ = worker().send(Job::Destroy(devices.into_iter().map(|d| Uid(d.0 | EXPORT)).collect()));
+}
+
+pub fn describe(bundle: &Path, id: &str) -> Result<Description, String> {
+    let (tx, rx) = channel();
+    worker().send(Job::Describe(bundle.to_path_buf(), id.to_string(), tx)).map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "OFX plugin did not respond".to_string())?
+}
+
+pub fn scan(bundle: &Path) -> Result<Vec<PluginInfo>, String> {
+    let (tx, rx) = channel();
+    worker().send(Job::List(bundle.to_path_buf(), tx)).map_err(|e| e.to_string())?;
+    let ids = rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "OFX plugin did not respond".to_string())??;
+    let mut out = Vec::new();
+    for id in ids {
+        match describe(bundle, &id) {
+            Ok(d) => out.push(PluginInfo {
+                format: PluginFormat::Ofx,
+                id: d.id,
+                name: d.name,
+                vendor: d.vendor,
+                path: bundle.to_path_buf(),
+                instrument: false,
+            }),
+            Err(e) => eprintln!("ofx scan: {e}"),
+        }
+    }
+    Ok(out)
+}
+
+pub fn device_params(description: &Description) -> Vec<Param> {
+    description
+        .params
+        .iter()
+        .map(|p| {
+            let input = description.params.iter().find(|q| q.name.to_lowercase().contains("input colo")).is_some_and(|q| q.id == p.id);
+            let default = match p.labels.iter().position(|l| l == "sRGB") {
+                Some(srgb) if input => srgb,
+                _ => p.default.round().max(0.0) as usize,
+            };
+            let mut param = if p.labels.is_empty() {
+                Param::new(&p.name, p.min as f32, p.max as f32, p.default as f32, "")
+            } else {
+                Param::choice(&p.name, &p.labels, default)
+            };
+            param.id = p.id;
+            param
+        })
+        .collect()
+}
+
+pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
+    let description = describe(&info.path, &info.id)?;
+    Ok(Device {
+        id,
+        name: info.name.clone(),
+        kind: DeviceKind::VideoFx,
+        enabled: true,
+        params: device_params(&description),
+        plugin: Some(PluginRef { format: PluginFormat::Ofx, id: info.id.clone(), path: info.path.clone(), state: None }),
+    })
+}
+
+struct Output {
+    requested: Option<u64>,
+    shown: Option<u64>,
+    since: Option<std::time::Instant>,
+    busy: bool,
+    texture: Option<TextureHandle>,
+    error: Option<String>,
+}
+
+pub struct Rack {
+    tx: Sender<Done>,
+    rx: Receiver<Done>,
+    outputs: HashMap<Uid, Output>,
+    waker: crate::plugin::Waker,
+    live: HashSet<Uid>,
+    updates: Vec<(Uid, u32, f64)>,
+    pub disabled: HashMap<Uid, Arc<HashSet<u32>>>,
+    states: HashMap<Uid, Arc<[u8]>>,
+}
+
+pub struct Frame<'a> {
+    pub track: Uid,
+    pub pixels: Arc<Vec<u8>>,
+    pub size: [usize; 2],
+    pub time: f64,
+    pub fps: f64,
+    pub chain: &'a [Stage],
+}
+
+impl Rack {
+    pub fn new(waker: crate::plugin::Waker) -> Self {
+        let (tx, rx) = channel();
+        Self { tx, rx, outputs: HashMap::new(), waker, live: HashSet::new(), updates: Vec::new(), disabled: HashMap::new(), states: HashMap::new() }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        for done in self.rx.try_iter().collect::<Vec<_>>() {
+            for (device, feedback) in &done.feedback {
+                self.updates.extend(feedback.values.iter().map(|(pid, v)| (*device, *pid, *v)));
+                if let Some(disabled) = &feedback.disabled {
+                    self.disabled.insert(*device, Arc::new(disabled.iter().copied().collect()));
+                }
+                if let Some(state) = &feedback.state {
+                    self.states.insert(*device, Arc::from(state.as_slice()));
+                }
+            }
+            let Some(out) = self.outputs.get_mut(&done.track) else { continue };
+            out.busy = false;
+            if done.key == u64::MAX {
+                continue;
+            }
+            match done.result {
+                Ok(pixels) => {
+                    let image = ColorImage::from_rgba_unmultiplied(done.size, &pixels);
+                    match &mut out.texture {
+                        Some(t) => t.set(image, TextureOptions::LINEAR),
+                        None => out.texture = Some(ctx.load_texture(format!("ofx:{}", done.track.0), image, TextureOptions::LINEAR)),
+                    }
+                    out.shown = Some(done.key);
+                    out.error = None;
+                }
+                Err(e) => {
+                    out.shown = Some(done.key);
+                    out.error = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn process(&mut self, ctx: &egui::Context, frame: Frame) -> (Option<TextureId>, Option<String>) {
+        self.poll(ctx);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (Arc::as_ptr(&frame.pixels) as usize).hash(&mut h);
+            frame.size.hash(&mut h);
+            for stage in frame.chain {
+                stage.device.hash(&mut h);
+                stage.id.hash(&mut h);
+                for (id, v) in &stage.values {
+                    id.hash(&mut h);
+                    v.to_bits().hash(&mut h);
+                }
+            }
+            h.finish() & (u64::MAX >> 1)
+        };
+        let out = self.outputs.entry(frame.track).or_insert(Output { requested: None, shown: None, since: None, busy: false, texture: None, error: None });
+        if out.requested != Some(key) && !out.busy {
+            out.requested = Some(key);
+            out.busy = true;
+            out.since = Some(std::time::Instant::now());
+            let reply = self.tx.clone();
+            let waker = self.waker.clone();
+            let (wtx, wrx) = channel::<Done>();
+            std::thread::spawn(move || {
+                if let Ok(done) = wrx.recv() {
+                    let _ = reply.send(done);
+                    waker();
+                }
+            });
+            let job = RenderJob {
+                track: frame.track,
+                key,
+                width: frame.size[0] as u32,
+                height: frame.size[1] as u32,
+                pixels: frame.pixels,
+                time: frame.time,
+                fps: frame.fps,
+                chain: frame.chain.to_vec(),
+                reply: wtx,
+            };
+            if worker().send(Job::Render(Box::new(job))).is_err() {
+                out.busy = false;
+                out.error = Some("OFX worker stopped".into());
+            }
+        }
+        if out.requested != out.shown || out.busy {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        (out.texture.as_ref().map(|t| t.id()), out.error.clone())
+    }
+
+    pub fn busy(&self, track: Uid) -> bool {
+        self.outputs.get(&track).is_some_and(|o| o.busy && o.since.is_some_and(|t| t.elapsed() > Duration::from_millis(300)))
+    }
+
+    pub fn apply(&mut self, project: &mut crate::model::Project) -> bool {
+        let mut changed = false;
+        for (device, pid, value) in self.updates.drain(..) {
+            let Some(d) = project.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|d| d.id == device) else { continue };
+            if let Some(p) = d.params.iter_mut().find(|p| p.id == pid) {
+                if p.labels.is_empty() {
+                    p.min = p.min.min(value as f32);
+                    p.max = p.max.max(value as f32);
+                }
+                let normalized = p.normalize(value as f32);
+                if (p.value - normalized).abs() > 1e-6 {
+                    p.value = normalized;
+                    changed = true;
+                }
+            }
+        }
+        for track in &mut project.tracks {
+            for d in &mut track.devices {
+                if let (Some(plugin), Some(state)) = (&mut d.plugin, self.states.get(&d.id))
+                    && plugin.state.as_ref() != Some(state)
+                {
+                    plugin.state = Some(state.clone());
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn retain(&mut self, project: &crate::model::Project) {
+        let live: HashSet<Uid> = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.devices)
+            .filter(|d| d.plugin.as_ref().is_some_and(|p| p.format == PluginFormat::Ofx))
+            .map(|d| d.id)
+            .collect();
+        if live == self.live {
+            return;
+        }
+        let tracks: HashSet<Uid> = project.tracks.iter().filter(|t| t.devices.iter().any(|d| live.contains(&d.id))).map(|t| t.id).collect();
+        self.outputs.retain(|t, _| tracks.contains(t));
+        self.disabled.retain(|d, _| live.contains(d));
+        self.states.retain(|d, _| live.contains(d));
+        self.live = live.clone();
+        let _ = worker().send(Job::Retain(live));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(name: &str) -> Option<PathBuf> {
+        let root = std::env::var_os("MMS_OFX_TEST").map(PathBuf::from)?;
+        Some(root.join(format!("{name}.ofx.bundle")))
+    }
+
+    #[test]
+    #[ignore]
+    fn spektrafilm_describes_and_renders() {
+        let Some(path) = bundle("spektrafilm") else { return };
+        let infos = scan(&path).unwrap();
+        assert!(!infos.is_empty(), "no plugins");
+        let info = &infos[0];
+        let d = describe(&path, &info.id).unwrap();
+        eprintln!("{} ({}) {} params", d.name, d.id, d.params.len());
+        for p in d.params.iter().take(12) {
+            eprintln!("  {} [{}..{}] = {} {:?}", p.name, p.min, p.max, p.default, p.labels);
+        }
+        let (w, h) = (64usize, 36usize);
+        let pixels: Vec<u8> = (0..w * h).flat_map(|i| [((i % w) * 4) as u8, ((i / w) * 7) as u8, 128, 255]).collect();
+        let (tx, rx) = channel();
+        let job = RenderJob {
+            track: Uid(1),
+            key: 1,
+            width: w as u32,
+            height: h as u32,
+            pixels: Arc::new(pixels.clone()),
+            time: 0.0,
+            fps: 25.0,
+            chain: vec![Stage { device: Uid(2), path: path.clone(), id: info.id.clone(), values: Vec::new(), state: None }],
+            reply: tx,
+        };
+        worker().send(Job::Render(Box::new(job))).unwrap();
+        let done = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        let out = done.result.unwrap();
+        assert_eq!(out.len(), pixels.len());
+        let diff: u64 = out.iter().zip(&pixels).map(|(a, b)| (*a as i64 - *b as i64).unsigned_abs()).sum();
+        eprintln!("mean change {}", diff as f64 / out.len() as f64);
+        assert!(out.iter().any(|v| *v != 0));
+    }
+}
+
+
+#[cfg(test)]
+mod parameters {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn edits_reach_a_running_instance() {
+        let Some(root) = std::env::var_os("MMS_OFX_TEST").map(PathBuf::from) else { return };
+        let path = root.join("spektrafilm.ofx.bundle");
+        let d = describe(&path, "org.spektrafilm").unwrap();
+        let set = |values: &mut Vec<(u32, f64)>, id: u32, v: f64| values.iter_mut().find(|x| x.0 == id).unwrap().1 = v;
+        let mut values: Vec<(u32, f64)> = device_params(&d).iter().map(|p| (p.id, p.denormalize(p.default) as f64)).collect();
+        let run = |values: &[(u32, f64)]| {
+            let (tx, rx) = channel();
+            let pixels: Vec<u8> = (0..160 * 90).flat_map(|_| [100u8, 120, 140, 255]).collect();
+            let job = RenderJob { track: Uid(5), key: 1, width: 160, height: 90, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Stage { device: Uid(500), path: path.clone(), id: d.id.clone(), values: values.to_vec(), state: None }], reply: tx };
+            worker().send(Job::Render(Box::new(job))).unwrap();
+            let done = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+            (done.result.unwrap()[..3].to_vec(), done.feedback)
+        };
+        let (stale, fb) = run(&values);
+        let before = run(&values).0;
+        assert_eq!(stale, before, "a stale request undid the plugin's own changes");
+        for (id, v) in fb.iter().flat_map(|f| f.1.values.clone()) {
+            set(&mut values, id, v);
+        }
+        assert_eq!(run(&values).0, before);
+        set(&mut values, 1708, 3.0);
+        let (after, fb) = run(&values);
+        assert_ne!(before, after, "exposure change had no effect");
+        assert!(fb.iter().flat_map(|f| f.1.values.clone()).all(|v| v.0 != 1708), "plugin reverted exposure");
+    }
+}

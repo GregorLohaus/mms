@@ -52,6 +52,8 @@ pub struct Renderer {
     idle_beat: f64,
     count_in: Option<(f64, f64)>,
     lap: u32,
+    chase: bool,
+    wrap_from: Option<f64>,
     live: Option<Live>,
     click: Click,
 }
@@ -218,6 +220,8 @@ impl Renderer {
             idle_beat: 0.0,
             count_in: None,
             lap: 0,
+            chase: false,
+            wrap_from: None,
             live: None,
             click: Click { t: 1.0, freq: 1000.0, active: false },
         }
@@ -370,6 +374,7 @@ impl Renderer {
                     } else {
                         self.playing = true;
                     }
+                    self.chase = true;
                 }
                 Command::Pause => {
                     self.playing = false;
@@ -389,6 +394,7 @@ impl Renderer {
                     self.beat = beat.max(0.0);
                     self.reset_all(false);
                     self.shared.seq.store(seq, Ordering::Release);
+                    self.chase = true;
                 }
                 Command::Snapshot(mut new) => {
                     for track in &mut new.tracks {
@@ -432,6 +438,8 @@ impl Renderer {
         let playing = self.playing;
         let (loop_start, loop_end) = self.snapshot.loop_range;
         let wrap = (self.snapshot.looping && loop_end > loop_start && ctx.beat < loop_end).then_some((loop_start, loop_end));
+        let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
+        let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
         for track in &mut self.snapshot.tracks {
             update_values(track, ctx.beat);
             track.state.block.clear();
@@ -465,6 +473,14 @@ impl Renderer {
                 }
             }
             self.notes_a.clear();
+            if chase {
+                let first = track.notes.partition_point(|(b, _)| *b < from);
+                for (_, note) in &track.notes[..first] {
+                    if note.end > from + 1e-6 {
+                        self.notes_a.push(NoteOn { beat: from, ..*note });
+                    }
+                }
+            }
             if playing {
                 let ahead = lookahead(track, wrap);
                 if ahead > 0.0 {
@@ -487,7 +503,7 @@ impl Renderer {
                     }
                     track.state.ahead = Some(real(to));
                 } else {
-                    gather(&track.notes, ctx.beat, end, 0.0, &mut self.notes_a);
+                    gather(&track.notes, from.min(ctx.beat), end, 0.0, &mut self.notes_a);
                     track.state.ahead = None;
                 }
             } else {
@@ -572,6 +588,8 @@ impl Renderer {
             self.beat = end;
             if self.snapshot.looping && loop_end > loop_start && before < loop_end && self.beat >= loop_end {
                 self.beat = loop_start + (self.beat - loop_end);
+                self.wrap_from = Some(loop_start);
+                self.chase = true;
                 self.lap += 1;
                 self.shared.lap.store(self.lap, Ordering::Release);
                 self.release_clips();

@@ -53,6 +53,7 @@ open-clip <clip>
 set-media <clip> <path>
 tab clip|devices|automation|history
 automation <track>
+render <path.mp4|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
 add-track [name]
 plugins
@@ -66,7 +67,9 @@ set-param <device> <param index> <0..1>
 undo | redo
 settings | show-settings [off]
 settings-root add|remove <path>
-settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize <value>
+settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+show-render [off]
+plugin-folders | plugin-folder add|remove <path>
 browse [dir]
 preview-file <path> | preview-stop [close]
 import-file <track|new> <beat> <path>
@@ -426,6 +429,25 @@ impl App {
                 self.session.show_detail = true;
                 ok("")
             }
+            "render" => {
+                let path = PathBuf::from(args.get(1).ok_or("expected an output path")?);
+                if args.iter().any(|a| a == "loop") {
+                    self.project.settings.render_loop = true;
+                } else if args.iter().any(|a| a == "song") {
+                    self.project.settings.render_loop = false;
+                }
+                let target = self.begin_render(path)?;
+                ok(target.display().to_string())
+            }
+            "render-status" => match (&self.render, &self.session.render_status) {
+                (Some(job), Some((p, stage))) => ok(format!("rendering {} {:.0}% {stage}", job.path.display(), p * 100.0)),
+                (None, Some((_, stage))) => ok(format!("preparing {stage}")),
+                _ => ok(format!("idle {}", self.session.status.as_ref().map_or("", |s| s.0.as_str()))),
+            },
+            "render-cancel" => {
+                self.session.render_cancel = true;
+                ok("")
+            }
             "automation" => {
                 let t = self.track_index(args, 1)?;
                 let track = &self.project.tracks[t];
@@ -593,8 +615,29 @@ impl App {
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
                     Some("input-quantize") => s.input_quantize = value == "true" || value == "on",
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize".into()),
+                    Some("render-format") => s.render_format = crate::render::Format::from_key(value).ok_or("expected mp4|wav|mp3|flac")?.ext().into(),
+                    Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
+                    Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
+                    Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
+                ok("")
+            }
+            "plugin-folders" => ok(self.session.plugin_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")),
+            "plugin-folder" => {
+                let path = PathBuf::from(args.get(2).ok_or("expected add|remove <path>")?);
+                match args.get(1).map(String::as_str) {
+                    Some("add") if !self.session.plugin_paths.contains(&path) => self.session.plugin_paths.push(path),
+                    Some("add") => {}
+                    Some("remove") => self.session.plugin_paths.retain(|p| *p != path),
+                    _ => return Err("expected add|remove <path>".into()),
+                }
+                crate::plugin::scan::save_extra_paths(&self.session.plugin_paths)?;
+                self.session.rescan_plugins = true;
+                ok("")
+            }
+            "show-render" => {
+                self.session.show_render = args.get(1).map(String::as_str) != Some("off");
                 ok("")
             }
             "show-settings" => {
@@ -716,12 +759,9 @@ impl App {
                         beats.join(" ")
                     )));
                 }
-                let duration = self.video.audio(&path).ok_or("still decoding")?.duration();
+                let spb = 60.0 / self.project.tempo;
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
-                let offset = clip.offset;
-                let (crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = &mut clip.content else { unreachable!() };
-                let end = m.warp_to_beats(&grid.beats, grid.downbeat(bpb as usize), grid.bpm, bpb, duration);
-                clip.length = (end - offset).max(1.0 / 32.0);
+                clip.retime(spb, |m, origin| m.warp_to_beats(&grid.beats, Some(grid.downbeat(bpb as usize)), grid.bpm, bpb, origin));
                 self.session.action_label = Some("Warp to Grid".into());
                 ok(format!("{:.2} BPM", grid.bpm))
             }
@@ -749,8 +789,8 @@ impl App {
                 let t = self.video.transients(&path).ok_or("still analysing")?;
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
                 let end = clip.offset + clip.length;
-                let (crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = &mut clip.content else { unreachable!() };
-                let n = m.quantize(&t, end, grid, strength, spb);
+                let mut n = 0;
+                clip.retime(spb, |m, origin| n = m.quantize(&t, end, grid, strength, spb, origin));
                 self.session.action_label = Some("Quantize Audio".into());
                 ok(format!("{n} markers"))
             }

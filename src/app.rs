@@ -32,6 +32,10 @@ pub struct App {
     video: crate::media_cache::MediaCache,
     browser: crate::ui::browser::Browser,
     exports: Vec<crate::export::Job>,
+    render: Option<crate::render::Job>,
+    render_pending: Option<crate::render::Spec>,
+    clip_renders: Vec<crate::render::ClipRender>,
+    waker: crate::plugin::Waker,
     control: Option<Server>,
     screenshots: Vec<(PathBuf, std::sync::mpsc::Sender<String>)>,
     input_queue: std::collections::VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
@@ -83,6 +87,10 @@ impl App {
             video: crate::media_cache::MediaCache::new(waker.clone()),
             browser: Default::default(),
             exports: Vec::new(),
+            render: None,
+            render_pending: None,
+            clip_renders: Vec::new(),
+            waker: waker.clone(),
             control: Server::start(waker)
                 .inspect_err(|e| eprintln!("control socket disabled: {e}"))
                 .ok(),
@@ -326,9 +334,122 @@ impl App {
         }
     }
 
+    pub(crate) fn render_spec(&self, path: PathBuf) -> Result<crate::render::Spec, String> {
+        let s = &self.project.settings;
+        let format = crate::render::Format::from_path(&path)
+            .or_else(|| crate::render::Format::from_key(&s.render_format))
+            .ok_or("unknown render format")?;
+        let path = if crate::render::Format::from_path(&path).is_some() { path } else { path.with_extension(format.ext()) };
+        let (start, end) = if s.render_loop { self.project.loop_range } else { (0.0, self.project.end_beat()) };
+        if end <= start {
+            return Err("Nothing to render: the song is empty".into());
+        }
+        let height = s.render_height.clamp(144, 4320) & !1;
+        Ok(crate::render::Spec {
+            path,
+            format,
+            start,
+            end,
+            tail: s.render_tail.clamp(0.0, 30.0) as f64,
+            width: ((height as f64 * 16.0 / 9.0).round() as u32) & !1,
+            height,
+            fps: s.render_fps.clamp(1, 120),
+            crf: s.video_quality.clamp(0, 51),
+        })
+    }
+
+    pub(crate) fn begin_render(&mut self, path: PathBuf) -> Result<PathBuf, String> {
+        if self.render.is_some() || self.render_pending.is_some() {
+            return Err("A render is already running".into());
+        }
+        let spec = self.render_spec(path)?;
+        let target = spec.path.clone();
+        self.render_pending = Some(spec);
+        Ok(target)
+    }
+
+    fn run_render(&mut self, ctx: &egui::Context) {
+        if let Some(path) = self.session.render_request.take()
+            && let Err(e) = self.begin_render(path)
+        {
+            self.session.status = Some((format!("Render failed: {e}"), std::time::Instant::now()));
+        }
+        if std::mem::take(&mut self.session.render_cancel) {
+            if let Some(job) = &self.render {
+                job.cancel();
+            }
+            if self.render_pending.take().is_some() {
+                self.session.status = Some(("Render cancelled".into(), std::time::Instant::now()));
+            }
+        }
+        if self.render_pending.is_some() {
+            let waiting = crate::render::decoding(&self.project, &mut self.video);
+            if waiting > 0 {
+                self.session.render_status = Some((0.0, format!("Decoding {waiting} media file{}", if waiting == 1 { "" } else { "s" })));
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
+            let spec = self.render_pending.take().unwrap();
+            match crate::render::start(spec, &self.project, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
+                Ok(job) => self.render = Some(job),
+                Err(e) => self.session.status = Some((format!("Render failed: {e}"), std::time::Instant::now())),
+            }
+        }
+        let Some(job) = &mut self.render else {
+            self.session.render_status = None;
+            return;
+        };
+        match job.poll() {
+            None => {
+                self.session.render_status = Some((job.progress(), job.stage()));
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Some(result) => {
+                let message = match result {
+                    Ok(path) => {
+                        if let Some(dir) = path.parent() {
+                            self.browser.refresh(Some(dir));
+                        }
+                        format!("Rendered {}", path.display())
+                    }
+                    Err(e) => format!("Render failed: {e}"),
+                };
+                self.session.status = Some((message, std::time::Instant::now()));
+                self.session.render_status = None;
+                self.render = None;
+            }
+        }
+    }
+
     fn run_exports(&mut self) {
         for (ids, dir) in std::mem::take(&mut self.session.export_requests) {
             for id in ids {
+                if crate::render::clip_has_effects(&self.project, id)
+                    && let Some(clip) = self.project.clip(id)
+                    && let crate::model::ClipContent::Video(media) = &clip.content
+                {
+                    let info = media.path.as_deref().and_then(|p| self.video.info_blocking(p));
+                    let (w, h, fps) = info.map_or((1920, 1080, 30.0), |i| (i.width, i.height, i.fps));
+                    let spec = crate::render::Spec {
+                        path: crate::export::unique_path(&dir, &clip.name, "mp4"),
+                        format: crate::render::Format::Mp4,
+                        start: clip.start,
+                        end: clip.end(),
+                        tail: 0.0,
+                        width: w.max(2) & !1,
+                        height: h.max(2) & !1,
+                        fps: fps.round().clamp(1.0, 120.0) as u32,
+                        crf: self.project.settings.video_quality,
+                    };
+                    let name = spec.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.session.status = Some((format!("Rendering {name} with effects…"), std::time::Instant::now()));
+                    self.clip_renders.push(crate::render::ClipRender {
+                        pending: Some((spec, crate::render::clip_project(&self.project, id))),
+                        job: None,
+                        dir: dir.clone(),
+                    });
+                    continue;
+                }
                 match crate::export::export_clip(&self.project, id, &dir) {
                     Ok(crate::export::Export::Done(path)) => {
                         self.browser.refresh(Some(&dir));
@@ -343,6 +464,39 @@ impl App {
                 }
             }
         }
+        let mut renders = std::mem::take(&mut self.clip_renders);
+        renders.retain_mut(|crate::render::ClipRender { pending, job, dir }| {
+            if let Some((spec, project)) = pending.take() {
+                if crate::render::decoding(&project, &mut self.video) > 0 {
+                    *pending = Some((spec, project));
+                    return true;
+                }
+                match crate::render::start(spec, &project, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
+                    Ok(started) => *job = Some(started),
+                    Err(e) => {
+                        self.session.status = Some((format!("Export failed: {e}"), std::time::Instant::now()));
+                        return false;
+                    }
+                }
+            }
+            let Some(running) = job else { return false };
+            match running.poll() {
+                None => true,
+                Some(result) => {
+                    self.browser.refresh(Some(dir));
+                    self.browser.expand(dir);
+                    self.session.status = Some((
+                        match result {
+                            Ok(path) => format!("Exported {}", path.display()),
+                            Err(e) => format!("Export failed: {e}"),
+                        },
+                        std::time::Instant::now(),
+                    ));
+                    false
+                }
+            }
+        });
+        self.clip_renders = renders;
         let mut finished = Vec::new();
         self.exports.retain(|job| match job.poll() {
             Some(result) => {
@@ -383,12 +537,10 @@ impl App {
                 }
                 Some(Some(g)) => g,
             };
-            let Some(duration) = self.video.audio(&path).map(|b| b.duration()) else { continue };
             let bpb = self.project.beats_per_bar;
+            let spb = 60.0 / self.project.tempo;
             let Some(clip) = self.project.clip_mut(id) else { continue };
-            let crate::model::ClipContent::Audio(m) = &mut clip.content else { continue };
-            let end = m.warp_to_beats(&grid.beats, grid.downbeat(bpb as usize), grid.bpm, bpb, duration);
-            clip.length = (end - clip.offset).max(1.0 / 32.0);
+            clip.retime(spb, |m, origin| m.warp_to_beats(&grid.beats, Some(grid.downbeat(bpb as usize)), grid.bpm, bpb, origin));
             self.session.action_label = Some(format!("Auto-warp ({:.1} BPM)", grid.bpm));
             self.session.status = Some((format!("Warped {} from {:.1} BPM", clip.name, grid.bpm), std::time::Instant::now()));
         }
@@ -522,9 +674,7 @@ impl App {
         };
         let before = self.session.selection.clone();
         let Some(rec) = crate::recorder::Recorder::start(&mut self.project, track, options) else { return };
-        if rec.comp {
-            self.audio.silent = Some(rec.clip);
-        }
+        self.audio.silent = Some((rec.clip, std::sync::Arc::new(rec.kept_notes())));
         self.project.settle(&[rec.clip]);
         self.session.selection.select_clip(rec.clip, false);
         self.session.open_clip(&self.project, rec.clip);
@@ -548,6 +698,7 @@ impl App {
         }
         self.video.poll_audio();
         self.audio.sync(&self.project, transport.looping, &mut self.video);
+        self.video.ofx.retain(&self.project);
         if self.audio.is_running() {
             if transport.playing
                 && let Some(beat) = self.audio.playhead()
@@ -611,6 +762,9 @@ impl App {
         if play {
             self.session.transport.toggle();
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
+            self.session.show_render = true;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
             self.session.transport.toggle_record();
         }
@@ -643,6 +797,7 @@ impl eframe::App for App {
         self.serve_control(ctx);
         self.global_keys(ctx);
         self.sync_recording();
+        let name = self.display_name();
 
         let Self {
             project,
@@ -677,6 +832,7 @@ impl eframe::App for App {
         }
 
         crate::ui::settings::show(ctx, project, session);
+        crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
         if session.show_preview {
             egui::SidePanel::right("preview")
@@ -755,6 +911,12 @@ impl eframe::App for App {
             *placed = project.placement();
         }
         session.selection.prune(project);
+        if video.ofx.apply(project) && session.action_label.is_none() {
+            session.action_label = Some("Plugin Update".into());
+        }
+        if session.plugin_disabled != video.ofx.disabled {
+            session.plugin_disabled = video.ofx.disabled.clone();
+        }
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);
@@ -763,6 +925,7 @@ impl eframe::App for App {
         }
         self.file_ui(ctx);
         self.run_exports();
+        self.run_render(ctx);
         self.auto_warp();
         self.sync_preview();
         self.sync_plugins(ctx);

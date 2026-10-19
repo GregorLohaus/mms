@@ -8,14 +8,14 @@ use crate::media_cache::{Flow, MediaCache, Peaks};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, PictureMode, Project, Track, Uid};
 use crate::session::{PreviewCommand, Session};
 
-struct Look {
-    x: f32,
-    y: f32,
-    scale: f32,
-    rotation: f32,
-    opacity: f32,
-    brightness: f32,
-    saturation: f32,
+pub struct Look {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub rotation: f32,
+    pub opacity: f32,
+    pub brightness: f32,
+    pub saturation: f32,
 }
 
 fn device_value(track: &Track, device: &str, param: &str, beat: f64, fallback: f32) -> f32 {
@@ -32,7 +32,7 @@ fn device_value(track: &Track, device: &str, param: &str, beat: f64, fallback: f
     p.denormalize(v)
 }
 
-fn look(track: &Track, beat: f64) -> Look {
+pub fn look(track: &Track, beat: f64) -> Look {
     Look {
         x: device_value(track, "Transform", "X", beat, 0.0) / 100.0,
         y: device_value(track, "Transform", "Y", beat, 0.0) / 100.0,
@@ -77,6 +77,27 @@ fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4
     painter.add(Shape::mesh(mesh));
 }
 
+pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
+    track
+        .devices
+        .iter()
+        .filter(|d| d.enabled)
+        .filter_map(|d| {
+            let plugin = d.plugin.as_ref().filter(|p| p.format == crate::model::PluginFormat::Ofx)?;
+            let values = d
+                .params
+                .iter()
+                .enumerate()
+                .map(|(index, p)| {
+                    let v = track.automated_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
+                    (p.id, p.denormalize(v) as f64)
+                })
+                .collect();
+            Some(crate::ofx::Stage { device: d.id, path: plugin.path.clone(), id: plugin.id.clone(), values, state: plugin.state.clone() })
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache) {
     let ClipContent::Video(media) = &clip.content else { return };
@@ -92,10 +113,24 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
         },
         _ => video.frame(ui.ctx(), p, local),
     });
+    let stages = ofx_stages(track, beat);
     match frame {
         Some(frame) => {
             let corners = quad(canvas, frame.aspect, &look);
+            let processed = (!stages.is_empty()).then(|| {
+                video.ofx.process(
+                    ui.ctx(),
+                    crate::ofx::Frame { track: track.id, pixels: frame.pixels.clone(), size: frame.size, time: (local * frame.fps).floor(), fps: frame.fps, chain: &stages },
+                )
+            });
+            if let Some((_, Some(error))) = &processed {
+                let at = Rect::from_points(&corners).center_bottom() - vec2(0.0, 14.0);
+                painter.text(at, Align2::CENTER_CENTER, error, FontId::proportional(11.0), theme::ARM);
+            }
             match media.picture {
+                _ if processed.as_ref().is_some_and(|p| p.0.is_some()) => {
+                    textured(painter, processed.and_then(|p| p.0).unwrap(), corners, tint(&look));
+                }
                 PictureMode::Hold => textured(painter, frame.nearest(), corners, tint(&look)),
                 PictureMode::Blend | PictureMode::Flow => {
                     textured(painter, frame.older, corners, tint(&look));
@@ -111,6 +146,11 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
             if look.saturation < 0.99 {
                 let gray = Color32::from_gray(128).gamma_multiply((1.0 - look.saturation).clamp(0.0, 1.0) * 0.6 * look.opacity);
                 painter.add(Shape::convex_polygon(corners.to_vec(), gray, Stroke::NONE));
+            }
+            if video.ofx.busy(track.id) {
+                let at = Rect::from_points(&corners).left_top() + vec2(8.0, 8.0);
+                painter.text(at, Align2::LEFT_TOP, "Rendering…", FontId::proportional(11.0), Color32::from_white_alpha(200));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
         None => {

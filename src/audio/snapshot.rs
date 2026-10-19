@@ -95,13 +95,19 @@ impl Snapshot {
     }
 }
 
-fn notes(track: &Track, silent: Option<Uid>) -> Vec<(f64, NoteOn)> {
+pub type Silent = Option<(Uid, std::sync::Arc<HashSet<u32>>)>;
+
+fn notes(track: &Track, silent: &Silent) -> Vec<(f64, NoteOn)> {
     let mut events = Vec::new();
-    for clip in track.clips.iter().filter(|c| !c.muted && Some(c.id) != silent) {
+    for clip in track.clips.iter().filter(|c| !c.muted) {
         let ClipContent::Midi(midi) = &clip.content else { continue };
+        let keep = |id: u32| match silent {
+            Some((clip_id, kept)) if *clip_id == clip.id => kept.contains(&id),
+            _ => true,
+        };
         for piece in clip.pieces() {
             let span = piece.end - piece.start;
-            for note in &midi.notes {
+            for note in midi.notes.iter().filter(|n| keep(n.id)) {
                 let rel = note.start - piece.content;
                 if rel < 0.0 || rel >= span {
                     continue;
@@ -133,7 +139,7 @@ struct Builder<'a> {
     media: Option<&'a mut MediaCache>,
     previous_regions: HashSet<RegionKey>,
     regions: &'a mut HashSet<RegionKey>,
-    silent: Option<Uid>,
+    silent: Silent,
 }
 
 fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
@@ -198,7 +204,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         .filter_map(|d| {
             let processor = if b.previous.contains(&d.id) {
                 None
-            } else if d.plugin.is_some() {
+            } else if d.plugin.as_ref().is_some_and(|p| p.format != crate::model::PluginFormat::Ofx) {
                 Some(Processor::Plugin(b.plugins.as_mut()?.processor(d, b.sample_rate)?))
             } else {
                 Some(dsp::create(&d.name, b.sample_rate)?)
@@ -219,7 +225,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
     TrackSnapshot {
         id: track.id,
         regions: if with_notes { regions(track, b) } else { Vec::new() },
-        notes: if with_notes { notes(track, b.silent) } else { Vec::new() },
+        notes: if with_notes { notes(track, &b.silent) } else { Vec::new() },
         devices,
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
@@ -232,7 +238,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
 pub fn build(
     project: &Project,
     looping: bool,
-    silent: Option<Uid>,
+    silent: Silent,
     sample_rate: f32,
     known: &mut HashSet<Uid>,
     plugins: Option<&mut PluginHost>,

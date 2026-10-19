@@ -136,21 +136,66 @@ pub fn decode(path: &Path, rate: u32) -> Result<AudioBuffer, String> {
     Ok(AudioBuffer::new(rate, left, right))
 }
 
-pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
-    const N: usize = 1024;
-    const HOP: usize = 256;
-    let len = buffer.len();
-    if len < N * 2 {
-        return Vec::new();
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Band {
+    #[default]
+    Full,
+    Low,
+    Mid,
+    High,
+}
+
+impl Band {
+    pub const ALL: [Band; 4] = [Band::Full, Band::Low, Band::Mid, Band::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Band::Full => "Full",
+            Band::Low => "Low (kick)",
+            Band::Mid => "Mid (snare)",
+            Band::High => "High (hats)",
+        }
     }
-    let fft = FftPlanner::<f32>::new().plan_fft_forward(N);
-    let window: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect();
-    let mut prev = vec![0f32; N / 2];
-    let mut flux = Vec::new();
+
+    fn range(self) -> (f32, f32) {
+        match self {
+            Band::Full => (0.0, f32::MAX),
+            Band::Low => (30.0, 150.0),
+            Band::Mid => (150.0, 2000.0),
+            Band::High => (2000.0, f32::MAX),
+        }
+    }
+}
+
+pub struct OnsetCurves {
+    rate: u32,
+    flux: [Vec<f32>; 4],
+}
+
+const ONSET_N: usize = 1024;
+const ONSET_HOP: usize = 256;
+
+pub fn onset_curves(buffer: &AudioBuffer) -> OnsetCurves {
+    let len = buffer.len();
+    let mut flux: [Vec<f32>; 4] = Default::default();
+    if len < ONSET_N * 2 {
+        return OnsetCurves { rate: buffer.rate, flux };
+    }
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(ONSET_N);
+    let window: Vec<f32> = (0..ONSET_N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / ONSET_N as f32).cos()).collect();
+    let hz = buffer.rate as f32 / ONSET_N as f32;
+    let bands: Vec<(usize, usize)> = Band::ALL
+        .iter()
+        .map(|b| {
+            let (lo, hi) = b.range();
+            ((lo / hz).floor() as usize, ((hi / hz).ceil() as usize).min(ONSET_N / 2))
+        })
+        .collect();
+    let mut prev = vec![0f32; ONSET_N / 2];
     let mut energies = Vec::new();
-    let mut frame = vec![Complex::new(0f32, 0f32); N];
+    let mut frame = vec![Complex::new(0f32, 0f32); ONSET_N];
     let mut start = 0;
-    while start + N <= len {
+    while start + ONSET_N <= len {
         let mut energy = 0f32;
         for (i, c) in frame.iter_mut().enumerate() {
             let x = buffer.sample(start + i);
@@ -158,30 +203,40 @@ pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
             *c = Complex::new(x * window[i], 0.0);
         }
         fft.process(&mut frame);
-        let mut f = 0f32;
+        let mut rise = vec![0f32; ONSET_N / 2];
         for (bin, p) in prev.iter_mut().enumerate() {
             let mag = (1.0 + 10.0 * frame[bin].norm()).ln();
-            f += (mag - *p).max(0.0);
+            rise[bin] = (mag - *p).max(0.0);
             *p = mag;
         }
-        flux.push(f);
+        for (k, (lo, hi)) in bands.iter().enumerate() {
+            flux[k].push(rise[*lo..(*hi).max(*lo)].iter().sum());
+        }
         energies.push(energy);
-        start += HOP;
+        start += ONSET_HOP;
     }
     let loudest = energies.iter().copied().fold(0f32, f32::max);
-    for (f, e) in flux.iter_mut().zip(&energies) {
-        if *e < loudest * 1e-4 {
-            *f = 0.0;
+    for curve in &mut flux {
+        for (f, e) in curve.iter_mut().zip(&energies) {
+            if *e < loudest * 1e-4 {
+                *f = 0.0;
+            }
+        }
+        let peak = curve.iter().copied().fold(0f32, f32::max);
+        if peak > 0.0 {
+            for f in curve.iter_mut() {
+                *f /= peak;
+            }
         }
     }
-    let peak = flux.iter().copied().fold(0f32, f32::max);
-    if peak <= 0.0 {
-        return Vec::new();
-    }
-    for f in &mut flux {
-        *f /= peak;
-    }
-    let min_gap = (0.05 * buffer.rate as f64 / HOP as f64).ceil() as usize;
+    OnsetCurves { rate: buffer.rate, flux }
+}
+
+pub fn pick_onsets(curves: &OnsetCurves, buffer: &AudioBuffer, band: Band, sensitivity: f32, min_gap: f64) -> Vec<f64> {
+    let flux = &curves.flux[Band::ALL.iter().position(|b| *b == band).unwrap_or(0)];
+    let len = buffer.len();
+    let strictness = 1.0 - sensitivity.clamp(0.0, 1.0);
+    let min_gap = (min_gap * curves.rate as f64 / ONSET_HOP as f64).ceil().max(1.0) as usize;
     let mut onsets: Vec<usize> = Vec::new();
     for i in 1..flux.len().saturating_sub(1) {
         let lo = i.saturating_sub(10);
@@ -190,8 +245,8 @@ pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
         local.sort_by(f32::total_cmp);
         let median = local[local.len() / 2];
         let mean = flux[lo..hi].iter().sum::<f32>() / (hi - lo) as f32;
-        let threshold = median + 0.6 * mean + 0.05;
-        let is_peak = flux[i] >= flux[i - 1] && flux[i] > flux[i + 1] && flux[i] > threshold;
+        let threshold = median + 1.2 * strictness * mean + 0.1 * strictness;
+        let is_peak = flux[i] >= flux[i - 1] && flux[i] > flux[i + 1] && flux[i] > threshold && flux[i] > 0.0;
         if is_peak && onsets.last().is_none_or(|&last| i - last >= min_gap) {
             onsets.push(i);
         }
@@ -200,9 +255,9 @@ pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
     onsets
         .into_iter()
         .map(|i| {
-            let center = i * HOP + N / 2;
-            let from = center.saturating_sub(N);
-            let to = (center + N / 2).min(len);
+            let center = i * ONSET_HOP + ONSET_N / 2;
+            let from = center.saturating_sub(ONSET_N);
+            let to = (center + ONSET_N / 2).min(len);
             let step = 32;
             let mut best = center;
             let mut best_rise = f32::MIN;
@@ -218,6 +273,10 @@ pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
             best as f64 / buffer.rate as f64
         })
         .collect()
+}
+
+pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
+    pick_onsets(&onset_curves(buffer), buffer, Band::Full, 0.5, 0.05)
 }
 
 #[cfg(test)]

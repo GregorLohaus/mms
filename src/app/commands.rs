@@ -43,7 +43,7 @@ const HELP: &str = "\
 ping
 help
 state
-play | pause | stop | seek <beat> | tempo <bpm> | loop on|off [start end]
+play | pause | stop | seek <beat> | tempo <bpm> | scale <root> <scale>|none | swing <percent> | time-signature <beats> | loop on|off [start end]
 view arrange|mix
 panel inspector|detail|preview on|off
 clips
@@ -52,6 +52,7 @@ select-clips <clip>...
 open-clip <clip>
 set-media <clip> <path>
 tab clip|devices|automation|history
+automation <track>
 select <track>
 add-track [name]
 plugins
@@ -77,6 +78,8 @@ beatgrid <clip> | warp-grid <clip>
 record [on|off] | midi-inputs | midi-input <name> on|off
 midi-send on <pitch> [vel 1-127] | off <pitch> | cc <n> <value> | bend <0-16383>
 takes <clip> | comp <clip> <take> <start> <end>
+sections | section-add <beat> | section-remove <start> | section-move <from> <to> | section-set <beat> scale|swing|time-signature <value>
+clip-loop <clip> [<start> <end> | off]
 quantize <clip> [strength 0..1]
 marker-move <clip> <marker> <beat>
 snap Off|1 Bar|1/2|1/4|1/8|1/16|1/32
@@ -92,7 +95,8 @@ new | open <path> | save [path]
 screenshot <path.png>
 move <x> <y>
 click <x> <y> [right] [double] [shift|ctrl|alt]
-drag <x1> <y1> <x2> <y2> [steps] [shift|ctrl|alt]
+drag <x1> <y1> <x2> <y2> [steps] [middle] [shift|ctrl|alt]
+scroll <x> <y> <dx> <dy> [shift|ctrl|alt]
 key <name> [shift|ctrl|alt]
 quit";
 
@@ -138,7 +142,7 @@ impl App {
         let (a, b) = self.project.loop_range;
         let _ = writeln!(
             out,
-            "transport playing={} recording={} counting={} playhead={:.3} tempo={} loop={} {}..{}",
+            "transport playing={} recording={} counting={} playhead={:.3} tempo={} loop={} {}..{} meter={}",
             t.playing,
             t.recording,
             t.counting,
@@ -146,7 +150,8 @@ impl App {
             self.project.tempo,
             if t.looping { "on" } else { "off" },
             a,
-            b
+            b,
+            describe_meter(&self.project.meter_at(t.playhead))
         );
         let _ = writeln!(
             out,
@@ -295,6 +300,23 @@ impl App {
                 }
                 ok("")
             }
+            "clip-loop" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let clip = self.project.clip_mut(id).ok_or("no such clip")?;
+                clip.loop_region = match args.get(2).map(String::as_str) {
+                    Some("off") => None,
+                    Some(_) => {
+                        let (a, b): (f64, f64) = (arg(args, 2, "start")?, arg(args, 3, "end")?);
+                        if b <= a {
+                            return Err("loop end must be after start".into());
+                        }
+                        Some((a, b))
+                    }
+                    None => return Ok(ok(clip.loop_region.map_or("off".into(), |(a, b)| format!("{a} {b}")))),
+                };
+                self.session.action_label = Some("Clip Loop".into());
+                ok("")
+            }
             "takes" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let Some(crate::model::ClipContent::Midi(m)) = self.project.clip(id).map(|c| &c.content) else {
@@ -339,6 +361,48 @@ impl App {
                 }
                 ok("")
             }
+            "scale" | "swing" | "time-signature" => {
+                let at = self.session.transport.playhead;
+                let mut meter = self.project.meter_at(at);
+                set_meter(&mut meter, &args[0], &args[1..])?;
+                self.project.set_meter_at(at, meter);
+                ok("")
+            }
+            "sections" => ok(self.project.meters().iter().map(describe_meter).collect::<Vec<_>>().join("\n")),
+            "section-add" => match self.project.add_section(arg(args, 1, "beat")?) {
+                Some(start) => {
+                    self.session.action_label = Some("Add Section".into());
+                    ok(start.to_string())
+                }
+                None => return Err("a section already starts there".into()),
+            },
+            "section-remove" => {
+                let start: f64 = arg(args, 1, "start")?;
+                if !self.project.sections.iter().any(|s| s.start == start) {
+                    return Err("no section starts there".into());
+                }
+                self.project.remove_section(start);
+                self.session.action_label = Some("Remove Section".into());
+                ok("")
+            }
+            "section-move" => {
+                let from: f64 = arg(args, 1, "from")?;
+                let moved = self.project.move_section(from, arg(args, 2, "to")?);
+                if moved == from {
+                    return Err("cannot move there".into());
+                }
+                self.session.action_label = Some("Move Section".into());
+                ok("")
+            }
+            "section-set" => {
+                let at: f64 = arg(args, 1, "beat")?;
+                let mut meter = self.project.meter_at(at);
+                let key = args.get(2).ok_or("expected scale|swing|time-signature")?;
+                set_meter(&mut meter, key, &args[3..])?;
+                self.project.set_meter_at(at, meter);
+                self.session.action_label = Some("Edit Section".into());
+                ok("")
+            }
             "tempo" => {
                 self.project.tempo = arg::<f64>(args, 1, "bpm")?.clamp(20.0, 400.0);
                 ok("")
@@ -362,6 +426,18 @@ impl App {
                 self.session.show_detail = true;
                 ok("")
             }
+            "automation" => {
+                let t = self.track_index(args, 1)?;
+                let track = &self.project.tracks[t];
+                let mut out = String::new();
+                for (i, lane) in track.automation.iter().enumerate() {
+                    let _ = writeln!(out, "lane {i} {}", track.param_label(lane.target));
+                    for (j, p) in lane.points.iter().enumerate() {
+                        let _ = writeln!(out, "  {j} beat={:.3} value={:.3} shape={} tension={:.2}", p.beat, p.value, p.shape.key(), p.tension);
+                    }
+                }
+                ok(out.trim_end().to_string())
+            }
             "select" => {
                 let t = self.track_index(args, 1)?;
                 self.session.selection.track = Some(self.project.tracks[t].id);
@@ -379,13 +455,14 @@ impl App {
                         };
                         let _ = writeln!(
                             out,
-                            "{} track={t} {} \"{}\" start={} length={} offset={} {media}",
+                            "{} track={t} {} \"{}\" start={} length={} offset={}{} {media}",
                             c.id.0,
                             c.kind().label(),
                             c.name,
                             c.start,
                             c.length,
-                            c.offset
+                            c.offset,
+                            c.loop_region.map_or(String::new(), |(a, b)| format!(" loop={a}..{b}"))
                         );
                     }
                 }
@@ -818,16 +895,24 @@ impl App {
                 let b = egui::pos2(arg(args, 3, "x2")?, arg(args, 4, "y2")?);
                 let steps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(12).max(1);
                 let m = modifiers(&args[5..]);
+                let button = if args[5..].iter().any(|a| a == "middle") { egui::PointerButton::Middle } else { egui::PointerButton::Primary };
                 let mut batches = vec![
                     (m, vec![egui::Event::PointerMoved(a)]),
-                    (m, vec![pointer(a, egui::PointerButton::Primary, true, m)]),
+                    (m, vec![pointer(a, button, true, m)]),
                 ];
                 for i in 1..=steps {
                     batches.push((m, vec![egui::Event::PointerMoved(a.lerp(b, i as f32 / steps as f32))]));
                 }
-                batches.push((m, vec![pointer(b, egui::PointerButton::Primary, false, m)]));
+                batches.push((m, vec![pointer(b, button, false, m)]));
                 batches.push((m, Vec::new()));
                 Reply::Input(batches)
+            }
+            "scroll" => {
+                let p = egui::pos2(arg(args, 1, "x")?, arg(args, 2, "y")?);
+                let delta = egui::vec2(arg(args, 3, "dx")?, arg(args, 4, "dy")?);
+                let m = modifiers(&args[5..]);
+                let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: m };
+                Reply::Input(vec![(m, vec![egui::Event::PointerMoved(p)]), (m, vec![wheel]), (m, Vec::new()), (m, Vec::new()), (m, Vec::new())])
             }
             "key" => {
                 let name = args.get(1).ok_or("missing key")?;
@@ -927,4 +1012,30 @@ impl App {
             other => return Err(format!("unknown command {other} (try help)")),
         })
     }
+}
+
+fn describe_meter(m: &crate::model::Section) -> String {
+    format!(
+        "start={} {}/4 swing={:.0}% scale={}",
+        m.start,
+        m.beats_per_bar,
+        m.swing * 100.0,
+        m.scale.map_or("none".into(), |s| format!("{}:{}", crate::model::NOTE_NAMES[s.root as usize], s.kind.key()))
+    )
+}
+
+fn set_meter(meter: &mut crate::model::Section, key: &str, values: &[String]) -> Result<(), String> {
+    let text = values.join(" ");
+    match key {
+        "scale" => {
+            meter.scale = match text.as_str() {
+                "" | "none" | "off" => None,
+                _ => Some(crate::model::Scale::parse(&text).ok_or("expected <root> <scale>, e.g. A minor, or none")?),
+            }
+        }
+        "swing" => meter.swing = (text.trim_end_matches('%').parse::<f64>().map_err(|_| "expected swing percent")? / 100.0).clamp(0.0, 1.0),
+        "time-signature" => meter.beats_per_bar = text.trim_end_matches("/4").parse::<u32>().map_err(|_| "expected beats per bar")?.clamp(1, 16),
+        _ => return Err("expected scale|swing|time-signature".into()),
+    }
+    Ok(())
 }

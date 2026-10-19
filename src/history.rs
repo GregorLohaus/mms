@@ -314,6 +314,7 @@ pub struct History {
     doc: Element,
     stable: (Project, Selection),
     merge_window: u64,
+    jumps: u64,
 }
 
 pub fn base() -> Element {
@@ -354,6 +355,7 @@ impl History {
             doc,
             stable: (project.clone(), selection.clone()),
             merge_window: 1500,
+            jumps: 0,
         }
     }
 
@@ -364,6 +366,7 @@ impl History {
             doc: document(project, selection, false),
             stable: (project.clone(), selection.clone()),
             merge_window: 1500,
+            jumps: 0,
         }
     }
 
@@ -446,7 +449,12 @@ impl History {
         }
         self.doc = doc;
         self.cursor = target;
+        self.jumps += 1;
         self.rebuild(project, selection)
+    }
+
+    pub fn jumps(&self) -> u64 {
+        self.jumps
     }
 
     pub fn undo(&mut self, project: &mut Project, selection: &mut Selection) {

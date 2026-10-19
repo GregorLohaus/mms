@@ -14,6 +14,7 @@ use crate::media_cache::MediaCache;
 
 const HEADER_W: f32 = 210.0;
 const RULER_H: f32 = 26.0;
+const MAP_H: f32 = 34.0;
 const LANE_H: f32 = 52.0;
 const CLIP_HEADER: f32 = 14.0;
 
@@ -38,6 +39,8 @@ enum Drag {
         start: f64,
         length: f64,
         offset: f64,
+        looping: bool,
+        region: Option<(f64, f64)>,
     },
     Marquee {
         origin: Pos2,
@@ -88,6 +91,10 @@ pub struct Arranger {
     context: Option<ContextTarget>,
     pub content_rect: Rect,
     new_track_hint: bool,
+    sections: super::sections::Strip,
+    vzoom: f32,
+    panning: bool,
+    map_grab: Option<(f64, f32)>,
 }
 
 impl Default for Arranger {
@@ -99,6 +106,10 @@ impl Default for Arranger {
             context: None,
             content_rect: Rect::NOTHING,
             new_track_hint: false,
+            sections: Default::default(),
+            vzoom: 1.0,
+            panning: false,
+            map_grab: None,
         }
     }
 }
@@ -114,8 +125,8 @@ fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
 
 fn clip_rect(axis: &TimeAxis, row: Rect, clip: &Clip) -> Rect {
     Rect::from_min_max(
-        pos2(axis.x(clip.start), row.top() + 1.0),
-        pos2(axis.x(clip.end()), row.bottom() - 1.0),
+        pos2(axis.x(clip.start).round(), row.top()),
+        pos2(axis.x(clip.end()).round(), row.bottom()),
     )
 }
 
@@ -132,9 +143,9 @@ pub struct Waveform<'a> {
 }
 
 pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
-    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect.expand(1.0)));
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     let body = theme::clip_body(clip.color, selected, clip.muted);
-    painter.rect_filled(rect, 3.0, body);
+    painter.rect_filled(rect, 0.0, body);
     let head = Rect::from_min_max(
         rect.min,
         pos2(rect.right(), (rect.top() + CLIP_HEADER).min(rect.bottom())),
@@ -144,16 +155,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
     } else {
         clip.color
     };
-    painter.rect_filled(
-        head,
-        egui::CornerRadius {
-            nw: 3,
-            ne: 3,
-            sw: 0,
-            se: 0,
-        },
-        head_color,
-    );
+    painter.rect_filled(head, 0.0, head_color);
     let label = match &clip.content {
         crate::model::ClipContent::Midi(m) if m.takes.len() > 1 => format!("{} · {} takes", clip.name, m.takes.len()),
         crate::model::ClipContent::Midi(_) => clip.name.clone(),
@@ -180,27 +182,30 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
                 let hi = midi.notes.iter().map(|n| n.pitch).max().unwrap_or(60);
                 let span = (hi - lo).max(11) as f32 + 1.0;
                 let note_h = (content.height() / span).clamp(1.0, 6.0);
-                for note in &midi.notes {
-                    let s = note.start - clip.offset;
-                    let e = (note.end() - clip.offset).min(clip.length);
-                    if e <= 0.0 || s >= clip.length {
+                let visible = painter.clip_rect();
+                for piece in clip.pieces() {
+                    if axis.x(piece.end) < visible.left() || axis.x(piece.start) > visible.right() {
                         continue;
                     }
-                    let x0 = axis.x(clip.start + s.max(0.0));
-                    let x1 = axis.x(clip.start + e).max(x0 + 1.0);
-                    let frac = (note.pitch - lo) as f32 / span;
-                    let y = content.bottom() - frac * content.height() - note_h;
-                    painter.rect_filled(
-                        Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, note_h)),
-                        0.0,
-                        ink,
-                    );
+                    let span_beats = piece.end - piece.start;
+                    for note in &midi.notes {
+                        let s = note.start - piece.content;
+                        let e = (s + note.length).min(span_beats);
+                        if e <= 0.0 || s >= span_beats {
+                            continue;
+                        }
+                        let x0 = axis.x(piece.start + s.max(0.0));
+                        let x1 = axis.x(piece.start + e).max(x0 + 1.0);
+                        let frac = (note.pitch - lo) as f32 / span;
+                        let y = content.bottom() - frac * content.height() - note_h;
+                        painter.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, note_h)), 0.0, ink);
+                    }
                 }
             }
             ClipContent::Audio(media) => match wave {
                 Some(w) => {
                     let rate = w.buffer.rate as f64;
-                    let pos_at = |x: f32| media.source_at(clip.offset + axis.beat(x) - clip.start, w.seconds_per_beat) * rate;
+                    let pos_at = |x: f32| media.source_at(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat) * rate;
                     super::preview::paint_samples(&painter, content, w.buffer, &pos_at, ink);
                     if media.warped() {
                         painter.text(
@@ -232,9 +237,11 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
                     while x < content.right() {
                         let f = Rect::from_min_max(pos2(x, content.top() + 1.0), pos2(x + frame_w, content.bottom() - 1.0));
                         if f.right() >= visible.left() && f.left() <= visible.right() {
-                            let source = media.source_at(axis.beat(x + frame_w * 0.5) - clip.start + clip.offset, film.seconds_per_beat);
+                            let source = media.source_at(clip.content_at(axis.beat(x + frame_w * 0.5) - clip.start), film.seconds_per_beat);
                             let index = ((source / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
-                            painter.image(film.frames[index], f, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(if clip.muted { 90 } else { 235 }));
+                            let shown = Rect::from_min_max(f.min, pos2(f.right().min(content.right()), f.bottom()));
+                            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2((shown.width() / f.width()).clamp(0.0, 1.0), 1.0));
+                            painter.image(film.frames[index], shown, uv, Color32::from_white_alpha(if clip.muted { 90 } else { 235 }));
                         }
                         x += frame_w;
                     }
@@ -253,10 +260,29 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
             }
         }
     }
+    if clip.active_loop().is_some() {
+        let mark = theme::contrast_text(head_color);
+        for piece in clip.pieces().iter().skip(1) {
+            let x = axis.x(piece.start).round() + 0.5;
+            if x > rect.right() - 2.0 {
+                continue;
+            }
+            painter.line_segment([pos2(x, head.bottom()), pos2(x, rect.bottom() - 1.0)], Stroke::new(1.0, Color32::from_black_alpha(110)));
+            painter.add(egui::Shape::convex_polygon(vec![pos2(x - 3.5, head.top()), pos2(x + 3.5, head.top()), pos2(x, head.top() + 4.0)], mark.gamma_multiply(0.7), Stroke::NONE));
+        }
+        if head.width() > 40.0 {
+            let c = pos2(head.right() - 8.0, head.center().y);
+            let arc: Vec<Pos2> = (0..=12).map(|i| {
+                let a = -0.5 + i as f32 / 12.0 * 4.9;
+                c + vec2(a.cos(), a.sin()) * 3.2
+            }).collect();
+            painter.add(egui::Shape::line(arc, Stroke::new(1.2, mark)));
+        }
+    }
+    let edge = rect.left() + 0.5;
+    painter.line_segment([pos2(edge, rect.top()), pos2(edge, rect.bottom())], Stroke::new(1.0, Color32::from_black_alpha(70)));
     if selected {
-        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::SELECT), StrokeKind::Inside);
-    } else {
-        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::SELECT), StrokeKind::Inside);
     }
 }
 
@@ -274,13 +300,22 @@ fn media_label(painter: &Painter, rect: Rect, path: Option<&std::path::Path>, co
 }
 
 impl Arranger {
+    fn track_height(&self, track: &crate::model::Track) -> f32 {
+        (track.height * self.vzoom).max(14.0)
+    }
+
+    fn total_height(&self, project: &Project) -> f32 {
+        project.tracks.iter().map(|t| self.track_height(t) + t.total_height(LANE_H) - t.height).sum()
+    }
+
     fn rows(&self, project: &Project, content: Rect) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut y = content.top() - self.scroll_y;
         for (index, track) in project.tracks.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), track.height));
+            let height = self.track_height(track);
+            let rect = Rect::from_min_max(pos2(content.left(), y.round()), pos2(content.right(), (y + height).round()));
             rows.push(Row::Track { index, rect });
-            y += track.height;
+            y += height;
             if track.automation_open {
                 for lane in 0..track.automation.len() {
                     let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), LANE_H));
@@ -304,6 +339,15 @@ impl Arranger {
             Some(first) if y < first.rect().top() => 0,
             _ => rows.last().map_or(0, |r| r.track()),
         }
+    }
+
+    fn upper_half(&self, project: &Project, rows: &[Row], id: Uid, pos: Pos2) -> bool {
+        rows.iter()
+            .find_map(|r| match r {
+                Row::Track { index, rect } if project.tracks[*index].clips.iter().any(|c| c.id == id) => Some(rect.center().y),
+                _ => None,
+            })
+            .is_some_and(|center| pos.y < center)
     }
 
     fn hit_clip(&self, project: &Project, rows: &[Row], pos: Pos2) -> Option<(Uid, Edge)> {
@@ -332,14 +376,20 @@ impl Arranger {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let ruler = Rect::from_min_max(pos2(full.left() + HEADER_W, full.top()), pos2(full.right(), full.top() + RULER_H));
-        let headers = Rect::from_min_max(pos2(full.left(), ruler.bottom()), pos2(ruler.left(), full.bottom()));
-        let content = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), full.right_bottom());
-        let corner = Rect::from_min_max(full.min, pos2(ruler.left(), ruler.bottom()));
+        let strip = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), pos2(ruler.right(), ruler.bottom() + super::sections::STRIP_H));
+        let map = Rect::from_min_max(pos2(ruler.left(), full.bottom() - MAP_H), full.right_bottom());
+        let map_corner = Rect::from_min_max(pos2(full.left(), map.top()), pos2(ruler.left(), full.bottom()));
+        let headers = Rect::from_min_max(pos2(full.left(), strip.bottom()), pos2(ruler.left(), map.top()));
+        let content = Rect::from_min_max(pos2(ruler.left(), strip.bottom()), pos2(full.right(), map.top()));
+        let corner = Rect::from_min_max(full.min, pos2(ruler.left(), strip.bottom()));
         self.content_rect = content;
         self.axis.left = content.left();
 
-        axis::wheel(ui, full, &mut self.axis, &mut self.scroll_y);
-        let total: f32 = project.tracks.iter().map(|t| t.total_height(LANE_H)).sum();
+        if !axis::alt_zoom(ui, content.union(headers), content.top(), &mut self.scroll_y, &mut self.vzoom, 0.3, 4.0) {
+            axis::wheel(ui, full, &mut self.axis, &mut self.scroll_y);
+        }
+        axis::middle_pan(ui, full, &mut self.axis, &mut self.scroll_y, &mut self.panning);
+        let total = self.total_height(project);
         self.scroll_y = self.scroll_y.clamp(0.0, (total + 80.0 - content.height()).max(0.0));
 
         let transport = &session.transport;
@@ -351,9 +401,11 @@ impl Arranger {
         let bypass = ui.input(|i| i.modifiers.alt);
 
         self.ruler(ui, ruler, project, session, bypass);
+        self.sections.show(ui, strip, &self.axis, project, session, bypass);
         self.content(ui, content, &rows, project, session, bypass, video);
         self.lanes(ui, content, &rows, project, session);
         self.headers(ui, headers, &rows, project, session);
+        self.map(ui, map, map_corner, content, project, session);
 
         let painter = ui.painter_at(corner);
         painter.rect_filled(corner, 0.0, theme::HEADER);
@@ -376,16 +428,19 @@ impl Arranger {
         if session.focus == Focus::Arranger && !ui.ctx().wants_keyboard_input() {
             self.keys(ui, project, session);
         }
+        if self.panning {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
     }
 
     fn ruler(&mut self, ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, bypass: bool) {
         let response = ui.interact(rect, ui.id().with("ruler"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        axis::draw_ruler(&painter, rect, &self.axis, project.beats_per_bar, Some(project.loop_range), session.transport.looping);
+        axis::draw_ruler(&painter, rect, &self.axis, &project.bars(), Some(project.loop_range), session.transport.looping);
         let in_loop_strip = |y: f32| y < rect.top() + 9.0;
         let snap = session.snap;
 
-        if response.drag_started()
+        if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             self.drag = if in_loop_strip(origin.y) {
@@ -438,7 +493,7 @@ impl Arranger {
                 painter.rect_filled(*r, 0.0, fill);
             }
         }
-        axis::draw_grid(&painter, rect, &self.axis, project.beats_per_bar);
+        axis::draw_grid(&painter, rect, &self.axis, &project.bars());
         let (a, b) = project.loop_range;
         if session.transport.looping {
             painter.rect_filled(
@@ -496,6 +551,7 @@ impl Arranger {
                                 ui.ctx(),
                                 ClipDrag(session.selection.clips.iter().copied().collect()),
                             );
+                            session.action_label = Some(if copy { "Copy Clips" } else { "Move Clips" }.into());
                             Drag::Move {
                                 anchor_beat: self.axis.beat(origin.x),
                                 anchor_track: Self::track_at_clamped(rows, origin.y),
@@ -504,8 +560,15 @@ impl Arranger {
                             }
                         }
                         edge => {
+                            let looping = self.upper_half(project, rows, id, origin);
                             let clip = project.clip(id).unwrap();
-                            Drag::Resize { clip: id, edge, start: clip.start, length: clip.length, offset: clip.offset }
+                            let region = match clip.active_loop() {
+                                Some(r) => Some(r),
+                                None if looping => Some((clip.offset, clip.offset + clip.length)),
+                                None => None,
+                            };
+                            session.action_label = Some(if looping { "Loop Clip" } else { "Resize Clip" }.into());
+                            Drag::Resize { clip: id, edge, start: clip.start, length: clip.length, offset: clip.offset, looping, region }
                         }
                     }
                 }
@@ -548,11 +611,12 @@ impl Arranger {
                     }
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
-                Drag::Resize { clip, edge, start, length, offset } => {
+                Drag::Resize { clip, edge, start, length, offset, looping, region } => {
                     let beat = snap.apply(self.axis.beat(pos.x), bypass);
                     let min = snap.min_length();
                     let end = start + length;
                     if let Some(c) = project.clip_mut(*clip) {
+                        c.loop_region = if *looping { *region } else { None };
                         match edge {
                             Edge::Right => c.length = (beat - start).max(min),
                             Edge::Left => {
@@ -567,7 +631,7 @@ impl Arranger {
                             Edge::Body => {}
                         }
                     }
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    super::cursor::trim(ui.ctx(), *edge == Edge::Right, *looping);
                 }
                 Drag::Marquee { origin, base } => {
                     let area = Rect::from_two_pos(*origin, pos);
@@ -738,41 +802,51 @@ impl Arranger {
 
         if matches!(self.drag, Drag::None)
             && let Some(pos) = response.hover_pos()
-            && let Some((_, edge)) = self.hit_clip(project, rows, pos)
+            && let Some((id, edge)) = self.hit_clip(project, rows, pos)
             && edge != Edge::Body
         {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            super::cursor::trim(ui.ctx(), edge == Edge::Right, self.upper_half(project, rows, id, pos));
         }
 
-        for row in rows {
-            if let Row::Track { index, rect: r } = row {
-                if !r.intersects(rect) {
-                    continue;
-                }
-                for clip in &project.tracks[*index].clips {
-                    let cr = clip_rect(&self.axis, *r, clip);
-                    if cr.intersects(rect) {
-                        let strip = match &clip.content {
-                            ClipContent::Video(m) => m.path.as_deref().and_then(|p| video.thumbnails(ui.ctx(), p)),
-                            _ => None,
-                        };
-                        let film = strip.as_ref().map(|(frames, interval, aspect)| Filmstrip {
-                            frames,
-                            interval: *interval,
-                            aspect: *aspect,
-                            seconds_per_beat: 60.0 / project.tempo,
-                        });
-                        let decoded = match &clip.content {
-                            ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.audio(p)),
-                            _ => None,
-                        };
-                        let wave = decoded.as_deref().map(|buffer| Waveform {
-                            buffer,
-                            seconds_per_beat: 60.0 / project.tempo,
-                        });
-                        paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id), film, wave);
-                        if session.transport.recording_clip == Some(clip.id) {
-                            painter.rect_stroke(cr, 3.0, Stroke::new(2.0, theme::ARM), StrokeKind::Inside);
+        let active: Vec<Uid> = match &self.drag {
+            Drag::Move { items, .. } => items.iter().map(|i| i.0).collect(),
+            Drag::Resize { clip, .. } => vec![*clip],
+            _ => Vec::new(),
+        };
+        for pass in [false, true] {
+            for row in rows {
+                if let Row::Track { index, rect: r } = row {
+                    if !r.intersects(rect) {
+                        continue;
+                    }
+                    for clip in &project.tracks[*index].clips {
+                        if active.contains(&clip.id) != pass {
+                            continue;
+                        }
+                        let cr = clip_rect(&self.axis, *r, clip);
+                        if cr.intersects(rect) {
+                            let strip = match &clip.content {
+                                ClipContent::Video(m) => m.path.as_deref().and_then(|p| video.thumbnails(ui.ctx(), p)),
+                                _ => None,
+                            };
+                            let film = strip.as_ref().map(|(frames, interval, aspect)| Filmstrip {
+                                frames,
+                                interval: *interval,
+                                aspect: *aspect,
+                                seconds_per_beat: 60.0 / project.tempo,
+                            });
+                            let decoded = match &clip.content {
+                                ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.audio(p)),
+                                _ => None,
+                            };
+                            let wave = decoded.as_deref().map(|buffer| Waveform {
+                                buffer,
+                                seconds_per_beat: 60.0 / project.tempo,
+                            });
+                            paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id), film, wave);
+                            if session.transport.recording_clip == Some(clip.id) {
+                                painter.rect_stroke(cr, 0.0, Stroke::new(2.0, theme::ARM), StrokeKind::Inside);
+                            }
                         }
                     }
                 }
@@ -854,7 +928,7 @@ impl Arranger {
                         session.selection.select_clip(id, false);
                         session.selection.track = Some(project.tracks[index].id);
                         session.action_label = Some("Draw Clip".into());
-                        self.drag = Drag::Resize { clip: id, edge: Edge::Right, start, length, offset: 0.0 };
+                        self.drag = Drag::Resize { clip: id, edge: Edge::Right, start, length, offset: 0.0, looping: false, region: None };
                     }
                 }
                 Tool::Erase => {
@@ -992,6 +1066,7 @@ impl Arranger {
 
     fn lanes(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
         let snap = session.snap;
+        let bars = project.bars();
         for row in rows {
             let Row::Lane { track, lane, rect } = *row else { continue };
             let r = rect.intersect(content);
@@ -1006,7 +1081,7 @@ impl Arranger {
             let lane_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(r));
             child.set_clip_rect(r);
-            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane], &param, &self.axis, snap, color, project.beats_per_bar);
+            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane], &param, &self.axis, snap, color, &bars);
             if response.clicked() || response.drag_started() {
                 session.focus = Focus::Arranger;
                 session.selection.lane = Some((project.tracks[track].id, lane));
@@ -1197,6 +1272,75 @@ impl Arranger {
         }
         session.selection.track = track.map(|t| project.tracks[t].id);
         session.action_label = Some("Import Media".into());
+    }
+
+    fn map(&mut self, ui: &mut Ui, rect: Rect, corner: Rect, content: Rect, project: &Project, session: &mut Session) {
+        let painter = ui.painter_at(rect.union(corner));
+        painter.rect_filled(corner, 0.0, theme::PANEL);
+        painter.text(pos2(corner.left() + 10.0, corner.center().y), Align2::LEFT_CENTER, "Overview", FontId::proportional(10.5), theme::TEXT_DIM);
+        painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
+        painter.line_segment([pos2(corner.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0, theme::SEPARATOR));
+        let inner = Rect::from_min_max(pos2(rect.left(), rect.top() + 3.0), pos2(rect.right(), rect.bottom() - 2.0));
+        let (view_a, view_b) = self.axis.visible(content);
+        let total = (project.end_beat().max(view_b).max(16.0) * 1.02).max(1.0);
+        let bx = |b: f64| inner.left() + (b / total) as f32 * inner.width();
+        let content_h = self.total_height(project).max(content.height()).max(1.0);
+        let sy = inner.height() / content_h;
+        let mut y = inner.top();
+        for track in &project.tracks {
+            let h = self.track_height(track) * sy;
+            for clip in &track.clips {
+                let r = Rect::from_min_max(pos2(bx(clip.start), y), pos2(bx(clip.end()).max(bx(clip.start) + 1.0), y + h.max(1.0)));
+                painter.rect_filled(r, 0.0, if clip.muted { clip.color.gamma_multiply(0.35) } else { clip.color.gamma_multiply(0.85) });
+            }
+            y += (self.track_height(track) + track.total_height(LANE_H) - track.height) * sy;
+        }
+        if session.transport.looping {
+            let (a, b) = project.loop_range;
+            painter.rect_filled(Rect::from_min_max(pos2(bx(a), rect.top() + 1.0), pos2(bx(b), rect.top() + 3.0)), 0.0, theme::ACCENT.gamma_multiply(0.8));
+        }
+        let px = bx(session.transport.playhead).round() + 0.5;
+        painter.line_segment([pos2(px, inner.top()), pos2(px, inner.bottom())], Stroke::new(1.0, theme::PLAYHEAD.gamma_multiply(0.8)));
+        let top = (inner.top() + self.scroll_y * sy).min(inner.bottom());
+        let view = Rect::from_min_max(
+            pos2(bx(view_a).max(inner.left()), top),
+            pos2(bx(view_b).min(inner.right()).max(bx(view_a) + 4.0), (top + content.height() * sy).min(inner.bottom())),
+        );
+        painter.rect_filled(view, 0.0, Color32::from_white_alpha(14));
+        painter.rect_stroke(view, 0.0, Stroke::new(1.0, Color32::from_white_alpha(140)), StrokeKind::Inside);
+
+        let response = ui.interact(rect, ui.id().with("overview"), Sense::click_and_drag());
+        let beat_at = |x: f32| ((x - inner.left()) / inner.width()) as f64 * total;
+        if let Some(pos) = response.interact_pointer_pos()
+            && (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
+        {
+            self.map_grab = Some(if view.contains(pos) {
+                (beat_at(pos.x) - view_a, (pos.y - view.top()) / sy)
+            } else {
+                ((view_b - view_a) / 2.0, content.height() / 2.0)
+            });
+        }
+        if let (Some((grab_beat, grab_y)), Some(pos)) = (self.map_grab, response.interact_pointer_pos())
+            && (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
+        {
+            self.axis.scroll = (beat_at(pos.x) - grab_beat).max(0.0);
+            self.scroll_y = ((pos.y - inner.top()) / sy - grab_y).max(0.0);
+        }
+        if response.drag_stopped() || response.clicked() {
+            self.map_grab = None;
+        }
+        if response.double_clicked() {
+            let span = project.end_beat().max(4.0) * 1.05;
+            self.axis.px_per_beat = (content.width() / span as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM);
+            self.axis.scroll = 0.0;
+            self.scroll_y = 0.0;
+        }
+        if self.map_grab.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if response.hover_pos().is_some_and(|p| view.contains(p)) {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        response.on_hover_text("Overview · drag to navigate · double-click to show the whole song");
     }
 
     fn keys(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {

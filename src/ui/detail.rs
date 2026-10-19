@@ -77,7 +77,7 @@ impl Detail {
     fn clip_tab(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
         let Some(id) = session.selection.detail_clip else {
             ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Double-click a clip to edit it here").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Click a clip to edit it here").color(theme::TEXT_DIM));
             });
             return;
         };
@@ -96,7 +96,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
         });
         return;
     };
-    let bpb = project.beats_per_bar;
+    let bars = project.bars();
     let snap = session.snap;
     let Some(track) = project.track_mut(track_id) else { return };
 
@@ -153,7 +153,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
     arranger.axis.px_per_beat = view.px_per_beat;
 
     let painter = ui.painter_at(ruler);
-    axis::draw_ruler(&painter, ruler, &view, bpb, None, false);
+    axis::draw_ruler(&painter, ruler, &view, &bars, None, false);
 
     match selected_lane {
         Some(index) => {
@@ -162,7 +162,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
             let color = track.color;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
             child.set_clip_rect(editor);
-            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index], &param, &view, snap, color, bpb);
+            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index], &param, &view, snap, color, &bars);
             if response.is_pointer_button_down_on() {
                 session.focus = Focus::Detail;
             }

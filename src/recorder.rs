@@ -1,9 +1,52 @@
 use std::collections::BTreeMap;
 
 use crate::audio::Played;
-use crate::model::{ClipContent, ClipKind, CompSegment, Note, Project, Take, Uid};
+use crate::model::{Bars, ClipContent, Section, ClipKind, CompSegment, Note, Project, Take, Uid};
 
 const MIN_LENGTH: f64 = 1.0 / 64.0;
+
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    Key { mode: usize },
+    Quantize { grid: f64, amount: f64, length: f64 },
+}
+
+fn shapes(project: &Project, track: Uid) -> Vec<Shape> {
+    let Some(track) = project.track(track) else { return Vec::new() };
+    track
+        .devices
+        .iter()
+        .filter(|d| d.enabled && d.plugin.is_none())
+        .filter_map(|d| {
+            let value = |i: usize| d.params.get(i).map_or(0.0, |p| p.denormalize(p.value));
+            match d.name.as_str() {
+                "Key Filter" => Some(Shape::Key { mode: value(0).round().max(0.0) as usize }),
+                "Quantize" => Some(Shape::Quantize {
+                    grid: crate::model::quantize_grid(value(0)),
+                    amount: (value(1) as f64 / 100.0).clamp(0.0, 1.0),
+                    length: (value(2) as f64 / 100.0).clamp(0.0, 1.0),
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn shape(shapes: &[Shape], meters: &[Section], mut pitch: u8, mut start: f64, mut length: f64) -> Option<(u8, f64, f64)> {
+    let meter = meters[meters.partition_point(|m| m.start <= start + 1e-9).saturating_sub(1)];
+    for s in shapes {
+        match *s {
+            Shape::Key { mode } => pitch = crate::audio::dsp::snap_to_scale(pitch, meter.scale.map_or(0, |s| s.mask()), mode)?,
+            Shape::Quantize { grid, amount, length: snap } => {
+                start += (crate::audio::dsp::snap_time(start, grid, meter.swing) - start) * amount;
+                if snap > 0.0 {
+                    length = crate::audio::dsp::snap_length(length, grid, snap);
+                }
+            }
+        }
+    }
+    Some((pitch, start, length))
+}
 
 pub struct Recorder {
     pub track: Uid,
@@ -13,6 +56,7 @@ pub struct Recorder {
     range: Option<(f64, f64)>,
     clip_start: f64,
     offset: f64,
+    region: Option<(f64, f64)>,
     base: Vec<Note>,
     base_takes: Vec<Take>,
     base_comp: Vec<CompSegment>,
@@ -21,6 +65,9 @@ pub struct Recorder {
     lap: u32,
     laps: BTreeMap<u32, Vec<Note>>,
     open: [Option<(f64, f32, u32)>; 128],
+    shapes: Vec<Shape>,
+    meters: Vec<Section>,
+    bars: Bars,
 }
 
 pub struct Options {
@@ -35,7 +82,7 @@ impl Recorder {
         let index = project.track_index(track)?;
         let (ls, le) = project.loop_range;
         let range = (options.looping && le > ls).then_some((ls, le));
-        let bar = project.beats_per_bar.max(1) as f64;
+        let bars = project.bars();
         let existing = project.tracks[index].clips.iter().find(|c| {
             c.kind() == ClipKind::Midi
                 && match range {
@@ -48,7 +95,10 @@ impl Recorder {
             None => {
                 let (start, length) = match range {
                     Some((s, e)) => (s, e - s),
-                    None => ((options.playhead / bar).floor() * bar, bar),
+                    None => {
+                        let (_, start, _) = bars.bar_at(options.playhead);
+                        (start, bars.bar_end(start) - start)
+                    }
                 };
                 let mut clip = project.new_clip(ClipKind::Midi, start, length);
                 clip.name = "Recording".into();
@@ -58,8 +108,9 @@ impl Recorder {
             }
         };
         let comp = range.is_some() && options.comping;
+        let shapes = shapes(project, track);
         let c = project.clip_mut(clip)?;
-        let (clip_start, offset, length) = (c.start, c.offset, c.length);
+        let (clip_start, offset, length, region) = (c.start, c.offset, c.length, c.active_loop());
         let ClipContent::Midi(midi) = &mut c.content else { return None };
         if comp && midi.takes.is_empty() && !midi.notes.is_empty() {
             midi.takes.push(Take { id: 1, notes: midi.notes.clone() });
@@ -73,6 +124,7 @@ impl Recorder {
             range,
             clip_start,
             offset,
+            region,
             base: midi.notes.clone(),
             base_takes: midi.takes.clone(),
             base_comp: midi.comp.clone(),
@@ -81,11 +133,28 @@ impl Recorder {
             lap: 0,
             laps: BTreeMap::new(),
             open: [None; 128],
+            shapes,
+            meters: project.meters(),
+            bars: project.bars(),
         })
     }
 
     fn local(&self, beat: f64) -> f64 {
-        beat - self.clip_start + self.offset
+        let c = beat - self.clip_start + self.offset;
+        match self.region {
+            Some((a, b)) => a + (c - a).rem_euclid(b - a),
+            None => c,
+        }
+    }
+
+    fn note(&self, pitch: usize, start: f64, end: f64, velocity: f32) -> Option<Note> {
+        let (pitch, mut start, length) = shape(&self.shapes, &self.meters, pitch as u8, start, end - start)?;
+        if let Some((s, e)) = self.range
+            && start >= e
+        {
+            start -= e - s;
+        }
+        Some(Note::new(pitch, self.local(start), length.max(MIN_LENGTH), velocity))
     }
 
     fn close(&mut self, pitch: usize, end: f64) {
@@ -94,8 +163,9 @@ impl Recorder {
             Some((_, e)) if end < start => e,
             _ => end,
         };
-        let note = Note::new(pitch as u8, self.local(start), (end - start).max(MIN_LENGTH), velocity);
-        self.laps.entry(lap).or_default().push(note);
+        if let Some(note) = self.note(pitch, start, end, velocity) {
+            self.laps.entry(lap).or_default().push(note);
+        }
     }
 
     fn advance(&mut self, lap: u32) {
@@ -138,7 +208,7 @@ impl Recorder {
             .filter_map(|(pitch, o)| {
                 let (start, velocity, lap) = (*o)?;
                 let end = if playhead >= start { playhead } else { self.range.map_or(start, |r| r.1) };
-                Some((lap, Note::new(pitch as u8, self.local(start), (end - start).max(MIN_LENGTH), velocity)))
+                Some((lap, self.note(pitch, start, end, velocity)?))
             })
             .collect()
     }
@@ -162,12 +232,11 @@ impl Recorder {
 
     fn write(&self, project: &mut Project, playhead: Option<f64>, grow_to: Option<f64>) -> usize {
         let laps = self.takes(playhead);
-        let bar = project.beats_per_bar.max(1) as f64;
         let Some(clip) = project.clip_mut(self.clip) else { return 0 };
         if self.range.is_none()
             && let Some(beat) = grow_to
         {
-            let end = ((beat / bar).ceil() * bar).max(clip.end());
+            let end = if self.bars.is_bar_line(beat) { beat } else { self.bars.bar_end(beat) }.max(clip.end());
             clip.length = end - clip.start;
         }
         let (offset, length) = (clip.offset, clip.length);
@@ -253,6 +322,64 @@ mod tests {
             ClipContent::Midi(m) => m,
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn recording_bakes_the_tracks_key_filter_and_quantize() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        project.loop_range = (4.0, 8.0);
+        project.scale = Some(crate::model::Scale { root: 9, kind: crate::model::ScaleKind::Minor });
+        for name in ["Key Filter", "Quantize"] {
+            let id = project.new_id();
+            let device = crate::model::Device::create(name, id).unwrap();
+            project.track_mut(track).unwrap().devices.push(device);
+        }
+        let mut rec = Recorder::start(&mut project, track, Options { playhead: 4.0, looping: true, comping: false, lap_base: 0 }).unwrap();
+        rec.feed(
+            &[
+                played(track, 61, 0.8, 4.3, 0),
+                played(track, 61, 0.0, 4.6, 0),
+                played(track, 69, 0.8, 7.95, 0),
+                played(track, 69, 0.0, 8.0, 0),
+            ],
+            0,
+        );
+        let clip = rec.clip;
+        rec.finish(&mut project, 7.99, None).unwrap();
+        let notes: Vec<(u8, f64)> = midi(&project, clip).notes.iter().map(|n| (n.pitch, n.start)).collect();
+        assert_eq!(notes, vec![(69, 0.0), (60, 0.25)]);
+    }
+
+    #[test]
+    fn recording_follows_the_scale_and_swing_of_each_section() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        project.scale = Some(crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major });
+        project.add_section(8.0);
+        let mut m = project.meter_at(8.0);
+        m.scale = Some(crate::model::Scale { root: 1, kind: crate::model::ScaleKind::Major });
+        m.swing = 1.0;
+        project.set_meter_at(8.0, m);
+        for (name, grid) in [("Key Filter", None), ("Quantize", Some(3.0))] {
+            let id = project.new_id();
+            let mut device = crate::model::Device::create(name, id).unwrap();
+            if let Some(g) = grid {
+                device.params[0].value = device.params[0].normalize(g);
+            }
+            project.track_mut(track).unwrap().devices.push(device);
+        }
+        let mut rec = Recorder::start(&mut project, track, Options { playhead: 4.0, looping: false, comping: false, lap_base: 0 }).unwrap();
+        rec.feed(&[played(track, 61, 0.8, 5.5, 0), played(track, 61, 0.0, 5.9, 0), played(track, 62, 0.8, 9.6, 0), played(track, 62, 0.0, 9.8, 0)], 0);
+        let clip = rec.clip;
+        rec.finish(&mut project, 10.0, None).unwrap();
+        let c = project.clip(clip).unwrap();
+        let notes: Vec<(u8, f64)> = midi(&project, clip).notes.iter().map(|n| (n.pitch, c.start + n.start - c.offset)).collect();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].0, 60);
+        assert!((notes[0].1 - 5.5).abs() < 1e-9);
+        assert_eq!(notes[1].0, 61);
+        assert!((notes[1].1 - (9.5 + 0.5 / 3.0)).abs() < 1e-9, "{notes:?}");
     }
 
     #[test]

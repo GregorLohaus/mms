@@ -45,6 +45,15 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     path
 }
 
+fn has_audio(path: &Path) -> bool {
+    Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| !o.stdout.trim_ascii().is_empty())
+}
+
 pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, String> {
     let clip = project.clip(clip).ok_or("clip no longer exists")?;
     if !dir.is_dir() {
@@ -52,20 +61,20 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
     }
     match &clip.content {
         ClipContent::Midi(midi) => {
-            let notes: Vec<_> = midi
-                .notes
-                .iter()
-                .filter_map(|n| {
-                    let start = n.start - clip.offset;
-                    if start < 0.0 || start >= clip.length {
-                        return None;
+            let mut notes = Vec::new();
+            for piece in clip.pieces() {
+                let span = piece.end - piece.start;
+                for n in &midi.notes {
+                    let rel = n.start - piece.content;
+                    if rel < 0.0 || rel >= span {
+                        continue;
                     }
                     let mut n = n.clone();
-                    n.start = start;
-                    n.length = n.length.min(clip.length - start);
-                    Some(n)
-                })
-                .collect();
+                    n.start = piece.start - clip.start + rel;
+                    n.length = n.length.min(span - rel);
+                    notes.push(n);
+                }
+            }
             let bytes = crate::midi_file::write(&notes, project.tempo, project.beats_per_bar, clip.length);
             let path = unique_path(dir, &clip.name, "mid");
             std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -79,10 +88,44 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
             let settings = &project.settings;
             let ext = if video { "mp4" } else { settings.audio_export.key() };
             let path = unique_path(dir, &clip.name, ext);
+            let pieces = clip.pieces();
             let mut cmd = Command::new("ffmpeg");
-            cmd.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{start:.4}"), "-i"])
-                .arg(&source)
-                .args(["-t", &format!("{length:.4}")]);
+            if pieces.len() > 1 {
+                let audio = !video || has_audio(&source);
+                let mut graph = String::new();
+                let mut inputs = String::new();
+                for (i, p) in pieces.iter().enumerate() {
+                    let from = project.beats_to_seconds(p.content.max(0.0));
+                    let span = project.beats_to_seconds(p.end - p.start);
+                    if video {
+                        graph.push_str(&format!("[0:v]trim=start={from:.4}:duration={span:.4},setpts=PTS-STARTPTS[v{i}];"));
+                        inputs.push_str(&format!("[v{i}]"));
+                    }
+                    if audio {
+                        graph.push_str(&format!("[0:a]atrim=start={from:.4}:duration={span:.4},asetpts=PTS-STARTPTS[a{i}];"));
+                        inputs.push_str(&format!("[a{i}]"));
+                    }
+                }
+                let (v, a) = (video as u8, audio as u8);
+                graph.push_str(&format!("{inputs}concat=n={}:v={v}:a={a}", pieces.len()));
+                if video {
+                    graph.push_str("[vout]");
+                }
+                if audio {
+                    graph.push_str("[aout]");
+                }
+                cmd.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&source).args(["-filter_complex", &graph]);
+                if video {
+                    cmd.args(["-map", "[vout]"]);
+                }
+                if audio {
+                    cmd.args(["-map", "[aout]"]);
+                }
+            } else {
+                cmd.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{start:.4}"), "-i"])
+                    .arg(&source)
+                    .args(["-t", &format!("{length:.4}")]);
+            }
             if video {
                 cmd.args([
                     "-c:v",
@@ -155,8 +198,22 @@ mod tests {
         let summary: Vec<(u8, f64, f64)> = back.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
         assert_eq!(summary, vec![(62, 0.5, 1.5), (64, 1.5, 0.5)]);
         assert_eq!(back.length, 2.0);
+        if let Some(c) = project.clip_mut(id) {
+            c.offset = 0.0;
+            c.length = 3.0;
+            c.loop_region = Some((0.0, 1.0));
+        }
+        let Export::Done(looped) = export_clip(&project, id, &dir).unwrap() else { panic!() };
+        let back = crate::midi_file::read(&std::fs::read(&looped).unwrap()).unwrap();
+        let summary: Vec<(u8, f64, f64)> = back.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+        assert_eq!(summary, vec![(60, 0.0, 1.0), (60, 1.0, 1.0), (60, 2.0, 1.0)]);
+        if let Some(c) = project.clip_mut(id) {
+            c.offset = 1.0;
+            c.length = 2.0;
+            c.loop_region = None;
+        }
         let again = export_clip(&project, id, &dir).unwrap();
-        assert!(matches!(again, Export::Done(p) if p.file_name().unwrap() == "My_Clip 2.mid"));
+        assert!(matches!(again, Export::Done(p) if p.file_name().unwrap() == "My_Clip 3.mid"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

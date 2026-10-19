@@ -48,10 +48,12 @@ pub struct TrackState {
     pub gains: [f32; 2],
     pub peak: [f32; 2],
     pub block: Block,
+    pub ahead: Option<f64>,
 }
 
 pub struct Region {
     pub id: Uid,
+    pub piece: usize,
     pub mode: StretchMode,
     pub start: f64,
     pub end: f64,
@@ -76,8 +78,9 @@ pub struct TrackSnapshot {
 
 pub struct Snapshot {
     pub tempo: f64,
-    pub beats_per_bar: u32,
+    pub bars: crate::model::Bars,
     pub metronome: bool,
+    pub meters: Vec<(f64, u16, f64)>,
     pub loop_range: (f64, f64),
     pub looping: bool,
     pub tracks: Vec<TrackSnapshot>,
@@ -96,27 +99,30 @@ fn notes(track: &Track, silent: Option<Uid>) -> Vec<(f64, NoteOn)> {
     let mut events = Vec::new();
     for clip in track.clips.iter().filter(|c| !c.muted && Some(c.id) != silent) {
         let ClipContent::Midi(midi) = &clip.content else { continue };
-        for note in &midi.notes {
-            let rel = note.start - clip.offset;
-            if rel < 0.0 || rel >= clip.length {
-                continue;
+        for piece in clip.pieces() {
+            let span = piece.end - piece.start;
+            for note in &midi.notes {
+                let rel = note.start - piece.content;
+                if rel < 0.0 || rel >= span {
+                    continue;
+                }
+                events.push((
+                    piece.start + rel,
+                    NoteOn {
+                        pitch: note.pitch,
+                        velocity: note.velocity,
+                        beat: piece.start + rel,
+                        end: (piece.start + rel + note.length).min(piece.end),
+                    },
+                ));
             }
-            let end = (rel + note.length).min(clip.length);
-            events.push((
-                clip.start + rel,
-                NoteOn {
-                    pitch: note.pitch,
-                    velocity: note.velocity,
-                    end: clip.start + end,
-                },
-            ));
         }
     }
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
     events
 }
 
-pub type RegionKey = (Uid, StretchMode);
+pub type RegionKey = (Uid, usize, StretchMode);
 
 struct Builder<'a> {
     sample_rate: f32,
@@ -147,7 +153,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         let markers = if warped { m.markers.clone() } else { Vec::new() };
         let rate = buffer.rate as f64;
         let beat_of = |source: f64| if warped { warp_beat(&markers, source, spb) } else { source / spb };
-        let slices = if mode == StretchMode::Beats {
+        let cuts: Vec<(f64, f64, f64)> = if mode == StretchMode::Beats {
             let mut cuts: Vec<f64> = match media.transients(path) {
                 Some(t) if !t.is_empty() => t.as_ref().clone(),
                 _ => markers.iter().map(|w| w.source).collect(),
@@ -158,29 +164,29 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
             cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
             cuts.iter()
                 .enumerate()
-                .map(|(i, &t)| {
-                    let end = cuts.get(i + 1).copied().unwrap_or(buffer.duration());
-                    ((beat_of(t) - clip.offset) * samples_per_beat, t * rate, end * rate)
-                })
+                .map(|(i, &t)| (beat_of(t), t * rate, cuts.get(i + 1).copied().unwrap_or(buffer.duration()) * rate))
                 .collect()
         } else {
             Vec::new()
         };
-        let key = (clip.id, mode);
-        let stretcher = if b.previous_regions.contains(&key) { None } else { Some(stretch::create(mode)) };
-        b.regions.insert(key);
-        out.push(Region {
-            id: clip.id,
-            mode,
-            start: clip.start,
-            end: clip.end(),
-            offset: clip.offset,
-            gain: m.gain,
-            markers,
-            slices,
-            buffer,
-            stretcher,
-        });
+        for (index, piece) in clip.pieces().into_iter().enumerate() {
+            let key = (clip.id, index, mode);
+            let stretcher = if b.previous_regions.contains(&key) { None } else { Some(stretch::create(mode)) };
+            b.regions.insert(key);
+            out.push(Region {
+                id: clip.id,
+                piece: index,
+                mode,
+                start: piece.start,
+                end: piece.end,
+                offset: piece.content,
+                gain: m.gain,
+                markers: markers.clone(),
+                slices: cuts.iter().map(|&(beat, from, to)| ((beat - piece.content) * samples_per_beat, from, to)).collect(),
+                buffer: buffer.clone(),
+                stretcher,
+            });
+        }
     }
     out
 }
@@ -256,8 +262,9 @@ pub fn build(
     let master = track(&project.master, true, false, &mut b);
     Box::new(Snapshot {
         tempo: project.tempo,
-        beats_per_bar: project.beats_per_bar,
+        bars: project.bars(),
         metronome: project.settings.metronome,
+        meters: project.meters().iter().map(|m| (m.start, m.scale.map_or(0, |s| s.mask()), m.swing)).collect(),
         loop_range: project.loop_range,
         looping,
         tracks,

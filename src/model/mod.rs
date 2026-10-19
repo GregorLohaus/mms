@@ -1,11 +1,15 @@
 mod automation;
 mod clip;
 mod device;
+mod meter;
+mod scale;
 mod settings;
 
-pub use automation::{AutomationLane, AutomationPoint, ParamTarget};
+pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
-pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef};
+pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, quantize_grid};
+pub use meter::{Bars, Section};
+pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
 
 use eframe::egui::Color32;
@@ -14,16 +18,16 @@ use eframe::egui::Color32;
 pub struct Uid(pub u64);
 
 pub const PALETTE: [Color32; 10] = [
-    Color32::from_rgb(232, 96, 64),
-    Color32::from_rgb(236, 160, 60),
-    Color32::from_rgb(214, 200, 72),
-    Color32::from_rgb(120, 196, 88),
-    Color32::from_rgb(64, 190, 160),
-    Color32::from_rgb(70, 160, 230),
-    Color32::from_rgb(120, 120, 236),
-    Color32::from_rgb(176, 102, 226),
-    Color32::from_rgb(228, 96, 170),
-    Color32::from_rgb(150, 150, 150),
+    Color32::from_rgb(204, 102, 102),
+    Color32::from_rgb(222, 147, 95),
+    Color32::from_rgb(240, 198, 116),
+    Color32::from_rgb(181, 189, 104),
+    Color32::from_rgb(138, 190, 183),
+    Color32::from_rgb(88, 196, 173),
+    Color32::from_rgb(129, 162, 190),
+    Color32::from_rgb(178, 148, 187),
+    Color32::from_rgb(195, 151, 216),
+    Color32::from_rgb(197, 200, 198),
 ];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -157,6 +161,9 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub master: Track,
     pub loop_range: (f64, f64),
+    pub scale: Option<Scale>,
+    pub swing: f64,
+    pub sections: Vec<Section>,
     pub settings: Settings,
 }
 
@@ -169,6 +176,9 @@ impl Project {
             tracks: Vec::new(),
             master: Track::new(Uid(0), "Master", Color32::from_gray(180)),
             loop_range: (0.0, 16.0),
+            scale: None,
+            swing: 0.0,
+            sections: Vec::new(),
             settings: Settings::default(),
         };
         project.master.id = project.new_id();
@@ -261,6 +271,50 @@ impl Project {
         self.tracks[t].clips[c].length = beat - clip.start;
         self.tracks[t].clips.insert(c + 1, right);
         Some(new)
+    }
+
+    pub fn settle(&mut self, winners: &[Uid]) {
+        for &id in winners {
+            let Some((t, c)) = self.locate_clip(id) else { continue };
+            let (s, e) = (self.tracks[t].clips[c].start, self.tracks[t].clips[c].end());
+            let losers: Vec<Uid> = self.tracks[t]
+                .clips
+                .iter()
+                .filter(|o| !winners.contains(&o.id) && o.start < e - 1e-9 && o.end() > s + 1e-9)
+                .map(|o| o.id)
+                .collect();
+            for other in losers {
+                let Some(o) = self.clip(other).cloned() else { continue };
+                let (before, after) = (o.start < s - 1e-9, o.end() > e + 1e-9);
+                match (before, after) {
+                    (false, false) => self.remove_clips(&[other]),
+                    (true, false) => {
+                        if let Some(c) = self.clip_mut(other) {
+                            c.length = s - c.start;
+                        }
+                    }
+                    (false, true) => {
+                        if let (Some(kept), Some(c)) = (o.trimmed(e, o.end()), self.clip_mut(other)) {
+                            *c = kept;
+                        }
+                    }
+                    (true, true) => {
+                        self.split_clip(other, e);
+                        if let Some(c) = self.clip_mut(other) {
+                            c.length = s - c.start;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn placement(&self) -> std::collections::HashMap<Uid, (usize, f64, f64)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(t, track)| track.clips.iter().map(move |c| (c.id, (t, c.start, c.end()))))
+            .collect()
     }
 
     pub fn split_at(&mut self, beat: f64, ids: &[Uid]) -> Vec<Uid> {
@@ -366,6 +420,61 @@ impl Project {
             .flat_map(|t| &t.clips)
             .map(|c| c.end())
             .fold(0.0, f64::max)
+    }
+
+    pub fn meters(&self) -> Vec<Section> {
+        let mut out = vec![Section { start: 0.0, beats_per_bar: self.beats_per_bar, swing: self.swing, scale: self.scale }];
+        out.extend(self.sections.iter().filter(|s| s.start > 0.0).copied());
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out
+    }
+
+    pub fn meter_at(&self, beat: f64) -> Section {
+        let meters = self.meters();
+        let i = meters.partition_point(|s| s.start <= beat + 1e-9);
+        meters[i.saturating_sub(1)]
+    }
+
+    pub fn set_meter_at(&mut self, beat: f64, meter: Section) {
+        let start = self.meter_at(beat).start;
+        match self.sections.iter_mut().find(|s| s.start == start && start > 0.0) {
+            Some(s) => *s = Section { start, ..meter },
+            None => {
+                self.beats_per_bar = meter.beats_per_bar;
+                self.swing = meter.swing;
+                self.scale = meter.scale;
+            }
+        }
+    }
+
+    pub fn bars(&self) -> Bars {
+        Bars::new(&self.meters())
+    }
+
+    pub fn add_section(&mut self, beat: f64) -> Option<f64> {
+        let start = self.bars().snap_to_bar(beat);
+        if start <= 0.0 || self.sections.iter().any(|s| (s.start - start).abs() < 1e-6) {
+            return None;
+        }
+        let meter = self.meter_at(start);
+        self.sections.push(Section { start, ..meter });
+        self.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
+        Some(start)
+    }
+
+    pub fn move_section(&mut self, from: f64, to: f64) -> f64 {
+        let Some(index) = self.sections.iter().position(|s| s.start == from) else { return from };
+        let others: Vec<f64> = self.sections.iter().map(|s| s.start).filter(|s| *s != from).collect();
+        if to <= 0.0 || others.iter().any(|s| (s - to).abs() < 1e-6) {
+            return from;
+        }
+        self.sections[index].start = to;
+        self.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
+        to
+    }
+
+    pub fn remove_section(&mut self, start: f64) {
+        self.sections.retain(|s| s.start != start);
     }
 
     pub fn beats_to_seconds(&self, beats: f64) -> f64 {
@@ -488,6 +597,55 @@ mod tests {
     }
 
     #[test]
+    fn looped_clips_expand_into_repeating_pieces() {
+        let mut clip = Clip::new(Uid(1), "x".into(), ClipKind::Midi, 8.0, 10.0);
+        clip.offset = 1.0;
+        assert_eq!(clip.pieces().len(), 1);
+        clip.loop_region = Some((0.0, 4.0));
+        let pieces: Vec<(f64, f64, f64)> = clip.pieces().iter().map(|p| (p.start, p.end, p.content)).collect();
+        assert_eq!(pieces, vec![(8.0, 11.0, 1.0), (11.0, 15.0, 0.0), (15.0, 18.0, 0.0)]);
+        assert_eq!(clip.content_at(3.5), 0.5);
+        clip.offset = -1.0;
+        assert_eq!(clip.content_at(0.0), 3.0);
+        let trimmed = clip.trimmed(12.0, 18.0).unwrap();
+        assert_eq!(trimmed.pieces()[0].content, 3.0);
+    }
+
+    #[test]
+    fn settling_trims_splits_and_removes_overlapped_clips() {
+        let mut p = Project::empty();
+        let t = p.add_track("A");
+        let add = |p: &mut Project, start: f64, length: f64| {
+            let c = p.new_clip(ClipKind::Midi, start, length);
+            let id = c.id;
+            p.track_mut(t).unwrap().clips.push(c);
+            id
+        };
+        let left = add(&mut p, 0.0, 4.0);
+        let around = add(&mut p, 6.0, 8.0);
+        let inside = add(&mut p, 20.0, 1.0);
+        let winner = add(&mut p, 2.0, 20.0);
+        p.settle(&[winner]);
+        let spans: Vec<(f64, f64)> = {
+            let mut v: Vec<(f64, f64)> = p.track(t).unwrap().clips.iter().map(|c| (c.start, c.end())).collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+        assert_eq!(spans, vec![(0.0, 2.0), (2.0, 22.0)]);
+        assert!(p.clip(left).is_some() && p.clip(around).is_none() && p.clip(inside).is_none());
+        let small = add(&mut p, 10.0, 2.0);
+        p.settle(&[small]);
+        let mut v: Vec<(f64, f64, f64)> = p.track(t).unwrap().clips.iter().map(|c| (c.start, c.end(), c.offset)).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(v, vec![(0.0, 2.0, 0.0), (2.0, 10.0, 0.0), (10.0, 12.0, 0.0), (12.0, 22.0, 10.0)]);
+        let tail = add(&mut p, 30.0, 4.0);
+        let head = add(&mut p, 28.0, 4.0);
+        p.settle(&[head]);
+        let kept = p.clip(tail).unwrap();
+        assert_eq!((kept.start, kept.length, kept.offset), (32.0, 2.0, 2.0));
+    }
+
+    #[test]
     fn split_clip_keeps_content_aligned() {
         let (mut p, _, id) = project();
         let right = p.split_clip(id, 6.0).unwrap();
@@ -599,5 +757,34 @@ mod warp_tests {
         h.quantize(&[0.55], 8.0, 1.0, 0.5, spb);
         assert!((h.beat_at(0.55, spb) - 1.05).abs() < 1e-9);
         assert!(h.markers.windows(2).all(|w| w[0].beat < w[1].beat && w[0].source < w[1].source));
+    }
+
+    #[test]
+    fn sections_change_meter_from_their_bar_on() {
+        let mut p = Project::empty();
+        p.scale = Some(Scale { root: 0, kind: ScaleKind::Major });
+        assert_eq!(p.add_section(9.0), Some(8.0));
+        assert_eq!(p.add_section(8.0), None);
+        let mut m = p.meter_at(10.0);
+        m.beats_per_bar = 3;
+        m.swing = 0.5;
+        m.scale = Some(Scale { root: 9, kind: ScaleKind::Minor });
+        p.set_meter_at(10.0, m);
+        assert_eq!(p.meter_at(7.9).beats_per_bar, 4);
+        assert_eq!(p.meter_at(7.9).scale.unwrap().root, 0);
+        assert_eq!(p.meter_at(8.0).beats_per_bar, 3);
+        assert_eq!(p.bars().bar_at(14.0), (4, 14.0, 3.0));
+        assert_eq!(p.add_section(14.5), Some(14.0));
+        assert_eq!(p.meter_at(15.0).swing, 0.5);
+        assert_eq!(p.move_section(14.0, 8.0), 14.0);
+        assert_eq!(p.move_section(14.0, 20.0), 20.0);
+        let mut base = p.meter_at(1.0);
+        base.swing = 0.2;
+        p.set_meter_at(1.0, base);
+        assert_eq!(p.swing, 0.2);
+        assert_eq!(p.meter_at(9.0).swing, 0.5);
+        p.remove_section(8.0);
+        assert_eq!(p.meter_at(9.0).beats_per_bar, 4);
+        assert_eq!(p.meters().len(), 2);
     }
 }

@@ -8,7 +8,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::model::{
-    AudioExport, AutomationLane, AutomationPoint, Clip, ClipContent, ClipKind, Device, DeviceKind, Note,
+    AudioExport, AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Device, DeviceKind, Note,
     Param, ParamTarget, PluginFormat, PluginRef, Project, Settings, Track, Uid,
 };
 use crate::history::{self, History};
@@ -154,7 +154,9 @@ fn clip_element(clip: &Clip) -> Element {
         .attr("start", clip.start)
         .attr("length", clip.length)
         .attr("offset", clip.offset)
-        .attr("muted", clip.muted);
+        .attr("muted", clip.muted)
+        .attr_opt("loopStart", clip.loop_region.map(|r| r.0))
+        .attr_opt("loopEnd", clip.loop_region.map(|r| r.1));
     match &clip.content {
         ClipContent::Midi(midi) => el
             .children(midi.notes.iter().map(note_element))
@@ -187,7 +189,11 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .child(Element::new("devices").children(track.devices.iter().map(|d| device_element(d, with_state))))
         .child(Element::new("automation").children(track.automation.iter().map(|lane| {
             target_element(track, lane.target).children(lane.points.iter().map(|p| {
-                Element::new("point").attr("beat", p.beat).attr("value", p.value)
+                Element::new("point")
+                    .attr("beat", p.beat)
+                    .attr("value", p.value)
+                    .attr_opt("shape", (p.shape != AutomationShape::Curve).then_some(p.shape.key()))
+                    .attr_opt("tension", (p.tension != 0.0).then_some(p.tension))
             }))
         })))
 }
@@ -255,6 +261,12 @@ fn settings_element(s: &Settings) -> Element {
         .children(s.browser_roots.iter().map(|r| Element::new("root").attr("path", r.display())))
 }
 
+fn read_scale(el: &Element) -> Result<Option<crate::model::Scale>, String> {
+    let Some(kind) = el.get("scale") else { return Ok(None) };
+    let kind = crate::model::ScaleKind::from_key(kind).ok_or_else(|| format!("Unknown scale {kind}"))?;
+    Ok(Some(crate::model::Scale { root: el.parse::<u8>("scaleRoot")? % 12, kind }))
+}
+
 fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     let mut s = Settings::default();
     let Some(el) = el else { return Ok(s) };
@@ -280,7 +292,18 @@ pub fn document(project: &Project, selection: &Selection, with_state: bool) -> E
                 .attr("beatsPerBar", project.beats_per_bar)
                 .attr("loopStart", project.loop_range.0)
                 .attr("loopEnd", project.loop_range.1)
+                .attr_opt("scaleRoot", project.scale.map(|s| s.root))
+                .attr_opt("scale", project.scale.map(|s| s.kind.key()))
+                .attr_opt("swing", (project.swing > 0.0).then_some(project.swing))
                 .attr("nextId", project.next_id())
+                .children(project.sections.iter().map(|m| {
+                    Element::new("section")
+                        .attr("start", m.start)
+                        .attr("beatsPerBar", m.beats_per_bar)
+                        .attr_opt("swing", (m.swing > 0.0).then_some(m.swing))
+                        .attr_opt("scaleRoot", m.scale.map(|s| s.root))
+                        .attr_opt("scale", m.scale.map(|s| s.kind.key()))
+                }))
                 .child(Element::new("tracks").children(project.tracks.iter().map(|t| track_element("track", t, with_state))))
                 .child(track_element("master", &project.master, with_state))
                 .child(settings_element(&project.settings)),
@@ -321,6 +344,9 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
     clip.color = parse_color(el.req("color")?)?;
     clip.offset = el.parse_or("offset", 0.0)?;
     clip.muted = el.parse_or("muted", false)?;
+    if el.get("loopStart").is_some() {
+        clip.loop_region = Some((el.parse("loopStart")?, el.parse("loopEnd")?));
+    }
     match &mut clip.content {
         ClipContent::Midi(midi) => {
             midi.notes = read_notes(el)?;
@@ -390,7 +416,12 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         };
         let mut lane = AutomationLane::new(target);
         for p in l.all("point") {
-            lane.points.push(AutomationPoint::new(p.parse("beat")?, p.parse("value")?));
+            let mut point = AutomationPoint::new(p.parse("beat")?, p.parse("value")?);
+            if let Some(shape) = p.get("shape") {
+                point.shape = AutomationShape::from_key(shape).ok_or_else(|| format!("Unknown automation shape {shape}"))?;
+            }
+            point.tension = p.parse_or("tension", 0.0f32)?.clamp(-1.0, 1.0);
+            lane.points.push(point);
         }
         lane.sort();
         track.automation.push(lane);
@@ -420,6 +451,16 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
     project.tempo = el.parse("tempo")?;
     project.beats_per_bar = el.parse("beatsPerBar")?;
     project.loop_range = (el.parse("loopStart")?, el.parse("loopEnd")?);
+    project.swing = el.parse_or("swing", 0.0f64)?.clamp(0.0, 1.0);
+    project.scale = read_scale(el)?;
+    for m in el.all("section") {
+        project.sections.push(crate::model::Section {
+            start: m.parse("start")?,
+            beats_per_bar: m.parse("beatsPerBar")?,
+            swing: m.parse_or("swing", 0.0f64)?.clamp(0.0, 1.0),
+            scale: read_scale(m)?,
+        });
+    }
     project.tracks = el
         .nested("tracks", "track")
         .map(|t| read_track(t, &mut ids, blobs))
@@ -536,6 +577,18 @@ mod tests {
         project.settings.comping = false;
         project.settings.count_in = 2;
         project.settings.input_quantize = true;
+        project.scale = Some(crate::model::Scale { root: 7, kind: crate::model::ScaleKind::Dorian });
+        project.swing = 0.4;
+        project.sections = vec![
+            crate::model::Section { start: 8.0, beats_per_bar: 3, swing: 0.0, scale: None },
+            crate::model::Section { start: 14.0, beats_per_bar: 7, swing: 0.25, scale: Some(crate::model::Scale { root: 3, kind: crate::model::ScaleKind::Blues }) },
+        ];
+        for name in ["Quantize", "Key Filter"] {
+            let id = project.new_id();
+            let mut device = Device::create(name, id).unwrap();
+            device.params[0].value = 0.25;
+            project.tracks[0].devices.insert(0, device);
+        }
         let clip = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| matches!(c.content, ClipContent::Midi(_))).unwrap();
         let ClipContent::Midi(midi) = &mut clip.content else { unreachable!() };
         midi.takes = vec![
@@ -585,6 +638,7 @@ mod tests {
         });
         let lane = project.tracks[1].ensure_lane(ParamTarget::Device { device: id, param: 1 });
         project.tracks[1].automation[lane].points.push(AutomationPoint::new(1.0, 0.5));
+        project.tracks[1].automation[lane].points.push(AutomationPoint { beat: 3.0, value: 0.25, shape: AutomationShape::Sine, tension: -0.375 });
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

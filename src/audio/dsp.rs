@@ -28,16 +28,17 @@ impl Block {
 pub struct NoteOn {
     pub pitch: u8,
     pub velocity: f32,
+    pub beat: f64,
     pub end: f64,
 }
 
 impl NoteOn {
     pub fn held(pitch: u8, velocity: f32) -> Self {
-        Self { pitch, velocity: velocity.max(1.0 / 127.0), end: f64::INFINITY }
+        Self { pitch, velocity: velocity.max(1.0 / 127.0), beat: f64::NEG_INFINITY, end: f64::INFINITY }
     }
 
     pub fn off(pitch: u8) -> Self {
-        Self { pitch, velocity: 0.0, end: f64::NEG_INFINITY }
+        Self { pitch, velocity: 0.0, beat: f64::NEG_INFINITY, end: f64::NEG_INFINITY }
     }
 
     pub fn is_off(&self) -> bool {
@@ -53,7 +54,7 @@ pub struct NoteBuffer {
 impl Default for NoteBuffer {
     fn default() -> Self {
         Self {
-            notes: [NoteOn { pitch: 0, velocity: 0.0, end: 0.0 }; 128],
+            notes: [NoteOn { pitch: 0, velocity: 0.0, beat: 0.0, end: 0.0 }; 128],
             len: 0,
         }
     }
@@ -88,6 +89,8 @@ pub struct Context {
     pub tempo: f64,
     pub playing: bool,
     pub frame: u64,
+    pub scale: u16,
+    pub swing: f64,
 }
 
 pub trait Instrument: Send {
@@ -109,6 +112,9 @@ pub trait NoteEffect: Send {
     fn reset(&mut self);
     fn release_timed(&mut self) {
         self.reset();
+    }
+    fn lookahead(&self, _params: &[f32]) -> f64 {
+        0.0
     }
 }
 
@@ -135,6 +141,8 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Drum Synth" => Processor::Instrument(Box::new(DrumSynth::new())),
         "Transpose" => Processor::NoteEffect(Box::new(Transpose)),
         "Arpeggiator" => Processor::NoteEffect(Box::new(Arpeggiator::default())),
+        "Quantize" => Processor::NoteEffect(Box::new(Quantize::new())),
+        "Key Filter" => Processor::NoteEffect(Box::new(KeyFilter::default())),
         "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate))),
         "Compressor" => Processor::Effect(Box::new(Compressor::new())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
@@ -539,6 +547,7 @@ impl NoteEffect for Arpeggiator {
             output.push(NoteOn {
                 pitch: (note.pitch as i32 + octave * 12).clamp(0, 127) as u8,
                 velocity: note.velocity,
+                beat: t,
                 end: t + step_len * gate,
             });
             self.step += 1;
@@ -558,6 +567,186 @@ impl NoteEffect for Arpeggiator {
             self.held.push(n);
         }
     }
+}
+
+struct Pending {
+    remaining: f64,
+    note: NoteOn,
+    length: f64,
+    age: f64,
+}
+
+pub struct Quantize {
+    pending: Vec<Pending>,
+    sounding: [Option<f64>; 128],
+}
+
+impl Quantize {
+    pub fn new() -> Self {
+        Self { pending: Vec::with_capacity(512), sounding: [None; 128] }
+    }
+
+    fn push(&mut self, entry: Pending) {
+        if self.pending.len() < self.pending.capacity() {
+            self.pending.push(entry);
+        }
+    }
+}
+
+fn swung(index: f64, grid: f64, swing: f64) -> f64 {
+    index * grid + if index.rem_euclid(2.0) == 1.0 { swing * grid / 3.0 } else { 0.0 }
+}
+
+pub fn snap_time(t: f64, grid: f64, swing: f64) -> f64 {
+    let k = (t / grid).round();
+    [k - 1.0, k, k + 1.0]
+        .into_iter()
+        .map(|i| swung(i, grid, swing))
+        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        .unwrap_or(t)
+}
+
+pub fn snap_length(length: f64, grid: f64, amount: f64) -> f64 {
+    let snapped = (length / grid).round().max(1.0) * grid;
+    length + (snapped - length) * amount
+}
+
+impl NoteEffect for Quantize {
+    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let grid = crate::model::quantize_grid(param(params, 0, 4.0));
+        let amount = (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0) as f64;
+        let swing = ctx.swing;
+        let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0) as f64;
+        let slice = ctx.len as f64 * ctx.beats_per_sample;
+
+        for n in input.as_slice() {
+            if n.is_off() {
+                if let Some(on) = self.pending.iter().rev().find(|p| p.note.pitch == n.pitch && p.length.is_infinite() && !p.note.is_off()) {
+                    let held = if length > 0.0 { snap_length(on.age, grid, length) } else { on.age };
+                    let remaining = on.remaining + held;
+                    self.push(Pending { remaining, note: *n, length: 0.0, age: 0.0 });
+                } else if let Some(held) = self.sounding[n.pitch as usize].take() {
+                    let delay = if length > 0.0 { (snap_length(held, grid, length) - held).max(0.0) } else { 0.0 };
+                    self.push(Pending { remaining: delay, note: *n, length: 0.0, age: 0.0 });
+                } else {
+                    output.push(*n);
+                }
+                continue;
+            }
+            let at = n.beat.max(ctx.beat);
+            let target = at + (snap_time(at, grid, swing) - at) * amount;
+            let mut len = n.end - at;
+            if len.is_finite() && length > 0.0 {
+                len = snap_length(len, grid, length);
+            }
+            self.push(Pending { remaining: target - ctx.beat, note: *n, length: len, age: 0.0 });
+        }
+
+        let sounding = &mut self.sounding;
+        for held in sounding.iter_mut().flatten() {
+            *held += slice;
+        }
+        self.pending.retain_mut(|p| {
+            if p.remaining < slice {
+                let beat = ctx.beat + p.remaining.max(0.0);
+                if p.note.is_off() {
+                    output.push(p.note);
+                    return false;
+                }
+                let end = if p.length.is_finite() { beat + p.length.max(1e-3) } else { f64::INFINITY };
+                if end.is_infinite() {
+                    sounding[p.note.pitch as usize] = Some(ctx.beat + slice - beat);
+                }
+                output.push(NoteOn { beat, end, ..p.note });
+                false
+            } else {
+                p.remaining -= slice;
+                p.age += slice;
+                true
+            }
+        });
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.sounding = [None; 128];
+    }
+
+    fn release_timed(&mut self) {}
+
+    fn lookahead(&self, params: &[f32]) -> f64 {
+        if param(params, 1, 100.0) > 0.0 { crate::model::quantize_grid(param(params, 0, 4.0)) } else { 0.0 }
+    }
+}
+
+pub fn snap_to_scale(pitch: u8, mask: u16, mode: usize) -> Option<u8> {
+    let inside = |p: i32| (0..=127).contains(&p) && mask & 1 << (p % 12) != 0;
+    let p = pitch as i32;
+    if mask == 0 || inside(p) {
+        return Some(pitch);
+    }
+    let up = (1..12).map(|d| p + d).find(|q| inside(*q));
+    let down = (1..12).map(|d| p - d).find(|q| inside(*q));
+    let chosen = match mode {
+        0 => match (up, down) {
+            (Some(u), Some(d)) => Some(if u - p < p - d { u } else { d }),
+            (u, d) => u.or(d),
+        },
+        1 => up.or(down),
+        2 => down.or(up),
+        _ => None,
+    };
+    chosen.map(|q| q as u8)
+}
+
+pub struct KeyFilter {
+    mapped: [Option<u8>; 128],
+    count: [u8; 128],
+}
+
+impl Default for KeyFilter {
+    fn default() -> Self {
+        Self { mapped: [None; 128], count: [0; 128] }
+    }
+}
+
+impl NoteEffect for KeyFilter {
+    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let mode = param(params, 0, 0.0).round().max(0.0) as usize;
+        for n in input.as_slice() {
+            if n.is_off() {
+                let Some(out) = self.mapped[n.pitch as usize].take() else {
+                    output.push(NoteOn { pitch: snap_to_scale(n.pitch, ctx.scale, mode).unwrap_or(n.pitch), ..*n });
+                    continue;
+                };
+                let count = &mut self.count[out as usize];
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    output.push(NoteOn { pitch: out, ..*n });
+                }
+                continue;
+            }
+            let Some(out) = snap_to_scale(n.pitch, ctx.scale, mode) else { continue };
+            if n.end.is_infinite() {
+                if self.mapped[n.pitch as usize].is_some() {
+                    continue;
+                }
+                self.mapped[n.pitch as usize] = Some(out);
+                let count = &mut self.count[out as usize];
+                *count += 1;
+                if *count > 1 {
+                    continue;
+                }
+            }
+            output.push(NoteOn { pitch: out, ..*n });
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn release_timed(&mut self) {}
 }
 
 #[derive(Default, Clone, Copy)]

@@ -84,7 +84,7 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
     if look.opacity <= 0.001 {
         return;
     }
-    let local = media.source_at(beat - clip.start + clip.offset, 60.0 / project.tempo).max(0.0);
+    let local = media.source_at(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
     let frame = media.path.as_deref().and_then(|p| match media.picture {
         PictureMode::Flow => match video.flow(p) {
             Flow::Ready(flow) => video.frame(ui.ctx(), &flow, local).or_else(|| video.frame(ui.ctx(), p, local)),

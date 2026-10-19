@@ -109,7 +109,7 @@ pub fn show(
 
         let t = &mut session.transport;
         ui.label(
-            RichText::new(axis::format_position(t.playhead, project.beats_per_bar))
+            RichText::new(project.bars().format_position(t.playhead))
                 .monospace()
                 .size(14.0)
                 .color(theme::TEXT),
@@ -129,11 +129,16 @@ pub fn show(
                 .fixed_decimals(2)
                 .suffix(" bpm"),
         );
-        ui.add(
-            egui::DragValue::new(&mut project.beats_per_bar)
-                .range(1..=16)
-                .suffix("/4"),
-        );
+        let playhead = session.transport.playhead;
+        let sectioned = project.sections.iter().any(|s| s.start > 0.0);
+        let changed = super::sections::edit_at(ui, project, playhead);
+        if changed && sectioned {
+            session.action_label = Some("Edit Section".into());
+        }
+        if sectioned {
+            ui.label(RichText::new("§").size(11.0).color(theme::ACCENT))
+                .on_hover_text("Time signature, swing and scale show the section at the playhead");
+        }
         ui.separator();
 
         ui.label(RichText::new("Grid").color(theme::TEXT_DIM));
@@ -190,3 +195,4 @@ pub fn show(
         });
     });
 }
+

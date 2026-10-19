@@ -39,9 +39,9 @@ impl ClipKind {
 
     pub fn default_color(self) -> Color32 {
         match self {
-            ClipKind::Midi => Color32::from_rgb(236, 160, 60),
-            ClipKind::Audio => Color32::from_rgb(70, 160, 230),
-            ClipKind::Video => Color32::from_rgb(176, 102, 226),
+            ClipKind::Midi => Color32::from_rgb(222, 147, 95),
+            ClipKind::Audio => Color32::from_rgb(129, 162, 190),
+            ClipKind::Video => Color32::from_rgb(178, 148, 187),
         }
     }
 }
@@ -433,6 +433,14 @@ pub struct Clip {
     pub offset: f64,
     pub muted: bool,
     pub content: ClipContent,
+    pub loop_region: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Piece {
+    pub start: f64,
+    pub end: f64,
+    pub content: f64,
 }
 
 impl Clip {
@@ -451,8 +459,40 @@ impl Clip {
             offset: 0.0,
             muted: false,
             content,
+            loop_region: None,
         }
     }
+
+    pub fn active_loop(&self) -> Option<(f64, f64)> {
+        self.loop_region.filter(|(a, b)| b - a > 1e-6)
+    }
+
+    pub fn content_at(&self, t: f64) -> f64 {
+        let c = self.offset + t;
+        match self.active_loop() {
+            Some((a, b)) => a + (c - a).rem_euclid(b - a),
+            None => c,
+        }
+    }
+
+    pub fn pieces(&self) -> Vec<Piece> {
+        let Some((a, b)) = self.active_loop() else {
+            return vec![Piece { start: self.start, end: self.end(), content: self.offset }];
+        };
+        let mut out = Vec::new();
+        let mut t = 0.0;
+        while t < self.length - 1e-9 && out.len() < 4096 {
+            let mut c = self.content_at(t);
+            if b - c < 1e-9 {
+                c = a;
+            }
+            let len = (b - c).min(self.length - t);
+            out.push(Piece { start: self.start + t, end: self.start + t + len, content: c });
+            t += len;
+        }
+        out
+    }
+
 
     pub fn end(&self) -> f64 {
         self.start + self.length
@@ -467,7 +507,7 @@ impl Clip {
     }
 
     pub fn allows_negative_offset(&self) -> bool {
-        matches!(self.content, ClipContent::Midi(_))
+        matches!(self.content, ClipContent::Midi(_)) || self.active_loop().is_some()
     }
 
     pub fn trimmed(&self, start: f64, end: f64) -> Option<Clip> {

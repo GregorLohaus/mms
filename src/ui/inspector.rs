@@ -6,6 +6,7 @@ use crate::session::Session;
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
     let bpb = project.beats_per_bar;
+    let bars = project.bars();
     let width = ui.available_width();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.set_max_width(width);
@@ -29,7 +30,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             });
             egui::Grid::new("clip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label(RichText::new("Start").color(theme::TEXT_DIM));
-                ui.add(egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_position(v, bpb).trim().to_string()));
+                ui.add(egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| bars.format_position(v).trim().to_string()));
                 ui.end_row();
                 ui.label(RichText::new("Length").color(theme::TEXT_DIM));
                 ui.add(egui::DragValue::new(&mut clip.length).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb)));
@@ -40,6 +41,24 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 ui.label(RichText::new("Muted").color(theme::TEXT_DIM));
                 ui.checkbox(&mut clip.muted, "");
                 ui.end_row();
+                ui.label(RichText::new("Loop").color(theme::TEXT_DIM));
+                let mut looped = clip.loop_region.is_some();
+                if ui.checkbox(&mut looped, "").changed() {
+                    clip.loop_region = looped.then_some((clip.offset, clip.offset + clip.length));
+                }
+                ui.end_row();
+                if let Some((a, b)) = &mut clip.loop_region {
+                    ui.label(RichText::new("Loop start").color(theme::TEXT_DIM));
+                    let hi = *b - 1.0 / 32.0;
+                    ui.add(egui::DragValue::new(a).range(f64::MIN..=hi).speed(0.05).fixed_decimals(2));
+                    ui.end_row();
+                    ui.label(RichText::new("Loop length").color(theme::TEXT_DIM));
+                    let mut len = *b - *a;
+                    if ui.add(egui::DragValue::new(&mut len).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb))).changed() {
+                        *b = *a + len;
+                    }
+                    ui.end_row();
+                }
                 match &clip.content {
                     ClipContent::Midi(m) => {
                         ui.label(RichText::new("Notes").color(theme::TEXT_DIM));
@@ -101,8 +120,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             ui.label(RichText::new("Loop").color(theme::TEXT_DIM));
             ui.label(format!(
                 "{} – {}",
-                axis::format_position(project.loop_range.0, bpb).trim(),
-                axis::format_position(project.loop_range.1, bpb).trim()
+                bars.format_position(project.loop_range.0).trim(),
+                bars.format_position(project.loop_range.1).trim()
             ));
             ui.end_row();
         });

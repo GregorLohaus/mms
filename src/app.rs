@@ -26,6 +26,8 @@ pub struct App {
     audio: AudioEngine,
     midi: crate::midi_input::MidiInputs,
     recorder: Option<(crate::recorder::Recorder, crate::session::Selection)>,
+    placed: std::collections::HashMap<crate::model::Uid, (usize, f64, f64)>,
+    seen_jumps: u64,
     scanner: Scanner,
     video: crate::media_cache::MediaCache,
     browser: crate::ui::browser::Browser,
@@ -75,6 +77,8 @@ impl App {
             audio,
             midi,
             recorder: None,
+            placed: Default::default(),
+            seen_jumps: 0,
             scanner: Scanner::start(waker.clone(), false),
             video: crate::media_cache::MediaCache::new(waker.clone()),
             browser: Default::default(),
@@ -92,6 +96,7 @@ impl App {
             title: String::new(),
         };
         app.session.selection = selection;
+        app.placed = app.project.placement();
         if let Some(path) = path {
             app.open_path(&path);
         }
@@ -110,6 +115,8 @@ impl App {
         self.history = history;
         self.saved = project.clone();
         self.project = project;
+        self.placed = self.project.placement();
+        self.seen_jumps = self.history.jumps();
         self.path = path;
         self.session.selection = selection;
         self.session.selection.prune(&self.project);
@@ -518,13 +525,14 @@ impl App {
         if rec.comp {
             self.audio.silent = Some(rec.clip);
         }
+        self.project.settle(&[rec.clip]);
         self.session.selection.select_clip(rec.clip, false);
         self.session.open_clip(&self.project, rec.clip);
         self.session.transport.recording = true;
         self.session.transport.recording_clip = Some(rec.clip);
         self.recorder = Some((rec, before));
         if !was_playing {
-            let count_in = self.project.settings.count_in as f64 * self.project.beats_per_bar as f64;
+            let count_in = self.project.settings.count_in as f64 * self.project.bars().beats_per_bar(self.session.transport.playhead);
             self.session.transport.play_with(count_in);
         }
     }
@@ -646,6 +654,9 @@ impl eframe::App for App {
             video,
             browser,
             midi,
+            recorder,
+            placed,
+            seen_jumps,
             ..
         } = self;
 
@@ -731,8 +742,20 @@ impl eframe::App for App {
                 crate::ui::browser::Action::Export(ids, dir) => session.export_requests.push((ids, dir)),
             }
         }
+        if history.jumps() != *seen_jumps {
+            *seen_jumps = history.jumps();
+            *placed = project.placement();
+        } else if !ctx.input(|i| i.pointer.any_down()) && recorder.is_none() {
+            let now = project.placement();
+            let moved = |a: &(usize, f64, f64), b: &(usize, f64, f64)| a.0 != b.0 || (a.1 - b.1).abs() > 1e-9 || (a.2 - b.2).abs() > 1e-9;
+            let winners: Vec<crate::model::Uid> = now.iter().filter(|(id, p)| placed.get(id).is_none_or(|q| moved(p, q))).map(|(id, _)| *id).collect();
+            if !winners.is_empty() {
+                project.settle(&winners);
+            }
+            *placed = project.placement();
+        }
         session.selection.prune(project);
-        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || self.recorder.is_some();
+        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);
         if let Some(target) = session.history_jump.take() {

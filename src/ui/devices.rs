@@ -10,10 +10,10 @@ use crate::session::Session;
 
 fn kind_color(kind: DeviceKind) -> Color32 {
     match kind {
-        DeviceKind::Instrument => Color32::from_rgb(236, 160, 60),
-        DeviceKind::NoteFx => Color32::from_rgb(214, 200, 72),
-        DeviceKind::AudioFx => Color32::from_rgb(70, 160, 230),
-        DeviceKind::VideoFx => Color32::from_rgb(176, 102, 226),
+        DeviceKind::Instrument => Color32::from_rgb(222, 147, 95),
+        DeviceKind::NoteFx => Color32::from_rgb(240, 198, 116),
+        DeviceKind::AudioFx => Color32::from_rgb(129, 162, 190),
+        DeviceKind::VideoFx => Color32::from_rgb(178, 148, 187),
     }
 }
 

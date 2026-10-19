@@ -42,6 +42,13 @@ impl DeviceKind {
     }
 }
 
+pub const QUANTIZE_GRIDS: [&str; 9] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T"];
+
+pub fn quantize_grid(index: f32) -> f64 {
+    const BEATS: [f64; 9] = [4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0];
+    BEATS[(index.round().max(0.0) as usize).min(BEATS.len() - 1)]
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Curve {
     Linear,
@@ -59,6 +66,7 @@ pub struct Param {
     pub max: f32,
     pub unit: &'static str,
     pub curve: Curve,
+    pub labels: &'static [&'static str],
 }
 
 impl Param {
@@ -83,9 +91,16 @@ impl Param {
             max,
             unit,
             curve,
+            labels: &[],
         };
         param.default = param.normalize(default);
         param.value = param.default;
+        param
+    }
+
+    pub fn choice(name: &str, labels: &'static [&'static str], default: usize) -> Self {
+        let mut param = Self::new(name, 0.0, labels.len().saturating_sub(1) as f32, default as f32, "");
+        param.labels = labels;
         param
     }
 
@@ -108,6 +123,9 @@ impl Param {
 
     pub fn format(&self, value: f32) -> String {
         let v = self.denormalize(value);
+        if !self.labels.is_empty() {
+            return self.labels[(v.round().max(0.0) as usize).min(self.labels.len() - 1)].to_string();
+        }
         let range = self.max - self.min;
         if range >= 1000.0 {
             format!("{v:.0} {}", self.unit)
@@ -171,7 +189,7 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Drum Synth"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Transpose"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Delay", "Reverb"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur"],
         }
@@ -205,6 +223,18 @@ impl Device {
                     Param::new("Gate", 0.0, 100.0, 50.0, "%"),
                     Param::new("Octaves", 1.0, 4.0, 1.0, ""),
                 ],
+            ),
+            "Quantize" => (
+                DeviceKind::NoteFx,
+                vec![
+                    Param::choice("Grid", &QUANTIZE_GRIDS, 4),
+                    Param::new("Amount", 0.0, 100.0, 100.0, "%"),
+                    Param::new("Length", 0.0, 100.0, 0.0, "%"),
+                ],
+            ),
+            "Key Filter" => (
+                DeviceKind::NoteFx,
+                vec![Param::choice("Mode", &["Nearest", "Up", "Down", "Remove"], 0)],
             ),
             "Transpose" => (
                 DeviceKind::NoteFx,

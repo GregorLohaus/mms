@@ -12,6 +12,7 @@ pub mod media;
 pub mod mixer;
 pub mod piano_roll;
 pub mod preview;
+pub mod sections;
 pub mod settings;
 pub mod theme;
 pub mod transport;

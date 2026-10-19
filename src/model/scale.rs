@@ -1,0 +1,140 @@
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScaleKind {
+    Major,
+    Minor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    Locrian,
+    HarmonicMinor,
+    MelodicMinor,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+}
+
+pub const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+impl ScaleKind {
+    pub const ALL: [ScaleKind; 12] = [
+        ScaleKind::Major,
+        ScaleKind::Minor,
+        ScaleKind::Dorian,
+        ScaleKind::Phrygian,
+        ScaleKind::Lydian,
+        ScaleKind::Mixolydian,
+        ScaleKind::Locrian,
+        ScaleKind::HarmonicMinor,
+        ScaleKind::MelodicMinor,
+        ScaleKind::MajorPentatonic,
+        ScaleKind::MinorPentatonic,
+        ScaleKind::Blues,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ScaleKind::Major => "major",
+            ScaleKind::Minor => "minor",
+            ScaleKind::Dorian => "dorian",
+            ScaleKind::Phrygian => "phrygian",
+            ScaleKind::Lydian => "lydian",
+            ScaleKind::Mixolydian => "mixolydian",
+            ScaleKind::Locrian => "locrian",
+            ScaleKind::HarmonicMinor => "harmonic-minor",
+            ScaleKind::MelodicMinor => "melodic-minor",
+            ScaleKind::MajorPentatonic => "major-pentatonic",
+            ScaleKind::MinorPentatonic => "minor-pentatonic",
+            ScaleKind::Blues => "blues",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ScaleKind::Major => "Major",
+            ScaleKind::Minor => "Minor",
+            ScaleKind::Dorian => "Dorian",
+            ScaleKind::Phrygian => "Phrygian",
+            ScaleKind::Lydian => "Lydian",
+            ScaleKind::Mixolydian => "Mixolydian",
+            ScaleKind::Locrian => "Locrian",
+            ScaleKind::HarmonicMinor => "Harmonic Minor",
+            ScaleKind::MelodicMinor => "Melodic Minor",
+            ScaleKind::MajorPentatonic => "Major Pentatonic",
+            ScaleKind::MinorPentatonic => "Minor Pentatonic",
+            ScaleKind::Blues => "Blues",
+        }
+    }
+
+    pub fn intervals(self) -> &'static [u8] {
+        match self {
+            ScaleKind::Major => &[0, 2, 4, 5, 7, 9, 11],
+            ScaleKind::Minor => &[0, 2, 3, 5, 7, 8, 10],
+            ScaleKind::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            ScaleKind::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            ScaleKind::Lydian => &[0, 2, 4, 6, 7, 9, 11],
+            ScaleKind::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            ScaleKind::Locrian => &[0, 1, 3, 5, 6, 8, 10],
+            ScaleKind::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            ScaleKind::MelodicMinor => &[0, 2, 3, 5, 7, 9, 11],
+            ScaleKind::MajorPentatonic => &[0, 2, 4, 7, 9],
+            ScaleKind::MinorPentatonic => &[0, 3, 5, 7, 10],
+            ScaleKind::Blues => &[0, 3, 5, 6, 7, 10],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Scale {
+    pub root: u8,
+    pub kind: ScaleKind,
+}
+
+impl Scale {
+    pub fn mask(self) -> u16 {
+        self.kind
+            .intervals()
+            .iter()
+            .fold(0, |m, i| m | 1 << ((self.root + i) % 12))
+    }
+
+    pub fn contains(self, pitch: u8) -> bool {
+        self.mask() & 1 << (pitch % 12) != 0
+    }
+
+    pub fn is_root(self, pitch: u8) -> bool {
+        pitch % 12 == self.root % 12
+    }
+
+    pub fn label(self) -> String {
+        format!("{} {}", NOTE_NAMES[self.root as usize % 12], self.kind.label())
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let (root, kind) = text.trim().split_once([' ', ':'])?;
+        let root = NOTE_NAMES.iter().position(|n| n.eq_ignore_ascii_case(root))? as u8;
+        let kind = ScaleKind::from_key(kind.trim()).or_else(|| ScaleKind::ALL.into_iter().find(|k| k.label().eq_ignore_ascii_case(kind.trim())))?;
+        Some(Self { root, kind })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_follow_the_root() {
+        let a_minor = Scale { root: 9, kind: ScaleKind::Minor };
+        let c_major = Scale { root: 0, kind: ScaleKind::Major };
+        assert_eq!(a_minor.mask(), c_major.mask());
+        assert!(c_major.contains(64));
+        assert!(!c_major.contains(61));
+        assert!(a_minor.is_root(57));
+        assert_eq!(Scale::parse("F# dorian"), Some(Scale { root: 6, kind: ScaleKind::Dorian }));
+        assert_eq!(Scale::parse("d harmonic minor"), Some(Scale { root: 2, kind: ScaleKind::HarmonicMinor }));
+    }
+}

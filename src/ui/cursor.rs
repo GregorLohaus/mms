@@ -6,6 +6,60 @@ use eframe::egui::{
 
 const FILL: Color32 = Color32::WHITE;
 const OUTLINE: Color32 = Color32::BLACK;
+const LOOP: Color32 = super::theme::CLIP_LOOP;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Trim {
+    pub right: bool,
+    pub looping: bool,
+}
+
+fn trim_id() -> egui::Id {
+    egui::Id::new("mms_trim_cursor")
+}
+
+pub fn trim(ctx: &egui::Context, right: bool, looping: bool) {
+    ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+    ctx.data_mut(|d| d.insert_temp(trim_id(), Some(Trim { right, looping })));
+}
+
+fn stroked(painter: &Painter, points: Vec<Pos2>, closed: bool) {
+    for (width, color) in [(3.5, OUTLINE), (1.6, FILL)] {
+        if closed {
+            painter.add(Shape::closed_line(points.clone(), Stroke::new(width, color)));
+        } else {
+            painter.add(Shape::line(points.clone(), Stroke::new(width, color)));
+        }
+    }
+}
+
+fn bracket(painter: &Painter, at: Pos2, shape: Trim) {
+    let dir = if shape.right { -1.0 } else { 1.0 };
+    let foot = 5.0 * dir;
+    stroked(
+        painter,
+        vec![at + vec2(foot, -10.0), at + vec2(0.0, -10.0), at + vec2(0.0, 10.0), at + vec2(foot, 10.0)],
+        false,
+    );
+    if shape.looping {
+        let center = at + vec2(-dir * 9.0, -13.0);
+        let r = 4.0;
+        let arc: Vec<Pos2> = (0..=14)
+            .map(|i| {
+                let a = -PI * 0.15 + i as f32 / 14.0 * PI * 1.55;
+                center + vec2(a.cos(), a.sin()) * r
+            })
+            .collect();
+        let end = *arc.last().unwrap();
+        for (width, color) in [(3.2, OUTLINE), (1.6, LOOP)] {
+            painter.add(Shape::line(arc.clone(), Stroke::new(width, color)));
+        }
+        let tangent = (end - arc[arc.len() - 2]).normalized();
+        let normal = vec2(-tangent.y, tangent.x);
+        let head = vec![end + tangent * 3.0, end - normal * 2.6, end + normal * 2.6];
+        painter.add(Shape::convex_polygon(head, LOOP, Stroke::new(0.8, OUTLINE)));
+    }
+}
 
 fn rotated(points: &[Vec2], angle: f32, at: Pos2) -> Vec<Pos2> {
     let rot = egui::emath::Rot2::from_angle(angle);
@@ -13,21 +67,21 @@ fn rotated(points: &[Vec2], angle: f32, at: Pos2) -> Vec<Pos2> {
 }
 
 fn double_arrow(painter: &Painter, at: Pos2, angle: f32) {
-    let head = [vec2(-9.0, 0.0), vec2(-4.0, -5.0), vec2(-4.0, 5.0)];
-    let shaft = [vec2(-4.5, -1.5), vec2(4.5, -1.5), vec2(4.5, 1.5), vec2(-4.5, 1.5)];
+    let head = [vec2(-8.5, 0.0), vec2(-4.0, -4.5), vec2(-4.0, 4.5)];
+    let shaft = [vec2(-4.5, -0.8), vec2(4.5, -0.8), vec2(4.5, 0.8), vec2(-4.5, 0.8)];
     let outline: Vec<Vec2> = vec![
-        vec2(-10.0, 0.0),
-        vec2(-4.0, -6.0),
-        vec2(-4.0, -2.0),
-        vec2(4.0, -2.0),
-        vec2(4.0, -6.0),
-        vec2(10.0, 0.0),
-        vec2(4.0, 6.0),
-        vec2(4.0, 2.0),
-        vec2(-4.0, 2.0),
-        vec2(-4.0, 6.0),
+        vec2(-9.5, 0.0),
+        vec2(-3.6, -5.6),
+        vec2(-3.6, -1.4),
+        vec2(3.6, -1.4),
+        vec2(3.6, -5.6),
+        vec2(9.5, 0.0),
+        vec2(3.6, 5.6),
+        vec2(3.6, 1.4),
+        vec2(-3.6, 1.4),
+        vec2(-3.6, 5.6),
     ];
-    painter.add(Shape::closed_line(rotated(&outline, angle, at), Stroke::new(2.5, OUTLINE)));
+    painter.add(Shape::closed_line(rotated(&outline, angle, at), Stroke::new(1.6, OUTLINE)));
     for part in [&head[..], &shaft[..]] {
         painter.add(Shape::convex_polygon(rotated(part, angle, at), FILL, Stroke::NONE));
     }
@@ -120,11 +174,11 @@ fn tool_shape(painter: &Painter, points: &[Vec2], at: Pos2, fill: Color32) {
 fn pen(painter: &Painter, at: Pos2) {
     tool_shape(painter, &[vec2(0.0, 0.0), vec2(2.0, -6.0), vec2(5.0, -3.0)], at, FILL);
     tool_shape(painter, &[vec2(2.0, -6.0), vec2(11.0, -15.0), vec2(14.0, -12.0), vec2(5.0, -3.0)], at, FILL);
-    tool_shape(painter, &[vec2(11.0, -15.0), vec2(13.0, -17.0), vec2(16.0, -14.0), vec2(14.0, -12.0)], at, Color32::from_rgb(255, 112, 36));
+    tool_shape(painter, &[vec2(11.0, -15.0), vec2(13.0, -17.0), vec2(16.0, -14.0), vec2(14.0, -12.0)], at, super::theme::ACCENT);
 }
 
 fn eraser(painter: &Painter, at: Pos2) {
-    tool_shape(painter, &[vec2(0.0, 0.0), vec2(6.0, -6.0), vec2(11.0, -1.0), vec2(5.0, 5.0)], at, Color32::from_rgb(255, 150, 170));
+    tool_shape(painter, &[vec2(0.0, 0.0), vec2(6.0, -6.0), vec2(11.0, -1.0), vec2(5.0, 5.0)], at, Color32::from_rgb(204, 102, 102));
     tool_shape(painter, &[vec2(6.0, -6.0), vec2(12.0, -12.0), vec2(17.0, -7.0), vec2(11.0, -1.0)], at, FILL);
 }
 
@@ -151,9 +205,16 @@ pub fn paint(ctx: &egui::Context) {
     if !ctx.input(|i| i.pointer.has_pointer()) {
         return;
     }
+    let trim_shape = ctx.data_mut(|d| d.remove_temp::<Option<Trim>>(trim_id())).flatten();
     ctx.set_cursor_icon(CursorIcon::None);
     let painter = ctx.layer_painter(LayerId::new(Order::Debug, egui::Id::new("mms_cursor")));
     let at = pos2(at.x.round() + 0.5, at.y.round() + 0.5);
+    if let Some(shape) = trim_shape
+        && icon == CursorIcon::ResizeHorizontal
+    {
+        bracket(&painter, at, shape);
+        return;
+    }
     match icon {
         CursorIcon::None => {}
         CursorIcon::ResizeHorizontal | CursorIcon::ResizeColumn => double_arrow(&painter, at, 0.0),

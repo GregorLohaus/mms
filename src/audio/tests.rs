@@ -442,3 +442,177 @@ fn metronome_clicks_on_every_beat() {
         assert!((t - k as f32 * 0.5).abs() < 0.003, "click {k} at {t}");
     }
 }
+
+#[test]
+fn looped_midi_clips_repeat_their_notes() {
+    let mut project = Project::empty();
+    let t = project.add_track("Keys");
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 4.0, 6.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        m.add(crate::model::Note::new(60, 0.5, 1.0, 0.8));
+        m.add(crate::model::Note::new(62, 2.5, 1.0, 0.8));
+    }
+    clip.loop_region = Some((0.0, 2.0));
+    project.track_mut(t).unwrap().clips.push(clip);
+    let mut known = HashSet::new();
+    let snapshot = snapshot::build(&project, false, None, SR, &mut known, None, None, &mut HashSet::new());
+    let starts: Vec<(f64, f64)> = snapshot.tracks[0].notes.iter().map(|(b, n)| (*b, n.end)).collect();
+    assert_eq!(starts, vec![(4.5, 5.5), (6.5, 7.5), (8.5, 9.5)]);
+}
+
+#[test]
+fn looped_audio_clips_repeat_their_region_in_every_mode() {
+    use crate::model::{ClipContent, StretchMode, WarpMarker};
+    for (mode, looped, expected) in [
+        (StretchMode::Off, false, 880.0),
+        (StretchMode::Off, true, 440.0),
+        (StretchMode::Stretch, true, 440.0),
+        (StretchMode::Tonal, true, 440.0),
+    ] {
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        let t = project.add_track("Audio");
+        let path = std::path::PathBuf::from("/virtual/two-tone.wav");
+        let mut clip = project.new_clip(crate::model::ClipKind::Audio, 2.0, 8.0);
+        if let ClipContent::Audio(m) = &mut clip.content {
+            m.path = Some(path.clone());
+            m.stretch = mode;
+            if mode != StretchMode::Off {
+                m.markers = vec![WarpMarker { id: 1, beat: 0.0, source: 0.0 }, WarpMarker { id: 2, beat: 8.0, source: 4.0 }];
+            }
+        }
+        if looped {
+            clip.loop_region = Some((0.0, 1.0));
+        }
+        project.track_mut(t).unwrap().clips.push(clip);
+        let mut rig = Rig::new();
+        let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+        let n = (SR * 6.0) as usize;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| {
+                let f = if i < (SR * 0.5) as usize { 440.0 } else { 880.0 };
+                (std::f32::consts::TAU * f * i as f32 / SR).sin() * 0.5
+            })
+            .collect();
+        media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
+        rig.media = Some(media);
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 5.0);
+        let body = &out[(3.55 * SR) as usize..(3.95 * SR) as usize];
+        let f = crossings(body);
+        assert!((f - expected).abs() < 15.0, "{mode:?} looped={looped}: {f} Hz");
+        assert!(rms(body) > 0.2, "{mode:?} looped={looped}: rms {}", rms(body));
+    }
+}
+
+fn onsets(signal: &[f32]) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut quiet = 0usize;
+    for (i, x) in signal.iter().enumerate() {
+        if x.abs() > 1e-3 {
+            if quiet > 2400 || out.is_empty() && quiet == i {
+                out.push(i as f64 / SR as f64 * 2.0);
+            }
+            quiet = 0;
+        } else {
+            quiet += 1;
+        }
+    }
+    out
+}
+
+fn quantize_project(starts: &[f64], fx: &[(&str, &[(usize, f32)])]) -> Project {
+    let (mut project, keys, _) = synth_project();
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 8.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        for s in starts {
+            m.add(crate::model::Note::new(60, *s, 0.2, 0.8));
+        }
+    }
+    project.track_mut(keys).unwrap().clips.push(clip);
+    for (name, values) in fx {
+        let id = project.new_id();
+        let mut device = Device::create(name, id).unwrap();
+        for (i, v) in *values {
+            let p = &mut device.params[*i];
+            p.value = p.normalize(*v);
+        }
+        project.track_mut(keys).unwrap().devices.insert(0, device);
+    }
+    project
+}
+
+#[test]
+fn quantize_pulls_early_and_late_clip_notes_onto_the_grid() {
+    let starts = [0.9, 2.1, 3.4];
+    let mut project = quantize_project(&starts, &[("Quantize", &[(0, 2.0)])]);
+    project.loop_range = (0.0, 4.0);
+    let mut rig = Rig::new();
+    rig.sync(&project, true);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let heard = onsets(&capture(&mut rig, 4.0));
+    let expected = [1.0, 2.0, 3.0, 5.0, 6.0, 7.0];
+    assert_eq!(heard.len(), expected.len(), "{heard:?}");
+    for (h, e) in heard.iter().zip(expected) {
+        assert!((h - e).abs() < 0.01, "{heard:?}");
+    }
+}
+
+#[test]
+fn quantize_amount_and_swing_shift_notes_partially() {
+    let starts = [0.9, 2.6];
+    let mut project = quantize_project(&starts, &[("Quantize", &[(0, 3.0), (1, 50.0)])]);
+    project.swing = 1.0;
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let heard = onsets(&capture(&mut rig, 1.6));
+    let swung = 2.5 + 0.5 / 3.0;
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!((heard[0] - 0.95).abs() < 0.01, "{heard:?}");
+    assert!((heard[1] - (2.6 + (swung - 2.6) * 0.5)).abs() < 0.01, "{heard:?}");
+}
+
+#[test]
+fn quantize_delays_early_live_notes_to_the_next_grid_line() {
+    let (mut project, keys, _) = synth_project();
+    let id = project.new_id();
+    let mut device = Device::create("Quantize", id).unwrap();
+    device.params[0].value = device.params[0].normalize(2.0);
+    project.track_mut(keys).unwrap().devices.insert(0, device);
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let before = capture(&mut live.rig, 0.4);
+    assert!(rms(&before) < 1e-6);
+    live.note(60, 0.8);
+    let after = capture(&mut live.rig, 0.6);
+    let heard = onsets(&after);
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!((0.8 + heard[0] - 1.0).abs() < 0.01, "{heard:?}");
+}
+
+#[test]
+fn key_filter_snaps_notes_to_the_project_scale() {
+    use super::dsp::{Context, KeyFilter, NoteBuffer, NoteEffect, NoteOn};
+    let scale = crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major };
+    let ctx = Context { sample_rate: SR, beat: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: 0.0 };
+    let run = |mode: f32, input: &[NoteOn], fx: &mut KeyFilter| {
+        let mut buf = NoteBuffer::default();
+        for n in input {
+            buf.push(*n);
+        }
+        let mut out = NoteBuffer::default();
+        fx.process(&ctx, &[mode], &buf, &mut out);
+        out.as_slice().iter().map(|n| (n.pitch, n.is_off())).collect::<Vec<_>>()
+    };
+    let timed = |pitch| NoteOn { pitch, velocity: 0.8, beat: 0.0, end: 1.0 };
+    let mut fx = KeyFilter::default();
+    assert_eq!(run(0.0, &[timed(60), timed(61), timed(66)], &mut fx), vec![(60, false), (60, false), (65, false)]);
+    assert_eq!(run(1.0, &[timed(61), timed(70)], &mut fx), vec![(62, false), (71, false)]);
+    assert_eq!(run(2.0, &[timed(61)], &mut fx), vec![(60, false)]);
+    assert_eq!(run(3.0, &[timed(61), timed(64)], &mut fx), vec![(64, false)]);
+    assert_eq!(run(0.0, &[NoteOn::held(60, 0.8), NoteOn::held(61, 0.8)], &mut fx), vec![(60, false)]);
+    assert_eq!(run(0.0, &[NoteOn::off(61)], &mut fx), vec![]);
+    assert_eq!(run(0.0, &[NoteOn::off(60)], &mut fx), vec![(60, true)]);
+}

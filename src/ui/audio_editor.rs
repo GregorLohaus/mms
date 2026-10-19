@@ -20,6 +20,7 @@ pub struct AudioEditor {
     show_transients: bool,
     strength: f32,
     scroll: f32,
+    panning: bool,
 }
 
 impl Default for AudioEditor {
@@ -31,6 +32,7 @@ impl Default for AudioEditor {
             show_transients: true,
             strength: 1.0,
             scroll: 0.0,
+            panning: false,
         }
     }
 }
@@ -39,7 +41,9 @@ impl AudioEditor {
     pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, clip_id: Uid, media: &mut MediaCache) {
         let spb = 60.0 / project.tempo;
         let playhead = session.transport.playhead;
+        let bars = project.bars();
         let Some(clip) = project.clip(clip_id) else { return };
+        let bars = bars.shifted(clip.start - clip.offset);
         let (ClipContent::Audio(m) | ClipContent::Video(m)) = &clip.content else { return };
         let path = m.path.clone();
         let video = matches!(clip.content, ClipContent::Video(_));
@@ -91,6 +95,11 @@ impl AudioEditor {
                 ui.label(RichText::new("Gain").color(theme::TEXT_DIM));
                 ui.add(egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2));
             });
+            let mut looped = clip.loop_region.is_some();
+            if ui.checkbox(&mut looped, "Loop clip").on_hover_text("Repeat the loop region shown in the ruler").changed() {
+                clip.loop_region = looped.then_some((offset, offset + length));
+                label = Some("Clip Loop");
+            }
             ui.add_space(4.0);
             widgets::section_label(&mut ui, "Stretch");
             ui.horizontal_wrapped(|ui| {
@@ -214,6 +223,8 @@ impl AudioEditor {
         }
         self.axis.left = wave.left();
         axis::wheel(ui, canvas, &mut self.axis, &mut self.scroll);
+        let mut vertical = 0.0;
+        axis::middle_pan(ui, canvas, &mut self.axis, &mut vertical, &mut self.panning);
         self.axis.px_per_beat = self.axis.px_per_beat.clamp(TimeAxis::MIN_ZOOM, 40000.0);
 
         let response = ui.interact(Rect::from_min_max(handles.min, wave.max), ui.id().with(("audio_editor", clip_id)), Sense::click_and_drag());
@@ -230,7 +241,7 @@ impl AudioEditor {
         };
         let near = |p: &Project, x: f32| markers_x(p).into_iter().filter(|(_, mx)| (mx - x).abs() <= HIT).min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map(|m| m.0);
 
-        if response.drag_started()
+        if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             self.drag = near(project, origin.x);
@@ -301,11 +312,19 @@ impl AudioEditor {
 
         let painter = ui.painter_at(canvas);
         painter.rect_filled(canvas, 0.0, theme::BG);
-        axis::draw_ruler(&painter, ruler, &self.axis, bpb, Some((offset, offset + length)), true);
+        let mut region = project.clip(clip_id).and_then(|c| c.loop_region);
+        axis::draw_ruler(&painter, ruler, &self.axis, &bars, region.is_none().then_some((offset, offset + length)), true);
+        if axis::loop_bar(ui, ruler, &self.axis, &mut region, session.snap, ui.id().with(("clip_loop", clip_id)))
+            && let Some(c) = project.clip_mut(clip_id)
+        {
+            c.loop_region = region;
+            session.action_label = Some("Clip Loop".into());
+        }
         painter.rect_filled(handles, 0.0, theme::PANEL_DARK);
-        axis::draw_grid(&painter, wave, &self.axis, bpb);
+        axis::draw_grid(&painter, wave, &self.axis, &bars);
         let outside = Color32::from_black_alpha(110);
-        let (cs, ce) = (self.axis.x(offset), self.axis.x(offset + length));
+        let (vs, ve) = region.unwrap_or((offset, offset + length));
+        let (cs, ce) = (self.axis.x(vs), self.axis.x(ve));
         painter.rect_filled(Rect::from_min_max(wave.min, pos2(cs.max(wave.left()), wave.bottom())), 0.0, outside);
         painter.rect_filled(Rect::from_min_max(pos2(ce.min(wave.right()), wave.top()), wave.max), 0.0, outside);
 
@@ -378,7 +397,7 @@ impl AudioEditor {
             }
         }
         if playhead >= start && playhead <= start + length {
-            axis::draw_playhead(&painter, Rect::from_min_max(handles.min, wave.max), &self.axis, playhead - start + offset);
+            axis::draw_playhead(&painter, Rect::from_min_max(handles.min, wave.max), &self.axis, clip.content_at(playhead - start));
         }
         painter.text(
             pos2(wave.left() + 6.0, wave.top() + 4.0),

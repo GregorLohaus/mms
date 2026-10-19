@@ -6,7 +6,7 @@ use std::time::Instant;
 use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
-use super::dsp::{self, Block, Context, NoteBuffer, Processor, SLICE};
+use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::snapshot::{Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared};
 use crate::model::Uid;
@@ -65,18 +65,18 @@ fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor
         .and_then(|d| d.processor.take())
 }
 
-fn take_stretcher(old: &mut Snapshot, id: crate::model::Uid, mode: crate::model::StretchMode) -> Option<Box<dyn super::stretch::Stretcher>> {
+fn take_stretcher(old: &mut Snapshot, id: crate::model::Uid, piece: usize, mode: crate::model::StretchMode) -> Option<Box<dyn super::stretch::Stretcher>> {
     old.tracks
         .iter_mut()
         .flat_map(|t| t.regions.iter_mut())
-        .find(|r| r.id == id && r.mode == mode && r.stretcher.is_some())
+        .find(|r| r.id == id && r.piece == piece && r.mode == mode && r.stretcher.is_some())
         .and_then(|r| r.stretcher.take())
 }
 
 fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     for region in &mut new.regions {
         if region.stretcher.is_none() {
-            region.stretcher = take_stretcher(old, region.id, region.mode);
+            region.stretcher = take_stretcher(old, region.id, region.piece, region.mode);
         }
     }
     for slot in &mut new.devices {
@@ -104,7 +104,31 @@ fn stop_plugins(snapshot: &mut Snapshot) {
     }
 }
 
+fn gather(notes: &[(f64, NoteOn)], from: f64, to: f64, shift: f64, out: &mut NoteBuffer) {
+    let first = notes.partition_point(|(b, _)| *b < from);
+    for (b, note) in &notes[first..] {
+        if *b >= to {
+            break;
+        }
+        out.push(NoteOn { beat: b + shift, end: note.end + shift, ..*note });
+    }
+}
+
+fn lookahead(track: &TrackSnapshot, wrap: Option<(f64, f64)>) -> f64 {
+    let first = track.devices.iter().filter(|s| s.enabled).find_map(|s| match &s.processor {
+        Some(Processor::NoteEffect(fx)) => Some(fx.lookahead(&s.values)),
+        Some(Processor::Instrument(_) | Processor::Plugin(_)) => Some(0.0),
+        _ => None,
+    });
+    let ahead = first.unwrap_or(0.0);
+    match wrap {
+        Some((s, e)) => ahead.min(e - s),
+        None => ahead,
+    }
+}
+
 fn reset_track(track: &mut TrackSnapshot, hard: bool) {
+    track.state.ahead = None;
     for region in &mut track.regions {
         if let Some(s) = &mut region.stretcher {
             s.reset();
@@ -291,7 +315,7 @@ impl Renderer {
         }
     }
 
-    fn metronome(&mut self, from: f64, to: f64, len: usize, bpb: u32) {
+    fn metronome(&mut self, from: f64, to: f64, len: usize, count: Option<u32>) {
         let bps = (to - from) / len.max(1) as f64;
         let mut next = from.ceil();
         if (from - from.round()).abs() < 1e-9 {
@@ -305,7 +329,10 @@ impl Renderer {
             if let Some((index, beat)) = trigger
                 && i == index
             {
-                let accent = (beat.round() as i64).rem_euclid(bpb.max(1) as i64) == 0;
+                let accent = match count {
+                    Some(bpb) => (beat.round() as i64).rem_euclid(bpb.max(1) as i64) == 0,
+                    None => self.snapshot.bars.is_bar_line(beat.round()),
+                };
                 self.click = Click { t: 0.0, freq: if accent { 1600.0 } else { 1000.0 }, active: true };
                 let following = beat + 1.0;
                 trigger = if following < to { Some((at(following), following)) } else { None };
@@ -382,6 +409,9 @@ impl Renderer {
         let beats_per_sample = self.snapshot.tempo / 60.0 / self.sample_rate as f64;
         self.gather_live();
         let clock = if self.playing { self.beat } else { self.idle_beat };
+        let meters = &self.snapshot.meters;
+        let at = if self.playing { clock } else { self.beat };
+        let meter = meters.get(meters.partition_point(|m| m.0 <= at + 1e-9).saturating_sub(1)).copied().unwrap_or((0.0, 0, 0.0));
         if !self.playing {
             self.idle_beat += len as f64 * beats_per_sample;
         }
@@ -393,11 +423,15 @@ impl Renderer {
             tempo: self.snapshot.tempo,
             playing: self.playing,
             frame: self.frame,
+            scale: meter.1,
+            swing: meter.2,
         };
         self.frame += len as u64;
         let end = self.beat + len as f64 * beats_per_sample;
         self.master.clear();
         let playing = self.playing;
+        let (loop_start, loop_end) = self.snapshot.loop_range;
+        let wrap = (self.snapshot.looping && loop_end > loop_start && ctx.beat < loop_end).then_some((loop_start, loop_end));
         for track in &mut self.snapshot.tracks {
             update_values(track, ctx.beat);
             track.state.block.clear();
@@ -432,13 +466,32 @@ impl Renderer {
             }
             self.notes_a.clear();
             if playing {
-                let first = track.notes.partition_point(|(b, _)| *b < ctx.beat);
-                for (b, note) in &track.notes[first..] {
-                    if *b >= end {
-                        break;
+                let ahead = lookahead(track, wrap);
+                if ahead > 0.0 {
+                    let real = |v: f64| match wrap {
+                        Some((s, e)) if v >= e => v - (e - s),
+                        _ => v,
+                    };
+                    let from = match track.state.ahead {
+                        Some(prev) if (prev - real(ctx.beat + ahead)).abs() < 1e-6 => ctx.beat + ahead,
+                        Some(prev) if wrap.is_none() && prev > ctx.beat && prev < ctx.beat + ahead => prev,
+                        _ => ctx.beat,
+                    };
+                    let to = end + ahead;
+                    match wrap {
+                        Some((s, e)) if to > e => {
+                            gather(&track.notes, from, e, 0.0, &mut self.notes_a);
+                            gather(&track.notes, from.max(e) - (e - s), to - (e - s), e - s, &mut self.notes_a);
+                        }
+                        _ => gather(&track.notes, from, to, 0.0, &mut self.notes_a),
                     }
-                    self.notes_a.push(*note);
+                    track.state.ahead = Some(real(to));
+                } else {
+                    gather(&track.notes, ctx.beat, end, 0.0, &mut self.notes_a);
+                    track.state.ahead = None;
                 }
+            } else {
+                track.state.ahead = None;
             }
             let mut controls: &[[u8; 3]] = &[];
             if let Some(live) = &mut self.live {
@@ -452,7 +505,7 @@ impl Renderer {
                 }
                 if live.target == Some(track.id) {
                     for n in live.notes.as_slice() {
-                        self.notes_a.push(*n);
+                        self.notes_a.push(NoteOn { beat: ctx.beat, ..*n });
                     }
                     controls = &live.controls[..live.control_count];
                 }
@@ -495,10 +548,10 @@ impl Renderer {
         effects(master, &ctx);
         fader(master, &ctx);
 
-        let bpb = self.snapshot.beats_per_bar;
         if let Some((total, done)) = self.count_in {
             let after = done + len as f64 * beats_per_sample;
-            self.metronome(done, after.min(total), len, bpb);
+            let bpb = self.snapshot.bars.beats_per_bar(self.beat) as u32;
+            self.metronome(done, after.min(total), len, Some(bpb));
             if after >= total {
                 self.count_in = None;
                 self.playing = true;
@@ -508,9 +561,9 @@ impl Renderer {
             }
         } else if self.playing && self.snapshot.metronome {
             let from = self.beat;
-            self.metronome(from, end, len, bpb);
+            self.metronome(from, end, len, None);
         } else if self.click.active {
-            self.metronome(0.5, 0.5, len, bpb);
+            self.metronome(0.5, 0.5, len, None);
         }
 
         if self.playing && self.count_in.is_none() && playing {

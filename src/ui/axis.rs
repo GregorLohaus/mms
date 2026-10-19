@@ -1,6 +1,7 @@
 use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, Stroke, pos2};
 
 use super::theme;
+use crate::model::Bars;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TimeAxis {
@@ -70,25 +71,50 @@ impl TimeAxis {
     }
 }
 
-pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, beats_per_bar: u32) {
-    let bpb = beats_per_bar as f64;
-    let step = axis.grid_step(bpb, 10.0);
+fn bar_every(axis: &TimeAxis, bpb: f64, min_px: f32) -> i64 {
+    let mut n = 1i64;
+    while axis.width(n as f64 * bpb) < min_px && n < 1 << 20 {
+        n *= 2;
+    }
+    n
+}
+
+fn lines(axis: &TimeAxis, rect: Rect, bars: &Bars, min_px: f32) -> Vec<(f64, u8, i64)> {
     let (start, end) = axis.visible(rect);
-    let mut beat = (start / step).floor() * step;
-    while beat <= end {
+    let bpb = bars.beats_per_bar(start);
+    let step = axis.grid_step(bpb, min_px);
+    let mut out = Vec::new();
+    if step >= bpb {
+        let every = bar_every(axis, bpb, min_px);
+        for (bar, at) in bars.bar_lines(start, end) {
+            if bar.rem_euclid(every) == 0 {
+                out.push((at, 0, bar));
+            }
+        }
+        return out;
+    }
+    for (bar, at) in bars.bar_lines(start, end) {
+        out.push((at, 0, bar));
+        let stop = bars.bar_end(at);
+        let mut k = 1.0;
+        while at + k * step < stop - 1e-9 && at + k * step <= end {
+            let off = k * step;
+            out.push((at + off, if off.fract().abs() < 1e-9 { 1 } else { 2 }, bar));
+            k += 1.0;
+        }
+    }
+    out
+}
+
+pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars) {
+    for (beat, level, _) in lines(axis, rect, bars, 10.0) {
         let x = axis.x(beat).round() + 0.5;
-        let color = if (beat / bpb).fract().abs() < 1e-9 {
-            theme::GRID_BAR
-        } else if beat.fract().abs() < 1e-9 {
-            theme::GRID_BEAT
-        } else {
-            theme::GRID_SUB
+        let color = match level {
+            0 => theme::GRID_BAR,
+            1 => theme::GRID_BEAT,
+            _ => theme::GRID_SUB,
         };
-        painter.line_segment(
-            [pos2(x, rect.top()), pos2(x, rect.bottom())],
-            Stroke::new(1.0, color),
-        );
-        beat += step;
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, color));
     }
 }
 
@@ -96,7 +122,7 @@ pub fn draw_ruler(
     painter: &Painter,
     rect: Rect,
     axis: &TimeAxis,
-    beats_per_bar: u32,
+    bars: &Bars,
     loop_range: Option<(f64, f64)>,
     looping: bool,
 ) {
@@ -111,23 +137,14 @@ pub fn draw_ruler(
         };
         painter.rect_filled(r, 1.0, color);
     }
-    let bpb = beats_per_bar as f64;
-    let label_step = {
-        let mut bars = 1.0;
-        while axis.width(bars * bpb) < 48.0 {
-            bars *= 2.0;
-        }
-        bars * bpb
-    };
-    let tick_step = axis.grid_step(bpb, 8.0);
-    let (start, end) = axis.visible(rect);
-    let mut beat = (start / tick_step).floor() * tick_step;
-    while beat <= end {
+    let (start, _) = axis.visible(rect);
+    let label_every = bar_every(axis, bars.beats_per_bar(start), 48.0);
+    for (beat, level, bar) in lines(axis, rect, bars, 8.0) {
         let x = axis.x(beat).round() + 0.5;
-        let is_label = (beat / label_step).fract().abs() < 1e-9;
+        let is_label = level == 0 && bar.rem_euclid(label_every) == 0;
         let h = if is_label {
             rect.height()
-        } else if (beat / bpb).fract().abs() < 1e-9 {
+        } else if level == 0 {
             rect.height() * 0.5
         } else {
             rect.height() * 0.25
@@ -140,12 +157,11 @@ pub fn draw_ruler(
             painter.text(
                 pos2(x + 3.0, rect.bottom() - 2.0),
                 Align2::LEFT_BOTTOM,
-                format_bar(beat, beats_per_bar),
+                format!("{}", bar + 1),
                 FontId::proportional(11.0),
                 theme::TEXT_DIM,
             );
         }
-        beat += tick_step;
     }
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
@@ -173,26 +189,6 @@ pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat
             Stroke::NONE,
         ));
     }
-}
-
-pub fn format_bar(beat: f64, beats_per_bar: u32) -> String {
-    format!("{}", (beat / beats_per_bar as f64).floor() as i64 + 1)
-}
-
-pub fn format_position(beat: f64, beats_per_bar: u32) -> String {
-    let bpb = beats_per_bar as f64;
-    let bar = (beat / bpb).floor();
-    let in_bar = beat - bar * bpb;
-    let b = in_bar.floor();
-    let sixteenth = ((in_bar - b) * 4.0).floor();
-    let ticks = (((in_bar - b) * 4.0 - sixteenth) * 100.0).floor();
-    format!(
-        "{:>3}.{}.{}.{:02}",
-        bar as i64 + 1,
-        b as i64 + 1,
-        sixteenth as i64 + 1,
-        ticks as i64
-    )
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -239,4 +235,128 @@ pub fn wheel(
         *vertical -= scroll.y;
     }
     zoom != 1.0 || scroll != eframe::egui::Vec2::ZERO
+}
+
+pub fn alt_zoom(ui: &eframe::egui::Ui, area: Rect, top: f32, scroll_y: &mut f32, size: &mut f32, min: f32, max: f32) -> bool {
+    let (alt, dy, pos) = ui.input(|i| (i.modifiers.alt, i.smooth_scroll_delta.y + i.smooth_scroll_delta.x, i.pointer.hover_pos()));
+    match pos {
+        Some(p) if alt && dy != 0.0 && area.contains(p) => {
+            let before = *size;
+            *size = (*size * (dy * 0.004).exp()).clamp(min, max);
+            let anchor = p.y - top + *scroll_y;
+            *scroll_y = anchor * *size / before - (p.y - top);
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn middle_pan(ui: &eframe::egui::Ui, area: Rect, axis: &mut TimeAxis, scroll_y: &mut f32, panning: &mut bool) {
+    let (pressed, down, delta, pos) = ui.input(|i| {
+        (i.pointer.button_pressed(eframe::egui::PointerButton::Middle), i.pointer.middle_down(), i.pointer.delta(), i.pointer.hover_pos())
+    });
+    if pressed && pos.is_some_and(|p| area.contains(p)) {
+        *panning = true;
+    }
+    if !down {
+        *panning = false;
+    }
+    if *panning {
+        axis.pan(delta.x);
+        *scroll_y -= delta.y;
+        ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Grabbing);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LoopGrab {
+    Start,
+    End,
+    Body(f64, f64, f64),
+    New(f64),
+}
+
+pub fn loop_bar(
+    ui: &mut eframe::egui::Ui,
+    ruler: Rect,
+    axis: &TimeAxis,
+    region: &mut Option<(f64, f64)>,
+    snap: crate::session::Snap,
+    id: eframe::egui::Id,
+) -> bool {
+    use eframe::egui::{CursorIcon, Sense, StrokeKind};
+    let bypass = ui.input(|i| i.modifiers.alt);
+    let response = ui.interact(ruler, id, Sense::click_and_drag());
+    let before = *region;
+    let edge_at = |x: f32, r: Option<(f64, f64)>| -> Option<LoopGrab> {
+        let (a, b) = r?;
+        let (xa, xb) = (axis.x(a), axis.x(b));
+        if (x - xa).abs() <= 5.0 {
+            Some(LoopGrab::Start)
+        } else if (x - xb).abs() <= 5.0 {
+            Some(LoopGrab::End)
+        } else if x > xa && x < xb {
+            Some(LoopGrab::Body(axis.beat(x), a, b))
+        } else {
+            None
+        }
+    };
+    let key = id.with("grab");
+    if response.drag_started_by(eframe::egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        let grab = edge_at(origin.x, *region).unwrap_or(LoopGrab::New(snap.apply(axis.beat(origin.x), bypass)));
+        ui.data_mut(|d| d.insert_temp(key, grab));
+    }
+    let grab: Option<LoopGrab> = ui.data(|d| d.get_temp(key));
+    if response.dragged()
+        && let (Some(grab), Some(pos)) = (grab, response.interact_pointer_pos())
+    {
+        let beat = snap.apply(axis.beat(pos.x), bypass);
+        let min = snap.min_length();
+        *region = match (grab, *region) {
+            (LoopGrab::Start, Some((_, b))) => Some((beat.min(b - min), b)),
+            (LoopGrab::End, Some((a, _))) => Some((a, beat.max(a + min))),
+            (LoopGrab::Body(anchor, a, b), _) => {
+                let shift = snap.apply(a + axis.beat(pos.x) - anchor, bypass) - a;
+                Some((a + shift, b + shift))
+            }
+            (LoopGrab::New(anchor), _) if (beat - anchor).abs() >= min => Some((anchor.min(beat), anchor.max(beat))),
+            (_, r) => r,
+        };
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<LoopGrab>(key));
+    }
+    if response.double_clicked() {
+        *region = None;
+    }
+    let active = grab.or_else(|| response.hover_pos().and_then(|p| edge_at(p.x, *region)));
+    match active {
+        Some(LoopGrab::Start) => crate::ui::cursor::trim(ui.ctx(), false, true),
+        Some(LoopGrab::End) => crate::ui::cursor::trim(ui.ctx(), true, true),
+        Some(LoopGrab::Body(..)) if response.dragged() => ui.ctx().set_cursor_icon(CursorIcon::Grabbing),
+        Some(LoopGrab::Body(..)) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
+        _ => {}
+    }
+    if let Some((a, b)) = *region {
+        let painter = ui.painter_at(ruler);
+        let band = Rect::from_x_y_ranges(axis.x(a)..=axis.x(b), ruler.bottom() - 7.0..=ruler.bottom() - 1.0);
+        painter.rect_filled(band, 1.0, theme::CLIP_LOOP.gamma_multiply(0.75));
+        for (x, dir) in [(band.left(), 1.0), (band.right(), -1.0)] {
+            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())], Stroke::new(1.5, theme::CLIP_LOOP));
+            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x + 4.0 * dir, ruler.top() + 3.0)], Stroke::new(1.5, theme::CLIP_LOOP));
+        }
+        painter.rect_stroke(band, 1.0, Stroke::new(1.0, theme::CLIP_LOOP), StrokeKind::Inside);
+    }
+    response.on_hover_text("Clip loop · drag to draw · drag ends or middle to adjust · double-click to remove");
+    *region != before
+}
+
+pub fn loop_toggle(ui: &mut eframe::egui::Ui, rect: Rect, enabled: bool, id: eframe::egui::Id) -> bool {
+    let response = ui.interact(rect, id, eframe::egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    let color = if enabled { theme::CLIP_LOOP } else if response.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    painter.text(rect.center(), Align2::CENTER_CENTER, "LOOP", FontId::proportional(10.0), color);
+    response.on_hover_text(if enabled { "Turn clip looping off" } else { "Loop the clip" }).clicked()
 }

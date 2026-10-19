@@ -118,6 +118,12 @@ pub enum DetailTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClipView {
+    Clip,
+    Timeline,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Focus {
     Arranger,
     Detail,
@@ -239,6 +245,7 @@ pub struct Transport {
     pub follow: bool,
     pub playhead: f64,
     pub play_origin: f64,
+    pub cue: Option<f64>,
     pub commands: Vec<TransportCommand>,
     pub recording: bool,
     pub recording_clip: Option<Uid>,
@@ -255,6 +262,7 @@ impl Default for Transport {
             follow: true,
             playhead: 0.0,
             play_origin: 0.0,
+            cue: None,
             commands: Vec::new(),
             recording: false,
             recording_clip: None,
@@ -272,6 +280,21 @@ impl Transport {
         } else {
             self.play();
         }
+    }
+
+    pub fn toggle_from_cue(&mut self, use_cue: bool) {
+        if !self.playing
+            && use_cue
+            && let Some(cue) = self.cue
+        {
+            self.seek(cue);
+        }
+        self.toggle();
+    }
+
+    pub fn locate(&mut self, beat: f64) {
+        self.seek(beat);
+        self.cue = Some(self.playhead);
     }
 
     pub fn play(&mut self) {
@@ -333,6 +356,7 @@ pub struct Session {
     pub snap: Snap,
     pub main_view: MainView,
     pub detail_tab: DetailTab,
+    pub clip_view: ClipView,
     pub focus: Focus,
     pub show_inspector: bool,
     pub show_detail: bool,
@@ -371,6 +395,7 @@ impl Default for Session {
             snap: Snap::Grid(1.0),
             main_view: MainView::Arrange,
             detail_tab: DetailTab::Clip,
+            clip_view: ClipView::Clip,
             focus: Focus::Arranger,
             show_inspector: true,
             show_detail: true,

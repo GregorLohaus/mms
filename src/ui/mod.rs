@@ -18,5 +18,7 @@ pub mod render_dialog;
 pub mod sections;
 pub mod settings;
 pub mod theme;
+pub mod time_tools;
+pub mod timeline_editor;
 pub mod transport;
 pub mod widgets;

@@ -745,7 +745,8 @@ impl App {
         }
         let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
         if play {
-            self.session.transport.toggle();
+            let from_cue = self.session.tool == crate::session::Tool::Time;
+            self.session.transport.toggle_from_cue(from_cue);
         }
         if pressed(Action::Render) {
             self.session.show_render = true;

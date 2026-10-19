@@ -44,16 +44,18 @@ enum Drag {
 }
 
 pub struct PianoRoll {
-    axis: TimeAxis,
-    scroll_y: f32,
-    note_h: f32,
-    panning: bool,
-    selected: BTreeSet<usize>,
+    pub(super) axis: TimeAxis,
+    pub(super) scroll_y: f32,
+    pub(super) note_h: f32,
+    pub(super) panning: bool,
+    pub(super) selected: BTreeSet<usize>,
     drag: Drag,
     clip: Option<Uid>,
     last_length: f64,
     swipe: Option<(u32, f64)>,
     uncentered: bool,
+    time_anchor: Option<(f64, f32)>,
+    slice_hint: Option<(f64, Option<usize>)>,
 }
 
 impl Default for PianoRoll {
@@ -69,6 +71,8 @@ impl Default for PianoRoll {
             last_length: 1.0,
             swipe: None,
             uncentered: false,
+            time_anchor: None,
+            slice_hint: None,
         }
     }
 }
@@ -86,11 +90,11 @@ impl PianoRoll {
         grid.top() - self.scroll_y + (127 - pitch as i32) as f32 * self.note_h
     }
 
-    fn y_pitch(&self, grid: Rect, y: f32) -> i32 {
+    pub(super) fn y_pitch(&self, grid: Rect, y: f32) -> i32 {
         127 - ((y - grid.top() + self.scroll_y) / self.note_h).floor() as i32
     }
 
-    fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
+    pub(super) fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
         let y = self.pitch_y(grid, note.pitch);
         Rect::from_min_max(
             pos2(self.axis.x(note.start), y + 1.0),
@@ -128,6 +132,10 @@ impl PianoRoll {
         let meters = project.meters();
         let playhead = session.transport.playhead;
         let snap = session.snap;
+        if let Some(op) = super::time_tools::time_op(ui, session, Action::NoteDelete, Action::NoteDuplicate) {
+            super::time_tools::apply(project, session, &[clip_id], op);
+        }
+        let track = project.clip_track(clip_id).map(|t| t.id);
         let Some(clip) = project.clip_mut(clip_id) else { return };
         let (clip_start, clip_offset, clip_length, color) = (clip.start, clip.offset, clip.length, clip.color);
         let bars = bars.shifted(clip_start - clip_offset);
@@ -175,9 +183,86 @@ impl PianoRoll {
             session.focus = Focus::Detail;
         }
 
+        let clicked = response.clicked().then(|| response.interact_pointer_pos()).flatten().map(|p| snap.apply(self.axis.beat(p.x), bypass));
+        self.interact(ui, &response, grid, notes, session, bypass);
+        super::time_tools::time_drag(ui, &response, &self.axis, session, clip_start - clip_offset, &mut self.time_anchor, &|_, _| track.into_iter().collect());
+
+        let painter = ui.painter_at(grid);
+        let origin = clip_start - clip_offset;
+        self.paint_rows(&painter, grid, &meters, origin);
+        axis::draw_grid(&painter, grid, &self.axis, &bars);
+        let outside = Color32::from_black_alpha(90);
+        let (vs, ve) = clip.loop_region.unwrap_or((clip_offset, clip_offset + clip_length));
+        let (cs, ce) = (self.axis.x(vs), self.axis.x(ve));
+        painter.rect_filled(Rect::from_min_max(grid.min, pos2(cs.max(grid.left()), grid.bottom())), 0.0, outside);
+        painter.rect_filled(Rect::from_min_max(pos2(ce.min(grid.right()), grid.top()), grid.max), 0.0, outside);
+
+        self.paint_notes(&painter, grid, notes, &|_| color);
+        if track.is_some_and(|t| session.selection.time_tracks.contains(&t)) {
+            super::time_tools::paint_band(&painter, grid, &self.axis, session.selection.time, origin);
+        }
+        self.paint_marquee(&painter, pointer);
+        let local_playhead = match clip.loop_region {
+            Some((a, b)) if b > a => a + (playhead - clip_start + clip_offset - a).rem_euclid(b - a),
+            _ => playhead - clip_start + clip_offset,
+        };
+        if playhead >= clip_start && playhead <= clip_start + clip_length {
+            axis::draw_playhead(&painter, grid, &self.axis, local_playhead);
+        }
+
+        let painter = ui.painter_at(ruler);
+        let range = clip.loop_region.is_none().then_some((clip_offset, clip_offset + clip_length));
+        axis::draw_ruler(&painter, ruler, &self.axis, &bars, range, true);
+        if axis::loop_bar(ui, ruler, &self.axis, &mut clip.loop_region, snap, ui.id().with(("clip_loop", clip_id))) {
+            session.action_label = Some("Clip Loop".into());
+        }
+
+        let (view_a, view_b) = self.axis.visible(grid);
+        let focus = if playhead - origin >= view_a && playhead - origin <= view_b { playhead } else { view_a + origin };
+        let scale = meters[meters.partition_point(|m| m.start <= focus + 1e-9).saturating_sub(1)].scale;
+        self.keyboard(ui, keys, grid, scale);
+        self.velocity_lane(ui, velocity, notes, &|_| color);
+        session.selection.notes = self.selected.iter().filter_map(|i| notes.get(*i)).map(|n| n.id).collect();
+        if take_count > 0 && self.takes_panel(ui, takes, midi, color, snap, bypass, (clip_offset, clip_offset + clip_length)) {
+            self.selected.clear();
+            session.selection.notes.clear();
+            session.action_label = Some("Comp Takes".into());
+        }
+
+        let painter = ui.painter_at(full);
+        let corner = Rect::from_min_max(full.min, pos2(grid.left(), ruler.bottom()));
+        painter.rect_filled(corner, 0.0, theme::HEADER);
+        if axis::loop_toggle(ui, corner, clip.loop_region.is_some(), ui.id().with(("loop_toggle", clip_id))) {
+            clip.loop_region = match clip.loop_region {
+                Some(_) => None,
+                None => Some((clip_offset, clip_offset + clip_length)),
+            };
+            session.action_label = Some("Clip Loop".into());
+        }
+        let vcorner = Rect::from_min_max(pos2(full.left(), velocity.top()), pos2(velocity.left(), full.bottom()));
+        painter.rect_filled(vcorner, 0.0, theme::PANEL);
+        painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::TEXT_DIM);
+        if let Some(content) = clicked
+            && let Some(clip) = project.clip(clip_id)
+        {
+            session.transport.locate(clip.project_beat(content, playhead).max(0.0));
+        }
+    }
+
+    pub(super) fn interact(&mut self, ui: &mut Ui, response: &egui::Response, grid: Rect, notes: &mut Vec<Note>, session: &mut Session, bypass: bool) {
+        let snap = session.snap;
+        let pointer = response.interact_pointer_pos().or(response.hover_pos());
+        self.slice_hint = None;
+        if session.tool == Tool::Slice
+            && let Some(pos) = response.hover_pos()
+        {
+            let hit = self.hit(grid, notes, pos).map(|h| h.0);
+            if hit.is_some() || keymap::active(ui, Action::SliceAll) {
+                self.slice_hint = Some((snap.apply(self.axis.beat(pos.x), bypass), if keymap::active(ui, Action::SliceAll) { None } else { hit }));
+            }
+        }
         let tool = session.tool;
         if tool != Tool::Pointer {
-            let shift = keymap::active(ui, Action::AddToSelection);
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             {
@@ -206,12 +291,6 @@ impl PianoRoll {
                             session.action_label = Some("Erase Notes".into());
                         }
                     }
-                    Tool::Time => {
-                        self.drag = Drag::Marquee {
-                            origin: pos2(origin.x, grid.top()),
-                            base: if shift { self.selected.clone() } else { BTreeSet::new() },
-                        };
-                    }
                     _ => {}
                 }
             }
@@ -236,13 +315,20 @@ impl PianoRoll {
                         self.selected.clear();
                         session.action_label = Some("Erase Note".into());
                     }
+                    (Tool::Slice, _) if keymap::active(ui, Action::SliceAll) => {
+                        let before = notes.len();
+                        super::time_tools::split_notes(notes, snap.apply(beat, bypass));
+                        if notes.len() > before {
+                            self.selected = (before..notes.len()).collect();
+                            session.action_label = Some("Slice Notes".into());
+                        }
+                    }
                     (Tool::Slice, Some((i, _))) => {
                         if let Some(id) = split_note(notes, i, snap.apply(beat, bypass)) {
                             self.selected = notes.iter().enumerate().filter(|(_, n)| n.id == id).map(|(j, _)| j).collect();
                             session.action_label = Some("Slice Note".into());
                         }
                     }
-                    (Tool::Time, _) => self.selected.clear(),
                     _ => {}
                 }
             }
@@ -328,7 +414,6 @@ impl PianoRoll {
                     }
                 }
                 Drag::Marquee { origin, base } => {
-                    let pos = if tool == Tool::Time { pos2(pos.x, grid.bottom()) } else { pos };
                     let area = Rect::from_two_pos(*origin, pos);
                     let mut selected = base.clone();
                     for (i, n) in notes.iter().enumerate() {
@@ -406,11 +491,12 @@ impl PianoRoll {
             self.keys(ui, notes, snap);
         }
 
-        let painter = ui.painter_at(grid);
+    }
+
+    pub(super) fn paint_rows(&self, painter: &egui::Painter, grid: Rect, meters: &[crate::model::Section], origin: f64) {
         painter.rect_filled(grid, 0.0, theme::BG);
         let lo_pitch = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
         let hi_pitch = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
-        let origin = clip_start - clip_offset;
         let (view_a, view_b) = self.axis.visible(grid);
         for (i, m) in meters.iter().enumerate() {
             let a = (m.start - origin).max(view_a);
@@ -443,23 +529,20 @@ impl PianoRoll {
                 painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, theme::GRID_SUB));
             }
         }
-        axis::draw_grid(&painter, grid, &self.axis, &bars);
-        let outside = Color32::from_black_alpha(90);
-        let (vs, ve) = clip.loop_region.unwrap_or((clip_offset, clip_offset + clip_length));
-        let (cs, ce) = (self.axis.x(vs), self.axis.x(ve));
-        painter.rect_filled(Rect::from_min_max(grid.min, pos2(cs.max(grid.left()), grid.bottom())), 0.0, outside);
-        painter.rect_filled(Rect::from_min_max(pos2(ce.min(grid.right()), grid.top()), grid.max), 0.0, outside);
+    }
 
-        let light = Color32::from_rgb(
-            (color.r() as u16 / 2 + 120) as u8,
-            (color.g() as u16 / 2 + 120) as u8,
-            (color.b() as u16 / 2 + 120) as u8,
-        );
+    pub(super) fn paint_notes(&self, painter: &egui::Painter, grid: Rect, notes: &[Note], color_of: &dyn Fn(usize) -> Color32) {
         for (i, note) in notes.iter().enumerate() {
             let r = self.note_rect(grid, note);
             if !r.intersects(grid) {
                 continue;
             }
+            let color = color_of(i);
+            let light = Color32::from_rgb(
+                (color.r() as u16 / 2 + 120) as u8,
+                (color.g() as u16 / 2 + 120) as u8,
+                (color.b() as u16 / 2 + 120) as u8,
+            );
             let selected = self.selected.contains(&i);
             let base = if selected { light } else { color };
             let fill = base.gamma_multiply(0.45 + 0.55 * note.velocity);
@@ -481,6 +564,18 @@ impl PianoRoll {
                 );
             }
         }
+    }
+
+    pub(super) fn paint_marquee(&self, painter: &egui::Painter, pointer: Option<Pos2>) {
+        if let Some((beat, note)) = self.slice_hint {
+            let x = self.axis.x(beat);
+            let clip = painter.clip_rect();
+            let (top, bottom) = match note {
+                Some(_) => (pointer.map_or(clip.top(), |p| p.y - self.note_h), pointer.map_or(clip.bottom(), |p| p.y + self.note_h)),
+                None => (clip.top(), clip.bottom()),
+            };
+            super::time_tools::paint_slice(painter, x, top, bottom);
+        }
         if let Drag::Marquee { origin, .. } = &self.drag
             && let Some(pos) = pointer
         {
@@ -488,45 +583,6 @@ impl PianoRoll {
             painter.rect_filled(area, 0.0, theme::SELECT.gamma_multiply(0.06));
             painter.rect_stroke(area, 0.0, Stroke::new(1.0, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
         }
-        let local_playhead = match clip.loop_region {
-            Some((a, b)) if b > a => a + (playhead - clip_start + clip_offset - a).rem_euclid(b - a),
-            _ => playhead - clip_start + clip_offset,
-        };
-        if playhead >= clip_start && playhead <= clip_start + clip_length {
-            axis::draw_playhead(&painter, grid, &self.axis, local_playhead);
-        }
-
-        let painter = ui.painter_at(ruler);
-        let range = clip.loop_region.is_none().then_some((clip_offset, clip_offset + clip_length));
-        axis::draw_ruler(&painter, ruler, &self.axis, &bars, range, true);
-        if axis::loop_bar(ui, ruler, &self.axis, &mut clip.loop_region, snap, ui.id().with(("clip_loop", clip_id))) {
-            session.action_label = Some("Clip Loop".into());
-        }
-
-        let focus = if playhead - origin >= view_a && playhead - origin <= view_b { playhead } else { view_a + origin };
-        let scale = meters[meters.partition_point(|m| m.start <= focus + 1e-9).saturating_sub(1)].scale;
-        self.keyboard(ui, keys, grid, scale);
-        self.velocity_lane(ui, velocity, notes, color);
-        session.selection.notes = self.selected.iter().filter_map(|i| notes.get(*i)).map(|n| n.id).collect();
-        if take_count > 0 && self.takes_panel(ui, takes, midi, color, snap, bypass, (clip_offset, clip_offset + clip_length)) {
-            self.selected.clear();
-            session.selection.notes.clear();
-            session.action_label = Some("Comp Takes".into());
-        }
-
-        let painter = ui.painter_at(full);
-        let corner = Rect::from_min_max(full.min, pos2(grid.left(), ruler.bottom()));
-        painter.rect_filled(corner, 0.0, theme::HEADER);
-        if axis::loop_toggle(ui, corner, clip.loop_region.is_some(), ui.id().with(("loop_toggle", clip_id))) {
-            clip.loop_region = match clip.loop_region {
-                Some(_) => None,
-                None => Some((clip_offset, clip_offset + clip_length)),
-            };
-            session.action_label = Some("Clip Loop".into());
-        }
-        let vcorner = Rect::from_min_max(pos2(full.left(), velocity.top()), pos2(velocity.left(), full.bottom()));
-        painter.rect_filled(vcorner, 0.0, theme::PANEL);
-        painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::TEXT_DIM);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -643,7 +699,7 @@ impl PianoRoll {
         }
     }
 
-    fn keyboard(&self, ui: &mut Ui, rect: Rect, grid: Rect, scale: Option<crate::model::Scale>) {
+    pub(super) fn keyboard(&self, ui: &mut Ui, rect: Rect, grid: Rect, scale: Option<crate::model::Scale>) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::PANEL);
         let lo = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
@@ -679,7 +735,7 @@ impl PianoRoll {
         painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
     }
 
-    fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color: Color32) {
+    pub(super) fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32) {
         let response = ui.interact(rect, ui.id().with("velocity"), Sense::click_and_drag());
         if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
@@ -704,7 +760,7 @@ impl PianoRoll {
                 continue;
             }
             let top = rect.bottom() - 3.0 - n.velocity * (rect.height() - 6.0);
-            let c = if self.selected.contains(&i) { theme::SELECT } else { color };
+            let c = if self.selected.contains(&i) { theme::SELECT } else { color_of(i) };
             painter.line_segment([pos2(x + 1.5, rect.bottom()), pos2(x + 1.5, top)], Stroke::new(3.0, c.gamma_multiply(0.7)));
             painter.circle_filled(pos2(x + 1.5, top), 3.0, c);
         }

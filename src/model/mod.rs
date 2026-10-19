@@ -975,6 +975,17 @@ mod tests {
     }
 
     #[test]
+    fn content_beats_map_to_the_nearest_pass() {
+        let mut clip = Clip::new(Uid(1), "x".into(), ClipKind::Midi, 8.0, 12.0);
+        clip.offset = 1.0;
+        assert_eq!(clip.project_beat(3.0, 0.0), 10.0);
+        clip.loop_region = Some((0.0, 4.0));
+        assert_eq!(clip.project_beat(2.0, 0.0), 9.0);
+        assert_eq!(clip.project_beat(2.0, 14.0), 13.0);
+        assert_eq!(clip.project_beat(9.0, 0.0), 16.0);
+    }
+
+    #[test]
     fn looped_clips_expand_into_repeating_pieces() {
         let mut clip = Clip::new(Uid(1), "x".into(), ClipKind::Midi, 8.0, 10.0);
         clip.offset = 1.0;

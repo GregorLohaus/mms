@@ -237,6 +237,15 @@ pub fn wheel(
     zoom != 1.0 || scroll != eframe::egui::Vec2::ZERO
 }
 
+pub fn click_locate(ui: &eframe::egui::Ui, response: &eframe::egui::Response, axis: &TimeAxis, session: &mut crate::session::Session, to_project: impl Fn(f64) -> f64) {
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
+        session.transport.locate(to_project(session.snap.apply(axis.beat(pos.x), bypass)).max(0.0));
+    }
+}
+
 pub fn alt_zoom(ui: &eframe::egui::Ui, area: Rect, top: f32, scroll_y: &mut f32, size: &mut f32, min: f32, max: f32) -> bool {
     let alt = crate::keymap::active(ui, crate::keymap::Action::VerticalZoom);
     let (dy, pos) = ui.input(|i| (i.smooth_scroll_delta.y + i.smooth_scroll_delta.x, i.pointer.hover_pos()));

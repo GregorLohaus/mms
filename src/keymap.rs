@@ -165,6 +165,8 @@ pub fn specs() -> &'static [Spec] {
         let global: &'static [Scope] = &[Scope::Global];
         let arranger: &'static [Scope] = &[Scope::Arranger];
         let notes: &'static [Scope] = &[Scope::NoteEditor];
+        let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
+        let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor];
         vec![
             key(Action::Play, "play", "Play", global, &[(none, Key::Space)]),
             key(Action::Record, "record", "Record", global, &[(none, Key::R)]),
@@ -183,13 +185,13 @@ pub fn specs() -> &'static [Spec] {
             key(Action::Render, "render", "Render", global, &[(ctrl, Key::R)]),
             key(Action::Quit, "quit", "Quit", global, &[(ctrl, Key::Q)]),
             key(Action::Hints, "hints", "Shortcut Hints", global, &[(none, Key::F1)]),
-            key(Action::ClipDelete, "clip.delete", "Delete", arranger, &[(none, Key::Delete), (none, Key::Backspace)]),
-            key(Action::ClipDuplicate, "clip.duplicate", "Duplicate", arranger, &[(ctrl, Key::D)]),
-            key(Action::Split, "clip.split", "Split", arranger, &[(ctrl, Key::E)]),
+            key(Action::ClipDelete, "clip.delete", "Delete", clips, &[(none, Key::Delete), (none, Key::Backspace)]),
+            key(Action::ClipDuplicate, "clip.duplicate", "Duplicate", clips, &[(ctrl, Key::D)]),
+            key(Action::Split, "clip.split", "Split", ranges, &[(ctrl, Key::E)]),
             key(Action::ClipMute, "clip.mute", "Mute Clip", arranger, &[(none, Key::M)]),
             key(Action::ClipSelectAll, "clip.select-all", "Select All", arranger, &[(ctrl, Key::A)]),
             key(Action::ClipDeselect, "clip.deselect", "Deselect", arranger, &[(none, Key::Escape)]),
-            key(Action::LoopSelection, "clip.loop", "Loop Selection", arranger, &[(ctrl, Key::L)]),
+            key(Action::LoopSelection, "clip.loop", "Loop Selection", ranges, &[(ctrl, Key::L)]),
             key(Action::Group, "track.group", "Group", arranger, &[(ctrl, Key::G)]),
             key(Action::Ungroup, "track.ungroup", "Ungroup", arranger, &[(ctrl_shift, Key::G)]),
             key(Action::NoteDelete, "note.delete", "Delete", notes, &[(none, Key::Delete), (none, Key::Backspace)]),
@@ -204,7 +206,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::NoteDeselect, "note.deselect", "Deselect", notes, &[(none, Key::Escape)]),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
-            gesture(Action::SliceAll, "slice-all", "Slice All Tracks", arranger, "Click", shift),
+            gesture(Action::SliceAll, "slice-all", "Slice All Tracks", ranges, "Click", shift),
             gesture(Action::SnapBypass, "snap-bypass", "Free (No Snap)", TIMELINES, "Drag", alt),
             gesture(Action::Tension, "tension", "Curve Tension", &[Scope::Arranger, Scope::Automation], "Drag Segment", alt),
             gesture(Action::Zoom, "zoom", "Zoom", TIMELINES, "Scroll", ctrl),

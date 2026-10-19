@@ -177,11 +177,6 @@ fn ancestry(project: &Project, index: usize) -> Vec<Color32> {
 
 fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
     session.open_clip(project, id);
-    if !session.transport.playing
-        && let Some(clip) = project.clip(id)
-    {
-        session.transport.seek(clip.start);
-    }
 }
 
 fn clip_rect(axis: &TimeAxis, row: Rect, clip: &Clip) -> Rect {
@@ -607,6 +602,7 @@ impl Arranger {
         if response.is_pointer_button_down_on() || response.clicked() || response.secondary_clicked() {
             session.focus = Focus::Arranger;
         }
+        axis::click_locate(ui, &response, &self.axis, session, |b| b);
 
         if session.tool != Tool::Pointer {
             self.tool_input(ui, &response, rows, project, session, bypass);
@@ -1049,7 +1045,6 @@ impl Arranger {
             match session.tool {
                 Tool::Time => {
                     session.selection.time = None;
-                    session.transport.seek(snap.apply(beat, bypass).max(0.0));
                 }
                 Tool::Pen => match hit {
                     Some((id, _)) => {
@@ -1189,7 +1184,8 @@ impl Arranger {
             let lane_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(r));
             child.set_clip_rect(r);
-            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane], &param, &self.axis, snap, color, &bars);
+            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane], &param, &self.axis, snap, color, &bars, session.tool != Tool::Time);
+            axis::click_locate(ui, &response, &self.axis, session, |b| b);
             if response.clicked() || response.drag_started() {
                 session.focus = Focus::Arranger;
                 session.selection.lane = Some((project.tracks[track].id, lane));

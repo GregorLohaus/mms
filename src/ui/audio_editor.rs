@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::audio_data::{Band, BeatGrid};
 use crate::model::{ClipContent, MediaRef, PictureMode, Project, StretchMode, Uid};
-use crate::session::{Focus, Session, Snap};
+use crate::session::{Focus, Session, Snap, Tool};
 use crate::keymap::{self, Action};
 
 const CONTROLS_W: f32 = 240.0;
@@ -38,6 +38,7 @@ pub struct AudioEditor {
     strength: f32,
     scroll: f32,
     panning: bool,
+    time_anchor: Option<(f64, f32)>,
     groove: Groove,
     band: Band,
     sensitivity: f32,
@@ -82,6 +83,7 @@ impl Default for AudioEditor {
             strength: 1.0,
             scroll: 0.0,
             panning: false,
+            time_anchor: None,
             groove: Groove::Beats,
             band: Band::Full,
             sensitivity: 0.5,
@@ -99,6 +101,9 @@ impl AudioEditor {
         let spb = 60.0 / project.tempo;
         let playhead = session.transport.playhead;
         let bars = project.bars();
+        if let Some(op) = super::time_tools::time_op(ui, session, Action::ClipDelete, Action::ClipDuplicate) {
+            super::time_tools::apply(project, session, &[clip_id], op);
+        }
         let Some(clip) = project.clip(clip_id) else { return };
         let bars = bars.shifted(clip.start - clip.offset);
         let (ClipContent::Audio(m) | ClipContent::Video(m)) = &clip.content else { return };
@@ -355,7 +360,9 @@ impl AudioEditor {
         };
         let near = |p: &Project, x: f32| markers_x(p).into_iter().filter(|(_, mx)| (mx - x).abs() <= HIT).min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map(|m| m.0);
 
-        if response.drag_started_by(egui::PointerButton::Primary)
+        let warp_tool = matches!(session.tool, Tool::Pointer | Tool::Pen);
+        if warp_tool
+            && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             self.drag = near(project, origin.x);
@@ -393,7 +400,8 @@ impl AudioEditor {
         if response.drag_stopped() {
             self.drag = None;
         }
-        if response.double_clicked()
+        if warp_tool
+            && response.double_clicked()
             && let Some(pos) = pointer
             && near(project, pos.x).is_none()
             && let Some(c) = project.clip_mut(clip_id)
@@ -405,7 +413,8 @@ impl AudioEditor {
                 label = Some("Add Stretch Marker");
             }
         }
-        if response.secondary_clicked()
+        if warp_tool
+            && response.secondary_clicked()
             && let Some(pos) = pointer
             && let Some(id) = near(project, pos.x)
             && let Some(ClipContent::Audio(m) | ClipContent::Video(m)) = project.clip_mut(clip_id).map(|c| &mut c.content)
@@ -414,7 +423,8 @@ impl AudioEditor {
             m.markers.retain(|w| w.id != id);
             label = Some("Remove Stretch Marker");
         }
-        if self.drag.is_none()
+        if warp_tool
+            && self.drag.is_none()
             && let Some(pos) = response.hover_pos()
             && near(project, pos.x).is_some()
         {
@@ -422,6 +432,25 @@ impl AudioEditor {
         }
         if let Some(label) = label {
             session.action_label = Some(label.into());
+        }
+        if let Some(clip) = project.clip(clip_id) {
+            axis::click_locate(ui, &response, &self.axis, session, |c| clip.project_beat(c, playhead));
+        }
+        let track = project.clip_track(clip_id).map(|t| t.id);
+        super::time_tools::time_drag(ui, &response, &self.axis, session, start - offset, &mut self.time_anchor, &|_, _| track.into_iter().collect());
+        let mut slice_x = None;
+        if session.tool == Tool::Slice
+            && let Some(pos) = response.hover_pos()
+            && let Some(at) = project.clip(clip_id).map(|c| c.project_beat(self.axis.beat(pos.x), playhead))
+        {
+            let snapped = session.snap.apply(at, bypass);
+            slice_x = Some(self.axis.x(self.axis.beat(pos.x) + snapped - at));
+            ui.ctx().set_cursor_icon(CursorIcon::Cell);
+            if response.clicked()
+                && let Some(label) = crate::ops::slice(project, &mut session.selection, Some(clip_id), snapped, keymap::active(ui, Action::SliceAll))
+            {
+                session.action_label = Some(label.into());
+            }
         }
 
         let painter = ui.painter_at(canvas);
@@ -537,6 +566,12 @@ impl AudioEditor {
                     Stroke::NONE,
                 ));
             }
+        }
+        if track.is_some_and(|t| session.selection.time_tracks.contains(&t)) {
+            super::time_tools::paint_band(&painter, Rect::from_min_max(handles.min, wave.max), &self.axis, session.selection.time, start - offset);
+        }
+        if let Some(x) = slice_x {
+            super::time_tools::paint_slice(&painter, x, handles.top(), wave.bottom());
         }
         if playhead >= start && playhead <= start + length {
             axis::draw_playhead(&painter, Rect::from_min_max(handles.min, wave.max), &self.axis, clip.content_at(playhead - start));

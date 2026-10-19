@@ -8,7 +8,7 @@ use super::{devices, hints, theme};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
 use crate::media_cache::MediaCache;
-use crate::session::{DetailTab, Focus, Session};
+use crate::session::{ClipView, DetailTab, Focus, Session};
 use crate::keymap::Scope;
 
 const LIST_W: f32 = 210.0;
@@ -17,6 +17,7 @@ const LIST_W: f32 = 210.0;
 pub struct Detail {
     piano_roll: PianoRoll,
     audio: super::audio_editor::AudioEditor,
+    timeline: super::timeline_editor::TimelineEditor,
 }
 
 impl Detail {
@@ -43,7 +44,15 @@ impl Detail {
                 }
             }
             ui.separator();
+            let timeline = session.detail_tab == DetailTab::Clip && session.clip_view == ClipView::Timeline;
             let context = match session.detail_tab {
+                DetailTab::Clip if timeline => {
+                    let n = match self.timeline.count() {
+                        0 => super::timeline_editor::selected_clips(project, session).len(),
+                        n => n,
+                    };
+                    Some(format!("Timeline · {n} clip{}", if n == 1 { "" } else { "s" }))
+                }
                 DetailTab::Clip => session
                     .selection
                     .detail_clip
@@ -53,6 +62,22 @@ impl Detail {
             };
             if let Some(text) = context {
                 ui.label(RichText::new(text).color(theme::TEXT));
+            }
+            if session.detail_tab == DetailTab::Clip {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    for (view, label, tip) in [
+                        (ClipView::Timeline, "Timeline", "Edit every selected clip at its place in the song"),
+                        (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
+                    ] {
+                        let on = session.clip_view == view;
+                        let text = RichText::new(label).size(11.0).color(if on { theme::ACCENT } else { theme::TEXT_DIM });
+                        if ui.selectable_label(on, text).on_hover_text(tip).clicked() && !on {
+                            session.clip_view = view;
+                            session.selection.notes.clear();
+                        }
+                    }
+                });
             }
         });
         let rect = ui.available_rect_before_wrap();
@@ -65,6 +90,7 @@ impl Detail {
         }
 
         let scope = match session.detail_tab {
+            DetailTab::Clip if session.clip_view == ClipView::Timeline => Some(Scope::NoteEditor),
             DetailTab::Clip => match session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| c.kind()) {
                 Some(ClipKind::Midi) => Some(Scope::NoteEditor),
                 Some(_) => Some(Scope::AudioEditor),
@@ -91,6 +117,10 @@ impl Detail {
     }
 
     fn clip_tab(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
+        if session.clip_view == ClipView::Timeline {
+            self.timeline.show(ui, project, session, video);
+            return;
+        }
         let Some(id) = session.selection.detail_clip else {
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new("Click a clip to edit it here").color(theme::TEXT_DIM));
@@ -178,10 +208,11 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
             let color = track.color;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
             child.set_clip_rect(editor);
-            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index], &param, &view, snap, color, &bars);
+            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index], &param, &view, snap, color, &bars, session.tool != crate::session::Tool::Time);
             if response.is_pointer_button_down_on() {
                 session.focus = Focus::Detail;
             }
+            axis::click_locate(ui, &response, &view, session, |b| b);
             let painter = ui.painter_at(editor);
             painter.text(
                 editor.left_top() + egui::vec2(8.0, 6.0),

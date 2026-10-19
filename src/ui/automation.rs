@@ -79,8 +79,9 @@ pub fn lane_editor(
     snap: Snap,
     color: Color32,
     bars: &crate::model::Bars,
+    editable: bool,
 ) -> Response {
-    let mut response = ui.interact(rect, id, Sense::click_and_drag());
+    let mut response = ui.interact(rect, id, if editable { Sense::click_and_drag() } else { Sense::click() });
     let painter = ui.painter_at(rect);
     let alt = keymap::active(ui, Action::Tension);
     let bypass = keymap::active(ui, Action::SnapBypass);
@@ -88,7 +89,8 @@ pub fn lane_editor(
     let drag_key = id.with("drag");
     let menu_key = id.with("menu");
 
-    if response.drag_started_by(egui::PointerButton::Primary)
+    if editable
+        && response.drag_started_by(egui::PointerButton::Primary)
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
     {
         let drag = match (hit(rect, axis, lane, origin), segment_at(lane, axis.beat(origin.x))) {
@@ -144,7 +146,8 @@ pub fn lane_editor(
         lane.sort();
     }
 
-    if response.clicked()
+    if editable
+        && response.clicked()
         && let Some(pos) = pointer
     {
         match hit(rect, axis, lane, pos) {
@@ -162,7 +165,7 @@ pub fn lane_editor(
         response.mark_changed();
     }
 
-    if response.secondary_clicked() {
+    if editable && response.secondary_clicked() {
         let index = pointer.and_then(|p| hit(rect, axis, lane, p));
         ui.data_mut(|d| match index {
             Some(i) => d.insert_temp(menu_key, i),

@@ -60,6 +60,7 @@ pub fn show(
         }
         ui.separator();
 
+        let from_cue = session.tool == Tool::Time;
         let t = &mut session.transport;
         if ui.button("⏹").on_hover_text("Stop").clicked() {
             t.stop();
@@ -70,7 +71,7 @@ pub fn show(
             .on_hover_text(keymap::label(Action::Play))
             .clicked()
         {
-            t.toggle();
+            t.toggle_from_cue(from_cue);
         }
         let pulse = t.counting && (ui.input(|i| i.time) * 4.0).fract() < 0.5;
         let record_color = if t.recording && !pulse { theme::ARM } else if t.recording { theme::ARM.gamma_multiply(0.4) } else { theme::TEXT_DIM };

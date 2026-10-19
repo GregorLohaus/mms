@@ -71,6 +71,7 @@ settings-root add|remove <path>
 settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
+clip-view clip|timeline
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-stop [close]
@@ -543,6 +544,16 @@ impl App {
                     self.project.locate_clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
                     self.session.selection.clips.insert(id);
                 }
+                ok("")
+            }
+            "clip-view" => {
+                self.session.clip_view = match args.get(1).map(String::as_str) {
+                    Some("clip") => crate::session::ClipView::Clip,
+                    Some("timeline") => crate::session::ClipView::Timeline,
+                    _ => return Err("expected clip|timeline".into()),
+                };
+                self.session.detail_tab = crate::session::DetailTab::Clip;
+                self.session.show_detail = true;
                 ok("")
             }
             "open-clip" => {

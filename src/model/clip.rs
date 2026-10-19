@@ -65,7 +65,6 @@ impl Note {
             velocity,
         }
     }
-
     pub fn end(&self) -> f64 {
         self.start + self.length
     }
@@ -526,6 +525,14 @@ impl Clip {
         out
     }
 
+    pub fn project_beat(&self, content: f64, near: f64) -> f64 {
+        self.pieces()
+            .iter()
+            .filter(|p| content >= p.content - 1e-9 && content <= p.content + (p.end - p.start) + 1e-9)
+            .map(|p| p.start + content - p.content)
+            .min_by(|a, b| (a - near).abs().total_cmp(&(b - near).abs()))
+            .unwrap_or(self.start + content - self.offset)
+    }
 
     pub fn end(&self) -> f64 {
         self.start + self.length

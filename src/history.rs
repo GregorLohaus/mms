@@ -32,6 +32,7 @@ pub struct Entry {
     pub label: String,
     pub time: u64,
     pub ops: Vec<Op>,
+    pub parent: usize,
 }
 
 fn now_ms() -> u64 {
@@ -260,7 +261,7 @@ pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
         ("clip", "length") | ("clip", "offset") => format!("Resize {}", plural(n.min(content.len()), "Clip", "Clips")),
         ("clip", "muted") => "Mute Clip".into(),
         ("clip", "name") => "Rename Clip".into(),
-        ("clip", "path") => "Set Media".into(),
+        ("clip", "media") => "Set Media".into(),
         ("clip", "stretch") => "Stretch Mode".into(),
         ("clip", "picture") => "Picture Mode".into(),
         ("warp", _) => "Move Stretch Marker".into(),
@@ -311,6 +312,7 @@ fn mergeable(a: &Entry, b: &[Op]) -> bool {
 pub struct History {
     entries: Vec<Entry>,
     cursor: usize,
+    active: HashMap<usize, usize>,
     doc: Element,
     stable: (Project, Selection),
     merge_window: u64,
@@ -347,10 +349,12 @@ impl History {
                 label: label.into(),
                 time: now_ms(),
                 ops,
+                parent: 0,
             }]
         };
         Self {
             cursor: entries.len(),
+            active: if entries.is_empty() { HashMap::new() } else { HashMap::from([(0, 1)]) },
             entries,
             doc,
             stable: (project.clone(), selection.clone()),
@@ -360,14 +364,50 @@ impl History {
     }
 
     pub fn restore(entries: Vec<Entry>, cursor: usize, project: &Project, selection: &Selection) -> Self {
-        Self {
-            cursor: cursor.min(entries.len()),
+        let mut active = HashMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            active.insert(e.parent, i + 1);
+        }
+        let cursor = cursor.min(entries.len());
+        let mut history = Self {
+            cursor,
+            active,
             entries,
             doc: document(project, selection, false),
             stable: (project.clone(), selection.clone()),
             merge_window: 1500,
             jumps: 0,
+        };
+        let path = history.ancestry(cursor);
+        for pair in path.windows(2) {
+            history.active.insert(pair[1], pair[0]);
         }
+        history
+    }
+
+    pub fn parent_of(&self, position: usize) -> Option<usize> {
+        (position > 0).then(|| self.entries.get(position - 1).map_or(0, |e| e.parent))
+    }
+
+    fn ancestry(&self, position: usize) -> Vec<usize> {
+        let mut out = vec![position];
+        let mut at = position;
+        while let Some(parent) = self.parent_of(at) {
+            if out.len() > self.entries.len() + 1 {
+                break;
+            }
+            out.push(parent);
+            at = parent;
+        }
+        out
+    }
+
+    pub fn redo_target(&self) -> Option<usize> {
+        self.active
+            .get(&self.cursor)
+            .copied()
+            .filter(|c| self.parent_of(*c) == Some(self.cursor))
+            .or_else(|| (1..=self.entries.len()).rev().find(|p| self.parent_of(*p) == Some(self.cursor)))
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -390,11 +430,12 @@ impl History {
             return;
         }
         let label = label.unwrap_or_else(|| describe(&ops, &self.doc, &next));
-        self.entries.truncate(self.cursor);
         let time = now_ms();
-        let merge = self.entries.last().is_some_and(|last| {
-            last.label == label && time.saturating_sub(last.time) < self.merge_window && mergeable(last, &ops)
-        });
+        let merge = self.cursor > 0
+            && self.cursor == self.entries.len()
+            && self.entries.last().is_some_and(|last| {
+                last.label == label && time.saturating_sub(last.time) < self.merge_window && mergeable(last, &ops)
+            });
         if merge {
             let last = self.entries.last_mut().unwrap();
             for op in ops {
@@ -410,10 +451,16 @@ impl History {
             last.time = time;
             last.ops.retain(|op| !matches!(op, Op::Set { old, new, .. } if old == new));
             if last.ops.is_empty() {
+                let parent = last.parent;
                 self.entries.pop();
+                self.active.retain(|_, c| *c <= self.entries.len());
+                self.cursor = parent;
+                self.doc = next;
+                return;
             }
         } else {
-            self.entries.push(Entry { label, time, ops });
+            self.entries.push(Entry { label, time, ops, parent: self.cursor });
+            self.active.insert(self.cursor, self.entries.len());
         }
         self.cursor = self.entries.len();
         self.doc = next;
@@ -433,19 +480,21 @@ impl History {
         if target == self.cursor {
             return Ok(());
         }
+        let up = self.ancestry(self.cursor);
+        let down = self.ancestry(target);
+        let common = *up.iter().find(|p| down.contains(p)).unwrap_or(&0);
         let mut doc = self.doc.clone();
-        if target < self.cursor {
-            for entry in self.entries[target..self.cursor].iter().rev() {
-                for op in entry.ops.iter().rev() {
-                    apply(&mut doc, op, false)?;
-                }
+        for &position in up.iter().take_while(|p| **p != common) {
+            for op in self.entries[position - 1].ops.iter().rev() {
+                apply(&mut doc, op, false)?;
             }
-        } else {
-            for entry in &self.entries[self.cursor..target] {
-                for op in &entry.ops {
-                    apply(&mut doc, op, true)?;
-                }
+        }
+        let descent: Vec<usize> = down.iter().take_while(|p| **p != common).copied().collect();
+        for &position in descent.iter().rev() {
+            for op in &self.entries[position - 1].ops {
+                apply(&mut doc, op, true)?;
             }
+            self.active.insert(self.entries[position - 1].parent, position);
         }
         self.doc = doc;
         self.cursor = target;
@@ -458,14 +507,14 @@ impl History {
     }
 
     pub fn undo(&mut self, project: &mut Project, selection: &mut Selection) {
-        if self.cursor > 0 {
-            let _ = self.jump(self.cursor - 1, project, selection);
+        if let Some(parent) = self.parent_of(self.cursor) {
+            let _ = self.jump(parent, project, selection);
         }
     }
 
     pub fn redo(&mut self, project: &mut Project, selection: &mut Selection) {
-        if self.cursor < self.entries.len() {
-            let _ = self.jump(self.cursor + 1, project, selection);
+        if let Some(child) = self.redo_target() {
+            let _ = self.jump(child, project, selection);
         }
     }
 
@@ -474,13 +523,13 @@ impl History {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.cursor < self.entries.len()
+        self.redo_target().is_some()
     }
 
     pub fn replay(&self, upto: usize) -> Result<(Project, Selection), String> {
         let mut doc = base();
-        for entry in &self.entries[..upto.min(self.entries.len())] {
-            for op in &entry.ops {
+        for &position in self.ancestry(upto.min(self.entries.len())).iter().rev().skip(1) {
+            for op in &self.entries[position - 1].ops {
                 apply(&mut doc, op, true)?;
             }
         }
@@ -519,6 +568,7 @@ pub fn to_element(history: &History) -> Element {
         .children(history.entries.iter().map(|e| {
             Element::new("entry")
                 .attr("label", &e.label)
+                .attr("parent", e.parent)
                 .attr("time", e.time)
                 .children(e.ops.iter().map(|op| match op {
                     Op::Set { path, key, old, new } => Element::new("set")
@@ -540,7 +590,7 @@ pub fn to_element(history: &History) -> Element {
 
 pub fn from_element(el: &Element) -> Result<(Vec<Entry>, usize), String> {
     let mut entries = Vec::new();
-    for e in el.all("entry") {
+    for (i, e) in el.all("entry").enumerate() {
         let mut ops = Vec::new();
         for o in &e.children {
             let path = parse_path(o.get("path").unwrap_or_default())?;
@@ -567,6 +617,7 @@ pub fn from_element(el: &Element) -> Result<(Vec<Entry>, usize), String> {
             label: e.get("label").unwrap_or("Edit").to_string(),
             time: e.parse_or("time", 0)?,
             ops,
+            parent: e.parse_or("parent", i)?.min(i),
         });
     }
     let cursor = el.parse_or("cursor", entries.len())?;
@@ -668,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn new_action_after_undo_truncates_redo() {
+    fn new_action_after_undo_starts_a_branch() {
         let mut project = Project::demo();
         let mut selection = Selection::default();
         let mut history = History::start(&project, &selection, "Demo");
@@ -677,9 +728,22 @@ mod tests {
         history.undo(&mut project, &mut selection);
         project.tempo = 90.0;
         history.commit(&project, &selection, false, None);
-        assert_eq!(history.entries().len(), 2);
+        assert_eq!(history.entries().len(), 3);
+        assert_eq!(history.entries()[2].parent, 1);
         assert!(!history.can_redo());
-        assert_eq!(history.entries()[1].label, "Tempo");
+        history.jump(2, &mut project, &mut selection).unwrap();
+        assert_eq!(project.tempo, 100.0);
+        history.jump(3, &mut project, &mut selection).unwrap();
+        assert_eq!(project.tempo, 90.0);
+        history.undo(&mut project, &mut selection);
+        assert_eq!(history.cursor(), 1);
+        history.redo(&mut project, &mut selection);
+        assert_eq!((history.cursor(), project.tempo), (3, 90.0));
+        assert_eq!(history.replay(2).unwrap().0.tempo, 100.0);
+        let (entries, cursor) = from_element(&to_element(&history)).unwrap();
+        let restored = History::restore(entries, cursor, &project, &selection);
+        assert_eq!(restored.redo_target(), None);
+        assert_eq!(restored.parent_of(3), Some(1));
     }
 
     #[test]

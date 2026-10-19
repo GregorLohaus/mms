@@ -93,7 +93,8 @@ pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
                     (p.id, p.denormalize(v) as f64)
                 })
                 .collect();
-            Some(crate::ofx::Stage { device: d.id, path: plugin.path.clone(), id: plugin.id.clone(), values, state: plugin.state.clone() })
+            let path = crate::plugin::locate(plugin.format, &plugin.id, &plugin.path).unwrap_or_else(|| plugin.path.clone());
+            Some(crate::ofx::Stage { device: d.id, path, id: plugin.id.clone(), values, state: plugin.state.clone() })
         })
         .collect()
 }

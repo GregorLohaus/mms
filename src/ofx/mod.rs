@@ -151,6 +151,9 @@ fn api(raw: *const OfxPlugin) -> String {
 impl Worker {
     fn library(&mut self, bundle: &Path) -> Result<&Library, String> {
         if !self.libraries.contains_key(bundle) {
+            if !bundle.exists() {
+                return Err(format!("OFX plugin {} is not installed on this computer. Put it in a plugin folder and rescan.", bundle.file_name().map_or_else(|| bundle.display().to_string(), |n| n.to_string_lossy().into_owned())));
+            }
             let path = binary(bundle).ok_or_else(|| format!("{}: no Linux binary in bundle", bundle.display()))?;
             let lib = unsafe { libloading::Library::new(&path) }.map_err(|e| format!("{}: {e}", path.display()))?;
             let plugins = unsafe {

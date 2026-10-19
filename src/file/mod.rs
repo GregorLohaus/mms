@@ -1,6 +1,6 @@
 pub mod xml;
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
@@ -96,7 +96,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         }
         return Ok(Some(device));
     };
-    let format = PluginFormat::from_key(format).ok_or_else(|| format!("Unknown plugin format {format}"))?;
+    let Some(format) = PluginFormat::from_key(format) else { return Ok(None) };
     let mut params = Vec::new();
     for p in d.all("param") {
         let mut param = Param::new(p.req("name")?, p.parse("min")?, p.parse("max")?, p.parse("default")?, "");
@@ -167,13 +167,39 @@ fn clip_element(clip: &Clip) -> Element {
             .children(midi.takes.iter().map(|t| Element::new("take").attr("id", t.id).children(t.notes.iter().map(note_element))))
             .children(midi.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
         ClipContent::Audio(media) | ClipContent::Video(media) => el
-            .attr_opt("path", media.path.as_ref().map(|p| p.display().to_string()))
+            .attr_opt("media", media.id.clone().or_else(|| media.path.as_deref().map(crate::media_store::id_for)))
+            .attr_opt("file", media_name(media))
             .attr("gain", media.gain)
             .attr("stretch", media.stretch.key())
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
             .children(media.markers.iter().map(|m| {
                 Element::new("warp").attr("id", m.id).attr("beat", m.beat).attr("source", m.source)
             })),
+    }
+}
+
+fn media_name(media: &crate::model::MediaRef) -> Option<String> {
+    media.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+}
+
+fn collect_media(el: &Element, out: &mut std::collections::BTreeMap<String, String>) {
+    match el.name.as_str() {
+        "clip" => {
+            if let Some(id) = el.get("media") {
+                out.entry(id.to_string()).or_insert_with(|| el.get("file").unwrap_or("media").to_string());
+            }
+        }
+        "set" if el.get("key") == Some("media") => {
+            for key in ["old", "new"] {
+                if let Some(id) = el.get(key) {
+                    out.entry(id.to_string()).or_insert_with(|| "media".to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+    for child in &el.children {
+        collect_media(child, out);
     }
 }
 
@@ -325,11 +351,6 @@ pub fn document(project: &Project, selection: &Selection, with_state: bool) -> E
         .child(selection_element(selection))
 }
 
-pub fn to_xml(project: &Project, selection: &Selection) -> Vec<u8> {
-    let mut doc = document(project, selection, true);
-    doc.attrs.push(("generator".into(), concat!("mms ", env!("CARGO_PKG_VERSION")).into()));
-    doc.to_xml()
-}
 
 struct Ids(u64);
 
@@ -372,7 +393,14 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             }
         }
         ClipContent::Audio(media) | ClipContent::Video(media) => {
-            media.path = el.get("path").map(PathBuf::from);
+            match (el.get("media"), el.get("path")) {
+                (Some(id), _) => {
+                    media.id = Some(id.to_string());
+                    media.path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(|| el.get("file").map(PathBuf::from));
+                }
+                (None, Some(path)) => media.set_path(PathBuf::from(path)),
+                (None, None) => {}
+            }
             media.gain = el.parse_or("gain", 1.0)?;
             media.stretch = el.get("stretch").and_then(crate::model::StretchMode::from_key).unwrap_or(crate::model::StretchMode::Off);
             media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
@@ -494,18 +522,25 @@ pub struct Loaded {
     pub history: Option<(Vec<history::Entry>, usize)>,
 }
 
-pub fn to_bytes(project: &Project, selection: &Selection, history: Option<&History>) -> Result<Vec<u8>, String> {
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+fn write_archive<W: Write + std::io::Seek>(out: W, project: &Project, selection: &Selection, history: Option<&History>) -> Result<W, String> {
+    let mut zip = ZipWriter::new(out);
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let err = |e: zip::result::ZipError| e.to_string();
     zip.start_file("mimetype", stored).map_err(err)?;
     zip.write_all(MIMETYPE.as_bytes()).map_err(|e| e.to_string())?;
+    let doc = document(project, selection, true);
+    let mut media = std::collections::BTreeMap::new();
+    collect_media(&doc, &mut media);
     zip.start_file("project.xml", deflated).map_err(err)?;
-    zip.write_all(&to_xml(project, selection)).map_err(|e| e.to_string())?;
+    let mut doc = doc;
+    doc.attrs.push(("generator".into(), concat!("mms ", env!("CARGO_PKG_VERSION")).into()));
+    zip.write_all(&doc.to_xml()).map_err(|e| e.to_string())?;
     if let Some(history) = history {
+        let el = history::to_element(history);
+        collect_media(&el, &mut media);
         zip.start_file("history.xml", deflated).map_err(err)?;
-        zip.write_all(&history::to_element(history).to_xml()).map_err(|e| e.to_string())?;
+        zip.write_all(&el.to_xml()).map_err(|e| e.to_string())?;
     }
     for device in project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices) {
         if let Some(state) = device.plugin.as_ref().and_then(|p| p.state.as_ref()) {
@@ -513,11 +548,49 @@ pub fn to_bytes(project: &Project, selection: &Selection, history: Option<&Histo
             zip.write_all(state).map_err(|e| e.to_string())?;
         }
     }
-    Ok(zip.finish().map_err(err)?.into_inner())
+    for (id, fallback) in media {
+        let Some(path) = crate::media_store::resolve(&id) else { continue };
+        let name = path.file_name().map_or(fallback, |n| n.to_string_lossy().into_owned());
+        let mut file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        zip.start_file(format!("media/{id}/{name}"), stored).map_err(err)?;
+        std::io::copy(&mut file, &mut zip).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    zip.finish().map_err(err)
 }
 
-pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not a valid .{EXTENSION} file: {e}"))?;
+#[cfg(test)]
+pub fn to_bytes(project: &Project, selection: &Selection, history: Option<&History>) -> Result<Vec<u8>, String> {
+    Ok(write_archive(std::io::Cursor::new(Vec::new()), project, selection, history)?.into_inner())
+}
+
+fn extract_media<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
+    let names: Vec<String> = archive.file_names().filter_map(|n| n.ok()).filter(|n| n.starts_with("media/")).map(|n| n.to_string()).collect();
+    for name in names {
+        let mut parts = name.splitn(3, '/').skip(1);
+        let (Some(id), Some(file)) = (parts.next(), parts.next()) else { continue };
+        if id.is_empty() || file.is_empty() || crate::media_store::resolve(id).is_some() {
+            continue;
+        }
+        let Some(target) = crate::media_store::extract_target(id, file) else { continue };
+        let mut entry = archive.by_name(&name).map_err(|e| e.to_string())?;
+        let size = entry.size();
+        if target.metadata().ok().map(|m| m.len()) != Some(size) {
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            let tmp = target.with_extension("part");
+            let mut out = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            std::fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+        crate::media_store::adopt(id, &target);
+    }
+    Ok(())
+}
+
+fn read_archive<R: Read + std::io::Seek>(reader: R) -> Result<Loaded, String> {
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Not a valid .{EXTENSION} file: {e}"))?;
+    extract_media(&mut archive)?;
     let mut text = String::new();
     archive
         .by_name("project.xml")
@@ -537,23 +610,29 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
         }
         Err(_) => None,
     };
-    Ok(Loaded {
-        project,
-        selection,
-        history,
-    })
+    Ok(Loaded { project, selection, history })
+}
+
+#[cfg(test)]
+pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
+    read_archive(std::io::Cursor::new(bytes))
 }
 
 pub fn save(project: &Project, selection: &Selection, history: Option<&History>, path: &Path) -> Result<(), String> {
-    let bytes = to_bytes(project, selection, history)?;
     let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let result = write_archive(std::io::BufWriter::new(file), project, selection, history)
+        .and_then(|mut w| w.flush().map_err(|e| e.to_string()));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn load(path: &Path) -> Result<Loaded, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    from_bytes(&bytes)
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read_archive(std::io::BufReader::new(file))
 }
 
 #[cfg(test)]
@@ -561,11 +640,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn media_travels_inside_the_project() {
+        let dir = std::env::temp_dir().join(format!("mms-embed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("kick.wav");
+        let undone = dir.join("snare.wav");
+        std::fs::write(&source, b"RIFF fake kick audio").unwrap();
+        std::fs::write(&undone, b"RIFF fake snare audio").unwrap();
+        let mut project = Project::empty();
+        let t = project.add_track("Drums");
+        let selection = Selection::default();
+        let mut history = History::start(&project, &selection, "Start");
+        let snare = project.media_clip(&undone, 0.0, 4.0).unwrap();
+        let snare_id = snare.id;
+        project.track_mut(t).unwrap().clips.push(snare);
+        history.commit(&project, &selection, false, Some("Add Snare".into()));
+        project.remove_clips(&[snare_id]);
+        history.commit(&project, &selection, false, Some("Delete Snare".into()));
+        let kick = project.media_clip(&source, 4.0, 4.0).unwrap();
+        let kick_id = kick.id;
+        project.track_mut(t).unwrap().clips.push(kick);
+        history.commit(&project, &selection, false, Some("Add Kick".into()));
+        let path = dir.join("song.mmsp");
+        save(&project, &selection, Some(&history), &path).unwrap();
+
+        let ids: Vec<String> = [&source, &undone].iter().map(|p| crate::media_store::id_for(p)).collect();
+        std::fs::remove_file(&source).unwrap();
+        std::fs::remove_file(&undone).unwrap();
+        for id in &ids {
+            crate::media_store::adopt(id, &dir.join("elsewhere").join(id));
+        }
+        let loaded = load(&path).unwrap();
+        let clip = loaded.project.clip(kick_id).unwrap();
+        let ClipContent::Audio(media) = &clip.content else { panic!() };
+        let local = media.path.clone().unwrap();
+        assert_ne!(local, source);
+        assert_eq!(std::fs::read(&local).unwrap(), b"RIFF fake kick audio");
+        assert_eq!(crate::media_store::resolve(&ids[1]).map(|p| std::fs::read(p).unwrap()), Some(b"RIFF fake snare audio".to_vec()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn demo_round_trips() {
         let mut project = Project::demo();
         project.tracks[0].clips[0].name = "Quotes \" & <brackets>".into();
         if let ClipContent::Video(media) = &mut project.tracks[4].clips[0].content {
-            media.path = Some("/tmp/some file.mp4".into());
+            media.set_path("/tmp/some file.mp4".into());
             media.gain = 0.5;
             media.picture = crate::model::PictureMode::Flow;
             media.stretch = crate::model::StretchMode::Tonal;

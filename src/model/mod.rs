@@ -409,7 +409,7 @@ impl Project {
             clip.name = stem.to_string_lossy().into_owned();
         }
         if let ClipContent::Audio(media) | ClipContent::Video(media) = &mut clip.content {
-            media.path = Some(path.to_path_buf());
+            media.set_path(path.to_path_buf());
         }
         Some(clip)
     }

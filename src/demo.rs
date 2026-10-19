@@ -257,8 +257,8 @@ pub fn attach_media(project: &mut Project) {
                 }
                 _ => None,
             };
-            if path.is_some() {
-                media.path = path;
+            if let Some(path) = path {
+                media.set_path(path);
             }
             if kind == ClipKind::Video {
                 clip.offset = offset;

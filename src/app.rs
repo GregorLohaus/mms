@@ -579,6 +579,8 @@ impl App {
         }
         if self.scanner.poll() {
             self.session.plugin_list = self.scanner.plugins.clone();
+            crate::plugin::set_known(self.scanner.plugins.clone());
+            self.audio.resync();
         }
         self.session.scanning_plugins = self.scanner.scanning();
         let (events, wait) = self.audio.plugins.idle();
@@ -834,8 +836,8 @@ impl eframe::App for App {
         crate::ui::settings::show(ctx, project, session);
         crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
-        if session.show_preview {
-            egui::SidePanel::right("preview")
+        if session.show_utilities {
+            egui::SidePanel::right("utilities")
                 .resizable(true)
                 .default_width(380.0)
                 .width_range(220.0..=900.0)
@@ -845,7 +847,15 @@ impl eframe::App for App {
                     crate::ui::preview::panel(ui, project, session, video);
                     ui.add_space(6.0);
                     ui.separator();
-                    browser_actions = browser.show(ui, project, session);
+                    let rest = ui.available_height();
+                    let width = ui.available_width();
+                    let browser_h = (rest * 0.55).max(120.0);
+                    ui.allocate_ui(egui::vec2(width, browser_h), |ui| {
+                        ui.set_min_height(browser_h);
+                        browser_actions = browser.show(ui, project, session);
+                    });
+                    ui.separator();
+                    crate::ui::history_panel::show(ui, session, history);
                 });
         }
 
@@ -855,13 +865,13 @@ impl eframe::App for App {
                 .default_height(320.0)
                 .height_range(140.0..=800.0)
                 .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 0, right: 0, top: 7, bottom: 4 }))
-                .show(ctx, |ui| detail.show(ui, project, session, arranger, &mut audio.plugins, video, history));
+                .show(ctx, |ui| detail.show(ui, project, session, arranger, &mut audio.plugins, video));
         }
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin {
                 left: if session.show_inspector { 7 } else { 0 },
-                right: if session.show_preview { 7 } else { 0 },
+                right: if session.show_utilities { 7 } else { 0 },
                 top: 0,
                 bottom: if session.show_detail { 7 } else { 0 },
             }))

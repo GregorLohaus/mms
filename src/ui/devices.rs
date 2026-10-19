@@ -1,5 +1,5 @@
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Response, RichText, ScrollArea,
+    self, Align2, Color32, CursorIcon, FontId, Rect, Response, RichText, ScrollArea,
     Sense, Stroke, Ui, pos2, vec2,
 };
 
@@ -51,24 +51,6 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
             ui.close();
         }
     });
-}
-
-fn card<R>(ui: &mut Ui, accent: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
-        .fill(theme::PANEL_DARK)
-        .stroke(Stroke::new(1.0, theme::SEPARATOR))
-        .corner_radius(4)
-        .inner_margin(Margin::same(0))
-        .show(ui, |ui| {
-            let top = ui.max_rect().top();
-            let rect = ui.max_rect();
-            ui.painter().line_segment(
-                [egui::pos2(rect.left() + 2.0, top + 1.0), egui::pos2(rect.right() - 2.0, top + 1.0)],
-                Stroke::new(2.0, accent),
-            );
-            Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, add).inner
-        })
-        .inner
 }
 
 fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session, width: f32) {
@@ -153,39 +135,159 @@ fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, se
         });
 }
 
-fn plugin_menu(ui: &mut Ui, session: &mut Session, action: &mut Option<Action>) {
-    if session.plugin_list.is_empty() {
-        ui.label(RichText::new(if session.scanning_plugins { "Scanning…" } else { "No plugins found" }).color(theme::TEXT_DIM));
-    }
-    for kind in [DeviceKind::Instrument, DeviceKind::AudioFx, DeviceKind::VideoFx] {
-        let label = kind.label();
-        let list: Vec<&PluginInfo> = session.plugin_list.iter().filter(|p| p.kind() == kind).collect();
-        if list.is_empty() {
+const CARD_MIN_H: f32 = 176.0;
+const SLOT_W: f32 = 18.0;
+const ROW_GAP: f32 = 8.0;
+const END_W: f32 = 44.0;
+const KNOB_W: f32 = 62.0;
+const KNOB_H: f32 = 66.0;
+const HEAD_H: f32 = 52.0;
+const TRACK_W: f32 = 150.0;
+
+#[derive(Clone, Copy)]
+struct DeviceDrag(usize);
+
+enum Action {
+    Remove(Uid),
+    Move(usize, usize),
+    Add(&'static str, usize),
+    AddPlugin(PluginInfo, usize),
+    Editor(Uid, bool),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Track,
+    Gap(Option<usize>),
+    Tile(usize),
+    Device(usize),
+}
+
+fn rank(kind: DeviceKind) -> usize {
+    DeviceKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)
+}
+
+fn fits(devices: &[Device], slot: usize, kind: DeviceKind, skip: Option<usize>) -> bool {
+    let r = rank(kind);
+    let before = devices[..slot].iter().enumerate().rev().find(|(i, _)| Some(*i) != skip).map(|(_, d)| rank(d.kind));
+    let after = devices[slot..].iter().enumerate().find(|(i, _)| Some(slot + *i) != skip).map(|(_, d)| rank(d.kind));
+    before.is_none_or(|b| b <= r) && after.is_none_or(|a| r <= a)
+}
+
+fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Session, action: &mut Option<Action>) {
+    let mut any = false;
+    for kind in DeviceKind::ALL {
+        if !fits(devices, slot, kind, None) {
             continue;
         }
-        ui.menu_button(label, |ui| {
-            for info in list {
-                let text = format!("{}  ·  {}  ·  {}", info.name, info.vendor, info.format.label());
-                if ui.button(text).clicked() {
-                    *action = Some(Action::AddPlugin(info.clone()));
+        let builtins = Device::catalog(kind);
+        let plugins: Vec<&PluginInfo> = session.plugin_list.iter().filter(|p| p.kind() == kind).collect();
+        if builtins.is_empty() && plugins.is_empty() {
+            continue;
+        }
+        any = true;
+        ui.menu_button(kind.label(), |ui| {
+            for name in builtins {
+                if ui.button(*name).clicked() {
+                    *action = Some(Action::Add(name, slot));
                     ui.close();
+                }
+            }
+            if !plugins.is_empty() {
+                ui.separator();
+                for info in plugins {
+                    let text = format!("{}  ·  {}  ·  {}", info.name, info.vendor, info.format.label());
+                    if ui.button(text).clicked() {
+                        *action = Some(Action::AddPlugin(info.clone(), slot));
+                        ui.close();
+                    }
                 }
             }
         });
     }
+    if !any {
+        ui.label(RichText::new("Nothing fits here").color(theme::TEXT_DIM));
+    }
     ui.separator();
-    if ui.add_enabled(!session.scanning_plugins, egui::Button::new("Rescan Plugins")).clicked() {
+    let rescan = if session.scanning_plugins { "Scanning plugins…" } else { "Rescan Plugins" };
+    if ui.add_enabled(!session.scanning_plugins, egui::Button::new(rescan)).clicked() {
         session.rescan_plugins = true;
         ui.close();
     }
 }
 
-enum Action {
-    Remove(Uid),
-    Move(usize, usize),
-    Add(&'static str),
-    AddPlugin(PluginInfo),
-    Editor(Uid, bool),
+fn card_width(device: &Device, card_h: f32) -> f32 {
+    if device.plugin.is_some() {
+        return 280.0;
+    }
+    let rows = ((card_h - HEAD_H) / KNOB_H).floor().max(1.0) as usize;
+    let cols = device.params.len().div_ceil(rows).max(1);
+    (cols as f32 * KNOB_W + 18.0).max(150.0)
+}
+
+fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f32)>>, bool) {
+    let cap = if devices.iter().any(|d| d.plugin.is_some()) {
+        f32::MAX
+    } else {
+        devices.iter().map(|d| HEAD_H + d.params.len().div_ceil(2) as f32 * KNOB_H + 8.0).fold(CARD_MIN_H, f32::max)
+    };
+    let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
+    let items = |card_h: f32| -> Vec<(Item, f32)> {
+        let mut out = vec![(Item::Track, TRACK_W), (Item::Gap(None), SLOT_W)];
+        if !devices.is_empty() {
+            out.push((Item::Tile(0), END_W));
+        }
+        for (i, d) in devices.iter().enumerate() {
+            out.push((Item::Gap((i > 0).then_some(i)), SLOT_W));
+            out.push((Item::Device(i), card_width(d, card_h)));
+        }
+        if !devices.is_empty() {
+            out.push((Item::Gap(None), SLOT_W));
+        }
+        out.push((Item::Tile(devices.len()), END_W));
+        out
+    };
+    let wrap = |list: Vec<(Item, f32)>, limit: f32| -> Vec<Vec<(Item, f32)>> {
+        let mut rows: Vec<Vec<(Item, f32)>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for (item, w) in list {
+            let starts_card = !matches!(item, Item::Gap(_));
+            if used + w > limit && used > 0.0 && starts_card {
+                rows.push(Vec::new());
+                used = 0.0;
+            }
+            if let (Item::Gap(_), true) = (item, used + w + 1.0 > limit && used > 0.0) {
+                rows.push(Vec::new());
+                used = 0.0;
+            }
+            rows.last_mut().unwrap().push((item, w));
+            used += w;
+        }
+        rows
+    };
+    for k in 1..=fit {
+        let card_h = ((height - ROW_GAP * (k - 1) as f32) / k as f32).min(cap).max(CARD_MIN_H);
+        let rows = wrap(items(card_h), width);
+        if rows.len() <= k {
+            return (card_h, rows, false);
+        }
+    }
+    let card_h = ((height - ROW_GAP * (fit - 1) as f32) / fit as f32).min(cap).max(CARD_MIN_H);
+    let list = items(card_h);
+    let total: f32 = list.iter().map(|i| i.1).sum();
+    (card_h, wrap(list, (total / fit as f32).max(width)), true)
+}
+
+fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
+    let painter = ui.painter();
+    painter.rect(rect, 4.0, theme::PANEL_DARK, Stroke::new(1.0, theme::SEPARATOR), egui::StrokeKind::Inside);
+    painter.line_segment([pos2(rect.left() + 2.0, rect.top() + 1.0), pos2(rect.right() - 2.0, rect.top() + 1.0)], Stroke::new(2.0, accent));
+}
+
+fn inner(ui: &mut Ui, rect: Rect) -> Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 6.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
 }
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost) {
@@ -198,58 +300,101 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     let mut action = None;
     {
         let Some(track) = project.track_mut(track_id) else { return };
-        ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let color = track.color;
-                card(ui, color, |ui| {
-                    ui.set_min_width(130.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&track.name).strong().color(theme::TEXT));
-                        widgets::section_label(ui, "Track");
-                        ui.horizontal(|ui| {
-                            param_knob(ui, track, ParamTarget::Volume, theme::ACCENT, session);
-                            param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
-                        });
-                    });
-                });
-                let count = track.devices.len();
-                for index in 0..count {
-                    let (id, kind, name, params, format) = {
-                        let d = &track.devices[index];
-                        (d.id, d.kind, d.name.clone(), d.params.len(), d.plugin.as_ref().map(|p| p.format))
-                    };
-                    let accent = kind_color(kind);
-                    let height = ui.available_height() - 4.0;
-                    card(ui, accent, |ui| {
-                        if format.is_some() {
-                            ui.set_width(280.0);
-                            ui.set_height(height - 14.0);
-                        } else {
-                            ui.set_width(((params.min(5)) as f32 * 62.0).max(170.0));
+        let area = ui.available_rect_before_wrap();
+        let (card_h, rows, scrolls) = layout(&track.devices, area.width() - 4.0, area.height() - if area.height() > CARD_MIN_H * 2.0 { 2.0 } else { 14.0 });
+        let content_w = rows.iter().map(|r| r.iter().map(|i| i.1).sum::<f32>()).fold(0.0, f32::max);
+        let content_h = rows.len() as f32 * card_h + (rows.len().saturating_sub(1)) as f32 * ROW_GAP;
+        let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
+        ScrollArea::new([scrolls, false]).auto_shrink([false, false]).show(ui, |ui| {
+            let (frame, _) = ui.allocate_exact_size(vec2(content_w.max(ui.available_width()), content_h), Sense::hover());
+            for (r, row) in rows.iter().enumerate() {
+                let mut x = frame.left();
+                let y = frame.top() + r as f32 * (card_h + ROW_GAP);
+                for &(item, w) in row {
+                    let rect = Rect::from_min_size(pos2(x, y), vec2(w, card_h));
+                    x += w;
+                    match item {
+                        Item::Track => {
+                            card_frame(ui, rect, track.color);
+                            let mut ui = inner(ui, rect);
+                            ui.label(RichText::new(&track.name).strong().color(theme::TEXT));
+                            widgets::section_label(&mut ui, "Track");
+                            ui.horizontal(|ui| {
+                                param_knob(ui, track, ParamTarget::Volume, theme::ACCENT, session);
+                                param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
+                            });
                         }
-                        ui.vertical(|ui| {
+                        Item::Gap(None) => {}
+                        Item::Gap(Some(slot)) | Item::Tile(slot) => {
+                            let end = matches!(item, Item::Tile(_));
+                            let zone = rect;
+                            let response = ui.interact(zone, ui.id().with(("device_slot", track_id, slot, end)), Sense::click());
+                            let painter = ui.painter();
+                            let center = zone.center();
+                            match dragging {
+                                Some(from) => {
+                                    let valid = from != slot && from + 1 != slot && from < track.devices.len() && fits(&track.devices, slot, track.devices[from].kind, Some(from));
+                                    if valid {
+                                        let hot = response.contains_pointer();
+                                        let x = center.x;
+                                        painter.line_segment([pos2(x, zone.top() + 6.0), pos2(x, zone.bottom() - 6.0)], Stroke::new(if hot { 3.0 } else { 1.5 }, theme::ACCENT.gamma_multiply(if hot { 1.0 } else { 0.5 })));
+                                        if response.dnd_release_payload::<DeviceDrag>().is_some() {
+                                            action = Some(Action::Move(from, slot));
+                                        }
+                                    }
+                                }
+                                None if end => {
+                                    let fill = if response.hovered() { theme::HEADER } else { theme::PANEL_DARK };
+                                    painter.rect(zone, 4.0, fill, Stroke::new(1.0, theme::SEPARATOR), egui::StrokeKind::Inside);
+                                    painter.text(center, Align2::CENTER_CENTER, "+", FontId::proportional(22.0), if response.hovered() { theme::ACCENT } else { theme::TEXT_DIM });
+                                }
+                                None if response.hovered() => {
+                                    painter.line_segment([pos2(center.x, zone.top() + 8.0), pos2(center.x, zone.bottom() - 8.0)], Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5)));
+                                    painter.circle(center, 6.0, theme::HEADER, Stroke::new(1.0, theme::ACCENT));
+                                    painter.text(center, Align2::CENTER_CENTER, "+", FontId::proportional(11.0), theme::ACCENT);
+                                }
+                                None => {}
+                            }
+                            if dragging.is_none() {
+                                let hint = match (end, slot) {
+                                    (true, 0) => "Add a note effect or instrument at the front",
+                                    (true, _) => "Add a device at the end",
+                                    _ => "Insert a device here",
+                                };
+                                let response = response.on_hover_text(hint);
+                                egui::Popup::menu(&response)
+                                    .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
+                                    .at_pointer_fixed()
+                                    .show(|ui| insert_menu(ui, &track.devices, slot, session, &mut action));
+                            }
+                        }
+                        Item::Device(index) => {
+                            let rect = Rect::from_min_size(rect.min, vec2(w, card_h));
+                            let (id, kind, name, params, format) = {
+                                let d = &track.devices[index];
+                                (d.id, d.kind, d.name.clone(), d.params.len(), d.plugin.as_ref().map(|p| p.format))
+                            };
+                            let accent = kind_color(kind);
+                            card_frame(ui, rect, if dragging == Some(index) { theme::SELECT } else { accent });
+                            let mut ui = inner(ui, rect);
                             ui.horizontal(|ui| {
                                 let mut enabled = track.devices[index].enabled;
                                 widgets::chip(ui, &mut enabled, "I", accent).on_hover_text("Enable");
                                 track.devices[index].enabled = enabled;
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&name).strong().color(if enabled { theme::TEXT } else { theme::TEXT_DIM }),
-                                    )
-                                    .truncate(),
-                                );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
                                     if ui.small_button("🗙").on_hover_text("Remove").clicked() {
                                         action = Some(Action::Remove(id));
                                     }
-                                    if ui.add_enabled(index + 1 < count, egui::Button::new("▶").small()).clicked() {
-                                        action = Some(Action::Move(index, index + 1));
-                                    }
-                                    if ui.add_enabled(index > 0, egui::Button::new("◀").small()).clicked() {
-                                        action = Some(Action::Move(index, index - 1));
-                                    }
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        let color = if enabled { theme::TEXT } else { theme::TEXT_DIM };
+                                        let handle = ui.dnd_drag_source(egui::Id::new(("device_drag", id)), DeviceDrag(index), |ui| {
+                                            ui.add(egui::Label::new(RichText::new(&name).strong().color(color)).truncate().selectable(false));
+                                        });
+                                        if handle.response.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                                        }
+                                        handle.response.on_hover_text("Drag to reorder");
+                                    });
                                 });
                             });
                             match format {
@@ -258,51 +403,40 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         widgets::section_label(ui, &format!("{} · {}", format.label(), kind.label()));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             let open = plugins.editor_open(id);
-                                            if plugins.has_editor(id)
-                                                && ui.selectable_label(open, "Editor").clicked()
-                                            {
+                                            if plugins.has_editor(id) && ui.selectable_label(open, "Editor").clicked() {
                                                 action = Some(Action::Editor(id, !open));
                                             }
                                         });
                                     });
-                                    if let Some(error) = plugins.errors.get(&id) {
+                                    let installed = track.devices[index]
+                                        .plugin
+                                        .as_ref()
+                                        .is_some_and(|p| crate::plugin::locate(p.format, &p.id, &p.path).is_some());
+                                    if !installed && !session.scanning_plugins {
+                                        ui.label(
+                                            RichText::new("Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan.")
+                                                .color(theme::ARM)
+                                                .size(11.0),
+                                        );
+                                    } else if let Some(error) = plugins.errors.get(&id) {
                                         ui.label(RichText::new(error).color(theme::ARM).size(11.0));
                                     }
-                                    plugin_body(ui, track, index, accent, session);
+                                    plugin_body(&mut ui, track, index, accent, session);
                                 }
                                 None => {
-                                    widgets::section_label(ui, kind.label());
+                                    widgets::section_label(&mut ui, kind.label());
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.set_max_width(5.0 * 62.0);
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
                                         for param in 0..params {
                                             param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
                                         }
                                     });
                                 }
                             }
-                        });
-                    });
-                }
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.add_space(6.0);
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.menu_button(RichText::new("+ Device").size(13.0), |ui| {
-                        ui.menu_button("Plugins", |ui| plugin_menu(ui, session, &mut action));
-                        ui.separator();
-                        for kind in DeviceKind::ALL {
-                            ui.menu_button(kind.label(), |ui| {
-                                for name in Device::catalog(kind) {
-                                    if ui.button(*name).clicked() {
-                                        action = Some(Action::Add(name));
-                                        ui.close();
-                                    }
-                                }
-                            });
                         }
-                    });
-                });
-            });
+                    }
+                }
+            }
         });
     }
     match action {
@@ -312,17 +446,22 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             }
             session.selection.prune(project);
         }
-        Some(Action::Move(a, b)) => {
-            if let Some(t) = project.track_mut(track_id) {
-                t.devices.swap(a, b);
+        Some(Action::Move(from, slot)) => {
+            if let Some(t) = project.track_mut(track_id)
+                && from < t.devices.len()
+            {
+                let device = t.devices.remove(from);
+                let at = if from < slot { slot - 1 } else { slot };
+                t.devices.insert(at.min(t.devices.len()), device);
+                session.action_label = Some("Move Device".into());
             }
         }
-        Some(Action::AddPlugin(info)) => {
+        Some(Action::AddPlugin(info, slot)) => {
             let id = project.new_id();
             match plugins.create_device(id, &info) {
                 Ok(device) => {
                     if let Some(t) = project.track_mut(track_id) {
-                        t.insert_device(device);
+                        t.devices.insert(slot.min(t.devices.len()), device);
                     }
                 }
                 Err(e) => session.plugin_error = Some(format!("Could not load {}: {e}", info.name)),
@@ -341,12 +480,31 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 plugins.close_editor(id);
             }
         }
-        Some(Action::Add(name)) => {
+        Some(Action::Add(name, slot)) => {
             let id = project.new_id();
             if let (Some(device), Some(t)) = (Device::create(name, id), project.track_mut(track_id)) {
-                t.insert_device(device);
+                t.devices.insert(slot.min(t.devices.len()), device);
             }
         }
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_only_accept_kinds_that_keep_the_chain_order() {
+        let chain: Vec<Device> = ["Arpeggiator", "Polysynth", "EQ", "Transform"].iter().enumerate().map(|(i, n)| Device::create(n, Uid(i as u64 + 1)).unwrap()).collect();
+        assert!(fits(&chain, 0, DeviceKind::NoteFx, None));
+        assert!(!fits(&chain, 0, DeviceKind::AudioFx, None));
+        assert!(fits(&chain, 2, DeviceKind::AudioFx, None));
+        assert!(fits(&chain, 2, DeviceKind::Instrument, None));
+        assert!(!fits(&chain, 2, DeviceKind::NoteFx, None));
+        assert!(fits(&chain, 4, DeviceKind::VideoFx, None));
+        assert!(!fits(&chain, 4, DeviceKind::AudioFx, None));
+        assert!(fits(&chain, 4, DeviceKind::AudioFx, Some(3)));
+        assert!(!fits(&chain, 0, DeviceKind::AudioFx, Some(2)));
     }
 }

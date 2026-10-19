@@ -17,6 +17,7 @@ mod render;
 mod session;
 mod ui;
 mod media_cache;
+mod media_store;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();

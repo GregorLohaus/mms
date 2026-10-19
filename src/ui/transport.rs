@@ -170,7 +170,7 @@ pub fn show(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.toggle_value(&mut session.show_settings, "Settings").on_hover_text("Project settings");
-            ui.toggle_value(&mut session.show_preview, "Preview").on_hover_text("Preview and browser");
+            ui.toggle_value(&mut session.show_utilities, "Utilities").on_hover_text("Preview, file browser and history");
             ui.toggle_value(&mut session.show_detail, "Detail").on_hover_text("Bottom panel");
             ui.toggle_value(&mut session.show_inspector, "Inspector");
             if let Some((message, at)) = &session.status {

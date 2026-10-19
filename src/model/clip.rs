@@ -181,6 +181,7 @@ impl MidiData {
 #[derive(Clone, PartialEq, Debug)]
 pub struct MediaRef {
     pub path: Option<PathBuf>,
+    pub id: Option<String>,
     pub gain: f32,
     pub stretch: StretchMode,
     pub picture: PictureMode,
@@ -191,6 +192,7 @@ impl Default for MediaRef {
     fn default() -> Self {
         Self {
             path: None,
+            id: None,
             gain: 1.0,
             stretch: StretchMode::Off,
             picture: PictureMode::Hold,
@@ -307,6 +309,11 @@ pub fn warp_beat(markers: &[WarpMarker], source: f64, seconds_per_beat: f64) -> 
 }
 
 impl MediaRef {
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.id = Some(crate::media_store::id_for(&path));
+        self.path = Some(path);
+    }
+
     pub fn warped(&self) -> bool {
         self.stretch != StretchMode::Off && self.markers.len() >= 2
     }

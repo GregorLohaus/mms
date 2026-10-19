@@ -667,3 +667,30 @@ fn recording_clip_keeps_old_notes_and_mutes_new_ones() {
     let pitches: Vec<u8> = snapshot.tracks[0].notes.iter().map(|(_, n)| n.pitch).collect();
     assert_eq!(pitches, vec![60]);
 }
+
+#[test]
+fn missing_plugins_are_reported_not_fatal() {
+    let mut project = Project::empty();
+    let t = project.add_track("Synth");
+    let id = project.new_id();
+    let mut device = Device::create("Polysynth", id).unwrap();
+    device.name = "Ghost".into();
+    device.kind = crate::model::DeviceKind::Instrument;
+    device.plugin = Some(crate::model::PluginRef {
+        format: crate::model::PluginFormat::Clap,
+        id: "com.example.ghost".into(),
+        path: "/nowhere/ghost.clap".into(),
+        state: Some(Arc::from(&b"saved"[..])),
+    });
+    project.track_mut(t).unwrap().devices.push(device);
+    let mut plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
+    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), Some(&mut plugins), None, &mut HashSet::new());
+    assert!(snapshot.tracks[0].devices.is_empty());
+    let error = plugins.errors.get(&id).cloned().unwrap_or_default();
+    assert!(error.contains("not installed"), "{error}");
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    rig.run(0.2);
+    assert_eq!(project.track(t).unwrap().devices[0].plugin.as_ref().unwrap().state.as_deref(), Some(&b"saved"[..]));
+}

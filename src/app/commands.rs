@@ -423,8 +423,7 @@ impl App {
                     Some("clip") => DetailTab::Clip,
                     Some("devices") => DetailTab::Devices,
                     Some("automation") => DetailTab::Automation,
-                    Some("history") => DetailTab::History,
-                    _ => return Err("expected clip|devices|automation|history".into()),
+                    _ => return Err("expected clip|devices|automation".into()),
                 };
                 self.session.show_detail = true;
                 ok("")
@@ -522,7 +521,7 @@ impl App {
                 let path = PathBuf::from(args.get(2).ok_or("missing path")?);
                 let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
                 match &mut clip.content {
-                    crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => m.path = Some(path),
+                    crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => m.set_path(path),
                     _ => return Err("not a media clip".into()),
                 }
                 crate::ui::media::fit_length(&mut self.project, id, &mut self.video);
@@ -534,7 +533,7 @@ impl App {
                 match args.get(1).map(String::as_str) {
                     Some("inspector") => self.session.show_inspector = on,
                     Some("detail") => self.session.show_detail = on,
-                    Some("preview") => self.session.show_preview = on,
+                    Some("preview" | "utilities") => self.session.show_utilities = on,
                     _ => return Err("expected inspector|detail|preview".into()),
                 }
                 ok("")
@@ -995,7 +994,7 @@ impl App {
                 let _ = writeln!(out, "{} entries cursor={}", self.history.entries().len(), self.history.cursor());
                 for (i, e) in self.history.entries().iter().enumerate() {
                     let mark = if i + 1 == self.history.cursor() { ">" } else { " " };
-                    let _ = writeln!(out, "{mark}{} {} ({} ops)", i + 1, e.label, e.ops.len());
+                    let _ = writeln!(out, "{mark}{} {} ({} ops) parent={}", i + 1, e.label, e.ops.len(), e.parent);
                 }
                 ok(out.trim_end().to_string())
             }

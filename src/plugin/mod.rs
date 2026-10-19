@@ -54,6 +54,26 @@ pub enum PluginEvent {
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+fn known() -> &'static std::sync::Mutex<Vec<PluginInfo>> {
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Vec<PluginInfo>>> = std::sync::OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
+
+pub fn set_known(plugins: Vec<PluginInfo>) {
+    *known().lock().unwrap() = plugins;
+}
+
+pub fn locate(format: PluginFormat, id: &str, path: &std::path::Path) -> Option<PathBuf> {
+    if path.exists() {
+        return Some(path.to_path_buf());
+    }
+    known().lock().unwrap().iter().find(|p| p.format == format && p.id == id).map(|p| p.path.clone())
+}
+
+fn missing(format: PluginFormat, id: &str) -> String {
+    format!("{} plugin \"{id}\" is not installed on this computer. Put it in a plugin folder and rescan.", format.label())
+}
+
 pub struct Editor {
     pub window: u32,
     pub resizable: bool,
@@ -293,6 +313,7 @@ impl PluginHost {
     }
 
     fn instantiate(&mut self, format: PluginFormat, path: &std::path::Path, id: &str) -> Result<Box<dyn Instance>, String> {
+        let path = &locate(format, id, path).ok_or_else(|| missing(format, id))?;
         match format {
             PluginFormat::Clap => self.clap.instantiate(path, id, self.waker.clone()),
             PluginFormat::Vst3 => self.vst3.instantiate(path, id, self.waker.clone()),

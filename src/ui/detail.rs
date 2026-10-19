@@ -7,7 +7,6 @@ use super::piano_roll::PianoRoll;
 use super::{devices, theme};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
-use crate::history::History;
 use crate::media_cache::MediaCache;
 use crate::session::{DetailTab, Focus, Session};
 
@@ -29,14 +28,12 @@ impl Detail {
         arranger: &mut Arranger,
         plugins: &mut PluginHost,
         video: &mut MediaCache,
-        history: &History,
     ) {
         ui.horizontal(|ui| {
             for (tab, label) in [
                 (DetailTab::Clip, "CLIP"),
                 (DetailTab::Devices, "DEVICES"),
                 (DetailTab::Automation, "AUTOMATION"),
-                (DetailTab::History, "HISTORY"),
             ] {
                 let selected = session.detail_tab == tab;
                 let text = RichText::new(label).size(11.0).strong().color(if selected { theme::ACCENT } else { theme::TEXT_DIM });
@@ -70,7 +67,6 @@ impl Detail {
             DetailTab::Clip => self.clip_tab(ui, project, session, video),
             DetailTab::Devices => devices::show(ui, project, session, plugins),
             DetailTab::Automation => automation_tab(ui, project, session, arranger),
-            DetailTab::History => history_tab(ui, session, history),
         }
     }
 
@@ -183,56 +179,3 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
     ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
 }
 
-fn history_tab(ui: &mut Ui, session: &mut Session, history: &History) {
-    let entries = history.entries();
-    let cursor = history.cursor();
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new(format!("{} steps", entries.len())).color(theme::TEXT_DIM));
-        if ui.add_enabled(cursor > 0, egui::Button::new("Undo").small()).clicked() {
-            session.history_jump = Some(cursor - 1);
-        }
-        if ui.add_enabled(cursor < entries.len(), egui::Button::new("Redo").small()).clicked() {
-            session.history_jump = Some(cursor + 1);
-        }
-    });
-    let row_h = 20.0;
-    egui::ScrollArea::vertical()
-        .id_salt("history")
-        .auto_shrink([false, false])
-        .stick_to_bottom(true)
-        .show_rows(ui, row_h, entries.len() + 1, |ui, range| {
-            for i in range {
-                let (label, ops, time) = match i {
-                    0 => ("Empty Project".to_string(), 0, None),
-                    n => {
-                        let e = &entries[n - 1];
-                        (e.label.clone(), e.ops.len(), Some(e.time))
-                    }
-                };
-                let current = i == cursor;
-                let future = i > cursor;
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::click());
-                let painter = ui.painter_at(rect);
-                if current {
-                    painter.rect_filled(rect, 2.0, theme::ACCENT.gamma_multiply(0.25));
-                } else if response.hovered() {
-                    painter.rect_filled(rect, 2.0, theme::ROW_SELECTED);
-                }
-                let color = if future { theme::TEXT_DIM.gamma_multiply(0.7) } else { theme::TEXT };
-                painter.text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{i:>4}"), egui::FontId::monospace(10.5), theme::TEXT_DIM);
-                painter.text(pos2(rect.left() + 52.0, rect.center().y), egui::Align2::LEFT_CENTER, &label, egui::FontId::proportional(12.0), color);
-                let detail = match time {
-                    Some(ms) => {
-                        let secs = (ms / 1000) % 86400;
-                        format!("{} ops · {:02}:{:02}:{:02}", ops, secs / 3600, (secs / 60) % 60, secs % 60)
-                    }
-                    None => String::new(),
-                };
-                painter.text(pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, detail, egui::FontId::proportional(10.5), theme::TEXT_DIM);
-                if response.clicked() {
-                    session.history_jump = Some(i);
-                }
-            }
-        });
-}

@@ -7,6 +7,7 @@ pub mod axis;
 pub mod cursor;
 pub mod detail;
 pub mod devices;
+pub mod history_panel;
 pub mod inspector;
 pub mod media;
 pub mod mixer;

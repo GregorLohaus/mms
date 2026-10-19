@@ -247,6 +247,10 @@ impl AudioEngine {
         self.status = None;
     }
 
+    pub fn resync(&mut self) {
+        self.synced = None;
+    }
+
     pub fn restart(&mut self) {
         self.halt();
         self.running = None;

@@ -115,7 +115,6 @@ pub enum DetailTab {
     Clip,
     Devices,
     Automation,
-    History,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -338,7 +337,7 @@ pub struct Session {
     pub show_inspector: bool,
     pub show_detail: bool,
     pub show_audio_settings: bool,
-    pub show_preview: bool,
+    pub show_utilities: bool,
     pub file_request: Option<FileAction>,
     pub action_label: Option<String>,
     pub tool: Tool,
@@ -375,7 +374,7 @@ impl Default for Session {
             show_inspector: true,
             show_detail: true,
             show_audio_settings: false,
-            show_preview: true,
+            show_utilities: true,
             file_request: None,
             action_label: None,
             tool: Tool::Pointer,

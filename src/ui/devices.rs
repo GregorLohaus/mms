@@ -138,7 +138,6 @@ fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, se
 const CARD_MIN_H: f32 = 176.0;
 const SLOT_W: f32 = 18.0;
 const ROW_GAP: f32 = 8.0;
-const END_W: f32 = 44.0;
 const KNOB_W: f32 = 62.0;
 const KNOB_H: f32 = 66.0;
 const HEAD_H: f32 = 52.0;
@@ -159,7 +158,6 @@ enum Action {
 enum Item {
     Track,
     Gap(Option<usize>),
-    Tile(usize),
     Device(usize),
 }
 
@@ -233,18 +231,12 @@ fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f
     };
     let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
     let items = |card_h: f32| -> Vec<(Item, f32)> {
-        let mut out = vec![(Item::Track, TRACK_W), (Item::Gap(None), SLOT_W)];
-        if !devices.is_empty() {
-            out.push((Item::Tile(0), END_W));
-        }
+        let mut out = vec![(Item::Track, TRACK_W)];
         for (i, d) in devices.iter().enumerate() {
-            out.push((Item::Gap((i > 0).then_some(i)), SLOT_W));
+            out.push((Item::Gap(Some(i)), SLOT_W));
             out.push((Item::Device(i), card_width(d, card_h)));
         }
-        if !devices.is_empty() {
-            out.push((Item::Gap(None), SLOT_W));
-        }
-        out.push((Item::Tile(devices.len()), END_W));
+        out.push((Item::Gap(Some(devices.len())), SLOT_W));
         out
     };
     let wrap = |list: Vec<(Item, f32)>, limit: f32| -> Vec<Vec<(Item, f32)>> {
@@ -325,47 +317,39 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             });
                         }
                         Item::Gap(None) => {}
-                        Item::Gap(Some(slot)) | Item::Tile(slot) => {
-                            let end = matches!(item, Item::Tile(_));
-                            let zone = rect;
-                            let response = ui.interact(zone, ui.id().with(("device_slot", track_id, slot, end)), Sense::click());
+                        Item::Gap(Some(slot)) => {
+                            let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot)), Sense::click());
                             let painter = ui.painter();
-                            let center = zone.center();
+                            let hot = response.contains_pointer();
+                            let plus = |color: Color32| {
+                                painter.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), color);
+                            };
                             match dragging {
                                 Some(from) => {
                                     let valid = from != slot && from + 1 != slot && from < track.devices.len() && fits(&track.devices, slot, track.devices[from].kind, Some(from));
                                     if valid {
-                                        let hot = response.contains_pointer();
-                                        let x = center.x;
-                                        painter.line_segment([pos2(x, zone.top() + 6.0), pos2(x, zone.bottom() - 6.0)], Stroke::new(if hot { 3.0 } else { 1.5 }, theme::ACCENT.gamma_multiply(if hot { 1.0 } else { 0.5 })));
+                                        plus(if hot { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.6) });
                                         if response.dnd_release_payload::<DeviceDrag>().is_some() {
                                             action = Some(Action::Move(from, slot));
                                         }
                                     }
                                 }
-                                None if end => {
-                                    let fill = if response.hovered() { theme::HEADER } else { theme::PANEL_DARK };
-                                    painter.rect(zone, 4.0, fill, Stroke::new(1.0, theme::SEPARATOR), egui::StrokeKind::Inside);
-                                    painter.text(center, Align2::CENTER_CENTER, "+", FontId::proportional(22.0), if response.hovered() { theme::ACCENT } else { theme::TEXT_DIM });
+                                None => {
+                                    plus(if hot { Color32::WHITE } else { Color32::from_white_alpha(120) });
+                                    if hot {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let hint = match (slot, track.devices.get(slot).map(|d| d.kind)) {
+                                        (_, Some(DeviceKind::Instrument)) => "Add a note effect or instrument here",
+                                        (s, _) if s == track.devices.len() => "Add a device at the end",
+                                        _ => "Insert a device here",
+                                    };
+                                    let response = response.on_hover_text(hint);
+                                    egui::Popup::menu(&response)
+                                        .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
+                                        .at_pointer_fixed()
+                                        .show(|ui| insert_menu(ui, &track.devices, slot, session, &mut action));
                                 }
-                                None if response.hovered() => {
-                                    painter.line_segment([pos2(center.x, zone.top() + 8.0), pos2(center.x, zone.bottom() - 8.0)], Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5)));
-                                    painter.circle(center, 6.0, theme::HEADER, Stroke::new(1.0, theme::ACCENT));
-                                    painter.text(center, Align2::CENTER_CENTER, "+", FontId::proportional(11.0), theme::ACCENT);
-                                }
-                                None => {}
-                            }
-                            if dragging.is_none() {
-                                let hint = match (end, slot) {
-                                    (true, 0) => "Add a note effect or instrument at the front",
-                                    (true, _) => "Add a device at the end",
-                                    _ => "Insert a device here",
-                                };
-                                let response = response.on_hover_text(hint);
-                                egui::Popup::menu(&response)
-                                    .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
-                                    .at_pointer_fixed()
-                                    .show(|ui| insert_menu(ui, &track.devices, slot, session, &mut action));
                             }
                         }
                         Item::Device(index) => {

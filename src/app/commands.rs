@@ -53,6 +53,7 @@ open-clip <clip>
 set-media <clip> <path>
 tab clip|devices|automation|history
 automation <track>
+group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
 render <path.mp4|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
 add-track [name]
@@ -188,13 +189,15 @@ impl App {
             let level = self.session.meters.get(&track.id).map_or(0.0, |m| m[0].max(m[1]));
             let _ = writeln!(
                 out,
-                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}",
+                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}",
                 track.id.0,
                 track.name,
                 track.mute,
                 track.solo,
                 track.clips.len(),
-                level
+                level,
+                if track.group { if track.collapsed { " group collapsed" } else { " group" } } else { "" },
+                track.parent.map_or(String::new(), |p| format!(" parent={}", p.0))
             );
             for d in &track.devices {
                 let kind = d.plugin.as_ref().map_or("builtin", |p| p.format.key());
@@ -458,6 +461,38 @@ impl App {
                     }
                 }
                 ok(out.trim_end().to_string())
+            }
+            "group" => {
+                let mut ids = Vec::new();
+                for i in 1..args.len() {
+                    ids.push(self.project.tracks[self.track_index(args, i)?].id);
+                }
+                let id = self.project.group_tracks(&ids).ok_or("nothing to group")?;
+                self.session.action_label = Some("Group Tracks".into());
+                ok(id.0.to_string())
+            }
+            "ungroup" => {
+                let id = self.project.tracks[self.track_index(args, 1)?].id;
+                self.project.ungroup(id);
+                self.session.action_label = Some("Ungroup".into());
+                ok("")
+            }
+            "move-to-group" => {
+                let id = self.project.tracks[self.track_index(args, 1)?].id;
+                let group = match args.get(2).map(String::as_str) {
+                    Some("none") | None => None,
+                    Some(_) => Some(self.project.tracks[self.track_index(args, 2)?].id),
+                };
+                if !self.project.move_into(id, group) {
+                    return Err("cannot move there".into());
+                }
+                ok("")
+            }
+            "collapse" => {
+                let index = self.track_index(args, 1)?;
+                let on = args.get(2).map(String::as_str) != Some("off");
+                self.project.tracks[index].collapsed = on;
+                ok("")
             }
             "select" => {
                 let t = self.track_index(args, 1)?;

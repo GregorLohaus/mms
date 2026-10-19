@@ -663,8 +663,8 @@ impl App {
         if !request {
             return;
         }
-        let Some(track) = self.session.selection.track.filter(|t| self.project.track_index(*t).is_some()) else {
-            self.session.status = Some(("Select a track to record into".into(), std::time::Instant::now()));
+        let Some(track) = self.session.selection.track.filter(|t| self.project.track(*t).is_some_and(|t| !t.group) && self.project.track_index(*t).is_some()) else {
+            self.session.status = Some(("Select a track (not a group) to record into".into(), std::time::Instant::now()));
             return;
         };
         let was_playing = self.session.transport.playing;

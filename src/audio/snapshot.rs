@@ -48,6 +48,7 @@ pub struct TrackState {
     pub gains: [f32; 2],
     pub peak: [f32; 2],
     pub block: Block,
+    pub bus: Block,
     pub ahead: Option<f64>,
 }
 
@@ -73,6 +74,8 @@ pub struct TrackSnapshot {
     pub volume: ParamSource,
     pub pan: ParamSource,
     pub audible: bool,
+    pub group: bool,
+    pub dest: Option<usize>,
     pub state: TrackState,
 }
 
@@ -81,6 +84,7 @@ pub struct Snapshot {
     pub bars: crate::model::Bars,
     pub metronome: bool,
     pub meters: Vec<(f64, u16, f64)>,
+    pub order: Vec<usize>,
     pub loop_range: (f64, f64),
     pub looping: bool,
     pub tracks: Vec<TrackSnapshot>,
@@ -230,6 +234,8 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
         audible,
+        group: track.group,
+        dest: None,
         state: TrackState::default(),
     }
 }
@@ -256,15 +262,20 @@ pub fn build(
         regions,
         silent,
     };
-    let any_solo = project.tracks.iter().any(|t| t.solo);
-    let tracks = project
+    let audible = project.audible();
+    let mut tracks: Vec<TrackSnapshot> = project
         .tracks
         .iter()
-        .map(|t| {
-            let audible = !t.mute && (!any_solo || t.solo);
-            track(t, audible, true, &mut b)
-        })
+        .zip(&audible)
+        .map(|(t, audible)| track(t, *audible, !t.group, &mut b))
         .collect();
+    for (i, t) in project.tracks.iter().enumerate() {
+        tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
+    }
+    let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
+    let mut groups: Vec<usize> = (0..tracks.len()).filter(|i| tracks[*i].group).collect();
+    groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
+    order.extend(groups);
     let master = track(&project.master, true, false, &mut b);
     Box::new(Snapshot {
         tempo: project.tempo,
@@ -274,6 +285,7 @@ pub fn build(
         loop_range: project.loop_range,
         looping,
         tracks,
+        order,
         master,
     })
 }

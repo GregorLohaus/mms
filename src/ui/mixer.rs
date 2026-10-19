@@ -18,7 +18,8 @@ fn strip(ui: &mut Ui, track: &mut Track, session: &mut Session, is_master: bool)
                 let (bar, _) = ui.allocate_exact_size(vec2(78.0, 4.0), Sense::hover());
                 ui.painter().rect_filled(bar, 2.0, track.color);
                 ui.add(egui::Label::new(RichText::new(&track.name).strong().color(theme::TEXT)).truncate());
-                ui.label(RichText::new(format!("{} devices", track.devices.len())).size(10.0).color(theme::TEXT_DIM));
+                let subtitle = if track.group { format!("Group · {} fx", track.devices.len()) } else { format!("{} devices", track.devices.len()) };
+                ui.label(RichText::new(subtitle).size(10.0).color(if track.group { theme::ACCENT } else { theme::TEXT_DIM }));
                 ui.add_space(4.0);
                 param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
                 let height = (ui.available_height() - 52.0).clamp(80.0, 320.0);

@@ -440,9 +440,18 @@ impl Renderer {
         let wrap = (self.snapshot.looping && loop_end > loop_start && ctx.beat < loop_end).then_some((loop_start, loop_end));
         let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
         let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
-        for track in &mut self.snapshot.tracks {
+        for t in self.snapshot.tracks.iter_mut().filter(|t| t.group) {
+            t.state.bus.clear();
+        }
+        let order = std::mem::take(&mut self.snapshot.order);
+        for &ti in &order {
+            let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
             update_values(track, ctx.beat);
-            track.state.block.clear();
+            if track.group {
+                track.state.block = track.state.bus.clone();
+            } else {
+                track.state.block.clear();
+            }
             if playing {
                 let samples_per_beat = self.sample_rate as f64 * 60.0 / self.snapshot.tempo;
                 let spb = 60.0 / self.snapshot.tempo;
@@ -553,11 +562,18 @@ impl Renderer {
                 }
             }
             fader(track, &ctx);
+            let dest = track.dest.filter(|d| *d != ti);
+            let out = track.state.block.clone();
+            let target = match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {
+                Some(group) => &mut group.state.bus,
+                None => &mut self.master,
+            };
             for i in 0..len {
-                self.master.l[i] += track.state.block.l[i];
-                self.master.r[i] += track.state.block.r[i];
+                target.l[i] += out.l[i];
+                target.r[i] += out.r[i];
             }
         }
+        self.snapshot.order = order;
         let master = &mut self.snapshot.master;
         update_values(master, ctx.beat);
         master.state.block = self.master.clone();

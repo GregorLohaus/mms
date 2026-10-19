@@ -12,6 +12,8 @@ pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
 
+use std::collections::HashMap;
+
 use eframe::egui::Color32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
@@ -45,6 +47,9 @@ pub struct Track {
     pub arm: bool,
     pub height: f32,
     pub automation_open: bool,
+    pub group: bool,
+    pub parent: Option<Uid>,
+    pub collapsed: bool,
 }
 
 impl Track {
@@ -63,6 +68,9 @@ impl Track {
             arm: false,
             height: 64.0,
             automation_open: false,
+            group: false,
+            parent: None,
+            collapsed: false,
         }
     }
 
@@ -206,6 +214,200 @@ impl Project {
         id
     }
 
+    pub fn depth(&self, index: usize) -> usize {
+        let mut depth = 0;
+        let mut at = self.tracks.get(index).and_then(|t| t.parent);
+        while let Some(id) = at {
+            depth += 1;
+            if depth > self.tracks.len() {
+                break;
+            }
+            at = self.track(id).and_then(|t| t.parent);
+        }
+        depth
+    }
+
+    pub fn is_inside(&self, id: Uid, ancestor: Uid) -> bool {
+        let mut at = self.track(id).and_then(|t| t.parent);
+        let mut guard = 0;
+        while let Some(p) = at {
+            if p == ancestor {
+                return true;
+            }
+            guard += 1;
+            if guard > self.tracks.len() {
+                break;
+            }
+            at = self.track(p).and_then(|t| t.parent);
+        }
+        false
+    }
+
+    pub fn block_end(&self, index: usize) -> usize {
+        let Some(root) = self.tracks.get(index).map(|t| t.id) else { return index };
+        let mut end = index + 1;
+        while end < self.tracks.len() && self.is_inside(self.tracks[end].id, root) {
+            end += 1;
+        }
+        end
+    }
+
+    pub fn hidden(&self, index: usize) -> bool {
+        let mut at = self.tracks.get(index).and_then(|t| t.parent);
+        let mut guard = 0;
+        while let Some(id) = at {
+            match self.track(id) {
+                Some(t) if t.collapsed => return true,
+                Some(t) => at = t.parent,
+                None => return false,
+            }
+            guard += 1;
+            if guard > self.tracks.len() {
+                break;
+            }
+        }
+        false
+    }
+
+    pub fn audible(&self) -> Vec<bool> {
+        let n = self.tracks.len();
+        let index: HashMap<Uid, usize> = self.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        let parent = |i: usize| self.tracks[i].parent.and_then(|p| index.get(&p).copied());
+        let chain = |i: usize| {
+            let mut out = Vec::new();
+            let mut at = parent(i);
+            while let Some(p) = at {
+                if out.len() > n {
+                    break;
+                }
+                out.push(p);
+                at = parent(p);
+            }
+            out
+        };
+        let any_solo = self.tracks.iter().any(|t| t.solo);
+        let mut soloed_below = vec![false; n];
+        for i in 0..n {
+            if self.tracks[i].solo {
+                for p in chain(i) {
+                    soloed_below[p] = true;
+                }
+            }
+        }
+        (0..n)
+            .map(|i| {
+                let ancestors = chain(i);
+                let muted = self.tracks[i].mute || ancestors.iter().any(|p| self.tracks[*p].mute);
+                let soloed = self.tracks[i].solo || ancestors.iter().any(|p| self.tracks[*p].solo) || soloed_below[i];
+                !muted && (!any_solo || soloed)
+            })
+            .collect()
+    }
+
+    pub fn add_track_in(&mut self, name: impl Into<String>, parent: Option<Uid>) -> Uid {
+        let id = self.add_track(name);
+        if let Some(group) = parent.filter(|g| self.track(*g).is_some_and(|t| t.group)) {
+            self.move_into(id, Some(group));
+        }
+        id
+    }
+
+    pub fn add_group(&mut self, name: impl Into<String>, parent: Option<Uid>) -> Uid {
+        let id = self.add_track(name);
+        let t = self.tracks.last_mut().unwrap();
+        t.group = true;
+        t.parent = parent;
+        t.height = 44.0;
+        id
+    }
+
+    fn take_block(&mut self, index: usize) -> Vec<Track> {
+        let end = self.block_end(index);
+        self.tracks.drain(index..end).collect()
+    }
+
+    pub fn group_tracks(&mut self, ids: &[Uid]) -> Option<Uid> {
+        let mut roots: Vec<usize> = ids.iter().filter_map(|id| self.track_index(*id)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        let roots: Vec<Uid> = roots
+            .iter()
+            .map(|i| self.tracks[*i].id)
+            .filter(|id| !ids.iter().any(|other| other != id && self.is_inside(*id, *other)))
+            .collect();
+        let first = *roots.first()?;
+        let parent = self.track(first)?.parent;
+        let count = self.tracks.iter().filter(|t| t.group).count();
+        let group = self.add_group(format!("Group {}", count + 1), parent);
+        let group_track = self.tracks.pop()?;
+        let at = self.track_index(first)?;
+        let mut blocks = Vec::new();
+        for id in &roots {
+            let index = self.track_index(*id)?;
+            let mut block = self.take_block(index);
+            block[0].parent = Some(group);
+            blocks.extend(block);
+        }
+        let at = at.min(self.tracks.len());
+        self.tracks.insert(at, group_track);
+        for (k, t) in blocks.into_iter().enumerate() {
+            self.tracks.insert(at + 1 + k, t);
+        }
+        Some(group)
+    }
+
+    pub fn ungroup(&mut self, group: Uid) {
+        let Some(index) = self.track_index(group).filter(|i| self.tracks[*i].group) else { return };
+        let parent = self.tracks[index].parent;
+        for t in &mut self.tracks {
+            if t.parent == Some(group) {
+                t.parent = parent;
+            }
+        }
+        self.tracks.remove(index);
+    }
+
+    pub fn move_into(&mut self, id: Uid, group: Option<Uid>) -> bool {
+        if let Some(g) = group
+            && (g == id || self.is_inside(g, id) || !self.track(g).is_some_and(|t| t.group))
+        {
+            return false;
+        }
+        let Some(index) = self.track_index(id) else { return false };
+        let mut block = self.take_block(index);
+        block[0].parent = group;
+        let at = match group.and_then(|g| self.track_index(g)) {
+            Some(gi) => self.block_end(gi),
+            None => self.tracks.len(),
+        };
+        for (k, t) in block.into_iter().enumerate() {
+            self.tracks.insert(at + k, t);
+        }
+        true
+    }
+
+    pub fn remove_track(&mut self, id: Uid) {
+        if let Some(index) = self.track_index(id) {
+            self.take_block(index);
+        }
+    }
+
+    pub fn shift_track(&mut self, id: Uid, up: bool) -> bool {
+        let Some(index) = self.track_index(id) else { return false };
+        let parent = self.tracks[index].parent;
+        let end = self.block_end(index);
+        let sibling = if up {
+            (0..index).rev().find(|i| self.tracks[*i].parent == parent && self.block_end(*i) == index)
+        } else {
+            (end < self.tracks.len() && self.tracks[end].parent == parent).then_some(end)
+        };
+        let Some(other) = sibling else { return false };
+        let (a, b) = if up { (other, index) } else { (index, other) };
+        let b_end = self.block_end(b);
+        self.tracks[a..b_end].rotate_left(b - a);
+        true
+    }
+
     pub fn track_index(&self, id: Uid) -> Option<usize> {
         self.tracks.iter().position(|t| t.id == id)
     }
@@ -247,6 +449,7 @@ impl Project {
         if let Some((from, ci)) = self.locate_clip(id)
             && from != track
             && track < self.tracks.len()
+            && !self.tracks[track].group
         {
             let clip = self.tracks[from].clips.remove(ci);
             self.tracks[track].clips.push(clip);
@@ -810,5 +1013,54 @@ mod warp_tests {
         p.remove_section(8.0);
         assert_eq!(p.meter_at(9.0).beats_per_bar, 4);
         assert_eq!(p.meters().len(), 2);
+    }
+
+    #[test]
+    fn groups_nest_move_and_dissolve_as_blocks() {
+        let mut p = Project::empty();
+        let a = p.add_track("A");
+        let b = p.add_track("B");
+        let c = p.add_track("C");
+        let d = p.add_track("D");
+        let names = |p: &Project| p.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" ");
+        let g = p.group_tracks(&[b, c]).unwrap();
+        assert_eq!(names(&p), "A Group 1 B C D");
+        assert_eq!(p.depth(p.track_index(c).unwrap()), 1);
+        let inner = p.group_tracks(&[c]).unwrap();
+        assert_eq!(names(&p), "A Group 1 B Group 2 C D");
+        assert_eq!(p.depth(p.track_index(c).unwrap()), 2);
+        assert_eq!(p.block_end(p.track_index(g).unwrap()), 5);
+        assert!(p.move_into(d, Some(inner)));
+        assert_eq!(names(&p), "A Group 1 B Group 2 C D");
+        assert!(p.is_inside(d, g));
+        assert!(!p.move_into(g, Some(inner)));
+        assert!(p.shift_track(g, true));
+        assert_eq!(names(&p), "Group 1 B Group 2 C D A");
+        assert!(p.shift_track(a, true));
+        assert_eq!(names(&p), "A Group 1 B Group 2 C D");
+        p.track_mut(inner).unwrap().collapsed = true;
+        assert!(p.hidden(p.track_index(d).unwrap()));
+        assert!(!p.hidden(p.track_index(b).unwrap()));
+        p.ungroup(inner);
+        assert_eq!(names(&p), "A Group 1 B C D");
+        assert_eq!(p.track(c).unwrap().parent, Some(g));
+        p.remove_track(g);
+        assert_eq!(names(&p), "A");
+    }
+
+    #[test]
+    fn mute_and_solo_follow_the_group_tree() {
+        let mut p = Project::empty();
+        let a = p.add_track("A");
+        let b = p.add_track("B");
+        let c = p.add_track("C");
+        let g = p.group_tracks(&[a, b]).unwrap();
+        p.track_mut(g).unwrap().mute = true;
+        assert_eq!(p.audible(), vec![false, false, false, true]);
+        p.track_mut(g).unwrap().mute = false;
+        p.track_mut(b).unwrap().solo = true;
+        let order: Vec<Uid> = p.tracks.iter().map(|t| t.id).collect();
+        let audible: std::collections::HashMap<Uid, bool> = order.into_iter().zip(p.audible()).collect();
+        assert!(audible[&g] && audible[&b] && !audible[&a] && !audible[&c]);
     }
 }

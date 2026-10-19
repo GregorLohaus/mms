@@ -183,9 +183,9 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
     let canvas = canvas(rect);
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
-    let any_solo = project.tracks.iter().any(|t| t.solo);
-    for track in project.tracks.iter().rev() {
-        if only.is_none() && (track.mute || (any_solo && !track.solo)) {
+    let audible = project.audible();
+    for (track, audible) in project.tracks.iter().zip(audible).rev() {
+        if only.is_none() && !audible {
             continue;
         }
         for clip in &track.clips {

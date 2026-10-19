@@ -297,7 +297,7 @@ impl Worker {
             .collect();
         let mut canvas = vec![0u8; w * h * 4];
         let spb = 60.0 / project.tempo;
-        let any_solo = project.tracks.iter().any(|t| t.solo);
+        let audible = project.audible();
         let mut failure = None;
         for i in 0..frames {
             if let Err(e) = self.cancelled() {
@@ -308,8 +308,8 @@ impl Worker {
             for px in canvas.chunks_exact_mut(4) {
                 px.copy_from_slice(&[0, 0, 0, 255]);
             }
-            for track in project.tracks.iter().rev() {
-                if track.mute || (any_solo && !track.solo) {
+            for (track, audible) in project.tracks.iter().zip(&audible).rev() {
+                if !audible {
                     continue;
                 }
                 for clip in &track.clips {

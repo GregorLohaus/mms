@@ -114,6 +114,51 @@ impl Default for Arranger {
     }
 }
 
+const INDENT: f32 = 12.0;
+
+pub enum GroupAction {
+    Group(Vec<Uid>),
+    Ungroup(Uid),
+    AddInside(Uid),
+    Move(Uid, Option<Uid>),
+    Shift(Uid, bool),
+    Delete(Uid),
+}
+
+pub fn apply_group_action(project: &mut Project, session: &mut Session, action: GroupAction) {
+    match action {
+        GroupAction::Group(ids) => {
+            if let Some(group) = project.group_tracks(&ids) {
+                session.selection.track = Some(group);
+                session.action_label = Some("Group Tracks".into());
+            }
+        }
+        GroupAction::Ungroup(id) => {
+            project.ungroup(id);
+            session.action_label = Some("Ungroup".into());
+        }
+        GroupAction::AddInside(group) => {
+            let id = project.add_track_in("Track", Some(group));
+            session.selection.track = Some(id);
+        }
+        GroupAction::Move(id, group) => {
+            if project.move_into(id, group) {
+                session.action_label = Some("Move to Group".into());
+            }
+        }
+        GroupAction::Shift(id, up) => {
+            if project.shift_track(id, up) {
+                session.action_label = Some("Move Track".into());
+            }
+        }
+        GroupAction::Delete(id) => {
+            project.remove_track(id);
+            session.action_label = Some("Delete Track".into());
+        }
+    }
+    session.selection.prune(project);
+}
+
 fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
     session.open_clip(project, id);
     if !session.transport.playing
@@ -305,13 +350,22 @@ impl Arranger {
     }
 
     fn total_height(&self, project: &Project) -> f32 {
-        project.tracks.iter().map(|t| self.track_height(t) + t.total_height(LANE_H) - t.height).sum()
+        project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !project.hidden(*i))
+            .map(|(_, t)| self.track_height(t) + t.total_height(LANE_H) - t.height)
+            .sum()
     }
 
     fn rows(&self, project: &Project, content: Rect) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut y = content.top() - self.scroll_y;
         for (index, track) in project.tracks.iter().enumerate() {
+            if project.hidden(index) {
+                continue;
+            }
             let height = self.track_height(track);
             let rect = Rect::from_min_max(pos2(content.left(), y.round()), pos2(content.right(), (y + height).round()));
             rows.push(Row::Track { index, rect });
@@ -485,6 +539,8 @@ impl Arranger {
                 let selected = session.selection.track == Some(project.tracks[*index].id);
                 let fill = if selected {
                     theme::ROW_SELECTED
+                } else if project.tracks[*index].group {
+                    theme::PANEL_DARK
                 } else if index % 2 == 0 {
                     theme::ROW
                 } else {
@@ -494,6 +550,31 @@ impl Arranger {
             }
         }
         axis::draw_grid(&painter, rect, &self.axis, &project.bars());
+        for row in rows {
+            let Row::Track { index, rect: r } = *row else { continue };
+            if !project.tracks[index].group || !r.intersects(rect) {
+                continue;
+            }
+            let end = project.block_end(index);
+            let members: Vec<&crate::model::Track> = project.tracks[index + 1..end].iter().filter(|t| !t.group && !t.clips.is_empty()).collect();
+            if members.is_empty() {
+                continue;
+            }
+            let inner = r.shrink2(vec2(0.0, 5.0));
+            let lane = (inner.height() / members.len() as f32).clamp(2.0, 10.0);
+            let top = inner.center().y - lane * members.len() as f32 * 0.5;
+            for (k, t) in members.iter().enumerate() {
+                let y = top + k as f32 * lane;
+                for c in t.clips.iter().filter(|c| !c.muted) {
+                    let (x0, x1) = (self.axis.x(c.start).max(rect.left()), self.axis.x(c.end()).min(rect.right()));
+                    if x1 <= x0 {
+                        continue;
+                    }
+                    let bar = Rect::from_min_max(pos2(x0, y + 0.5), pos2(x1.max(x0 + 1.0), y + lane - 0.5));
+                    painter.rect_filled(bar, 1.0, c.color.gamma_multiply(0.75));
+                }
+            }
+        }
         let (a, b) = project.loop_range;
         if session.transport.looping {
             painter.rect_filled(
@@ -764,7 +845,7 @@ impl Arranger {
             match self.hit_clip(project, rows, pos) {
                 Some((id, _)) => session.open_clip(project, id),
                 None => match Self::row_at(rows, pos.y) {
-                    Some(Row::Track { index, .. }) => {
+                    Some(Row::Track { index, .. }) if !project.tracks[index].group => {
                         let start = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
                         let clip = project.new_clip(ClipKind::Midi, start, project.beats_per_bar as f64);
                         let id = clip.id;
@@ -919,6 +1000,7 @@ impl Arranger {
                 Tool::Pen => {
                     if self.hit_clip(project, rows, origin).is_none()
                         && let Some(Row::Track { index, .. }) = Self::row_at(rows, origin.y)
+                        && !project.tracks[index].group
                     {
                         let start = snap.floor(beat, bypass).max(0.0);
                         let length = snap.min_length();
@@ -960,7 +1042,9 @@ impl Arranger {
                         }
                     }
                     None => {
-                        if let Some(Row::Track { index, .. }) = Self::row_at(rows, pos.y) {
+                        if let Some(Row::Track { index, .. }) = Self::row_at(rows, pos.y)
+                            && !project.tracks[index].group
+                        {
                             let start = snap.floor(beat, bypass).max(0.0);
                             let clip = project.new_clip(ClipKind::Midi, start, project.beats_per_bar as f64);
                             let id = clip.id;
@@ -1017,7 +1101,14 @@ impl Arranger {
                 }
             }
             Some(ContextTarget::Empty { track, beat }) => {
-                if let Some(track) = track {
+                if let Some(index) = track.filter(|t| project.tracks.get(*t).is_some_and(|t| t.group)) {
+                    if ui.button("Add Track to Group").clicked() {
+                        let group = project.tracks[index].id;
+                        let id = project.add_track_in("Track", Some(group));
+                        session.selection.track = Some(id);
+                        ui.close();
+                    }
+                } else if let Some(track) = track {
                     for kind in ClipKind::ALL {
                         if ui.button(format!("New {} Clip", kind.label())).clicked() {
                             let clip = project.new_clip(kind, beat, project.beats_per_bar as f64 * 2.0);
@@ -1094,9 +1185,8 @@ impl Arranger {
     fn headers(&mut self, ui: &mut Ui, area: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, theme::PANEL);
-        let mut remove_track = None;
         let mut remove_lane = None;
-        let mut move_track = None;
+        let mut group_action: Option<GroupAction> = None;
         for row in rows {
             let rect = Rect::from_min_max(pos2(area.left(), row.rect().top()), pos2(area.right(), row.rect().bottom()));
             if !rect.intersects(area) {
@@ -1105,8 +1195,27 @@ impl Arranger {
             let visible = rect.intersect(area);
             match *row {
                 Row::Track { index, .. } => {
-                    let count = project.tracks.len();
+                    let depth = project.depth(index);
+                    let mut ancestors = Vec::new();
+                    let mut at = project.tracks[index].parent;
+                    while let Some(id) = at {
+                        let Some(t) = project.track(id) else { break };
+                        ancestors.push(t.color);
+                        at = t.parent;
+                        if ancestors.len() > depth {
+                            break;
+                        }
+                    }
+                    let groups: Vec<(Uid, String)> = project
+                        .tracks
+                        .iter()
+                        .filter(|t| t.group && t.id != project.tracks[index].id && !project.is_inside(t.id, project.tracks[index].id))
+                        .map(|t| (t.id, t.name.clone()))
+                        .collect();
+                    let parent = project.tracks[index].parent;
+                    let members = project.block_end(index) - index - 1;
                     let track = &mut project.tracks[index];
+                    let id = track.id;
                     let selected = session.selection.track == Some(track.id);
                     let response = ui.interact(visible, ui.id().with(("track_header", track.id)), Sense::click());
                     if response.clicked() || response.double_clicked() {
@@ -1129,59 +1238,107 @@ impl Arranger {
                             ui.close();
                         }
                         ui.separator();
-                        if ui.add_enabled(index > 0, egui::Button::new("Move Up")).clicked() {
-                            move_track = Some((index, index - 1));
+                        if ui.add(egui::Button::new("Group").shortcut_text("Ctrl+G")).clicked() {
+                            group_action = Some(GroupAction::Group(vec![id]));
                             ui.close();
                         }
-                        if ui.add_enabled(index + 1 < count, egui::Button::new("Move Down")).clicked() {
-                            move_track = Some((index, index + 1));
+                        if track.group {
+                            if ui.add(egui::Button::new("Ungroup").shortcut_text("Ctrl+Shift+G")).clicked() {
+                                group_action = Some(GroupAction::Ungroup(id));
+                                ui.close();
+                            }
+                            if ui.button("Add Track to Group").clicked() {
+                                group_action = Some(GroupAction::AddInside(id));
+                                ui.close();
+                            }
+                        }
+                        ui.menu_button("Move to Group", |ui| {
+                            if ui.add_enabled(parent.is_some(), egui::Button::new("Top Level")).clicked() {
+                                group_action = Some(GroupAction::Move(id, None));
+                                ui.close();
+                            }
+                            for (g, name) in &groups {
+                                if ui.add_enabled(parent != Some(*g), egui::Button::new(name)).clicked() {
+                                    group_action = Some(GroupAction::Move(id, Some(*g)));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if ui.button("Move Up").clicked() {
+                            group_action = Some(GroupAction::Shift(id, true));
                             ui.close();
                         }
-                        if ui.button("Delete Track").clicked() {
-                            remove_track = Some(index);
+                        if ui.button("Move Down").clicked() {
+                            group_action = Some(GroupAction::Shift(id, false));
+                            ui.close();
+                        }
+                        if ui.button(if track.group { "Delete Group and Tracks" } else { "Delete Track" }).clicked() {
+                            group_action = Some(GroupAction::Delete(id));
                             ui.close();
                         }
                     });
                     let p = ui.painter_at(visible);
-                    p.rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else { theme::PANEL });
-                    p.rect_filled(Rect::from_min_size(rect.min, vec2(4.0, rect.height())), 0.0, track.color);
+                    p.rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else if track.group { theme::PANEL_DARK } else { theme::PANEL });
+                    for (level, color) in ancestors.iter().rev().enumerate() {
+                        p.rect_filled(Rect::from_min_size(pos2(rect.left() + level as f32 * INDENT, rect.top()), vec2(3.0, rect.height())), 0.0, color.gamma_multiply(0.7));
+                    }
+                    let left = rect.left() + depth as f32 * INDENT;
+                    p.rect_filled(Rect::from_min_size(pos2(left, rect.top()), vec2(4.0, rect.height())), 0.0, track.color);
+                    let mut text_x = left + 12.0;
+                    if track.group {
+                        let arrow = Rect::from_center_size(pos2(left + 16.0, rect.top() + 12.0), vec2(16.0, 16.0));
+                        let toggle = ui.interact(arrow.intersect(visible), ui.id().with(("group_toggle", id)), Sense::click());
+                        if toggle.clicked() {
+                            track.collapsed = !track.collapsed;
+                        }
+                        let c = arrow.center();
+                        let shape = if track.collapsed {
+                            vec![c + vec2(-3.0, -5.0), c + vec2(4.0, 0.0), c + vec2(-3.0, 5.0)]
+                        } else {
+                            vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)]
+                        };
+                        p.add(egui::Shape::convex_polygon(shape, if toggle.hovered() { theme::TEXT } else { theme::TEXT_DIM }, Stroke::NONE));
+                        text_x += 16.0;
+                    }
                     p.text(
-                        pos2(rect.left() + 12.0, rect.top() + 12.0),
+                        pos2(text_x, rect.top() + 12.0),
                         Align2::LEFT_CENTER,
                         &track.name,
                         FontId::proportional(12.5),
                         if selected { theme::TEXT } else { theme::TEXT.gamma_multiply(0.85) },
                     );
-                    let kinds: Vec<&str> = ClipKind::ALL
-                        .iter()
-                        .filter(|k| track.clips.iter().any(|c| c.kind() == **k))
-                        .map(|k| k.label())
-                        .collect();
-                    if !kinds.is_empty() {
-                        p.text(
-                            pos2(rect.left() + 12.0, rect.top() + 28.0),
-                            Align2::LEFT_CENTER,
-                            kinds.join(" · "),
-                            FontId::proportional(10.0),
-                            theme::TEXT_DIM,
-                        );
+                    let subtitle = if track.group {
+                        format!("Group · {members} track{}{}", if members == 1 { "" } else { "s" }, if track.collapsed { " · collapsed" } else { "" })
+                    } else {
+                        ClipKind::ALL
+                            .iter()
+                            .filter(|k| track.clips.iter().any(|c| c.kind() == **k))
+                            .map(|k| k.label())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    };
+                    if !subtitle.is_empty() && rect.height() > 34.0 {
+                        p.text(pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::TEXT_DIM);
                     }
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
                     let chips = Rect::from_min_size(pos2(rect.right() - 92.0, rect.top() + 4.0), vec2(88.0, 18.0));
                     if chips.intersects(area) {
-                        let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
                         child.set_clip_rect(visible);
                         child.spacing_mut().item_spacing.x = 3.0;
-                        widgets::chip(&mut child, &mut track.mute, "M", theme::MUTE).on_hover_text("Mute");
-                        widgets::chip(&mut child, &mut track.solo, "S", theme::SOLO).on_hover_text("Solo");
-                        widgets::chip(&mut child, &mut track.arm, "R", theme::ARM).on_hover_text("Record arm");
                         let was = track.automation_open;
                         widgets::chip(&mut child, &mut track.automation_open, "A", theme::ACCENT).on_hover_text("Automation lanes");
                         if track.automation_open && !was && track.automation.is_empty() {
                             track.ensure_lane(ParamTarget::Volume);
                         }
+                        if !track.group {
+                            widgets::chip(&mut child, &mut track.arm, "R", theme::ARM).on_hover_text("Record arm");
+                        }
+                        widgets::chip(&mut child, &mut track.solo, "S", theme::SOLO).on_hover_text("Solo");
+                        widgets::chip(&mut child, &mut track.mute, "M", theme::MUTE).on_hover_text("Mute");
                     }
                 }
                 Row::Lane { track, lane, .. } => {
@@ -1223,12 +1380,8 @@ impl Arranger {
             project.tracks[track].automation.remove(lane);
             session.selection.lane = None;
         }
-        if let Some((a, b)) = move_track {
-            project.tracks.swap(a, b);
-        }
-        if let Some(index) = remove_track {
-            project.tracks.remove(index);
-            session.selection.prune(project);
+        if let Some(action) = group_action {
+            apply_group_action(project, session, action);
         }
         ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
     }
@@ -1287,7 +1440,10 @@ impl Arranger {
         let content_h = self.total_height(project).max(content.height()).max(1.0);
         let sy = inner.height() / content_h;
         let mut y = inner.top();
-        for track in &project.tracks {
+        for (index, track) in project.tracks.iter().enumerate() {
+            if project.hidden(index) {
+                continue;
+            }
             let h = self.track_height(track) * sy;
             for clip in &track.clips {
                 let r = Rect::from_min_max(pos2(bx(clip.start), y), pos2(bx(clip.end()).max(bx(clip.start) + 1.0), y + h.max(1.0)));
@@ -1345,6 +1501,23 @@ impl Arranger {
 
     fn keys(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
         let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
+        let (ungroup, group) = ui.input_mut(|i| {
+            (i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::G), i.consume_key(egui::Modifiers::COMMAND, Key::G))
+        });
+        if group {
+            let mut tracks: Vec<Uid> = ids.iter().filter_map(|c| project.clip_track(*c).map(|t| t.id)).collect();
+            if tracks.is_empty() {
+                tracks.extend(session.selection.track);
+            }
+            if !tracks.is_empty() {
+                apply_group_action(project, session, GroupAction::Group(tracks));
+            }
+        }
+        if ungroup
+            && let Some(id) = session.selection.track.filter(|t| project.track(*t).is_some_and(|t| t.group))
+        {
+            apply_group_action(project, session, GroupAction::Ungroup(id));
+        }
         let (delete, duplicate, all, escape, mute, split, loop_range) = ui.input_mut(|i| {
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),

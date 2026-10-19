@@ -694,3 +694,35 @@ fn missing_plugins_are_reported_not_fatal() {
     rig.run(0.2);
     assert_eq!(project.track(t).unwrap().devices[0].plugin.as_ref().unwrap().state.as_deref(), Some(&b"saved"[..]));
 }
+
+#[test]
+fn groups_mix_their_tracks_like_busses() {
+    let level = |project: &Project| {
+        let mut rig = Rig::new();
+        rig.sync(project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        rms(&capture(&mut rig, 0.5)[4800..])
+    };
+    let mut project = quantize_project(&[0.0], &[]);
+    if let Some(c) = project.tracks[0].clips.first_mut() {
+        c.length = 8.0;
+        if let crate::model::ClipContent::Midi(m) = &mut c.content {
+            m.notes[0].length = 4.0;
+        }
+    }
+    let keys = project.tracks[0].id;
+    let inner = project.group_tracks(&[keys]).unwrap();
+    let outer = project.group_tracks(&[inner]).unwrap();
+    let base = level(&project);
+    assert!(base > 0.01, "nested groups lost the signal");
+    project.track_mut(outer).unwrap().mute = true;
+    assert!(level(&project) < 1e-5);
+    project.track_mut(outer).unwrap().mute = false;
+    let down = project.track_mut(inner).unwrap();
+    down.volume.value = down.volume.normalize(-60.0);
+    assert!(level(&project) < 1e-5);
+    let down = project.track_mut(inner).unwrap();
+    down.volume.value = down.volume.normalize(-6.0);
+    let quieter = level(&project);
+    assert!((quieter / base - 0.5).abs() < 0.05, "{quieter} vs {base}");
+}

@@ -443,7 +443,7 @@ pub enum ClipContent {
 pub struct Clip {
     pub id: Uid,
     pub name: String,
-    pub color: Color32,
+    pub color: Option<Color32>,
     pub start: f64,
     pub length: f64,
     pub offset: f64,
@@ -469,7 +469,7 @@ impl Clip {
         Self {
             id,
             name,
-            color: kind.default_color(),
+            color: None,
             start,
             length,
             offset: 0.0,
@@ -536,6 +536,10 @@ impl Clip {
 
     pub fn end(&self) -> f64 {
         self.start + self.length
+    }
+
+    pub fn tint(&self, track: Color32) -> Color32 {
+        self.color.unwrap_or(track)
     }
 
     pub fn kind(&self) -> ClipKind {

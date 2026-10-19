@@ -18,6 +18,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             .copied()
             .filter(|_| session.selection.clips.len() == 1)
             .or(session.selection.detail_clip);
+        let track_color = clip_id.and_then(|id| project.clip_track(id)).map_or(theme::ACCENT, |t| t.color);
         if session.selection.clips.len() > 1 {
             widgets::section_label(ui, "Selection");
             ui.label(format!("{} clips selected", session.selection.clips.len()));
@@ -25,7 +26,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
         } else if let Some(clip) = clip_id.and_then(|id| project.clip_mut(id)) {
             widgets::section_label(ui, &format!("{} clip", clip.kind().label()));
             ui.horizontal(|ui| {
-                egui::color_picker::color_edit_button_srgba(ui, &mut clip.color, Alpha::Opaque);
+                let mut shown = clip.tint(track_color);
+                if egui::color_picker::color_edit_button_srgba(ui, &mut shown, Alpha::Opaque).on_hover_text("Clip colour").changed() {
+                    clip.color = Some(shown);
+                }
+                if clip.color.is_some() && ui.small_button("⟲").on_hover_text("Use the track colour").clicked() {
+                    clip.color = None;
+                }
                 ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(ui.available_width()));
             });
             egui::Grid::new("clip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {

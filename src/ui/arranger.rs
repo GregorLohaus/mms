@@ -198,18 +198,19 @@ pub struct Waveform<'a> {
     pub seconds_per_beat: f64,
 }
 
-pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
+#[allow(clippy::too_many_arguments)]
+pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    let body = theme::clip_body(clip.color, selected, clip.muted);
+    let body = theme::clip_body(color, selected, clip.muted);
     painter.rect_filled(rect, 0.0, body);
     let head = Rect::from_min_max(
         rect.min,
         pos2(rect.right(), (rect.top() + CLIP_HEADER).min(rect.bottom())),
     );
     let head_color = if clip.muted {
-        clip.color.gamma_multiply(0.4)
+        color.gamma_multiply(0.4)
     } else {
-        clip.color
+        color
     };
     painter.rect_filled(head, 0.0, head_color);
     let label = match &clip.content {
@@ -227,9 +228,9 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, s
     let content = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max).shrink2(vec2(0.0, 2.0));
     if content.height() > 4.0 {
         let ink = Color32::from_rgb(
-            (clip.color.r() as u16 * 3 / 4 + 64) as u8,
-            (clip.color.g() as u16 * 3 / 4 + 64) as u8,
-            (clip.color.b() as u16 * 3 / 4 + 64) as u8,
+            (color.r() as u16 * 3 / 4 + 64) as u8,
+            (color.g() as u16 * 3 / 4 + 64) as u8,
+            (color.b() as u16 * 3 / 4 + 64) as u8,
         );
         let ink = if clip.muted { ink.gamma_multiply(0.4) } else { ink };
         match &clip.content {
@@ -582,7 +583,7 @@ impl Arranger {
                         continue;
                     }
                     let bar = Rect::from_min_max(pos2(x0, y + 0.5), pos2(x1.max(x0 + 1.0), y + lane - 0.5));
-                    painter.rect_filled(bar, 1.0, c.color.gamma_multiply(0.75));
+                    painter.rect_filled(bar, 1.0, c.tint(t.color).gamma_multiply(0.75));
                 }
             }
         }
@@ -936,7 +937,7 @@ impl Arranger {
                                 buffer,
                                 seconds_per_beat: 60.0 / project.tempo,
                             });
-                            paint_clip(&painter, cr, clip, &self.axis, session.selection.clips.contains(&clip.id), film, wave);
+                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave);
                             if session.transport.recording_clip == Some(clip.id) {
                                 painter.rect_stroke(cr, 0.0, Stroke::new(2.0, theme::ARM), StrokeKind::Inside);
                             }
@@ -1096,6 +1097,15 @@ impl Arranger {
                 if ui.button("Duplicate").clicked() {
                     let new = project.duplicate_clips(&ids);
                     session.selection.clips = new.into_iter().collect();
+                    ui.close();
+                }
+                let midi = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| c.kind() == ClipKind::Midi));
+                if midi && ui.add(egui::Button::new("Bounce in Place (Pre-FX)").shortcut_text(keymap::text(Action::Bounce))).clicked() {
+                    if !session.selection.clips.contains(&id) {
+                        session.selection.select_clip(id, false);
+                    }
+                    session.selection.time = None;
+                    session.bounce_request = true;
                     ui.close();
                 }
                 if ui.button("Toggle Mute").clicked() {
@@ -1457,7 +1467,8 @@ impl Arranger {
             let h = self.track_height(track) * sy;
             for clip in &track.clips {
                 let r = Rect::from_min_max(pos2(bx(clip.start), y), pos2(bx(clip.end()).max(bx(clip.start) + 1.0), y + h.max(1.0)));
-                painter.rect_filled(r, 0.0, if clip.muted { clip.color.gamma_multiply(0.35) } else { clip.color.gamma_multiply(0.85) });
+                let color = clip.tint(track.color);
+                painter.rect_filled(r, 0.0, if clip.muted { color.gamma_multiply(0.35) } else { color.gamma_multiply(0.85) });
             }
             y += (self.track_height(track) + track.total_height(LANE_H) - track.height) * sy;
         }
@@ -1513,6 +1524,9 @@ impl Arranger {
         let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
         let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
         let (ungroup, group) = (pressed(Action::Ungroup), pressed(Action::Group));
+        if pressed(Action::Bounce) {
+            session.bounce_request = true;
+        }
         if group {
             let mut tracks: Vec<Uid> = ids.iter().filter_map(|c| project.clip_track(*c).map(|t| t.id)).collect();
             if tracks.is_empty() {

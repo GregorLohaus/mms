@@ -136,8 +136,9 @@ impl PianoRoll {
             super::time_tools::apply(project, session, &[clip_id], op);
         }
         let track = project.clip_track(clip_id).map(|t| t.id);
+        let track_color = project.clip_track(clip_id).map_or(theme::ACCENT, |t| t.color);
         let Some(clip) = project.clip_mut(clip_id) else { return };
-        let (clip_start, clip_offset, clip_length, color) = (clip.start, clip.offset, clip.length, clip.color);
+        let (clip_start, clip_offset, clip_length, color) = (clip.start, clip.offset, clip.length, clip.tint(track_color));
         let bars = bars.shifted(clip_start - clip_offset);
         let ClipContent::Midi(midi) = &mut clip.content else { return };
         let take_count = midi.takes.len();

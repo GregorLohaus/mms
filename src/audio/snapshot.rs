@@ -38,6 +38,7 @@ impl ParamSource {
 pub struct DeviceSlot {
     pub id: Uid,
     pub enabled: bool,
+    pub instrument: bool,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
     pub processor: Option<Processor>,
@@ -220,6 +221,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
             Some(DeviceSlot {
                 id: d.id,
                 enabled: d.enabled,
+                instrument: d.kind == crate::model::DeviceKind::Instrument,
                 values: vec![0.0; params.len()],
                 params,
                 processor,

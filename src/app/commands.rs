@@ -72,6 +72,7 @@ settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
+bounce
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-stop [close]
@@ -544,6 +545,10 @@ impl App {
                     self.project.locate_clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
                     self.session.selection.clips.insert(id);
                 }
+                ok("")
+            }
+            "bounce" => {
+                self.session.bounce_request = true;
                 ok("")
             }
             "clip-view" => {

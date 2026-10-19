@@ -279,6 +279,32 @@ pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
     pick_onsets(&onset_curves(buffer), buffer, Band::Full, 0.5, 0.05)
 }
 
+
+pub fn write_wav(path: &Path, rate: u32, left: &[f32], right: &[f32]) -> std::io::Result<()> {
+    let frames = left.len().min(right.len()) as u32;
+    let data = frames * 8;
+    let mut out = Vec::with_capacity(data as usize + 44);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 8).to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for (l, r) in left.iter().zip(right) {
+        out.extend_from_slice(&l.to_le_bytes());
+        out.extend_from_slice(&r.to_le_bytes());
+    }
+    let tmp = path.with_extension("tmp.wav");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -263,6 +263,31 @@ fn warped_clips_keep_or_change_pitch_by_mode() {
 }
 
 #[test]
+fn track_effects_process_clip_audio_and_the_instrument_together() {
+    use crate::model::{ClipContent, ClipKind, Note};
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
+    let mut midi = project.new_clip(ClipKind::Midi, 0.0, 2.0);
+    if let ClipContent::Midi(m) = &mut midi.content {
+        m.add(Note::new(60, 0.0, 1.8, 0.9));
+    }
+    let synth = project.new_id();
+    let eq = project.new_id();
+    let track = &mut project.tracks[0];
+    track.clips.push(midi);
+    track.devices.push(Device::create("Polysynth", synth).unwrap());
+    let mut device = Device::create("EQ", eq).unwrap();
+    device.params[3].value = device.params[3].normalize(-24.0);
+    track.devices.push(device);
+    rig.sync(&project, false);
+    let out = capture(&mut rig, 3.0);
+    let s = |t: f32| (t * SR) as usize;
+    let synth_part = rms(&out[s(0.1)..s(0.8)]);
+    let audio_part = rms(&out[s(1.2)..s(2.8)]);
+    assert!(synth_part > 1e-4, "instrument silent: {synth_part}");
+    assert!(audio_part > 0.005 && audio_part < 0.05, "clip audio not through the track effects: {audio_part}");
+}
+
+#[test]
 fn video_clip_audio_plays() {
     let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Video);
     let out = capture(&mut rig, 3.0);

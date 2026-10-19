@@ -1,6 +1,7 @@
 mod app;
 mod audio;
 mod audio_data;
+mod bounce;
 mod control;
 mod demo;
 mod export;

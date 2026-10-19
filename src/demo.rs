@@ -69,28 +69,7 @@ impl Buffer {
     }
 
     fn write(&self, path: &Path) -> std::io::Result<()> {
-        let frames = self.left.len() as u32;
-        let data = frames * 8;
-        let mut out = Vec::with_capacity(data as usize + 44);
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(36 + data).to_le_bytes());
-        out.extend_from_slice(b"WAVEfmt ");
-        out.extend_from_slice(&16u32.to_le_bytes());
-        out.extend_from_slice(&3u16.to_le_bytes());
-        out.extend_from_slice(&2u16.to_le_bytes());
-        out.extend_from_slice(&RATE.to_le_bytes());
-        out.extend_from_slice(&(RATE * 8).to_le_bytes());
-        out.extend_from_slice(&8u16.to_le_bytes());
-        out.extend_from_slice(&32u16.to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&data.to_le_bytes());
-        for (l, r) in self.left.iter().zip(&self.right) {
-            out.extend_from_slice(&l.to_le_bytes());
-            out.extend_from_slice(&r.to_le_bytes());
-        }
-        let tmp = path.with_extension("tmp.wav");
-        std::fs::write(&tmp, out)?;
-        std::fs::rename(&tmp, path)
+        crate::audio_data::write_wav(path, RATE, &self.left, &self.right)
     }
 }
 

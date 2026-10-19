@@ -154,7 +154,7 @@ fn clip_element(clip: &Clip) -> Element {
         .attr("id", clip.id.0)
         .attr("kind", kind)
         .attr("name", &clip.name)
-        .attr("color", color_hex(clip.color))
+        .attr_opt("color", clip.color.map(color_hex))
         .attr("start", clip.start)
         .attr("length", clip.length)
         .attr("offset", clip.offset)
@@ -379,7 +379,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
         el.parse("start")?,
         el.parse("length")?,
     );
-    clip.color = parse_color(el.req("color")?)?;
+    clip.color = el.get("color").map(parse_color).transpose()?.filter(|c| *c != kind.default_color());
     clip.offset = el.parse_or("offset", 0.0)?;
     clip.muted = el.parse_or("muted", false)?;
     if el.get("loopStart").is_some() {
@@ -699,9 +699,18 @@ mod tests {
             media.ensure_markers(8.0, 0.5);
             media.add_marker(3.0, 0.5);
         }
+        project.tracks[1].clips[1].color = Some(Color32::from_rgb(10, 200, 30));
         let bytes = to_bytes(&project, &Selection::default(), None).unwrap();
         let loaded = from_bytes(&bytes).unwrap().project;
         assert_eq!(loaded, project);
+    }
+
+    #[test]
+    fn old_kind_colors_follow_the_track() {
+        let mut project = Project::demo();
+        project.tracks[1].clips[0].color = Some(ClipKind::Midi.default_color());
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        assert_eq!(loaded.tracks[1].clips[0].color, None);
     }
 
     #[test]

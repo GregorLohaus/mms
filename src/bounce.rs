@@ -1,0 +1,227 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+
+use crate::audio::offline::{self, Offline};
+use crate::media_cache::MediaCache;
+use crate::model::{ClipContent, ClipKind, DeviceKind, ParamTarget, Project, Uid};
+use crate::plugin::{Instance, PluginHost, Waker};
+use crate::session::Selection;
+
+const RATE: u32 = 48000;
+const PREROLL: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub track: Uid,
+    pub clip: Uid,
+    pub start: f64,
+    pub end: f64,
+}
+
+pub fn targets(project: &Project, selection: &Selection) -> Vec<Target> {
+    let mut out = Vec::new();
+    for track in project.tracks.iter().filter(|t| !t.group) {
+        for c in track.clips.iter().filter(|c| c.kind() == ClipKind::Midi) {
+            let (start, end) = match selection.time {
+                Some(t) if selection.time_tracks.contains(&track.id) => (t.start.max(c.start), t.end.min(c.end())),
+                Some(_) => continue,
+                None if selection.clips.contains(&c.id) => (c.start, c.end()),
+                None => continue,
+            };
+            if end - start > 1e-6 {
+                out.push(Target { track: track.id, clip: c.id, start, end });
+            }
+        }
+    }
+    out
+}
+
+pub fn source(project: &Project, target: &Target) -> Project {
+    let mut p = project.clone();
+    p.tracks.retain(|t| t.id == target.track);
+    let master = &mut p.master;
+    master.devices.clear();
+    master.automation.clear();
+    master.volume.value = master.volume.normalize(0.0);
+    master.pan.value = master.pan.normalize(0.0);
+    master.mute = false;
+    if let Some(track) = p.tracks.first_mut() {
+        track.parent = None;
+        track.mute = false;
+        track.solo = false;
+        track.clips.retain(|c| c.id == target.clip);
+        track.devices.retain(|d| matches!(d.kind, DeviceKind::NoteFx | DeviceKind::Instrument));
+        let kept: HashSet<Uid> = track.devices.iter().map(|d| d.id).collect();
+        track.automation.retain(|l| matches!(l.target, ParamTarget::Device { device, .. } if kept.contains(&device)));
+        track.volume.value = track.volume.normalize(0.0);
+        track.pan.value = track.pan.normalize(0.0);
+    }
+    p
+}
+
+pub struct Job {
+    rx: Receiver<Result<Vec<(Target, PathBuf)>, String>>,
+    _instances: Vec<Box<dyn Instance>>,
+    pub count: usize,
+}
+
+impl Job {
+    pub fn poll(&mut self) -> Option<Result<Vec<(Target, PathBuf)>, String>> {
+        self.rx.try_recv().ok()
+    }
+}
+
+fn file_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == ' ' { c } else { '_' }).collect();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{} bounce {stamp:x}.wav", clean.trim())
+}
+
+pub fn start(project: &Project, targets: Vec<Target>, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Job, String> {
+    if targets.is_empty() {
+        return Err("Select MIDI clips or a time range to bounce".into());
+    }
+    let dir = crate::media_store::store_dir().ok_or("No media folder")?.join("bounces");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut work = Vec::new();
+    let mut instances = Vec::new();
+    for target in &targets {
+        let p = source(project, target);
+        let (snapshot, mut made) = offline::prepare(&p, RATE as f32, plugins, media);
+        instances.append(&mut made);
+        let lead = (PREROLL as f64 / RATE as f64 / project.beats_to_seconds(1.0)).min(target.start);
+        let frames = (project.beats_to_seconds(target.end - target.start) * RATE as f64).round() as usize;
+        let skip = (project.beats_to_seconds(lead) * RATE as f64).round() as usize;
+        let name = project.clip(target.clip).map_or("Clip".into(), |c| c.name.clone());
+        work.push((target.clone(), snapshot, target.start - lead, skip, frames, dir.join(file_name(&name))));
+    }
+    let count = work.len();
+    let (tx, rx) = channel();
+    std::thread::Builder::new()
+        .name("bounce".into())
+        .spawn(move || {
+            let mut done = Vec::new();
+            let mut result = Ok(());
+            for (target, snapshot, from, skip, frames, path) in work {
+                let mut engine = Offline::new(snapshot, RATE as f32, from);
+                let total = skip + frames;
+                let (mut left, mut right) = (Vec::with_capacity(total), Vec::with_capacity(total));
+                let mut block = vec![0f32; 1024 * 2];
+                while left.len() < total {
+                    let n = (total - left.len()).min(1024);
+                    engine.render(&mut block[..n * 2]);
+                    for f in block[..n * 2].chunks_exact(2) {
+                        left.push(f[0]);
+                        right.push(f[1]);
+                    }
+                }
+                if let Err(e) = crate::audio_data::write_wav(&path, RATE, &left[skip..], &right[skip..]) {
+                    result = Err(format!("{}: {e}", path.display()));
+                    break;
+                }
+                done.push((target, path));
+            }
+            let _ = tx.send(result.map(|_| done));
+            waker();
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Job { rx, _instances: instances, count })
+}
+
+pub fn apply(project: &mut Project, results: &[(Target, PathBuf)]) -> Vec<Uid> {
+    let mut made = Vec::new();
+    for (target, path) in results {
+        let Some(clip) = project.clip(target.clip).cloned() else { continue };
+        let mut inside = target.clip;
+        if target.start > clip.start + 1e-9
+            && let Some(right) = project.split_clip(inside, target.start)
+        {
+            inside = right;
+        }
+        if target.end < clip.end() - 1e-9 {
+            project.split_clip(inside, target.end);
+        }
+        project.remove_clips(&[inside]);
+        let mut audio = project.new_clip(ClipKind::Audio, target.start, target.end - target.start);
+        audio.name = format!("{} (Bounce)", clip.name);
+        audio.color = clip.color;
+        if let ClipContent::Audio(m) = &mut audio.content {
+            m.set_path(path.clone());
+        }
+        made.push(audio.id);
+        if let Some(track) = project.track_mut(target.track) {
+            track.clips.push(audio);
+        }
+    }
+    made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::TimeSelection;
+
+    #[test]
+    fn targets_follow_the_time_selection_or_the_clip_selection() {
+        let project = Project::demo();
+        let chords = project.tracks.iter().find(|t| t.name == "Chords").unwrap();
+        let first = chords.clips[0].id;
+        let mut selection = Selection::default();
+        selection.clips.insert(first);
+        let t = targets(&project, &selection);
+        assert_eq!(t, vec![Target { track: chords.id, clip: first, start: 0.0, end: 32.0 }]);
+        selection.time = Some(TimeSelection { start: 24.0, end: 40.0 });
+        selection.time_tracks = [chords.id].into();
+        let t: Vec<(f64, f64)> = targets(&project, &selection).iter().map(|t| (t.start, t.end)).collect();
+        assert_eq!(t, vec![(24.0, 32.0), (32.0, 40.0)]);
+    }
+
+    #[test]
+    fn source_keeps_only_the_instrument_path() {
+        let project = Project::demo();
+        let bass = project.tracks.iter().find(|t| t.name == "Bass").unwrap();
+        let target = Target { track: bass.id, clip: bass.clips[0].id, start: 32.0, end: 48.0 };
+        let p = source(&project, &target);
+        assert_eq!(p.tracks.len(), 1);
+        assert!(p.tracks[0].devices.iter().all(|d| matches!(d.kind, DeviceKind::NoteFx | DeviceKind::Instrument)));
+        assert_eq!(p.tracks[0].clips.len(), 1);
+        assert!(p.master.devices.is_empty() && p.tracks[0].parent.is_none());
+    }
+
+    #[test]
+    fn bouncing_renders_the_synth_into_a_wav() {
+        let project = Project::demo();
+        let chords = project.tracks.iter().find(|t| t.name == "Chords").unwrap();
+        let target = Target { track: chords.id, clip: chords.clips[0].id, start: 0.0, end: 4.0 };
+        let mut plugins = PluginHost::new(std::sync::Arc::new(|| {}));
+        let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
+        let mut job = start(&project, vec![target], &mut plugins, &mut media, std::sync::Arc::new(|| {})).unwrap();
+        let results = loop {
+            if let Some(r) = job.poll() {
+                break r.unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let decoded = crate::audio_data::decode(&results[0].1, RATE).unwrap();
+        let expected = (project.beats_to_seconds(4.0) * RATE as f64).round() as usize;
+        assert_eq!(decoded.len(), expected);
+        let peak = decoded.left.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let head = decoded.left[..64].iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.01, "silent bounce");
+        assert!(head > 0.0, "start of the bounce was ramped to silence");
+        std::fs::remove_file(&results[0].1).unwrap();
+    }
+
+    #[test]
+    fn applying_replaces_the_midi_span_with_audio() {
+        let mut project = Project::demo();
+        let index = project.tracks.iter().position(|t| t.name == "Chords").unwrap();
+        let (track, clip) = (project.tracks[index].id, project.tracks[index].clips[0].id);
+        let target = Target { track, clip, start: 8.0, end: 16.0 };
+        let made = apply(&mut project, &[(target, PathBuf::from("/tmp/x.wav"))]);
+        let spans: Vec<(ClipKind, f64, f64)> = project.tracks[index].clips.iter().filter(|c| c.end() <= 32.0).map(|c| (c.kind(), c.start, c.end())).collect();
+        assert!(spans.contains(&(ClipKind::Midi, 0.0, 8.0)) && spans.contains(&(ClipKind::Midi, 16.0, 32.0)) && spans.contains(&(ClipKind::Audio, 8.0, 16.0)));
+        assert_eq!(made.len(), 1);
+    }
+}

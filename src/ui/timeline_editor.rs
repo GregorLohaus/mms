@@ -252,7 +252,7 @@ impl TimelineEditor {
                     ghosts.push((slot, Note { start: piece.start + n.start - piece.content, length: n.length.min(piece.content + len - n.start), ..n.clone() }));
                 }
             }
-            let color = project.clip_track(*id).map_or(clip.color, |t| t.color);
+            let color = clip.tint(project.clip_track(*id).map_or(theme::ACCENT, |t| t.color));
             let track = project.clip_track(*id).map_or(Uid(0), |t| t.id);
             sources.push(Source { id: *id, track, pitches: m.notes.iter().map(|n| n.pitch).collect(), origin, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
@@ -379,7 +379,7 @@ impl TimelineEditor {
             let wave = Rect::from_min_max(pos2(canvas.left(), handles.bottom()), pos2(canvas.right(), canvas.bottom() - 1.0));
             let Some(clip) = project.clip(*id) else { continue };
             let track = project.clip_track(*id).map(|t| t.name.clone()).unwrap_or_default();
-            let color = project.clip_track(*id).map_or(clip.color, |t| t.color);
+            let color = clip.tint(project.clip_track(*id).map_or(theme::ACCENT, |t| t.color));
             let (start, end, name) = (clip.start, clip.end(), clip.name.clone());
             let pieces = clip.pieces();
             let (ClipContent::Audio(m) | ClipContent::Video(m)) = &clip.content else { continue };

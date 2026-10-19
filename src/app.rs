@@ -34,6 +34,7 @@ pub struct App {
     browser: crate::ui::browser::Browser,
     exports: Vec<crate::export::Job>,
     render: Option<crate::render::Job>,
+    bounce: Option<crate::bounce::Job>,
     render_pending: Option<crate::render::Spec>,
     clip_renders: Vec<crate::render::ClipRender>,
     waker: crate::plugin::Waker,
@@ -90,6 +91,7 @@ impl App {
             browser: Default::default(),
             exports: Vec::new(),
             render: None,
+            bounce: None,
             render_pending: None,
             clip_renders: Vec::new(),
             waker: waker.clone(),
@@ -368,6 +370,33 @@ impl App {
         let target = spec.path.clone();
         self.render_pending = Some(spec);
         Ok(target)
+    }
+
+    fn run_bounce(&mut self) {
+        let now = std::time::Instant::now;
+        if std::mem::take(&mut self.session.bounce_request) && self.bounce.is_none() {
+            let targets = crate::bounce::targets(&self.project, &self.session.selection);
+            match crate::bounce::start(&self.project, targets, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
+                Ok(job) => {
+                    self.session.status = Some((format!("Bouncing {} clip{}…", job.count, if job.count == 1 { "" } else { "s" }), now()));
+                    self.bounce = Some(job);
+                }
+                Err(e) => self.session.status = Some((e, now())),
+            }
+        }
+        let Some(result) = self.bounce.as_mut().and_then(|job| job.poll()) else { return };
+        self.bounce = None;
+        match result {
+            Ok(done) => {
+                let made = crate::bounce::apply(&mut self.project, &done);
+                self.session.selection.time = None;
+                self.session.selection.clips = made.iter().copied().collect();
+                self.session.selection.prune(&self.project);
+                self.session.action_label = Some("Bounce in Place".into());
+                self.session.status = Some((format!("Bounced {} clip{}", made.len(), if made.len() == 1 { "" } else { "s" }), now()));
+            }
+            Err(e) => self.session.status = Some((format!("Bounce failed: {e}"), now())),
+        }
     }
 
     fn run_render(&mut self, ctx: &egui::Context) {
@@ -820,7 +849,7 @@ impl eframe::App for App {
                 .frame(Frame::NONE)
                 .show_separator_line(false)
                 .show(ctx, |ui| {
-                    let height = hints::height(ui, Scope::Global, ui.available_width());
+                    let height = hints::height(ui, Scope::Global, ui.available_width(), 2);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
                     hints::bar(ui, rect, Scope::Global);
                 });
@@ -953,6 +982,7 @@ impl eframe::App for App {
         self.file_ui(ctx);
         self.run_exports();
         self.run_render(ctx);
+        self.run_bounce();
         self.auto_warp();
         self.sync_preview();
         self.sync_plugins(ctx);

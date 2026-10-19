@@ -333,7 +333,8 @@ impl AudioEditor {
             });
         }
         let Some(clip) = project.clip(clip_id) else { return };
-        let (start, length, offset, color) = (clip.start, clip.length, clip.offset, clip.color);
+        let color = clip.tint(project.clip_track(clip_id).map_or(theme::ACCENT, |t| t.color));
+        let (start, length, offset) = (clip.start, clip.length, clip.offset);
         if self.clip != Some(clip_id) {
             self.clip = Some(clip_id);
             self.axis.px_per_beat = ((wave.width() - 20.0) / length.max(0.25) as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM * 8.0);

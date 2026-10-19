@@ -335,7 +335,9 @@ impl Worker {
                             }
                         }
                     };
-                    composite(&mut canvas, w, h, &pixels, size.0, size.1, &look(track, beat));
+                    let look = look(track, beat);
+                    let graded = grade(&pixels, size.0, size.1, &look);
+                    composite(&mut canvas, w, h, graded.as_deref().unwrap_or(&pixels), size.0, size.1, &look);
                 }
             }
             if failure.is_some() {
@@ -458,13 +460,90 @@ fn sample(src: &[u8], sw: usize, sh: usize, x: f32, y: f32) -> [f32; 3] {
     out
 }
 
+fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
+    let mut tmp = vec![0u8; px.len()];
+    let span = (2 * r + 1) as u32;
+    for y in 0..h {
+        let row = &px[y * w * 4..(y + 1) * w * 4];
+        let out = &mut tmp[y * w * 4..(y + 1) * w * 4];
+        for c in 0..4 {
+            let at = |x: isize| row[x.clamp(0, w as isize - 1) as usize * 4 + c] as u32;
+            let mut sum: u32 = (-(r as isize)..=r as isize).map(at).sum();
+            for x in 0..w {
+                out[x * 4 + c] = (sum / span) as u8;
+                sum += at(x as isize + r as isize + 1);
+                sum -= at(x as isize - r as isize);
+            }
+        }
+    }
+    let mut sums = vec![0u32; w * 4];
+    let row = |y: isize| y.clamp(0, h as isize - 1) as usize * w * 4;
+    for dy in -(r as isize)..=r as isize {
+        let base = row(dy);
+        for (s, v) in sums.iter_mut().zip(&tmp[base..base + w * 4]) {
+            *s += *v as u32;
+        }
+    }
+    for y in 0..h {
+        let out = &mut px[y * w * 4..(y + 1) * w * 4];
+        for (o, s) in out.iter_mut().zip(&sums) {
+            *o = (*s / span) as u8;
+        }
+        let (add, sub) = (row(y as isize + r as isize + 1), row(y as isize - r as isize));
+        for i in 0..w * 4 {
+            sums[i] = sums[i] + tmp[add + i] as u32 - tmp[sub + i] as u32;
+        }
+    }
+}
+
+pub fn grade(src: &[u8], w: usize, h: usize, look: &Look) -> Option<Vec<u8>> {
+    if !look.graded() || w == 0 || h == 0 || src.len() < w * h * 4 {
+        return None;
+    }
+    let mut out = src[..w * h * 4].to_vec();
+    let radius = (look.blur * h as f32 / 1080.0).round() as usize;
+    if radius > 0 {
+        box_blur(&mut out, w, h, radius);
+        box_blur(&mut out, w, h, radius);
+    }
+    let (s, c) = look.hue.to_radians().sin_cos();
+    let hue = [
+        [0.213 + 0.787 * c - 0.213 * s, 0.715 - 0.715 * c - 0.715 * s, 0.072 - 0.072 * c + 0.928 * s],
+        [0.213 - 0.213 * c + 0.143 * s, 0.715 + 0.285 * c + 0.140 * s, 0.072 - 0.072 * c - 0.283 * s],
+        [0.213 - 0.213 * c - 0.787 * s, 0.715 - 0.715 * c + 0.715 * s, 0.072 + 0.928 * c + 0.072 * s],
+    ];
+    let rotate = look.hue.abs() > 0.05;
+    let (bright, contrast, sat) = (look.brightness.clamp(-1.0, 1.0), 1.0 + look.contrast.clamp(-1.0, 1.0), look.saturation.max(0.0));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let rows = h.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for chunk in out.chunks_mut(rows * w * 4) {
+            scope.spawn(move || {
+                for p in chunk.chunks_exact_mut(4) {
+                    let mut v = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
+                    if rotate {
+                        v = [0, 1, 2].map(|i| hue[i][0] * v[0] + hue[i][1] * v[1] + hue[i][2] * v[2]);
+                    }
+                    let luma = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+                    for x in &mut v {
+                        *x = luma + (*x - luma) * sat;
+                        *x = (*x - 0.5) * contrast + 0.5;
+                        *x = if bright < 0.0 { *x * (1.0 + bright) } else { *x + (1.0 - *x) * bright };
+                    }
+                    for i in 0..3 {
+                        p[i] = (v[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                }
+            });
+        }
+    });
+    Some(out)
+}
+
 pub fn composite(canvas: &mut [u8], w: usize, h: usize, src: &[u8], sw: usize, sh: usize, look: &Look) {
     if look.opacity <= 0.001 || sw == 0 || sh == 0 {
         return;
     }
-    let darken = (1.0 + look.brightness.min(0.0)).clamp(0.0, 1.0);
-    let glow = (look.brightness.clamp(0.0, 1.0) * 200.0 / 255.0).clamp(0.0, 1.0);
-    let gray = if look.saturation < 0.99 { ((1.0 - look.saturation).clamp(0.0, 1.0) * 0.6).clamp(0.0, 1.0) } else { 0.0 };
     let alpha = look.opacity.clamp(0.0, 1.0);
     let half = (sw as f32 * 0.5 * look.scale, sh as f32 * 0.5 * look.scale);
     if half.0 < 0.5 || half.1 < 0.5 {
@@ -503,10 +582,7 @@ pub fn composite(canvas: &mut [u8], w: usize, h: usize, src: &[u8], sw: usize, s
                         };
                         let dst = &mut line[x * 4..x * 4 + 3];
                         for c in 0..3 {
-                            let mut v = color[c] * darken;
-                            v += (255.0 - v) * glow * alpha;
-                            v += (128.0 - v) * gray * alpha;
-                            let out = dst[c] as f32 * (1.0 - alpha) + v * alpha;
+                            let out = dst[c] as f32 * (1.0 - alpha) + color[c] * alpha;
                             dst[c] = out.clamp(0.0, 255.0) as u8;
                         }
                     }
@@ -526,7 +602,7 @@ mod tests {
         let (w, h) = (8, 4);
         let mut canvas = vec![0u8; w * h * 4];
         let src = vec![200u8; 4 * 4 * 4];
-        let full = Look { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, brightness: 0.0, saturation: 1.0 };
+        let full = Look { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, brightness: 0.0, saturation: 1.0, contrast: 0.0, hue: 0.0, blur: 0.0 };
         composite(&mut canvas, w, h, &src, 4, 4, &full);
         let px = |c: &[u8], x: usize, y: usize| c[(y * w + x) * 4];
         assert_eq!((px(&canvas, 0, 0), px(&canvas, 2, 0), px(&canvas, 5, 3), px(&canvas, 6, 3)), (0, 200, 200, 0));
@@ -536,6 +612,27 @@ mod tests {
         let mut small = vec![0u8; w * h * 4];
         composite(&mut small, w, h, &src, 4, 4, &Look { scale: 0.5, ..full });
         assert_eq!((px(&small, 2, 0), px(&small, 3, 1), px(&small, 4, 2)), (0, 200, 200));
+    }
+
+    #[test]
+    fn grading_matches_the_color_and_blur_devices() {
+        let neutral = Look { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, brightness: 0.0, saturation: 1.0, contrast: 0.0, hue: 0.0, blur: 0.0 };
+        let red = [220u8, 30, 30, 255].repeat(4);
+        assert!(grade(&red, 2, 2, &neutral).is_none());
+        let turned = grade(&red, 2, 2, &Look { hue: 180.0, ..neutral }).unwrap();
+        assert!(turned[0] < turned[1] && turned[0] < turned[2], "{:?}", &turned[..3]);
+        let gray = grade(&red, 2, 2, &Look { saturation: 0.0, ..neutral }).unwrap();
+        assert!(gray[0].abs_diff(gray[1]) <= 1 && gray[1].abs_diff(gray[2]) <= 1);
+        let flat = grade(&red, 2, 2, &Look { contrast: -1.0, ..neutral }).unwrap();
+        assert!(flat[..3].iter().all(|v| v.abs_diff(128) <= 1));
+        let dark = grade(&red, 2, 2, &Look { brightness: -0.5, ..neutral }).unwrap();
+        assert_eq!(dark[0], 110);
+        let (w, h) = (21, 1080);
+        let mut dot = vec![0u8; w * h * 4];
+        dot[(540 * w + 10) * 4] = 255;
+        let soft = grade(&dot, w, h, &Look { blur: 2.0, ..neutral }).unwrap();
+        let at = |x: usize, y: usize| soft[(y * w + x) * 4];
+        assert!(at(10, 540) < 255 && at(10, 540) > 0 && at(11, 540) > 0 && at(10, 541) > 0 && at(0, 0) == 0);
     }
 
     fn render(project: &Project, format: Format, dir: &Path) -> PathBuf {

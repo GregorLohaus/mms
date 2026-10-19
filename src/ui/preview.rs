@@ -16,6 +16,15 @@ pub struct Look {
     pub opacity: f32,
     pub brightness: f32,
     pub saturation: f32,
+    pub contrast: f32,
+    pub hue: f32,
+    pub blur: f32,
+}
+
+impl Look {
+    pub fn graded(&self) -> bool {
+        self.brightness.abs() > 1e-3 || self.contrast.abs() > 1e-3 || (self.saturation - 1.0).abs() > 1e-3 || self.hue.abs() > 0.05 || self.blur > 0.05
+    }
 }
 
 fn device_value(track: &Track, device: &str, param: &str, beat: f64, fallback: f32) -> f32 {
@@ -41,6 +50,9 @@ pub fn look(track: &Track, beat: f64) -> Look {
         opacity: (device_value(track, "Transform", "Opacity", beat, 100.0) / 100.0).clamp(0.0, 1.0),
         brightness: device_value(track, "Color", "Brightness", beat, 0.0) / 100.0,
         saturation: device_value(track, "Color", "Saturation", beat, 100.0) / 100.0,
+        contrast: device_value(track, "Color", "Contrast", beat, 0.0) / 100.0,
+        hue: device_value(track, "Color", "Hue", beat, 0.0),
+        blur: device_value(track, "Blur", "Radius", beat, 0.0),
     }
 }
 
@@ -75,6 +87,35 @@ fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
     painter.add(Shape::mesh(mesh));
+}
+
+fn graded_texture(ctx: &egui::Context, track: Uid, frame: &crate::media_cache::Frame, look: &Look) -> egui::TextureId {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (std::sync::Arc::as_ptr(&frame.pixels) as usize).hash(&mut h);
+    for v in [look.brightness, look.contrast, look.saturation, look.hue, look.blur] {
+        v.to_bits().hash(&mut h);
+    }
+    let key = h.finish();
+    let id = egui::Id::new(("graded_frame", track));
+    let cached = ctx.data(|d| d.get_temp::<(u64, egui::TextureHandle)>(id));
+    if let Some((k, texture)) = &cached
+        && *k == key
+    {
+        return texture.id();
+    }
+    let pixels = crate::render::grade(&frame.pixels, frame.size[0], frame.size[1], look).unwrap_or_else(|| frame.pixels.to_vec());
+    let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &pixels);
+    let texture = match cached {
+        Some((_, mut texture)) => {
+            texture.set(image, egui::TextureOptions::LINEAR);
+            texture
+        }
+        None => ctx.load_texture(format!("graded-{}", track.0), image, egui::TextureOptions::LINEAR),
+    };
+    let id_out = texture.id();
+    ctx.data_mut(|d| d.insert_temp(id, (key, texture)));
+    id_out
 }
 
 pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
@@ -128,9 +169,13 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
                 let at = Rect::from_points(&corners).center_bottom() - vec2(0.0, 14.0);
                 painter.text(at, Align2::CENTER_CENTER, error, FontId::proportional(11.0), theme::ARM);
             }
+            let ofx = processed.as_ref().and_then(|p| p.0);
+            let graded = ofx.is_none() && look.graded();
             match media.picture {
-                _ if processed.as_ref().is_some_and(|p| p.0.is_some()) => {
-                    textured(painter, processed.and_then(|p| p.0).unwrap(), corners, tint(&look));
+                _ if ofx.is_some() => textured(painter, ofx.unwrap(), corners, tint(&look)),
+                _ if graded => {
+                    let opacity = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * look.opacity) as u8);
+                    textured(painter, graded_texture(ui.ctx(), track.id, &frame, &look), corners, opacity);
                 }
                 PictureMode::Hold => textured(painter, frame.nearest(), corners, tint(&look)),
                 PictureMode::Blend | PictureMode::Flow => {
@@ -140,11 +185,11 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
                     }
                 }
             }
-            if look.brightness > 0.0 {
+            if ofx.is_some() && look.brightness > 0.0 {
                 let glow = Color32::from_white_alpha((look.brightness.min(1.0) * look.opacity * 200.0) as u8);
                 painter.add(Shape::convex_polygon(corners.to_vec(), glow, Stroke::NONE));
             }
-            if look.saturation < 0.99 {
+            if ofx.is_some() && look.saturation < 0.99 {
                 let gray = Color32::from_gray(128).gamma_multiply((1.0 - look.saturation).clamp(0.0, 1.0) * 0.6 * look.opacity);
                 painter.add(Shape::convex_polygon(corners.to_vec(), gray, Stroke::NONE));
             }
@@ -156,7 +201,7 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
         }
         None => {
             let corners = quad(canvas, 16.0 / 9.0, &look);
-            let fill = clip.color.gamma_multiply(0.8 * look.opacity);
+            let fill = clip.tint(track.color).gamma_multiply(0.8 * look.opacity);
             painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::new(1.0, Color32::from_white_alpha(60))));
             let status = match media.path.as_deref() {
                 None => "No media".to_string(),

@@ -30,16 +30,27 @@ fn title_width(ui: &Ui, scope: Scope) -> f32 {
     measure(ui, scope.label().to_uppercase(), FontId::proportional(9.5))
 }
 
-fn layout(ui: &Ui, scope: Scope, rect: Rect) -> (Vec<Placed>, f32) {
+const MORE_W: f32 = 70.0;
+
+fn place(ui: &Ui, scope: Scope, rect: Rect, max_rows: usize, reserve: f32) -> (Vec<Placed>, usize, Vec<Action>) {
     let start = rect.left() + PAD + title_width(ui, scope) + 12.0;
-    let right = rect.right() - PAD;
     let (mut x, mut row) = (start, 0usize);
     let mut placed = Vec::new();
+    let mut hidden = Vec::new();
     for spec in keymap::specs().iter().filter(|s| s.scopes.contains(&scope)) {
+        if !hidden.is_empty() {
+            hidden.push(spec.action);
+            continue;
+        }
         let cap_w = measure(ui, cap_text(spec.action), FontId::monospace(10.0)) + 10.0;
         let label_w = measure(ui, spec.label.to_string(), FontId::proportional(10.5));
         let width = cap_w + 5.0 + label_w;
+        let right = rect.right() - PAD - if row + 1 == max_rows { reserve } else { 0.0 };
         if x > start && x + width > right {
+            if row + 1 >= max_rows {
+                hidden.push(spec.action);
+                continue;
+            }
             row += 1;
             x = start;
         }
@@ -47,18 +58,25 @@ fn layout(ui: &Ui, scope: Scope, rect: Rect) -> (Vec<Placed>, f32) {
         placed.push(Placed { action: spec.action, cap: Rect::from_min_size(pos2(x, y - 8.0), vec2(cap_w, 16.0)), label: pos2(x + cap_w + 5.0, y) });
         x += width + 14.0;
     }
-    (placed, (row + 1) as f32 * ROW_H + 2.0)
+    (placed, row + 1, hidden)
 }
 
-pub fn height(ui: &Ui, scope: Scope, width: f32) -> f32 {
-    layout(ui, scope, Rect::from_min_size(Pos2::ZERO, vec2(width, 0.0))).1.max(BAR_H)
+fn layout(ui: &Ui, scope: Scope, rect: Rect, max_rows: usize) -> (Vec<Placed>, usize, Vec<Action>) {
+    let first = place(ui, scope, rect, max_rows, 0.0);
+    if first.2.is_empty() { first } else { place(ui, scope, rect, max_rows, MORE_W) }
+}
+
+pub fn height(ui: &Ui, scope: Scope, width: f32, max_rows: usize) -> f32 {
+    let rows = layout(ui, scope, Rect::from_min_size(Pos2::ZERO, vec2(width, 0.0)), max_rows.max(1)).1;
+    (rows as f32 * ROW_H + 2.0).max(BAR_H)
 }
 
 pub fn split(ui: &Ui, rect: Rect, scope: Scope) -> (Rect, Option<Rect>) {
     if !keymap::hints() {
         return (rect, None);
     }
-    let top = rect.bottom() - height(ui, scope, rect.width());
+    let max_rows = ((rect.height() * 0.2) / ROW_H).floor().clamp(1.0, 3.0) as usize;
+    let top = rect.bottom() - height(ui, scope, rect.width(), max_rows);
     (Rect::from_min_max(rect.min, pos2(rect.right(), top)), Some(Rect::from_min_max(pos2(rect.left(), top), rect.max)))
 }
 
@@ -122,7 +140,16 @@ pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
         FontId::proportional(9.5),
         theme::TEXT_DIM.gamma_multiply(0.7),
     );
-    let (placed, _) = layout(ui, scope, rect);
+    let max_rows = (((rect.height() - 2.0) / ROW_H).round() as usize).max(1);
+    let (placed, rows, hidden) = layout(ui, scope, rect, max_rows);
+    if !hidden.is_empty() {
+        let y = rect.top() + 1.0 + (rows - 1) as f32 * ROW_H + ROW_H * 0.5;
+        let more = Rect::from_min_max(pos2(rect.right() - PAD - MORE_W + 6.0, y - 8.0), pos2(rect.right() - PAD, y + 8.0));
+        let response = ui.interact(more, ui.id().with(("hints_more", scope)), Sense::hover());
+        painter.text(more.right_center(), Align2::RIGHT_CENTER, format!("+{} more", hidden.len()), FontId::proportional(10.5), if response.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+        let list: Vec<String> = hidden.iter().map(|a| format!("{}   {}", keymap::text(*a), keymap::spec(*a).label)).collect();
+        response.on_hover_text(format!("{}\n\nAll shortcuts are listed and editable in Settings", list.join("\n")));
+    }
     for item in placed {
         let mut child = ui.new_child(UiBuilder::new().id_salt(("hint", scope, keymap::spec(item.action).id)).max_rect(item.cap));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));

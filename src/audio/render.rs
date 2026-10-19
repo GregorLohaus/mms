@@ -562,7 +562,16 @@ impl Renderer {
                         for message in controls {
                             plugin.midi(*message);
                         }
-                        plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut state.block)
+                        if slot.instrument {
+                            let mut synth = Block::default();
+                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut synth);
+                            for i in 0..len {
+                                state.block.l[i] += synth.l[i];
+                                state.block.r[i] += synth.r[i];
+                            }
+                        } else {
+                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut state.block)
+                        }
                     }
                     _ => {}
                 }

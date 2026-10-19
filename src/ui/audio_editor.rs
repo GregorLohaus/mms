@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::audio_data::{Band, BeatGrid};
 use crate::model::{ClipContent, MediaRef, PictureMode, Project, StretchMode, Uid};
 use crate::session::{Focus, Session, Snap};
+use crate::keymap::{self, Action};
 
 const CONTROLS_W: f32 = 240.0;
 const RULER_H: f32 = 18.0;
@@ -344,7 +345,7 @@ impl AudioEditor {
         if response.is_pointer_button_down_on() || response.clicked() {
             session.focus = Focus::Detail;
         }
-        let bypass = ui.input(|i| i.modifiers.alt);
+        let bypass = keymap::active(ui, Action::SnapBypass);
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         let markers_x = |p: &Project| -> Vec<(u32, f32)> {
             match p.clip(clip_id).map(|c| &c.content) {

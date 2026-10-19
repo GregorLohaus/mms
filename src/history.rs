@@ -633,9 +633,9 @@ mod tests {
 
     fn edits() -> Vec<(&'static str, Edit)> {
         vec![
-            ("select", Box::new(|p, s| s.clips = [p.tracks[0].clips[0].id].into())),
-            ("move", Box::new(|p, _| p.tracks[0].clips[0].start += 4.0)),
-            ("resize", Box::new(|p, _| p.tracks[1].clips[0].length = 3.0)),
+            ("select", Box::new(|p, s| s.clips = [p.tracks[1].clips[0].id].into())),
+            ("move", Box::new(|p, _| p.tracks[1].clips[0].start += 4.0)),
+            ("resize", Box::new(|p, _| p.tracks[6].clips[0].length = 3.0)),
             ("add track", Box::new(|p, _| {
                 p.add_track("Extra");
             })),
@@ -661,15 +661,15 @@ mod tests {
                 }
                 s.notes.clear();
             })),
-            ("param", Box::new(|p, _| p.tracks[1].devices[0].params[1].value = 0.123)),
-            ("volume", Box::new(|p, _| p.tracks[2].volume.value = 0.5)),
-            ("rename", Box::new(|p, _| p.tracks[3].name = "Lead \"Vox\" & <more>".into())),
+            ("param", Box::new(|p, _| p.tracks[6].devices[0].params[1].value = 0.123)),
+            ("volume", Box::new(|p, _| p.tracks[7].volume.value = 0.5)),
+            ("rename", Box::new(|p, _| p.tracks[10].name = "Lead \"Vox\" & <more>".into())),
             ("add device", Box::new(|p, _| {
                 let id = p.new_id();
-                p.tracks[3].insert_device(Device::create("Delay", id).unwrap());
+                p.tracks[10].insert_device(Device::create("Delay", id).unwrap());
             })),
             ("remove clip", Box::new(|p, s| {
-                p.tracks[4].clips.remove(0);
+                p.tracks[12].clips.remove(0);
                 s.prune(p);
             })),
             ("delete track", Box::new(|p, s| {
@@ -767,7 +767,7 @@ mod tests {
         let selection = Selection::default();
         let mut history = History::start(&project, &selection, "Demo");
         for i in 0..5 {
-            project.tracks[0].clips[0].start = i as f64;
+            project.tracks[1].clips[0].start = i as f64;
             history.commit(&project, &selection, true, None);
         }
         assert_eq!(history.entries().len(), 1);

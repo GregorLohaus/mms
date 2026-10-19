@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Key, Painter, Pos2, Rect, Sense, Stroke,
+    self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 
@@ -11,6 +11,7 @@ use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
 use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool};
 use crate::media_cache::MediaCache;
+use crate::keymap::{self, Action};
 
 const HEADER_W: f32 = 210.0;
 const RULER_H: f32 = 26.0;
@@ -157,6 +158,21 @@ pub fn apply_group_action(project: &mut Project, session: &mut Session, action: 
         }
     }
     session.selection.prune(project);
+}
+
+fn ancestry(project: &Project, index: usize) -> Vec<Color32> {
+    let depth = project.depth(index);
+    let mut colors = Vec::new();
+    let mut at = project.tracks[index].parent;
+    while let Some(id) = at {
+        let Some(t) = project.track(id) else { break };
+        colors.push(t.color);
+        at = t.parent;
+        if colors.len() > depth {
+            break;
+        }
+    }
+    colors
 }
 
 fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
@@ -452,7 +468,7 @@ impl Arranger {
         }
 
         let rows = self.rows(project, content);
-        let bypass = ui.input(|i| i.modifiers.alt);
+        let bypass = keymap::active(ui, Action::SnapBypass);
 
         self.ruler(ui, ruler, project, session, bypass);
         self.sections.show(ui, strip, &self.axis, project, session, bypass);
@@ -600,8 +616,8 @@ impl Arranger {
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let shift = ui.input(|i| i.modifiers.shift);
-            let copy = ui.input(|i| i.modifiers.command);
+            let shift = keymap::active(ui, Action::AddToSelection);
+            let copy = keymap::active(ui, Action::CopyDrag);
             self.drag = match self.hit_clip(project, rows, origin) {
                 Some((id, edge)) => {
                     if !session.selection.clips.contains(&id) {
@@ -821,7 +837,7 @@ impl Arranger {
             && response.clicked()
             && let Some(pos) = pointer
         {
-            let shift = ui.input(|i| i.modifiers.shift);
+            let shift = keymap::active(ui, Action::AddToSelection);
             match self.hit_clip(project, rows, pos) {
                 Some((id, _)) => {
                     session.selection.select_clip(id, shift);
@@ -985,7 +1001,8 @@ impl Arranger {
 
     fn tool_input(&mut self, ui: &mut Ui, response: &egui::Response, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool) {
         let snap = session.snap;
-        let shift = ui.input(|i| i.modifiers.shift);
+        let shift = keymap::active(ui, Action::AddToSelection);
+        let slice_all = keymap::active(ui, Action::SliceAll);
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -1064,7 +1081,7 @@ impl Arranger {
                 }
                 Tool::Slice => {
                     let at = snap.apply(beat, bypass);
-                    if let Some(label) = crate::ops::slice(project, &mut session.selection, hit.map(|h| h.0), at, shift) {
+                    if let Some(label) = crate::ops::slice(project, &mut session.selection, hit.map(|h| h.0), at, slice_all) {
                         session.action_label = Some(label.into());
                     }
                 }
@@ -1196,16 +1213,7 @@ impl Arranger {
             match *row {
                 Row::Track { index, .. } => {
                     let depth = project.depth(index);
-                    let mut ancestors = Vec::new();
-                    let mut at = project.tracks[index].parent;
-                    while let Some(id) = at {
-                        let Some(t) = project.track(id) else { break };
-                        ancestors.push(t.color);
-                        at = t.parent;
-                        if ancestors.len() > depth {
-                            break;
-                        }
-                    }
+                    let ancestors = ancestry(project, index);
                     let groups: Vec<(Uid, String)> = project
                         .tracks
                         .iter()
@@ -1238,12 +1246,12 @@ impl Arranger {
                             ui.close();
                         }
                         ui.separator();
-                        if ui.add(egui::Button::new("Group").shortcut_text("Ctrl+G")).clicked() {
+                        if ui.add(egui::Button::new("Group").shortcut_text(keymap::text(Action::Group))).clicked() {
                             group_action = Some(GroupAction::Group(vec![id]));
                             ui.close();
                         }
                         if track.group {
-                            if ui.add(egui::Button::new("Ungroup").shortcut_text("Ctrl+Shift+G")).clicked() {
+                            if ui.add(egui::Button::new("Ungroup").shortcut_text(keymap::text(Action::Ungroup))).clicked() {
                                 group_action = Some(GroupAction::Ungroup(id));
                                 ui.close();
                             }
@@ -1363,14 +1371,20 @@ impl Arranger {
                             ui.close();
                         }
                     });
+                    let depth = project.depth(track);
+                    let ancestors = ancestry(project, track);
                     let t = &project.tracks[track];
                     let p = ui.painter_at(visible);
                     p.rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else { theme::PANEL_DARK });
-                    p.rect_filled(Rect::from_min_size(rect.min, vec2(4.0, rect.height())), 0.0, t.color.gamma_multiply(0.5));
-                    p.text(pos2(rect.left() + 20.0, rect.top() + 14.0), Align2::LEFT_CENTER, t.param_label(target), FontId::proportional(11.0), theme::TEXT);
+                    for (level, color) in ancestors.iter().rev().enumerate() {
+                        p.rect_filled(Rect::from_min_size(pos2(rect.left() + level as f32 * INDENT, rect.top()), vec2(3.0, rect.height())), 0.0, color.gamma_multiply(0.7));
+                    }
+                    let left = rect.left() + depth as f32 * INDENT;
+                    p.rect_filled(Rect::from_min_size(pos2(left, rect.top()), vec2(4.0, rect.height())), 0.0, t.color.gamma_multiply(0.5));
+                    p.text(pos2(left + 20.0, rect.top() + 14.0), Align2::LEFT_CENTER, t.param_label(target), FontId::proportional(11.0), theme::TEXT);
                     if let Some(param) = t.param(target) {
                         let v = t.automated_value(target, session.transport.playhead).unwrap_or(param.value);
-                        p.text(pos2(rect.left() + 20.0, rect.top() + 30.0), Align2::LEFT_CENTER, param.format(v), FontId::monospace(10.0), theme::TEXT_DIM);
+                        p.text(pos2(left + 20.0, rect.top() + 30.0), Align2::LEFT_CENTER, param.format(v), FontId::monospace(10.0), theme::TEXT_DIM);
                     }
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
                 }
@@ -1501,9 +1515,8 @@ impl Arranger {
 
     fn keys(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
         let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
-        let (ungroup, group) = ui.input_mut(|i| {
-            (i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::G), i.consume_key(egui::Modifiers::COMMAND, Key::G))
-        });
+        let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
+        let (ungroup, group) = (pressed(Action::Ungroup), pressed(Action::Group));
         if group {
             let mut tracks: Vec<Uid> = ids.iter().filter_map(|c| project.clip_track(*c).map(|t| t.id)).collect();
             if tracks.is_empty() {
@@ -1518,17 +1531,15 @@ impl Arranger {
         {
             apply_group_action(project, session, GroupAction::Ungroup(id));
         }
-        let (delete, duplicate, all, escape, mute, split, loop_range) = ui.input_mut(|i| {
-            (
-                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
-                i.consume_key(egui::Modifiers::COMMAND, Key::D),
-                i.consume_key(egui::Modifiers::COMMAND, Key::A),
-                i.key_pressed(Key::Escape),
-                i.modifiers.is_none() && i.key_pressed(Key::M),
-                i.consume_key(egui::Modifiers::COMMAND, Key::E),
-                i.consume_key(egui::Modifiers::COMMAND, Key::L),
-            )
-        });
+        let (delete, duplicate, all, escape, mute, split, loop_range) = (
+            pressed(Action::ClipDelete),
+            pressed(Action::ClipDuplicate),
+            pressed(Action::ClipSelectAll),
+            pressed(Action::ClipDeselect),
+            pressed(Action::ClipMute),
+            pressed(Action::Split),
+            pressed(Action::LoopSelection),
+        );
         if let Some(time) = session.selection.time {
             let label = if delete {
                 crate::ops::delete_time(project, &mut session.selection)

@@ -24,7 +24,7 @@ fn drag_value(ui: &Ui, response: &Response, value: &mut f32, default: f32, pixel
         *value = default;
         changed = true;
     } else if response.dragged() {
-        let fine = ui.input(|i| i.modifiers.shift);
+        let fine = crate::keymap::active(ui, crate::keymap::Action::Fine);
         let speed = if fine { 0.1 } else { 1.0 } / pixels;
         let delta = response.drag_delta();
         let new = (*value + (delta.x - delta.y) * speed).clamp(0.0, 1.0);
@@ -187,4 +187,141 @@ pub fn section_label(ui: &mut Ui, text: &str) {
             .color(theme::TEXT_DIM)
             .strong(),
     );
+}
+
+#[derive(Clone, Copy, Default)]
+struct Hold {
+    level: [f32; 2],
+    at: [f64; 2],
+    clip: [bool; 2],
+}
+
+fn db(level: f32) -> f32 {
+    20.0 * level.max(1e-6).log10()
+}
+
+#[allow(clippy::needless_range_loop)]
+pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Option<f32> {
+    let now = ui.input(|i| i.time);
+    let mut hold: Hold = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    for ch in 0..2 {
+        if peak[ch] >= hold.level[ch] || now - hold.at[ch] > 1.5 {
+            hold.level[ch] = peak[ch].max(hold.level[ch] * if now - hold.at[ch] > 1.5 { 0.92 } else { 1.0 });
+            if peak[ch] >= hold.level[ch] {
+                hold.at[ch] = now;
+            }
+        }
+        if peak[ch] >= 1.0 {
+            hold.clip[ch] = true;
+        }
+    }
+    let response = ui.interact(rect, id, Sense::click());
+    if response.clicked() {
+        hold = Hold::default();
+    }
+    let response = response.on_hover_text("Peak hold · click to reset the clip lights");
+    let painter = ui.painter_at(rect.expand(1.0));
+    let led_h = 4.0;
+    let bars = Rect::from_min_max(pos2(rect.left(), rect.top() + led_h + 2.0), rect.max);
+    painter.rect_filled(bars, 1.0, theme::SEPARATOR);
+    let gap = 1.0;
+    let w = (bars.width() - gap) / 2.0;
+    let y_of = |level: f32| bars.bottom() - meter_level(level) * bars.height();
+    for ch in 0..2 {
+        let x = bars.left() + ch as f32 * (w + gap);
+        let top = y_of(peak[ch]);
+        for (from, to, color) in [(0.0, 0.5, theme::LIVE), (0.5, 1.0, theme::MUTE), (1.0, 2.0, theme::ARM)] {
+            let a = y_of(to).max(top);
+            let b = y_of(from).max(top);
+            if b > a {
+                painter.rect_filled(Rect::from_min_max(pos2(x, a), pos2(x + w, b)), 0.0, color);
+            }
+        }
+        if hold.level[ch] > 1e-4 {
+            let y = y_of(hold.level[ch]);
+            painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5, if hold.level[ch] >= 1.0 { theme::ARM } else { theme::TEXT }));
+        }
+        let led = Rect::from_min_size(pos2(x, rect.top()), vec2(w, led_h));
+        painter.rect_filled(led, 1.0, if hold.clip[ch] { theme::ARM } else { theme::PANEL });
+    }
+    for mark in [0.0f32, -6.0, -12.0, -24.0, -48.0] {
+        let y = y_of(10f32.powf(mark / 20.0)).round() + 0.5;
+        painter.line_segment([pos2(bars.left(), y), pos2(bars.left() + 2.0, y)], Stroke::new(1.0, Color32::from_black_alpha(160)));
+    }
+    ui.data_mut(|d| d.insert_temp(id, hold));
+    let _ = response;
+    let top = hold.level[0].max(hold.level[1]);
+    (top > 1e-4).then(|| db(top))
+}
+
+pub fn meter_scale(painter: &egui::Painter, rect: Rect) {
+    let bars = Rect::from_min_max(pos2(rect.left(), rect.top() + 6.0), rect.max);
+    for mark in [6.0f32, 0.0, -6.0, -12.0, -24.0, -48.0] {
+        let y = bars.bottom() - meter_level(10f32.powf(mark / 20.0)) * bars.height();
+        let text = if mark > 0.0 { format!("+{mark:.0}") } else { format!("{mark:.0}") };
+        painter.text(pos2(rect.left(), y), Align2::LEFT_CENTER, text, FontId::proportional(8.5), theme::TEXT_DIM);
+    }
+}
+
+pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32> {
+    let (mut lr, mut ll, mut rr) = (0f64, 0f64, 0f64);
+    for [l, r] in samples.iter().copied() {
+        lr += (l * r) as f64;
+        ll += (l * l) as f64;
+        rr += (r * r) as f64;
+    }
+    let energy = (ll * rr).sqrt();
+    (energy > 1e-9).then(|| (lr / energy) as f32)
+}
+
+pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDeque<[f32; 2]>) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, theme::SEPARATOR);
+    let field = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 14.0));
+    let c = field.center();
+    let half = field.width().min(field.height()) * 0.5 - 4.0;
+    let faint = Stroke::new(1.0, Color32::from_white_alpha(18));
+    painter.line_segment([pos2(c.x, field.top() + 4.0), pos2(c.x, field.bottom() - 4.0)], faint);
+    painter.line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], faint);
+    painter.line_segment([c + vec2(-half, -half) * 0.7, c + vec2(half, half) * 0.7], faint);
+    painter.line_segment([c + vec2(-half, half) * 0.7, c + vec2(half, -half) * 0.7], faint);
+    painter.text(pos2(c.x, field.top() + 2.0), Align2::CENTER_TOP, "M", FontId::proportional(8.5), theme::TEXT_DIM);
+    painter.text(pos2(field.left() + 3.0, c.y), Align2::LEFT_CENTER, "L", FontId::proportional(8.5), theme::TEXT_DIM);
+    painter.text(pos2(field.right() - 3.0, c.y), Align2::RIGHT_CENTER, "R", FontId::proportional(8.5), theme::TEXT_DIM);
+    let peak = samples.iter().map(|s| s[0].abs().max(s[1].abs())).fold(0f32, f32::max);
+    let gain = if peak > 1e-4 { (0.9 / peak).min(8.0) } else { 1.0 };
+    let dot = theme::ACCENT.gamma_multiply(0.55);
+    for [l, r] in samples.iter().copied().step_by(2) {
+        let side = (r - l) * std::f32::consts::FRAC_1_SQRT_2 * gain;
+        let mid = (l + r) * std::f32::consts::FRAC_1_SQRT_2 * gain;
+        let p = c + vec2(side.clamp(-1.0, 1.0) * half, -mid.clamp(-1.0, 1.0) * half);
+        painter.rect_filled(Rect::from_center_size(p, vec2(1.5, 1.5)), 0.0, dot);
+    }
+    let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
+    painter.rect_filled(bar, 2.0, theme::PANEL);
+    painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0, theme::TEXT_DIM));
+    painter.text(pos2(rect.left() + 3.0, bar.center().y), Align2::LEFT_CENTER, "−", FontId::proportional(10.0), theme::TEXT_DIM);
+    painter.text(pos2(rect.right() - 3.0, bar.center().y), Align2::RIGHT_CENTER, "+", FontId::proportional(10.0), theme::TEXT_DIM);
+    if let Some(k) = correlation(samples) {
+        let x = bar.left() + (k + 1.0) * 0.5 * bar.width();
+        let color = if k < 0.0 { theme::ARM } else if k < 0.3 { theme::MUTE } else { theme::LIVE };
+        let from = bar.center().x.min(x);
+        let to = bar.center().x.max(x);
+        painter.rect_filled(Rect::from_min_max(pos2(from, bar.top()), pos2(to.max(from + 2.0), bar.bottom())), 1.0, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn correlation_reads_mono_wide_and_inverted() {
+        let make = |f: &dyn Fn(f32) -> [f32; 2]| -> std::collections::VecDeque<[f32; 2]> { (0..512).map(|i| f((i as f32 * 0.1).sin())).collect() };
+        assert!((correlation(&make(&|x| [x, x])).unwrap() - 1.0).abs() < 1e-4);
+        assert!((correlation(&make(&|x| [x, -x])).unwrap() + 1.0).abs() < 1e-4);
+        let wide: std::collections::VecDeque<[f32; 2]> = (0..2048).map(|i| [(i as f32 * 0.1).sin(), (i as f32 * 0.173).cos()]).collect();
+        assert!(correlation(&wide).unwrap().abs() < 0.2);
+        assert!(correlation(&std::collections::VecDeque::new()).is_none());
+    }
 }

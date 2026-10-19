@@ -4,11 +4,12 @@ use super::arranger::Arranger;
 use super::automation::lane_editor;
 use super::axis;
 use super::piano_roll::PianoRoll;
-use super::{devices, theme};
+use super::{devices, hints, theme};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
 use crate::media_cache::MediaCache;
 use crate::session::{DetailTab, Focus, Session};
+use crate::keymap::Scope;
 
 const LIST_W: f32 = 210.0;
 
@@ -63,11 +64,30 @@ impl Detail {
             session.focus = Focus::Detail;
         }
 
+        let scope = match session.detail_tab {
+            DetailTab::Clip => match session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| c.kind()) {
+                Some(ClipKind::Midi) => Some(Scope::NoteEditor),
+                Some(_) => Some(Scope::AudioEditor),
+                None => None,
+            },
+            DetailTab::Devices => Some(Scope::Devices),
+            DetailTab::Automation => Some(Scope::Automation),
+        };
+        let area = ui.available_rect_before_wrap();
+        let (main, bar) = match scope {
+            Some(scope) => hints::split(ui, area, scope),
+            None => (area, None),
+        };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(*ui.layout()));
         match session.detail_tab {
-            DetailTab::Clip => self.clip_tab(ui, project, session, video),
-            DetailTab::Devices => devices::show(ui, project, session, plugins),
-            DetailTab::Automation => automation_tab(ui, project, session, arranger),
+            DetailTab::Clip => self.clip_tab(&mut child, project, session, video),
+            DetailTab::Devices => devices::show(&mut child, project, session, plugins),
+            DetailTab::Automation => automation_tab(&mut child, project, session, arranger),
         }
+        if let (Some(bar), Some(scope)) = (bar, scope) {
+            hints::bar(ui, bar, scope);
+        }
+        ui.advance_cursor_after_rect(area);
     }
 
     fn clip_tab(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
@@ -166,7 +186,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
             painter.text(
                 editor.left_top() + egui::vec2(8.0, 6.0),
                 egui::Align2::LEFT_TOP,
-                format!("{}  ·  click to add · drag to move · right-click to delete", track.param_label(target)),
+                track.param_label(target),
                 egui::FontId::proportional(10.5),
                 theme::TEXT_DIM,
             );

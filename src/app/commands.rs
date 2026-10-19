@@ -71,6 +71,7 @@ settings-root add|remove <path>
 settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
+hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-stop [close]
 import-file <track|new> <beat> <path>
@@ -655,6 +656,39 @@ impl App {
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
                     _ => return Err("expected autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
+                ok("")
+            }
+            "hints" => {
+                match args.get(1).map(String::as_str) {
+                    Some("on") => crate::keymap::set_hints(true),
+                    Some("off") => crate::keymap::set_hints(false),
+                    None => {}
+                    _ => return Err("expected on|off".into()),
+                }
+                ok(if crate::keymap::hints() { "on" } else { "off" })
+            }
+            "keys" => ok(crate::keymap::specs()
+                .iter()
+                .map(|s| format!("{} = {}", s.id, crate::keymap::text(s.action)))
+                .collect::<Vec<_>>()
+                .join("\n")),
+            "bind" => {
+                let spec = crate::keymap::specs().iter().find(|s| Some(s.id) == args.get(1).map(String::as_str)).ok_or("unknown action")?;
+                let binding = crate::keymap::Binding::decode(args.get(2).ok_or("missing combo")?).ok_or("invalid combo")?;
+                crate::keymap::assign(spec.action, binding);
+                ok(crate::keymap::text(spec.action))
+            }
+            "unbind-reset" => {
+                let action = match args.get(1) {
+                    Some(id) => Some(crate::keymap::specs().iter().find(|s| s.id == id.as_str()).ok_or("unknown action")?.action),
+                    None => None,
+                };
+                crate::keymap::reset(action);
+                ok("")
+            }
+            "capture" => {
+                let spec = crate::keymap::specs().iter().find(|s| Some(s.id) == args.get(1).map(String::as_str)).ok_or("unknown action")?;
+                crate::keymap::begin_capture(spec.action);
                 ok("")
             }
             "plugin-folders" => ok(self.session.plugin_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")),

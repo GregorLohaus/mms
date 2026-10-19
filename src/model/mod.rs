@@ -685,101 +685,276 @@ impl Project {
     }
 
     pub fn demo() -> Self {
+        use AutomationShape::{Curve, Hold, Saw, Sine, Triangle};
+
+        fn clip(p: &mut Project, kind: ClipKind, name: &str, start: f64, length: f64, period: f64, notes: &[Note]) -> Clip {
+            let mut clip = p.new_clip(kind, start, length);
+            clip.name = name.into();
+            if let ClipContent::Midi(m) = &mut clip.content {
+                for note in notes {
+                    m.add(note.clone());
+                }
+            }
+            if period < length {
+                clip.loop_region = Some((0.0, period));
+            }
+            clip
+        }
+        fn device(p: &mut Project, track: Uid, name: &str, values: &[(usize, f32)]) -> Uid {
+            let id = p.new_id();
+            let mut device = Device::create(name, id).unwrap();
+            for (index, value) in values {
+                device.params[*index].value = device.params[*index].normalize(*value);
+            }
+            p.track_mut(track).unwrap().devices.push(device);
+            id
+        }
+        fn automate(p: &mut Project, track: Uid, target: ParamTarget, points: &[(f64, f32, AutomationShape, f32)]) {
+            let t = p.track_mut(track).unwrap();
+            let lane = t.ensure_lane(target);
+            t.automation[lane].points = points.iter().map(|&(beat, value, shape, tension)| AutomationPoint { beat, value, shape, tension }).collect();
+        }
+        fn mix(p: &mut Project, track: Uid, color: usize, volume: f32, pan: f32) {
+            let t = p.track_mut(track).unwrap();
+            t.color = PALETTE[color];
+            t.volume.value = t.volume.normalize(volume);
+            t.pan.value = t.pan.normalize(pan);
+        }
+        fn repeat(notes: &[Note], period: f64, times: usize) -> Vec<Note> {
+            (0..times).flat_map(|k| notes.iter().map(move |n| Note::new(n.pitch, n.start + k as f64 * period, n.length, n.velocity))).collect()
+        }
+
         let mut p = Self::empty();
         p.tempo = 124.0;
         p.settings.browser_roots = default_roots();
+        p.scale = Some(Scale { root: 0, kind: ScaleKind::Minor });
+        p.loop_range = (128.0, 160.0);
+        p.sections = [(32.0, 0.2), (96.0, 0.0), (128.0, 0.2), (192.0, 0.0)]
+            .into_iter()
+            .map(|(start, swing)| Section { start, beats_per_bar: 4, swing, scale: p.scale })
+            .collect();
 
-        let drums = p.add_track("Drums");
-        let bass = p.add_track("Bass");
-        let keys = p.add_track("Keys");
+        let chords: [[u8; 3]; 4] = [[60, 63, 67], [58, 62, 65], [56, 60, 63], [55, 58, 62]];
+        let roots: [u8; 4] = [36, 34, 32, 31];
+
+        let drums = p.add_group("Drums", None);
+        let kick = p.add_track_in("Kick", Some(drums));
+        let clap = p.add_track_in("Clap", Some(drums));
+        let hats = p.add_track_in("Hats", Some(drums));
+        let perc = p.add_track_in("Perc", Some(drums));
+        let synths = p.add_group("Synths", None);
+        let bass = p.add_track_in("Bass", Some(synths));
+        let keys = p.add_track_in("Chords", Some(synths));
+        let pad = p.add_track_in("Pad", Some(synths));
+        let lead = p.add_track_in("Lead", Some(synths));
         let vox = p.add_track("Vocals");
+        let fx = p.add_track("FX");
         let visuals = p.add_track("Visuals");
-
-        let mut kick = p.new_clip(ClipKind::Midi, 0.0, 16.0);
-        kick.name = "Beat".into();
-        if let ClipContent::Midi(m) = &mut kick.content {
-            for i in 0..16 {
-                let b = i as f64;
-                m.add(Note::new(36, b, 0.25, 0.9));
-                if i % 2 == 1 {
-                    m.add(Note::new(38, b, 0.25, 0.8));
-                }
-                m.add(Note::new(42, b + 0.5, 0.25, 0.5));
-            }
+        for (track, color, volume, pan) in [
+            (drums, 0, 0.0, 0.0),
+            (kick, 0, 0.0, 0.0),
+            (clap, 1, -5.0, 0.0),
+            (hats, 2, -11.0, 18.0),
+            (perc, 3, -12.0, -22.0),
+            (synths, 6, -2.0, 0.0),
+            (bass, 5, -4.0, 0.0),
+            (keys, 6, -9.0, 0.0),
+            (pad, 4, -8.0, 0.0),
+            (lead, 7, -10.0, 0.0),
+            (vox, 8, -4.0, 0.0),
+            (fx, 2, -10.0, 0.0),
+            (visuals, 9, -11.0, 0.0),
+        ] {
+            mix(&mut p, track, color, volume, pan);
         }
-        let synth = p.new_id();
-        let comp = p.new_id();
-        let t = p.track_mut(drums).unwrap();
-        t.clips.push(kick);
-        t.devices.push(Device::create("Drum Synth", synth).unwrap());
-        t.devices.push(Device::create("Compressor", comp).unwrap());
+        device(&mut p, drums, "Compressor", &[(0, -14.0), (1, 3.0), (4, 2.0)]);
+        device(&mut p, synths, "EQ", &[(0, -2.0), (2, 1.5)]);
+        let master = p.master.id;
+        device(&mut p, master, "Compressor", &[(0, -8.0), (1, 2.0), (2, 20.0)]);
 
-        let mut line = p.new_clip(ClipKind::Midi, 8.0, 16.0);
-        line.name = "Bassline".into();
-        if let ClipContent::Midi(m) = &mut line.content {
-            let pattern = [48u8, 48, 55, 53, 48, 48, 51, 53];
-            for (i, pitch) in pattern.iter().cycle().take(32).enumerate() {
-                m.add(Note::new(*pitch, i as f64 * 0.5, 0.4, 0.75));
-            }
-        }
-        let poly = p.new_id();
-        let delay = p.new_id();
-        let t = p.track_mut(bass).unwrap();
-        t.clips.push(line);
-        t.devices.push(Device::create("Polysynth", poly).unwrap());
-        t.devices.push(Device::create("Delay", delay).unwrap());
-        let lane = t.ensure_lane(ParamTarget::Device { device: poly, param: 1 });
-        t.automation[lane].points = vec![
-            AutomationPoint::new(8.0, 0.45),
-            AutomationPoint::new(16.0, 0.8),
-            AutomationPoint::new(20.0, 0.6),
-            AutomationPoint::new(24.0, 0.9),
+        let four: Vec<Note> = (0..4).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
+        let mut push: Vec<Note> = (0..16).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
+        push.push(Note::new(36, 15.5, 0.25, 0.6));
+        device(&mut p, kick, "Drum Synth", &[(0, -2.0), (1, 120.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Midi, "Kick", 0.0, 32.0, 4.0, &four),
+            clip(&mut p, ClipKind::Midi, "Kick Push", 32.0, 64.0, 16.0, &push),
+            clip(&mut p, ClipKind::Midi, "Kick Push", 128.0, 64.0, 16.0, &push),
+            clip(&mut p, ClipKind::Midi, "Kick", 192.0, 16.0, 4.0, &four),
         ];
-        t.automation_open = true;
+        p.track_mut(kick).unwrap().clips.extend(parts);
 
-        let mut chords = p.new_clip(ClipKind::Midi, 0.0, 16.0);
-        chords.name = "Chords".into();
-        if let ClipContent::Midi(m) = &mut chords.content {
-            let progression = [[60u8, 63, 67], [58, 62, 65], [56, 60, 63], [55, 58, 62]];
-            for (i, chord) in progression.iter().enumerate() {
-                for pitch in chord {
-                    m.add(Note::new(*pitch, i as f64 * 4.0, 3.5, 0.6));
+        let backbeat = [Note::new(39, 1.0, 0.25, 0.85), Note::new(39, 3.0, 0.25, 0.85), Note::new(39, 5.0, 0.25, 0.85), Note::new(39, 7.0, 0.25, 0.9), Note::new(38, 7.75, 0.2, 0.35)];
+        let roll: Vec<Note> = (0..4)
+            .map(|i| i as f64 * 0.5)
+            .chain((0..12).map(|i| 2.0 + i as f64 * 0.25))
+            .chain((0..8).map(|i| 5.0 + i as f64 * 0.125))
+            .chain((0..16).map(|i| 6.0 + i as f64 * 0.125))
+            .map(|t| Note::new(38, t, 0.1, 0.3 + 0.7 * (t / 8.0) as f32))
+            .collect();
+        device(&mut p, clap, "Drum Synth", &[(1, 90.0), (2, 65.0)]);
+        device(&mut p, clap, "Reverb", &[(0, 35.0), (1, 1.2), (3, 18.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Midi, "Backbeat", 32.0, 64.0, 8.0, &backbeat),
+            clip(&mut p, ClipKind::Midi, "Snare Roll", 120.0, 8.0, 8.0, &roll),
+            clip(&mut p, ClipKind::Midi, "Backbeat", 128.0, 64.0, 8.0, &backbeat),
+        ];
+        p.track_mut(clap).unwrap().clips.extend(parts);
+
+        let offbeat: Vec<Note> = (0..4).map(|b| Note::new(42, b as f64 + 0.5, 0.1, 0.6)).collect();
+        let accents = [0.45, 0.25, 0.75, 0.3];
+        let sixteenths: Vec<Note> = (0..16).map(|i| Note::new(42, i as f64 * 0.25, 0.1, accents[i % 4])).collect();
+        let opens: Vec<Note> = (0..16).map(|i| if i % 4 == 2 { Note::new(46, i as f64 * 0.25, 0.2, 0.65) } else { Note::new(42, i as f64 * 0.25, 0.1, accents[i % 4]) }).collect();
+        device(&mut p, hats, "Quantize", &[(1, 100.0)]);
+        device(&mut p, hats, "Drum Synth", &[(1, 70.0), (2, 70.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Midi, "Offbeat Hats", 0.0, 32.0, 4.0, &offbeat),
+            clip(&mut p, ClipKind::Midi, "Shuffle Hats", 32.0, 64.0, 4.0, &sixteenths),
+            clip(&mut p, ClipKind::Midi, "Offbeat Hats", 112.0, 16.0, 4.0, &offbeat),
+            clip(&mut p, ClipKind::Midi, "Open Hats", 128.0, 64.0, 4.0, &opens),
+            clip(&mut p, ClipKind::Midi, "Offbeat Hats", 192.0, 24.0, 4.0, &offbeat),
+        ];
+        p.track_mut(hats).unwrap().clips.extend(parts);
+        automate(&mut p, hats, ParamTarget::Volume, &[(0.0, 0.66, Curve, 0.0), (32.0, 0.76, Curve, 0.4), (192.0, 0.76, Curve, 0.0), (216.0, 0.6, Curve, -0.3)]);
+
+        let groove = [(0.75, 47u8, 0.6), (1.5, 76, 0.35), (2.25, 45, 0.55), (3.5, 50, 0.6), (4.75, 47, 0.5), (5.5, 76, 0.35), (6.5, 43, 0.6), (7.25, 45, 0.5)];
+        let groove: Vec<Note> = groove.iter().map(|&(t, pitch, v)| Note::new(pitch, t, 0.2, v)).collect();
+        let mut phrase = vec![Note::new(49, 0.0, 1.0, 0.8)];
+        phrase.extend(repeat(&groove, 8.0, 4));
+        device(&mut p, perc, "Drum Synth", &[(1, 80.0), (2, 40.0)]);
+        device(&mut p, perc, "Delay", &[(1, 30.0), (2, 18.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Midi, "Perc + Crash", 32.0, 64.0, 32.0, &phrase),
+            clip(&mut p, ClipKind::Midi, "Perc + Crash", 128.0, 64.0, 32.0, &phrase),
+            clip(&mut p, ClipKind::Midi, "Crash", 192.0, 4.0, 4.0, &phrase[..1]),
+        ];
+        p.track_mut(perc).unwrap().clips.extend(parts);
+        automate(&mut p, perc, ParamTarget::Pan, &[(32.0, 0.3, Curve, 0.0), (96.0, 0.7, Triangle, 0.25), (128.0, 0.3, Curve, 0.0), (192.0, 0.7, Triangle, 0.25)]);
+
+        let mut line = Vec::new();
+        let mut sub = Vec::new();
+        for (bar, root) in roots.iter().enumerate() {
+            let at = bar as f64 * 4.0;
+            for b in 0..4 {
+                let beat = at + b as f64;
+                line.push(Note::new(*root, beat + 0.5, 0.35, 0.85));
+                if b % 2 == 1 {
+                    line.push(Note::new(root + 12, beat + 0.75, 0.2, 0.5));
                 }
             }
+            sub.push(Note::new(*root, at, 3.9, 0.6));
         }
-        let audio = p.new_clip(ClipKind::Audio, 16.0, 8.0);
-        let poly2 = p.new_id();
-        let reverb = p.new_id();
-        let t = p.track_mut(keys).unwrap();
-        t.clips.push(chords);
-        t.clips.push(audio);
-        t.devices.push(Device::create("Polysynth", poly2).unwrap());
-        t.devices.push(Device::create("Reverb", reverb).unwrap());
-
-        let mut take = p.new_clip(ClipKind::Audio, 4.0, 12.0);
-        take.name = "Lead Take".into();
-        let eq = p.new_id();
-        let t = p.track_mut(vox).unwrap();
-        t.clips.push(take);
-        t.devices.push(Device::create("EQ", eq).unwrap());
-
-        let intro = p.new_clip(ClipKind::Video, 0.0, 8.0);
-        let mut main = p.new_clip(ClipKind::Video, 8.0, 16.0);
-        main.name = "Main Loop".into();
-        let transform = p.new_id();
-        let grade = p.new_id();
-        let t = p.track_mut(visuals).unwrap();
-        t.clips.push(intro);
-        t.clips.push(main);
-        t.devices.push(Device::create("Transform", transform).unwrap());
-        t.devices.push(Device::create("Color", grade).unwrap());
-        let lane = t.ensure_lane(ParamTarget::Device { device: transform, param: 4 });
-        t.automation[lane].points = vec![
-            AutomationPoint::new(0.0, 0.0),
-            AutomationPoint::new(4.0, 1.0),
-            AutomationPoint::new(22.0, 1.0),
-            AutomationPoint::new(24.0, 0.0),
+        let bass_synth = device(&mut p, bass, "Polysynth", &[(0, 30.0), (2, 35.0), (3, 2.0), (4, 120.0)]);
+        device(&mut p, bass, "Compressor", &[(0, -18.0), (1, 4.0), (4, 3.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Midi, "Bassline", 32.0, 64.0, 16.0, &line),
+            clip(&mut p, ClipKind::Midi, "Sub Swell", 112.0, 16.0, 16.0, &sub),
+            clip(&mut p, ClipKind::Midi, "Bassline", 128.0, 64.0, 16.0, &line),
+            clip(&mut p, ClipKind::Midi, "Bassline", 192.0, 16.0, 16.0, &line),
         ];
+        p.track_mut(bass).unwrap().clips.extend(parts);
+        automate(
+            &mut p,
+            bass,
+            ParamTarget::Device { device: bass_synth, param: 1 },
+            &[(32.0, 0.42, Curve, 0.0), (96.0, 0.56, Curve, 0.3), (112.0, 0.3, Curve, 0.0), (128.0, 0.6, Curve, 0.5), (160.0, 0.6, Curve, 0.0), (192.0, 0.78, Sine, 0.25), (208.0, 0.38, Curve, -0.4)],
+        );
+        p.track_mut(bass).unwrap().automation_open = true;
+
+        let sustained: Vec<Note> = chords.iter().enumerate().flat_map(|(i, c)| c.iter().map(move |&pitch| Note::new(pitch, i as f64 * 4.0, 3.9, 0.55))).collect();
+        let stabs: Vec<Note> = chords
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| [(0.0, 1.25), (1.5, 1.25), (3.0, 0.75)].into_iter().flat_map(move |(t, len)| c.iter().map(move |&pitch| Note::new(pitch, i as f64 * 4.0 + t, len, 0.7))))
+            .collect();
+        let chord_synth = device(&mut p, keys, "Polysynth", &[(0, 60.0), (2, 15.0), (3, 40.0), (4, 600.0)]);
+        let chord_verb = device(&mut p, keys, "Reverb", &[(0, 70.0), (1, 3.5), (3, 22.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Midi, "Chords", 0.0, 32.0, 16.0, &sustained),
+            clip(&mut p, ClipKind::Midi, "Chords", 32.0, 64.0, 16.0, &sustained),
+            clip(&mut p, ClipKind::Midi, "Chords", 96.0, 32.0, 16.0, &sustained),
+            clip(&mut p, ClipKind::Midi, "Stabs", 128.0, 64.0, 16.0, &stabs),
+            clip(&mut p, ClipKind::Midi, "Chords", 192.0, 32.0, 16.0, &sustained),
+        ];
+        p.track_mut(keys).unwrap().clips.extend(parts);
+        automate(
+            &mut p,
+            keys,
+            ParamTarget::Device { device: chord_synth, param: 1 },
+            &[(0.0, 0.35, Curve, 0.0), (32.0, 0.66, Curve, 0.4), (96.0, 0.7, Curve, 0.0), (100.0, 0.42, Curve, -0.5), (127.5, 0.86, Curve, 0.6), (128.0, 0.72, Curve, 0.0), (192.0, 0.72, Curve, 0.0), (224.0, 0.3, Curve, -0.3)],
+        );
+        automate(&mut p, keys, ParamTarget::Device { device: chord_verb, param: 3 }, &[(96.0, 0.22, Curve, 0.0), (112.0, 0.5, Curve, 0.3), (128.0, 0.22, Hold, 0.0)]);
+        p.track_mut(keys).unwrap().automation_open = true;
+
+        device(&mut p, pad, "EQ", &[(0, -6.0), (2, 2.0)]);
+        device(&mut p, pad, "Reverb", &[(0, 80.0), (1, 5.0), (3, 30.0)]);
+        let parts = [
+            clip(&mut p, ClipKind::Audio, "Pad", 0.0, 32.0, 16.0, &[]),
+            clip(&mut p, ClipKind::Audio, "Pad", 96.0, 32.0, 16.0, &[]),
+            clip(&mut p, ClipKind::Audio, "Pad", 192.0, 32.0, 16.0, &[]),
+        ];
+        p.track_mut(pad).unwrap().clips.extend(parts);
+
+        let melody = [
+            (0.0, 1.5, 79u8),
+            (1.5, 0.5, 75),
+            (2.0, 1.0, 77),
+            (3.0, 1.0, 79),
+            (4.0, 1.5, 77),
+            (5.5, 0.5, 74),
+            (6.0, 2.0, 70),
+            (8.0, 1.5, 72),
+            (9.5, 0.5, 75),
+            (10.0, 1.0, 79),
+            (11.0, 1.0, 80),
+            (12.0, 1.5, 79),
+            (13.5, 0.5, 77),
+            (14.0, 2.0, 74),
+        ];
+        let melody: Vec<Note> = melody.iter().map(|&(t, len, pitch)| Note::new(pitch, t, len * 0.95, 0.75)).collect();
+        device(&mut p, lead, "Polysynth", &[(0, 80.0), (1, 3500.0), (2, 25.0), (3, 10.0), (4, 400.0)]);
+        device(&mut p, lead, "Delay", &[(1, 40.0), (2, 28.0)]);
+        device(&mut p, lead, "Reverb", &[(0, 60.0), (3, 25.0)]);
+        let part = clip(&mut p, ClipKind::Midi, "Lead", 160.0, 32.0, 16.0, &melody);
+        p.track_mut(lead).unwrap().clips.push(part);
+        automate(&mut p, lead, ParamTarget::Pan, &[(160.0, 0.35, Curve, 0.0), (192.0, 0.65, Sine, 0.0)]);
+
+        let vox_delay = {
+            device(&mut p, vox, "EQ", &[(0, -4.0), (1, 1.5), (2, 3.0)]);
+            device(&mut p, vox, "Compressor", &[(0, -20.0), (1, 3.0), (4, 4.0)]);
+            device(&mut p, vox, "Delay", &[(1, 40.0), (2, 15.0)])
+        };
+        let parts = [52.0, 84.0, 132.0, 148.0].map(|at| clip(&mut p, ClipKind::Audio, "Lead Take", at, 12.0, 12.0, &[]));
+        p.track_mut(vox).unwrap().clips.extend(parts);
+        let mut throws = vec![(0.0, 0.15, Curve, 0.0)];
+        for end in [64.0, 96.0, 144.0, 160.0] {
+            throws.push((end - 2.0, 0.55, Hold, 0.0));
+            throws.push((end + 2.0, 0.15, Hold, 0.0));
+        }
+        automate(&mut p, vox, ParamTarget::Device { device: vox_delay, param: 2 }, &throws);
+
+        device(&mut p, fx, "Delay", &[(1, 45.0), (2, 25.0)]);
+        device(&mut p, fx, "Reverb", &[(0, 90.0), (1, 6.0), (3, 40.0)]);
+        let mut build = clip(&mut p, ClipKind::Audio, "Riser", 24.0, 8.0, 8.0, &[]);
+        build.offset = 8.0;
+        let rise = clip(&mut p, ClipKind::Audio, "Riser", 112.0, 16.0, 16.0, &[]);
+        p.track_mut(fx).unwrap().clips.extend([build, rise]);
+
+        let transform = device(&mut p, visuals, "Transform", &[]);
+        let grade = device(&mut p, visuals, "Color", &[]);
+        let blur = device(&mut p, visuals, "Blur", &[]);
+        let parts = [("Intro", 0.0, 32.0), ("Verse", 32.0, 64.0), ("Breakdown", 96.0, 32.0), ("Drop", 128.0, 64.0), ("Outro", 192.0, 32.0)]
+            .map(|(name, start, length)| clip(&mut p, ClipKind::Video, name, start, length, 16.0, &[]));
+        p.track_mut(visuals).unwrap().clips.extend(parts);
+        automate(&mut p, visuals, ParamTarget::Device { device: transform, param: 4 }, &[(0.0, 0.0, Curve, 0.0), (16.0, 1.0, Curve, 0.3), (208.0, 1.0, Curve, 0.0), (224.0, 0.0, Curve, -0.3)]);
+        automate(&mut p, visuals, ParamTarget::Device { device: transform, param: 2 }, &[(0.0, 0.25, Curve, 0.0), (128.0, 0.29, Hold, 0.0), (192.0, 0.25, Saw, 1.0)]);
+        automate(&mut p, visuals, ParamTarget::Device { device: grade, param: 2 }, &[(0.0, 0.1, Curve, 0.0), (32.0, 0.5, Curve, 0.3), (192.0, 0.5, Curve, 0.0), (224.0, 0.0, Curve, 0.0)]);
+        automate(&mut p, visuals, ParamTarget::Device { device: grade, param: 3 }, &[(128.0, 0.5, Curve, 0.0), (192.0, 0.62, Triangle, 0.0)]);
+        automate(&mut p, visuals, ParamTarget::Device { device: blur, param: 0 }, &[(0.0, 0.25, Curve, 0.0), (16.0, 0.0, Curve, 0.0), (96.0, 0.0, Curve, 0.0), (127.75, 0.4, Curve, 0.5), (128.0, 0.0, Hold, 0.0)]);
+        automate(&mut p, visuals, ParamTarget::Volume, &[(0.0, 0.62, Curve, 0.0), (32.0, 0.74, Curve, 0.3), (96.0, 0.74, Curve, 0.0), (104.0, 0.84, Curve, 0.0), (128.0, 0.76, Hold, 0.0)]);
+
+        let unity = p.master.volume.normalize(0.0);
+        automate(&mut p, master, ParamTarget::Volume, &[(208.0, unity, Curve, 0.0), (224.0, 0.35, Curve, 0.0)]);
 
         p
     }

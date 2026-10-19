@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
     pos2, vec2,
 };
 
@@ -10,6 +10,7 @@ use super::theme;
 use crate::model::{ClipContent, MidiData, Note, Project, Uid, fresh_note_id, split_note};
 use crate::session::Tool;
 use crate::session::{Focus, Session};
+use crate::keymap::{self, Action};
 
 const KEY_W: f32 = 56.0;
 const RULER_H: f32 = 20.0;
@@ -167,7 +168,7 @@ impl PianoRoll {
         self.scroll_y = self.scroll_y.clamp(0.0, (128.0 * self.note_h - grid.height()).max(0.0));
         self.selected.retain(|i| *i < notes.len());
 
-        let bypass = ui.input(|i| i.modifiers.alt);
+        let bypass = keymap::active(ui, Action::SnapBypass);
         let response = ui.interact(grid, ui.id().with("piano_grid"), Sense::click_and_drag());
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         if response.is_pointer_button_down_on() || response.clicked() {
@@ -176,7 +177,7 @@ impl PianoRoll {
 
         let tool = session.tool;
         if tool != Tool::Pointer {
-            let shift = ui.input(|i| i.modifiers.shift);
+            let shift = keymap::active(ui, Action::AddToSelection);
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             {
@@ -251,7 +252,7 @@ impl PianoRoll {
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let (shift, copy) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+            let (shift, copy) = (keymap::active(ui, Action::AddToSelection), keymap::active(ui, Action::CopyDrag));
             self.drag = match self.hit(grid, notes, origin) {
                 Some((index, edge)) => {
                     if !self.selected.contains(&index) {
@@ -348,7 +349,7 @@ impl PianoRoll {
             && response.clicked()
             && let Some(pos) = pointer
         {
-            let shift = ui.input(|i| i.modifiers.shift);
+            let shift = keymap::active(ui, Action::AddToSelection);
             match self.hit(grid, notes, pos) {
                 Some((i, _)) => {
                     if shift {
@@ -710,19 +711,16 @@ impl PianoRoll {
     }
 
     fn keys(&mut self, ui: &mut Ui, notes: &mut Vec<Note>, snap: crate::session::Snap) {
-        let (delete, all, dup, escape, up, down, left, right, octave) = ui.input_mut(|i| {
-            (
-                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
-                i.consume_key(egui::Modifiers::COMMAND, Key::A),
-                i.consume_key(egui::Modifiers::COMMAND, Key::D),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-                i.modifiers.shift,
-            )
-        });
+        let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
+        let (delete, all, dup, escape) = (pressed(Action::NoteDelete), pressed(Action::NoteSelectAll), pressed(Action::NoteDuplicate), pressed(Action::NoteDeselect));
+        let (up, down, octave_up, octave_down, left, right) = (
+            pressed(Action::NoteUp),
+            pressed(Action::NoteDown),
+            pressed(Action::OctaveUp),
+            pressed(Action::OctaveDown),
+            pressed(Action::NoteEarlier),
+            pressed(Action::NoteLater),
+        );
         if delete && !self.selected.is_empty() {
             let mut i = 0;
             notes.retain(|_| {
@@ -750,11 +748,7 @@ impl PianoRoll {
             }
             self.selected = (base..notes.len()).collect();
         }
-        let dp = match (up, down) {
-            (true, false) => if octave { 12 } else { 1 },
-            (false, true) => if octave { -12 } else { -1 },
-            _ => 0,
-        };
+        let dp = [(up, 1), (down, -1), (octave_up, 12), (octave_down, -12)].iter().filter(|(on, _)| *on).map(|(_, d)| *d).sum::<i32>();
         if dp != 0 && self.selected.iter().all(|i| (0..=127).contains(&(notes[*i].pitch as i32 + dp))) {
             for i in &self.selected {
                 notes[*i].pitch = (notes[*i].pitch as i32 + dp) as u8;

@@ -238,7 +238,8 @@ pub fn wheel(
 }
 
 pub fn alt_zoom(ui: &eframe::egui::Ui, area: Rect, top: f32, scroll_y: &mut f32, size: &mut f32, min: f32, max: f32) -> bool {
-    let (alt, dy, pos) = ui.input(|i| (i.modifiers.alt, i.smooth_scroll_delta.y + i.smooth_scroll_delta.x, i.pointer.hover_pos()));
+    let alt = crate::keymap::active(ui, crate::keymap::Action::VerticalZoom);
+    let (dy, pos) = ui.input(|i| (i.smooth_scroll_delta.y + i.smooth_scroll_delta.x, i.pointer.hover_pos()));
     match pos {
         Some(p) if alt && dy != 0.0 && area.contains(p) => {
             let before = *size;
@@ -255,7 +256,7 @@ pub fn middle_pan(ui: &eframe::egui::Ui, area: Rect, axis: &mut TimeAxis, scroll
     let (pressed, down, delta, pos) = ui.input(|i| {
         (i.pointer.button_pressed(eframe::egui::PointerButton::Middle), i.pointer.middle_down(), i.pointer.delta(), i.pointer.hover_pos())
     });
-    if pressed && pos.is_some_and(|p| area.contains(p)) {
+    if pressed && pos.is_some_and(|p| area.contains(p)) && crate::keymap::active(ui, crate::keymap::Action::Pan) {
         *panning = true;
     }
     if !down {
@@ -285,7 +286,7 @@ pub fn loop_bar(
     id: eframe::egui::Id,
 ) -> bool {
     use eframe::egui::{CursorIcon, Sense, StrokeKind};
-    let bypass = ui.input(|i| i.modifiers.alt);
+    let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
     let response = ui.interact(ruler, id, Sense::click_and_drag());
     let before = *region;
     let edge_at = |x: f32, r: Option<(f64, f64)>| -> Option<LoopGrab> {

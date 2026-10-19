@@ -1,6 +1,7 @@
 use eframe::egui::{self, RichText};
 
-use super::{theme, widgets};
+use super::{hints, theme, widgets};
+use crate::keymap::{self, Action, Scope};
 use crate::model::{AudioExport, Project};
 use crate::session::Session;
 
@@ -113,6 +114,34 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                         ui.label(RichText::new(format!("{}  {}", format.label(), dir.display())).size(11.0).color(theme::TEXT_DIM));
                     }
                 }
+            });
+            ui.add_space(8.0);
+            widgets::section_label(ui, "Shortcuts (all projects)");
+            ui.horizontal(|ui| {
+                let mut on = keymap::hints();
+                if ui.checkbox(&mut on, format!("Show hint bars ({})", keymap::text(Action::Hints))).changed() {
+                    keymap::set_hints(on);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Reset All").clicked() {
+                        keymap::reset(None);
+                    }
+                });
+            });
+            ui.collapsing(RichText::new("All shortcuts").size(11.0).color(theme::TEXT_DIM), |ui| {
+                egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for scope in Scope::ALL {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(scope.label()).size(11.0).strong().color(theme::TEXT));
+                        egui::Grid::new(("shortcuts", scope)).num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                            for spec in keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope)) {
+                                ui.label(RichText::new(spec.label).size(11.0).color(theme::TEXT_DIM));
+                                hints::keycap(ui, spec.action);
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
             });
         });
     session.show_settings = open;

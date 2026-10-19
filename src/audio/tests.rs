@@ -148,7 +148,7 @@ fn snapshots_migrate_processors_and_return_garbage() {
     let created = rig
         .known
         .iter()
-        .filter(|id| project.tracks.iter().any(|t| t.devices.iter().any(|d| d.id == **id)))
+        .filter(|id| project.tracks.iter().chain([&project.master]).any(|t| t.devices.iter().any(|d| d.id == **id)))
         .count();
     assert_eq!(created, rig.known.len());
 }

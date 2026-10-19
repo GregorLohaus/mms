@@ -8,6 +8,7 @@ use super::theme;
 use crate::model::{AutomationLane, AutomationPoint, AutomationShape, Param};
 use crate::model::automation_segment as segment;
 use crate::session::Snap;
+use crate::keymap::{self, Action};
 
 const PAD: f32 = 4.0;
 const HIT: f32 = 6.0;
@@ -81,8 +82,8 @@ pub fn lane_editor(
 ) -> Response {
     let mut response = ui.interact(rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    let alt = ui.input(|i| i.modifiers.alt);
-    let bypass = alt;
+    let alt = keymap::active(ui, Action::Tension);
+    let bypass = keymap::active(ui, Action::SnapBypass);
     let pointer = response.interact_pointer_pos().or(response.hover_pos());
     let drag_key = id.with("drag");
     let menu_key = id.with("menu");

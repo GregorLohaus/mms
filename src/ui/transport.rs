@@ -5,6 +5,7 @@ use crate::audio::AudioEngine;
 use crate::history::History;
 use crate::model::Project;
 use crate::session::{FileAction, MainView, Session, Snap, Tool};
+use crate::keymap::{self, Action};
 
 pub fn show(
     ui: &mut Ui,
@@ -17,21 +18,21 @@ pub fn show(
         ui.label(RichText::new("mms").strong().size(15.0).color(theme::ACCENT));
         ui.menu_button("File", |ui| {
             for (action, label, shortcut) in [
-                (FileAction::New, "New Project", "Ctrl+N"),
-                (FileAction::Open, "Open…", "Ctrl+O"),
-                (FileAction::Save, "Save", "Ctrl+S"),
-                (FileAction::SaveAs, "Save As…", "Ctrl+Shift+S"),
-                (FileAction::Quit, "Quit", "Ctrl+Q"),
+                (FileAction::New, "New Project", Action::New),
+                (FileAction::Open, "Open…", Action::Open),
+                (FileAction::Save, "Save", Action::Save),
+                (FileAction::SaveAs, "Save As…", Action::SaveAs),
+                (FileAction::Quit, "Quit", Action::Quit),
             ] {
                 if action == FileAction::Quit {
                     ui.separator();
-                    if ui.add(egui::Button::new("Render…").shortcut_text("Ctrl+R")).clicked() {
+                    if ui.add(egui::Button::new("Render…").shortcut_text(keymap::text(Action::Render))).clicked() {
                         session.show_render = true;
                         ui.close();
                     }
                     ui.separator();
                 }
-                if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+                if ui.add(egui::Button::new(label).shortcut_text(keymap::text(shortcut))).clicked() {
                     session.file_request = Some(action);
                     ui.close();
                 }
@@ -49,11 +50,11 @@ pub fn show(
         }
         ui.separator();
 
-        if ui.add_enabled(history.can_undo(), egui::Button::new("⟲")).on_hover_text("Undo (Ctrl+Z)").clicked() {
+        if ui.add_enabled(history.can_undo(), egui::Button::new("⟲")).on_hover_text(keymap::label(Action::Undo)).clicked() {
             history.undo(project, &mut session.selection);
             session.selection.prune(project);
         }
-        if ui.add_enabled(history.can_redo(), egui::Button::new("⟳")).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
+        if ui.add_enabled(history.can_redo(), egui::Button::new("⟳")).on_hover_text(keymap::label(Action::Redo)).clicked() {
             history.redo(project, &mut session.selection);
             session.selection.prune(project);
         }
@@ -66,7 +67,7 @@ pub fn show(
         let play = if t.playing { "⏸" } else { "▶" };
         if ui
             .add(egui::Button::new(RichText::new(play).color(if t.playing { theme::ACCENT } else { theme::TEXT })))
-            .on_hover_text("Play (Space)")
+            .on_hover_text(keymap::label(Action::Play))
             .clicked()
         {
             t.toggle();
@@ -75,7 +76,7 @@ pub fn show(
         let record_color = if t.recording && !pulse { theme::ARM } else if t.recording { theme::ARM.gamma_multiply(0.4) } else { theme::TEXT_DIM };
         if ui
             .add(egui::Button::new(RichText::new("⏺").color(record_color)).selected(t.recording))
-            .on_hover_text("Record MIDI into the selected track (R)")
+            .on_hover_text(format!("Record MIDI into the selected track ({})", keymap::text(Action::Record)))
             .clicked()
         {
             t.toggle_record();
@@ -157,11 +158,12 @@ pub fn show(
             });
 
         ui.separator();
-        for (tool, label, key) in Tool::ALL {
+        let shortcuts = [Action::ToolSelect, Action::ToolTime, Action::ToolPen, Action::ToolErase, Action::ToolSlice];
+        for ((tool, label), shortcut) in Tool::ALL.into_iter().zip(shortcuts) {
             let selected = session.tool == tool;
             if ui
                 .selectable_label(selected, RichText::new(label).size(11.0))
-                .on_hover_text(format!("{label} tool ({key})"))
+                .on_hover_text(format!("{label} tool ({})", keymap::text(shortcut)))
                 .clicked()
             {
                 session.tool = tool;

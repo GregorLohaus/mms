@@ -61,7 +61,7 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
         param.value = param.default;
         response.mark_changed();
     } else if response.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        let fine = if crate::keymap::active(ui, crate::keymap::Action::Fine) { 0.1 } else { 1.0 };
         param.value = (param.value + response.drag_delta().x / width * fine).clamp(0.0, 1.0);
         response.mark_changed();
     }

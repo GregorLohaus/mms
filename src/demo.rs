@@ -6,7 +6,7 @@ use crate::model::{ClipContent, ClipKind, Project};
 
 const RATE: u32 = 48000;
 const TEMPO: f32 = 124.0;
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 fn data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -146,8 +146,8 @@ fn lead_take() -> Buffer {
 }
 
 fn pad() -> Buffer {
-    let chords: [(f32, [f32; 3]); 2] = [(0.0, [60.0, 63.0, 67.0]), (4.0, [58.0, 62.0, 65.0])];
-    let mut buf = Buffer::new(beat(8.0) + 1.0);
+    let chords: [(f32, [f32; 3]); 4] = [(0.0, [60.0, 63.0, 67.0]), (4.0, [58.0, 62.0, 65.0]), (8.0, [56.0, 60.0, 63.0]), (12.0, [55.0, 58.0, 62.0])];
+    let mut buf = Buffer::new(beat(16.0) + 1.0);
     for (start, notes) in chords {
         let (t0, dur) = (beat(start), beat(4.0));
         let n0 = (t0 * RATE as f32) as usize;
@@ -199,6 +199,36 @@ fn arpeggio() -> Buffer {
     buf
 }
 
+fn riser() -> Buffer {
+    let length = beat(16.0);
+    let n = (length * RATE as f32) as usize;
+    let mut buf = Buffer::new(length + 0.6);
+    let mut seed = 0x2545_f491u32;
+    let (mut low, mut band) = ([0f32; 2], [0f32; 2]);
+    let mut phase = 0f32;
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let f = 2.0 * (std::f32::consts::PI * 200.0 * 40f32.powf(t * t) / RATE as f32).sin();
+        phase += hz(48.0 + 36.0 * t * t) / RATE as f32;
+        let tone = (TAU * phase).sin() * 0.25 + (TAU * phase * 1.5).sin() * 0.1;
+        let env = t.powf(1.8);
+        for ch in 0..2 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            low[ch] += f * band[ch];
+            let high = noise - low[ch] - 0.3 * band[ch];
+            band[ch] += f * high;
+        }
+        buf.add(i, (band[0] * 0.6 + tone) * env, -0.4);
+        buf.add(i, (band[1] * 0.6 + tone) * env, 0.4);
+    }
+    buf.echo(beat(0.75), 0.35, 0.3);
+    buf.normalize(-5.0);
+    buf
+}
+
 fn ensure_wav(dir: &Path, name: &str, make: fn() -> Buffer) -> Option<PathBuf> {
     let path = dir.join(format!("{name}-v{VERSION}.wav"));
     if !path.is_file() {
@@ -213,7 +243,7 @@ fn test_pattern(dir: &Path) -> Option<PathBuf> {
         return Some(path);
     }
     let sound = ensure_wav(dir, "arpeggio", arpeggio)?;
-    let tmp = dir.join("test-pattern.tmp.mp4");
+    let tmp = dir.join(format!("test-pattern-v{VERSION}.tmp.mp4"));
     let ok = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=duration=12:size=1280x720:rate=30", "-i"])
         .arg(&sound)
@@ -240,29 +270,31 @@ pub fn attach_media(project: &mut Project) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let current = format!("-v{VERSION}.");
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().contains(&current) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     let video = test_pattern(&dir);
     let lead = ensure_wav(&dir, "lead-take", lead_take);
     let pad = ensure_wav(&dir, "pad", pad);
+    let riser = ensure_wav(&dir, "riser", riser);
     for track in &mut project.tracks {
-        let mut offset = 0.0;
         for clip in &mut track.clips {
             let kind = clip.kind();
             let (ClipContent::Audio(media) | ClipContent::Video(media)) = &mut clip.content else { continue };
             let path = match (kind, track.name.as_str()) {
                 (ClipKind::Video, _) => video.clone(),
                 (ClipKind::Audio, "Vocals") => lead.clone(),
-                (ClipKind::Audio, "Keys") => {
-                    clip.name = "Pad".into();
-                    pad.clone()
-                }
+                (ClipKind::Audio, "Pad") => pad.clone(),
+                (ClipKind::Audio, "FX") => riser.clone(),
                 _ => None,
             };
             if let Some(path) = path {
                 media.set_path(path);
-            }
-            if kind == ClipKind::Video {
-                clip.offset = offset;
-                offset += clip.length;
             }
         }
     }
@@ -274,7 +306,7 @@ mod tests {
 
     #[test]
     fn demo_sounds_are_in_tune_and_level() {
-        for (name, buf) in [("lead", lead_take()), ("pad", pad()), ("arp", arpeggio())] {
+        for (name, buf) in [("lead", lead_take()), ("pad", pad()), ("arp", arpeggio()), ("riser", riser())] {
             let peak = buf.left.iter().chain(&buf.right).fold(0f32, |m, x| m.max(x.abs()));
             assert!(peak > 0.4 && peak <= 0.71, "{name} peak {peak}");
             assert!(buf.left.iter().all(|x| x.is_finite()), "{name}");

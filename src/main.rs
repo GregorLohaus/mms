@@ -6,6 +6,7 @@ mod demo;
 mod export;
 mod file;
 mod history;
+mod keymap;
 mod midi_file;
 mod midi_input;
 mod model;

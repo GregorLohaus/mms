@@ -689,8 +689,9 @@ mod tests {
     #[test]
     fn demo_round_trips() {
         let mut project = Project::demo();
-        project.tracks[0].clips[0].name = "Quotes \" & <brackets>".into();
-        if let ClipContent::Video(media) = &mut project.tracks[4].clips[0].content {
+        project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
+        let video = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| c.kind() == ClipKind::Video).unwrap();
+        if let ClipContent::Video(media) = &mut video.content {
             media.set_path("/tmp/some file.mp4".into());
             media.gain = 0.5;
             media.picture = crate::model::PictureMode::Flow;

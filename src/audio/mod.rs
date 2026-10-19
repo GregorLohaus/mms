@@ -157,6 +157,7 @@ struct Running {
     garbage: rtrb::Consumer<Box<Snapshot>>,
     meters: rtrb::Consumer<Meter>,
     played: rtrb::Consumer<Played>,
+    scope: rtrb::Consumer<[f32; 2]>,
     sample_rate: f32,
 }
 
@@ -302,6 +303,8 @@ impl AudioEngine {
             self.shared.clone(),
         );
         renderer.connect_live(live_rx, played_tx, self.target);
+        let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
+        renderer.connect_scope(scope_tx);
         let stream = match format {
             SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
             SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
@@ -329,6 +332,7 @@ impl AudioEngine {
             garbage: garbage_rx,
             meters: meters_rx,
             played: played_rx,
+            scope: scope_rx,
             sample_rate: config.sample_rate as f32,
         });
         if let Ok(mut slot) = self.live.0.lock() {
@@ -437,6 +441,17 @@ impl AudioEngine {
 
     pub fn counting_in(&self) -> bool {
         self.shared.counting.load(Ordering::Acquire)
+    }
+
+    pub fn take_scope(&mut self, out: &mut std::collections::VecDeque<[f32; 2]>, keep: usize) {
+        if let Some(running) = &mut self.running {
+            while let Ok(s) = running.scope.pop() {
+                out.push_back(s);
+            }
+        }
+        while out.len() > keep {
+            out.pop_front();
+        }
     }
 
     pub fn take_played(&mut self) -> Vec<Played> {

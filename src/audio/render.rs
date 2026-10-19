@@ -55,6 +55,7 @@ pub struct Renderer {
     chase: bool,
     wrap_from: Option<f64>,
     live: Option<Live>,
+    scope: Option<Producer<[f32; 2]>>,
     click: Click,
 }
 
@@ -223,8 +224,13 @@ impl Renderer {
             chase: false,
             wrap_from: None,
             live: None,
+            scope: None,
             click: Click { t: 1.0, freq: 1000.0, active: false },
         }
+    }
+
+    pub fn connect_scope(&mut self, scope: Producer<[f32; 2]>) {
+        self.scope = Some(scope);
     }
 
     pub fn connect_live(&mut self, events: Consumer<LiveEvent>, played: Producer<Played>, target: Option<Uid>) {
@@ -579,6 +585,13 @@ impl Renderer {
         master.state.block = self.master.clone();
         effects(master, &ctx);
         fader(master, &ctx);
+        if let Some(scope) = &mut self.scope {
+            for i in 0..len {
+                if scope.push([master.state.block.l[i], master.state.block.r[i]]).is_err() {
+                    break;
+                }
+            }
+        }
 
         if let Some((total, done)) = self.count_in {
             let after = done + len as f64 * beats_per_sample;

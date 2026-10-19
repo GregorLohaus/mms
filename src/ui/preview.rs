@@ -212,7 +212,8 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
     let x0 = visible.left().floor() as i32;
     let x1 = visible.right().ceil() as i32;
-    let span = (pos_at(x1 as f32) - pos_at(x0 as f32)).abs() / (x1 - x0).max(1) as f64;
+    let step = |x: i32| (pos_at(x as f32 + 1.0) - pos_at(x as f32)).abs();
+    let span = [x0, (x0 + x1) / 2, (x1 - 1).max(x0)].into_iter().map(step).fold(f64::INFINITY, f64::min);
     if span >= 1.0 {
         for x in x0..x1 {
             let a = pos_at(x as f32);
@@ -397,5 +398,24 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
         .collect();
     for line in active {
         ui.add(egui::Label::new(egui::RichText::new(line).size(11.0).color(theme::TEXT_DIM)).truncate());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looped_waveforms_stay_cheap_when_the_view_spans_whole_loops() {
+        let n = 48000;
+        let samples: Vec<f32> = (0..n).map(|i| (i as f32 * 0.01).sin()).collect();
+        let buffer = AudioBuffer::new(48000, samples.clone(), samples);
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 60.0));
+        let pos_at = |x: f32| (x as f64 / 400.0).fract() * n as f64;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| paint_samples(&ui.painter().with_clip_rect(rect), rect, &buffer, &pos_at, Color32::WHITE));
+        });
+        assert!(output.shapes.len() < 2000, "{} shapes", output.shapes.len());
     }
 }

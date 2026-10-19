@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Frame, Key, Margin, Modifiers, RichText, ViewportCommand};
+use eframe::egui::{self, Frame, Key, Margin, RichText, ViewportCommand};
 
 mod commands;
 
@@ -9,13 +9,14 @@ use crate::control::{Request, Server};
 use commands::Reply;
 use crate::file;
 use crate::history::History;
+use crate::keymap::{Action, Scope};
 use crate::model::Project;
 use crate::plugin::PluginEvent;
 use crate::plugin::scan::Scanner;
 use crate::session::{FileAction, MainView, Session, TransportCommand};
 use crate::ui::arranger::Arranger;
 use crate::ui::detail::Detail;
-use crate::ui::{audio_settings, cursor, inspector, mixer, theme, transport};
+use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport};
 
 pub struct App {
     project: Project,
@@ -58,6 +59,7 @@ fn new_project() -> Project {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        crate::keymap::load();
         theme::apply(&cc.egui_ctx);
         let waker: crate::plugin::Waker = {
             let ctx = cc.egui_ctx.clone();
@@ -713,6 +715,7 @@ impl App {
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.audio.decay_meters((-dt * 6.0).exp());
         self.session.meters.clone_from(&self.audio.meters);
+        self.audio.take_scope(&mut self.session.scope, 2048);
         if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
             ctx.request_repaint();
         }
@@ -722,53 +725,36 @@ impl App {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let file = ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
-                Some(FileAction::SaveAs)
-            } else if i.consume_key(Modifiers::COMMAND, Key::S) {
-                Some(FileAction::Save)
-            } else if i.consume_key(Modifiers::COMMAND, Key::O) {
-                Some(FileAction::Open)
-            } else if i.consume_key(Modifiers::COMMAND, Key::N) {
-                Some(FileAction::New)
-            } else if i.consume_key(Modifiers::COMMAND, Key::Q) {
-                Some(FileAction::Quit)
-            } else {
-                None
-            }
-        });
+        let pressed = |action| ctx.input_mut(|i| crate::keymap::pressed(i, action));
+        let file = [
+            (Action::SaveAs, FileAction::SaveAs),
+            (Action::Save, FileAction::Save),
+            (Action::Open, FileAction::Open),
+            (Action::New, FileAction::New),
+            (Action::Quit, FileAction::Quit),
+        ]
+        .into_iter()
+        .find(|(action, _)| pressed(*action))
+        .map(|(_, file)| file);
         if file.is_some() {
             self.session.file_request = file;
         }
-        let tool = ctx.input(|i| {
-            if i.modifiers.any() {
-                return None;
-            }
-            [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
-                .iter()
-                .position(|k| i.key_pressed(*k))
-                .map(|n| crate::session::Tool::ALL[n].0)
-        });
-        if let Some(tool) = tool {
-            self.session.tool = tool;
+        let tools = [Action::ToolSelect, Action::ToolTime, Action::ToolPen, Action::ToolErase, Action::ToolSlice];
+        if let Some(n) = tools.iter().position(|a| pressed(*a)) {
+            self.session.tool = crate::session::Tool::ALL[n].0;
         }
-        let (play, undo, redo, view) = ctx.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::NONE, Key::Space),
-                i.consume_key(Modifiers::COMMAND, Key::Z),
-                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                    || i.consume_key(Modifiers::COMMAND, Key::Y),
-                i.consume_key(Modifiers::NONE, Key::Tab),
-            )
-        });
+        let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
         if play {
             self.session.transport.toggle();
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
+        if pressed(Action::Render) {
             self.session.show_render = true;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
+        if pressed(Action::Record) {
             self.session.transport.toggle_record();
+        }
+        if pressed(Action::Hints) {
+            crate::keymap::set_hints(!crate::keymap::hints());
         }
         if undo {
             self.history.undo(&mut self.project, &mut self.session.selection);
@@ -797,6 +783,11 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve_control(ctx);
+        crate::keymap::process_capture(ctx);
+        let zoom = crate::keymap::modifiers(Action::Zoom);
+        if ctx.options(|o| o.input_options.zoom_modifier) != zoom {
+            ctx.options_mut(|o| o.input_options.zoom_modifier = zoom);
+        }
         self.global_keys(ctx);
         self.sync_recording();
         let name = self.display_name();
@@ -821,6 +812,18 @@ impl eframe::App for App {
             .exact_height(36.0)
             .frame(Frame::new().fill(theme::HEADER).inner_margin(Margin::symmetric(10, 4)))
             .show(ctx, |ui| transport::show(ui, project, session, history, audio));
+
+        if crate::keymap::hints() {
+            egui::TopBottomPanel::bottom("global_hints")
+                .resizable(false)
+                .frame(Frame::NONE)
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    let height = hints::height(ui, Scope::Global, ui.available_width());
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+                    hints::bar(ui, rect, Scope::Global);
+                });
+        }
 
         audio_settings::show(ctx, session, audio, midi);
 
@@ -875,9 +878,22 @@ impl eframe::App for App {
                 top: 0,
                 bottom: if session.show_detail { 7 } else { 0 },
             }))
-            .show(ctx, |ui| match session.main_view {
-                MainView::Arrange => arranger.show(ui, project, session, video),
-                MainView::Mix => mixer::show(ui, project, session),
+            .show(ctx, |ui| {
+                let scope = match session.main_view {
+                    MainView::Arrange => Scope::Arranger,
+                    MainView::Mix => Scope::Mixer,
+                };
+                let area = ui.available_rect_before_wrap();
+                let (main, bar) = hints::split(ui, area, scope);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));
+                match session.main_view {
+                    MainView::Arrange => arranger.show(&mut child, project, session, video),
+                    MainView::Mix => mixer::show(&mut child, project, session),
+                }
+                if let Some(bar) = bar {
+                    hints::bar(ui, bar, scope);
+                }
+                ui.advance_cursor_after_rect(area);
             });
 
         for action in browser_actions {

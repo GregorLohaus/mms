@@ -78,12 +78,12 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 5] = [
-        (Tool::Pointer, "Select", "1"),
-        (Tool::Time, "Time", "2"),
-        (Tool::Pen, "Pen", "3"),
-        (Tool::Erase, "Erase", "4"),
-        (Tool::Slice, "Slice", "5"),
+    pub const ALL: [(Tool, &'static str); 5] = [
+        (Tool::Pointer, "Select"),
+        (Tool::Time, "Time"),
+        (Tool::Pen, "Pen"),
+        (Tool::Erase, "Erase"),
+        (Tool::Slice, "Slice"),
     ];
 
     pub fn key(self) -> &'static str {
@@ -359,6 +359,7 @@ pub struct Session {
     pub plugin_disabled: HashMap<Uid, std::sync::Arc<std::collections::HashSet<u32>>>,
     pub plugin_error: Option<String>,
     pub meters: HashMap<Uid, [f32; 2]>,
+    pub scope: std::collections::VecDeque<[f32; 2]>,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -396,6 +397,7 @@ impl Default for Session {
             plugin_disabled: HashMap::new(),
             plugin_error: None,
             meters: HashMap::new(),
+            scope: std::collections::VecDeque::new(),
             midi_activity: (0, None),
         }
     }

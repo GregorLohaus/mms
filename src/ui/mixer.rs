@@ -1,69 +1,191 @@
-use eframe::egui::{self, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use super::devices::param_knob;
 use super::{theme, widgets};
-use crate::model::{ParamTarget, Project, Track};
+use crate::model::{ParamTarget, Project, Uid};
 use crate::session::Session;
 
-fn strip(ui: &mut Ui, track: &mut Track, session: &mut Session, is_master: bool) {
-    let selected = session.selection.track == Some(track.id);
-    let response = Frame::new()
-        .fill(if selected { theme::ROW_SELECTED } else { theme::PANEL_DARK })
-        .stroke(Stroke::new(1.0, if selected { theme::ACCENT.gamma_multiply(0.6) } else { theme::SEPARATOR }))
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(6, 6))
-        .show(ui, |ui| {
-            ui.set_width(78.0);
-            ui.vertical_centered(|ui| {
-                let (bar, _) = ui.allocate_exact_size(vec2(78.0, 4.0), Sense::hover());
-                ui.painter().rect_filled(bar, 2.0, track.color);
-                ui.add(egui::Label::new(RichText::new(&track.name).strong().color(theme::TEXT)).truncate());
-                let subtitle = if track.group { format!("Group · {} fx", track.devices.len()) } else { format!("{} devices", track.devices.len()) };
-                ui.label(RichText::new(subtitle).size(10.0).color(if track.group { theme::ACCENT } else { theme::TEXT_DIM }));
-                ui.add_space(4.0);
-                param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
-                let height = (ui.available_height() - 52.0).clamp(80.0, 320.0);
-                let automated = track.automated_value(ParamTarget::Volume, session.transport.playhead);
-                let peak = session.meters.get(&track.id).copied().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    widgets::fader(ui, &mut track.volume, automated, height);
-                    let (rect, _) = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
-                    widgets::paint_meter(ui.painter(), rect.shrink2(vec2(0.0, 6.0)), peak);
-                });
-                let shown = automated.unwrap_or(track.volume.value);
-                ui.label(RichText::new(track.volume.format(shown)).monospace().size(10.0).color(theme::TEXT_DIM));
-                if !is_master {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        ui.add_space(10.0);
-                        widgets::chip(ui, &mut track.mute, "M", theme::MUTE);
-                        widgets::chip(ui, &mut track.solo, "S", theme::SOLO);
-                        widgets::chip(ui, &mut track.arm, "R", theme::ARM);
-                    });
-                }
-            });
-        })
-        .response;
-    if ui.interact(response.rect, ui.id().with(("strip", track.id)), Sense::click()).clicked() {
-        session.selection.track = Some(track.id);
+const STRIP_W: f32 = 100.0;
+const MASTER_W: f32 = 210.0;
+const NEST_H: f32 = 4.0;
+
+fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>) -> f32 {
+    let (name, color, group, collapsed, members, devices) = {
+        let t = match index {
+            Some(i) => &project.tracks[i],
+            None => &project.master,
+        };
+        let members = index.map_or(0, |i| project.block_end(i) - i - 1);
+        (t.name.clone(), t.color, t.group, t.collapsed, members, t.devices.len())
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 4.0)), 0.0, color);
+    let mut x = rect.left() + 8.0;
+    if group && let Some(i) = index {
+        let arrow = Rect::from_center_size(pos2(x + 6.0, rect.top() + 18.0), vec2(14.0, 14.0));
+        let toggle = ui.interact(arrow, ui.id().with(("mixer_toggle", project.tracks[i].id)), Sense::click());
+        if toggle.clicked() {
+            project.tracks[i].collapsed = !collapsed;
+        }
+        let c = arrow.center();
+        let shape = if collapsed {
+            vec![c + vec2(-3.0, -5.0), c + vec2(4.0, 0.0), c + vec2(-3.0, 5.0)]
+        } else {
+            vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)]
+        };
+        painter.add(Shape::convex_polygon(shape, if toggle.hovered() { theme::TEXT } else { theme::TEXT_DIM }, Stroke::NONE));
+        x += 16.0;
+    }
+    let clip = painter.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 4.0, rect.top() + 44.0)));
+    clip.text(pos2(x, rect.top() + 18.0), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme::TEXT);
+    let subtitle = if group {
+        format!("Group · {members} tracks")
+    } else if index.is_none() {
+        format!("Output · {devices} fx")
+    } else {
+        format!("{devices} devices")
+    };
+    clip.text(pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), if group { theme::ACCENT } else { theme::TEXT_DIM });
+    rect.top() + 46.0
+}
+
+fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>, session: &mut Session, top: f32, reserve: f32) {
+    let bottom_bars = reserve;
+    let area = Rect::from_min_max(pos2(rect.left() + 6.0, top), pos2(rect.right() - 6.0, rect.bottom() - 6.0 - bottom_bars));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
+    let ui = &mut child;
+    let track = match index {
+        Some(i) => &mut project.tracks[i],
+        None => &mut project.master,
+    };
+    let id = track.id;
+    param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
+    let chips_h = if index.is_some() { 26.0 } else { 0.0 };
+    let height = (ui.available_height() - 40.0 - chips_h).max(60.0);
+    let automated = track.automated_value(ParamTarget::Volume, session.transport.playhead);
+    let peak = session.meters.get(&id).copied().unwrap_or_default();
+    let mut peak_db = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let row = ui.available_width();
+        ui.add_space(((row - 26.0 - 14.0 - 22.0 - 8.0) * 0.5).max(0.0));
+        widgets::fader(ui, &mut track.volume, automated, height);
+        let (meter, _) = ui.allocate_exact_size(vec2(14.0, height), Sense::hover());
+        peak_db = widgets::stereo_meter(ui, meter.shrink2(vec2(0.0, 6.0)), egui::Id::new(("meter_hold", id)), peak);
+        let (scale, _) = ui.allocate_exact_size(vec2(22.0, height), Sense::hover());
+        widgets::meter_scale(ui.painter(), scale.shrink2(vec2(0.0, 6.0)));
+    });
+    let shown = automated.unwrap_or(track.volume.value);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let row = ui.available_width();
+        ui.add_space(((row - 84.0) * 0.5).max(0.0));
+        ui.label(egui::RichText::new(track.volume.format(shown)).monospace().size(10.0).color(theme::TEXT_DIM));
+        let (text, color) = match peak_db {
+            Some(db) if db >= 0.0 => (format!("{db:+.1}"), theme::ARM),
+            Some(db) => (format!("{db:.1}"), theme::TEXT),
+            None => ("-inf".to_string(), theme::TEXT_DIM),
+        };
+        ui.label(egui::RichText::new(text).monospace().size(10.0).color(color)).on_hover_text("Peak");
+    });
+    if index.is_some() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let count = if track.group { 2.0 } else { 3.0 };
+            ui.add_space(((ui.available_width() - count * 21.0) * 0.5).max(0.0));
+            widgets::chip(ui, &mut track.mute, "M", theme::MUTE).on_hover_text("Mute");
+            widgets::chip(ui, &mut track.solo, "S", theme::SOLO).on_hover_text("Solo");
+            if !track.group {
+                widgets::chip(ui, &mut track.arm, "R", theme::ARM).on_hover_text("Record arm");
+            }
+        });
+    }
+}
+
+fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: &mut Session, reserve: f32) {
+    let (id, group) = (project.tracks[index].id, project.tracks[index].group);
+    let selected = session.selection.track == Some(id);
+    let response = ui.interact(rect, ui.id().with(("strip", id)), Sense::click());
+    if response.clicked() {
+        session.selection.track = Some(id);
         session.detail_tab = crate::session::DetailTab::Devices;
         session.show_detail = true;
     }
+    let fill = if selected {
+        theme::ROW_SELECTED
+    } else if group {
+        theme::PANEL_DARK
+    } else {
+        theme::PANEL
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    ui.painter().line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    let mut colors: Vec<Color32> = Vec::new();
+    if group {
+        colors.push(project.tracks[index].color);
+    }
+    let mut at = project.tracks[index].parent;
+    while let Some(p) = at {
+        let Some(t) = project.track(p) else { break };
+        colors.push(t.color);
+        at = t.parent;
+        if colors.len() > project.tracks.len() {
+            break;
+        }
+    }
+    for (level, color) in colors.iter().rev().enumerate() {
+        let y = rect.bottom() - (level + 1) as f32 * NEST_H;
+        ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + NEST_H - 1.0)), 0.0, color.gamma_multiply(0.8));
+    }
+    let top = header(ui, rect, project, Some(index));
+    controls(ui, rect, project, Some(index), session, top, reserve);
+}
+
+fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, reserve: f32) {
+    let master: Uid = project.master.id;
+    let selected = session.selection.track == Some(master);
+    let response = ui.interact(rect, ui.id().with("master_strip"), Sense::click());
+    if response.clicked() {
+        session.selection.track = Some(master);
+        session.detail_tab = crate::session::DetailTab::Devices;
+        session.show_detail = true;
+    }
+    ui.painter().rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else { theme::PANEL });
+    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    let top = header(ui, rect, project, None);
+    let size = (rect.width() - 16.0).min((rect.height() - 250.0).max(80.0));
+    let scope = Rect::from_min_size(pos2(rect.center().x - size * 0.5, top), vec2(size, size));
+    widgets::stereo_scope(ui, scope, &session.scope);
+    ui.painter().text(
+        pos2(rect.left() + 8.0, scope.bottom() + 10.0),
+        Align2::LEFT_CENTER,
+        match widgets::correlation(&session.scope) {
+            Some(k) => format!("Correlation {k:+.2}"),
+            None => "Correlation —".to_string(),
+        },
+        FontId::proportional(10.0),
+        theme::TEXT_DIM,
+    );
+    controls(ui, rect, project, None, session, scope.bottom() + 20.0, reserve);
 }
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0.0, theme::BG);
+    let visible: Vec<usize> = (0..project.tracks.len()).filter(|i| !project.hidden(*i)).collect();
+    let width = visible.len() as f32 * STRIP_W + 8.0 + MASTER_W;
+    let reserve = visible.iter().map(|i| project.depth(*i) + project.tracks[*i].group as usize).max().unwrap_or(0) as f32 * NEST_H;
     ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(6.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(6.0);
-            for track in &mut project.tracks {
-                strip(ui, track, session, false);
-            }
-            ui.separator();
-            strip(ui, &mut project.master, session, true);
-        });
+        let height = ui.available_height();
+        let (area, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), height), Sense::hover());
+        for (slot, index) in visible.iter().enumerate() {
+            let strip_rect = Rect::from_min_size(pos2(area.left() + slot as f32 * STRIP_W, area.top()), vec2(STRIP_W, height));
+            strip(ui, strip_rect, project, *index, session, reserve);
+        }
+        let master_rect = Rect::from_min_size(pos2(area.left() + visible.len() as f32 * STRIP_W + 8.0, area.top()), vec2(MASTER_W, height));
+        master(ui, master_rect, project, session, reserve);
     });
+    if !session.scope.is_empty() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
 }

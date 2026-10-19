@@ -1,0 +1,521 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use eframe::egui::{self, Event, InputState, Key, Modifiers};
+
+use crate::file::xml::Element;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Scope {
+    Global,
+    Arranger,
+    NoteEditor,
+    AudioEditor,
+    Automation,
+    Devices,
+    Mixer,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 7] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::Global => "Global",
+            Scope::Arranger => "Arranger",
+            Scope::NoteEditor => "Note Editor",
+            Scope::AudioEditor => "Audio Editor",
+            Scope::Automation => "Automation",
+            Scope::Devices => "Devices",
+            Scope::Mixer => "Mixer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Action {
+    Play,
+    Record,
+    Undo,
+    Redo,
+    SwitchView,
+    ToolSelect,
+    ToolTime,
+    ToolPen,
+    ToolErase,
+    ToolSlice,
+    Render,
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Quit,
+    Hints,
+    ClipDelete,
+    ClipDuplicate,
+    ClipSelectAll,
+    ClipDeselect,
+    ClipMute,
+    Split,
+    LoopSelection,
+    Group,
+    Ungroup,
+    NoteDelete,
+    NoteSelectAll,
+    NoteDuplicate,
+    NoteDeselect,
+    NoteUp,
+    NoteDown,
+    OctaveUp,
+    OctaveDown,
+    NoteEarlier,
+    NoteLater,
+    AddToSelection,
+    CopyDrag,
+    SliceAll,
+    SnapBypass,
+    Tension,
+    Zoom,
+    VerticalZoom,
+    Pan,
+    Fine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Binding {
+    pub mods: Modifiers,
+    pub key: Option<Key>,
+}
+
+impl Binding {
+    fn key(mods: Modifiers, key: Key) -> Self {
+        Self { mods, key: Some(key) }
+    }
+
+    fn held(mods: Modifiers) -> Self {
+        Self { mods, key: None }
+    }
+
+    fn same(&self, other: &Binding) -> bool {
+        self.key == other.key && self.mods.matches_exact(other.mods)
+    }
+
+    fn encode(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.mods.command || self.mods.ctrl {
+            parts.push("ctrl");
+        }
+        if self.mods.shift {
+            parts.push("shift");
+        }
+        if self.mods.alt {
+            parts.push("alt");
+        }
+        if let Some(key) = self.key {
+            parts.push(key.name());
+        }
+        parts.join("+")
+    }
+
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut mods = Modifiers::NONE;
+        let mut key = None;
+        for part in text.split('+').filter(|p| !p.is_empty()) {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "cmd" | "command" => mods |= Modifiers::COMMAND,
+                "shift" => mods |= Modifiers::SHIFT,
+                "alt" => mods |= Modifiers::ALT,
+                _ => key = Some(Key::from_name(part).or_else(|| Key::from_name(&part.to_ascii_uppercase()))?),
+            }
+        }
+        Some(Self { mods, key })
+    }
+}
+
+pub struct Spec {
+    pub action: Action,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub scopes: &'static [Scope],
+    pub gesture: Option<&'static str>,
+    pub defaults: Vec<Binding>,
+}
+
+const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation];
+const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor];
+
+pub fn specs() -> &'static [Spec] {
+    static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
+    SPECS.get_or_init(|| {
+        let none = Modifiers::NONE;
+        let ctrl = Modifiers::COMMAND;
+        let shift = Modifiers::SHIFT;
+        let alt = Modifiers::ALT;
+        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let key = |action, id, label, scopes, defaults: &[(Modifiers, Key)]| Spec {
+            action,
+            id,
+            label,
+            scopes,
+            gesture: None,
+            defaults: defaults.iter().map(|(m, k)| Binding::key(*m, *k)).collect(),
+        };
+        let gesture = |action, id, label, scopes, gesture, mods| Spec { action, id, label, scopes, gesture: Some(gesture), defaults: vec![Binding::held(mods)] };
+        let global: &'static [Scope] = &[Scope::Global];
+        let arranger: &'static [Scope] = &[Scope::Arranger];
+        let notes: &'static [Scope] = &[Scope::NoteEditor];
+        vec![
+            key(Action::Play, "play", "Play", global, &[(none, Key::Space)]),
+            key(Action::Record, "record", "Record", global, &[(none, Key::R)]),
+            key(Action::Undo, "undo", "Undo", global, &[(ctrl, Key::Z)]),
+            key(Action::Redo, "redo", "Redo", global, &[(ctrl_shift, Key::Z), (ctrl, Key::Y)]),
+            key(Action::SwitchView, "view", "Arrange / Mix", global, &[(none, Key::Tab)]),
+            key(Action::ToolSelect, "tool.select", "Select", global, &[(none, Key::Num1)]),
+            key(Action::ToolTime, "tool.time", "Time", global, &[(none, Key::Num2)]),
+            key(Action::ToolPen, "tool.pen", "Pen", global, &[(none, Key::Num3)]),
+            key(Action::ToolErase, "tool.erase", "Erase", global, &[(none, Key::Num4)]),
+            key(Action::ToolSlice, "tool.slice", "Slice", global, &[(none, Key::Num5)]),
+            key(Action::Save, "save", "Save", global, &[(ctrl, Key::S)]),
+            key(Action::SaveAs, "save-as", "Save As", global, &[(ctrl_shift, Key::S)]),
+            key(Action::Open, "open", "Open", global, &[(ctrl, Key::O)]),
+            key(Action::New, "new", "New", global, &[(ctrl, Key::N)]),
+            key(Action::Render, "render", "Render", global, &[(ctrl, Key::R)]),
+            key(Action::Quit, "quit", "Quit", global, &[(ctrl, Key::Q)]),
+            key(Action::Hints, "hints", "Shortcut Hints", global, &[(none, Key::F1)]),
+            key(Action::ClipDelete, "clip.delete", "Delete", arranger, &[(none, Key::Delete), (none, Key::Backspace)]),
+            key(Action::ClipDuplicate, "clip.duplicate", "Duplicate", arranger, &[(ctrl, Key::D)]),
+            key(Action::Split, "clip.split", "Split", arranger, &[(ctrl, Key::E)]),
+            key(Action::ClipMute, "clip.mute", "Mute Clip", arranger, &[(none, Key::M)]),
+            key(Action::ClipSelectAll, "clip.select-all", "Select All", arranger, &[(ctrl, Key::A)]),
+            key(Action::ClipDeselect, "clip.deselect", "Deselect", arranger, &[(none, Key::Escape)]),
+            key(Action::LoopSelection, "clip.loop", "Loop Selection", arranger, &[(ctrl, Key::L)]),
+            key(Action::Group, "track.group", "Group", arranger, &[(ctrl, Key::G)]),
+            key(Action::Ungroup, "track.ungroup", "Ungroup", arranger, &[(ctrl_shift, Key::G)]),
+            key(Action::NoteDelete, "note.delete", "Delete", notes, &[(none, Key::Delete), (none, Key::Backspace)]),
+            key(Action::NoteDuplicate, "note.duplicate", "Duplicate", notes, &[(ctrl, Key::D)]),
+            key(Action::NoteUp, "note.up", "Up", notes, &[(none, Key::ArrowUp)]),
+            key(Action::NoteDown, "note.down", "Down", notes, &[(none, Key::ArrowDown)]),
+            key(Action::OctaveUp, "note.octave-up", "Octave Up", notes, &[(shift, Key::ArrowUp)]),
+            key(Action::OctaveDown, "note.octave-down", "Octave Down", notes, &[(shift, Key::ArrowDown)]),
+            key(Action::NoteEarlier, "note.earlier", "Earlier", notes, &[(none, Key::ArrowLeft)]),
+            key(Action::NoteLater, "note.later", "Later", notes, &[(none, Key::ArrowRight)]),
+            key(Action::NoteSelectAll, "note.select-all", "Select All", notes, &[(ctrl, Key::A)]),
+            key(Action::NoteDeselect, "note.deselect", "Deselect", notes, &[(none, Key::Escape)]),
+            gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),
+            gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
+            gesture(Action::SliceAll, "slice-all", "Slice All Tracks", arranger, "Click", shift),
+            gesture(Action::SnapBypass, "snap-bypass", "Free (No Snap)", TIMELINES, "Drag", alt),
+            gesture(Action::Tension, "tension", "Curve Tension", &[Scope::Arranger, Scope::Automation], "Drag Segment", alt),
+            gesture(Action::Zoom, "zoom", "Zoom", TIMELINES, "Scroll", ctrl),
+            gesture(Action::VerticalZoom, "vertical-zoom", "Track Height", EDITORS, "Scroll", alt),
+            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor], "Middle-Drag", none),
+            gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
+        ]
+    })
+}
+
+pub fn spec(action: Action) -> &'static Spec {
+    specs().iter().find(|s| s.action == action).expect("every action has a spec")
+}
+
+pub struct Keymap {
+    bindings: HashMap<Action, Vec<Binding>>,
+    hints: bool,
+    capture: Option<Action>,
+    seen: Modifiers,
+}
+
+fn state() -> MutexGuard<'static, Keymap> {
+    static STATE: OnceLock<Mutex<Keymap>> = OnceLock::new();
+    STATE
+        .get_or_init(|| Mutex::new(Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE }))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn config_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("mms").join("keys.xml"))
+}
+
+pub fn load() {
+    let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+    let Ok(root) = Element::from_xml(&text) else { return };
+    let mut s = state();
+    s.hints = root.get("hints") != Some("false");
+    for bind in root.all("bind") {
+        let Some(spec) = bind.get("action").and_then(|id| specs().iter().find(|s| s.id == id)) else { continue };
+        let list: Vec<Binding> = bind.all("key").filter_map(|k| k.get("combo")).filter_map(Binding::decode).collect();
+        s.bindings.insert(spec.action, list);
+    }
+}
+
+fn save(s: &Keymap) {
+    let Some(path) = config_path() else { return };
+    let changed = specs().iter().filter_map(|spec| s.bindings.get(&spec.action).filter(|b| **b != spec.defaults).map(|b| (spec, b)));
+    let root = Element::new("keys").attr("hints", s.hints).children(changed.map(|(spec, list)| {
+        Element::new("bind").attr("action", spec.id).children(list.iter().map(|b| Element::new("key").attr("combo", b.encode())))
+    }));
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("xml.tmp");
+    if std::fs::write(&tmp, root.to_xml()).is_ok() {
+        let _ = std::fs::rename(tmp, path);
+    }
+}
+
+fn current(s: &Keymap, action: Action) -> Vec<Binding> {
+    s.bindings.get(&action).cloned().unwrap_or_else(|| spec(action).defaults.clone())
+}
+
+pub fn bindings(action: Action) -> Vec<Binding> {
+    current(&state(), action)
+}
+
+pub fn hints() -> bool {
+    state().hints
+}
+
+pub fn set_hints(on: bool) {
+    let mut s = state();
+    s.hints = on;
+    save(&s);
+}
+
+pub fn capturing() -> Option<Action> {
+    state().capture
+}
+
+pub fn begin_capture(action: Action) {
+    let mut s = state();
+    s.capture = Some(action);
+    s.seen = Modifiers::NONE;
+}
+
+pub fn cancel_capture() {
+    state().capture = None;
+}
+
+fn conflicts(a: &Spec, b: &Spec) -> bool {
+    a.action != b.action
+        && a.gesture.is_none()
+        && b.gesture.is_none()
+        && (a.scopes.contains(&Scope::Global) || b.scopes.contains(&Scope::Global) || a.scopes.iter().any(|s| b.scopes.contains(s)))
+}
+
+fn assign_in(s: &mut Keymap, action: Action, binding: Binding) {
+    let previous = current(s, action).first().copied();
+    let mine = spec(action);
+    for other in specs().iter().filter(|o| conflicts(mine, o)) {
+        let list = current(s, other.action);
+        if list.iter().any(|b| b.same(&binding)) {
+            let mut kept: Vec<Binding> = list.into_iter().filter(|b| !b.same(&binding)).collect();
+            if kept.is_empty()
+                && let Some(p) = previous
+            {
+                kept.push(p);
+            }
+            s.bindings.insert(other.action, kept);
+        }
+    }
+    s.bindings.insert(action, vec![binding]);
+    s.capture = None;
+}
+
+pub fn assign(action: Action, binding: Binding) {
+    let mut s = state();
+    assign_in(&mut s, action, binding);
+    save(&s);
+}
+
+pub fn reset(action: Option<Action>) {
+    let mut s = state();
+    match action {
+        Some(a) => {
+            s.bindings.remove(&a);
+        }
+        None => s.bindings.clear(),
+    }
+    save(&s);
+}
+
+pub fn pressed(i: &mut InputState, action: Action) -> bool {
+    let s = state();
+    if s.capture.is_some() {
+        return false;
+    }
+    let list = current(&s, action);
+    drop(s);
+    let hit = i.events.iter().position(|e| match e {
+        Event::Key { key, pressed: true, modifiers, .. } => list.iter().any(|b| b.key == Some(*key) && modifiers.matches_exact(b.mods)),
+        _ => false,
+    });
+    match hit {
+        Some(index) => {
+            i.events.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn held(mods: Modifiers, action: Action) -> bool {
+    current(&state(), action).iter().any(|b| (!b.mods.alt || mods.alt) && (!b.mods.shift || mods.shift) && (!(b.mods.command || b.mods.ctrl) || mods.command || mods.ctrl))
+}
+
+pub fn active(ui: &egui::Ui, action: Action) -> bool {
+    let mods = ui.input(|i| i.modifiers);
+    held(mods, action)
+}
+
+pub fn modifiers(action: Action) -> Modifiers {
+    current(&state(), action).first().map_or(Modifiers::NONE, |b| b.mods)
+}
+
+fn key_text(key: Key) -> &'static str {
+    match key {
+        Key::Escape => "Esc",
+        Key::Delete => "Del",
+        Key::Backspace => "Backspace",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        other => other.symbol_or_name(),
+    }
+}
+
+pub fn describe(binding: &Binding, gesture: Option<&str>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if binding.mods.command || binding.mods.ctrl {
+        parts.push("Ctrl");
+    }
+    if binding.mods.shift {
+        parts.push("Shift");
+    }
+    if binding.mods.alt {
+        parts.push("Alt");
+    }
+    if let Some(key) = binding.key {
+        parts.push(key_text(key));
+    }
+    if let Some(g) = gesture {
+        parts.push(g);
+    }
+    parts.join("+")
+}
+
+pub fn text(action: Action) -> String {
+    let spec = spec(action);
+    match bindings(action).first() {
+        Some(b) => describe(b, spec.gesture),
+        None => String::new(),
+    }
+}
+
+pub fn label(action: Action) -> String {
+    let shortcut = text(action);
+    if shortcut.is_empty() { spec(action).label.to_string() } else { format!("{} ({shortcut})", spec(action).label) }
+}
+
+pub fn process_capture(ctx: &egui::Context) {
+    let Some(action) = capturing() else { return };
+    let gesture = spec(action).gesture.is_some();
+    enum Outcome {
+        Wait,
+        Cancel,
+        Assign(Binding),
+    }
+    let outcome = ctx.input_mut(|i| {
+        let mut outcome = Outcome::Wait;
+        for e in &i.events {
+            if let Event::Key { key, pressed: true, modifiers, .. } = e {
+                outcome = match (*key, gesture) {
+                    (Key::Escape, _) => Outcome::Cancel,
+                    (Key::Backspace | Key::Delete, true) => Outcome::Assign(Binding::held(Modifiers::NONE)),
+                    (_, true) => Outcome::Wait,
+                    (k, false) => Outcome::Assign(Binding::key(*modifiers, k)),
+                };
+                break;
+            }
+        }
+        i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_)));
+        if matches!(outcome, Outcome::Wait) {
+            if gesture {
+                let mut s = state();
+                let m = i.modifiers;
+                if m.any() {
+                    s.seen |= m;
+                } else if s.seen.any() {
+                    outcome = Outcome::Assign(Binding::held(s.seen));
+                }
+            }
+            if i.pointer.any_pressed() {
+                outcome = Outcome::Cancel;
+            }
+        }
+        outcome
+    });
+    match outcome {
+        Outcome::Wait => ctx.request_repaint(),
+        Outcome::Cancel => cancel_capture(),
+        Outcome::Assign(binding) => assign(action, binding),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_every_action_has_a_default() {
+        let mut ids: Vec<&str> = specs().iter().map(|s| s.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), specs().len());
+        assert!(specs().iter().all(|s| !s.defaults.is_empty()));
+    }
+
+    #[test]
+    fn defaults_do_not_collide() {
+        for a in specs() {
+            for b in specs().iter().filter(|b| conflicts(a, b)) {
+                for x in &a.defaults {
+                    assert!(!b.defaults.iter().any(|y| y.same(x)), "{} and {} share {}", a.id, b.id, x.encode());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn taking_a_used_shortcut_swaps_it() {
+        let mut s = Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE };
+        assign_in(&mut s, Action::Record, Binding::key(Modifiers::NONE, Key::Space));
+        assert!(current(&s, Action::Record)[0].same(&Binding::key(Modifiers::NONE, Key::Space)));
+        assert!(current(&s, Action::Play)[0].same(&Binding::key(Modifiers::NONE, Key::R)));
+        assign_in(&mut s, Action::ClipDuplicate, Binding::key(Modifiers::NONE, Key::Space));
+        assert!(current(&s, Action::Record)[0].same(&Binding::key(Modifiers::COMMAND, Key::D)));
+        assign_in(&mut s, Action::NoteDuplicate, Binding::key(Modifiers::NONE, Key::M));
+        assert!(current(&s, Action::ClipMute)[0].same(&Binding::key(Modifiers::NONE, Key::M)));
+        assign_in(&mut s, Action::Redo, Binding::key(Modifiers::COMMAND, Key::Z));
+        assert_eq!(current(&s, Action::Undo).len(), 1);
+        assert!(current(&s, Action::Undo)[0].same(&Binding::key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)));
+    }
+
+    #[test]
+    fn bindings_encode_and_decode() {
+        for spec in specs() {
+            for b in &spec.defaults {
+                let back = Binding::decode(&b.encode()).unwrap();
+                assert!(back.same(b), "{}", b.encode());
+            }
+        }
+    }
+}

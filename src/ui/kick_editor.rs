@@ -9,6 +9,7 @@ use crate::model::{ParamTarget, Track, Uid, kick};
 use crate::session::Session;
 
 const T_MAX: f32 = 3.6;
+const RATE: f32 = 48000.0;
 const GRAPH_W: f32 = 640.0;
 const GRAPH_H: f32 = 210.0;
 const SWEEP_MAX: f32 = 48.0;
@@ -67,9 +68,10 @@ fn values(track: &Track, device: Uid) -> Vec<f32> {
     track.devices.iter().find(|d| d.id == device).map_or_else(Vec::new, |d| d.params.iter().map(|p| p.denormalize(p.value)).collect())
 }
 
-fn cached_wave(ui: &Ui, device: Uid, params: &[f32]) -> Arc<Vec<f32>> {
+fn cached_wave(ui: &Ui, device: Uid, params: &[f32], span: f32) -> Arc<Vec<f32>> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    span.to_bits().hash(&mut h);
     for v in params {
         v.to_bits().hash(&mut h);
     }
@@ -80,7 +82,7 @@ fn cached_wave(ui: &Ui, device: Uid, params: &[f32]) -> Arc<Vec<f32>> {
     {
         return wave;
     }
-    let wave = Arc::new(preview(params, T_MAX, 12000.0));
+    let wave = Arc::new(preview(params, span, RATE));
     ui.ctx().data_mut(|d| d.insert_temp(id, (key, wave.clone())));
     wave
 }
@@ -89,11 +91,19 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let playhead = session.transport.playhead;
     let (rect, response) = ui.allocate_exact_size(vec2(GRAPH_W, GRAPH_H), Sense::click_and_drag());
     let plot = rect.shrink2(vec2(10.0, 14.0));
-    let x = |t: f32| plot.left() + (t.max(0.0) / T_MAX).sqrt().min(1.0) * plot.width();
-    let t_at = |px: f32| ((px - plot.left()) / plot.width()).clamp(0.0, 1.0).powi(2) * T_MAX;
+    let s = read(track, device, playhead);
+    let natural = {
+        let click = values(track, device).get(kick::CLICK_DECAY).copied().unwrap_or(10.0) / 1000.0 * 6.0;
+        let need = (s.attack + s.hold + s.decay).max(s.sweep_time).max(click).max(0.05) * 1.3;
+        [0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0].into_iter().find(|v| *v >= need).unwrap_or(T_MAX)
+    };
+    let span_key = ui.id().with(("kick_span", device));
+    let span = if response.dragged() || response.drag_stopped() { ui.data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
+    ui.data_mut(|d| d.insert_temp(span_key, span));
+    let x = |t: f32| plot.left() + (t.max(0.0) / span).sqrt().min(1.0) * plot.width();
+    let t_at = |px: f32| ((px - plot.left()) / plot.width()).clamp(0.0, 1.0).powi(2) * span;
     let amp_y = |v: f32| plot.bottom() - v * plot.height();
     let pitch_y = |semis: f32| plot.bottom() - (semis / SWEEP_MAX).clamp(0.0, 1.0) * plot.height();
-    let s = read(track, device, playhead);
     let end = s.attack + s.hold + s.decay;
     let curve_t = s.attack + s.hold + s.decay * 0.5;
     let sweep_mid = s.sweep_time * 0.5;
@@ -147,7 +157,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::BG);
-    for ms in [10.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0] {
+    for ms in [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms / 1000.0 < span * 0.98) {
         let gx = x(ms / 1000.0);
         painter.line_segment([pos2(gx, plot.top()), pos2(gx, plot.bottom())], Stroke::new(1.0, theme::GRID_SUB));
         let label = if ms >= 1000.0 { format!("{}s", ms / 1000.0) } else { format!("{ms}ms") };
@@ -155,18 +165,34 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     }
     painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0, theme::GRID_BEAT));
 
-    let wave = cached_wave(ui, device, &values(track, device));
+    let wave = cached_wave(ui, device, &values(track, device), span);
     let mid = plot.center().y;
-    let rate = 12000.0;
-    for px in 0..plot.width() as usize {
-        let (t0, t1) = (t_at(plot.left() + px as f32), t_at(plot.left() + px as f32 + 1.0));
-        let (a, b) = ((t0 * rate) as usize, ((t1 * rate) as usize).max((t0 * rate) as usize + 1).min(wave.len()));
-        if a >= b {
+    let half = plot.height() * 0.48;
+    let ink = Color32::from_gray(95);
+    let mut trace: Vec<Pos2> = Vec::new();
+    for px in 0..(plot.width() * 2.0) as usize {
+        let left = plot.left() + px as f32 * 0.5;
+        let (t0, t1) = (t_at(left), t_at(left + 0.5));
+        let (a, b) = ((t0 * RATE) as usize, ((t1 * RATE).ceil() as usize).min(wave.len()));
+        if a >= wave.len() {
+            break;
+        }
+        if b <= a + 3 {
+            let pos = t0 * RATE;
+            let i = (pos as usize).min(wave.len() - 2);
+            let v = wave[i] + (wave[i + 1] - wave[i]) * (pos - i as f32);
+            trace.push(pos2(left, mid - v * half));
             continue;
         }
+        if trace.len() > 1 {
+            painter.add(Shape::line(std::mem::take(&mut trace), Stroke::new(1.2, ink)));
+        }
+        trace.clear();
         let (lo, hi) = wave[a..b].iter().fold((0f32, 0f32), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-        let gx = plot.left() + px as f32 + 0.5;
-        painter.line_segment([pos2(gx, mid - hi * plot.height() * 0.48), pos2(gx, mid - lo * plot.height() * 0.48)], Stroke::new(1.0, Color32::from_gray(70)));
+        painter.line_segment([pos2(left, mid - hi * half), pos2(left, mid - lo * half)], Stroke::new(0.6, ink));
+    }
+    if trace.len() > 1 {
+        painter.add(Shape::line(trace, Stroke::new(1.2, ink)));
     }
 
     let steps = 220;
@@ -230,7 +256,7 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid) {
         params[kick::CLICK_LEVEL] = 100.0;
         params[kick::DRIVE] = 0.0;
     }
-    let wave = preview(&params, 0.05, 24000.0);
+    let wave = preview(&params, 0.05, 48000.0);
     let peak = wave.iter().fold(1e-6f32, |m, v| m.max(v.abs()));
     let points: Vec<Pos2> = wave
         .iter()

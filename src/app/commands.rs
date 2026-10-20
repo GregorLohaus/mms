@@ -50,6 +50,7 @@ clips
 notes <clip>
 select-clips <clip>...
 open-clip <clip>
+add-clip <track> midi|audio|video <start> <length>
 set-media <clip> <path>
 tab clip|devices|automation|history
 automation <track>
@@ -429,7 +430,7 @@ impl App {
             }
             "tab" => {
                 self.session.detail_tab = match args.get(1).map(String::as_str) {
-                    Some("clip") => DetailTab::Clip,
+                    Some("clip" | "editor") => DetailTab::Clip,
                     Some("devices") => DetailTab::Devices,
                     Some("automation") => DetailTab::Automation,
                     _ => return Err("expected clip|devices|automation".into()),
@@ -609,6 +610,25 @@ impl App {
                 self.session.detail_tab = crate::session::DetailTab::Clip;
                 self.session.show_detail = true;
                 ok("")
+            }
+            "add-clip" => {
+                let t = self.track_index(args, 1)?;
+                let kind = match args.get(2).map(String::as_str) {
+                    Some("midi") => crate::model::ClipKind::Midi,
+                    Some("audio") => crate::model::ClipKind::Audio,
+                    Some("video") => crate::model::ClipKind::Video,
+                    _ => return Err("expected midi|audio|video".into()),
+                };
+                let start: f64 = arg(args, 3, "start")?;
+                let length: f64 = arg(args, 4, "length")?;
+                if self.project.tracks[t].group {
+                    return Err("groups hold no clips".into());
+                }
+                let clip = self.project.new_clip(kind, start, length);
+                let id = clip.id;
+                self.project.tracks[t].clips.push(clip);
+                self.project.settle(&[id]);
+                ok(id.0.to_string())
             }
             "open-clip" => {
                 let id = Uid(arg(args, 1, "clip id")?);

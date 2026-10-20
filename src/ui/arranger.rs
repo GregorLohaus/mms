@@ -845,6 +845,7 @@ impl Arranger {
                 None => {
                     if !shift {
                         session.selection.clips.clear();
+                        session.selection.time = None;
                     }
                     session.selection.track = Self::row_at(rows, pos.y).map(|r| project.tracks[r.track()].id);
                 }
@@ -1233,6 +1234,10 @@ impl Arranger {
                     let selected = session.selection.track == Some(track.id);
                     let response = ui.interact(visible, ui.id().with(("track_header", track.id)), Sense::click());
                     if response.clicked() || response.double_clicked() {
+                        if !keymap::active(ui, Action::AddToSelection) {
+                            session.selection.clips.clear();
+                            session.selection.time = None;
+                        }
                         session.selection.track = Some(track.id);
                         session.focus = Focus::Arranger;
                         session.detail_tab = crate::session::DetailTab::Devices;

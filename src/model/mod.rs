@@ -6,7 +6,7 @@ mod scale;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Piece, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, duck, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
@@ -779,7 +779,7 @@ impl Project {
         let four: Vec<Note> = (0..4).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
         let mut push: Vec<Note> = (0..16).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
         push.push(Note::new(36, 15.5, 0.25, 0.6));
-        device(&mut p, kick, "Kick Synth", &[(kick::PITCH, 47.0), (kick::SWEEP, 30.0), (kick::SWEEP_TIME, 40.0), (kick::HOLD, 50.0), (kick::DECAY, 320.0), (kick::CURVE, 35.0), (kick::CLICK_TYPE, 1.0), (kick::CLICK_LEVEL, 40.0), (kick::DRIVE, 25.0), (kick::OUTPUT, -3.0)]);
+        device(&mut p, kick, "Kick Synth", &[(kick::PITCH, 47.0), (kick::SWEEP, 30.0), (kick::SWEEP_TIME, 40.0), (kick::HOLD, 50.0), (kick::DECAY, 320.0), (kick::CURVE, 35.0), (kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 55.0), (kick::CLICK_DECAY, 9.0), (kick::CLICK_TONE, 3200.0), (kick::DRIVE, 30.0), (kick::OUTPUT, -3.0)]);
         let parts = [
             clip(&mut p, ClipKind::Midi, "Kick", 0.0, 32.0, 4.0, &four),
             clip(&mut p, ClipKind::Midi, "Kick Push", 32.0, 64.0, 16.0, &push),

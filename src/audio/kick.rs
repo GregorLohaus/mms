@@ -117,9 +117,9 @@ fn drive(x: f32, mode: usize, amount: f32) -> f32 {
     if amount <= 0.0 {
         return x;
     }
-    let g = 1.0 + amount * 14.0;
+    let g = 1.0 + amount * amount * 7.0;
     match mode {
-        1 => (x * g).clamp(-1.0, 1.0) / g.min(4.0).sqrt(),
+        1 => (x * g).clamp(-1.0, 1.0) / g.sqrt(),
         2 => (x * g * PI / 2.0).sin() / (1.0 + amount),
         _ => (x * g).tanh() / g.tanh(),
     }

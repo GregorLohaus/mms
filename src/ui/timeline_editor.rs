@@ -179,6 +179,8 @@ impl TimelineEditor {
         if let Some(op) = super::time_tools::time_op(ui, session, Action::NoteDelete, Action::NoteDuplicate) {
             super::time_tools::apply(project, session, &clips, op);
         }
+        let targets: Vec<Uid> = if session.selection.time.is_some() { clips.clone() } else { clips.iter().copied().filter(|c| session.selection.clips.contains(c)).collect() };
+        super::time_tools::reverse(ui, project, session, &targets);
         let kind = |id: &Uid| project.clip(*id).map(|c| c.kind());
         let midi: Vec<Uid> = clips.iter().copied().filter(|id| kind(id) == Some(ClipKind::Midi)).collect();
         let lanes: Vec<Uid> = clips.iter().copied().filter(|id| kind(id).is_some_and(|k| k != ClipKind::Midi)).collect();
@@ -646,7 +648,7 @@ impl TimelineEditor {
                     while x < span.right() {
                         if x + w >= span.left() {
                             let beat = axis.beat(x + w * 0.5);
-                            let source = m.source_at(clip.content_at(beat - info.start), spb);
+                            let source = m.source_of(clip.content_at(beat - info.start), spb);
                             if source >= 0.0 {
                                 let index = ((source / interval).floor() as usize).min(frames.len() - 1);
                                 inside.image(frames[index], Rect::from_min_size(pos2(x, strip.top()), vec2(w - 1.0, strip.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -660,9 +662,14 @@ impl TimelineEditor {
                     && wave_rect.height() > 6.0
                 {
                     let rate = b.rate as f64;
-                    let pos_at = |x: f32| m.source_at(clip.content_at(axis.beat(x) - info.start), spb) * rate;
+                    let pos_at = |x: f32| m.source_of(clip.content_at(axis.beat(x) - info.start), spb) * rate;
                     super::preview::paint_samples(&inside, wave_rect.shrink2(vec2(0.0, 3.0)), b, &pos_at, ink);
                 }
+                for piece in clip.pieces() {
+                    let len = piece.end - piece.start;
+                    super::slices::paint_segments(&inside, wave, m, piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.9));
+                }
+                super::slices::paint_fades(&inside, wave, clip, &|b| axis.x(b), &|b| axis.x(b), ink);
                 for (wid, x, _) in &info.markers {
                     if *x < canvas.left() - 8.0 || *x > canvas.right() + 8.0 {
                         continue;

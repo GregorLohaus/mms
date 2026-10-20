@@ -69,6 +69,18 @@ fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor
         .and_then(|d| d.processor.take())
 }
 
+fn fade(beat: f64, fades: &[(f64, f64, bool)]) -> f32 {
+    let mut g = 1.0;
+    for &(edge, len, rising) in fades {
+        if rising && beat < edge + len {
+            g *= crate::model::fade_curve(((beat - edge) / len).clamp(0.0, 1.0));
+        } else if !rising && beat > edge - len {
+            g *= crate::model::fade_curve(((edge - beat) / len).clamp(0.0, 1.0));
+        }
+    }
+    g as f32
+}
+
 fn take_stretcher(old: &mut Snapshot, id: crate::model::Uid, piece: usize, mode: crate::model::StretchMode) -> Option<Box<dyn super::stretch::Stretcher>> {
     old.tracks
         .iter_mut()
@@ -477,7 +489,7 @@ impl Renderer {
                     if region.end <= ctx.beat || region.start >= end {
                         continue;
                     }
-                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, gain, start, end: stop, .. } = region;
+                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, gain, start, end: stop, fades, .. } = region;
                     let Some(stretcher) = stretcher else { continue };
                     let rate = buffer.rate as f64;
                     let offset = *offset;
@@ -491,9 +503,14 @@ impl Renderer {
                     let total = (*stop - *start) * samples_per_beat;
                     self.scratch.clear();
                     stretcher.render(buffer, n0, len, &map, slices, *gain, &mut self.scratch);
+                    let faded = !fades.is_empty();
                     for j in 0..len {
                         let n = (n0 + j as i64) as f64;
-                        let env = (n / 64.0).min((total - n) / 64.0).clamp(0.0, 1.0) as f32;
+                        let mut env = (n / 64.0).min((total - n) / 64.0).clamp(0.0, 1.0) as f32;
+                        if faded {
+                            let beat = *start + n / samples_per_beat;
+                            env *= fade(beat, fades);
+                        }
                         track.state.block.l[j] += self.scratch.l[j] * env;
                         track.state.block.r[j] += self.scratch.r[j] * env;
                     }

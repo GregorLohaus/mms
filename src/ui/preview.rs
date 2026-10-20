@@ -143,11 +143,12 @@ pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
 #[allow(clippy::too_many_arguments)]
 fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache) {
     let ClipContent::Video(media) = &clip.content else { return };
-    let look = look(track, beat);
+    let mut look = look(track, beat);
+    look.opacity *= clip.fade_gain(beat);
     if look.opacity <= 0.001 {
         return;
     }
-    let local = media.source_at(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
+    let local = media.source_of(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
     let frame = media.path.as_deref().and_then(|p| match media.picture {
         PictureMode::Flow => match video.flow(p) {
             Flow::Ready(flow) => video.frame(ui.ctx(), &flow, local).or_else(|| video.frame(ui.ctx(), p, local)),
@@ -274,13 +275,15 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     for x in x0 - 1..=x1 {
         let a = pos_at(x as f32);
         let b = pos_at(x as f32 + 1.0);
-        let mut k = a.ceil() as i64;
-        while (k as f64) < b {
+        if (b - a).abs() > 64.0 || (b - a).abs() < 1e-12 {
+            continue;
+        }
+        let ks: Box<dyn Iterator<Item = i64>> = if b > a { Box::new(a.ceil() as i64..b.ceil() as i64) } else { Box::new((b.floor() as i64 + 1..=a.floor() as i64).rev()) };
+        for k in ks {
             if k >= 0 && (k as usize) < buffer.len() {
                 let px = x as f32 + ((k as f64 - a) / (b - a)) as f32;
                 points.push(pos2(px, y(buffer.sample(k as usize))));
             }
-            k += 1;
         }
     }
     if points.len() > 1 {

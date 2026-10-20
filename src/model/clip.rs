@@ -185,6 +185,35 @@ pub struct MediaRef {
     pub stretch: StretchMode,
     pub picture: PictureMode,
     pub markers: Vec<WarpMarker>,
+    pub slices: Vec<Slice>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Slice {
+    pub at: f64,
+    pub base: f64,
+    pub reversed: bool,
+    pub auto: bool,
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+impl Slice {
+    pub fn faded(&self) -> bool {
+        self.fade_in > 1e-9 || self.fade_out > 1e-9
+    }
+
+    pub fn play(&self, c: f64) -> f64 {
+        if self.reversed { self.base - (c - self.at) } else { self.base + (c - self.at) }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+    pub base: f64,
+    pub reversed: bool,
 }
 
 impl Default for MediaRef {
@@ -196,6 +225,7 @@ impl Default for MediaRef {
             stretch: StretchMode::Off,
             picture: PictureMode::Hold,
             markers: Vec::new(),
+            slices: Vec::new(),
         }
     }
 }
@@ -333,6 +363,136 @@ impl MediaRef {
         }
     }
 
+    fn slice_before(&self, c: f64) -> Option<&Slice> {
+        let i = self.slices.partition_point(|s| s.at <= c + 1e-9);
+        i.checked_sub(1).map(|i| &self.slices[i])
+    }
+
+    pub fn play(&self, c: f64) -> f64 {
+        self.slice_before(c).map_or(c, |s| s.play(c))
+    }
+
+    pub fn reversed_at(&self, c: f64) -> bool {
+        self.slice_before(c).is_some_and(|s| s.reversed)
+    }
+
+    pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {
+        self.source_at(self.play(c), seconds_per_beat)
+    }
+
+    pub fn slice_index(&self, c: f64) -> Option<usize> {
+        self.slices.iter().position(|s| (s.at - c).abs() < 1e-6)
+    }
+
+    pub fn cut(&mut self, c: f64, auto: bool) -> bool {
+        if let Some(i) = self.slice_index(c) {
+            if !auto {
+                self.slices[i].auto = false;
+            }
+            return false;
+        }
+        let slice = Slice { at: c, base: self.play(c), reversed: self.reversed_at(c), auto, fade_in: 0.0, fade_out: 0.0 };
+        let i = self.slices.partition_point(|s| s.at < c);
+        self.slices.insert(i, slice);
+        true
+    }
+
+    pub fn remove_cut(&mut self, c: f64) -> bool {
+        match self.slice_index(c) {
+            Some(i) => {
+                self.slices.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn move_cut(&mut self, from: f64, to: f64) -> Option<f64> {
+        let i = self.slice_index(from)?;
+        let lo = if i > 0 { self.slices[i - 1].at + 1e-3 } else { f64::MIN };
+        let hi = self.slices.get(i + 1).map_or(f64::MAX, |s| s.at - 1e-3);
+        let to = to.clamp(lo, hi.max(lo));
+        let s = &mut self.slices[i];
+        s.base = s.play(to);
+        s.at = to;
+        Some(to)
+    }
+
+    pub fn segments(&self, a: f64, b: f64) -> Vec<Segment> {
+        let mut out = Vec::new();
+        let mut t = a;
+        while t < b - 1e-9 {
+            let next = self.slices.iter().map(|s| s.at).find(|at| *at > t + 1e-9).unwrap_or(f64::MAX).min(b);
+            out.push(Segment { start: t, end: next, base: self.play(t), reversed: self.reversed_at(t) });
+            t = next;
+        }
+        out
+    }
+
+    pub fn segment_around(&self, c: f64, a: f64, b: f64) -> (f64, f64) {
+        let start = self.slices.iter().map(|s| s.at).filter(|at| *at <= c + 1e-9 && *at > a).fold(a, f64::max);
+        let end = self.slices.iter().map(|s| s.at).filter(|at| *at > c + 1e-9 && *at < b).fold(b, f64::min);
+        (start, end)
+    }
+
+    fn continuous(&self, i: usize) -> bool {
+        let s = self.slices[i];
+        let (expected, reversed) = match i.checked_sub(1).map(|j| self.slices[j]) {
+            Some(prev) => (prev.play(s.at), prev.reversed),
+            None => (s.at, false),
+        };
+        reversed == s.reversed && (expected - s.base).abs() < 1e-6 && !s.faded()
+    }
+
+    pub fn tidy(&mut self) {
+        let mut i = 0;
+        while i < self.slices.len() {
+            if self.slices[i].auto && self.continuous(i) {
+                self.slices.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    pub fn reverse(&mut self, a: f64, b: f64) {
+        if b - a <= 1e-6 {
+            return;
+        }
+        self.cut(a, true);
+        self.cut(b, true);
+        let at = |m: &MediaRef, c: f64| m.slice_index(c).map(|i| m.slices[i]);
+        let (first, last) = (at(self, a), at(self, b));
+        let mirrored: Vec<Slice> = self
+            .segments(a, b)
+            .into_iter()
+            .map(|g| {
+                let edge = (g.end - b).abs() < 1e-9;
+                let old = if edge { first } else { at(self, g.end) };
+                let (fade_in, fade_out) = match (edge, old) {
+                    (true, _) => (last.map_or(0.0, |s| s.fade_out), first.map_or(0.0, |s| s.fade_out)),
+                    (false, Some(o)) => (o.fade_out, o.fade_in),
+                    (false, None) => (0.0, 0.0),
+                };
+                Slice {
+                    at: a + b - g.end,
+                    base: if g.reversed { g.base - (g.end - g.start) } else { g.base + (g.end - g.start) },
+                    reversed: !g.reversed,
+                    auto: old.is_none_or(|s| s.auto),
+                    fade_in,
+                    fade_out,
+                }
+            })
+            .collect();
+        self.slices.retain(|s| s.at < a - 1e-9 || s.at > b - 1e-9);
+        self.slices.extend(mirrored);
+        self.slices.sort_by(|x, y| x.at.total_cmp(&y.at));
+        if let Some(i) = self.slice_index(b) {
+            self.slices[i].fade_out = first.map_or(0.0, |s| s.fade_in);
+        }
+        self.tidy();
+    }
+
     pub fn next_marker_id(&self) -> u32 {
         self.markers.iter().map(|m| m.id).max().map_or(1, |m| m + 1)
     }
@@ -450,6 +610,8 @@ pub struct Clip {
     pub muted: bool,
     pub content: ClipContent,
     pub loop_region: Option<(f64, f64)>,
+    pub fade_in: f64,
+    pub fade_out: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -476,6 +638,66 @@ impl Clip {
             muted: false,
             content,
             loop_region: None,
+            fade_in: 0.0,
+            fade_out: 0.0,
+        }
+    }
+
+    pub fn fades(&self) -> (f64, f64) {
+        let fin = self.fade_in.clamp(0.0, self.length);
+        (fin, self.fade_out.clamp(0.0, self.length - fin))
+    }
+
+    pub fn fade_gain(&self, beat: f64) -> f32 {
+        let (fin, fout) = self.fades();
+        let t = beat - self.start;
+        let mut g = 1.0;
+        if fin > 1e-9 && t < fin {
+            g *= fade_curve((t / fin).clamp(0.0, 1.0));
+        }
+        if fout > 1e-9 && t > self.length - fout {
+            g *= fade_curve(((self.length - t) / fout).clamp(0.0, 1.0));
+        }
+        g as f32
+    }
+
+    pub fn visible_content(&self) -> (f64, f64) {
+        self.active_loop().unwrap_or((self.offset, self.offset + self.length))
+    }
+
+    pub fn reverse_range(&mut self, start: f64, end: f64) -> bool {
+        let ranges: Vec<(f64, f64)> = self
+            .pieces()
+            .into_iter()
+            .filter_map(|p| {
+                let (s, e) = (start.max(p.start), end.min(p.end));
+                (e - s > 1e-9).then_some((p.content + s - p.start, p.content + e - p.start))
+            })
+            .collect();
+        let mut done = Vec::new();
+        for (a, b) in ranges {
+            if done.iter().any(|(x, y): &(f64, f64)| (x - a).abs() < 1e-9 && (y - b).abs() < 1e-9) {
+                continue;
+            }
+            done.push((a, b));
+            self.reverse_content(a, b);
+        }
+        !done.is_empty()
+    }
+
+    pub fn reverse_content(&mut self, a: f64, b: f64) {
+        match &mut self.content {
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.reverse(a, b),
+            ClipContent::Midi(m) => {
+                for n in &mut m.notes {
+                    if n.start >= a - 1e-9 && n.start < b - 1e-9 {
+                        let end = n.end().min(b);
+                        n.length = end - n.start;
+                        n.start = a + b - end;
+                    }
+                }
+                m.notes.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.pitch.cmp(&y.pitch)));
+            }
         }
     }
 
@@ -489,7 +711,13 @@ impl Clip {
         let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return };
         let window = (m.source_at(offset, seconds_per_beat), m.source_at(offset + length, seconds_per_beat));
         let looped = region.map(|(a, b)| (m.source_at(a, seconds_per_beat), m.source_at(b, seconds_per_beat)));
+        let slices: Vec<(f64, f64)> = m.slices.iter().map(|s| (m.source_at(s.at, seconds_per_beat), m.source_at(s.base, seconds_per_beat))).collect();
         change(m, origin);
+        let slices: Vec<(f64, f64)> = slices.into_iter().map(|(at, base)| (m.beat_at(at, seconds_per_beat), m.beat_at(base, seconds_per_beat))).collect();
+        for (s, (at, base)) in m.slices.iter_mut().zip(slices) {
+            s.at = at;
+            s.base = base;
+        }
         let from = m.beat_at(window.0, seconds_per_beat);
         let to = m.beat_at(window.1, seconds_per_beat);
         let looped = looped.map(|(a, b)| (m.beat_at(a, seconds_per_beat), m.beat_at(b, seconds_per_beat)));
@@ -564,8 +792,18 @@ impl Clip {
         clip.offset += s - self.start;
         clip.start = s;
         clip.length = e - s;
+        if s > self.start + 1e-9 {
+            clip.fade_in = 0.0;
+        }
+        if e < self.end() - 1e-9 {
+            clip.fade_out = 0.0;
+        }
         Some(clip)
     }
+}
+
+pub fn fade_curve(x: f64) -> f64 {
+    (x * std::f64::consts::FRAC_PI_2).sin()
 }
 
 pub fn split_note(notes: &mut Vec<Note>, index: usize, beat: f64) -> Option<u32> {

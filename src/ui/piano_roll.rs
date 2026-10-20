@@ -135,6 +135,7 @@ impl PianoRoll {
         if let Some(op) = super::time_tools::time_op(ui, session, Action::NoteDelete, Action::NoteDuplicate) {
             super::time_tools::apply(project, session, &[clip_id], op);
         }
+        super::time_tools::reverse(ui, project, session, &[clip_id]);
         let track = project.clip_track(clip_id).map(|t| t.id);
         let track_color = project.clip_track(clip_id).map_or(theme::ACCENT, |t| t.color);
         let Some(clip) = project.clip_mut(clip_id) else { return };

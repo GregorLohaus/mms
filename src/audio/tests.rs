@@ -798,3 +798,74 @@ fn groups_mix_their_tracks_like_busses() {
     let quieter = level(&project);
     assert!((quieter / base - 0.5).abs() < 0.05, "{quieter} vs {base}");
 }
+
+#[test]
+fn reversed_slices_play_backwards_and_fades_shape_the_clip() {
+    use crate::model::{ClipContent, StretchMode, WarpMarker};
+    for mode in [StretchMode::Off, StretchMode::Stretch] {
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        let t = project.add_track("Audio");
+        let path = std::path::PathBuf::from("/virtual/two-tone.wav");
+        let mut clip = project.new_clip(crate::model::ClipKind::Audio, 2.0, 8.0);
+        clip.fade_in = 2.0;
+        if let ClipContent::Audio(m) = &mut clip.content {
+            m.path = Some(path.clone());
+            m.stretch = mode;
+            if mode != StretchMode::Off {
+                m.markers = vec![WarpMarker { id: 1, beat: 0.0, source: 0.0 }, WarpMarker { id: 2, beat: 8.0, source: 4.0 }];
+            }
+        }
+        assert!(clip.reverse_range(2.0, 10.0));
+        project.track_mut(t).unwrap().clips.push(clip);
+        let mut rig = Rig::new();
+        let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+        let n = (SR * 6.0) as usize;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| {
+                let f = if i < (SR * 0.5) as usize { 440.0 } else { 880.0 };
+                (std::f32::consts::TAU * f * i as f32 / SR).sin() * 0.5
+            })
+            .collect();
+        media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
+        rig.media = Some(media);
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 5.0);
+        let tail = &out[(4.6 * SR) as usize..(4.95 * SR) as usize];
+        let f = crossings(tail);
+        assert!((f - 440.0).abs() < 15.0, "{mode:?}: reversed tail {f} Hz");
+        let head = rms(&out[(1.02 * SR) as usize..(1.1 * SR) as usize]);
+        let body = rms(&out[(2.5 * SR) as usize..(2.9 * SR) as usize]);
+        assert!(head < body * 0.4 && body > 0.2, "{mode:?}: head {head} body {body}");
+    }
+}
+
+#[test]
+fn fades_around_a_cut_dip_the_audio_there() {
+    use crate::model::ClipContent;
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let t = project.add_track("Audio");
+    let path = std::path::PathBuf::from("/virtual/tone.wav");
+    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+    if let ClipContent::Audio(m) = &mut clip.content {
+        m.path = Some(path.clone());
+        m.cut(4.0, false);
+        m.slices[0].fade_out = 1.0;
+        m.slices[0].fade_in = 1.0;
+    }
+    project.track_mut(t).unwrap().clips.push(clip);
+    let mut rig = Rig::new();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    let tone: Vec<f32> = (0..(SR * 6.0) as usize).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.5).collect();
+    media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
+    rig.media = Some(media);
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let out = capture(&mut rig, 3.0);
+    let at_cut = rms(&out[(1.97 * SR) as usize..(2.03 * SR) as usize]);
+    let before = rms(&out[(1.0 * SR) as usize..(1.4 * SR) as usize]);
+    let after = rms(&out[(2.6 * SR) as usize..(2.9 * SR) as usize]);
+    assert!(at_cut < before * 0.15 && before > 0.2 && after > 0.2, "cut {at_cut} before {before} after {after}");
+}

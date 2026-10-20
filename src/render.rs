@@ -321,7 +321,7 @@ impl Worker {
                     let Some(path) = media.path.clone() else { continue };
                     let source = sources.entry(path.clone()).or_insert_with(|| Source::open(&path, w, h).ok());
                     let Some(source) = source.as_mut() else { continue };
-                    let local = media.source_at(clip.content_at(beat - clip.start), spb).max(0.0);
+                    let local = media.source_of(clip.content_at(beat - clip.start), spb).max(0.0);
                     let (size, src_fps) = (source.size, source.info.fps);
                     let Some(pixels) = source.frame(local) else { continue };
                     let stages = ofx_stages(track, beat);
@@ -336,7 +336,8 @@ impl Worker {
                             }
                         }
                     };
-                    let look = look(track, beat);
+                    let mut look = look(track, beat);
+                    look.opacity *= clip.fade_gain(beat);
                     let graded = grade(&pixels, size.0, size.1, &look);
                     composite(&mut canvas, w, h, graded.as_deref().unwrap_or(&pixels), size.0, size.1, &look);
                 }

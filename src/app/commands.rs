@@ -513,7 +513,13 @@ impl App {
                         let media = match &c.content {
                             crate::model::ClipContent::Midi(m) => format!("notes={}", m.notes.len()),
                             crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => {
-                                format!("media={}", m.path.as_ref().map_or("-".into(), |p| p.display().to_string()))
+                                let slices: Vec<String> = m.slices.iter().map(|s| format!("{}{}{}", s.at, if s.reversed { "r" } else { "" }, if s.auto { "a" } else { "" })).collect();
+                                format!(
+                                    "media={}{}{}",
+                                    m.path.as_ref().map_or("-".into(), |p| p.display().to_string()),
+                                    if slices.is_empty() { String::new() } else { format!(" slices={}", slices.join(",")) },
+                                    if c.fade_in > 0.0 || c.fade_out > 0.0 { format!(" fades={}/{}", c.fade_in, c.fade_out) } else { String::new() }
+                                )
                             }
                         };
                         let _ = writeln!(

@@ -178,7 +178,9 @@ fn clip_element(clip: &Clip) -> Element {
         .attr("offset", clip.offset)
         .attr("muted", clip.muted)
         .attr_opt("loopStart", clip.loop_region.map(|r| r.0))
-        .attr_opt("loopEnd", clip.loop_region.map(|r| r.1));
+        .attr_opt("loopEnd", clip.loop_region.map(|r| r.1))
+        .attr_opt("fadeIn", (clip.fade_in > 0.0).then_some(clip.fade_in))
+        .attr_opt("fadeOut", (clip.fade_out > 0.0).then_some(clip.fade_out));
     match &clip.content {
         ClipContent::Midi(midi) => el
             .children(midi.notes.iter().map(note_element))
@@ -192,6 +194,15 @@ fn clip_element(clip: &Clip) -> Element {
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
             .children(media.markers.iter().map(|m| {
                 Element::new("warp").attr("id", m.id).attr("beat", m.beat).attr("source", m.source)
+            }))
+            .children(media.slices.iter().map(|s| {
+                Element::new("slice")
+                    .attr("at", s.at)
+                    .attr("base", s.base)
+                    .attr("reversed", s.reversed)
+                    .attr("auto", s.auto)
+                    .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
+                    .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
             })),
     }
 }
@@ -405,6 +416,8 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
     if el.get("loopStart").is_some() {
         clip.loop_region = Some((el.parse("loopStart")?, el.parse("loopEnd")?));
     }
+    clip.fade_in = el.parse_or("fadeIn", 0.0)?;
+    clip.fade_out = el.parse_or("fadeOut", 0.0)?;
     match &mut clip.content {
         ClipContent::Midi(midi) => {
             midi.notes = read_notes(el)?;
@@ -434,6 +447,17 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                     source: w.parse("source")?,
                 });
             }
+            for c in el.all("slice") {
+                media.slices.push(crate::model::Slice {
+                    at: c.parse("at")?,
+                    base: c.parse("base")?,
+                    reversed: c.parse_or("reversed", false)?,
+                    auto: c.parse_or("auto", false)?,
+                    fade_in: c.parse_or("fadeIn", 0.0)?,
+                    fade_out: c.parse_or("fadeOut", 0.0)?,
+                });
+            }
+            media.slices.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
     }
     Ok(clip)
@@ -718,7 +742,13 @@ mod tests {
             media.stretch = crate::model::StretchMode::Tonal;
             media.ensure_markers(8.0, 0.5);
             media.add_marker(3.0, 0.5);
+            media.cut(2.0, false);
+            media.reverse(4.0, 6.0);
+            media.slices[0].fade_in = 0.25;
+            media.slices[0].fade_out = 0.125;
         }
+        video.fade_in = 1.5;
+        video.fade_out = 0.75;
         project.tracks[1].clips[1].color = Some(Color32::from_rgb(10, 200, 30));
         let synth = project.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|d| d.name == "Polysynth").unwrap();
         let mut sample = crate::model::MediaRef::default();

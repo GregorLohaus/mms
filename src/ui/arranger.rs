@@ -269,7 +269,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
             ClipContent::Audio(media) => match wave {
                 Some(w) => {
                     let rate = w.buffer.rate as f64;
-                    let pos_at = |x: f32| media.source_at(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat) * rate;
+                    let pos_at = |x: f32| media.source_of(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat) * rate;
                     super::preview::paint_samples(&painter, content, w.buffer, &pos_at, ink);
                     if media.warped() {
                         painter.text(
@@ -301,7 +301,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     while x < content.right() {
                         let f = Rect::from_min_max(pos2(x, content.top() + 1.0), pos2(x + frame_w, content.bottom() - 1.0));
                         if f.right() >= visible.left() && f.left() <= visible.right() {
-                            let source = media.source_at(clip.content_at(axis.beat(x + frame_w * 0.5) - clip.start), film.seconds_per_beat);
+                            let source = media.source_of(clip.content_at(axis.beat(x + frame_w * 0.5) - clip.start), film.seconds_per_beat);
                             let index = ((source / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
                             let shown = Rect::from_min_max(f.min, pos2(f.right().min(content.right()), f.bottom()));
                             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2((shown.width() / f.width()).clamp(0.0, 1.0), 1.0));
@@ -322,6 +322,13 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                 }
                 media_label(&painter, content, media.path.as_deref(), ink);
             }
+        }
+        if let ClipContent::Audio(media) | ClipContent::Video(media) = &clip.content {
+            for piece in clip.pieces() {
+                let len = piece.end - piece.start;
+                super::slices::paint_segments(&painter, content, media, piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8));
+            }
+            super::slices::paint_fades(&painter, content, clip, &|b| axis.x(b), &|b| axis.x(b), ink);
         }
     }
     if clip.active_loop().is_some() {
@@ -1619,6 +1626,15 @@ impl Arranger {
         let (ungroup, group) = (pressed(Action::Ungroup), pressed(Action::Group));
         if pressed(Action::Bounce) {
             session.bounce_request = true;
+        }
+        if pressed(Action::Reverse) {
+            let targets: Vec<Uid> = match session.selection.time {
+                Some(t) => project.clips_in_range(t.start, t.end, &session.selection.time_tracks.iter().copied().collect::<Vec<_>>()),
+                None => ids.clone(),
+            };
+            if let Some(label) = crate::ops::reverse(project, &session.selection, &targets) {
+                session.action_label = Some(label.into());
+            }
         }
         if pressed(Action::Copy)
             && let Some(board) = crate::ops::copy(project, &session.selection)

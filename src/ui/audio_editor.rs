@@ -16,6 +16,35 @@ const CONTROLS_W: f32 = 240.0;
 const RULER_H: f32 = 18.0;
 const HANDLE_H: f32 = 14.0;
 const HIT: f32 = 6.0;
+const FADE_Y: f32 = 7.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FadeHandle {
+    ClipIn,
+    ClipOut,
+    CutIn(f64),
+    CutOut(f64),
+}
+
+fn clip_span(clip: &crate::model::Clip) -> (f64, f64) {
+    let pieces = clip.pieces();
+    let first = pieces.first().map_or(clip.offset, |p| p.content);
+    let last = pieces.last().map_or(clip.offset + clip.length, |p| p.content + p.end - p.start);
+    (first, last)
+}
+
+fn fade_handles(clip: &crate::model::Clip) -> Vec<(FadeHandle, f64)> {
+    let (fin, fout) = clip.fades();
+    let (first, last) = clip_span(clip);
+    let mut out = vec![(FadeHandle::ClipIn, first + fin), (FadeHandle::ClipOut, last - fout)];
+    if let ClipContent::Audio(m) | ClipContent::Video(m) = &clip.content {
+        for s in &m.slices {
+            out.push((FadeHandle::CutOut(s.at), s.at - s.fade_out));
+            out.push((FadeHandle::CutIn(s.at), s.at + s.fade_in));
+        }
+    }
+    out
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Groove {
@@ -47,6 +76,9 @@ pub struct AudioEditor {
     downbeat_shift: i32,
     align_bars: bool,
     hits: Option<(HitsKey, Arc<Vec<f64>>)>,
+    segment: Option<f64>,
+    cut_drag: Option<f64>,
+    fade_drag: Option<FadeHandle>,
 }
 
 fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usize, f64) {
@@ -92,6 +124,9 @@ impl Default for AudioEditor {
             downbeat_shift: 0,
             align_bars: true,
             hits: None,
+            segment: None,
+            cut_drag: None,
+            fade_drag: None,
         }
     }
 }
@@ -102,7 +137,43 @@ impl AudioEditor {
         let playhead = session.transport.playhead;
         let bars = project.bars();
         if let Some(op) = super::time_tools::time_op(ui, session, Action::ClipDelete, Action::ClipDuplicate) {
-            super::time_tools::apply(project, session, &[clip_id], op);
+            match (op, session.selection.time) {
+                (super::time_tools::TimeOp::Split, Some(time)) => {
+                    if let Some(c) = project.clip_mut(clip_id) {
+                        let cuts: Vec<f64> = c.pieces().iter().flat_map(|p| [time.start, time.end].into_iter().filter(move |t| *t > p.start + 1e-9 && *t < p.end - 1e-9).map(move |t| p.content + t - p.start)).collect();
+                        if let ClipContent::Audio(m) | ClipContent::Video(m) = &mut c.content {
+                            for at in cuts {
+                                m.cut(at, false);
+                            }
+                        }
+                        session.action_label = Some("Slice".into());
+                    }
+                }
+                _ => super::time_tools::apply(project, session, &[clip_id], op),
+            }
+        }
+        let on_track = project.clip_track(clip_id).is_some_and(|t| session.selection.time_tracks.contains(&t.id));
+        if session.focus == Focus::Detail
+            && !ui.ctx().wants_keyboard_input()
+            && ui.input_mut(|i| keymap::pressed(i, Action::Reverse))
+            && let Some(c) = project.clip_mut(clip_id)
+        {
+            let (va, vb) = c.visible_content();
+            let segment = match &c.content {
+                ClipContent::Audio(m) | ClipContent::Video(m) => self.segment.filter(|_| self.clip == Some(clip_id)).map(|at| m.segment_around(at, va, vb)),
+                ClipContent::Midi(_) => None,
+            };
+            match (segment, session.selection.time.filter(|_| on_track)) {
+                (Some((a, b)), _) => c.reverse_content(a, b),
+                (None, Some(t)) => {
+                    c.reverse_range(t.start, t.end);
+                }
+                (None, None) => {
+                    let (a, b) = c.visible_content();
+                    c.reverse_content(a, b);
+                }
+            }
+            session.action_label = Some("Reverse".into());
         }
         let Some(clip) = project.clip(clip_id) else { return };
         let bars = bars.shifted(clip.start - clip.offset);
@@ -317,6 +388,27 @@ impl AudioEditor {
             });
             ui.label(RichText::new(format!("{} stretch markers", m.markers.len())).size(11.0).color(theme::TEXT_DIM));
             ui.label(RichText::new("Drag the waveform to warp. Double-click adds a marker, right-click removes one.").size(10.5).color(theme::TEXT_DIM));
+            ui.add_space(4.0);
+            widgets::section_label(ui, "Slices & Fades");
+            let reversed = m.slices.iter().filter(|s| s.reversed).count();
+            ui.label(RichText::new(format!("{} slices{}", m.slices.iter().filter(|s| !s.auto).count(), if reversed > 0 { " · reversed parts" } else { "" })).size(11.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("The slice tool cuts the clip, click a slice to select it, {} reverses it (or the whole clip). Drag the handles above the waveform to move a cut, right-click removes it. Drag the dots along the top for fades at the clip edges and on either side of every cut.", keymap::text(Action::Reverse))).size(10.5).color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Fade").color(theme::TEXT_DIM));
+                let mut fin = clip.fade_in;
+                let mut fout = clip.fade_out;
+                let a = ui.add(egui::DragValue::new(&mut fin).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("in "));
+                let b = ui.add(egui::DragValue::new(&mut fout).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("out "));
+                if a.changed() || b.changed() {
+                    clip.fade_in = fin;
+                    clip.fade_out = fout;
+                    label = Some("Fade");
+                }
+            });
+            if ui.add_enabled(!m.slices.is_empty(), egui::Button::new("Clear Slices")).on_hover_text("Remove every cut and undo reversed parts").clicked() {
+                m.slices.clear();
+                label = Some("Clear Slices");
+            }
             });
         }
 
@@ -337,9 +429,13 @@ impl AudioEditor {
         let (start, length, offset) = (clip.start, clip.length, clip.offset);
         if self.clip != Some(clip_id) {
             self.clip = Some(clip_id);
-            self.axis.px_per_beat = ((wave.width() - 20.0) / length.max(0.25) as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM * 8.0);
-            self.axis.scroll = offset.max(0.0) - 0.25;
+            let (a, b) = clip.visible_content();
+            self.axis.px_per_beat = ((wave.width() - 20.0) / ((b - a).max(0.25) + 0.5) as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM * 8.0);
+            self.axis.scroll = a - 0.25;
             self.drag = None;
+            self.segment = None;
+            self.cut_drag = None;
+            self.fade_drag = None;
         }
         self.axis.left = wave.left();
         axis::wheel(ui, canvas, &mut self.axis, &mut self.scroll);
@@ -361,8 +457,80 @@ impl AudioEditor {
         };
         let near = |p: &Project, x: f32| markers_x(p).into_iter().filter(|(_, mx)| (mx - x).abs() <= HIT).min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map(|m| m.0);
 
+        let origin_beat = start - offset;
+        let cuts_x = |p: &Project| -> Vec<(f64, f32)> {
+            match p.clip(clip_id).map(|c| &c.content) {
+                Some(ClipContent::Audio(m) | ClipContent::Video(m)) => m.slices.iter().map(|s| (s.at, self.axis.x(s.at))).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let near_cut = |p: &Project, x: f32| cuts_x(p).into_iter().filter(|(_, cx)| (cx - x).abs() <= HIT).min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map(|c| c.0);
+        let fade_y = wave.top() + FADE_Y;
+        let near_fade = |p: &Project, at: egui::Pos2| -> Option<FadeHandle> {
+            let c = p.clip(clip_id)?;
+            let rank = |h: FadeHandle, x: f32| {
+                let side = match h {
+                    FadeHandle::CutIn(_) | FadeHandle::ClipIn => at.x < x,
+                    FadeHandle::CutOut(_) | FadeHandle::ClipOut => at.x > x,
+                };
+                pos2(x, fade_y).distance(at) + if side { 0.5 } else { 0.0 }
+            };
+            fade_handles(c)
+                .into_iter()
+                .map(|(h, c)| (h, rank(h, self.axis.x(c))))
+                .filter(|(_, d)| *d <= 8.5)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|h| h.0)
+        };
+
         let warp_tool = matches!(session.tool, Tool::Pointer | Tool::Pen);
         if warp_tool
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.fade_drag = near_fade(project, origin);
+            self.cut_drag = if self.fade_drag.is_none() && handles.contains(origin) { near_cut(project, origin.x) } else { None };
+        }
+        if response.dragged()
+            && let Some(pos) = pointer
+        {
+            let content = session.snap.apply(origin_beat + self.axis.beat(pos.x), bypass) - origin_beat;
+            if let Some(handle) = self.fade_drag
+                && let Some(c) = project.clip_mut(clip_id)
+            {
+                let (first, last) = clip_span(c);
+                let length = c.length;
+                match handle {
+                    FadeHandle::ClipIn => c.fade_in = (content - first).clamp(0.0, length),
+                    FadeHandle::ClipOut => c.fade_out = (last - content).clamp(0.0, length),
+                    FadeHandle::CutIn(at) | FadeHandle::CutOut(at) => {
+                        if let ClipContent::Audio(m) | ClipContent::Video(m) = &mut c.content
+                            && let Some(i) = m.slice_index(at)
+                        {
+                            let prev = if i > 0 { m.slices[i - 1].at } else { first.min(at) };
+                            let next = m.slices.get(i + 1).map_or(last.max(at), |s| s.at);
+                            let s = &mut m.slices[i];
+                            match handle {
+                                FadeHandle::CutIn(_) => s.fade_in = (content - at).clamp(0.0, next - at),
+                                _ => s.fade_out = (at - content).clamp(0.0, at - prev),
+                            }
+                        }
+                    }
+                }
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                label = Some("Fade");
+            }
+            if let Some(at) = self.cut_drag
+                && let Some(ClipContent::Audio(m) | ClipContent::Video(m)) = project.clip_mut(clip_id).map(|c| &mut c.content)
+            {
+                self.cut_drag = m.move_cut(at, content).or(Some(at));
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                label = Some("Move Slice");
+            }
+        }
+        if warp_tool
+            && self.fade_drag.is_none()
+            && self.cut_drag.is_none()
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -400,6 +568,30 @@ impl AudioEditor {
         }
         if response.drag_stopped() {
             self.drag = None;
+            self.cut_drag = None;
+            self.fade_drag = None;
+        }
+        if warp_tool
+            && response.clicked()
+            && let Some(pos) = pointer
+            && !handles.contains(pos)
+            && near_fade(project, pos).is_none()
+            && let Some(c) = project.clip(clip_id)
+        {
+            let (a, b) = c.visible_content();
+            let at = self.axis.beat(pos.x);
+            self.segment = (at >= a && at <= b).then_some(at);
+        }
+        if warp_tool
+            && response.secondary_clicked()
+            && let Some(pos) = pointer
+            && near(project, pos.x).is_none()
+            && let Some(at) = near_cut(project, pos.x)
+            && let Some(ClipContent::Audio(m) | ClipContent::Video(m)) = project.clip_mut(clip_id).map(|c| &mut c.content)
+            && m.remove_cut(at)
+        {
+            self.segment = None;
+            label = Some("Remove Slice");
         }
         if warp_tool
             && response.double_clicked()
@@ -427,7 +619,7 @@ impl AudioEditor {
         if warp_tool
             && self.drag.is_none()
             && let Some(pos) = response.hover_pos()
-            && near(project, pos.x).is_some()
+            && (near(project, pos.x).is_some() || near_fade(project, pos).is_some() || handles.contains(pos) && near_cut(project, pos.x).is_some())
         {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
@@ -447,10 +639,12 @@ impl AudioEditor {
             let snapped = session.snap.apply(at, bypass);
             slice_x = Some(self.axis.x(self.axis.beat(pos.x) + snapped - at));
             ui.ctx().set_cursor_icon(CursorIcon::Cell);
+            let content = self.axis.beat(pos.x) + snapped - at;
             if response.clicked()
-                && let Some(label) = crate::ops::slice(project, &mut session.selection, Some(clip_id), snapped, keymap::active(ui, Action::SliceAll))
+                && let Some(ClipContent::Audio(m) | ClipContent::Video(m)) = project.clip_mut(clip_id).map(|c| &mut c.content)
+                && m.cut(content, false)
             {
-                session.action_label = Some(label.into());
+                session.action_label = Some("Slice".into());
             }
         }
 
@@ -485,7 +679,7 @@ impl AudioEditor {
             let w = (strip.height() * aspect).max(8.0);
             let mut x = strip.left() - (strip.left() - self.axis.x(offset)).rem_euclid(w);
             while x < strip.right() {
-                let source = m.source_at(self.axis.beat(x + w * 0.5), spb);
+                let source = m.source_of(self.axis.beat(x + w * 0.5), spb);
                 if source >= 0.0 {
                     let index = ((source / interval).floor() as usize).min(frames.len() - 1);
                     let r = Rect::from_min_size(pos2(x, strip.top()), vec2(w - 1.0, strip.height()));
@@ -502,7 +696,7 @@ impl AudioEditor {
         match &buffer {
             Some(b) => {
                 let rate = b.rate as f64;
-                let pos_at = |x: f32| m.source_at(self.axis.beat(x), spb) * rate;
+                let pos_at = |x: f32| m.source_of(self.axis.beat(x), spb) * rate;
                 super::preview::paint_samples(&painter, wave.shrink2(vec2(0.0, 6.0)), b, &pos_at, ink);
                 if self.preview {
                     let origin = start - offset;
@@ -551,6 +745,35 @@ impl AudioEditor {
                 };
                 painter.text(wave.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::TEXT_DIM);
             }
+        }
+        let view = (self.axis.beat(canvas.left()), self.axis.beat(canvas.right()));
+        super::slices::paint_segments(&painter, wave, m, view.0, view.1, &|c| self.axis.x(c), ink.gamma_multiply(0.9));
+        if let Some((a, b)) = self.segment.filter(|_| self.clip == Some(clip_id)).map(|at| {
+            let (va, vb) = clip.visible_content();
+            m.segment_around(at, va, vb)
+        }) {
+            let r = Rect::from_x_y_ranges(self.axis.x(a)..=self.axis.x(b), wave.y_range());
+            painter.rect_filled(r, 0.0, theme::SELECT.gamma_multiply(0.08));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::SELECT.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        }
+        for cut in &m.slices {
+            let x = self.axis.x(cut.at);
+            if x < canvas.left() - 8.0 || x > canvas.right() + 8.0 {
+                continue;
+            }
+            let active = self.cut_drag.is_some_and(|c| (c - cut.at).abs() < 1e-6);
+            let r = Rect::from_center_size(pos2(x, handles.center().y), vec2(5.0, handles.height() - 4.0));
+            painter.rect_filled(r, 1.0, if active { theme::SELECT } else { ink });
+        }
+        let (first, last) = clip_span(clip);
+        super::slices::paint_fades(&painter, wave, clip, &|b| self.axis.x(first + b - clip.start), &|b| self.axis.x(last - (clip.end() - b)), ink);
+        let hot = self.fade_drag.or_else(|| response.hover_pos().and_then(|h| near_fade(project, h)));
+        for (handle, c) in fade_handles(clip) {
+            let p = pos2(self.axis.x(c), fade_y);
+            let lit = hot == Some(handle);
+            let r = if lit { 5.0 } else { 3.5 };
+            painter.circle_filled(p, r, if lit { theme::SELECT } else { ink });
+            painter.circle_stroke(p, r, Stroke::new(1.0, theme::BG));
         }
         if m.warped() {
             for w in &m.markers {

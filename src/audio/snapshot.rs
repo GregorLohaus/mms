@@ -7,7 +7,7 @@ use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{AutomationLane, ClipContent, Param, ParamTarget, Project, StretchMode, Track, Uid, WarpMarker, warp_beat};
+use crate::model::{AutomationLane, ClipContent, Param, ParamTarget, Project, Segment, StretchMode, Track, Uid, WarpMarker, warp_beat};
 
 pub struct ParamSource {
     param: Param,
@@ -69,6 +69,7 @@ pub struct Region {
     pub slices: Vec<(f64, f64, f64)>,
     pub buffer: Arc<AudioBuffer>,
     pub stretcher: Option<Box<dyn Stretcher>>,
+    pub fades: Vec<(f64, f64, bool)>,
 }
 
 pub struct TrackSnapshot {
@@ -166,42 +167,88 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         let Some(buffer) = media.audio(path) else { continue };
         let mode = m.stretch;
         let warped = m.warped();
+        let duration = buffer.duration();
         let markers = if warped { m.markers.clone() } else { Vec::new() };
+        let reversed_markers: Vec<WarpMarker> = if warped {
+            m.markers.iter().rev().map(|w| WarpMarker { id: w.id, beat: -w.beat, source: duration - w.source }).collect()
+        } else {
+            vec![WarpMarker { id: 1, beat: -duration / spb, source: 0.0 }, WarpMarker { id: 2, beat: 0.0, source: duration }]
+        };
         let rate = buffer.rate as f64;
         let beat_of = |source: f64| if warped { warp_beat(&markers, source, spb) } else { source / spb };
-        let cuts: Vec<(f64, f64, f64)> = if mode == StretchMode::Beats {
-            let mut cuts: Vec<f64> = match media.transients(path) {
+        let onsets: Vec<f64> = if mode == StretchMode::Beats {
+            match media.transients(path) {
                 Some(t) if !t.is_empty() => t.as_ref().clone(),
                 _ => markers.iter().map(|w| w.source).collect(),
-            };
+            }
+        } else {
+            Vec::new()
+        };
+        let cuts_for = |flip: bool| -> Vec<(f64, f64, f64)> {
+            if mode != StretchMode::Beats {
+                return Vec::new();
+            }
+            let mut cuts: Vec<f64> = onsets.iter().map(|t| if flip { duration - t } else { *t }).collect();
             cuts.push(0.0);
-            cuts.retain(|t| *t >= 0.0 && *t < buffer.duration());
+            cuts.retain(|t| *t >= 0.0 && *t < duration);
             cuts.sort_by(f64::total_cmp);
             cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
             cuts.iter()
                 .enumerate()
-                .map(|(i, &t)| (beat_of(t), t * rate, cuts.get(i + 1).copied().unwrap_or(buffer.duration()) * rate))
+                .map(|(i, &t)| {
+                    let beat = if flip { -beat_of(duration - t) } else { beat_of(t) };
+                    (beat, t * rate, cuts.get(i + 1).copied().unwrap_or(duration) * rate)
+                })
                 .collect()
-        } else {
-            Vec::new()
         };
-        for (index, piece) in clip.pieces().into_iter().enumerate() {
-            let key = (clip.id, index, mode);
-            let stretcher = if b.previous_regions.contains(&key) { None } else { Some(stretch::create(mode)) };
-            b.regions.insert(key);
-            out.push(Region {
-                id: clip.id,
-                piece: index,
-                mode,
-                start: piece.start,
-                end: piece.end,
-                offset: piece.content,
-                gain: m.gain,
-                markers: markers.clone(),
-                slices: cuts.iter().map(|&(beat, from, to)| ((beat - piece.content) * samples_per_beat, from, to)).collect(),
-                buffer: buffer.clone(),
-                stretcher,
-            });
+        let any_reversed = m.slices.iter().any(|s| s.reversed);
+        let (cuts, reversed_cuts) = (cuts_for(false), if any_reversed { cuts_for(true) } else { Vec::new() });
+        let reversed_buffer = if any_reversed { media.audio_reversed(path) } else { None };
+        let (fin, fout) = clip.fades();
+        let mut index = 0;
+        for piece in clip.pieces() {
+            let mut parts: Vec<Segment> = Vec::new();
+            for g in m.segments(piece.content, piece.content + (piece.end - piece.start)) {
+                let faded = m.slice_index(g.start).is_some_and(|i| m.slices[i].faded());
+                match parts.last_mut() {
+                    Some(last) if !faded && last.reversed == g.reversed && (if g.reversed { last.base - (last.end - last.start) } else { last.base + (last.end - last.start) } - g.base).abs() < 1e-6 => last.end = g.end,
+                    _ => parts.push(g),
+                }
+            }
+            for g in parts {
+                let (buffer, markers, cuts, offset) = match (g.reversed, &reversed_buffer) {
+                    (true, Some(rb)) => (rb.clone(), reversed_markers.clone(), &reversed_cuts, -g.base),
+                    _ => (buffer.clone(), markers.clone(), &cuts, g.base),
+                };
+                let (start, end) = (piece.start + (g.start - piece.content), piece.start + (g.end - piece.content));
+                let mut fades = vec![(clip.start, fin, true), (clip.end(), fout, false)];
+                if let Some(i) = m.slice_index(g.start) {
+                    fades.push((start, m.slices[i].fade_in, true));
+                }
+                if let Some(i) = m.slice_index(g.end) {
+                    fades.push((end, m.slices[i].fade_out, false));
+                }
+                fades.retain(|f| f.1 > 1e-9);
+                let key_index = index * 2 + g.reversed as usize;
+                index += 1;
+                let key = (clip.id, key_index, mode);
+                let stretcher = if b.previous_regions.contains(&key) { None } else { Some(stretch::create(mode)) };
+                b.regions.insert(key);
+                out.push(Region {
+                    id: clip.id,
+                    piece: key_index,
+                    mode,
+                    start,
+                    end,
+                    offset,
+                    gain: m.gain,
+                    markers,
+                    slices: cuts.iter().map(|&(beat, from, to)| ((beat - offset) * samples_per_beat, from, to)).collect(),
+                    buffer,
+                    stretcher,
+                    fades,
+                });
+            }
         }
     }
     out

@@ -19,6 +19,7 @@ pub mod preview;
 pub mod render_dialog;
 pub mod sections;
 pub mod settings;
+pub mod slices;
 pub mod synth_editor;
 pub mod theme;
 pub mod time_tools;

@@ -35,6 +35,22 @@ pub fn split_time(project: &mut Project, selection: &mut Selection) -> Option<&'
     Some("Split at Selection")
 }
 
+pub fn reverse(project: &mut Project, selection: &Selection, clips: &[Uid]) -> Option<&'static str> {
+    let mut done = false;
+    for id in clips {
+        let Some(track) = project.clip_track(*id).map(|t| t.id) else { continue };
+        let range = match selection.time {
+            Some(t) if selection.time_tracks.contains(&track) => Some((t.start, t.end)),
+            Some(_) => None,
+            None => project.clip(*id).map(|c| (c.start, c.end())),
+        };
+        if let (Some((a, b)), Some(clip)) = (range, project.clip_mut(*id)) {
+            done |= clip.reverse_range(a, b);
+        }
+    }
+    done.then_some("Reverse")
+}
+
 pub fn split_at_playhead(project: &mut Project, selection: &mut Selection, at: f64) -> Option<&'static str> {
     let targets: Vec<Uid> = if selection.clips.is_empty() {
         selection

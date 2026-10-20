@@ -6,7 +6,7 @@ mod scale;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Piece, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Piece, Segment, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, duck, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
@@ -499,6 +499,7 @@ impl Project {
         right.id = self.new_id();
         let new = right.id;
         self.tracks[t].clips[c].length = beat - clip.start;
+        self.tracks[t].clips[c].fade_out = 0.0;
         self.tracks[t].clips.insert(c + 1, right);
         Some(new)
     }
@@ -1302,5 +1303,83 @@ mod warp_tests {
         let order: Vec<Uid> = p.tracks.iter().map(|t| t.id).collect();
         let audible: std::collections::HashMap<Uid, bool> = order.into_iter().zip(p.audible()).collect();
         assert!(audible[&g] && audible[&b] && !audible[&a] && !audible[&c]);
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    #[test]
+    fn reversing_a_range_mirrors_it_and_reversing_again_restores_it() {
+        let mut m = MediaRef::default();
+        m.reverse(2.0, 6.0);
+        assert!((m.play(2.0) - 6.0).abs() < 1e-9 && (m.play(5.0) - 3.0).abs() < 1e-9);
+        assert!((m.play(7.0) - 7.0).abs() < 1e-9 && (m.play(1.0) - 1.0).abs() < 1e-9);
+        assert!(m.reversed_at(3.0) && !m.reversed_at(6.5));
+        m.reverse(2.0, 6.0);
+        assert!(m.slices.is_empty());
+        assert!((m.play(5.0) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cuts_keep_the_sound_and_survive_reversing() {
+        let mut m = MediaRef::default();
+        m.reverse(0.0, 8.0);
+        let before: Vec<f64> = (0..16).map(|k| m.play(k as f64 * 0.5)).collect();
+        assert!(m.cut(3.0, false));
+        let after: Vec<f64> = (0..16).map(|k| m.play(k as f64 * 0.5)).collect();
+        assert_eq!(before, after);
+        m.reverse(0.0, 8.0);
+        assert!(m.slice_index(5.0).is_some_and(|i| !m.slices[i].auto));
+        assert!((m.play(1.0) - 1.0).abs() < 1e-9);
+        m.reverse(0.0, 3.0);
+        assert!((m.play(0.5) - 2.5).abs() < 1e-9 && (m.play(4.0) - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reversing_mirrors_the_fades_around_cuts() {
+        let mut m = MediaRef::default();
+        m.cut(3.0, false);
+        let i = m.slice_index(3.0).unwrap();
+        m.slices[i].fade_out = 0.5;
+        m.slices[i].fade_in = 0.25;
+        m.reverse(0.0, 8.0);
+        let s = m.slices[m.slice_index(5.0).unwrap()];
+        assert_eq!((s.fade_in, s.fade_out), (0.5, 0.25));
+        m.reverse(0.0, 8.0);
+        let s = m.slices[m.slice_index(3.0).unwrap()];
+        assert_eq!((s.fade_in, s.fade_out), (0.25, 0.5));
+        assert_eq!(m.slices.len(), 1);
+    }
+
+    #[test]
+    fn moving_a_cut_keeps_the_audio_after_it_in_place() {
+        let mut m = MediaRef::default();
+        m.reverse(4.0, 8.0);
+        let probe = m.play(6.0);
+        m.move_cut(4.0, 5.0);
+        assert!((m.play(6.0) - probe).abs() < 1e-9);
+        assert!((m.play(4.5) - 4.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clip_reverse_follows_the_clip_window_and_reverses_midi() {
+        let mut clip = Clip::new(Uid(1), "a".into(), ClipKind::Midi, 8.0, 4.0);
+        if let ClipContent::Midi(m) = &mut clip.content {
+            m.add(Note::new(60, 0.0, 1.0, 0.8));
+            m.add(Note::new(62, 2.0, 0.5, 0.8));
+        }
+        assert!(clip.reverse_range(8.0, 12.0));
+        let ClipContent::Midi(m) = &clip.content else { unreachable!() };
+        let spans: Vec<(u8, f64)> = m.notes.iter().map(|n| (n.pitch, n.start)).collect();
+        assert_eq!(spans, vec![(62, 1.5), (60, 3.0)]);
+        let mut audio = Clip::new(Uid(2), "b".into(), ClipKind::Audio, 8.0, 4.0);
+        audio.offset = 2.0;
+        audio.fade_in = 1.0;
+        assert!(audio.reverse_range(8.0, 12.0));
+        let ClipContent::Audio(m) = &audio.content else { unreachable!() };
+        assert!((m.play(2.0) - 6.0).abs() < 1e-9);
+        assert!((audio.fade_gain(8.0)).abs() < 1e-6 && (audio.fade_gain(9.5) - 1.0).abs() < 1e-6);
     }
 }

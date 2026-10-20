@@ -75,6 +75,15 @@ pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) ->
         .map(|(_, op)| op)
 }
 
+pub fn reverse(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[Uid]) {
+    if session.focus != Focus::Detail || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
+        return;
+    }
+    if let Some(label) = crate::ops::reverse(project, &session.selection, clips) {
+        session.action_label = Some(label.into());
+    }
+}
+
 pub fn delete_notes(notes: &mut Vec<Note>, a: f64, b: f64) {
     let mut kept = Vec::new();
     let mut tails = Vec::new();

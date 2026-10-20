@@ -364,6 +364,7 @@ struct Source {
 struct AudioEntry {
     buffer: Option<Result<Arc<AudioBuffer>, String>>,
     rx: Option<Receiver<Result<AudioBuffer, String>>>,
+    reversed: Option<Arc<AudioBuffer>>,
     transients: Option<Arc<Vec<f64>>>,
     transients_rx: Option<Receiver<Vec<f64>>>,
     curves: Option<Arc<crate::audio_data::OnsetCurves>>,
@@ -657,6 +658,7 @@ impl MediaCache {
                 && let Ok(result) = rx.try_recv()
             {
                 entry.buffer = Some(result.map(Arc::new));
+                entry.reversed = None;
                 entry.rx = None;
                 done = true;
             }
@@ -700,6 +702,7 @@ impl MediaCache {
             AudioEntry {
                 buffer: None,
                 rx: Some(rx),
+                reversed: None,
                 transients: None,
                 transients_rx: None,
                 curves: None,
@@ -712,6 +715,16 @@ impl MediaCache {
 
     pub fn audio(&mut self, path: &Path) -> Option<Arc<AudioBuffer>> {
         self.audio_entry(path).buffer.clone()?.ok()
+    }
+
+    pub fn audio_reversed(&mut self, path: &Path) -> Option<Arc<AudioBuffer>> {
+        let buffer = self.audio(path)?;
+        let entry = self.audio_entry(path);
+        if entry.reversed.is_none() {
+            let rev = |v: &[f32]| v.iter().rev().copied().collect::<Vec<f32>>();
+            entry.reversed = Some(Arc::new(AudioBuffer::new(buffer.rate, rev(&buffer.left), rev(&buffer.right))));
+        }
+        entry.reversed.clone()
     }
 
     pub fn audio_error(&mut self, path: &Path) -> Option<String> {
@@ -779,6 +792,7 @@ impl MediaCache {
             AudioEntry {
                 buffer: Some(Ok(Arc::new(buffer))),
                 rx: None,
+                reversed: None,
                 transients: None,
                 transients_rx: None,
                 curves: None,

@@ -39,6 +39,8 @@ pub struct DeviceSlot {
     pub id: Uid,
     pub enabled: bool,
     pub instrument: bool,
+    pub sidechain: Option<usize>,
+    pub key: Block,
     pub samples: Vec<Option<std::sync::Arc<crate::audio_data::AudioBuffer>>>,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
@@ -51,6 +53,7 @@ pub struct TrackState {
     pub peak: [f32; 2],
     pub block: Block,
     pub bus: Block,
+    pub out: Block,
     pub ahead: Option<f64>,
 }
 
@@ -146,6 +149,7 @@ struct Builder<'a> {
     previous_regions: HashSet<RegionKey>,
     regions: &'a mut HashSet<RegionKey>,
     silent: Silent,
+    positions: std::collections::HashMap<Uid, usize>,
 }
 
 fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
@@ -223,6 +227,8 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 id: d.id,
                 enabled: d.enabled,
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
+                sidechain: d.sidechain.filter(|s| *s != track.id).and_then(|s| b.positions.get(&s).copied()),
+                key: Block::default(),
                 samples: d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect(),
                 values: vec![0.0; params.len()],
                 params,
@@ -265,6 +271,7 @@ pub fn build(
         previous_regions: std::mem::take(regions),
         regions,
         silent,
+        positions: project.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(),
     };
     let audible = project.audible();
     let mut tracks: Vec<TrackSnapshot> = project
@@ -277,6 +284,8 @@ pub fn build(
         tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
     }
     let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
+    let sources: HashSet<usize> = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain)).collect();
+    order.sort_by_key(|i| !sources.contains(i));
     let mut groups: Vec<usize> = (0..tracks.len()).filter(|i| tracks[*i].group).collect();
     groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
     order.extend(groups);

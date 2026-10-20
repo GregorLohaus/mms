@@ -216,15 +216,20 @@ impl Port {
     }
 }
 
-pub fn fill_inputs(inputs: &mut [Port], buf: &Block, len: usize) {
+pub fn fill_inputs(inputs: &mut [Port], buf: &Block, key: Option<&Block>, len: usize) {
     for (i, port) in inputs.iter_mut().enumerate() {
         let count = port.channels.len();
+        let source = match (i, key) {
+            (0, _) => Some(buf),
+            (1, Some(key)) => Some(key),
+            _ => None,
+        };
         for (c, data) in port.channels.iter_mut().enumerate() {
             for (s, x) in data.iter_mut().take(len).enumerate() {
-                *x = match (i, count, c) {
-                    (0, 1, _) => (buf.l[s] + buf.r[s]) * 0.5,
-                    (0, _, 0) => buf.l[s],
-                    (0, _, 1) => buf.r[s],
+                *x = match (source, count, c) {
+                    (Some(b), 1, _) => (b.l[s] + b.r[s]) * 0.5,
+                    (Some(b), _, 0) => b.l[s],
+                    (Some(b), _, 1) => b.r[s],
                     _ => 0.0,
                 };
             }
@@ -342,6 +347,7 @@ impl PluginHost {
         self.insert(id, instance);
         Ok(Device {
             samples: Vec::new(),
+            sidechain: None,
             id,
             name: info.name.clone(),
             kind: info.kind(),

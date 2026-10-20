@@ -59,7 +59,8 @@ fn device_element(d: &Device, with_state: bool) -> Element {
     let el = Element::new("device")
         .attr("id", d.id.0)
         .attr("type", &d.name)
-        .attr("enabled", d.enabled);
+        .attr("enabled", d.enabled)
+        .attr_opt("sidechain", d.sidechain.map(|s| s.0));
     match &d.plugin {
         None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
             d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
@@ -95,6 +96,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             return Ok(None);
         };
         device.enabled = d.parse_or("enabled", true)?;
+        device.sidechain = d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid);
         for p in d.all("param") {
             let name = p.req("name")?;
             if let Some(param) = device.params.iter_mut().find(|x| x.name == name) {
@@ -124,6 +126,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     Ok(Some(Device {
         id,
         samples: Vec::new(),
+        sidechain: d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid),
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -797,9 +800,11 @@ mod tests {
         params[0].id = 7;
         params[1].id = 9;
         params[1].value = 0.25;
+        let source = project.tracks[2].id;
         project.tracks[1].devices.push(Device {
             id,
             samples: Vec::new(),
+            sidechain: Some(source),
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,

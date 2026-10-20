@@ -912,26 +912,43 @@ struct SendPtr(*mut c_void);
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 
-fn cpus() -> c_uint {
-    std::thread::available_parallelism().map_or(1, |n| n.get()).min(16) as c_uint
+impl SendPtr {
+    fn get(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+pub fn cpus() -> c_uint {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(2).clamp(1, 16) as c_uint
+}
+
+pub fn background() {
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
 }
 
 unsafe extern "C" fn multi_thread(func: ThreadFunction, count: c_uint, arg: *mut c_void) -> Status {
     let count = count.max(1);
-    if count == 1 {
-        unsafe { func(0, 1, arg) };
-        return OK;
-    }
+    let workers = count.min(cpus()).max(1);
     let shared = SendPtr(arg);
+    let run = |i: c_uint, spawned: bool| {
+        let before = THREAD_INDEX.with(|t| t.replace((i, spawned)));
+        unsafe { func(i, count, shared.get()) };
+        THREAD_INDEX.with(|t| t.set(before));
+    };
     std::thread::scope(|s| {
-        for i in 1..count {
-            let shared = &shared;
+        for w in 1..workers {
+            let run = &run;
             s.spawn(move || {
-                THREAD_INDEX.with(|t| t.set((i, true)));
-                unsafe { func(i, count, shared.0) };
+                for i in (w..count).step_by(workers as usize) {
+                    run(i, true);
+                }
             });
         }
-        unsafe { func(0, count, shared.0) };
+        for i in (0..count).step_by(workers as usize) {
+            run(i, i != 0);
+        }
     });
     OK
 }

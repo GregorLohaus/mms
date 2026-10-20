@@ -497,6 +497,10 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 16)
+}
+
 pub fn grade(src: &[u8], w: usize, h: usize, look: &Look) -> Option<Vec<u8>> {
     if !look.graded() || w == 0 || h == 0 || src.len() < w * h * 4 {
         return None;
@@ -515,7 +519,7 @@ pub fn grade(src: &[u8], w: usize, h: usize, look: &Look) -> Option<Vec<u8>> {
     ];
     let rotate = look.hue.abs() > 0.05;
     let (bright, contrast, sat) = (look.brightness.clamp(-1.0, 1.0), 1.0 + look.contrast.clamp(-1.0, 1.0), look.saturation.max(0.0));
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let threads = threads();
     let rows = h.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         for chunk in out.chunks_mut(rows * w * 4) {
@@ -561,7 +565,7 @@ pub fn composite(canvas: &mut [u8], w: usize, h: usize, src: &[u8], sw: usize, s
         return;
     }
     let plain = look.rotation == 0.0 && (look.scale - 1.0).abs() < 1e-6;
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let threads = threads();
     let rows = (y1 - y0).div_ceil(threads);
     std::thread::scope(|s| {
         for (band, chunk) in canvas[y0 * w * 4..y1 * w * 4].chunks_mut(rows * w * 4).enumerate() {

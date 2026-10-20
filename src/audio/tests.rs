@@ -288,6 +288,53 @@ fn track_effects_process_clip_audio_and_the_instrument_together() {
 }
 
 #[test]
+fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
+    use crate::model::{ClipContent, ClipKind, Note, duck};
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
+    let kick = project.add_track("Kick");
+    let mut beat = project.new_clip(ClipKind::Midi, 0.0, 8.0);
+    if let ClipContent::Midi(m) = &mut beat.content {
+        for b in 0..8 {
+            m.add(Note::new(36, b as f64, 0.25, 1.0));
+        }
+    }
+    let synth = project.new_id();
+    let duck_id = project.new_id();
+    {
+        let t = project.track_mut(kick).unwrap();
+        t.clips.push(beat);
+        t.devices.push(Device::create("Drum Synth", synth).unwrap());
+        t.mute = true;
+    }
+    let mut ducker = Device::create("Ducker", duck_id).unwrap();
+    ducker.sidechain = Some(kick);
+    ducker.params[duck::AMOUNT].value = 1.0;
+    ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
+    project.tracks[0].devices.push(ducker);
+    let (tx, mut probes) = rtrb::RingBuffer::new(8192);
+    rig.renderer.connect_probes(tx);
+    rig.sync(&project, false);
+    let out = capture(&mut rig, 2.2);
+    let mut seen = Vec::new();
+    while let Ok((id, p)) = probes.pop() {
+        assert_eq!(id, duck_id);
+        seen.push(p);
+    }
+    assert!(seen.len() > 1000, "{}", seen.len());
+    assert!(seen.iter().any(|p| p.gain < 0.2) && seen.iter().any(|p| p.key > 0.1));
+    rig.commands.push(Command::Pause).ok();
+    rig.run(0.05);
+    while probes.pop().is_ok() {}
+    rig.run(0.5);
+    assert!(probes.pop().is_err(), "no readings while stopped");
+    let s = |t: f32| (t * SR) as usize;
+    let ducked = rms(&out[s(1.505)..s(1.53)]);
+    let open = rms(&out[s(1.85)..s(1.98)]);
+    assert!(open > 0.3, "pad should recover between kicks: {open}");
+    assert!(ducked < open * 0.35, "pad should duck after the kick: {ducked} vs {open}");
+}
+
+#[test]
 fn video_clip_audio_plays() {
     let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Video);
     let out = capture(&mut rig, 3.0);

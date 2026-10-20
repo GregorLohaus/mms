@@ -386,6 +386,7 @@ pub struct Session {
     pub plugin_error: Option<String>,
     pub meters: HashMap<Uid, [f32; 2]>,
     pub scope: std::collections::VecDeque<[f32; 2]>,
+    pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -427,6 +428,7 @@ impl Default for Session {
             plugin_error: None,
             meters: HashMap::new(),
             scope: std::collections::VecDeque::new(),
+            probes: HashMap::new(),
             midi_activity: (0, None),
         }
     }

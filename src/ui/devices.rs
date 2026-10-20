@@ -35,6 +35,82 @@ pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, c
     param_menu(response, track, target, session);
 }
 
+pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
+    let current = device.sidechain.and_then(|s| sources.iter().find(|(id, _)| *id == s)).map_or("No sidechain".to_string(), |(_, n)| n.clone());
+    egui::ComboBox::from_id_salt(("sidechain", device.id))
+        .selected_text(RichText::new(current).size(10.5))
+        .width(108.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut device.sidechain, None, "No sidechain");
+            for (id, name) in sources {
+                ui.selectable_value(&mut device.sidechain, Some(*id), name);
+            }
+        })
+        .response
+        .on_hover_text("Sidechain source: this track's audio, before its fader, is sent to the device's key input");
+}
+
+pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Color32, live: Option<crate::audio::Probe>, height: f32) {
+    use crate::model::duck;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+    let get = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(0.0, |p| p.denormalize(p.value));
+    let (amount, length, curve, attack) = (get(track, duck::AMOUNT) / 100.0, get(track, duck::LENGTH) / 1000.0, get(track, duck::CURVE) / 100.0, get(track, duck::ATTACK) / 1000.0);
+    let plot = rect.shrink2(vec2(6.0, 5.0));
+    let span = attack + length;
+    let x = |t: f32| plot.left() + (t / span.max(1e-6)) * plot.width();
+    let y = |g: f32| plot.top() + (1.0 - g) * plot.height();
+    let mid = attack + length * 0.5;
+    let depth = pos2(x(attack), y(1.0 - amount));
+    let bend = pos2(x(mid), y(crate::audio::dsp::duck_gain(mid, attack, length, curve, amount)));
+    let key = ui.id().with(("duck_handle", device));
+    if response.drag_started()
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        let pick = if origin.distance(bend) < origin.distance(depth) { 1u8 } else { 0u8 };
+        ui.data_mut(|d| d.insert_temp(key, pick));
+    }
+    if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let level = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
+        let pick = ui.data(|d| d.get_temp::<u8>(key)).unwrap_or(0);
+        let (index, value) = if pick == 0 {
+            (duck::AMOUNT, (1.0 - level) * 100.0)
+        } else {
+            let depth_at = (1.0 - level).clamp(0.01, amount.max(0.02) - 0.01) / amount.max(0.02);
+            let c = (depth_at.max(0.01).ln() / 0.5f32.ln()).log2() / 3.0;
+            (duck::CURVE, c.clamp(-1.0, 1.0) * 100.0)
+        };
+        if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
+            p.value = p.normalize(value);
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, theme::BG);
+    painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0, theme::GRID_BEAT));
+    let points: Vec<egui::Pos2> = (0..=64)
+        .map(|i| {
+            let t = i as f32 / 64.0 * span;
+            pos2(x(t), y(crate::audio::dsp::duck_gain(t, attack, length, curve, amount)))
+        })
+        .collect();
+    for pair in points.windows(2) {
+        painter.add(egui::Shape::convex_polygon(vec![pos2(pair[0].x, plot.top()), pos2(pair[1].x, plot.top()), pair[1], pair[0]], color.gamma_multiply(0.15), Stroke::NONE));
+    }
+    painter.add(egui::Shape::line(points, Stroke::new(1.8, color)));
+    if let Some(p) = live {
+        let gy = y(p.gain);
+        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0, theme::TEXT.gamma_multiply(0.7)));
+        if p.gain < 0.98 {
+            painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::ARM);
+        }
+    }
+    painter.circle_filled(depth, 4.0, color);
+    painter.circle_stroke(bend, 4.0, Stroke::new(1.8, color));
+    painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::TEXT_DIM);
+}
+
 pub fn card_params(device: &Device) -> Vec<usize> {
     if device.plugin.is_none() && device.name == "Polysynth" {
         use crate::model::poly;
@@ -73,40 +149,75 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
 fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session, width: f32) {
     let automated = track.automated_value(target, session.transport.playhead);
     let Some(param) = track.param_mut(target) else { return };
-    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
-    if response.double_clicked() {
-        param.value = param.default;
-        response.mark_changed();
-    } else if response.dragged() {
-        let fine = if crate::keymap::active(ui, crate::keymap::Action::Fine) { 0.1 } else { 1.0 };
-        param.value = (param.value + response.drag_delta().x / width * fine).clamp(0.0, 1.0);
-        response.mark_changed();
-    }
-    if response.hovered() || response.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-    }
+    let options = param.labels.len();
+    let sense = if options >= 2 { Sense::click() } else { Sense::click_and_drag() };
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), sense);
     let shown = automated.unwrap_or(param.value);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, theme::PANEL);
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * shown, rect.bottom())),
-        2.0,
-        accent.gamma_multiply(if automated.is_some() { 0.35 } else { 0.25 }),
-    );
-    painter.text(
-        pos2(rect.left() + 5.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        &param.name,
-        FontId::proportional(10.5),
-        theme::TEXT,
-    );
-    painter.text(
-        pos2(rect.right() - 5.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        param.format(shown),
-        FontId::monospace(10.0),
-        theme::TEXT_DIM,
-    );
+    match options {
+        2 => {
+            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::TEXT);
+            if response.clicked() {
+                param.value = if param.value >= 0.5 { 0.0 } else { 1.0 };
+                response.mark_changed();
+            }
+            let on = shown >= 0.5;
+            let pill = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 12.0));
+            painter.rect_filled(pill, 6.0, if on { accent.gamma_multiply(0.85) } else { theme::GRID_BEAT });
+            let knob = if on { pill.right() - 6.0 } else { pill.left() + 6.0 };
+            painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::TEXT } else { theme::TEXT_DIM });
+            painter.text(pos2(pill.left() - 6.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::TEXT_DIM);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+        }
+        n if n > 2 => {
+            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::TEXT);
+            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}  ▾", param.format(shown)), FontId::monospace(10.0), if response.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+            let current = param.denormalize(param.value).round() as usize;
+            let labels = param.labels.clone();
+            let mut picked = None;
+            egui::Popup::menu(&response).id(response.id.with("choices")).show(|ui| {
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    for (i, label) in labels.iter().enumerate() {
+                        if ui.selectable_label(current == i, label).clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
+            });
+            if let Some(i) = picked
+                && let Some(param) = track.param_mut(target)
+            {
+                param.value = param.normalize(i as f32);
+                response.mark_changed();
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+        }
+        _ => {
+            if response.double_clicked() {
+                param.value = param.default;
+                response.mark_changed();
+            } else if response.dragged() {
+                let fine = if crate::keymap::active(ui, crate::keymap::Action::Fine) { 0.1 } else { 1.0 };
+                param.value = (param.value + response.drag_delta().x / width * fine).clamp(0.0, 1.0);
+                response.mark_changed();
+            }
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            painter.rect_filled(
+                Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * shown, rect.bottom())),
+                2.0,
+                accent.gamma_multiply(if automated.is_some() { 0.35 } else { 0.25 }),
+            );
+            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::TEXT);
+            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::TEXT_DIM);
+        }
+    }
     param_menu(response, track, target, session);
 }
 
@@ -235,6 +346,9 @@ fn card_width(device: &Device, card_h: f32) -> f32 {
     if device.plugin.is_some() {
         return 280.0;
     }
+    if device.name == "Ducker" {
+        return 310.0;
+    }
     let rows = ((card_h - HEAD_H) / KNOB_H).floor().max(1.0) as usize;
     let cols = card_params(device).len().div_ceil(rows).max(1);
     (cols as f32 * KNOB_W + 18.0).max(150.0)
@@ -307,6 +421,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         return;
     };
     let mut action = None;
+    let sources: Vec<(Uid, String)> = project.tracks.iter().filter(|t| t.id != track_id).map(|t| (t.id, t.name.clone())).collect();
     {
         let Some(track) = project.track_mut(track_id) else { return };
         let area = ui.available_rect_before_wrap();
@@ -409,6 +524,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             }
                                         });
                                     });
+                                    ui.horizontal(|ui| {
+                                        if matches!(kind, DeviceKind::AudioFx | DeviceKind::Instrument) {
+                                            sidechain_picker(ui, &mut track.devices[index], &sources);
+                                        }
+                                    });
                                     let installed = track.devices[index]
                                         .plugin
                                         .as_ref()
@@ -423,6 +543,30 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         ui.label(RichText::new(error).color(theme::ARM).size(11.0));
                                     }
                                     plugin_body(&mut ui, track, index, accent, session);
+                                }
+                                None if name == "Ducker" => {
+                                    ui.horizontal(|ui| {
+                                        widgets::section_label(ui, kind.label());
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let open = session.synth_editors.contains(&id);
+                                            if ui.selectable_label(open, "Editor").on_hover_text("Live view of the sidechain and the ducked result").clicked() {
+                                                if open {
+                                                    session.synth_editors.remove(&id);
+                                                } else {
+                                                    session.synth_editors.insert(id);
+                                                }
+                                            }
+                                            sidechain_picker(ui, &mut track.devices[index], &sources);
+                                        });
+                                    });
+                                    let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
+                                    duck_graph(&mut ui, track, id, accent, live, 48.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                                        for param in params {
+                                            param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
+                                        }
+                                    });
                                 }
                                 None => {
                                     ui.horizontal(|ui| {

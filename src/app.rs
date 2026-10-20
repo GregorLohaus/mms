@@ -745,6 +745,7 @@ impl App {
         self.audio.decay_meters((-dt * 6.0).exp());
         self.session.meters.clone_from(&self.audio.meters);
         self.audio.take_scope(&mut self.session.scope, 2048);
+        self.audio.take_probes(&mut self.session.probes, 2048);
         if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
             ctx.request_repaint();
         }

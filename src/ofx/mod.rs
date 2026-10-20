@@ -533,6 +533,7 @@ fn worker() -> Sender<Job> {
             std::thread::Builder::new()
                 .name("ofx".into())
                 .spawn(move || {
+                    host::background();
                     let mut worker = Worker::default();
                     let mut pending: Vec<Job> = Vec::new();
                     while let Ok(job) = rx.recv() {
@@ -655,6 +656,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
     let description = describe(&info.path, &info.id)?;
     Ok(Device {
         samples: Vec::new(),
+        sidechain: None,
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,
@@ -751,7 +753,12 @@ impl Rack {
             h.finish() & (u64::MAX >> 1)
         };
         let out = self.outputs.entry(frame.track).or_insert(Output { requested: None, shown: None, since: None, busy: false, texture: None, error: None });
-        if out.requested != Some(key) && !out.busy {
+        let gap = Duration::from_millis(42);
+        let waited = out.since.map_or(gap, |t| t.elapsed());
+        if out.requested != Some(key) && !out.busy && waited < gap {
+            ctx.request_repaint_after(gap - waited);
+        }
+        if out.requested != Some(key) && !out.busy && waited >= gap {
             out.requested = Some(key);
             out.busy = true;
             out.since = Some(std::time::Instant::now());

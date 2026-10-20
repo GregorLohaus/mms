@@ -73,6 +73,7 @@ show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
 bounce
+probes-offline [seconds]
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
@@ -573,6 +574,27 @@ impl App {
                     p.value = p.normalize(v);
                 }
                 ok("")
+            }
+            "probes-offline" => {
+                let seconds: f32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2.5);
+                let (snapshot, _instances) = crate::audio::offline::prepare(&self.project, 48000.0, &mut self.audio.plugins, &mut self.video);
+                let mut engine = crate::audio::offline::Offline::new(snapshot, 48000.0, self.session.transport.playhead);
+                let (tx, mut rx) = rtrb::RingBuffer::new(1 << 16);
+                engine.connect_probes(tx);
+                let mut block = vec![0f32; 1024 * 2];
+                for _ in 0..(seconds * 48000.0 / 1024.0) as usize {
+                    engine.render(&mut block);
+                }
+                self.session.probes.clear();
+                while let Ok((id, p)) = rx.pop() {
+                    self.session.probes.entry(id).or_default().push_back(p);
+                }
+                for h in self.session.probes.values_mut() {
+                    while h.len() > 2048 {
+                        h.pop_front();
+                    }
+                }
+                ok(self.session.probes.len().to_string())
             }
             "bounce" => {
                 self.session.bounce_request = true;

@@ -37,7 +37,7 @@ fn render(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f32, not
             _ => Vec::new(),
         };
         block.clear();
-        processor.process(&ctx, &notes, values, &mut block);
+        processor.process(&ctx, &notes, values, &mut block, None);
         for s in 0..SLICE {
             assert!(block.l[s].is_finite() && block.r[s].is_finite());
             peak = peak.max(block.l[s].abs()).max(block.r[s].abs());
@@ -248,7 +248,7 @@ fn render_events(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f
     for i in 0..(seconds * SR / SLICE as f32) as usize {
         let ctx = Context { sample_rate: SR, beat: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing, frame: (i * SLICE) as u64, scale: 0, swing: 0.0 };
         block.clear();
-        processor.process(&ctx, if i == 0 { notes } else { &[] }, values, &mut block);
+        processor.process(&ctx, if i == 0 { notes } else { &[] }, values, &mut block, None);
         for s in 0..SLICE {
             peak = peak.max(block.l[s].abs()).max(block.r[s].abs());
         }

@@ -7,7 +7,7 @@ mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Take, PictureMode, StretchMode, WarpMarker, fresh_note_id, split_note, warp_beat, warp_source};
-pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, kick, poly, quantize_grid};
+pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, duck, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
@@ -769,6 +769,10 @@ impl Project {
         }
         device(&mut p, drums, "Compressor", &[(0, -14.0), (1, 3.0), (4, 2.0)]);
         device(&mut p, synths, "EQ", &[(0, -2.0), (2, 1.5)]);
+        let pump = device(&mut p, synths, "Ducker", &[(duck::AMOUNT, 45.0), (duck::LENGTH, 210.0), (duck::CURVE, 30.0), (duck::THRESHOLD, -24.0)]);
+        if let Some(d) = p.track_mut(synths).and_then(|t| t.devices.iter_mut().find(|d| d.id == pump)) {
+            d.sidechain = Some(kick);
+        }
         let master = p.master.id;
         device(&mut p, master, "Compressor", &[(0, -8.0), (1, 2.0), (2, 20.0)]);
 

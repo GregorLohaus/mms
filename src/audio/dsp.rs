@@ -105,6 +105,12 @@ pub trait Instrument: Send {
 
 pub trait Effect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block);
+    fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
+        self.process(ctx, params, buf);
+    }
+    fn probe(&self) -> Option<super::Probe> {
+        None
+    }
 }
 
 pub trait NoteEffect: Send {
@@ -119,7 +125,7 @@ pub trait NoteEffect: Send {
 }
 
 pub trait PluginProcessor: Send {
-    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block);
+    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block, key: Option<&Block>);
     fn release_all(&mut self);
     fn stop(&mut self);
     fn midi(&mut self, _message: [u8; 3]) {}
@@ -146,6 +152,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Key Filter" => Processor::NoteEffect(Box::new(KeyFilter::default())),
         "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate))),
         "Compressor" => Processor::Effect(Box::new(Compressor::new())),
+        "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
         _ => return None,
@@ -710,6 +717,83 @@ impl Effect for Eq {
             buf.l[i] = l * out;
             buf.r[i] = r * out;
         }
+    }
+}
+
+pub fn duck_gain(t: f32, attack: f32, length: f32, curve: f32, amount: f32) -> f32 {
+    let depth = if t < attack {
+        t / attack.max(1e-6)
+    } else {
+        let x = ((t - attack) / length.max(1e-6)).min(1.0);
+        (1.0 - x).powf(2f32.powf(curve.clamp(-1.0, 1.0) * 3.0))
+    };
+    1.0 - amount.clamp(0.0, 1.0) * depth
+}
+
+#[derive(Default)]
+pub struct Ducker {
+    fast: f32,
+    slow: f32,
+    latched: bool,
+    t: Option<f32>,
+    gain: f32,
+    last: Option<super::Probe>,
+}
+
+impl Effect for Ducker {
+    fn process(&mut self, _ctx: &Context, _params: &[f32], _buf: &mut Block) {}
+
+    fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>) {
+        let Some(key) = key else {
+            self.last = None;
+            return;
+        };
+        let mut probe = super::Probe { gain: 1.0, ..Default::default() };
+        let amount = param(params, crate::model::duck::AMOUNT, 80.0) / 100.0;
+        let length = param(params, crate::model::duck::LENGTH, 220.0) / 1000.0;
+        let curve = param(params, crate::model::duck::CURVE, 40.0) / 100.0;
+        let attack = param(params, crate::model::duck::ATTACK, 2.0) / 1000.0;
+        let threshold = 10f32.powf(param(params, crate::model::duck::THRESHOLD, -30.0) / 20.0);
+        let dt = 1.0 / ctx.sample_rate;
+        let release = (-dt / 0.005).exp();
+        let follow = 1.0 - (-dt / 0.06).exp();
+        for i in 0..ctx.len {
+            let peak = key.l[i].abs().max(key.r[i].abs());
+            self.fast = if peak > self.fast { peak } else { self.fast * release };
+            self.slow += (self.fast - self.slow) * follow;
+            if !self.latched && self.fast >= threshold && self.fast > self.slow * 2.0 + 1e-5 {
+                self.latched = true;
+                self.t = Some(0.0);
+            } else if self.latched && self.fast < self.slow * 1.3 {
+                self.latched = false;
+            }
+            let target = match &mut self.t {
+                Some(t) => {
+                    let g = duck_gain(*t, attack, length, curve, amount);
+                    *t += dt;
+                    if *t > attack + length {
+                        self.t = None;
+                    }
+                    g
+                }
+                None => 1.0,
+            };
+            if self.gain == 0.0 && self.t.is_none() {
+                self.gain = 1.0;
+            }
+            self.gain += (target - self.gain) * 0.25;
+            probe.key = probe.key.max(peak);
+            probe.input = probe.input.max(buf.l[i].abs().max(buf.r[i].abs()));
+            buf.l[i] *= self.gain;
+            buf.r[i] *= self.gain;
+            probe.output = probe.output.max(buf.l[i].abs().max(buf.r[i].abs()));
+            probe.gain = probe.gain.min(self.gain);
+        }
+        self.last = Some(probe);
+    }
+
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
     }
 }
 

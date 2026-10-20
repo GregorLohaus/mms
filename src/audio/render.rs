@@ -56,6 +56,7 @@ pub struct Renderer {
     wrap_from: Option<f64>,
     live: Option<Live>,
     scope: Option<Producer<[f32; 2]>>,
+    probes: Option<Producer<(Uid, super::Probe)>>,
     click: Click,
 }
 
@@ -186,7 +187,7 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context) {
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => fx.process(ctx, &slot.values, &mut state.block),
-            Some(Processor::Plugin(plugin)) => plugin.process(ctx, &[], &slot.values, &mut state.block),
+            Some(Processor::Plugin(plugin)) => plugin.process(ctx, &[], &slot.values, &mut state.block, None),
             _ => {}
         }
     }
@@ -225,12 +226,17 @@ impl Renderer {
             wrap_from: None,
             live: None,
             scope: None,
+            probes: None,
             click: Click { t: 1.0, freq: 1000.0, active: false },
         }
     }
 
     pub fn connect_scope(&mut self, scope: Producer<[f32; 2]>) {
         self.scope = Some(scope);
+    }
+
+    pub fn connect_probes(&mut self, probes: Producer<(Uid, super::Probe)>) {
+        self.probes = Some(probes);
     }
 
     pub fn connect_live(&mut self, events: Consumer<LiveEvent>, played: Producer<Played>, target: Option<Uid>) {
@@ -451,6 +457,12 @@ impl Renderer {
         }
         let order = std::mem::take(&mut self.snapshot.order);
         for &ti in &order {
+            for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
+                if let Some(src) = self.snapshot.tracks[ti].devices[j].sidechain {
+                    let key = self.snapshot.tracks.get(src).map(|t| t.state.out.clone()).unwrap_or_default();
+                    self.snapshot.tracks[ti].devices[j].key = key;
+                }
+            }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
             update_values(track, ctx.beat);
             if track.group {
@@ -557,25 +569,33 @@ impl Renderer {
                         }
                         inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
                     }
-                    Some(Processor::Effect(fx)) => fx.process(&ctx, &slot.values, &mut state.block),
+                    Some(Processor::Effect(fx)) => {
+                        fx.process_keyed(&ctx, &slot.values, &mut state.block, slot.sidechain.map(|_| &slot.key));
+                        if playing
+                            && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
+                        {
+                            let _ = tx.push((slot.id, p));
+                        }
+                    }
                     Some(Processor::Plugin(plugin)) => {
                         for message in controls {
                             plugin.midi(*message);
                         }
                         if slot.instrument {
                             let mut synth = Block::default();
-                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut synth);
+                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut synth, slot.sidechain.map(|_| &slot.key));
                             for i in 0..len {
                                 state.block.l[i] += synth.l[i];
                                 state.block.r[i] += synth.r[i];
                             }
                         } else {
-                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut state.block)
+                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut state.block, slot.sidechain.map(|_| &slot.key))
                         }
                     }
                     _ => {}
                 }
             }
+            track.state.out = track.state.block.clone();
             fader(track, &ctx);
             let dest = track.dest.filter(|d| *d != ti);
             let out = track.state.block.clone();

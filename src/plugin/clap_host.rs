@@ -1045,7 +1045,7 @@ impl ClapProcessor {
 }
 
 impl PluginProcessor for ClapProcessor {
-    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block) {
+    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block, key: Option<&Block>) {
         AUDIO_THREAD.with(|a| a.set(true));
         let plugin = self.inner.plugin;
         if !self.started {
@@ -1142,7 +1142,7 @@ impl PluginProcessor for ClapProcessor {
             });
         }
 
-        super::fill_inputs(&mut self.inputs, buf, ctx.len);
+        super::fill_inputs(&mut self.inputs, buf, key, ctx.len);
 
         self.out.events.clear();
         let in_events = self.queue.list();

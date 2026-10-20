@@ -197,6 +197,15 @@ pub struct Device {
     pub params: Vec<Param>,
     pub plugin: Option<PluginRef>,
     pub samples: Vec<Option<super::MediaRef>>,
+    pub sidechain: Option<super::Uid>,
+}
+
+pub mod duck {
+    pub const AMOUNT: usize = 0;
+    pub const LENGTH: usize = 1;
+    pub const CURVE: usize = 2;
+    pub const ATTACK: usize = 3;
+    pub const THRESHOLD: usize = 4;
 }
 
 pub mod kick {
@@ -274,7 +283,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Delay", "Reverb"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Ducker", "Delay", "Reverb"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur"],
         }
     }
@@ -335,6 +344,16 @@ impl Device {
                     Param::new("Makeup", 0.0, 24.0, 0.0, "dB"),
                 ],
             ),
+            "Ducker" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::new("Amount", 0.0, 100.0, 80.0, "%"),
+                    Param::with_curve("Length", 20.0, 2000.0, 220.0, "ms", Curve::Square),
+                    Param::new("Curve", -100.0, 100.0, 40.0, "%"),
+                    Param::with_curve("Attack", 0.0, 50.0, 2.0, "ms", Curve::Square),
+                    Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
+                ],
+            ),
             "Delay" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -383,6 +402,7 @@ impl Device {
             kind,
             enabled: true,
             samples: if name == "Polysynth" { vec![None; poly::OSC_COUNT] } else { Vec::new() },
+            sidechain: None,
             params,
             plugin: None,
         })

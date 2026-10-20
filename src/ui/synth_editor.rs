@@ -224,7 +224,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && matches!(device.name.as_str(), "Polysynth" | "Kick Synth")
+    device.plugin.is_none() && matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Ducker")
 }
 
 fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
@@ -298,6 +298,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         };
         let mut keep = true;
         let title = format!("{name} · {}", project.tracks[index].name);
+        let sources: Vec<(Uid, String)> = project.tracks.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, t)| (t.id, t.name.clone())).collect();
         egui::Window::new(title)
             .id(egui::Id::new(("synth_editor", device)))
             .open(&mut keep)
@@ -308,6 +309,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 let track = &mut project.tracks[index];
                 match name.as_str() {
                     "Kick Synth" => super::kick_editor::body(ui, track, device, session),
+                    "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
                     _ => polysynth_body(ui, track, device, session, media),
                 }
             });

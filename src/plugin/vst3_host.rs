@@ -843,8 +843,8 @@ impl Instance for Vst3Instance {
                 c.getBusInfo(kAudio as MediaType, kOutput as BusDirection, i as int32, &mut info);
                 *ch = info.channelCount.max(0) as u32;
             }
-            if !self.inputs.is_empty() {
-                c.activateBus(kAudio as MediaType, kInput as BusDirection, 0, 1);
+            for bus in 0..self.inputs.len() {
+                c.activateBus(kAudio as MediaType, kInput as BusDirection, bus as int32, 1);
             }
             if !self.outputs.is_empty() {
                 c.activateBus(kAudio as MediaType, kOutput as BusDirection, 0, 1);
@@ -1132,7 +1132,7 @@ impl Vst3Processor {
 }
 
 impl PluginProcessor for Vst3Processor {
-    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block) {
+    fn process(&mut self, ctx: &Context, notes: &[NoteOn], params: &[f32], buf: &mut Block, key: Option<&Block>) {
         let processor = &self.inner.processor;
         if !self.started {
             unsafe { processor.setProcessing(1) };
@@ -1191,7 +1191,7 @@ impl PluginProcessor for Vst3Processor {
         }
         self.out_changes.clear();
 
-        super::fill_inputs(&mut self.inputs, buf, ctx.len);
+        super::fill_inputs(&mut self.inputs, buf, key, ctx.len);
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.state = (kTempoValid | kProjectTimeMusicValid | kTimeSigValid) as uint32
             | if ctx.playing { kPlaying as uint32 } else { 0 };

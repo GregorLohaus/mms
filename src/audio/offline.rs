@@ -28,6 +28,10 @@ impl Offline {
         Self { renderer, _commands: commands, garbage, meters }
     }
 
+    pub fn connect_probes(&mut self, probes: rtrb::Producer<(crate::model::Uid, super::Probe)>) {
+        self.renderer.connect_probes(probes);
+    }
+
     pub fn render(&mut self, out: &mut [f32]) {
         self.renderer.process(out);
         while self.garbage.pop().is_ok() {}

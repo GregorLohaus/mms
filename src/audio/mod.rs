@@ -90,6 +90,14 @@ pub struct Meter {
     pub peak: [f32; 2],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Probe {
+    pub key: f32,
+    pub input: f32,
+    pub output: f32,
+    pub gain: f32,
+}
+
 #[derive(Default)]
 pub struct Shared {
     playhead: AtomicU64,
@@ -160,6 +168,7 @@ struct Running {
     meters: rtrb::Consumer<Meter>,
     played: rtrb::Consumer<Played>,
     scope: rtrb::Consumer<[f32; 2]>,
+    probes: rtrb::Consumer<(Uid, Probe)>,
     sample_rate: f32,
 }
 
@@ -307,6 +316,8 @@ impl AudioEngine {
         renderer.connect_live(live_rx, played_tx, self.target);
         let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_scope(scope_tx);
+        let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
+        renderer.connect_probes(probes_tx);
         let stream = match format {
             SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
             SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
@@ -335,6 +346,7 @@ impl AudioEngine {
             meters: meters_rx,
             played: played_rx,
             scope: scope_rx,
+            probes: probes_rx,
             sample_rate: config.sample_rate as f32,
         });
         if let Ok(mut slot) = self.live.0.lock() {
@@ -453,6 +465,19 @@ impl AudioEngine {
         }
         while out.len() > keep {
             out.pop_front();
+        }
+    }
+
+    pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, keep: usize) {
+        if let Some(running) = &mut self.running {
+            while let Ok((id, p)) = running.probes.pop() {
+                out.entry(id).or_default().push_back(p);
+            }
+        }
+        for history in out.values_mut() {
+            while history.len() > keep {
+                history.pop_front();
+            }
         }
     }
 

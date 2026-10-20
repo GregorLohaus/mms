@@ -41,6 +41,7 @@ pub struct App {
     control: Option<Server>,
     screenshots: Vec<(PathBuf, std::sync::mpsc::Sender<String>)>,
     input_queue: std::collections::VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
+    withheld: Vec<egui::Event>,
     input_replies: Vec<std::sync::mpsc::Sender<String>>,
     path: Option<PathBuf>,
     saved: Project,
@@ -100,6 +101,7 @@ impl App {
                 .ok(),
             screenshots: Vec::new(),
             input_queue: Default::default(),
+            withheld: Vec::new(),
             input_replies: Vec::new(),
             path: None,
             pending: None,
@@ -805,15 +807,25 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if let Some((modifiers, events)) = self.input_queue.pop_front() {
             raw_input.modifiers = modifiers;
             raw_input.events.extend(events);
+        }
+        let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        if !typing {
+            let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
+            raw_input.events = rest;
+            self.withheld = tab;
         }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve_control(ctx);
+        let withheld = std::mem::take(&mut self.withheld);
+        if !withheld.is_empty() {
+            ctx.input_mut(|i| i.events.extend(withheld));
+        }
         crate::keymap::process_capture(ctx);
         let zoom = crate::keymap::modifiers(Action::Zoom);
         if ctx.options(|o| o.input_options.zoom_modifier) != zoom {

@@ -148,13 +148,15 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
     if look.opacity <= 0.001 {
         return;
     }
-    let local = media.source_of(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
+    let content = clip.content_at(beat - clip.start);
+    let local = media.source_of(content, 60.0 / project.tempo).max(0.0);
+    let reversed = video.live() && media.reversed_at(content);
     let frame = media.path.as_deref().and_then(|p| match media.picture {
         PictureMode::Flow => match video.flow(p) {
-            Flow::Ready(flow) => video.frame(ui.ctx(), &flow, local).or_else(|| video.frame(ui.ctx(), p, local)),
-            _ => video.frame(ui.ctx(), p, local),
+            Flow::Ready(flow) => video.frame_toward(ui.ctx(), &flow, local, reversed).or_else(|| video.frame_toward(ui.ctx(), p, local, reversed)),
+            _ => video.frame_toward(ui.ctx(), p, local, reversed),
         },
-        _ => video.frame(ui.ctx(), p, local),
+        _ => video.frame_toward(ui.ctx(), p, local, reversed),
     });
     let stages = ofx_stages(track, beat);
     match frame {
@@ -349,6 +351,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     }
     match info {
         Some(i) if i.has_video => {
+            media.set_live(preview.playing());
             if let Some(frame) = media.frame(ui.ctx(), &path, now) {
                 let (texture, aspect) = (frame.nearest(), frame.aspect);
                 let fit = if aspect >= canvas.aspect_ratio() {
@@ -429,6 +432,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     let playhead = session.transport.playhead;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    media.set_live(session.transport.playing);
     composite(ui, rect, project, playhead, None, media);
     ui.add_space(4.0);
     let seconds = project.beats_to_seconds(playhead);

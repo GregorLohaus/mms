@@ -201,6 +201,10 @@ impl Stream {
     }
 
     fn pull(&mut self, time: f64) -> Vec<(f64, Vec<u8>)> {
+        self.pull_keeping(time, 2)
+    }
+
+    fn pull_keeping(&mut self, time: f64, keep: usize) -> Vec<(f64, Vec<u8>)> {
         let mut latest: Vec<(f64, Vec<u8>)> = Vec::new();
         loop {
             let next = self.start + self.received as f64 / self.fps;
@@ -212,7 +216,7 @@ impl Stream {
                     self.received += 1;
                     self.current = Some(next);
                     latest.push((next, buf));
-                    if latest.len() > 2 {
+                    if latest.len() > keep {
                         latest.remove(0);
                     }
                 }
@@ -235,21 +239,126 @@ impl Drop for Stream {
 }
 
 const MAX_STREAMS: usize = 4;
+const REVERSE_WINDOW: f64 = 1.0;
+
+type Decoded = (f64, Arc<Vec<u8>>);
+
+struct Screen {
+    older: TextureHandle,
+    newer: TextureHandle,
+    times: (f64, f64),
+}
 
 struct Decoder {
+    id: usize,
     stream: Stream,
-    older: Option<(TextureHandle, f64, Arc<Vec<u8>>)>,
-    newer: Option<(TextureHandle, f64, Arc<Vec<u8>>)>,
+    frames: std::collections::VecDeque<Decoded>,
+    reverse_end: Option<f64>,
+    screen: Option<Screen>,
     used: Instant,
 }
 
 impl Decoder {
+    fn lowest(&self) -> f64 {
+        match self.reverse_end {
+            Some(_) => self.stream.start,
+            None => self.frames.front().map_or(self.stream.start, |f| f.0),
+        }
+    }
+
+    fn covers(&self, time: f64) -> bool {
+        self.reverse_end.is_some_and(|end| time >= self.stream.start - 1e-6 && time < end + 1.0 / self.stream.fps - 1e-6)
+    }
+
     fn accepts(&self, time: f64) -> bool {
+        if self.reverse_end.is_some() {
+            return false;
+        }
         let s = &self.stream;
         let fps = s.fps;
         let current = s.current.unwrap_or(s.start);
-        let oldest = self.older.as_ref().map_or(current, |o| o.1);
+        let oldest = self.frames.front().map_or(current, |f| f.0);
         time >= s.start - 1e-6 && time + 0.5 / fps >= oldest && time <= current + 1.5 && !(s.ended && time > current + 1.0 / fps)
+    }
+
+    fn reached(&self, time: f64) -> bool {
+        let target = self.reverse_end.map_or(time, |end| time.min(end));
+        self.stream.ended || self.stream.current.is_some_and(|c| c >= target - 0.5 / self.stream.fps)
+    }
+
+    fn show(&mut self, ctx: &egui::Context, path: &Path, info: &Info, time: f64, older: Decoded, newer: Decoded) -> Frame {
+        let (w, h) = info.decode_size();
+        let image = |p: &Arc<Vec<u8>>| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], p);
+        let times = (older.0, newer.0);
+        match &mut self.screen {
+            Some(screen) => {
+                if (screen.times.0 - times.0).abs() > 1e-9 {
+                    screen.older.set(image(&older.1), TextureOptions::LINEAR);
+                }
+                if (screen.times.1 - times.1).abs() > 1e-9 {
+                    screen.newer.set(image(&newer.1), TextureOptions::LINEAR);
+                }
+                screen.times = times;
+            }
+            None => {
+                let name = |k: u8| format!("video:{}:{}:{k}", path.display(), self.id);
+                self.screen = Some(Screen {
+                    older: ctx.load_texture(name(0), image(&older.1), TextureOptions::LINEAR),
+                    newer: ctx.load_texture(name(1), image(&newer.1), TextureOptions::LINEAR),
+                    times,
+                });
+            }
+        }
+        let screen = self.screen.as_ref().expect("screen was just set");
+        let mix = if newer.0 > older.0 + 1e-9 { ((time - older.0) / (newer.0 - older.0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        Frame {
+            older: screen.older.id(),
+            newer: screen.newer.id(),
+            mix,
+            aspect: info.aspect(),
+            pixels: if mix >= 0.5 { newer.1 } else { older.1 },
+            size: [w as usize, h as usize],
+            fps: info.fps,
+        }
+    }
+
+    fn fill(&mut self) {
+        if let Some(end) = self.reverse_end {
+            for (t, buf) in self.stream.pull_keeping(end, usize::MAX) {
+                self.frames.push_back((t, Arc::new(buf)));
+            }
+        }
+    }
+
+    fn frame(&mut self, ctx: &egui::Context, path: &Path, info: &Info, time: f64, live: bool, now: Instant) -> Option<Frame> {
+        self.used = now;
+        let fps = info.fps;
+        match self.reverse_end {
+            Some(_) => {
+                self.fill();
+                if !self.reached(time) {
+                    return None;
+                }
+                let lo = self.frames.iter().rposition(|f| f.0 <= time + 1e-6)?;
+                let older = self.frames[lo].clone();
+                let newer = self.frames.get(lo + 1).filter(|f| f.0 <= time + 1.0 / fps + 1e-6).cloned().unwrap_or_else(|| older.clone());
+                Some(self.show(ctx, path, info, time, older, newer))
+            }
+            None => {
+                for (t, buf) in self.stream.pull(time) {
+                    self.frames.push_back((t, Arc::new(buf)));
+                    while self.frames.len() > 2 {
+                        self.frames.pop_front();
+                    }
+                }
+                if !live && !self.reached(time) {
+                    return None;
+                }
+                let newer = self.frames.back()?.clone();
+                let older = self.frames.iter().rev().nth(1).cloned().unwrap_or_else(|| newer.clone());
+                Some(self.show(ctx, path, info, time, older, newer))
+            }
+        }
     }
 }
 
@@ -354,6 +463,8 @@ struct Source {
     info: Option<Result<Info, String>>,
     probe: Option<Receiver<Result<Info, String>>>,
     decoders: Vec<Decoder>,
+    spawned: usize,
+    last: Option<(Frame, TextureHandle, TextureHandle)>,
     thumbs: Option<Thumbs>,
     thumb_rx: Option<Receiver<(f64, Vec<ColorImage>)>>,
     peaks: Option<Option<std::sync::Arc<Peaks>>>,
@@ -381,6 +492,7 @@ pub struct MediaCache {
     generation: u64,
     flows: HashMap<PathBuf, Result<Result<PathBuf, String>, FlowJob>>,
     pub ofx: crate::ofx::Rack,
+    live: bool,
 }
 
 fn extract_thumbs(path: PathBuf, info: Info) -> (f64, Vec<ColorImage>) {
@@ -429,6 +541,7 @@ impl MediaCache {
             rate: 48000,
             generation: 0,
             flows: HashMap::new(),
+            live: false,
         }
     }
 
@@ -445,6 +558,8 @@ impl MediaCache {
                 info: None,
                 probe: Some(rx),
                 decoders: Vec::new(),
+                spawned: 0,
+                last: None,
                 thumbs: None,
                 thumb_rx: None,
                 peaks: None,
@@ -517,8 +632,21 @@ impl MediaCache {
         Flow::Rendering(0.0)
     }
 
+    pub fn set_live(&mut self, live: bool) {
+        self.live = live;
+    }
+
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
     pub fn frame(&mut self, ctx: &egui::Context, path: &Path, time: f64) -> Option<Frame> {
+        self.frame_toward(ctx, path, time, false)
+    }
+
+    pub fn frame_toward(&mut self, ctx: &egui::Context, path: &Path, time: f64, reversed: bool) -> Option<Frame> {
         let waker = self.waker.clone();
+        let live = self.live;
         let source = self.source(path);
         let info = source.info.clone()?.ok()?;
         if !info.has_video {
@@ -527,60 +655,63 @@ impl MediaCache {
         let fps = info.fps;
         let time = time.clamp(0.0, (info.duration - 1.0 / fps).max(0.0));
         let now = Instant::now();
-        let index = match source.decoders.iter().position(|d| d.accepts(time)) {
+        let align = |t: f64| ((t * fps) + 1e-6).floor() / fps;
+        let found = source.decoders.iter().position(|d| d.covers(time)).or_else(|| if reversed { None } else { source.decoders.iter().position(|d| d.accepts(time)) });
+        let index = match found {
             Some(i) => i,
             None => {
-                let aligned = ((time * fps) + 1e-6).floor() / fps;
-                let stream = Stream::spawn(path, &info, aligned, waker)?;
-                let decoder = Decoder {
-                    stream,
-                    older: None,
-                    newer: None,
-                    used: now,
-                };
-                if source.decoders.len() < MAX_STREAMS {
-                    source.decoders.push(decoder);
-                    source.decoders.len() - 1
+                let backwards = reversed || source.decoders.iter().any(|d| {
+                    let lo = d.lowest();
+                    time < lo - 0.5 / fps && lo - time < REVERSE_WINDOW + 0.5
+                });
+                if backwards {
+                    let end = align(time);
+                    Self::add_decoder(source, path, &info, align((end - REVERSE_WINDOW).max(0.0)), Some(end), now, waker.clone())?
                 } else {
-                    let (i, _) = source.decoders.iter().enumerate().min_by_key(|(_, d)| d.used)?;
-                    let older = source.decoders[i].older.take();
-                    let newer = source.decoders[i].newer.take();
-                    source.decoders[i] = Decoder { older, newer, ..decoder };
-                    i
+                    Self::add_decoder(source, path, &info, align(time), None, now, waker.clone())?
                 }
             }
         };
-        let decoder = &mut source.decoders[index];
-        decoder.used = now;
-        let (w, h) = info.decode_size();
-        for (t, buf) in decoder.stream.pull(time) {
-            let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &buf);
-            let buf = Arc::new(buf);
-            std::mem::swap(&mut decoder.older, &mut decoder.newer);
-            match &mut decoder.newer {
-                Some((texture, at, pixels)) => {
-                    texture.set(image, TextureOptions::LINEAR);
-                    *at = t;
-                    *pixels = buf;
-                }
-                None => {
-                    let name = format!("video:{}:{index}:{}", path.display(), decoder.older.is_some() as u8);
-                    decoder.newer = Some((ctx.load_texture(name, image, TextureOptions::LINEAR), t, buf));
-                }
+        let shown = source.decoders[index].frame(ctx, path, &info, time, live, now);
+        for d in source.decoders.iter_mut() {
+            d.fill();
+        }
+        if source.decoders[index].reverse_end.is_some() {
+            let start = source.decoders[index].stream.start;
+            let end = start - 1.0 / fps;
+            if start > 1e-6 && !source.decoders.iter().any(|d| d.covers(end)) {
+                Self::add_decoder(source, path, &info, align((end - REVERSE_WINDOW).max(0.0)), Some(end), now - Duration::from_millis(1), waker);
             }
         }
-        let (newer, tn, newer_pixels) = decoder.newer.as_ref().map(|(t, at, p)| (t.id(), *at, p.clone()))?;
-        let (older, to, older_pixels) = decoder.older.as_ref().map_or((newer, tn, newer_pixels.clone()), |(t, at, p)| (t.id(), *at, p.clone()));
-        let mix = if tn > to + 1e-9 { ((time - to) / (tn - to)).clamp(0.0, 1.0) as f32 } else { 1.0 };
-        Some(Frame {
-            older,
-            newer,
-            mix,
-            aspect: info.aspect(),
-            pixels: if mix >= 0.5 { newer_pixels } else { older_pixels },
-            size: [w as usize, h as usize],
-            fps,
-        })
+        match shown {
+            Some(frame) => {
+                if let Some(screen) = &source.decoders[index].screen {
+                    source.last = Some((frame.clone(), screen.older.clone(), screen.newer.clone()));
+                }
+                Some(frame)
+            }
+            None => source.last.as_ref().map(|l| l.0.clone()),
+        }
+    }
+
+    fn add_decoder(source: &mut Source, path: &Path, info: &Info, start: f64, reverse_end: Option<f64>, now: Instant, waker: Waker) -> Option<usize> {
+        let stream = Stream::spawn(path, info, start, waker)?;
+        source.spawned += 1;
+        let decoder = Decoder {
+            id: source.spawned,
+            stream,
+            frames: std::collections::VecDeque::new(),
+            reverse_end,
+            screen: None,
+            used: now,
+        };
+        if source.decoders.len() < MAX_STREAMS {
+            source.decoders.push(decoder);
+            return Some(source.decoders.len() - 1);
+        }
+        let (i, _) = source.decoders.iter().enumerate().min_by_key(|(_, d)| d.used)?;
+        source.decoders[i] = decoder;
+        Some(i)
     }
 
     pub fn thumbnails(&mut self, ctx: &egui::Context, path: &Path) -> Option<(Vec<TextureId>, f64, f32)> {
@@ -852,6 +983,106 @@ mod tests {
         let exact = wait(|| cache.frame(&ctx, &path, 0.3));
         assert!(exact.mix > 0.95, "mix {}", exact.mix);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn stepping_backwards_plays_the_right_frames_from_a_few_streams() {
+        let dir = std::env::temp_dir().join(format!("mms-reverse-{}", std::process::id()));
+        let path = clip(&dir, "ten.mp4", 10, 3.0);
+        let ctx = egui::Context::default();
+        let times: Vec<f64> = (5..=25).rev().map(|k| k as f64 / 10.0).collect();
+        let expected: Vec<Arc<Vec<u8>>> = times
+            .iter()
+            .map(|t| {
+                let mut fresh = MediaCache::new(std::sync::Arc::new(|| {}));
+                wait(|| fresh.info(&path));
+                wait(|| fresh.frame(&ctx, &path, *t).filter(|f| f.mix > 0.95)).pixels
+            })
+            .collect();
+        let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+        wait(|| cache.info(&path));
+        for (t, want) in times.iter().zip(&expected) {
+            wait(|| cache.frame(&ctx, &path, *t).filter(|f| f.pixels == *want));
+        }
+        let spawned = cache.sources.get(&path).unwrap().spawned;
+        assert!(spawned <= 7, "spawned {spawned} streams for 2 seconds backwards");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn reference(path: &Path, ctx: &egui::Context, count: usize) -> Vec<Arc<Vec<u8>>> {
+        (0..count)
+            .map(|k| {
+                let mut fresh = MediaCache::new(std::sync::Arc::new(|| {}));
+                wait(|| fresh.info(path));
+                wait(|| fresh.frame(ctx, path, k as f64 / 10.0)).pixels
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn reverse_playback_never_jumps_forward() {
+        let dir = std::env::temp_dir().join(format!("mms-reverse-play-{}", std::process::id()));
+        let path = clip(&dir, "ten.mp4", 10, 4.0);
+        let ctx = egui::Context::default();
+        let frames = reference(&path, &ctx, 40);
+        let index_of = |p: &Arc<Vec<u8>>| frames.iter().position(|f| f == p);
+        for hinted in [false, true] {
+            let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+            cache.set_live(true);
+            wait(|| cache.info(&path));
+            wait(|| cache.frame(&ctx, &path, 3.9).filter(|f| index_of(&f.pixels) == Some(39)));
+            let mut previous = 39;
+            let (mut exact, mut total, mut lag) = (0, 0, 0usize);
+            let started = Instant::now();
+            loop {
+                let t = 3.9 - started.elapsed().as_secs_f64();
+                if t < 0.2 {
+                    break;
+                }
+                if let Some(f) = cache.frame_toward(&ctx, &path, t, hinted) {
+                    let k = index_of(&f.pixels).expect("a real frame");
+                    assert!(k <= previous, "jumped forward from frame {previous} to {k} at {t:.2}");
+                    let want = ((t * 10.0) + 1e-6).floor() as usize;
+                    if t < 3.5 {
+                        total += 1;
+                        if k == want || k == want + 1 {
+                            exact += 1;
+                        }
+                        lag = lag.max(k.saturating_sub(want + 1));
+                    }
+                    previous = k;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            assert!(previous <= 3, "stalled at frame {previous}");
+            assert!(exact * 20 > total * 19 && lag <= 1, "hinted={hinted}: only {exact} of {total} exact, lagged up to {lag} frames");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn paused_seeks_never_show_frames_in_between() {
+        let dir = std::env::temp_dir().join(format!("mms-seek-{}", std::process::id()));
+        let path = clip(&dir, "ten.mp4", 10, 4.0);
+        let ctx = egui::Context::default();
+        let frames = reference(&path, &ctx, 40);
+        let index_of = |p: &Arc<Vec<u8>>| frames.iter().position(|f| f == p);
+        let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+        wait(|| cache.info(&path));
+        wait(|| cache.frame(&ctx, &path, 1.0).filter(|f| index_of(&f.pixels) == Some(10)));
+        for _ in 0..400 {
+            let k = cache.frame(&ctx, &path, 2.2).and_then(|f| index_of(&f.pixels));
+            assert!(matches!(k, Some(10) | Some(22)), "showed frame {k:?} while seeking from 10 to 22");
+            if k == Some(22) {
+                std::fs::remove_dir_all(&dir).unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("never reached the target frame");
     }
 
     #[test]

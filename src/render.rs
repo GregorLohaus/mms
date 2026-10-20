@@ -374,6 +374,7 @@ struct Source {
     read: usize,
     frame: Vec<u8>,
     time: Option<f64>,
+    behind: Vec<(f64, Vec<u8>)>,
 }
 
 impl Source {
@@ -385,7 +386,7 @@ impl Source {
         let aspect = info.width as f64 / info.height as f64;
         let (fw, fh) = if aspect >= w as f64 / h as f64 { (w as f64, w as f64 / aspect) } else { (h as f64 * aspect, h as f64) };
         let size = ((fw.round() as usize).max(2) & !1, (fh.round() as usize).max(2) & !1);
-        Ok(Self { path: path.to_path_buf(), info, size, child: None, start: 0.0, read: 0, frame: vec![0; size.0 * size.1 * 4], time: None })
+        Ok(Self { path: path.to_path_buf(), info, size, child: None, start: 0.0, read: 0, frame: vec![0; size.0 * size.1 * 4], time: None, behind: Vec::new() })
     }
 
     fn spawn(&mut self, time: f64) {
@@ -418,7 +419,28 @@ impl Source {
         let time = time.clamp(0.0, (self.info.duration - 1.0 / fps).max(0.0));
         let ahead = self.start + self.read as f64 / fps;
         let behind = self.time.is_some_and(|t| time < t - 0.5 / fps) || time < self.start - 1e-6;
-        if self.child.is_none() || behind || time > ahead + 2.0 {
+        if behind {
+            let pick = |cache: &[(f64, Vec<u8>)]| cache.iter().rposition(|(t, _)| *t <= time + 0.5 / fps && *t > time - 0.5 / fps);
+            if pick(&self.behind).is_none() {
+                self.behind.clear();
+                self.spawn((time - 0.5).max(0.0));
+                loop {
+                    let next = self.start + self.read as f64 / fps;
+                    if next > time + 0.5 / fps {
+                        break;
+                    }
+                    let (_, out) = self.child.as_mut()?;
+                    if out.read_exact(&mut self.frame).is_err() {
+                        break;
+                    }
+                    self.behind.push((next, self.frame.clone()));
+                    self.time = Some(next);
+                    self.read += 1;
+                }
+            }
+            return pick(&self.behind).map(|i| &self.behind[i].1[..]);
+        }
+        if self.child.is_none() || time > ahead + 2.0 {
             self.spawn(time);
         }
         loop {
@@ -710,6 +732,28 @@ mod tests {
         let mp4 = render(&project, Format::Mp4, &dir);
         let info = probe_streams(&mp4);
         assert!(info.contains("codec_name=h264") && info.contains("width=320") && info.contains("codec_name=aac"), "{info}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reverse_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn export_reads_frames_backwards_from_a_cache() {
+        let dir = std::env::temp_dir().join(format!("mms-export-reverse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ten.mp4");
+        assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=3:size=160x90:rate=10", "-pix_fmt", "yuv420p"]).arg(&path).status().unwrap().success());
+        let mut source = Source::open(&path, 160, 90).unwrap();
+        for k in (5..=25).rev() {
+            let t = k as f64 / 10.0;
+            let got = source.frame(t).unwrap().to_vec();
+            let mut fresh = Source::open(&path, 160, 90).unwrap();
+            assert_eq!(got, fresh.frame(t).unwrap().to_vec(), "frame at {t}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -9,7 +9,14 @@ use super::automation::lane_editor;
 use super::axis::{self, TimeAxis};
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
-use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool};
+use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
+
+struct TrackDrop {
+    before: Option<Uid>,
+    parent: Option<Uid>,
+    highlight: Option<Rect>,
+    line: f32,
+}
 use crate::media_cache::MediaCache;
 use crate::keymap::{self, Action};
 
@@ -1047,6 +1054,11 @@ impl Arranger {
             match session.tool {
                 Tool::Time => {
                     session.selection.time = None;
+                    if let Some(row) = Self::row_at(rows, pos.y) {
+                        let id = project.tracks[row.track()].id;
+                        session.selection.track = Some(id);
+                        session.selection.time_tracks = [id].into();
+                    }
                 }
                 Tool::Pen => match hit {
                     Some((id, _)) => {
@@ -1231,14 +1243,22 @@ impl Arranger {
                     let members = project.block_end(index) - index - 1;
                     let track = &mut project.tracks[index];
                     let id = track.id;
-                    let selected = session.selection.track == Some(track.id);
-                    let response = ui.interact(visible, ui.id().with(("track_header", track.id)), Sense::click());
+                    let chosen = session.selection.selected_tracks();
+                    let selected = chosen.contains(&track.id);
+                    let response = ui.interact(visible, ui.id().with(("track_header", track.id)), Sense::click_and_drag());
+                    if response.dragged() {
+                        let ids = if selected && chosen.len() > 1 { chosen.clone() } else { vec![id] };
+                        response.dnd_set_drag_payload(TrackDrag(ids));
+                    }
                     if response.clicked() || response.double_clicked() {
-                        if !keymap::active(ui, Action::AddToSelection) {
+                        if keymap::active(ui, Action::AddToSelection) {
+                            session.selection.toggle_track(track.id);
+                        } else {
                             session.selection.clips.clear();
                             session.selection.time = None;
+                            session.selection.tracks.clear();
+                            session.selection.track = Some(track.id);
                         }
-                        session.selection.track = Some(track.id);
                         session.focus = Focus::Arranger;
                         session.detail_tab = crate::session::DetailTab::Devices;
                         session.show_detail = true;
@@ -1258,7 +1278,7 @@ impl Arranger {
                         }
                         ui.separator();
                         if ui.add(egui::Button::new("Group").shortcut_text(keymap::text(Action::Group))).clicked() {
-                            group_action = Some(GroupAction::Group(vec![id]));
+                            group_action = Some(GroupAction::Group(if selected && chosen.len() > 1 { chosen.clone() } else { vec![id] }));
                             ui.close();
                         }
                         if track.group {
@@ -1408,7 +1428,75 @@ impl Arranger {
         if let Some(action) = group_action {
             apply_group_action(project, session, action);
         }
+        if let Some(payload) = egui::DragAndDrop::payload::<TrackDrag>(ui.ctx())
+            && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+            && area.contains(pos)
+        {
+            let target = Self::track_drop(project, rows, pos);
+            let painter = ui.painter_at(area);
+            match target.highlight {
+                Some(r) => {
+                    painter.rect_stroke(r, 2.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+                    painter.rect_filled(r, 2.0, theme::ACCENT.gamma_multiply(0.08));
+                }
+                None => {
+                    let indent = target.parent.and_then(|p| project.track_index(p)).map_or(0.0, |i| (project.depth(i) + 1) as f32 * INDENT);
+                    let x0 = area.left() + indent;
+                    painter.line_segment([pos2(x0, target.line), pos2(area.right(), target.line)], Stroke::new(2.0, theme::ACCENT));
+                    painter.circle_filled(pos2(x0 + 3.0, target.line), 3.5, theme::ACCENT);
+                }
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            if ui.input(|i| i.pointer.any_released()) {
+                let ids = payload.0.clone();
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                if project.move_tracks(&ids, target.before, target.parent) {
+                    session.action_label = Some(if target.highlight.is_some() { "Move to Group".into() } else { format!("Move Track{}", if ids.len() == 1 { "" } else { "s" }) });
+                }
+            }
+        }
         ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    }
+
+    fn track_drop(project: &Project, rows: &[Row], pos: Pos2) -> TrackDrop {
+        let tracks: Vec<(usize, Rect)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Track { index, rect } => Some((*index, *rect)),
+                _ => None,
+            })
+            .collect();
+        let span = |index: usize| -> Rect {
+            let mut r = tracks.iter().find(|t| t.0 == index).map_or(Rect::NOTHING, |t| t.1);
+            for row in rows {
+                if let Row::Lane { track, rect, .. } = row
+                    && *track == index
+                {
+                    r = r.union(*rect);
+                }
+            }
+            r
+        };
+        let Some(&(index, rect)) = tracks.iter().find(|(i, _)| span(*i).y_range().contains(pos.y)) else {
+            let line = tracks.last().map_or(pos.y, |t| span(t.0).bottom());
+            return TrackDrop { before: None, parent: None, highlight: None, line };
+        };
+        let track = &project.tracks[index];
+        let full = span(index);
+        if track.group && pos.y > rect.top() + rect.height() * 0.3 && pos.y < rect.bottom() - rect.height() * 0.2 {
+            return TrackDrop { before: None, parent: Some(track.id), highlight: Some(rect), line: rect.center().y };
+        }
+        if pos.y < rect.center().y {
+            return TrackDrop { before: Some(track.id), parent: track.parent, highlight: None, line: rect.top() };
+        }
+        if track.group && !track.collapsed {
+            let first = project.tracks.get(index + 1).filter(|t| t.parent == Some(track.id)).map(|t| t.id);
+            return TrackDrop { before: first, parent: Some(track.id), highlight: None, line: full.bottom() };
+        }
+        let end = project.block_end(index);
+        let before = project.tracks.get(end).filter(|t| t.parent == track.parent).map(|t| t.id);
+        let line = if track.group { span(index).bottom().max(rows.iter().filter(|r| (index..end).contains(&r.track())).map(|r| r.rect().bottom()).fold(full.bottom(), f32::max)) } else { full.bottom() };
+        TrackDrop { before, parent: track.parent, highlight: None, line }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1532,8 +1620,40 @@ impl Arranger {
         if pressed(Action::Bounce) {
             session.bounce_request = true;
         }
+        if pressed(Action::Copy)
+            && let Some(board) = crate::ops::copy(project, &session.selection)
+        {
+            let n = board.clips.len();
+            let text = format!("{n} clip{}", if n == 1 { "" } else { "s" });
+            ui.ctx().copy_text(text.clone());
+            session.clipboard = Some(board);
+            session.status = Some((format!("Copied {text}"), std::time::Instant::now()));
+        }
+        if pressed(Action::Cut)
+            && let Some(board) = crate::ops::cut(project, &mut session.selection)
+        {
+            let n = board.clips.len();
+            ui.ctx().copy_text(format!("{n} clip{}", if n == 1 { "" } else { "s" }));
+            session.clipboard = Some(board);
+            session.action_label = Some("Cut".into());
+            return;
+        }
+        if pressed(Action::Paste)
+            && let Some(board) = session.clipboard.clone()
+        {
+            if let Some(top) = project.tracks.iter().map(|t| t.id).find(|t| session.selection.time.is_some() && session.selection.time_tracks.contains(t)) {
+                session.selection.track = Some(top);
+            }
+            let at = session.selection.time.map_or(session.transport.playhead, |t| t.start);
+            if !crate::ops::paste(project, &mut session.selection, &board, at).is_empty() {
+                session.transport.locate(at + board.length);
+                session.action_label = Some("Paste".into());
+            }
+            return;
+        }
         if group {
-            let mut tracks: Vec<Uid> = ids.iter().filter_map(|c| project.clip_track(*c).map(|t| t.id)).collect();
+            let chosen = session.selection.selected_tracks();
+            let mut tracks: Vec<Uid> = if chosen.len() > 1 { chosen } else { ids.iter().filter_map(|c| project.clip_track(*c).map(|t| t.id)).collect() };
             if tracks.is_empty() {
                 tracks.extend(session.selection.track);
             }

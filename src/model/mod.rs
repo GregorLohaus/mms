@@ -356,6 +356,33 @@ impl Project {
         Some(group)
     }
 
+    pub fn move_tracks(&mut self, ids: &[Uid], before: Option<Uid>, parent: Option<Uid>) -> bool {
+        let roots: Vec<Uid> = self.tracks.iter().map(|t| t.id).filter(|id| ids.contains(id) && !ids.iter().any(|o| o != id && self.is_inside(*id, *o))).collect();
+        if roots.is_empty() {
+            return false;
+        }
+        let blocked = |t: Uid| roots.iter().any(|r| *r == t || self.is_inside(t, *r));
+        if parent.is_some_and(|p| blocked(p) || !self.track(p).is_some_and(|t| t.group)) || before.is_some_and(blocked) {
+            return false;
+        }
+        let mut moved = Vec::new();
+        for root in &roots {
+            let Some(index) = self.track_index(*root) else { continue };
+            let mut block = self.take_block(index);
+            block[0].parent = parent;
+            moved.extend(block);
+        }
+        let at = match (before.and_then(|b| self.track_index(b)), parent.and_then(|p| self.track_index(p))) {
+            (Some(i), _) => i,
+            (None, Some(p)) => self.block_end(p),
+            (None, None) => self.tracks.len(),
+        };
+        for (k, t) in moved.into_iter().enumerate() {
+            self.tracks.insert(at + k, t);
+        }
+        true
+    }
+
     pub fn ungroup(&mut self, group: Uid) {
         let Some(index) = self.track_index(group).filter(|i| self.tracks[*i].group) else { return };
         let parent = self.tracks[index].parent;
@@ -976,6 +1003,29 @@ mod tests {
         let id = clip.id;
         p.track_mut(t).unwrap().clips.push(clip);
         (p, t, id)
+    }
+
+    #[test]
+    fn tracks_move_as_blocks_into_and_out_of_groups() {
+        let mut p = Project::empty();
+        let a = p.add_track("A");
+        let b = p.add_track("B");
+        let c = p.add_track("C");
+        let g = p.group_tracks(&[b]).unwrap();
+        let names = |p: &Project| p.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(names(&p), "A Group 1 B C");
+        assert!(p.move_tracks(&[c], None, Some(g)));
+        assert_eq!(names(&p), "A Group 1 B C");
+        assert_eq!(p.track(c).unwrap().parent, Some(g));
+        assert!(p.move_tracks(&[a], Some(c), Some(g)));
+        assert_eq!(names(&p), "Group 1 B A C");
+        assert!(p.move_tracks(&[g], None, None));
+        assert_eq!(names(&p), "Group 1 B A C");
+        assert!(!p.move_tracks(&[g], None, Some(g)));
+        assert!(!p.move_tracks(&[g], Some(b), Some(g)));
+        assert!(p.move_tracks(&[a, b], None, None));
+        assert_eq!(names(&p), "Group 1 C B A");
+        assert!(p.track(a).unwrap().parent.is_none() && p.track(b).unwrap().parent.is_none());
     }
 
     #[test]

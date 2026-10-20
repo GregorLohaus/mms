@@ -1118,7 +1118,13 @@ impl App {
                     repeat: false,
                     modifiers: m,
                 };
-                Reply::Input(vec![(m, vec![event(true)]), (m, vec![event(false)]), (m, Vec::new())])
+                let first = match key {
+                    egui::Key::C if m.command => egui::Event::Copy,
+                    egui::Key::X if m.command => egui::Event::Cut,
+                    egui::Key::V if m.command => egui::Event::Paste("clips".into()),
+                    _ => event(true),
+                };
+                Reply::Input(vec![(m, vec![first]), (m, vec![event(false)]), (m, Vec::new())])
             }
             "undo" => {
                 self.history.undo(&mut self.project, &mut self.session.selection);

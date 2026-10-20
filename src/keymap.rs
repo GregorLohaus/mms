@@ -62,6 +62,9 @@ pub enum Action {
     Group,
     Ungroup,
     Bounce,
+    Copy,
+    Cut,
+    Paste,
     NoteDelete,
     NoteSelectAll,
     NoteDuplicate,
@@ -193,6 +196,9 @@ pub fn specs() -> &'static [Spec] {
             key(Action::ClipSelectAll, "clip.select-all", "Select All", arranger, &[(ctrl, Key::A)]),
             key(Action::ClipDeselect, "clip.deselect", "Deselect", arranger, &[(none, Key::Escape)]),
             key(Action::LoopSelection, "clip.loop", "Loop Selection", ranges, &[(ctrl, Key::L)]),
+            key(Action::Copy, "clip.copy", "Copy", arranger, &[(ctrl, Key::C)]),
+            key(Action::Cut, "clip.cut", "Cut", arranger, &[(ctrl, Key::X)]),
+            key(Action::Paste, "clip.paste", "Paste", arranger, &[(ctrl, Key::V)]),
             key(Action::Bounce, "clip.bounce", "Bounce Pre-FX", arranger, &[(ctrl, Key::B)]),
             key(Action::Group, "track.group", "Group", arranger, &[(ctrl, Key::G)]),
             key(Action::Ungroup, "track.ungroup", "Ungroup", arranger, &[(ctrl_shift, Key::G)]),
@@ -357,16 +363,25 @@ pub fn pressed(i: &mut InputState, action: Action) -> bool {
     }
     let list = current(&s, action);
     drop(s);
-    let hit = i.events.iter().position(|e| match e {
-        Event::Key { key, pressed: true, modifiers, .. } => list.iter().any(|b| b.key == Some(*key) && modifiers.matches_exact(b.mods)),
-        _ => false,
-    });
+    let held = i.modifiers;
+    let hit = i.events.iter().position(|e| key_press(e, held).is_some_and(|(key, modifiers)| list.iter().any(|b| b.key == Some(key) && modifiers.matches_exact(b.mods))));
     match hit {
         Some(index) => {
             i.events.remove(index);
             true
         }
         None => false,
+    }
+}
+
+fn key_press(e: &Event, held: Modifiers) -> Option<(Key, Modifiers)> {
+    let command = if held.command { held } else { held | Modifiers::COMMAND };
+    match e {
+        Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+        Event::Copy => Some((Key::C, command)),
+        Event::Cut => Some((Key::X, command)),
+        Event::Paste(_) => Some((Key::V, command)),
+        _ => None,
     }
 }
 
@@ -439,18 +454,16 @@ pub fn process_capture(ctx: &egui::Context) {
     }
     let outcome = ctx.input_mut(|i| {
         let mut outcome = Outcome::Wait;
-        for e in &i.events {
-            if let Event::Key { key, pressed: true, modifiers, .. } = e {
-                outcome = match (*key, gesture) {
-                    (Key::Escape, _) => Outcome::Cancel,
-                    (Key::Backspace | Key::Delete, true) => Outcome::Assign(Binding::held(Modifiers::NONE)),
-                    (_, true) => Outcome::Wait,
-                    (k, false) => Outcome::Assign(Binding::key(*modifiers, k)),
-                };
-                break;
-            }
+        let held = i.modifiers;
+        if let Some((key, modifiers)) = i.events.iter().find_map(|e| key_press(e, held)) {
+            outcome = match (key, gesture) {
+                (Key::Escape, _) => Outcome::Cancel,
+                (Key::Backspace | Key::Delete, true) => Outcome::Assign(Binding::held(Modifiers::NONE)),
+                (_, true) => Outcome::Wait,
+                (k, false) => Outcome::Assign(Binding::key(modifiers, k)),
+            };
         }
-        i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_)));
+        i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_)));
         if matches!(outcome, Outcome::Wait) {
             if gesture {
                 let mut s = state();

@@ -14,6 +14,8 @@ pub struct FileDrag(pub PathBuf);
 
 pub struct ClipDrag(pub Vec<Uid>);
 
+pub struct TrackDrag(pub Vec<Uid>);
+
 pub enum PreviewCommand {
     Play(PathBuf, f64),
     Stop,
@@ -184,6 +186,7 @@ pub struct TimeSelection {
 #[derive(Default, Clone, PartialEq, Debug)]
 pub struct Selection {
     pub track: Option<Uid>,
+    pub tracks: BTreeSet<Uid>,
     pub clips: BTreeSet<Uid>,
     pub detail_clip: Option<Uid>,
     pub lane: Option<(Uid, usize)>,
@@ -204,8 +207,31 @@ impl Selection {
         }
     }
 
+    pub fn selected_tracks(&self) -> Vec<Uid> {
+        match self.track {
+            Some(t) if self.tracks.len() > 1 && self.tracks.contains(&t) => self.tracks.iter().copied().collect(),
+            Some(t) => vec![t],
+            None => Vec::new(),
+        }
+    }
+
+    pub fn toggle_track(&mut self, id: Uid) {
+        if self.tracks.len() < 2 || !self.track.is_some_and(|t| self.tracks.contains(&t)) {
+            self.tracks = self.track.into_iter().collect();
+        }
+        if self.tracks.remove(&id) {
+            if self.track == Some(id) {
+                self.track = self.tracks.iter().next().copied();
+            }
+        } else {
+            self.tracks.insert(id);
+            self.track = Some(id);
+        }
+    }
+
     pub fn prune(&mut self, project: &Project) {
         self.clips.retain(|id| project.locate_clip(*id).is_some());
+        self.tracks.retain(|id| project.track(*id).is_some());
         if let Some(id) = self.detail_clip
             && project.locate_clip(id).is_none()
         {
@@ -372,6 +398,7 @@ pub struct Session {
     pub show_render: bool,
     pub render_request: Option<PathBuf>,
     pub bounce_request: bool,
+    pub clipboard: Option<crate::ops::Clipboard>,
     pub synth_editors: std::collections::BTreeSet<Uid>,
     pub render_cancel: bool,
     pub render_status: Option<(f32, String)>,
@@ -414,6 +441,7 @@ impl Default for Session {
             show_render: false,
             render_request: None,
             bounce_request: false,
+            clipboard: None,
             synth_editors: Default::default(),
             render_cancel: false,
             render_status: None,

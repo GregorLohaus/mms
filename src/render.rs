@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -230,7 +230,7 @@ impl Worker {
             self.render_video(project, audio)?;
         } else {
             self.set("Encoding", share);
-            let child = Command::new("ffmpeg")
+            let child = crate::platform::command("ffmpeg")
                 .args(["-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", "2", "-i"])
                 .arg(audio)
                 .args(self.spec.format.audio_codec())
@@ -274,7 +274,7 @@ impl Worker {
         let (w, h) = (spec.width as usize & !1, spec.height as usize & !1);
         let fps = spec.fps.max(1) as f64;
         let frames = (self.seconds(project) * fps).ceil() as usize;
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &spec.fps.to_string(), "-i", "-"])
             .args(["-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", "2", "-i"])
             .arg(audio)
@@ -396,7 +396,7 @@ impl Source {
         }
         let fps = self.info.fps.max(1.0);
         let start = ((time * fps) + 1e-6).floor() / fps;
-        let spawned = Command::new("ffmpeg")
+        let spawned = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.6}"), "-i"])
             .arg(&self.path)
             .args(["-an", "-vf", &format!("scale={}:{}:flags=bicubic,fps={fps}", self.size.0, self.size.1), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
@@ -693,7 +693,7 @@ mod tests {
     }
 
     fn probe_streams(path: &Path) -> String {
-        let out = Command::new("ffprobe")
+        let out = crate::platform::command("ffprobe")
             .args(["-v", "error", "-show_entries", "stream=codec_name,width,height,sample_rate:format=duration", "-of", "default=nw=1"])
             .arg(path)
             .output()
@@ -721,7 +721,7 @@ mod tests {
         assert!(info.contains("codec_name=pcm_s24le") && info.contains("sample_rate=48000"), "{info}");
         let duration: f64 = info.lines().find_map(|l| l.strip_prefix("duration=")).unwrap().parse().unwrap();
         assert!((duration - 2.5).abs() < 0.05, "{duration}");
-        let pcm = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&wav).args(["-f", "f32le", "-ac", "1", "-"]).output().unwrap().stdout;
+        let pcm = crate::platform::command("ffmpeg").args(["-v", "error", "-i"]).arg(&wav).args(["-f", "f32le", "-ac", "1", "-"]).output().unwrap().stdout;
         let samples: Vec<f32> = pcm.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt();
         assert!(rms(&samples[4800..43200]) > 0.01, "silent render");
@@ -746,7 +746,7 @@ mod reverse_tests {
         let dir = std::env::temp_dir().join(format!("mms-export-reverse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ten.mp4");
-        assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=3:size=160x90:rate=10", "-pix_fmt", "yuv420p"]).arg(&path).status().unwrap().success());
+        assert!(crate::platform::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=3:size=160x90:rate=10", "-pix_fmt", "yuv420p"]).arg(&path).status().unwrap().success());
         let mut source = Source::open(&path, 160, 90).unwrap();
         for k in (5..=25).rev() {
             let t = k as f64 / 10.0;

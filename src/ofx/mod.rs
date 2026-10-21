@@ -37,7 +37,14 @@ pub fn binary(bundle: &Path) -> Option<PathBuf> {
     if bundle.is_file() {
         return Some(bundle.to_path_buf());
     }
-    let dir = bundle.join("Contents").join(if cfg!(target_arch = "x86_64") { "Linux-x86-64" } else { "Linux-x86" });
+    let folder = match (std::env::consts::OS, cfg!(target_arch = "x86_64")) {
+        ("windows", true) => "Win64",
+        ("windows", false) => "Win32",
+        ("macos", _) => "MacOS",
+        (_, true) => "Linux-x86-64",
+        (_, false) => "Linux-x86",
+    };
+    let dir = bundle.join("Contents").join(folder);
     std::fs::read_dir(dir)
         .ok()?
         .flatten()

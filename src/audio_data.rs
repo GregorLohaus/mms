@@ -1,6 +1,6 @@
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
@@ -96,7 +96,7 @@ impl AudioBuffer {
 }
 
 pub fn decode(path: &Path, rate: u32) -> Result<AudioBuffer, String> {
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args([

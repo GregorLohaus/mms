@@ -250,10 +250,7 @@ fn config_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("mms").join("keys.xml"))
+    Some(crate::platform::config_dir()?.join("keys.xml"))
 }
 
 pub fn load() {

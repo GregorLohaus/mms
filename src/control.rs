@@ -1,6 +1,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::net::{TcpListener as Listener, TcpStream as Stream};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -18,6 +21,7 @@ pub struct Server {
     path: PathBuf,
 }
 
+#[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => PathBuf::from(dir).join("mms.sock"),
@@ -25,23 +29,78 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
-fn bind(path: &Path) -> Result<UnixListener, String> {
-    match UnixListener::bind(path) {
-        Ok(l) => Ok(l),
+#[cfg(windows)]
+pub fn socket_path() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => PathBuf::from(dir).join("mms.port"),
+        None => crate::platform::data_dir().unwrap_or_else(std::env::temp_dir).join("control.port"),
+    }
+}
+
+#[cfg(unix)]
+fn bind(path: &Path) -> Result<(Listener, Option<String>), String> {
+    match Listener::bind(path) {
+        Ok(l) => Ok((l, None)),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if UnixStream::connect(path).is_ok() {
+            if Stream::connect(path).is_ok() {
                 return Err(format!("another mms instance owns {}", path.display()));
             }
             std::fs::remove_file(path).map_err(|e| e.to_string())?;
-            UnixListener::bind(path).map_err(|e| e.to_string())
+            Listener::bind(path).map(|l| (l, None)).map_err(|e| e.to_string())
         }
         Err(e) => Err(e.to_string()),
     }
 }
 
-fn serve(stream: UnixStream, tx: Sender<Request>, waker: Waker) {
+#[cfg(windows)]
+fn bind(path: &Path) -> Result<(Listener, Option<String>), String> {
+    if connect(path).is_ok() {
+        return Err(format!("another mms instance owns {}", path.display()));
+    }
+    let listener = Listener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let token = token();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, format!("{port} {token}")).map_err(|e| e.to_string())?;
+    Ok((listener, Some(token)))
+}
+
+#[cfg(windows)]
+fn token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    h.write_u32(std::process::id());
+    format!("{:016x}", h.finish())
+}
+
+#[cfg(unix)]
+fn connect(path: &Path) -> std::io::Result<Stream> {
+    Stream::connect(path)
+}
+
+#[cfg(windows)]
+fn connect(path: &Path) -> std::io::Result<Stream> {
+    let text = std::fs::read_to_string(path)?;
+    let mut parts = text.split_whitespace();
+    let port: u16 = parts.next().and_then(|p| p.parse().ok()).ok_or_else(|| std::io::Error::other("bad port file"))?;
+    let token = parts.next().unwrap_or_default().to_string();
+    let mut stream = Stream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500))?;
+    stream.write_all(format!("{token}\n").as_bytes())?;
+    Ok(stream)
+}
+
+fn serve(stream: Stream, token: Option<String>, tx: Sender<Request>, waker: Waker) {
     let Ok(mut writer) = stream.try_clone() else { return };
-    for line in BufReader::new(stream).lines() {
+    let mut lines = BufReader::new(stream).lines();
+    if let Some(token) = token
+        && lines.next().and_then(Result::ok).is_none_or(|first| first.trim() != token)
+    {
+        return;
+    }
+    for line in lines {
         let Ok(line) = line else { break };
         let line = line.trim().to_string();
         if line.is_empty() {
@@ -65,7 +124,7 @@ fn serve(stream: UnixStream, tx: Sender<Request>, waker: Waker) {
 impl Server {
     pub fn start(waker: Waker) -> Result<Self, String> {
         let path = socket_path();
-        let listener = bind(&path)?;
+        let (listener, token) = bind(&path)?;
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("control".into())
@@ -73,7 +132,8 @@ impl Server {
                 for stream in listener.incoming().flatten() {
                     let tx = tx.clone();
                     let waker = waker.clone();
-                    std::thread::spawn(move || serve(stream, tx, waker));
+                    let token = token.clone();
+                    std::thread::spawn(move || serve(stream, token, tx, waker));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -127,7 +187,7 @@ pub fn run_client(args: &[String]) -> i32 {
         .collect::<Vec<_>>()
         .join(" ");
     let path = socket_path();
-    let mut stream = match UnixStream::connect(&path) {
+    let mut stream = match connect(&path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("cannot connect to {}: {e}", path.display());

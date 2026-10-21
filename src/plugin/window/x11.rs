@@ -19,12 +19,9 @@ x11rb::atom_manager! {
     }
 }
 
-pub enum WindowEvent {
-    Close(Window),
-    Resized(Window, u32, u32),
-}
+use super::{Handle, WindowEvent};
 
-pub struct X11 {
+pub struct Desktop {
     conn: RustConnection,
     root: Window,
     depth: u8,
@@ -32,7 +29,7 @@ pub struct X11 {
     atoms: Atoms,
 }
 
-impl X11 {
+impl Desktop {
     pub fn connect() -> Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(|e| format!("X11: {e}"))?;
         let atoms = Atoms::new(&conn)
@@ -50,7 +47,7 @@ impl X11 {
         })
     }
 
-    pub fn create(&self, title: &str, width: u32, height: u32, resizable: bool) -> Result<Window, String> {
+    pub fn create(&self, title: &str, width: u32, height: u32, resizable: bool) -> Result<Handle, String> {
         let err = |e: &dyn std::fmt::Display| format!("X11: {e}");
         let window = self.conn.generate_id().map_err(|e| err(&e))?;
         let aux = CreateWindowAux::new()
@@ -93,10 +90,10 @@ impl X11 {
         self.set_resizable(window, width, height, resizable);
         self.conn.map_window(window).map_err(|e| err(&e))?;
         self.conn.flush().map_err(|e| err(&e))?;
-        Ok(window)
+        Ok(window as Handle)
     }
 
-    pub fn set_title(&self, window: Window, title: &str) {
+    fn set_title(&self, window: Window, title: &str) {
         let _ = self.conn.change_property8(
             PropMode::REPLACE,
             window,
@@ -122,7 +119,8 @@ impl X11 {
         let _ = hints.set_normal_hints(&self.conn, window);
     }
 
-    pub fn resize(&self, window: Window, width: u32, height: u32, resizable: bool) {
+    pub fn resize(&self, window: Handle, width: u32, height: u32, resizable: bool) {
+        let window = window as Window;
         self.set_resizable(window, width, height, resizable);
         let _ = self.conn.configure_window(
             window,
@@ -131,8 +129,8 @@ impl X11 {
         let _ = self.conn.flush();
     }
 
-    pub fn destroy(&self, window: Window) {
-        let _ = self.conn.destroy_window(window);
+    pub fn destroy(&self, window: Handle) {
+        let _ = self.conn.destroy_window(window as Window);
         let _ = self.conn.flush();
     }
 
@@ -143,10 +141,10 @@ impl X11 {
                 Event::ClientMessage(ClientMessageEvent { window, data, .. })
                     if data.as_data32()[0] == self.atoms.WM_DELETE_WINDOW =>
                 {
-                    events.push(WindowEvent::Close(window));
+                    events.push(WindowEvent::Close(window as Handle));
                 }
                 Event::ConfigureNotify(e) => {
-                    events.push(WindowEvent::Resized(e.window, e.width as u32, e.height as u32));
+                    events.push(WindowEvent::Resized(e.window as Handle, e.width as u32, e.height as u32));
                 }
                 _ => {}
             }

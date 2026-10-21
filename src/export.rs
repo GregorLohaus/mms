@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use crate::model::{AudioExport, ClipContent, Project, Uid};
@@ -46,7 +46,7 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 fn has_audio(path: &Path) -> bool {
-    Command::new("ffprobe")
+    crate::platform::command("ffprobe")
         .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
         .arg(path)
         .stdin(Stdio::null())
@@ -89,7 +89,7 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
             let ext = if video { "mp4" } else { settings.audio_export.key() };
             let path = unique_path(dir, &clip.name, ext);
             let pieces = clip.pieces();
-            let mut cmd = Command::new("ffmpeg");
+            let mut cmd = crate::platform::command("ffmpeg");
             if pieces.len() > 1 {
                 let audio = !video || has_audio(&source);
                 let mut graph = String::new();

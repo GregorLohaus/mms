@@ -23,10 +23,7 @@ pub fn store_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("MMS_MEDIA_STORE") {
         return Some(PathBuf::from(dir));
     }
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("mms").join("media"))
+    Some(crate::platform::data_dir()?.join("media"))
 }
 
 fn index_path() -> Option<PathBuf> {

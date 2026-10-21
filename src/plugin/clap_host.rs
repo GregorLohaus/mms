@@ -30,7 +30,7 @@ use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
-use super::window::X11;
+use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
 use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
 use crate::model::PluginFormat;
@@ -662,15 +662,15 @@ impl Instance for ClapInstance {
         let Some(gui) = self.gui_ext() else { return false };
         unsafe {
             gui.is_api_supported
-                .is_some_and(|f| f(self.inner.plugin, CLAP_WINDOW_API_X11.as_ptr(), false))
+                .is_some_and(|f| f(self.inner.plugin, window::CLAP_API.as_ptr(), false))
         }
     }
 
-    fn open_editor(&mut self, x11: &X11, title: &str) -> Result<Editor, String> {
+    fn open_editor(&mut self, desktop: &Desktop, title: &str) -> Result<Editor, String> {
         let gui = *self.gui_ext().ok_or("Plugin has no GUI")?;
         let p = self.inner.plugin;
         unsafe {
-            if !gui.create.is_some_and(|c| c(p, CLAP_WINDOW_API_X11.as_ptr(), false)) {
+            if !gui.create.is_some_and(|c| c(p, window::CLAP_API.as_ptr(), false)) {
                 return Err("Plugin could not create its editor".into());
             }
             self.gui = true;
@@ -680,13 +680,10 @@ impl Instance for ClapInstance {
                 get_size(p, &mut w, &mut h);
             }
             self.can_resize = gui.can_resize.is_some_and(|c| c(p));
-            let window = x11.create(title, w, h, self.can_resize)?;
-            let parent = clap_window {
-                api: CLAP_WINDOW_API_X11.as_ptr(),
-                specific: clap_window_handle { x11: window as _ },
-            };
+            let handle = desktop.create(title, w, h, self.can_resize)?;
+            let parent = window::clap_parent(handle);
             if !gui.set_parent.is_some_and(|s| s(p, &parent)) {
-                x11.destroy(window);
+                desktop.destroy(handle);
                 self.close_editor();
                 return Err("Plugin refused the editor window".into());
             }
@@ -694,7 +691,7 @@ impl Instance for ClapInstance {
                 show(p);
             }
             Ok(Editor {
-                window,
+                window: handle,
                 resizable: self.can_resize,
             })
         }
@@ -763,30 +760,23 @@ impl Instance for ClapInstance {
             && let Some(support) = self.inner.ext::<clap_plugin_posix_fd_support>(CLAP_EXT_POSIX_FD_SUPPORT)
             && let Some(on_fd) = support.on_fd
         {
-            let mut polls: Vec<libc::pollfd> = fds
+            use crate::platform::{FD_ERROR, FD_READ, FD_WRITE};
+            let wanted: Vec<(i32, u32)> = fds
                 .iter()
-                .map(|(fd, flags)| libc::pollfd {
-                    fd: *fd,
-                    events: (if flags & CLAP_POSIX_FD_READ != 0 { libc::POLLIN } else { 0 })
-                        | (if flags & CLAP_POSIX_FD_WRITE != 0 { libc::POLLOUT } else { 0 }),
-                    revents: 0,
-                })
+                .map(|&(fd, flags)| (fd, (if flags & CLAP_POSIX_FD_READ != 0 { FD_READ } else { 0 }) | (if flags & CLAP_POSIX_FD_WRITE != 0 { FD_WRITE } else { 0 })))
                 .collect();
-            let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, 0) };
-            if ready > 0 {
-                for p in polls.iter().filter(|p| p.revents != 0) {
-                    let mut flags = 0;
-                    if p.revents & libc::POLLIN != 0 {
-                        flags |= CLAP_POSIX_FD_READ;
-                    }
-                    if p.revents & libc::POLLOUT != 0 {
-                        flags |= CLAP_POSIX_FD_WRITE;
-                    }
-                    if p.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-                        flags |= CLAP_POSIX_FD_ERROR;
-                    }
-                    unsafe { on_fd(self.inner.plugin, p.fd, flags) };
+            for (fd, ready) in crate::platform::ready_fds(&wanted) {
+                let mut flags = 0;
+                if ready & FD_READ != 0 {
+                    flags |= CLAP_POSIX_FD_READ;
                 }
+                if ready & FD_WRITE != 0 {
+                    flags |= CLAP_POSIX_FD_WRITE;
+                }
+                if ready & FD_ERROR != 0 {
+                    flags |= CLAP_POSIX_FD_ERROR;
+                }
+                unsafe { on_fd(self.inner.plugin, fd, flags) };
             }
         }
         let now = Instant::now();

@@ -63,7 +63,7 @@ impl Default for Settings {
 }
 
 pub fn default_roots() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let Some(home) = crate::platform::home() else {
         return Vec::new();
     };
     let found: Vec<PathBuf> = ["Music", "Videos"].iter().map(|d| home.join(d)).filter(|p| p.is_dir()).collect();

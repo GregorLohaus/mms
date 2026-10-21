@@ -923,9 +923,7 @@ pub fn cpus() -> c_uint {
 }
 
 pub fn background() {
-    unsafe {
-        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-    }
+    crate::platform::lower_thread_priority();
 }
 
 unsafe extern "C" fn multi_thread(func: ThreadFunction, count: c_uint, arg: *mut c_void) -> Status {

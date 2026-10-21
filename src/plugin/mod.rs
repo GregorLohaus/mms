@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::dsp::{Block, NoteOn, PluginProcessor, SLICE};
 use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Uid};
-use window::{WindowEvent, X11};
+use window::{Desktop, WindowEvent};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginInfo {
@@ -75,7 +75,7 @@ fn missing(format: PluginFormat, id: &str) -> String {
 }
 
 pub struct Editor {
-    pub window: u32,
+    pub window: window::Handle,
     pub resizable: bool,
 }
 
@@ -85,7 +85,7 @@ pub trait Instance {
     fn save_state(&mut self) -> Option<Vec<u8>>;
     fn load_state(&mut self, data: &[u8]) -> bool;
     fn has_editor(&mut self) -> bool;
-    fn open_editor(&mut self, x11: &X11, title: &str) -> Result<Editor, String>;
+    fn open_editor(&mut self, desktop: &Desktop, title: &str) -> Result<Editor, String>;
     fn close_editor(&mut self);
     fn editor_resized(&mut self, width: u32, height: u32) -> Option<(u32, u32)>;
     fn take_resize(&mut self) -> Option<(u32, u32)>;
@@ -277,13 +277,14 @@ pub struct PluginHost {
     clap: clap_host::Loader,
     vst3: vst3_host::Loader,
     slots: HashMap<Uid, Slot>,
-    x11: Option<X11>,
+    desktop: Option<Desktop>,
     waker: Waker,
     pub errors: HashMap<Uid, String>,
     graveyard: HashMap<Uid, Arc<[u8]>>,
     offline: Option<Vec<Box<dyn Instance>>>,
 }
 
+#[cfg(target_os = "linux")]
 fn pin_x11_libraries() {
     static PINNED: std::sync::Once = std::sync::Once::new();
     PINNED.call_once(|| {
@@ -304,12 +305,13 @@ fn pin_x11_libraries() {
 
 impl PluginHost {
     pub fn new(waker: Waker) -> Self {
+        #[cfg(target_os = "linux")]
         pin_x11_libraries();
         Self {
             clap: clap_host::Loader::default(),
             vst3: vst3_host::Loader::default(),
             slots: HashMap::new(),
-            x11: None,
+            desktop: None,
             waker,
             errors: HashMap::new(),
             graveyard: HashMap::new(),
@@ -460,13 +462,13 @@ impl PluginHost {
     }
 
     pub fn open_editor(&mut self, id: Uid, title: &str) -> Result<(), String> {
-        if self.x11.is_none() {
-            self.x11 = Some(X11::connect()?);
+        if self.desktop.is_none() {
+            self.desktop = Some(Desktop::connect()?);
         }
-        let x11 = self.x11.as_ref().unwrap();
+        let desktop = self.desktop.as_ref().unwrap();
         let slot = self.slots.get_mut(&id).ok_or("Plugin is not loaded")?;
         if slot.editor.is_none() {
-            slot.editor = Some(slot.instance.open_editor(x11, title)?);
+            slot.editor = Some(slot.instance.open_editor(desktop, title)?);
         }
         Ok(())
     }
@@ -476,16 +478,16 @@ impl PluginHost {
             && let Some(editor) = slot.editor.take()
         {
             slot.instance.close_editor();
-            if let Some(x11) = &self.x11 {
-                x11.destroy(editor.window);
+            if let Some(desktop) = &self.desktop {
+                desktop.destroy(editor.window);
             }
         }
     }
 
     pub fn idle(&mut self) -> (Vec<(Uid, PluginEvent)>, Option<Duration>) {
         let mut out = Vec::new();
-        if let Some(x11) = &self.x11 {
-            for event in x11.poll() {
+        if let Some(desktop) = &self.desktop {
+            for event in desktop.poll() {
                 let (window, size) = match event {
                     WindowEvent::Close(w) => (w, None),
                     WindowEvent::Resized(w, width, height) => (w, Some((width, height))),
@@ -501,14 +503,14 @@ impl PluginHost {
                     None => {
                         slot.instance.close_editor();
                         slot.editor = None;
-                        x11.destroy(window);
+                        desktop.destroy(window);
                         let _ = id;
                     }
                     Some((w, h)) => {
                         if let Some((aw, ah)) = slot.instance.editor_resized(w, h)
                             && (aw, ah) != (w, h)
                         {
-                            x11.resize(window, aw, ah, true);
+                            desktop.resize(window, aw, ah, true);
                         }
                     }
                 }
@@ -518,10 +520,10 @@ impl PluginHost {
         let mut next: Option<Duration> = None;
         let mut events = Vec::new();
         for (id, slot) in &mut self.slots {
-            if let (Some(x11), Some(editor)) = (&self.x11, &slot.editor)
+            if let (Some(desktop), Some(editor)) = (&self.desktop, &slot.editor)
                 && let Some((w, h)) = slot.instance.take_resize()
             {
-                x11.resize(editor.window, w, h, editor.resizable);
+                desktop.resize(editor.window, w, h, editor.resizable);
             }
             if now >= slot.next_idle || slot.editor.is_some() {
                 events.clear();

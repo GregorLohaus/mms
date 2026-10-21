@@ -1,0 +1,121 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+#[cfg(windows)]
+pub const RENDERER: eframe::Renderer = eframe::Renderer::Wgpu;
+#[cfg(not(windows))]
+pub const RENDERER: eframe::Renderer = eframe::Renderer::Glow;
+
+fn var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+pub fn home() -> Option<PathBuf> {
+    var("HOME").or_else(|| var("USERPROFILE"))
+}
+
+pub fn config_dir() -> Option<PathBuf> {
+    let base = var("XDG_CONFIG_HOME").or_else(|| match cfg!(windows) {
+        true => var("APPDATA"),
+        false => home().map(|h| h.join(".config")),
+    })?;
+    Some(base.join("mms"))
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    let base = var("XDG_DATA_HOME").or_else(|| match cfg!(windows) {
+        true => var("LOCALAPPDATA"),
+        false => home().map(|h| h.join(".local").join("share")),
+    })?;
+    Some(base.join("mms"))
+}
+
+pub fn cache_dir() -> Option<PathBuf> {
+    match var("XDG_CACHE_HOME") {
+        Some(base) => Some(base.join("mms")),
+        None if cfg!(windows) => var("LOCALAPPDATA").map(|b| b.join("mms").join("cache")),
+        None => home().map(|h| h.join(".cache").join("mms")),
+    }
+}
+
+fn bundled(program: &std::ffi::OsStr) -> Option<PathBuf> {
+    let name = PathBuf::from(program);
+    if name.components().count() != 1 {
+        return None;
+    }
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let candidate = dir.join(&name).with_extension(std::env::consts::EXE_EXTENSION);
+    candidate.is_file().then_some(candidate)
+}
+
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let program = program.as_ref();
+    #[allow(unused_mut)]
+    let mut command = Command::new(bundled(program).as_deref().map_or(program, |p| p.as_os_str()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+pub fn attach_console() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}
+
+pub const FD_READ: u32 = 1;
+pub const FD_WRITE: u32 = 2;
+pub const FD_ERROR: u32 = 4;
+
+#[cfg(unix)]
+pub fn ready_fds(fds: &[(i32, u32)]) -> Vec<(i32, u32)> {
+    let mut polls: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&(fd, flags)| libc::pollfd {
+            fd,
+            events: (if flags & FD_READ != 0 { libc::POLLIN } else { 0 }) | (if flags & FD_WRITE != 0 { libc::POLLOUT } else { 0 }),
+            revents: 0,
+        })
+        .collect();
+    if unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, 0) } <= 0 {
+        return Vec::new();
+    }
+    polls
+        .iter()
+        .filter(|p| p.revents != 0)
+        .map(|p| {
+            let mut flags = 0;
+            if p.revents & libc::POLLIN != 0 {
+                flags |= FD_READ;
+            }
+            if p.revents & libc::POLLOUT != 0 {
+                flags |= FD_WRITE;
+            }
+            if p.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                flags |= FD_ERROR;
+            }
+            (p.fd, flags)
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+pub fn ready_fds(_fds: &[(i32, u32)]) -> Vec<(i32, u32)> {
+    Vec::new()
+}
+
+pub fn lower_thread_priority() {
+    #[cfg(unix)]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}

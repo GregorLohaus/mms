@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,7 @@ const PEAK_RATE: u32 = 100;
 const PEAK_SAMPLE_RATE: u32 = 8000;
 
 fn extract_peaks(path: &Path) -> Option<Peaks> {
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args(["-vn", "-ac", "1", "-ar", &PEAK_SAMPLE_RATE.to_string(), "-f", "f32le", "-"])
@@ -101,7 +101,7 @@ impl Info {
 }
 
 pub fn probe(path: &Path) -> Result<Info, String> {
-    let output = Command::new("ffprobe")
+    let output = crate::platform::command("ffprobe")
         .args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "default=nw=1"])
         .arg(path)
         .stdin(Stdio::null())
@@ -159,7 +159,7 @@ struct Stream {
 impl Stream {
     fn spawn(path: &Path, info: &Info, start: f64, waker: Waker) -> Option<Self> {
         let (w, h) = info.decode_size();
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.4}"), "-i"])
             .arg(path)
             .args([
@@ -397,11 +397,9 @@ fn flow_cache_path(path: &Path, info: &Info) -> Option<PathBuf> {
     path.hash(&mut h);
     meta.len().hash(&mut h);
     meta.modified().ok().hash(&mut h);
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))?;
+    let base = crate::platform::cache_dir()?;
     let (w, _) = info.decode_size();
-    Some(base.join("mms").join("flow").join(format!("{:016x}-{w}.mp4", h.finish())))
+    Some(base.join("flow").join(format!("{:016x}-{w}.mp4", h.finish())))
 }
 
 fn render_flow(source: PathBuf, target: PathBuf, info: Info, progress: Arc<std::sync::atomic::AtomicU32>) -> Result<PathBuf, String> {
@@ -412,7 +410,7 @@ fn render_flow(source: PathBuf, target: PathBuf, info: Info, progress: Arc<std::
     let tmp = target.with_extension("tmp.mp4");
     let (w, h) = info.decode_size();
     let fps = (info.fps * 4.0).min(240.0);
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(&source)
         .args([
@@ -500,7 +498,7 @@ fn extract_thumbs(path: PathBuf, info: Info) -> (f64, Vec<ColorImage>) {
     let interval = (info.duration / count).max(0.04);
     let th = THUMB_HEIGHT;
     let tw = ((th as f32 * info.aspect()).round() as u32).max(2) & !1;
-    let Ok(mut child) = Command::new("ffmpeg")
+    let Ok(mut child) = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(&path)
         .args([
@@ -950,7 +948,7 @@ mod tests {
     fn clip(dir: &Path, name: &str, fps: u32, seconds: f32) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(name);
-        let ok = Command::new("ffmpeg")
+        let ok = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=duration={seconds}:size=160x90:rate={fps}"), "-pix_fmt", "yuv420p"])
             .arg(&path)
             .status()

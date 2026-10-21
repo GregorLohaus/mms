@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::model::{ClipContent, ClipKind, Project};
 
@@ -9,10 +9,7 @@ const TEMPO: f32 = 124.0;
 const VERSION: u32 = 3;
 
 fn data_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))?;
-    Some(base.join("mms").join("demo"))
+    Some(crate::platform::data_dir()?.join("demo"))
 }
 
 fn beat(b: f32) -> f32 {
@@ -223,7 +220,7 @@ fn test_pattern(dir: &Path) -> Option<PathBuf> {
     }
     let sound = ensure_wav(dir, "arpeggio", arpeggio)?;
     let tmp = dir.join(format!("test-pattern-v{VERSION}.tmp.mp4"));
-    let ok = Command::new("ffmpeg")
+    let ok = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=duration=12:size=1280x720:rate=30", "-i"])
         .arg(&sound)
         .args([

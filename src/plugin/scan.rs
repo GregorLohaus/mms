@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -11,10 +11,6 @@ use crate::model::PluginFormat;
 pub const SUBCOMMAND: &str = "--scan-plugin";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
 fn env_paths(var: &str) -> Vec<PathBuf> {
     std::env::var_os(var)
         .map(|v| std::env::split_paths(&v).collect())
@@ -23,30 +19,56 @@ fn env_paths(var: &str) -> Vec<PathBuf> {
 
 pub fn search_paths(format: PluginFormat) -> Vec<PathBuf> {
     let (var, dir) = match format {
-        PluginFormat::Clap => ("CLAP_PATH", "clap"),
-        PluginFormat::Vst3 => ("VST3_PATH", "vst3"),
-        PluginFormat::Ofx => {
-            let mut paths = env_paths("OFX_PLUGIN_PATH");
-            if let Some(home) = home() {
-                paths.push(home.join("OFX/Plugins"));
-            }
-            paths.push(PathBuf::from("/usr/OFX/Plugins"));
-            paths.push(PathBuf::from("/usr/local/OFX/Plugins"));
-            return paths;
-        }
+        PluginFormat::Clap => ("CLAP_PATH", "CLAP"),
+        PluginFormat::Vst3 => ("VST3_PATH", "VST3"),
+        PluginFormat::Ofx => ("OFX_PLUGIN_PATH", "OFX"),
     };
     let mut paths = env_paths(var);
-    if let Some(home) = home() {
-        paths.push(home.join(format!(".{dir}")));
+    paths.extend(system_paths(format, dir));
+    paths
+}
+
+#[cfg(target_os = "windows")]
+fn system_paths(format: PluginFormat, dir: &str) -> Vec<PathBuf> {
+    let common = std::env::var_os("COMMONPROGRAMFILES").map_or_else(|| PathBuf::from(r"C:\Program Files\Common Files"), PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs").join("Common"));
+    match format {
+        PluginFormat::Ofx => vec![common.join("OFX").join("Plugins")],
+        _ => local.map(|l| l.join(dir)).into_iter().chain([common.join(dir)]).collect(),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn system_paths(format: PluginFormat, dir: &str) -> Vec<PathBuf> {
+    let home = crate::platform::home();
+    match format {
+        PluginFormat::Ofx => vec![PathBuf::from("/Library/OFX/Plugins")],
+        _ => home
+            .map(|h| h.join("Library/Audio/Plug-Ins").join(dir))
+            .into_iter()
+            .chain([PathBuf::from("/Library/Audio/Plug-Ins").join(dir)])
+            .collect(),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn system_paths(format: PluginFormat, dir: &str) -> Vec<PathBuf> {
+    let home = crate::platform::home();
+    if format == PluginFormat::Ofx {
+        let mut paths: Vec<PathBuf> = home.map(|h| h.join("OFX/Plugins")).into_iter().collect();
+        paths.push(PathBuf::from("/usr/OFX/Plugins"));
+        paths.push(PathBuf::from("/usr/local/OFX/Plugins"));
+        return paths;
+    }
+    let dir = dir.to_lowercase();
+    let mut paths: Vec<PathBuf> = home.map(|h| h.join(format!(".{dir}"))).into_iter().collect();
     paths.push(PathBuf::from(format!("/usr/lib/{dir}")));
     paths.push(PathBuf::from(format!("/usr/local/lib/{dir}")));
     paths
 }
 
 fn config_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config")))?;
-    Some(base.join("mms").join("config.xml"))
+    Some(crate::platform::config_dir()?.join("config.xml"))
 }
 
 pub fn extra_paths() -> Vec<PathBuf> {
@@ -140,7 +162,7 @@ pub fn run_subcommand(args: &[String]) -> i32 {
 
 fn scan_subprocess(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe)
+    let mut child = crate::platform::command(exe)
         .arg(SUBCOMMAND)
         .arg(format.key())
         .arg(path)
@@ -172,10 +194,7 @@ fn scan_subprocess(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>,
 }
 
 fn cache_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home().map(|h| h.join(".cache")))?;
-    Some(base.join("mms").join("plugins.xml"))
+    Some(crate::platform::cache_dir()?.join("plugins.xml"))
 }
 
 fn modified(path: &Path) -> u64 {

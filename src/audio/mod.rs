@@ -390,7 +390,7 @@ impl AudioEngine {
         let Some(running) = &self.running else { return };
         let rate = running.sample_rate as u32;
         let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
-        let child = std::process::Command::new("ffmpeg")
+        let child = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.4}"), "-i"])
             .arg(path)
             .args(["-vn", "-ac", "2", "-ar", &rate.to_string(), "-f", "f32le", "-"])

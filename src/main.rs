@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
 mod audio;
 mod audio_data;
@@ -11,6 +12,7 @@ mod keymap;
 mod midi_file;
 mod midi_input;
 mod model;
+mod platform;
 mod ofx;
 mod ops;
 mod plugin;
@@ -23,6 +25,9 @@ mod media_store;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == control::SUBCOMMAND || a == plugin::scan::SUBCOMMAND) {
+        platform::attach_console();
+    }
     if args.get(1).map(String::as_str) == Some(control::SUBCOMMAND) {
         std::process::exit(control::run_client(&args[2..]));
     }
@@ -34,6 +39,7 @@ fn main() -> eframe::Result {
             .with_title("mms")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0]),
+        renderer: platform::RENDERER,
         ..Default::default()
     };
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);

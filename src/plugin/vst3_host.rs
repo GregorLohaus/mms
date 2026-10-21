@@ -24,7 +24,7 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
-use super::window::X11;
+use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
 use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
 use crate::model::PluginFormat;
@@ -87,26 +87,43 @@ impl Drop for Module {
 }
 
 fn binary_path(path: &Path) -> PathBuf {
-    if path.is_dir() {
-        let stem = path.file_stem().map(|s| s.to_os_string()).unwrap_or_default();
-        let mut bin = path.join("Contents").join(format!("{}-linux", std::env::consts::ARCH)).join(stem);
-        bin.set_extension("so");
-        bin
-    } else {
-        path.to_path_buf()
+    if !path.is_dir() {
+        return path.to_path_buf();
     }
+    let stem = path.file_stem().map(|s| s.to_os_string()).unwrap_or_default();
+    let arch = std::env::consts::ARCH;
+    let (folder, extension) = if cfg!(windows) {
+        (format!("{arch}-win"), "vst3")
+    } else if cfg!(target_os = "macos") {
+        ("MacOS".to_string(), "")
+    } else {
+        (format!("{arch}-linux"), "so")
+    };
+    let mut bin = path.join("Contents").join(folder).join(stem);
+    if !extension.is_empty() {
+        bin.set_extension(extension);
+    }
+    bin
 }
+
+#[cfg(windows)]
+const ENTRY: (&[u8], &[u8]) = (b"InitDll\0", b"ExitDll\0");
+#[cfg(not(windows))]
+const ENTRY: (&[u8], &[u8]) = (b"ModuleEntry\0", b"ModuleExit\0");
 
 fn load_module(path: &Path) -> Result<Module, String> {
     unsafe {
         let lib = libloading::Library::new(binary_path(path)).map_err(|e| e.to_string())?;
-        if let Ok(entry) = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0")
-            && !entry(ptr::null_mut())
-        {
-            return Err("ModuleEntry failed".into());
+        let entered = if cfg!(windows) {
+            lib.get::<unsafe extern "C" fn() -> bool>(ENTRY.0).map(|f| f()).unwrap_or(true)
+        } else {
+            lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(ENTRY.0).map(|f| f(ptr::null_mut())).unwrap_or(true)
+        };
+        if !entered {
+            return Err("Module entry failed".into());
         }
         let exit = lib
-            .get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0")
+            .get::<unsafe extern "C" fn() -> bool>(ENTRY.1)
             .ok()
             .map(|f| *f);
         let get = lib
@@ -459,9 +476,10 @@ impl IBStreamTrait for Stream {
     unsafe fn seek(&self, offset: int64, mode: int32, result: *mut int64) -> tresult {
         let mut d = self.data.lock().unwrap();
         let (data, pos) = &mut *d;
-        let base = match mode as u32 {
-            IBStream_::IStreamSeekMode_::kIBSeekSet => 0,
-            IBStream_::IStreamSeekMode_::kIBSeekCur => *pos as i64,
+        use IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekSet};
+        let base = match mode as i64 {
+            m if m == kIBSeekSet as i64 => 0,
+            m if m == kIBSeekCur as i64 => *pos as i64,
             _ => data.len() as i64,
         };
         *pos = (base + offset).clamp(0, data.len() as i64) as usize;
@@ -933,27 +951,27 @@ impl Instance for Vst3Instance {
         self.inner.controller.is_some()
     }
 
-    fn open_editor(&mut self, x11: &X11, title: &str) -> Result<Editor, String> {
+    fn open_editor(&mut self, desktop: &Desktop, title: &str) -> Result<Editor, String> {
         let c = self.inner.controller.as_ref().ok_or("Plugin has no editor")?;
         unsafe {
             let raw = c.createView(c"editor".as_ptr());
             let view = ComPtr::<IPlugView>::from_raw(raw).ok_or("Plugin has no editor")?;
-            if view.isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) != kResultOk {
-                return Err("Editor does not support X11".into());
+            if view.isPlatformTypeSupported(window::vst3_platform()) != kResultOk {
+                return Err("Editor does not support this platform's windows".into());
             }
             view.setFrame(self.frame.as_com_ref::<IPlugFrame>().unwrap().as_ptr());
             let mut rect: ViewRect = std::mem::zeroed();
             view.getSize(&mut rect);
             let (w, h) = ((rect.right - rect.left).max(64) as u32, (rect.bottom - rect.top).max(64) as u32);
             let resizable = view.canResize() == kResultTrue;
-            let window = x11.create(title, w, h, resizable)?;
-            if view.attached(window as usize as *mut c_void, kPlatformTypeX11EmbedWindowID) != kResultOk {
+            let handle = desktop.create(title, w, h, resizable)?;
+            if view.attached(window::vst3_parent(handle), window::vst3_platform()) != kResultOk {
                 view.setFrame(ptr::null_mut());
-                x11.destroy(window);
+                desktop.destroy(handle);
                 return Err("Editor failed to attach".into());
             }
             self.view = Some(view);
-            Ok(Editor { window, resizable })
+            Ok(Editor { window: handle, resizable })
         }
     }
 
@@ -1002,20 +1020,10 @@ impl Instance for Vst3Instance {
         events.append(&mut self.events.lock().unwrap());
         let fds: Vec<(ComPtr<IEventHandler>, i32)> = self.frame.fds.lock().unwrap().clone();
         if !fds.is_empty() {
-            let mut polls: Vec<libc::pollfd> = fds
-                .iter()
-                .map(|(_, fd)| libc::pollfd {
-                    fd: *fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                })
-                .collect();
-            if unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, 0) } > 0 {
-                for ((handler, fd), p) in fds.iter().zip(&polls) {
-                    if p.revents != 0 {
-                        unsafe { handler.onFDIsSet(*fd) };
-                    }
-                }
+            let wanted: Vec<(i32, u32)> = fds.iter().map(|(_, fd)| (*fd, crate::platform::FD_READ)).collect();
+            let ready = crate::platform::ready_fds(&wanted);
+            for (handler, fd) in fds.iter().filter(|(_, fd)| ready.iter().any(|r| r.0 == *fd)) {
+                unsafe { handler.onFDIsSet(*fd) };
             }
         }
         let now = Instant::now();

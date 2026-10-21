@@ -1,0 +1,54 @@
+use std::ffi::{CStr, c_char, c_void};
+
+use clap_sys::ext::gui::{clap_window, clap_window_handle};
+
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+pub use x11::Desktop;
+
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+pub use win32::Desktop;
+
+#[cfg(not(any(target_os = "linux", windows)))]
+mod unsupported;
+#[cfg(not(any(target_os = "linux", windows)))]
+pub use unsupported::Desktop;
+
+pub type Handle = u64;
+
+pub enum WindowEvent {
+    Close(Handle),
+    Resized(Handle, u32, u32),
+}
+
+#[cfg(windows)]
+pub const CLAP_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_WIN32;
+#[cfg(target_os = "macos")]
+pub const CLAP_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_COCOA;
+#[cfg(not(any(target_os = "macos", windows)))]
+pub const CLAP_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_X11;
+
+pub fn vst3_platform() -> *const c_char {
+    if cfg!(windows) {
+        vst3::Steinberg::kPlatformTypeHWND
+    } else if cfg!(target_os = "macos") {
+        vst3::Steinberg::kPlatformTypeNSView
+    } else {
+        vst3::Steinberg::kPlatformTypeX11EmbedWindowID
+    }
+}
+
+pub fn vst3_parent(handle: Handle) -> *mut c_void {
+    handle as usize as *mut c_void
+}
+
+pub fn clap_parent(handle: Handle) -> clap_window {
+    #[cfg(target_os = "linux")]
+    let specific = clap_window_handle { x11: handle as _ };
+    #[cfg(not(target_os = "linux"))]
+    let specific = clap_window_handle { ptr: handle as usize as *mut c_void };
+    clap_window { api: CLAP_API.as_ptr(), specific }
+}

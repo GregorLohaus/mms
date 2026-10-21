@@ -309,37 +309,27 @@ impl Worker {
             for px in canvas.chunks_exact_mut(4) {
                 px.copy_from_slice(&[0, 0, 0, 255]);
             }
+            let mut layers: HashMap<Uid, Layer> = HashMap::new();
+            for index in layer_order(project, &audible) {
+                let track = &project.tracks[index];
+                match track_layer(track, project, beat, spb, [w, h], &mut sources, &layers) {
+                    Ok(Some(layer)) => {
+                        layers.insert(track.id, layer);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        failure = Some(format!("{}: {e}", track.name));
+                        break;
+                    }
+                }
+            }
             for (track, audible) in project.tracks.iter().zip(&audible).rev() {
                 if !audible {
                     continue;
                 }
-                for clip in &track.clips {
-                    if clip.muted || clip.kind() != ClipKind::Video || beat < clip.start || beat >= clip.end() {
-                        continue;
-                    }
-                    let ClipContent::Video(media) = &clip.content else { continue };
-                    let Some(path) = media.path.clone() else { continue };
-                    let source = sources.entry(path.clone()).or_insert_with(|| Source::open(&path, w, h).ok());
-                    let Some(source) = source.as_mut() else { continue };
-                    let local = media.source_of(clip.content_at(beat - clip.start), spb).max(0.0);
-                    let (size, src_fps) = (source.size, source.info.fps);
-                    let Some(pixels) = source.frame(local) else { continue };
-                    let stages = ofx_stages(track, beat);
-                    let pixels = if stages.is_empty() {
-                        pixels.to_vec()
-                    } else {
-                        match crate::ofx::render_frame(Arc::new(pixels.to_vec()), [size.0, size.1], (local * src_fps).floor(), src_fps, &stages) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                failure = Some(format!("{}: {e}", track.name));
-                                break;
-                            }
-                        }
-                    };
-                    let mut look = look(track, beat);
-                    look.opacity *= clip.fade_gain(beat);
-                    let graded = grade(&pixels, size.0, size.1, &look);
-                    composite(&mut canvas, w, h, graded.as_deref().unwrap_or(&pixels), size.0, size.1, &look);
+                if let Some(layer) = layers.get(&track.id) {
+                    let graded = grade(&layer.pixels, layer.size[0], layer.size[1], &layer.look);
+                    composite(&mut canvas, w, h, graded.as_deref().unwrap_or(&layer.pixels), layer.size[0], layer.size[1], &layer.look);
                 }
             }
             if failure.is_some() {
@@ -365,9 +355,84 @@ impl Worker {
     }
 }
 
-struct Source {
+struct Layer {
+    pixels: Arc<Vec<u8>>,
+    size: [usize; 2],
+    look: Look,
+}
+
+fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
+    track.devices.iter().filter(|d| d.enabled).flat_map(|d| crate::ofx::stage_inputs(d).into_iter().map(|i| i.1))
+}
+
+fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {
+    let index = |id: Uid| project.tracks.iter().position(|t| t.id == id);
+    let mut wanted: Vec<bool> = audible.to_vec();
+    let mut stack: Vec<usize> = (0..project.tracks.len()).filter(|i| wanted[*i]).collect();
+    while let Some(i) = stack.pop() {
+        for source in sources_of(&project.tracks[i]).filter_map(index) {
+            if !wanted[source] {
+                wanted[source] = true;
+                stack.push(source);
+            }
+        }
+    }
+    let mut order = Vec::new();
+    let mut placed = vec![false; project.tracks.len()];
+    for _ in 0..project.tracks.len() {
+        for i in 0..project.tracks.len() {
+            if !wanted[i] || placed[i] {
+                continue;
+            }
+            let ready = sources_of(&project.tracks[i]).filter_map(index).all(|s| placed[s] || s == i);
+            if ready {
+                placed[i] = true;
+                order.push(i);
+            }
+        }
+    }
+    order.extend((0..project.tracks.len()).filter(|i| wanted[*i] && !placed[*i]));
+    order
+}
+
+fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], sources: &mut HashMap<PathBuf, Option<Source>>, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
+    let stages = ofx_stages(track, beat);
+    let images: Vec<crate::ofx::Image> = stages
+        .iter()
+        .flat_map(|s| &s.inputs)
+        .filter_map(|(_, id)| layers.get(id).map(|l| (*id, l.pixels.clone(), l.size)))
+        .collect();
+    let mut look = look(track, beat);
+    let clip = track.clips.iter().find(|c| !c.muted && c.kind() == ClipKind::Video && beat >= c.start && beat < c.end());
+    let Some(clip) = clip else {
+        if !crate::ui::preview::generates(track) {
+            return Ok(None);
+        }
+        let fps = crate::ui::preview::GENERATOR_FPS;
+        let time = (project.beats_to_seconds(beat) * fps).floor();
+        let pixels = crate::ofx::render_frame(Arc::new(vec![0u8; canvas[0] * canvas[1] * 4]), canvas, time, fps, &stages, images, None)?;
+        return Ok(Some(Layer { pixels: Arc::new(pixels), size: canvas, look }));
+    };
+    let ClipContent::Video(media) = &clip.content else { return Ok(None) };
+    let Some(path) = media.path.clone() else { return Ok(None) };
+    let (w, h) = (canvas[0], canvas[1]);
+    let source = sources.entry(path.clone()).or_insert_with(|| Source::open(&path, w, h).ok());
+    let Some(source) = source.as_mut() else { return Ok(None) };
+    let local = media.source_of(clip.content_at(beat - clip.start), spb).max(0.0);
+    let (size, src_fps) = (source.size, source.info.fps);
+    let Some(pixels) = source.frame(local) else { return Ok(None) };
+    let pixels = if stages.is_empty() {
+        pixels.to_vec()
+    } else {
+        crate::ofx::render_frame(Arc::new(pixels.to_vec()), [size.0, size.1], (local * src_fps).floor(), src_fps, &stages, images, Some(path.clone()))?
+    };
+    look.opacity *= clip.fade_gain(beat);
+    Ok(Some(Layer { pixels: Arc::new(pixels), size: [size.0, size.1], look }))
+}
+
+pub(crate) struct Source {
     path: PathBuf,
-    info: Info,
+    pub(crate) info: Info,
     size: (usize, usize),
     child: Option<(Child, ChildStdout)>,
     start: f64,
@@ -378,7 +443,7 @@ struct Source {
 }
 
 impl Source {
-    fn open(path: &Path, w: usize, h: usize) -> Result<Self, String> {
+    pub(crate) fn open(path: &Path, w: usize, h: usize) -> Result<Self, String> {
         let info = crate::media_cache::probe(path)?;
         if !info.has_video || info.width == 0 || info.height == 0 {
             return Err("no video".into());
@@ -414,7 +479,11 @@ impl Source {
         self.time = None;
     }
 
-    fn frame(&mut self, time: f64) -> Option<&[u8]> {
+    pub(crate) fn size(&self) -> [usize; 2] {
+        [self.size.0, self.size.1]
+    }
+
+    pub(crate) fn frame(&mut self, time: f64) -> Option<&[u8]> {
         let fps = self.info.fps.max(1.0);
         let time = time.clamp(0.0, (self.info.duration - 1.0 / fps).max(0.0));
         let ahead = self.start + self.read as f64 / fps;
@@ -468,14 +537,14 @@ impl Drop for Source {
     }
 }
 
-fn sample(src: &[u8], sw: usize, sh: usize, x: f32, y: f32) -> [f32; 3] {
+fn sample(src: &[u8], sw: usize, sh: usize, x: f32, y: f32) -> [f32; 4] {
     let x = (x - 0.5).clamp(0.0, sw as f32 - 1.0);
     let y = (y - 0.5).clamp(0.0, sh as f32 - 1.0);
     let (x0, y0) = (x.floor() as usize, y.floor() as usize);
     let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
     let (fx, fy) = (x - x0 as f32, y - y0 as f32);
     let at = |x: usize, y: usize, c: usize| src[(y * sw + x) * 4 + c] as f32;
-    let mut out = [0.0; 3];
+    let mut out = [0.0; 4];
     for (c, o) in out.iter_mut().enumerate() {
         let top = at(x0, y0, c) * (1.0 - fx) + at(x1, y0, c) * fx;
         let bottom = at(x0, y1, c) * (1.0 - fx) + at(x1, y1, c) * fx;
@@ -604,11 +673,12 @@ pub fn composite(canvas: &mut [u8], w: usize, h: usize, src: &[u8], sw: usize, s
                         }
                         let color = if plain {
                             let i = (sy as usize * sw + sx as usize) * 4;
-                            [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32]
+                            [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
                         } else {
                             sample(src, sw, sh, sx, sy)
                         };
                         let dst = &mut line[x * 4..x * 4 + 3];
+                        let alpha = alpha * color[3] / 255.0;
                         for c in 0..3 {
                             let out = dst[c] as f32 * (1.0 - alpha) + color[c] * alpha;
                             dst[c] = out.clamp(0.0, 255.0) as u8;
@@ -629,11 +699,15 @@ mod tests {
     fn composite_fits_scales_and_fades_layers() {
         let (w, h) = (8, 4);
         let mut canvas = vec![0u8; w * h * 4];
-        let src = vec![200u8; 4 * 4 * 4];
+        let src: Vec<u8> = (0..16).flat_map(|_| [200u8, 200, 200, 255]).collect();
         let full = Look { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, brightness: 0.0, saturation: 1.0, contrast: 0.0, hue: 0.0, blur: 0.0 };
         composite(&mut canvas, w, h, &src, 4, 4, &full);
         let px = |c: &[u8], x: usize, y: usize| c[(y * w + x) * 4];
         assert_eq!((px(&canvas, 0, 0), px(&canvas, 2, 0), px(&canvas, 5, 3), px(&canvas, 6, 3)), (0, 200, 200, 0));
+        let clear: Vec<u8> = (0..16).flat_map(|_| [200u8, 200, 200, 0]).collect();
+        let mut untouched = vec![0u8; w * h * 4];
+        composite(&mut untouched, w, h, &clear, 4, 4, &full);
+        assert!(untouched.iter().all(|v| *v == 0));
         let mut faded = vec![0u8; w * h * 4];
         composite(&mut faded, w, h, &src, 4, 4, &Look { opacity: 0.5, ..full });
         assert_eq!(px(&faded, 3, 1), 100);

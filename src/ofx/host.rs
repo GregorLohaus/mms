@@ -87,6 +87,62 @@ pub struct Clip {
     pub data: *mut f32,
     pub width: i32,
     pub height: i32,
+    pub premultiplication: &'static str,
+    pub components: &'static str,
+    pub temporal: bool,
+}
+
+pub const REFERENCE_WIDTH: f64 = 1920.0;
+
+pub fn scale_for(width: i32) -> f64 {
+    (width as f64 / REFERENCE_WIDTH).max(1e-6)
+}
+
+pub fn canonical(width: i32, height: i32) -> (f64, f64) {
+    let scale = scale_for(width);
+    (width as f64 / scale, height as f64 / scale)
+}
+
+pub const RGBA: &str = "OfxImageComponentRGBA";
+pub const RGB: &str = "OfxImageComponentRGB";
+pub const ALPHA: &str = "OfxImageComponentAlpha";
+
+pub fn channels(components: &str) -> usize {
+    match components {
+        ALPHA => 1,
+        RGB => 3,
+        _ => 4,
+    }
+}
+
+pub fn known_components(components: &str) -> Option<&'static str> {
+    [RGBA, RGB, ALPHA].into_iter().find(|c| *c == components)
+}
+
+pub fn pack(rgba: &[f32], channels: usize) -> Vec<f32> {
+    match channels {
+        1 => rgba.chunks_exact(4).map(|p| p[3]).collect(),
+        3 => rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+        _ => rgba.to_vec(),
+    }
+}
+
+pub fn unpack(data: &[f32], channels: usize, rgba: &mut [f32]) {
+    for (d, s) in rgba.chunks_exact_mut(4).zip(data.chunks_exact(channels.max(1))) {
+        match channels {
+            1 => d.copy_from_slice(&[s[0], s[0], s[0], s[0]]),
+            3 => d.copy_from_slice(&[s[0], s[1], s[2], 1.0]),
+            _ => d.copy_from_slice(s),
+        }
+    }
+}
+
+impl Clip {
+    pub fn set_components(&mut self, components: &'static str) {
+        self.components = components;
+        self.props.strs("OfxImageEffectPropComponents", &[components]);
+        self.props.strs("OfxImageClipPropUnmappedComponents", &[components]);
+    }
 }
 
 pub struct Param {
@@ -95,6 +151,36 @@ pub struct Param {
     pub kind: String,
     pub values: [f64; 4],
     pub text: CString,
+    pub curves: Vec<Vec<(f64, f64)>>,
+}
+
+pub fn evaluate(points: &[(f64, f64)], x: f64) -> f64 {
+    match points {
+        [] => 0.0,
+        [only] => only.1,
+        _ if x <= points[0].0 => points[0].1,
+        _ if x >= points[points.len() - 1].0 => points[points.len() - 1].1,
+        _ => {
+            let n = points.len();
+            let slope = |i: usize| (points[i + 1].1 - points[i].1) / (points[i + 1].0 - points[i].0).max(1e-12);
+            let tangent = |i: usize| {
+                if i == 0 {
+                    slope(0)
+                } else if i == n - 1 {
+                    slope(n - 2)
+                } else {
+                    let (a, b) = (slope(i - 1), slope(i));
+                    if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) }
+                }
+            };
+            let i = points.partition_point(|p| p.0 <= x).saturating_sub(1).min(n - 2);
+            let (x0, y0, x1, y1) = (points[i].0, points[i].1, points[i + 1].0, points[i + 1].1);
+            let h = (x1 - x0).max(1e-12);
+            let t = (x - x0) / h;
+            let (t2, t3) = (t * t, t * t * t);
+            (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * h * tangent(i) + (-2.0 * t3 + 3.0 * t2) * y1 + (t3 - t2) * h * tangent(i + 1)
+        }
+    }
 }
 
 impl Param {
@@ -119,9 +205,24 @@ impl Param {
         }
     }
 
-    pub fn reset(&mut self) {
+    pub fn spatial(&self, d: usize, size: (f64, f64)) -> f64 {
+        if self.props.get_str("OfxParamPropDefaultCoordinateSystem", 0).as_deref() != Some("OfxParamCoordinatesNormalised") {
+            return 1.0;
+        }
+        match (self.props.get_str("OfxParamPropDoubleType", 0).as_deref().unwrap_or(""), d) {
+            ("OfxParamDoubleTypeX" | "OfxParamDoubleTypeXAbsolute" | "OfxParamDoubleTypeXY" | "OfxParamDoubleTypeXYAbsolute", 0) => size.0,
+            ("OfxParamDoubleTypeY" | "OfxParamDoubleTypeYAbsolute", 0) | ("OfxParamDoubleTypeXY" | "OfxParamDoubleTypeXYAbsolute", 1) => size.1,
+            _ => 1.0,
+        }
+    }
+
+    pub fn default_value(&self, d: usize, size: (f64, f64)) -> f64 {
+        self.props.get_double("OfxParamPropDefault", d).unwrap_or(0.0) * self.spatial(d, size)
+    }
+
+    pub fn reset(&mut self, size: (f64, f64)) {
         for d in 0..4 {
-            self.values[d] = self.props.get_double("OfxParamPropDefault", d).unwrap_or(0.0);
+            self.values[d] = self.default_value(d, size);
         }
         if self.textual() {
             let text = self.props.get_str("OfxParamPropDefault", 0).unwrap_or_default();
@@ -158,8 +259,9 @@ impl Effect {
         props.ints("OfxImageEffectPropSupportsTiles", &[1]);
         props.ints("OfxImageEffectPropTemporalClipAccess", &[0]);
         props.ints("OfxImageEffectPluginPropFieldRenderTwiceAlways", &[0]);
-        props.ints("OfxImageEffectPropSupportsMultipleClipDepths", &[0]);
+        props.ints("OfxImageEffectPropMultipleClipDepths", &[0]);
         props.ints("OfxImageEffectPropSupportsMultipleClipPARs", &[0]);
+        props.strs("OfxImageEffectPropClipPreferencesSlaveParam", &[]);
         Box::new(Self {
             props,
             params: ParamSet { props: PropSet::default(), params: Vec::new() },
@@ -173,10 +275,11 @@ impl Effect {
         props.strs("OfxImageEffectPropContext", &[context]);
         props.ptr("OfxPropInstanceData", std::ptr::null_mut());
         props.ints("OfxPropIsInteractive", &[1]);
-        props.doubles("OfxImageEffectPropProjectSize", &[width as f64, height as f64]);
-        props.doubles("OfxImageEffectPropProjectExtent", &[width as f64, height as f64]);
+        let (cw, ch) = canonical(width, height);
+        props.doubles("OfxImageEffectPropProjectSize", &[cw, ch]);
+        props.doubles("OfxImageEffectPropProjectExtent", &[cw, ch]);
         props.doubles("OfxImageEffectPropProjectOffset", &[0.0, 0.0]);
-        props.doubles("OfxImageEffectPropProjectPixelAspectRatio", &[1.0]);
+        props.doubles("OfxImageEffectPropPixelAspectRatio", &[1.0]);
         props.doubles("OfxImageEffectInstancePropEffectDuration", &[1e6]);
         props.ints("OfxImageEffectInstancePropSequentialRender", &[0]);
         props.doubles("OfxImageEffectPropFrameRate", &[fps]);
@@ -186,8 +289,8 @@ impl Effect {
             .params
             .iter()
             .map(|p| {
-                let mut param = Box::new(Param { props: p.props.clone(), name: p.name.clone(), kind: p.kind.clone(), values: [0.0; 4], text: CString::default() });
-                param.reset();
+                let mut param = Box::new(Param { props: p.props.clone(), name: p.name.clone(), kind: p.kind.clone(), values: [0.0; 4], text: CString::default(), curves: p.curves.clone() });
+                param.reset(canonical(width, height));
                 param
             })
             .collect();
@@ -196,21 +299,23 @@ impl Effect {
             .iter()
             .map(|c| {
                 let mut props = c.props.clone();
-                props.strs("OfxPropType", &["OfxTypeClipInstance"]);
-                props.ints("OfxImageClipPropConnected", &[1]);
-                props.strs("OfxImageEffectPropComponents", &["OfxImageComponentRGBA"]);
-                props.strs("OfxImageEffectPropUnmappedComponents", &["OfxImageComponentRGBA"]);
+                let supported = c.props.all_strs("OfxImageEffectPropSupportedComponents");
+                let components = [RGBA, RGB, ALPHA].into_iter().find(|k| supported.is_empty() || supported.iter().any(|s| s == k)).unwrap_or(RGBA);
+                props.strs("OfxPropType", &["OfxTypeClip"]);
+                props.ints("OfxImageClipPropConnected", &[matches!(c.name.as_str(), "Source" | "Output") as i32]);
+                props.strs("OfxImageEffectPropComponents", &[components]);
+                props.strs("OfxImageClipPropUnmappedComponents", &[components]);
                 props.strs("OfxImageEffectPropPixelDepth", &["OfxBitDepthFloat"]);
-                props.strs("OfxImageEffectPropUnmappedPixelDepth", &["OfxBitDepthFloat"]);
+                props.strs("OfxImageClipPropUnmappedPixelDepth", &["OfxBitDepthFloat"]);
                 props.strs("OfxImageEffectPropPreMultiplication", &["OfxImageOpaque"]);
                 props.doubles("OfxImagePropPixelAspectRatio", &[1.0]);
                 props.doubles("OfxImageEffectPropFrameRate", &[fps]);
                 props.doubles("OfxImageEffectPropUnmappedFrameRate", &[fps]);
                 props.doubles("OfxImageEffectPropFrameRange", &[0.0, 1e6]);
                 props.doubles("OfxImageEffectPropUnmappedFrameRange", &[0.0, 1e6]);
-                props.strs("OfxImageClipPropFieldOrder", &["OfxImageFieldNone"]);
+                props.strs("OfxImageClipPropFieldOrder", &["OfxFieldNone"]);
                 props.ints("OfxImageClipPropContinuousSamples", &[0]);
-                Box::new(Clip { props, name: c.name.clone(), data: std::ptr::null_mut(), width, height })
+                Box::new(Clip { props, name: c.name.clone(), data: std::ptr::null_mut(), width, height, premultiplication: "OfxImageOpaque", components, temporal: false })
             })
             .collect();
         Box::new(Self { props, params: ParamSet { props: self.params.props.clone(), params }, clips })
@@ -465,7 +570,12 @@ static PROPERTY_SUITE: PropertySuite = PropertySuite {
 
 struct Image {
     props: PropSet,
+    _buffer: Option<Vec<f32>>,
 }
+
+pub type Fetch = fn(f64, usize, usize, usize) -> Option<Vec<f32>>;
+
+pub static FETCH: std::sync::OnceLock<Fetch> = std::sync::OnceLock::new();
 
 static IMAGES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
@@ -492,10 +602,10 @@ unsafe extern "C" fn clip_define(e: *mut c_void, name: *const c_char, out: *mut 
     props.ints("OfxImageEffectPropTemporalClipAccess", &[0]);
     props.ints("OfxImageClipPropOptional", &[0]);
     props.ints("OfxImageClipPropIsMask", &[0]);
-    props.strs("OfxImageClipPropFieldExtraction", &["OfxImageFieldDoubled"]);
+    props.strs("OfxImageClipPropFieldExtraction", &["OfxFieldDoubled"]);
     props.ints("OfxImageEffectPropSupportsTiles", &[1]);
     effect.clips.retain(|c| c.name != name);
-    effect.clips.push(Box::new(Clip { props, name, data: std::ptr::null_mut(), width: 0, height: 0 }));
+    effect.clips.push(Box::new(Clip { props, name, data: std::ptr::null_mut(), width: 0, height: 0, premultiplication: "OfxImageOpaque", components: RGBA, temporal: false }));
     if !out.is_null() {
         unsafe { *out = &mut effect.clips.last_mut().unwrap().props as *mut PropSet as *mut c_void };
     }
@@ -526,25 +636,36 @@ unsafe extern "C" fn clip_get_property_set(c: *mut c_void, out: *mut *mut c_void
 
 unsafe extern "C" fn clip_get_image(c: *mut c_void, time: f64, _region: *const c_void, out: *mut *mut c_void) -> Status {
     let Some(clip) = (unsafe { (c as *mut Clip).as_mut() }) else { return BAD_HANDLE };
+    debug(&format!("image {} {} {}x{} at {time}", clip.name, clip.components, clip.width, clip.height));
     if clip.data.is_null() {
         debug(&format!("image requested from empty clip {}", clip.name));
         return FAILED;
     }
+    let now = *TIME.lock().unwrap();
+    let mut buffer = None;
+    if clip.temporal
+        && (time - now).abs() > 1e-6
+        && let Some(fetch) = FETCH.get()
+    {
+        buffer = fetch(time, channels(clip.components), clip.width as usize, clip.height as usize);
+    }
+    let data = buffer.as_mut().map_or(clip.data, |b: &mut Vec<f32>| b.as_mut_ptr());
     let mut props = PropSet::default();
     props.strs("OfxPropType", &["OfxTypeImage"]);
-    props.ptr("OfxImagePropData", clip.data as *mut c_void);
+    props.ptr("OfxImagePropData", data as *mut c_void);
     props.ints("OfxImagePropBounds", &[0, 0, clip.width, clip.height]);
     props.ints("OfxImagePropRegionOfDefinition", &[0, 0, clip.width, clip.height]);
-    props.ints("OfxImagePropRowBytes", &[clip.width * 16]);
+    props.ints("OfxImagePropRowBytes", &[clip.width * 4 * channels(clip.components) as i32]);
     props.strs("OfxImageEffectPropPixelDepth", &["OfxBitDepthFloat"]);
-    props.strs("OfxImageEffectPropComponents", &["OfxImageComponentRGBA"]);
-    props.strs("OfxImageEffectPropPreMultiplication", &["OfxImageOpaque"]);
-    props.doubles("OfxImageEffectPropRenderScale", &[1.0, 1.0]);
+    props.strs("OfxImageEffectPropComponents", &[clip.components]);
+    props.strs("OfxImageEffectPropPreMultiplication", &[clip.premultiplication]);
+    let scale = scale_for(clip.width);
+    props.doubles("OfxImageEffectPropRenderScale", &[scale, scale]);
     props.doubles("OfxImagePropPixelAspectRatio", &[1.0]);
-    props.strs("OfxImagePropField", &["OfxImageFieldNone"]);
+    props.strs("OfxImagePropField", &["OfxFieldNone"]);
     props.strs("OfxImagePropUniqueIdentifier", &[&format!("{}:{time}", clip.name)]);
     props.doubles("OfxPropTime", &[time]);
-    let image = Box::into_raw(Box::new(Image { props }));
+    let image = Box::into_raw(Box::new(Image { props, _buffer: buffer }));
     IMAGES.lock().unwrap().push(image as usize);
     unsafe { *out = &mut (*image).props as *mut PropSet as *mut c_void };
     OK
@@ -560,7 +681,8 @@ unsafe extern "C" fn clip_release_image(h: *mut c_void) -> Status {
 
 unsafe extern "C" fn clip_get_rod(c: *mut c_void, _time: f64, bounds: *mut [f64; 4]) -> Status {
     let Some(clip) = (unsafe { (c as *mut Clip).as_mut() }) else { return BAD_HANDLE };
-    unsafe { *bounds = [0.0, 0.0, clip.width as f64, clip.height as f64] };
+    let (w, h) = canonical(clip.width, clip.height);
+    unsafe { *bounds = [0.0, 0.0, w, h] };
     OK
 }
 
@@ -646,7 +768,7 @@ fn param_defaults(kind: &str, name: &str) -> PropSet {
     p.strs("OfxParamPropCacheInvalidation", &["OfxParamInvalidateValueChange"]);
     p.ptr("OfxParamPropDataPtr", std::ptr::null_mut());
     p.ints("OfxParamPropPluginMayWrite", &[0]);
-    let dims = Param { props: PropSet::default(), name: String::new(), kind: kind.into(), values: [0.0; 4], text: CString::default() };
+    let dims = Param { props: PropSet::default(), name: String::new(), kind: kind.into(), values: [0.0; 4], text: CString::default(), curves: Vec::new() };
     let n = dims.dimensions();
     if dims.textual() {
         p.strs("OfxParamPropDefault", &[""]);
@@ -677,6 +799,7 @@ fn param_defaults(kind: &str, name: &str) -> PropSet {
     }
     if kind == "OfxParamTypeChoice" || kind == "OfxParamTypeStrChoice" {
         p.strs("OfxParamPropChoiceOption", &[]);
+        p.strs("OfxParamPropChoiceLabelOption", &[]);
         p.strs("OfxParamPropChoiceEnum", &[]);
         p.ints("OfxParamPropChoiceOrder", &[]);
     }
@@ -694,7 +817,7 @@ unsafe extern "C" fn param_define(set: *mut c_void, kind: *const c_char, name: *
     let (kind, name) = (unsafe { text(kind) }.to_string(), unsafe { text(name) }.to_string());
     let props = param_defaults(&kind, &name);
     set.params.retain(|p| p.name != name);
-    set.params.push(Box::new(Param { props, name, kind, values: [0.0; 4], text: CString::default() }));
+    set.params.push(Box::new(Param { props, name, kind, values: [0.0; 4], text: CString::default(), curves: Vec::new() }));
     if !out.is_null() {
         unsafe { *out = &mut set.params.last_mut().unwrap().props as *mut PropSet as *mut c_void };
     }
@@ -922,6 +1045,8 @@ pub fn cpus() -> c_uint {
     std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(2).clamp(1, 16) as c_uint
 }
 
+pub const STACK: usize = 64 << 20;
+
 pub fn background() {
     crate::platform::lower_thread_priority();
 }
@@ -938,11 +1063,14 @@ unsafe extern "C" fn multi_thread(func: ThreadFunction, count: c_uint, arg: *mut
     std::thread::scope(|s| {
         for w in 1..workers {
             let run = &run;
-            s.spawn(move || {
+            let work = move || {
                 for i in (w..count).step_by(workers as usize) {
                     run(i, true);
                 }
-            });
+            };
+            if std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work).is_err() {
+                work();
+            }
         }
         for i in (0..count).step_by(workers as usize) {
             run(i, i != 0);
@@ -1147,6 +1275,101 @@ pub struct TimeLineSuite {
 
 static TIMELINE_SUITE: TimeLineSuite = TimeLineSuite { get_time: timeline_get_time, goto_time: timeline_goto_time, get_bounds: timeline_get_bounds };
 
+fn curve(p: *mut c_void, index: c_int) -> Option<&'static mut Vec<(f64, f64)>> {
+    let param = unsafe { (p as *mut Param).as_mut() }?;
+    let index = usize::try_from(index).ok()?;
+    if param.curves.len() <= index {
+        let dims = param.props.get_int("OfxParamPropParametricDimension", 0).unwrap_or(1).max(1) as usize;
+        if index >= dims.max(param.curves.len()) {
+            return None;
+        }
+        param.curves.resize(index + 1, Vec::new());
+    }
+    param.curves.get_mut(index)
+}
+
+unsafe extern "C" fn parametric_value(p: *mut c_void, index: c_int, _time: f64, x: f64, out: *mut f64) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    unsafe { *out = evaluate(points, x) };
+    OK
+}
+
+unsafe extern "C" fn parametric_count(p: *mut c_void, index: c_int, _time: f64, out: *mut c_int) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    unsafe { *out = points.len() as c_int };
+    OK
+}
+
+unsafe extern "C" fn parametric_nth(p: *mut c_void, index: c_int, _time: f64, nth: c_int, key: *mut f64, value: *mut f64) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    let Some(&(x, y)) = usize::try_from(nth).ok().and_then(|n| points.get(n)) else { return BAD_INDEX };
+    unsafe {
+        *key = x;
+        *value = y;
+    }
+    OK
+}
+
+fn sort_points(points: &mut [(f64, f64)]) {
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+}
+
+unsafe extern "C" fn parametric_set_nth(p: *mut c_void, index: c_int, _time: f64, nth: c_int, key: f64, value: f64, _animate: bool) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    let Some(point) = usize::try_from(nth).ok().and_then(|n| points.get_mut(n)) else { return BAD_INDEX };
+    *point = (key, value);
+    sort_points(points);
+    OK
+}
+
+unsafe extern "C" fn parametric_add(p: *mut c_void, index: c_int, _time: f64, key: f64, value: f64, _animate: bool) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    match points.iter_mut().find(|q| (q.0 - key).abs() < 1e-9) {
+        Some(q) => q.1 = value,
+        None => points.push((key, value)),
+    }
+    sort_points(points);
+    OK
+}
+
+unsafe extern "C" fn parametric_delete(p: *mut c_void, index: c_int, nth: c_int) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    match usize::try_from(nth).ok().filter(|n| *n < points.len()) {
+        Some(n) => {
+            points.remove(n);
+            OK
+        }
+        None => BAD_INDEX,
+    }
+}
+
+unsafe extern "C" fn parametric_clear(p: *mut c_void, index: c_int) -> Status {
+    let Some(points) = curve(p, index) else { return BAD_INDEX };
+    points.clear();
+    OK
+}
+
+#[repr(C)]
+pub struct ParametricSuite {
+    value: unsafe extern "C" fn(*mut c_void, c_int, f64, f64, *mut f64) -> Status,
+    count: unsafe extern "C" fn(*mut c_void, c_int, f64, *mut c_int) -> Status,
+    nth: unsafe extern "C" fn(*mut c_void, c_int, f64, c_int, *mut f64, *mut f64) -> Status,
+    set_nth: unsafe extern "C" fn(*mut c_void, c_int, f64, c_int, f64, f64, bool) -> Status,
+    add: unsafe extern "C" fn(*mut c_void, c_int, f64, f64, f64, bool) -> Status,
+    delete: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> Status,
+    clear: unsafe extern "C" fn(*mut c_void, c_int) -> Status,
+}
+
+static PARAMETRIC_SUITE: ParametricSuite = ParametricSuite {
+    value: parametric_value,
+    count: parametric_count,
+    nth: parametric_nth,
+    set_nth: parametric_set_nth,
+    add: parametric_add,
+    delete: parametric_delete,
+    clear: parametric_clear,
+};
+
 unsafe extern "C" fn fetch_suite(_host: *mut c_void, name: *const c_char, version: c_int) -> *const c_void {
     let name = unsafe { text(name) };
     let suite: *const c_void = match (name, version) {
@@ -1159,6 +1382,7 @@ unsafe extern "C" fn fetch_suite(_host: *mut c_void, name: *const c_char, versio
         ("OfxProgressSuite", 1) => &PROGRESS_SUITE as *const _ as *const c_void,
         ("OfxProgressSuite", 2) => &PROGRESS_SUITE_V2 as *const _ as *const c_void,
         ("OfxTimeLineSuite", 1) => &TIMELINE_SUITE as *const _ as *const c_void,
+        ("OfxParametricParameterSuite", 1) => &PARAMETRIC_SUITE as *const _ as *const c_void,
         _ => std::ptr::null(),
     };
     if suite.is_null() {
@@ -1188,7 +1412,9 @@ pub fn host() -> *const OfxHost {
     static HOST: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
     let (host, _) = *HOST.get_or_init(|| {
         let mut props = PropSet::default();
+        props.strs("OfxPropType", &["OfxTypeImageEffectHost"]);
         props.strs("OfxPropName", &["org.mms.host"]);
+        props.strs("OfxImageEffectHostPropNativeOrigin", &["kOfxImageEffectHostPropNativeOriginBottomLeft"]);
         props.strs("OfxPropLabel", &["mms"]);
         props.ints("OfxPropAPIVersion", &[1, 4]);
         props.ints("OfxPropVersion", &[0, 1, 0]);
@@ -1197,11 +1423,11 @@ pub fn host() -> *const OfxHost {
         props.ints("OfxImageEffectPropSupportsOverlays", &[0]);
         props.ints("OfxImageEffectPropSupportsMultiResolution", &[0]);
         props.ints("OfxImageEffectPropSupportsTiles", &[0]);
-        props.ints("OfxImageEffectPropTemporalClipAccess", &[0]);
+        props.ints("OfxImageEffectPropTemporalClipAccess", &[1]);
         props.strs("OfxImageEffectPropSupportedComponents", &["OfxImageComponentRGBA"]);
         props.strs("OfxImageEffectPropSupportedContexts", &["OfxImageEffectContextFilter", "OfxImageEffectContextGeneral"]);
         props.strs("OfxImageEffectPropSupportedPixelDepths", &["OfxBitDepthFloat"]);
-        props.ints("OfxImageEffectPropSupportsMultipleClipDepths", &[0]);
+        props.ints("OfxImageEffectPropMultipleClipDepths", &[0]);
         props.ints("OfxImageEffectPropSupportsMultipleClipPARs", &[0]);
         props.ints("OfxImageEffectPropSetableFrameRate", &[0]);
         props.ints("OfxImageEffectPropSetableFielding", &[0]);

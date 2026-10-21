@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -118,6 +119,103 @@ fn graded_texture(ctx: &egui::Context, track: Uid, frame: &crate::media_cache::F
     id_out
 }
 
+fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
+    track.clips.iter().find(|c| !c.muted && c.kind() == crate::model::ClipKind::Video && beat >= c.start && beat < c.end())
+}
+
+type SourceFrame = (Arc<Vec<u8>>, [usize; 2], f64, f64, Option<std::path::PathBuf>);
+
+fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<SourceFrame> {
+    let clip = active_clip(track, beat)?;
+    let ClipContent::Video(media) = &clip.content else { return None };
+    let local = media.source_of(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
+    let frame = video.frame(ui.ctx(), media.path.as_deref()?, local)?;
+    Some((frame.pixels, frame.size, (local * frame.fps).floor(), frame.fps, media.path.clone()))
+}
+
+fn hidden_output(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<crate::ofx::Image> {
+    let stages = ofx_stages(track, beat);
+    let frame = source_frame(ui, project, track, beat, video);
+    if stages.is_empty() {
+        return frame.map(|(pixels, size, ..)| (track.id, pixels, size));
+    }
+    let (pixels, size, time, fps, source) = match frame {
+        Some(frame) => frame,
+        None if generates(track) => (blank(GENERATOR_SIZE), GENERATOR_SIZE, (project.beats_to_seconds(beat) * GENERATOR_FPS).floor(), GENERATOR_FPS, None),
+        None => return None,
+    };
+    video.ofx.process(ui.ctx(), crate::ofx::Frame { track: track.id, pixels, size, time, fps, chain: &stages, images: Vec::new(), source });
+    video.ofx.image(track.id)
+}
+
+fn input_images(ui: &Ui, project: &Project, stages: &[crate::ofx::Stage], beat: f64, video: &mut MediaCache) -> Vec<crate::ofx::Image> {
+    let mut images: Vec<crate::ofx::Image> = Vec::new();
+    let audible = project.audible();
+    for (_, source) in stages.iter().flat_map(|s| &s.inputs) {
+        if images.iter().any(|i| i.0 == *source) {
+            continue;
+        }
+        let Some(index) = project.tracks.iter().position(|t| t.id == *source) else { continue };
+        let track = &project.tracks[index];
+        let shown = audible[index] && (active_clip(track, beat).is_some() || generates(track));
+        let processed = !ofx_stages(track, beat).is_empty();
+        let image = match (shown, processed) {
+            (true, true) => video.ofx.image(track.id).or_else(|| source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s))),
+            (true, false) => source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s)),
+            (false, _) => hidden_output(ui, project, track, beat, video),
+        };
+        if let Some(image) = image {
+            images.push(image);
+        }
+    }
+    images
+}
+
+fn blank(size: [usize; 2]) -> Arc<Vec<u8>> {
+    thread_local! {
+        static BLANK: std::cell::RefCell<Option<crate::ofx::Image>> = const { std::cell::RefCell::new(None) };
+    }
+    BLANK.with(|b| {
+        let mut b = b.borrow_mut();
+        match &*b {
+            Some((_, pixels, s)) if *s == size => pixels.clone(),
+            _ => {
+                let pixels = Arc::new(vec![0u8; size[0] * size[1] * 4]);
+                *b = Some((crate::model::Uid(0), pixels.clone(), size));
+                pixels
+            }
+        }
+    })
+}
+
+pub const GENERATOR_SIZE: [usize; 2] = [1280, 720];
+pub const GENERATOR_FPS: f64 = 30.0;
+
+pub fn generates(track: &Track) -> bool {
+    track.devices.iter().find(|d| d.enabled && d.plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx)).is_some_and(|d| d.generator())
+}
+
+fn generator_layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) {
+    let look = look(track, beat);
+    if look.opacity <= 0.001 {
+        return;
+    }
+    let stages = ofx_stages(track, beat);
+    let images = input_images(ui, project, &stages, beat, video);
+    let time = (project.beats_to_seconds(beat) * GENERATOR_FPS).floor();
+    let (texture, error) = video.ofx.process(
+        ui.ctx(),
+        crate::ofx::Frame { track: track.id, pixels: blank(GENERATOR_SIZE), size: GENERATOR_SIZE, time, fps: GENERATOR_FPS, chain: &stages, images, source: None },
+    );
+    let corners = quad(canvas, GENERATOR_SIZE[0] as f32 / GENERATOR_SIZE[1] as f32, &look);
+    if let Some(texture) = texture {
+        textured(painter, texture, corners, tint(&look));
+    }
+    if let Some(error) = error {
+        notice(painter, canvas, &error);
+    }
+}
+
 pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
     track
         .devices
@@ -135,7 +233,7 @@ pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
                 })
                 .collect();
             let path = crate::plugin::locate(plugin.format, &plugin.id, &plugin.path).unwrap_or_else(|| plugin.path.clone());
-            Some(crate::ofx::Stage { device: d.id, path, id: plugin.id.clone(), values, state: plugin.state.clone() })
+            Some(crate::ofx::Stage { device: d.id, path, id: plugin.id.clone(), values, state: plugin.state.clone(), inputs: crate::ofx::stage_inputs(d), main: d.main_input().map(String::from), extras: crate::ofx::stage_extras(d) })
         })
         .collect()
 }
@@ -151,6 +249,13 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
     let content = clip.content_at(beat - clip.start);
     let local = media.source_of(content, 60.0 / project.tempo).max(0.0);
     let reversed = video.live() && media.reversed_at(content);
+    if video.live()
+        && let Some(path) = media.path.as_deref()
+        && let Some(next) = clip.next_jump(beat - clip.start, project.tempo / 60.0)
+    {
+        let target = media.source_of(next, 60.0 / project.tempo).max(0.0);
+        video.prefetch(path, target, media.reversed_at(next));
+    }
     let frame = media.path.as_deref().and_then(|p| match media.picture {
         PictureMode::Flow => match video.flow(p) {
             Flow::Ready(flow) => video.frame_toward(ui.ctx(), &flow, local, reversed).or_else(|| video.frame_toward(ui.ctx(), p, local, reversed)),
@@ -159,19 +264,16 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
         _ => video.frame_toward(ui.ctx(), p, local, reversed),
     });
     let stages = ofx_stages(track, beat);
+    let images = if stages.iter().any(|s| !s.inputs.is_empty()) { input_images(ui, project, &stages, beat, video) } else { Vec::new() };
     match frame {
         Some(frame) => {
             let corners = quad(canvas, frame.aspect, &look);
             let processed = (!stages.is_empty()).then(|| {
                 video.ofx.process(
                     ui.ctx(),
-                    crate::ofx::Frame { track: track.id, pixels: frame.pixels.clone(), size: frame.size, time: (local * frame.fps).floor(), fps: frame.fps, chain: &stages },
+                    crate::ofx::Frame { track: track.id, pixels: frame.pixels.clone(), size: frame.size, time: (local * frame.fps).floor(), fps: frame.fps, chain: &stages, images, source: media.path.clone() },
                 )
             });
-            if let Some((_, Some(error))) = &processed {
-                let at = Rect::from_points(&corners).center_bottom() - vec2(0.0, 14.0);
-                painter.text(at, Align2::CENTER_CENTER, error, FontId::proportional(11.0), theme::ARM);
-            }
             let ofx = processed.as_ref().and_then(|p| p.0);
             let graded = ofx.is_none() && look.graded();
             match media.picture {
@@ -196,6 +298,9 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
                 let gray = Color32::from_gray(128).gamma_multiply((1.0 - look.saturation).clamp(0.0, 1.0) * 0.6 * look.opacity);
                 painter.add(Shape::convex_polygon(corners.to_vec(), gray, Stroke::NONE));
             }
+            if let Some((_, Some(error))) = &processed {
+                notice(painter, canvas, error);
+            }
             if video.ofx.busy(track.id) {
                 let at = Rect::from_points(&corners).left_top() + vec2(8.0, 8.0);
                 painter.text(at, Align2::LEFT_TOP, "Rendering…", FontId::proportional(11.0), Color32::from_white_alpha(200));
@@ -217,6 +322,14 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
     }
 }
 
+fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
+    let galley = painter.layout(text.to_string(), FontId::proportional(11.0), theme::ARM, canvas.width() - 24.0);
+    let size = galley.size();
+    let at = pos2(canvas.center().x - size.x * 0.5, canvas.bottom() - size.y - 12.0);
+    painter.rect_filled(Rect::from_min_size(at - vec2(6.0, 4.0), size + vec2(12.0, 8.0)), 4.0, Color32::from_black_alpha(190));
+    painter.galley(at, galley, theme::ARM);
+}
+
 pub fn canvas(rect: Rect) -> Rect {
     let aspect = 16.0 / 9.0;
     let size = if rect.aspect_ratio() > aspect {
@@ -236,6 +349,7 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
         if only.is_none() && !audible {
             continue;
         }
+        let mut drawn = false;
         for clip in &track.clips {
             let inside = match only {
                 Some(id) => clip.id == id,
@@ -244,7 +358,11 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             if inside {
                 let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
                 layer(ui, &painter, canvas, project, track, clip, at, video);
+                drawn = true;
             }
+        }
+        if !drawn && only.is_none() && generates(track) {
+            generator_layer(ui, &painter, canvas, project, track, beat, video);
         }
     }
     painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);

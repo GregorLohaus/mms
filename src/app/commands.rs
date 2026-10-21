@@ -1025,6 +1025,49 @@ impl App {
                 self.session.selection.track = Some(self.project.tracks[t].id);
                 ok(format!("{}", id.0))
             }
+            "ofx" => {
+                let mut out = String::new();
+                for track in &self.project.tracks {
+                    let image = self.video.ofx.image(track.id).map(|i| i.2);
+                    let message = self.video.ofx.messages().into_iter().find(|m| m.0 == track.id).map(|m| m.1);
+                    if image.is_some() || message.is_some() {
+                        let _ = writeln!(out, "{}: image={image:?} {}", track.name, message.unwrap_or_default());
+                    }
+                }
+                ok(out.trim_end().to_string())
+            }
+            "ofx-dump" => {
+                let t = self.track_index(args, 1)?;
+                let path = PathBuf::from(args.get(2).ok_or("expected an output path")?);
+                let (_, pixels, size) = self.video.ofx.image(self.project.tracks[t].id).ok_or("no OFX image for that track")?;
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                crate::control::write_png(&path, &image)?;
+                ok(path.display().to_string())
+            }
+            "set-input" => {
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let clip = args.get(2).ok_or("missing input name")?.clone();
+                let source = match args.get(3).map(String::as_str) {
+                    None | Some("none") => None,
+                    Some(_) => Some(self.project.tracks[self.track_index(args, 3)?].id),
+                };
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("device vanished")?;
+                let input = device.inputs.iter_mut().find(|i| i.clip == clip).ok_or_else(|| format!("no input {clip}"))?;
+                input.source = source;
+                ok("")
+            }
+            "inputs" => {
+                let (_, d) = self.device(args, 1)?;
+                let mut out = String::new();
+                for i in &d.inputs {
+                    let _ = writeln!(out, "{} \"{}\" main={} mask={} optional={} source={}", i.clip, i.label, i.main, i.mask, i.optional, i.source.map_or("-".into(), |s| s.0.to_string()));
+                }
+                for x in &d.extras {
+                    let _ = writeln!(out, "extra {} \"{}\" {} curves={}", x.name, x.label, x.mode, x.curves.len());
+                }
+                ok(out.trim_end().to_string())
+            }
             "add-device" => {
                 let t = self.track_index(args, 1)?;
                 let name = args.get(2).ok_or("missing device name")?;
@@ -1112,6 +1155,10 @@ impl App {
                 let m = modifiers(&args[5..]);
                 let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: m };
                 Reply::Input(vec![(m, vec![egui::Event::PointerMoved(p)]), (m, vec![wheel]), (m, Vec::new()), (m, Vec::new()), (m, Vec::new())])
+            }
+            "type" => {
+                let text = args[1..].join(" ");
+                Reply::Input(vec![(egui::Modifiers::NONE, vec![egui::Event::Text(text)]), (egui::Modifiers::NONE, Vec::new())])
             }
             "key" => {
                 let name = args.get(1).ok_or("missing key")?;

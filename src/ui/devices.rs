@@ -50,6 +50,67 @@ pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Uid
         .on_hover_text("Sidechain source: this track's audio, before its fader, is sent to the device's key input");
 }
 
+fn extras_editor(ui: &mut Ui, device: &mut Device) -> bool {
+    let id = device.id;
+    let mut changed = false;
+    for (slot, extra) in device.extras.iter_mut().enumerate() {
+        match extra.mode.as_str() {
+            "curves" => {
+                ui.label(RichText::new(&extra.label).size(10.5).color(theme::TEXT_DIM));
+                changed |= super::curve_editor::show(ui, extra, (id, slot));
+            }
+            "label" => {
+                ui.label(RichText::new(&extra.text).size(10.5).color(theme::TEXT_DIM));
+            }
+            mode => {
+                ui.horizontal(|ui| {
+                    ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(&extra.label).size(10.5).color(theme::TEXT_DIM)).truncate());
+                    let browse = matches!(mode, "file" | "folder");
+                    let width = ui.available_width() - if browse { 26.0 } else { 0.0 };
+                    let edit = if mode == "multi" { egui::TextEdit::multiline(&mut extra.text).desired_rows(3) } else { egui::TextEdit::singleline(&mut extra.text) };
+                    changed |= ui.add_sized(vec2(width.max(60.0), 18.0), edit.font(egui::TextStyle::Small)).changed();
+                    if browse && ui.small_button("…").on_hover_text("Browse").clicked() {
+                        let dialog = rfd::FileDialog::new();
+                        let picked = if mode == "file" { dialog.pick_file() } else { dialog.pick_folder() };
+                        if let Some(path) = picked {
+                            extra.text = path.display().to_string();
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    changed
+}
+
+fn input_pickers(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
+    let id = device.id;
+    for (slot, input) in device.inputs.iter_mut().enumerate().filter(|(_, i)| !i.main) {
+        ui.horizontal(|ui| {
+            let label = if input.mask && !input.label.to_lowercase().contains("mask") { format!("{} (mask)", input.label) } else { input.label.clone() };
+            ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(label).size(10.5).color(theme::TEXT_DIM)).truncate());
+            let none = if input.optional { "None" } else { "None (required)" };
+            let current = input.source.and_then(|s| sources.iter().find(|(t, _)| *t == s)).map_or(none.to_string(), |(_, n)| n.clone());
+            egui::ComboBox::from_id_salt(("video_input", id, slot))
+                .selected_text(RichText::new(current).size(10.5))
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut input.source, None, none);
+                    for (track, name) in sources {
+                        ui.selectable_value(&mut input.source, Some(*track), name);
+                    }
+                })
+                .response
+                .on_hover_text(if input.mask {
+                    "The chosen track's picture drives this mask: its alpha, or its brightness when the picture has no transparency. Mute the track to use it only as a mask."
+                } else {
+                    "The chosen track's picture is fed into this input. Mute the track to use it only as an input."
+                });
+        });
+    }
+}
+
 pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Color32, live: Option<crate::audio::Probe>, height: f32) {
     use crate::model::duck;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
@@ -529,6 +590,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             sidechain_picker(ui, &mut track.devices[index], &sources);
                                         }
                                     });
+                                    if kind == DeviceKind::VideoFx {
+                                        if track.devices[index].generator() {
+                                            ui.label(RichText::new("Generator: draws its own picture where the track has no clip").size(10.5).color(theme::TEXT_DIM));
+                                        }
+                                        input_pickers(&mut ui, &mut track.devices[index], &sources);
+                                        if extras_editor(&mut ui, &mut track.devices[index]) {
+                                            session.action_label = Some("Edit Plugin Setting".into());
+                                        }
+                                    }
                                     let installed = track.devices[index]
                                         .plugin
                                         .as_ref()

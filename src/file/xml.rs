@@ -79,8 +79,13 @@ impl Element {
     }
 
     fn write(&self, writer: &mut Writer<Vec<u8>>) -> std::io::Result<()> {
-        let start = BytesStart::new(self.name.as_str())
-            .with_attributes(self.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let mut start = BytesStart::new(self.name.as_str());
+        for (k, v) in &self.attrs {
+            start.push_attribute(quick_xml::events::attributes::Attribute {
+                key: quick_xml::name::QName(k.as_bytes()),
+                value: std::borrow::Cow::Owned(escape_attribute(v).into_bytes()),
+            });
+        }
         if self.children.is_empty() {
             writer.write_event(Event::Empty(start))?;
         } else {
@@ -149,4 +154,21 @@ impl Element {
             }
         }
     }
+}
+
+fn escape_attribute(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
+            c => out.push(c),
+        }
+    }
+    out
 }

@@ -5,6 +5,7 @@ pub mod audio_editor;
 pub mod automation;
 pub mod axis;
 pub mod cursor;
+pub mod curve_editor;
 pub mod detail;
 pub mod devices;
 pub mod duck_editor;

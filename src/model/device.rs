@@ -198,6 +198,54 @@ pub struct Device {
     pub plugin: Option<PluginRef>,
     pub samples: Vec<Option<super::MediaRef>>,
     pub sidechain: Option<super::Uid>,
+    pub inputs: Vec<VideoInput>,
+    pub extras: Vec<Extra>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Extra {
+    pub name: String,
+    pub label: String,
+    pub mode: String,
+    pub text: String,
+    pub curves: Vec<ExtraCurve>,
+    pub range: (f64, f64),
+}
+
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct ExtraCurve {
+    pub label: String,
+    pub colour: [u8; 3],
+    pub points: Vec<(f64, f64)>,
+}
+
+impl Extra {
+    pub fn is_curves(&self) -> bool {
+        self.mode == "curves"
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct VideoInput {
+    pub clip: String,
+    pub label: String,
+    pub mask: bool,
+    pub optional: bool,
+    pub main: bool,
+    pub source: Option<super::Uid>,
+}
+
+impl Device {
+    pub fn generator(&self) -> bool {
+        !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
+    }
+
+    pub fn main_input(&self) -> Option<&str> {
+        if self.inputs.is_empty() {
+            return Some("Source");
+        }
+        self.inputs.iter().find(|i| i.main).map(|i| i.clip.as_str())
+    }
 }
 
 pub mod duck {
@@ -403,6 +451,8 @@ impl Device {
             enabled: true,
             samples: if name == "Polysynth" { vec![None; poly::OSC_COUNT] } else { Vec::new() },
             sidechain: None,
+            inputs: Vec::new(),
+            extras: Vec::new(),
             params,
             plugin: None,
         })

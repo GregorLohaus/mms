@@ -25,11 +25,20 @@ mod media_store;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).is_some_and(|a| a == control::SUBCOMMAND || a == plugin::scan::SUBCOMMAND) {
+    if args.get(1).is_some_and(|a| a == control::SUBCOMMAND || a == plugin::scan::SUBCOMMAND || a == ofx::probe::SUBCOMMAND) {
         platform::attach_console();
     }
     if args.get(1).map(String::as_str) == Some(control::SUBCOMMAND) {
         std::process::exit(control::run_client(&args[2..]));
+    }
+    if args.get(1).is_some_and(|a| a == plugin::scan::SUBCOMMAND || a == ofx::probe::SUBCOMMAND || a == ofx::remote::SUBCOMMAND) {
+        ofx::remote::set_in_process();
+    }
+    if args.get(1).map(String::as_str) == Some(ofx::remote::SUBCOMMAND) {
+        std::process::exit(ofx::remote::run_host());
+    }
+    if args.get(1).map(String::as_str) == Some(ofx::probe::SUBCOMMAND) {
+        std::process::exit(ofx::probe::run(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some(plugin::scan::SUBCOMMAND) {
         std::process::exit(plugin::scan::run_subcommand(&args[2..]));

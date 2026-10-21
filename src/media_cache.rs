@@ -238,7 +238,7 @@ impl Drop for Stream {
     }
 }
 
-const MAX_STREAMS: usize = 4;
+const MAX_STREAMS: usize = 6;
 const REVERSE_WINDOW: f64 = 1.0;
 
 type Decoded = (f64, Arc<Vec<u8>>);
@@ -654,7 +654,7 @@ impl MediaCache {
         let time = time.clamp(0.0, (info.duration - 1.0 / fps).max(0.0));
         let now = Instant::now();
         let align = |t: f64| ((t * fps) + 1e-6).floor() / fps;
-        let found = source.decoders.iter().position(|d| d.covers(time)).or_else(|| if reversed { None } else { source.decoders.iter().position(|d| d.accepts(time)) });
+        let found = source.decoders.iter().position(|d| d.covers(time)).or_else(|| if reversed { None } else { Self::closest(source, time) });
         let index = match found {
             Some(i) => i,
             None => {
@@ -689,6 +689,44 @@ impl MediaCache {
                 Some(frame)
             }
             None => source.last.as_ref().map(|l| l.0.clone()),
+        }
+    }
+
+    fn closest(source: &Source, time: f64) -> Option<usize> {
+        source
+            .decoders
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.accepts(time))
+            .min_by(|a, b| {
+                let gap = |d: &Decoder| (time - d.stream.current.unwrap_or(d.stream.start)).abs();
+                gap(a.1).total_cmp(&gap(b.1))
+            })
+            .map(|(i, _)| i)
+    }
+
+    pub fn prefetch(&mut self, path: &Path, time: f64, reversed: bool) {
+        let waker = self.waker.clone();
+        let source = self.source(path);
+        let Some(Ok(info)) = source.info.clone() else { return };
+        if !info.has_video {
+            return;
+        }
+        let fps = info.fps;
+        let time = time.clamp(0.0, (info.duration - 1.0 / fps).max(0.0));
+        let align = |t: f64| ((t * fps) + 1e-6).floor() / fps;
+        let ready = source.decoders.iter().any(|d| {
+            d.covers(time) || (!reversed && d.accepts(time) && (time - d.stream.current.unwrap_or(d.stream.start)).abs() < 0.1)
+        });
+        if ready {
+            return;
+        }
+        let now = Instant::now();
+        if reversed {
+            let end = align(time);
+            Self::add_decoder(source, path, &info, align((end - REVERSE_WINDOW).max(0.0)), Some(end), now, waker);
+        } else {
+            Self::add_decoder(source, path, &info, align(time), None, now, waker);
         }
     }
 
@@ -1058,6 +1096,55 @@ mod tests {
             assert!(exact * 20 > total * 19 && lag <= 1, "hinted={hinted}: only {exact} of {total} exact, lagged up to {lag} frames");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn play_across_reversed_part(prefetch: bool) -> usize {
+        let dir = std::env::temp_dir().join(format!("mms-boundary-{}-{prefetch}", std::process::id()));
+        let path = clip(&dir, "ten.mp4", 10, 4.0);
+        let ctx = egui::Context::default();
+        let frames = reference(&path, &ctx, 40);
+        let index_of = |p: &Arc<Vec<u8>>| frames.iter().position(|f| f == p);
+        let mut model = crate::model::Clip::new(crate::model::Uid(1), "v".into(), crate::model::ClipKind::Video, 0.0, 3.5);
+        if let crate::model::ClipContent::Video(m) = &mut model.content {
+            m.reverse(1.0, 2.5);
+        }
+        let crate::model::ClipContent::Video(m) = model.content.clone() else { unreachable!() };
+        let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+        cache.set_live(true);
+        wait(|| cache.info(&path));
+        wait(|| cache.frame(&ctx, &path, 0.0).filter(|f| index_of(&f.pixels) == Some(0)));
+        let started = Instant::now();
+        let mut late = 0;
+        loop {
+            let t = started.elapsed().as_secs_f64();
+            if t > 3.3 {
+                break;
+            }
+            let c = model.content_at(t);
+            let (source, reversed) = (m.source_of(c, 1.0), m.reversed_at(c));
+            if prefetch && let Some(next) = model.next_jump(t, 1.0) {
+                cache.prefetch(&path, m.source_of(next, 1.0), m.reversed_at(next));
+            }
+            if let Some(f) = cache.frame_toward(&ctx, &path, source, reversed) {
+                let k = index_of(&f.pixels).expect("a real frame") as i64;
+                let want = ((source * 10.0) + 1e-6).floor() as i64;
+                if (k - want).abs() > 1 {
+                    late += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        late
+    }
+
+    #[test]
+    #[ignore]
+    fn entering_and_leaving_a_reversed_part_does_not_stall() {
+        let without = play_across_reversed_part(false);
+        let with = play_across_reversed_part(true);
+        eprintln!("late frames without prefetch {without}, with prefetch {with}");
+        assert!(with <= 1, "{with} late frames with prefetch");
     }
 
     #[test]

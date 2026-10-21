@@ -60,7 +60,30 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr("id", d.id.0)
         .attr("type", &d.name)
         .attr("enabled", d.enabled)
-        .attr_opt("sidechain", d.sidechain.map(|s| s.0));
+        .attr_opt("sidechain", d.sidechain.map(|s| s.0))
+        .children(d.inputs.iter().map(|i| {
+            Element::new("input")
+                .attr("clip", &i.clip)
+                .attr("label", &i.label)
+                .attr("mask", i.mask)
+                .attr("optional", i.optional)
+                .attr("main", i.main)
+                .attr_opt("track", i.source.map(|s| s.0))
+        }))
+        .children(d.extras.iter().map(|x| {
+            Element::new("extra")
+                .attr("name", &x.name)
+                .attr("label", &x.label)
+                .attr("mode", &x.mode)
+                .attr("text", &x.text)
+                .attr("range", format!("{} {}", x.range.0, x.range.1))
+                .children(x.curves.iter().map(|c| {
+                    Element::new("curve")
+                        .attr("label", &c.label)
+                        .attr("colour", format!("{} {} {}", c.colour[0], c.colour[1], c.colour[2]))
+                        .attr("points", c.points.iter().map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(" "))
+                }))
+        }));
     match &d.plugin {
         None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
             d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
@@ -91,12 +114,50 @@ fn device_element(d: &Device, with_state: bool) -> Element {
 
 fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Option<Device>, String> {
     let id = ids.read(d)?;
+    let mut inputs = Vec::new();
+    for i in d.all("input") {
+        inputs.push(crate::model::VideoInput {
+            clip: i.req("clip")?.to_string(),
+            label: i.get("label").unwrap_or_default().to_string(),
+            mask: i.parse_or("mask", false)?,
+            optional: i.parse_or("optional", true)?,
+            main: i.parse_or("main", false)?,
+            source: i.get("track").and_then(|v| v.parse().ok()).map(Uid),
+        });
+    }
+    let mut extras = Vec::new();
+    for x in d.all("extra") {
+        let range: Vec<f64> = x.get("range").unwrap_or("0 1").split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let mut curves = Vec::new();
+        for c in x.all("curve") {
+            let colour: Vec<u8> = c.get("colour").unwrap_or("200 200 200").split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let points = c
+                .get("points")
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|p| p.split_once(':'))
+                .filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+                .collect();
+            curves.push(crate::model::ExtraCurve { label: c.get("label").unwrap_or_default().to_string(), colour: [colour.first().copied().unwrap_or(200), colour.get(1).copied().unwrap_or(200), colour.get(2).copied().unwrap_or(200)], points });
+        }
+        extras.push(crate::model::Extra {
+            name: x.req("name")?.to_string(),
+            label: x.get("label").unwrap_or_default().to_string(),
+            mode: x.get("mode").unwrap_or("line").to_string(),
+            text: x.get("text").unwrap_or_default().to_string(),
+            curves,
+            range: (range.first().copied().unwrap_or(0.0), range.get(1).copied().unwrap_or(1.0)),
+        });
+    }
+
     let Some(format) = d.get("pluginFormat") else {
         let Some(mut device) = Device::create(d.req("type")?, id) else {
             return Ok(None);
         };
         device.enabled = d.parse_or("enabled", true)?;
         device.sidechain = d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid);
+        device.inputs = inputs;
+        device.extras = extras;
         for p in d.all("param") {
             let name = p.req("name")?;
             if let Some(param) = device.params.iter_mut().find(|x| x.name == name) {
@@ -127,6 +188,8 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         id,
         samples: Vec::new(),
         sidechain: d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid),
+        inputs,
+        extras,
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -749,6 +812,23 @@ mod tests {
         }
         video.fade_in = 1.5;
         video.fade_out = 0.75;
+        let matte = project.tracks[1].id;
+        let fx = project.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|d| d.name == "Transform").unwrap();
+        fx.inputs = vec![
+            crate::model::VideoInput { clip: "Source".into(), label: "Source".into(), mask: false, optional: false, main: true, source: None },
+            crate::model::VideoInput { clip: "Mask".into(), label: "Mask".into(), mask: true, optional: true, main: false, source: Some(matte) },
+        ];
+        fx.extras = vec![
+            crate::model::Extra { name: "text".into(), label: "Text".into(), mode: "multi".into(), text: "two\nlines & <tags>".into(), ..Default::default() },
+            crate::model::Extra {
+                name: "hue".into(),
+                label: "Hue Curves".into(),
+                mode: "curves".into(),
+                range: (0.0, 6.0),
+                curves: vec![crate::model::ExtraCurve { label: "sat".into(), colour: [10, 200, 30], points: vec![(0.0, 1.0), (2.5, 0.25), (6.0, 1.0)] }],
+                ..Default::default()
+            },
+        ];
         project.tracks[1].clips[1].color = Some(Color32::from_rgb(10, 200, 30));
         let synth = project.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|d| d.name == "Polysynth").unwrap();
         let mut sample = crate::model::MediaRef::default();
@@ -837,6 +917,8 @@ mod tests {
             id,
             samples: Vec::new(),
             sidechain: Some(source),
+            inputs: Vec::new(),
+            extras: Vec::new(),
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,

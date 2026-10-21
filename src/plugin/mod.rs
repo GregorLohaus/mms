@@ -350,6 +350,8 @@ impl PluginHost {
         Ok(Device {
             samples: Vec::new(),
             sidechain: None,
+            inputs: Vec::new(),
+            extras: Vec::new(),
             id,
             name: info.name.clone(),
             kind: info.kind(),

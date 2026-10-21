@@ -661,6 +661,38 @@ impl Clip {
         g as f32
     }
 
+    pub fn next_jump(&self, t: f64, horizon: f64) -> Option<f64> {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return None };
+        let c0 = self.content_at(t);
+        let (p0, r0) = (m.play(c0), m.reversed_at(c0));
+        let continuous = |dt: f64| {
+            let c = self.content_at(t + dt);
+            m.reversed_at(c) == r0 && (m.play(c) - if r0 { p0 - dt } else { p0 + dt }).abs() < 1e-6
+        };
+        let steps = 24;
+        let mut previous = 0.0;
+        for k in 1..=steps {
+            let dt = horizon * k as f64 / steps as f64;
+            if t + dt >= self.length {
+                return None;
+            }
+            if !continuous(dt) {
+                let (mut lo, mut hi) = (previous, dt);
+                for _ in 0..40 {
+                    let mid = (lo + hi) * 0.5;
+                    if continuous(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                return Some(self.content_at(t + hi));
+            }
+            previous = dt;
+        }
+        None
+    }
+
     pub fn visible_content(&self) -> (f64, f64) {
         self.active_loop().unwrap_or((self.offset, self.offset + self.length))
     }

@@ -7,7 +7,7 @@ mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Piece, Segment, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
-pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, duck, kick, poly, quantize_grid};
+pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use eframe::egui::Color32;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Uid(pub u64);
 
 pub const PALETTE: [Color32; 10] = [
@@ -1351,6 +1351,22 @@ mod slice_tests {
         let s = m.slices[m.slice_index(3.0).unwrap()];
         assert_eq!((s.fade_in, s.fade_out), (0.25, 0.5));
         assert_eq!(m.slices.len(), 1);
+    }
+
+    #[test]
+    fn next_jump_finds_reversed_parts_and_loop_wraps() {
+        let mut clip = Clip::new(Uid(1), "v".into(), ClipKind::Video, 0.0, 12.0);
+        if let ClipContent::Video(m) = &mut clip.content {
+            m.reverse(4.0, 8.0);
+        }
+        let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-6);
+        assert!(near(clip.next_jump(2.0, 4.0), 4.0));
+        assert!(near(clip.next_jump(6.0, 4.0), 8.0));
+        assert_eq!(clip.next_jump(0.0, 3.0), None);
+        assert_eq!(clip.next_jump(9.0, 4.0), None);
+        let mut looped = Clip::new(Uid(2), "l".into(), ClipKind::Video, 0.0, 12.0);
+        looped.loop_region = Some((0.0, 4.0));
+        assert!(near(looped.next_jump(3.0, 2.0), 0.0));
     }
 
     #[test]

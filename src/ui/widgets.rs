@@ -55,7 +55,7 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
     painter.circle_filled(center, radius - 4.0, theme::HEADER);
     painter.add(Shape::line(
         arc_points(center, radius, start, start + sweep),
-        Stroke::new(3.0, theme::GRID_BEAT),
+        Stroke::new(3.0_f32, theme::GRID_BEAT),
     ));
     let bipolar = param.min < 0.0 && param.max > 0.0;
     let origin = if bipolar { -param.min / (param.max - param.min) } else { 0.0 };
@@ -64,15 +64,15 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
     if b - a > 0.001 {
         painter.add(Shape::line(
             arc_points(center, radius, angle(a), angle(b)),
-            Stroke::new(3.0, color),
+            Stroke::new(3.0_f32, color),
         ));
     }
     let tip = center + (radius - 6.0) * vec2(angle(shown).cos(), angle(shown).sin());
-    painter.line_segment([center, tip], Stroke::new(2.0, theme::TEXT));
+    painter.line_segment([center, tip], Stroke::new(2.0_f32, theme::TEXT));
     if automated.is_some() {
         let base = center + (radius + 3.0) * vec2(angle(param.value).cos(), angle(param.value).sin());
         painter.circle_filled(base, 2.0, theme::TEXT_DIM);
-        painter.circle_stroke(center, radius - 4.0, Stroke::new(1.0, color));
+        painter.circle_stroke(center, radius - 4.0, Stroke::new(1.0_f32, color));
     }
     let active = response.hovered() || response.dragged();
     let label = if active {
@@ -108,13 +108,13 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     let zero = track.bottom() - param.default * track.height();
     painter.line_segment(
         [pos2(rect.left() + 2.0, zero), pos2(rect.left() + 7.0, zero)],
-        Stroke::new(1.0, theme::TEXT_DIM),
+        Stroke::new(1.0_f32, theme::TEXT_DIM),
     );
     let handle = Rect::from_center_size(pos2(rect.center().x, y), vec2(22.0, 10.0));
     painter.rect_filled(handle, 2.0, theme::TEXT);
     painter.line_segment(
         [handle.left_center(), handle.right_center()],
-        Stroke::new(1.0, theme::PANEL_DARK),
+        Stroke::new(1.0_f32, theme::PANEL_DARK),
     );
     response.on_hover_text(param.format(shown))
 }
@@ -239,14 +239,14 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
         }
         if hold.level[ch] > 1e-4 {
             let y = y_of(hold.level[ch]);
-            painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5, if hold.level[ch] >= 1.0 { theme::ARM } else { theme::TEXT }));
+            painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5_f32, if hold.level[ch] >= 1.0 { theme::ARM } else { theme::TEXT }));
         }
         let led = Rect::from_min_size(pos2(x, rect.top()), vec2(w, led_h));
         painter.rect_filled(led, 1.0, if hold.clip[ch] { theme::ARM } else { theme::PANEL });
     }
     for mark in [0.0f32, -6.0, -12.0, -24.0, -48.0] {
         let y = y_of(10f32.powf(mark / 20.0)).round() + 0.5;
-        painter.line_segment([pos2(bars.left(), y), pos2(bars.left() + 2.0, y)], Stroke::new(1.0, Color32::from_black_alpha(160)));
+        painter.line_segment([pos2(bars.left(), y), pos2(bars.left() + 2.0, y)], Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
     }
     ui.data_mut(|d| d.insert_temp(id, hold));
     let _ = response;
@@ -280,7 +280,7 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     let field = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 14.0));
     let c = field.center();
     let half = field.width().min(field.height()) * 0.5 - 4.0;
-    let faint = Stroke::new(1.0, Color32::from_white_alpha(18));
+    let faint = Stroke::new(1.0_f32, Color32::from_white_alpha(18));
     painter.line_segment([pos2(c.x, field.top() + 4.0), pos2(c.x, field.bottom() - 4.0)], faint);
     painter.line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], faint);
     painter.line_segment([c + vec2(-half, -half) * 0.7, c + vec2(half, half) * 0.7], faint);
@@ -299,7 +299,7 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     }
     let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
     painter.rect_filled(bar, 2.0, theme::PANEL);
-    painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0, theme::TEXT_DIM));
+    painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0_f32, theme::TEXT_DIM));
     painter.text(pos2(rect.left() + 3.0, bar.center().y), Align2::LEFT_CENTER, "−", FontId::proportional(10.0), theme::TEXT_DIM);
     painter.text(pos2(rect.right() - 3.0, bar.center().y), Align2::RIGHT_CENTER, "+", FontId::proportional(10.0), theme::TEXT_DIM);
     if let Some(k) = correlation(samples) {

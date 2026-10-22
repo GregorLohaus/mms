@@ -95,7 +95,7 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
         (theme::HEADER, theme::BORDER, theme::TEXT.gamma_multiply(0.9))
     };
     let painter = ui.painter();
-    painter.rect(rect, 3.0, fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    painter.rect(rect, 3.0, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
     painter.galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, ink);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -132,7 +132,7 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
 pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
-    painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, theme::SEPARATOR));
+    painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::SEPARATOR));
     painter.text(
         pos2(rect.left() + PAD, rect.top() + 1.0 + ROW_H * 0.5),
         Align2::LEFT_CENTER,

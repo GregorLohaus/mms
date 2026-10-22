@@ -4,81 +4,11 @@ use eframe::egui::{
 };
 
 use super::theme;
+use crate::compositor::{self, look};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::{Flow, MediaCache, Peaks};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, PictureMode, Project, Track, Uid};
 use crate::session::{PreviewCommand, Session};
-
-pub struct Look {
-    pub x: f32,
-    pub y: f32,
-    pub scale: f32,
-    pub rotation: f32,
-    pub opacity: f32,
-    pub brightness: f32,
-    pub saturation: f32,
-    pub contrast: f32,
-    pub hue: f32,
-    pub blur: f32,
-}
-
-impl Look {
-    pub fn graded(&self) -> bool {
-        self.brightness.abs() > 1e-3 || self.contrast.abs() > 1e-3 || (self.saturation - 1.0).abs() > 1e-3 || self.hue.abs() > 0.05 || self.blur > 0.05
-    }
-}
-
-fn device_value(track: &Track, device: &str, param: &str, beat: f64, fallback: f32) -> f32 {
-    let Some(d) = track.devices.iter().find(|d| d.enabled && d.name == device) else {
-        return fallback;
-    };
-    let Some(index) = d.params.iter().position(|p| p.name == param) else {
-        return fallback;
-    };
-    let p = &d.params[index];
-    let v = track
-        .automated_value(ParamTarget::Device { device: d.id, param: index }, beat)
-        .unwrap_or(p.value);
-    p.denormalize(v)
-}
-
-pub fn look(track: &Track, beat: f64) -> Look {
-    Look {
-        x: device_value(track, "Transform", "X", beat, 0.0) / 100.0,
-        y: device_value(track, "Transform", "Y", beat, 0.0) / 100.0,
-        scale: device_value(track, "Transform", "Scale", beat, 100.0) / 100.0,
-        rotation: device_value(track, "Transform", "Rotation", beat, 0.0).to_radians(),
-        opacity: (device_value(track, "Transform", "Opacity", beat, 100.0) / 100.0).clamp(0.0, 1.0),
-        brightness: device_value(track, "Color", "Brightness", beat, 0.0) / 100.0,
-        saturation: device_value(track, "Color", "Saturation", beat, 100.0) / 100.0,
-        contrast: device_value(track, "Color", "Contrast", beat, 0.0) / 100.0,
-        hue: device_value(track, "Color", "Hue", beat, 0.0),
-        blur: device_value(track, "Blur", "Radius", beat, 0.0),
-    }
-}
-
-fn quad(canvas: Rect, aspect: f32, look: &Look) -> [Pos2; 4] {
-    let fit = if aspect >= canvas.aspect_ratio() {
-        vec2(canvas.width(), canvas.width() / aspect)
-    } else {
-        vec2(canvas.height() * aspect, canvas.height())
-    };
-    let half = fit * 0.5 * look.scale;
-    let center = canvas.center() + vec2(look.x * canvas.width() / 2.0, -look.y * canvas.height() / 2.0);
-    let rot = egui::emath::Rot2::from_angle(look.rotation);
-    [
-        center + rot * vec2(-half.x, -half.y),
-        center + rot * vec2(half.x, -half.y),
-        center + rot * vec2(half.x, half.y),
-        center + rot * vec2(-half.x, half.y),
-    ]
-}
-
-fn tint(look: &Look) -> Color32 {
-    let b = (1.0 + look.brightness.min(0.0)).clamp(0.0, 1.0);
-    let a = look.opacity;
-    Color32::from_rgba_unmultiplied((255.0 * b) as u8, (255.0 * b) as u8, (255.0 * b) as u8, (255.0 * a) as u8)
-}
 
 fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4], color: Color32) {
     let mut mesh = Mesh::with_texture(texture);
@@ -88,35 +18,6 @@ fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
     painter.add(Shape::mesh(mesh));
-}
-
-fn graded_texture(ctx: &egui::Context, track: Uid, frame: &crate::media_cache::Frame, look: &Look) -> egui::TextureId {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (std::sync::Arc::as_ptr(&frame.pixels) as usize).hash(&mut h);
-    for v in [look.brightness, look.contrast, look.saturation, look.hue, look.blur] {
-        v.to_bits().hash(&mut h);
-    }
-    let key = h.finish();
-    let id = egui::Id::new(("graded_frame", track));
-    let cached = ctx.data(|d| d.get_temp::<(u64, egui::TextureHandle)>(id));
-    if let Some((k, texture)) = &cached
-        && *k == key
-    {
-        return texture.id();
-    }
-    let pixels = crate::render::grade(&frame.pixels, frame.size[0], frame.size[1], look).unwrap_or_else(|| frame.pixels.to_vec());
-    let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &pixels);
-    let texture = match cached {
-        Some((_, mut texture)) => {
-            texture.set(image, egui::TextureOptions::LINEAR);
-            texture
-        }
-        None => ctx.load_texture(format!("graded-{}", track.0), image, egui::TextureOptions::LINEAR),
-    };
-    let id_out = texture.id();
-    ctx.data_mut(|d| d.insert_temp(id, (key, texture)));
-    id_out
 }
 
 fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
@@ -195,10 +96,10 @@ pub fn generates(track: &Track) -> bool {
     track.devices.iter().find(|d| d.enabled && d.plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx)).is_some_and(|d| d.generator())
 }
 
-fn generator_layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) {
+fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
     let look = look(track, beat);
     if look.opacity <= 0.001 {
-        return;
+        return None;
     }
     let stages = ofx_stages(track, beat);
     let images = input_images(ui, project, &stages, beat, video);
@@ -207,13 +108,16 @@ fn generator_layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Pro
         ui.ctx(),
         crate::ofx::Frame { track: track.id, pixels: blank(GENERATOR_SIZE), size: GENERATOR_SIZE, time, fps: GENERATOR_FPS, chain: &stages, images, source: None },
     );
-    let corners = quad(canvas, GENERATOR_SIZE[0] as f32 / GENERATOR_SIZE[1] as f32, &look);
-    if let Some(texture) = texture {
-        textured(painter, texture, corners, tint(&look));
-    }
     if let Some(error) = error {
-        notice(painter, canvas, &error);
+        overlays.push(Overlay::Notice(error));
     }
+    let aspect = GENERATOR_SIZE[0] as f32 / GENERATOR_SIZE[1] as f32;
+    let busy = video.ofx.busy(track.id);
+    let (_, pixels, image_size) = texture.and_then(|_| video.ofx.image(track.id))?;
+    if busy {
+        overlays.push(Overlay::Busy(top_left(size, aspect, &look)));
+    }
+    Some(compositor::Layer { image: image(track.id, 0, pixels, image_size), blend: None, aspect, transform: look.transform, grade: look.grade, opacity: look.opacity })
 }
 
 pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
@@ -238,13 +142,29 @@ pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
         .collect()
 }
 
+/// Text egui draws over the composited picture, at canvas pixel positions.
+enum Overlay {
+    Missing { at: [f32; 2], title: String, status: String },
+    Busy([f32; 2]),
+    Notice(String),
+}
+
+/// Each track owns a few compositor texture slots: its picture, the frame it cross-fades to, a placeholder.
+fn image(track: Uid, k: u64, pixels: Arc<Vec<u8>>, size: [usize; 2]) -> compositor::Image {
+    compositor::Image { slot: track.0 * 4 + k, pixels, size: [size[0] as u32, size[1] as u32] }
+}
+
+fn top_left(size: [u32; 2], aspect: f32, look: &compositor::Look) -> [f32; 2] {
+    compositor::corners(size, &compositor::Camera::default(), aspect, &look.transform).map_or([8.0, 8.0], |c| [c[0][0] + 8.0, c[0][1] + 8.0])
+}
+
 #[allow(clippy::too_many_arguments)]
-fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache) {
-    let ClipContent::Video(media) = &clip.content else { return };
+fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
+    let ClipContent::Video(media) = &clip.content else { return None };
     let mut look = look(track, beat);
     look.opacity *= clip.fade_gain(beat);
     if look.opacity <= 0.001 {
-        return;
+        return None;
     }
     let content = clip.content_at(beat - clip.start);
     let local = media.source_of(content, 60.0 / project.tempo).max(0.0);
@@ -263,63 +183,44 @@ fn layer(ui: &Ui, painter: &egui::Painter, canvas: Rect, project: &Project, trac
         },
         _ => video.frame_toward(ui.ctx(), p, local, reversed),
     });
+    let Some(frame) = frame else {
+        let aspect = 16.0 / 9.0;
+        let status = match media.path.as_deref() {
+            None => "No media".to_string(),
+            Some(p) => video.error(p).map_or("Loading…".into(), |e| e.lines().next().unwrap_or("Error").to_string()),
+        };
+        if let Some(c) = compositor::corners(size, &compositor::Camera::default(), aspect, &look.transform) {
+            let at = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
+            overlays.push(Overlay::Missing { at, title: clip.name.clone(), status });
+        }
+        let fill = clip.tint(track.color).gamma_multiply(0.8).to_srgba_unmultiplied();
+        return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, transform: look.transform, grade: compositor::Grade::default(), opacity: look.opacity });
+    };
     let stages = ofx_stages(track, beat);
     let images = if stages.iter().any(|s| !s.inputs.is_empty()) { input_images(ui, project, &stages, beat, video) } else { Vec::new() };
-    match frame {
-        Some(frame) => {
-            let corners = quad(canvas, frame.aspect, &look);
-            let processed = (!stages.is_empty()).then(|| {
-                video.ofx.process(
-                    ui.ctx(),
-                    crate::ofx::Frame { track: track.id, pixels: frame.pixels.clone(), size: frame.size, time: (local * frame.fps).floor(), fps: frame.fps, chain: &stages, images, source: media.path.clone() },
-                )
-            });
-            let ofx = processed.as_ref().and_then(|p| p.0);
-            let graded = ofx.is_none() && look.graded();
-            match media.picture {
-                _ if ofx.is_some() => textured(painter, ofx.unwrap(), corners, tint(&look)),
-                _ if graded => {
-                    let opacity = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * look.opacity) as u8);
-                    textured(painter, graded_texture(ui.ctx(), track.id, &frame, &look), corners, opacity);
-                }
-                PictureMode::Hold => textured(painter, frame.nearest(), corners, tint(&look)),
-                PictureMode::Blend | PictureMode::Flow => {
-                    textured(painter, frame.older, corners, tint(&look));
-                    if frame.mix > 0.0 && frame.newer != frame.older {
-                        textured(painter, frame.newer, corners, tint(&look).gamma_multiply(frame.mix));
-                    }
-                }
-            }
-            if ofx.is_some() && look.brightness > 0.0 {
-                let glow = Color32::from_white_alpha((look.brightness.min(1.0) * look.opacity * 200.0) as u8);
-                painter.add(Shape::convex_polygon(corners.to_vec(), glow, Stroke::NONE));
-            }
-            if ofx.is_some() && look.saturation < 0.99 {
-                let gray = Color32::from_gray(128).gamma_multiply((1.0 - look.saturation).clamp(0.0, 1.0) * 0.6 * look.opacity);
-                painter.add(Shape::convex_polygon(corners.to_vec(), gray, Stroke::NONE));
-            }
-            if let Some((_, Some(error))) = &processed {
-                notice(painter, canvas, error);
-            }
-            if video.ofx.busy(track.id) {
-                let at = Rect::from_points(&corners).left_top() + vec2(8.0, 8.0);
-                painter.text(at, Align2::LEFT_TOP, "Rendering…", FontId::proportional(11.0), Color32::from_white_alpha(200));
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            }
-        }
-        None => {
-            let corners = quad(canvas, 16.0 / 9.0, &look);
-            let fill = clip.tint(track.color).gamma_multiply(0.8 * look.opacity);
-            painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::new(1.0, Color32::from_white_alpha(60))));
-            let status = match media.path.as_deref() {
-                None => "No media".to_string(),
-                Some(p) => video.error(p).map_or("Loading…".into(), |e| e.lines().next().unwrap_or("Error").to_string()),
-            };
-            let center = Rect::from_points(&corners).center();
-            painter.text(center - vec2(0.0, 8.0), Align2::CENTER_CENTER, &clip.name, FontId::proportional(14.0), Color32::WHITE);
-            painter.text(center + vec2(0.0, 10.0), Align2::CENTER_CENTER, status, FontId::proportional(11.0), Color32::from_white_alpha(170));
-        }
+    let processed = (!stages.is_empty()).then(|| {
+        video.ofx.process(
+            ui.ctx(),
+            crate::ofx::Frame { track: track.id, pixels: frame.pixels.clone(), size: frame.size, time: (local * frame.fps).floor(), fps: frame.fps, chain: &stages, images, source: media.path.clone() },
+        )
+    });
+    if let Some((_, Some(error))) = &processed {
+        overlays.push(Overlay::Notice(error.clone()));
     }
+    if video.ofx.busy(track.id) {
+        overlays.push(Overlay::Busy(top_left(size, frame.aspect, &look)));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    let ofx = processed.and_then(|p| p.0).and_then(|_| video.ofx.image(track.id));
+    let (picture, blend) = match (ofx, media.picture) {
+        (Some((_, pixels, size)), _) => (image(track.id, 0, pixels, size), None),
+        (None, PictureMode::Hold) => (image(track.id, 0, frame.pixels.clone(), frame.size), None),
+        (None, _) => {
+            let newer = (!Arc::ptr_eq(&frame.older_pixels, &frame.newer_pixels) && frame.mix > 0.0).then(|| (image(track.id, 1, frame.newer_pixels.clone(), frame.size), frame.mix));
+            (image(track.id, 0, frame.older_pixels.clone(), frame.size), newer)
+        }
+    };
+    Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, transform: look.transform, grade: look.grade, opacity: look.opacity })
 }
 
 fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
@@ -344,6 +245,10 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
     let canvas = canvas(rect);
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    let ppp = ui.ctx().pixels_per_point();
+    let size = [((canvas.width() * ppp).round() as u32).max(1), ((canvas.height() * ppp).round() as u32).max(1)];
+    let mut layers = Vec::new();
+    let mut overlays = Vec::new();
     let audible = project.audible();
     for (track, audible) in project.tracks.iter().zip(audible).rev() {
         if only.is_none() && !audible {
@@ -357,15 +262,36 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             };
             if inside {
                 let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
-                layer(ui, &painter, canvas, project, track, clip, at, video);
+                layers.extend(layer(ui, project, track, clip, at, video, size, &mut overlays));
                 drawn = true;
             }
         }
         if !drawn && only.is_none() && generates(track) {
-            generator_layer(ui, &painter, canvas, project, track, beat, video);
+            layers.extend(generator_layer(ui, project, track, beat, video, size, &mut overlays));
         }
     }
-    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    let scene = compositor::Scene { size, camera: compositor::Camera::default(), layers };
+    match video.screen.as_mut() {
+        Some(screen) => {
+            let texture = screen.show(&scene);
+            painter.image(texture, canvas, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => overlays.push(Overlay::Notice("The video preview needs a GPU".into())),
+    }
+    let at = |p: [f32; 2]| canvas.min + vec2(p[0], p[1]) / ppp;
+    for overlay in overlays {
+        match overlay {
+            Overlay::Missing { at: p, title, status } => {
+                painter.text(at(p) - vec2(0.0, 8.0), Align2::CENTER_CENTER, title, FontId::proportional(14.0), Color32::WHITE);
+                painter.text(at(p) + vec2(0.0, 10.0), Align2::CENTER_CENTER, status, FontId::proportional(11.0), Color32::from_white_alpha(170));
+            }
+            Overlay::Busy(p) => {
+                painter.text(at(p), Align2::LEFT_TOP, "Rendering…", FontId::proportional(11.0), Color32::from_white_alpha(200));
+            }
+            Overlay::Notice(text) => notice(&painter, canvas, &text),
+        }
+    }
+    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::SEPARATOR), StrokeKind::Inside);
 }
 
 pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
@@ -376,21 +302,23 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     let mid = rect.center().y;
     let half = rect.height() * 0.48;
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
-    let x0 = visible.left().floor() as i32;
-    let x1 = visible.right().ceil() as i32;
-    let step = |x: i32| (pos_at(x as f32 + 1.0) - pos_at(x as f32)).abs();
-    let span = [x0, (x0 + x1) / 2, (x1 - 1).max(x0)].into_iter().map(step).fold(f64::INFINITY, f64::min);
+    let px = 1.0 / painter.ctx().pixels_per_point();
+    let step = |x: f32| (pos_at(x + px) - pos_at(x)).abs();
+    let span = [visible.left(), visible.center().x, visible.right() - px].into_iter().map(step).fold(f64::INFINITY, f64::min);
     if span >= 1.0 {
-        for x in x0..x1 {
-            let a = pos_at(x as f32);
-            let b = pos_at(x as f32 + 1.0);
-            if let Some([lo, hi]) = buffer.range(a.min(b), a.max(b)) {
-                let px = x as f32 + 0.5;
-                painter.line_segment([pos2(px, y(hi)), pos2(px, y(lo).max(y(hi) + 1.0))], Stroke::new(1.0, color));
-            }
-        }
+        // At least a sample per pixel: min/max bands, drawn by the GPU.
+        let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
+        let columns = (0..super::waveform::columns_for(painter, band))
+            .map(|k| {
+                let x = band.left() + k as f32 * px;
+                let (a, b) = (pos_at(x), pos_at(x + px));
+                buffer.range(a.min(b), a.max(b)).map_or(super::waveform::GAP, |[lo, hi]| [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96])
+            })
+            .collect();
+        super::waveform::paint(painter, band, columns, color);
         return;
     }
+    let (x0, x1) = (visible.left().floor() as i32, visible.right().ceil() as i32);
     let mut points = Vec::new();
     for x in x0 - 1..=x1 {
         let a = pos_at(x as f32);
@@ -407,30 +335,26 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
         }
     }
     if points.len() > 1 {
-        painter.add(Shape::line(points.clone(), Stroke::new(1.2, color)));
+        painter.add(Shape::line(points.clone(), Stroke::new(1.2_f32, color)));
     }
-    if span < 1.0 / 6.0 {
+    if span / (px as f64) < 1.0 / 6.0 {
         for p in points {
             painter.circle_filled(p, 2.0, color);
         }
     }
-    painter.line_segment([pos2(visible.left(), mid), pos2(visible.right(), mid)], Stroke::new(1.0, color.gamma_multiply(0.25)));
+    painter.line_segment([pos2(visible.left(), mid), pos2(visible.right(), mid)], Stroke::new(1.0_f32, color.gamma_multiply(0.25)));
 }
 
 pub fn paint_waveform(painter: &egui::Painter, rect: Rect, peaks: &Peaks, t0: f64, t1: f64, color: Color32) {
-    let width = rect.width().max(1.0) as usize;
-    let span = (t1 - t0) / width as f64;
-    let mid = rect.center().y;
-    let half = rect.height() / 2.0;
-    for i in 0..width {
-        let from = t0 + i as f64 * span;
-        if let Some([lo, hi]) = peaks.range(from, from + span) {
-            let x = rect.left() + i as f32 + 0.5;
-            let top = mid - hi.clamp(-1.0, 1.0) * half;
-            let bottom = mid - lo.clamp(-1.0, 1.0) * half;
-            painter.line_segment([pos2(x, top), pos2(x, bottom.max(top + 1.0))], Stroke::new(1.0, color));
-        }
-    }
+    let n = super::waveform::columns_for(painter, rect);
+    let span = (t1 - t0) / n as f64;
+    let columns = (0..n)
+        .map(|i| {
+            let from = t0 + i as f64 * span;
+            peaks.range(from, from + span).map_or(super::waveform::GAP, |[lo, hi]| [lo.clamp(-1.0, 1.0), hi.clamp(-1.0, 1.0)])
+        })
+        .collect();
+    super::waveform::paint(painter, rect, columns, color);
 }
 
 fn format(seconds: f64) -> String {
@@ -486,7 +410,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
                 let wave = canvas.shrink2(vec2(8.0, canvas.height() * 0.15));
                 paint_waveform(&painter, wave, &peaks, 0.0, duration, ClipKind::Audio.default_color());
                 let x = wave.left() + wave.width() * (now / duration.max(1e-6)) as f32;
-                painter.line_segment([pos2(x, canvas.top()), pos2(x, canvas.bottom())], Stroke::new(1.0, theme::PLAYHEAD));
+                painter.line_segment([pos2(x, canvas.top()), pos2(x, canvas.bottom())], Stroke::new(1.0_f32, theme::PLAYHEAD));
             }
             None => {
                 painter.text(canvas.center(), Align2::CENTER_CENTER, "Reading audio…", FontId::proportional(12.0), theme::TEXT_DIM);
@@ -497,7 +421,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
             painter.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::TEXT_DIM);
         }
     }
-    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::SEPARATOR), StrokeKind::Inside);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let label = if preview.playing() { "⏸" } else { "▶" };
@@ -589,3 +513,4 @@ mod tests {
         assert!(output.shapes.len() < 2000, "{} shapes", output.shapes.len());
     }
 }
+

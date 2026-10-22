@@ -18,7 +18,6 @@ struct Span {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Bars {
     spans: Vec<Span>,
-    origin: f64,
 }
 
 impl Bars {
@@ -36,16 +35,11 @@ impl Bars {
         if spans.is_empty() {
             spans.push(Span { start: 0.0, bpb: 4.0, bar: 0 });
         }
-        Self { spans, origin: 0.0 }
-    }
-
-    pub fn shifted(&self, origin: f64) -> Self {
-        Self { spans: self.spans.clone(), origin }
+        Self { spans }
     }
 
     fn span(&self, beat: f64) -> &Span {
-        let t = beat + self.origin;
-        let i = self.spans.partition_point(|s| s.start <= t + 1e-9);
+        let i = self.spans.partition_point(|s| s.start <= beat + 1e-9);
         &self.spans[i.saturating_sub(1)]
     }
 
@@ -54,10 +48,9 @@ impl Bars {
     }
 
     pub fn bar_at(&self, beat: f64) -> (i64, f64, f64) {
-        let t = beat + self.origin;
         let s = self.span(beat);
-        let n = ((t - s.start) / s.bpb + 1e-9).floor();
-        (s.bar + n as i64, s.start + n * s.bpb - self.origin, s.bpb)
+        let n = ((beat - s.start) / s.bpb + 1e-9).floor();
+        (s.bar + n as i64, s.start + n * s.bpb, s.bpb)
     }
 
     pub fn is_bar_line(&self, beat: f64) -> bool {
@@ -67,9 +60,8 @@ impl Bars {
 
     pub fn bar_end(&self, beat: f64) -> f64 {
         let (_, start, bpb) = self.bar_at(beat);
-        let t = start + self.origin;
-        let next = self.spans.iter().map(|s| s.start).find(|s| *s > t + 1e-9).unwrap_or(f64::INFINITY);
-        (start + bpb).min(next - self.origin)
+        let next = self.spans.iter().map(|s| s.start).find(|s| *s > start + 1e-9).unwrap_or(f64::INFINITY);
+        (start + bpb).min(next)
     }
 
     pub fn bar_lines(&self, from: f64, to: f64) -> Vec<(i64, f64)> {
@@ -128,8 +120,6 @@ mod tests {
         assert!(bars.is_bar_line(11.0));
         assert!(!bars.is_bar_line(12.0));
         assert_eq!(bars.snap_to_bar(12.0), 11.0);
-        let local = bars.shifted(8.0);
-        assert_eq!(local.bar_at(0.0), (2, 0.0, 3.0));
     }
 
     #[test]

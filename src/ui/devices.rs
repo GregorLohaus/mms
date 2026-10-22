@@ -149,7 +149,7 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
     }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, theme::BG);
-    painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0, theme::GRID_BEAT));
+    painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::GRID_BEAT));
     let points: Vec<egui::Pos2> = (0..=64)
         .map(|i| {
             let t = i as f32 / 64.0 * span;
@@ -159,16 +159,16 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
     for pair in points.windows(2) {
         painter.add(egui::Shape::convex_polygon(vec![pos2(pair[0].x, plot.top()), pos2(pair[1].x, plot.top()), pair[1], pair[0]], color.gamma_multiply(0.15), Stroke::NONE));
     }
-    painter.add(egui::Shape::line(points, Stroke::new(1.8, color)));
+    painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, color)));
     if let Some(p) = live {
         let gy = y(p.gain);
-        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0, theme::TEXT.gamma_multiply(0.7)));
+        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0_f32, theme::TEXT.gamma_multiply(0.7)));
         if p.gain < 0.98 {
             painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::ARM);
         }
     }
     painter.circle_filled(depth, 4.0, color);
-    painter.circle_stroke(bend, 4.0, Stroke::new(1.8, color));
+    painter.circle_stroke(bend, 4.0, Stroke::new(1.8_f32, color));
     painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::TEXT_DIM);
 }
 
@@ -464,8 +464,8 @@ fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f
 
 fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
     let painter = ui.painter();
-    painter.rect(rect, 4.0, theme::PANEL_DARK, Stroke::new(1.0, theme::SEPARATOR), egui::StrokeKind::Inside);
-    painter.line_segment([pos2(rect.left() + 2.0, rect.top() + 1.0), pos2(rect.right() - 2.0, rect.top() + 1.0)], Stroke::new(2.0, accent));
+    painter.rect(rect, 4.0, theme::PANEL_DARK, Stroke::new(1.0_f32, theme::SEPARATOR), egui::StrokeKind::Inside);
+    painter.line_segment([pos2(rect.left() + 2.0, rect.top() + 1.0), pos2(rect.right() - 2.0, rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
 }
 
 fn inner(ui: &mut Ui, rect: Rect) -> Ui {

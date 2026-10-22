@@ -110,7 +110,7 @@ impl Browser {
 
     fn folder_drop(&self, ui: &Ui, response: &egui::Response, rect: Rect, dir: &Path, actions: &mut Vec<Action>) {
         if response.dnd_hover_payload::<ClipDrag>().is_some() {
-            ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
         }
         if let Some(clips) = response.dnd_release_payload::<ClipDrag>() {
             actions.push(Action::Export(clips.0.clone(), dir.to_path_buf()));
@@ -173,7 +173,7 @@ impl Browser {
                     let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, Id::new("browser_drag")));
                     let label = Rect::from_min_size(pos + vec2(14.0, 8.0), vec2(8.0 + entry.name.len() as f32 * 6.5, 20.0));
                     layer.rect_filled(label, 3.0, theme::HEADER);
-                    layer.rect_stroke(label, 3.0, Stroke::new(1.0, color), StrokeKind::Inside);
+                    layer.rect_stroke(label, 3.0, Stroke::new(1.0_f32, color), StrokeKind::Inside);
                     layer.text(label.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &entry.name, FontId::proportional(11.5), theme::TEXT);
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }

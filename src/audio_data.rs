@@ -96,19 +96,18 @@ impl AudioBuffer {
 }
 
 pub fn decode(path: &Path, rate: u32) -> Result<AudioBuffer, String> {
+    // soxr resamples best, but not every ffmpeg build ships it (Homebrew's doesn't), so fall back to ffmpeg's own.
+    match decode_with(path, rate, &format!("aresample={rate}:resampler=soxr:precision=33:dither_method=none")) {
+        Err(e) if e.contains("resampling engine is unavailable") => decode_with(path, rate, &format!("aresample={rate}:filter_size=64:phase_shift=10:cutoff=0.97:dither_method=none")),
+        decoded => decoded,
+    }
+}
+
+fn decode_with(path: &Path, rate: u32, resample: &str) -> Result<AudioBuffer, String> {
     let mut child = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
-        .args([
-            "-vn",
-            "-ac",
-            "2",
-            "-af",
-            &format!("aresample={rate}:resampler=soxr:precision=33:dither_method=none"),
-            "-f",
-            "f32le",
-            "-",
-        ])
+        .args(["-vn", "-ac", "2", "-af", resample, "-f", "f32le", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -124,6 +123,9 @@ pub fn decode(path: &Path, rate: u32) -> Result<AudioBuffer, String> {
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if bytes.is_empty() {
         let err = String::from_utf8_lossy(&output.stderr);
+        if err.contains("resampling engine is unavailable") {
+            return Err(err.into_owned());
+        }
         return Err(err.lines().last().unwrap_or("no audio stream").to_string());
     }
     let frames = bytes.len() / 8;
@@ -924,3 +926,4 @@ mod beat_tests {
         }
     }
 }
+

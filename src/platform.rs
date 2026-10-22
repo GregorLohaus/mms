@@ -1,10 +1,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-#[cfg(windows)]
+/// wgpu everywhere: the video compositor shares egui's GPU device (Metal, Vulkan or DX12).
 pub const RENDERER: eframe::Renderer = eframe::Renderer::Wgpu;
-#[cfg(not(windows))]
-pub const RENDERER: eframe::Renderer = eframe::Renderer::Glow;
 
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)

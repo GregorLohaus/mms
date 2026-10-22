@@ -70,9 +70,22 @@ impl Drop for Module {
     }
 }
 
+/// On macOS a `.clap` is a bundle directory; the loadable binary sits in Contents/MacOS.
+fn binary_path(path: &Path) -> PathBuf {
+    if !path.is_dir() {
+        return path.to_path_buf();
+    }
+    let dir = path.join("Contents").join("MacOS");
+    let named = path.file_stem().map(|stem| dir.join(stem));
+    match named.filter(|p| p.is_file()) {
+        Some(p) => p,
+        None => std::fs::read_dir(&dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.is_file())).unwrap_or(dir),
+    }
+}
+
 fn load_module(path: &Path) -> Result<Module, String> {
     unsafe {
-        let lib = libloading::Library::new(path).map_err(|e| e.to_string())?;
+        let lib = libloading::Library::new(binary_path(path)).map_err(|e| e.to_string())?;
         let entry = *lib
             .get::<*const clap_plugin_entry>(b"clap_entry\0")
             .map_err(|e| e.to_string())?;

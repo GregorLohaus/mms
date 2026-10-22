@@ -24,6 +24,7 @@ pub mod slices;
 pub mod synth_editor;
 pub mod theme;
 pub mod time_tools;
-pub mod timeline_editor;
+pub mod clip_editor;
 pub mod transport;
+pub mod waveform;
 pub mod widgets;

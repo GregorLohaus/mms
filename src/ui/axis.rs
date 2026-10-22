@@ -30,6 +30,11 @@ impl TimeAxis {
         self.scroll + ((x - self.left) / self.px_per_beat) as f64
     }
 
+    /// The same view measured in a clip's content time, where song = content + `by`.
+    pub fn shifted(&self, by: f64) -> Self {
+        Self { scroll: self.scroll - by, ..*self }
+    }
+
     pub fn width(&self, beats: f64) -> f32 {
         (beats * self.px_per_beat as f64) as f32
     }
@@ -50,9 +55,7 @@ impl TimeAxis {
 
     pub fn follow(&mut self, rect: Rect, beat: f64) {
         let (start, end) = self.visible(rect);
-        if beat < start || beat > end {
-            self.scroll = (beat - (end - start) * 0.1).max(0.0);
-        }
+        self.scroll = (beat - (end - start) * 0.5).max(0.0);
     }
 
     fn grid_step(&self, beats_per_bar: f64, min_px: f32) -> f64 {
@@ -114,7 +117,7 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars) {
             1 => theme::GRID_BEAT,
             _ => theme::GRID_SUB,
         };
-        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, color));
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
     }
 }
 
@@ -151,7 +154,7 @@ pub fn draw_ruler(
         };
         painter.line_segment(
             [pos2(x, rect.bottom() - h), pos2(x, rect.bottom())],
-            Stroke::new(1.0, theme::GRID_BAR),
+            Stroke::new(1.0_f32, theme::GRID_BAR),
         );
         if is_label {
             painter.text(
@@ -165,7 +168,7 @@ pub fn draw_ruler(
     }
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0_f32, theme::SEPARATOR),
     );
 }
 
@@ -174,7 +177,7 @@ pub fn draw_playhead(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) 
     if x >= rect.left() && x <= rect.right() {
         painter.line_segment(
             [pos2(x, rect.top()), pos2(x, rect.bottom())],
-            Stroke::new(1.0, theme::PLAYHEAD),
+            Stroke::new(1.0_f32, theme::PLAYHEAD),
         );
     }
 }
@@ -354,10 +357,10 @@ pub fn loop_bar(
         let band = Rect::from_x_y_ranges(axis.x(a)..=axis.x(b), ruler.bottom() - 7.0..=ruler.bottom() - 1.0);
         painter.rect_filled(band, 1.0, theme::CLIP_LOOP.gamma_multiply(0.75));
         for (x, dir) in [(band.left(), 1.0), (band.right(), -1.0)] {
-            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())], Stroke::new(1.5, theme::CLIP_LOOP));
-            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x + 4.0 * dir, ruler.top() + 3.0)], Stroke::new(1.5, theme::CLIP_LOOP));
+            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())], Stroke::new(1.5_f32, theme::CLIP_LOOP));
+            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x + 4.0 * dir, ruler.top() + 3.0)], Stroke::new(1.5_f32, theme::CLIP_LOOP));
         }
-        painter.rect_stroke(band, 1.0, Stroke::new(1.0, theme::CLIP_LOOP), StrokeKind::Inside);
+        painter.rect_stroke(band, 1.0, Stroke::new(1.0_f32, theme::CLIP_LOOP), StrokeKind::Inside);
     }
     response.on_hover_text("Clip loop · drag to draw · drag ends or middle to adjust · double-click to remove");
     *region != before

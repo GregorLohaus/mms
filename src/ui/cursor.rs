@@ -24,7 +24,7 @@ pub fn trim(ctx: &egui::Context, right: bool, looping: bool) {
 }
 
 fn stroked(painter: &Painter, points: Vec<Pos2>, closed: bool) {
-    for (width, color) in [(3.5, OUTLINE), (1.6, FILL)] {
+    for (width, color) in [(3.5_f32, OUTLINE), (1.6_f32, FILL)] {
         if closed {
             painter.add(Shape::closed_line(points.clone(), Stroke::new(width, color)));
         } else {
@@ -51,13 +51,13 @@ fn bracket(painter: &Painter, at: Pos2, shape: Trim) {
             })
             .collect();
         let end = *arc.last().unwrap();
-        for (width, color) in [(3.2, OUTLINE), (1.6, LOOP)] {
+        for (width, color) in [(3.2_f32, OUTLINE), (1.6_f32, LOOP)] {
             painter.add(Shape::line(arc.clone(), Stroke::new(width, color)));
         }
         let tangent = (end - arc[arc.len() - 2]).normalized();
         let normal = vec2(-tangent.y, tangent.x);
         let head = vec![end + tangent * 3.0, end - normal * 2.6, end + normal * 2.6];
-        painter.add(Shape::convex_polygon(head, LOOP, Stroke::new(0.8, OUTLINE)));
+        painter.add(Shape::convex_polygon(head, LOOP, Stroke::new(0.8_f32, OUTLINE)));
     }
 }
 
@@ -81,7 +81,7 @@ fn double_arrow(painter: &Painter, at: Pos2, angle: f32) {
         vec2(-3.6, 1.4),
         vec2(-3.6, 5.6),
     ];
-    painter.add(Shape::closed_line(rotated(&outline, angle, at), Stroke::new(1.6, OUTLINE)));
+    painter.add(Shape::closed_line(rotated(&outline, angle, at), Stroke::new(1.6_f32, OUTLINE)));
     for part in [&head[..], &shaft[..]] {
         painter.add(Shape::convex_polygon(rotated(part, angle, at), FILL, Stroke::NONE));
     }
@@ -99,7 +99,7 @@ fn single_arrow(painter: &Painter, at: Pos2, angle: f32) {
         vec2(2.0, 1.5),
         vec2(-7.0, 1.5),
     ];
-    painter.add(Shape::closed_line(rotated(&points, angle, at), Stroke::new(2.5, OUTLINE)));
+    painter.add(Shape::closed_line(rotated(&points, angle, at), Stroke::new(2.5_f32, OUTLINE)));
     painter.add(Shape::convex_polygon(rotated(&points[1..6], angle, at), FILL, Stroke::NONE));
     painter.add(Shape::convex_polygon(
         rotated(&[points[0], points[1], points[5], points[6]], angle, at),
@@ -129,17 +129,17 @@ fn arrow(painter: &Painter, at: Pos2) {
         FILL,
         Stroke::NONE,
     ));
-    painter.add(Shape::closed_line(outline, Stroke::new(1.0, OUTLINE)));
+    painter.add(Shape::closed_line(outline, Stroke::new(1.0_f32, OUTLINE)));
 }
 
 fn hand(painter: &Painter, at: Pos2, closed: bool) {
     let palm = egui::Rect::from_center_size(at + vec2(0.0, 3.0), vec2(12.0, 9.0));
-    painter.rect(palm, 3.0, FILL, Stroke::new(1.0, OUTLINE), egui::StrokeKind::Outside);
+    painter.rect(palm, 3.0, FILL, Stroke::new(1.0_f32, OUTLINE), egui::StrokeKind::Outside);
     let fingers = if closed { 2.5 } else { 6.0 };
     for i in 0..4 {
         let x = palm.left() + 1.5 + i as f32 * 3.0;
         let r = egui::Rect::from_min_max(pos2(x, palm.top() - fingers), pos2(x + 2.4, palm.top() + 2.0));
-        painter.rect(r, 1.2, FILL, Stroke::new(1.0, OUTLINE), egui::StrokeKind::Outside);
+        painter.rect(r, 1.2, FILL, Stroke::new(1.0_f32, OUTLINE), egui::StrokeKind::Outside);
     }
     painter.rect_filled(
         egui::Rect::from_min_max(pos2(palm.left() + 0.5, palm.top() - 0.5), pos2(palm.right() - 0.5, palm.top() + 2.5)),
@@ -149,7 +149,7 @@ fn hand(painter: &Painter, at: Pos2, closed: bool) {
 }
 
 fn text_beam(painter: &Painter, at: Pos2) {
-    for (width, color) in [(3.0, OUTLINE), (1.2, FILL)] {
+    for (width, color) in [(3.0_f32, OUTLINE), (1.2_f32, FILL)] {
         let s = Stroke::new(width, color);
         painter.line_segment([at + vec2(0.0, -8.0), at + vec2(0.0, 8.0)], s);
         painter.line_segment([at + vec2(-3.5, -8.0), at + vec2(3.5, -8.0)], s);
@@ -158,7 +158,7 @@ fn text_beam(painter: &Painter, at: Pos2) {
 }
 
 fn crosshair(painter: &Painter, at: Pos2) {
-    for (width, color) in [(3.0, OUTLINE), (1.2, FILL)] {
+    for (width, color) in [(3.0_f32, OUTLINE), (1.2_f32, FILL)] {
         let s = Stroke::new(width, color);
         painter.line_segment([at + vec2(-8.0, 0.0), at + vec2(8.0, 0.0)], s);
         painter.line_segment([at + vec2(0.0, -8.0), at + vec2(0.0, 8.0)], s);
@@ -168,7 +168,7 @@ fn crosshair(painter: &Painter, at: Pos2) {
 fn tool_shape(painter: &Painter, points: &[Vec2], at: Pos2, fill: Color32) {
     let pts: Vec<Pos2> = points.iter().map(|p| at + *p).collect();
     painter.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
-    painter.add(Shape::closed_line(pts, Stroke::new(1.0, OUTLINE)));
+    painter.add(Shape::closed_line(pts, Stroke::new(1.0_f32, OUTLINE)));
 }
 
 fn pen(painter: &Painter, at: Pos2) {
@@ -183,7 +183,7 @@ fn eraser(painter: &Painter, at: Pos2) {
 }
 
 fn knife(painter: &Painter, at: Pos2) {
-    for (width, color) in [(3.0, OUTLINE), (1.2, FILL)] {
+    for (width, color) in [(3.0_f32, OUTLINE), (1.2_f32, FILL)] {
         painter.line_segment([at + vec2(0.0, -9.0), at + vec2(0.0, 9.0)], Stroke::new(width, color));
     }
     tool_shape(painter, &[vec2(2.0, -12.0), vec2(9.0, -19.0), vec2(11.0, -17.0), vec2(4.0, -10.0)], at, FILL);
@@ -191,10 +191,10 @@ fn knife(painter: &Painter, at: Pos2) {
 }
 
 fn not_allowed(painter: &Painter, at: Pos2) {
-    painter.circle_stroke(at, 7.0, Stroke::new(3.5, OUTLINE));
-    painter.circle_stroke(at, 7.0, Stroke::new(2.0, FILL));
-    painter.line_segment([at + vec2(-5.0, -5.0), at + vec2(5.0, 5.0)], Stroke::new(3.5, OUTLINE));
-    painter.line_segment([at + vec2(-5.0, -5.0), at + vec2(5.0, 5.0)], Stroke::new(2.0, FILL));
+    painter.circle_stroke(at, 7.0, Stroke::new(3.5_f32, OUTLINE));
+    painter.circle_stroke(at, 7.0, Stroke::new(2.0_f32, FILL));
+    painter.line_segment([at + vec2(-5.0, -5.0), at + vec2(5.0, 5.0)], Stroke::new(3.5_f32, OUTLINE));
+    painter.line_segment([at + vec2(-5.0, -5.0), at + vec2(5.0, 5.0)], Stroke::new(2.0_f32, FILL));
 }
 
 pub fn paint(ctx: &egui::Context) {

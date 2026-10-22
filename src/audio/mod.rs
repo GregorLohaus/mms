@@ -90,6 +90,9 @@ pub struct Meter {
     pub peak: [f32; 2],
 }
 
+/// How many probes the app keeps per device for scopes.
+pub const PROBE_HISTORY: usize = 2048;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Probe {
     pub key: f32,
@@ -468,10 +471,11 @@ impl AudioEngine {
         }
     }
 
-    pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, keep: usize) {
+    pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, seen: &mut HashMap<Uid, u64>, keep: usize) {
         if let Some(running) = &mut self.running {
             while let Ok((id, p)) = running.probes.pop() {
                 out.entry(id).or_default().push_back(p);
+                *seen.entry(id).or_default() += 1;
             }
         }
         for history in out.values_mut() {

@@ -109,13 +109,13 @@ impl Strip {
             }
             if m.start > 0.0 {
                 let x = axis.x(m.start).round() + 0.5;
-                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5, theme::ACCENT));
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::ACCENT));
             }
             let label_x = x0.max(rect.left()) + 5.0;
             let clip = ui.painter_at(Rect::from_x_y_ranges(label_x..=(x1 - 3.0).max(label_x), rect.y_range()));
             clip.text(pos2(label_x, rect.center().y), Align2::LEFT_CENTER, describe(m), FontId::proportional(10.0), theme::TEXT_DIM);
         }
-        painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+        painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
 
         let marker_at = |x: f32| meters.iter().skip(1).find(|m| (axis.x(m.start) - x).abs() <= 5.0).map(|m| m.start);
         if let Some(pos) = response.hover_pos()

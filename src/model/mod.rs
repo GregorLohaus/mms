@@ -5,8 +5,8 @@ mod meter;
 mod scale;
 mod settings;
 
-pub use automation::{AutomationLane, AutomationPoint, AutomationShape, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Piece, Segment, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
+pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, segment as automation_segment};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
@@ -740,7 +740,7 @@ impl Project {
         fn automate(p: &mut Project, track: Uid, target: ParamTarget, points: &[(f64, f32, AutomationShape, f32)]) {
             let t = p.track_mut(track).unwrap();
             let lane = t.ensure_lane(target);
-            t.automation[lane].points = points.iter().map(|&(beat, value, shape, tension)| AutomationPoint { beat, value, shape, tension }).collect();
+            t.automation[lane].points = points.iter().map(|&(beat, value, shape, tension)| AutomationPoint { shape, tension, ..AutomationPoint::new(beat, value) }).collect();
         }
         fn mix(p: &mut Project, track: Uid, color: usize, volume: f32, pan: f32) {
             let t = p.track_mut(track).unwrap();

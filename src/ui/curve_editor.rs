@@ -44,8 +44,8 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
     for k in 1..4 {
         let x = plot.left() + plot.width() * k as f32 / 4.0;
         let y = plot.top() + plot.height() * k as f32 / 4.0;
-        painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, theme::GRID_SUB));
-        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, theme::GRID_SUB));
+        painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0_f32, theme::GRID_SUB));
+        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, theme::GRID_SUB));
     }
     let near = |extra: &Extra, at: Pos2, active: usize| -> Option<(usize, usize)> {
         let mut best: Option<((usize, usize), f32)> = None;
@@ -119,12 +119,12 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
                 to_screen(x, crate::ofx::evaluate(&curve.points, x))
             })
             .collect();
-        painter.add(Shape::line(line, Stroke::new(1.5, colour)));
+        painter.add(Shape::line(line, Stroke::new(1.5_f32, colour)));
         if c == state.active {
             for p in &curve.points {
                 let at = to_screen(p.0, p.1);
                 painter.circle_filled(at, 3.5, colour);
-                painter.circle_stroke(at, 3.5, Stroke::new(1.0, theme::BG));
+                painter.circle_stroke(at, 3.5, Stroke::new(1.0_f32, theme::BG));
             }
         }
     }

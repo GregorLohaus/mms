@@ -73,6 +73,59 @@ struct Module {
     factory: Option<ComPtr<IPluginFactory>>,
     exit: Option<unsafe extern "C" fn() -> bool>,
     _lib: libloading::Library,
+    _bundle: Bundle,
+}
+
+/// The CFBundleRef macOS plugins receive in bundleEntry to find their resources; null elsewhere.
+struct Bundle(*mut c_void);
+
+unsafe impl Send for Bundle {}
+unsafe impl Sync for Bundle {}
+
+#[cfg(target_os = "macos")]
+mod core_foundation {
+    use std::ffi::c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        pub fn CFURLCreateFromFileSystemRepresentation(allocator: *const c_void, buffer: *const u8, length: isize, is_directory: u8) -> *const c_void;
+        pub fn CFBundleCreate(allocator: *const c_void, url: *const c_void) -> *mut c_void;
+        pub fn CFRelease(cf: *const c_void);
+    }
+}
+
+impl Bundle {
+    #[cfg(target_os = "macos")]
+    fn open(path: &Path) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        if !path.is_dir() {
+            return Self(ptr::null_mut());
+        }
+        let bytes = path.as_os_str().as_bytes();
+        unsafe {
+            let url = core_foundation::CFURLCreateFromFileSystemRepresentation(ptr::null(), bytes.as_ptr(), bytes.len() as isize, 1);
+            if url.is_null() {
+                return Self(ptr::null_mut());
+            }
+            let bundle = core_foundation::CFBundleCreate(ptr::null(), url);
+            core_foundation::CFRelease(url);
+            Self(bundle)
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open(_path: &Path) -> Self {
+        Self(ptr::null_mut())
+    }
+}
+
+impl Drop for Bundle {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if !self.0.is_null() {
+            unsafe { core_foundation::CFRelease(self.0) };
+        }
+    }
 }
 
 impl Drop for Module {
@@ -108,16 +161,19 @@ fn binary_path(path: &Path) -> PathBuf {
 
 #[cfg(windows)]
 const ENTRY: (&[u8], &[u8]) = (b"InitDll\0", b"ExitDll\0");
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const ENTRY: (&[u8], &[u8]) = (b"bundleEntry\0", b"bundleExit\0");
+#[cfg(not(any(windows, target_os = "macos")))]
 const ENTRY: (&[u8], &[u8]) = (b"ModuleEntry\0", b"ModuleExit\0");
 
 fn load_module(path: &Path) -> Result<Module, String> {
     unsafe {
         let lib = libloading::Library::new(binary_path(path)).map_err(|e| e.to_string())?;
+        let bundle = Bundle::open(path);
         let entered = if cfg!(windows) {
             lib.get::<unsafe extern "C" fn() -> bool>(ENTRY.0).map(|f| f()).unwrap_or(true)
         } else {
-            lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(ENTRY.0).map(|f| f(ptr::null_mut())).unwrap_or(true)
+            lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(ENTRY.0).map(|f| f(bundle.0)).unwrap_or(true)
         };
         if !entered {
             return Err("Module entry failed".into());
@@ -134,6 +190,7 @@ fn load_module(path: &Path) -> Result<Module, String> {
             factory: Some(factory),
             exit,
             _lib: lib,
+            _bundle: bundle,
         })
     }
 }

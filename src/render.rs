@@ -11,7 +11,8 @@ use crate::audio::offline::{self, Offline};
 use crate::media_cache::{Info, MediaCache};
 use crate::model::{ClipContent, ClipKind, PluginFormat, Project, Uid};
 use crate::plugin::{Instance, PluginHost, Waker};
-use crate::ui::preview::{Look, look, ofx_stages};
+use crate::compositor::{self, Compositor, Look, look};
+use crate::ui::preview::ofx_stages;
 
 pub const SAMPLE_RATE: f32 = 48000.0;
 
@@ -296,7 +297,14 @@ impl Worker {
             .filter(|d| d.plugin.as_ref().is_some_and(|p| p.format == PluginFormat::Ofx))
             .map(|d| d.id)
             .collect();
-        let mut canvas = vec![0u8; w * h * 4];
+        let mut compositor = match compositor::Gpu::headless() {
+            Ok(gpu) => Compositor::new(gpu),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
         let spb = 60.0 / project.tempo;
         let audible = project.audible();
         let mut failure = None;
@@ -306,9 +314,6 @@ impl Worker {
                 break;
             }
             let beat = spec.start + i as f64 / fps / spb;
-            for px in canvas.chunks_exact_mut(4) {
-                px.copy_from_slice(&[0, 0, 0, 255]);
-            }
             let mut layers: HashMap<Uid, Layer> = HashMap::new();
             for index in layer_order(project, &audible) {
                 let track = &project.tracks[index];
@@ -323,18 +328,21 @@ impl Worker {
                     }
                 }
             }
-            for (track, audible) in project.tracks.iter().zip(&audible).rev() {
-                if !audible {
-                    continue;
-                }
-                if let Some(layer) = layers.get(&track.id) {
-                    let graded = grade(&layer.pixels, layer.size[0], layer.size[1], &layer.look);
-                    composite(&mut canvas, w, h, graded.as_deref().unwrap_or(&layer.pixels), layer.size[0], layer.size[1], &layer.look);
-                }
-            }
             if failure.is_some() {
                 break;
             }
+            let scene = compositor::Scene {
+                size: [w as u32, h as u32],
+                camera: compositor::Camera::default(),
+                layers: project.tracks.iter().zip(&audible).rev().filter(|(_, audible)| **audible).filter_map(|(track, _)| layers.get(&track.id).map(|l| l.scene_layer(track.id))).collect(),
+            };
+            let canvas = match compositor.read(&scene) {
+                Ok(canvas) => canvas,
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            };
             if stdin.write_all(&canvas).is_err() {
                 break;
             }
@@ -359,6 +367,20 @@ struct Layer {
     pixels: Arc<Vec<u8>>,
     size: [usize; 2],
     look: Look,
+}
+
+impl Layer {
+    fn scene_layer(&self, track: Uid) -> compositor::Layer {
+        let size = [self.size[0] as u32, self.size[1] as u32];
+        compositor::Layer {
+            image: compositor::Image { slot: track.0, pixels: self.pixels.clone(), size },
+            blend: None,
+            aspect: size[0] as f32 / size[1].max(1) as f32,
+            transform: self.look.transform,
+            grade: self.look.grade,
+            opacity: self.look.opacity,
+        }
+    }
 }
 
 fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
@@ -537,205 +559,10 @@ impl Drop for Source {
     }
 }
 
-fn sample(src: &[u8], sw: usize, sh: usize, x: f32, y: f32) -> [f32; 4] {
-    let x = (x - 0.5).clamp(0.0, sw as f32 - 1.0);
-    let y = (y - 0.5).clamp(0.0, sh as f32 - 1.0);
-    let (x0, y0) = (x.floor() as usize, y.floor() as usize);
-    let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
-    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-    let at = |x: usize, y: usize, c: usize| src[(y * sw + x) * 4 + c] as f32;
-    let mut out = [0.0; 4];
-    for (c, o) in out.iter_mut().enumerate() {
-        let top = at(x0, y0, c) * (1.0 - fx) + at(x1, y0, c) * fx;
-        let bottom = at(x0, y1, c) * (1.0 - fx) + at(x1, y1, c) * fx;
-        *o = top * (1.0 - fy) + bottom * fy;
-    }
-    out
-}
-
-fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
-    let mut tmp = vec![0u8; px.len()];
-    let span = (2 * r + 1) as u32;
-    for y in 0..h {
-        let row = &px[y * w * 4..(y + 1) * w * 4];
-        let out = &mut tmp[y * w * 4..(y + 1) * w * 4];
-        for c in 0..4 {
-            let at = |x: isize| row[x.clamp(0, w as isize - 1) as usize * 4 + c] as u32;
-            let mut sum: u32 = (-(r as isize)..=r as isize).map(at).sum();
-            for x in 0..w {
-                out[x * 4 + c] = (sum / span) as u8;
-                sum += at(x as isize + r as isize + 1);
-                sum -= at(x as isize - r as isize);
-            }
-        }
-    }
-    let mut sums = vec![0u32; w * 4];
-    let row = |y: isize| y.clamp(0, h as isize - 1) as usize * w * 4;
-    for dy in -(r as isize)..=r as isize {
-        let base = row(dy);
-        for (s, v) in sums.iter_mut().zip(&tmp[base..base + w * 4]) {
-            *s += *v as u32;
-        }
-    }
-    for y in 0..h {
-        let out = &mut px[y * w * 4..(y + 1) * w * 4];
-        for (o, s) in out.iter_mut().zip(&sums) {
-            *o = (*s / span) as u8;
-        }
-        let (add, sub) = (row(y as isize + r as isize + 1), row(y as isize - r as isize));
-        for i in 0..w * 4 {
-            sums[i] = sums[i] + tmp[add + i] as u32 - tmp[sub + i] as u32;
-        }
-    }
-}
-
-pub fn threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 16)
-}
-
-pub fn grade(src: &[u8], w: usize, h: usize, look: &Look) -> Option<Vec<u8>> {
-    if !look.graded() || w == 0 || h == 0 || src.len() < w * h * 4 {
-        return None;
-    }
-    let mut out = src[..w * h * 4].to_vec();
-    let radius = (look.blur * h as f32 / 1080.0).round() as usize;
-    if radius > 0 {
-        box_blur(&mut out, w, h, radius);
-        box_blur(&mut out, w, h, radius);
-    }
-    let (s, c) = look.hue.to_radians().sin_cos();
-    let hue = [
-        [0.213 + 0.787 * c - 0.213 * s, 0.715 - 0.715 * c - 0.715 * s, 0.072 - 0.072 * c + 0.928 * s],
-        [0.213 - 0.213 * c + 0.143 * s, 0.715 + 0.285 * c + 0.140 * s, 0.072 - 0.072 * c - 0.283 * s],
-        [0.213 - 0.213 * c - 0.787 * s, 0.715 - 0.715 * c + 0.715 * s, 0.072 + 0.928 * c + 0.072 * s],
-    ];
-    let rotate = look.hue.abs() > 0.05;
-    let (bright, contrast, sat) = (look.brightness.clamp(-1.0, 1.0), 1.0 + look.contrast.clamp(-1.0, 1.0), look.saturation.max(0.0));
-    let threads = threads();
-    let rows = h.div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        for chunk in out.chunks_mut(rows * w * 4) {
-            scope.spawn(move || {
-                for p in chunk.chunks_exact_mut(4) {
-                    let mut v = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
-                    if rotate {
-                        v = [0, 1, 2].map(|i| hue[i][0] * v[0] + hue[i][1] * v[1] + hue[i][2] * v[2]);
-                    }
-                    let luma = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-                    for x in &mut v {
-                        *x = luma + (*x - luma) * sat;
-                        *x = (*x - 0.5) * contrast + 0.5;
-                        *x = if bright < 0.0 { *x * (1.0 + bright) } else { *x + (1.0 - *x) * bright };
-                    }
-                    for i in 0..3 {
-                        p[i] = (v[i].clamp(0.0, 1.0) * 255.0).round() as u8;
-                    }
-                }
-            });
-        }
-    });
-    Some(out)
-}
-
-pub fn composite(canvas: &mut [u8], w: usize, h: usize, src: &[u8], sw: usize, sh: usize, look: &Look) {
-    if look.opacity <= 0.001 || sw == 0 || sh == 0 {
-        return;
-    }
-    let alpha = look.opacity.clamp(0.0, 1.0);
-    let half = (sw as f32 * 0.5 * look.scale, sh as f32 * 0.5 * look.scale);
-    if half.0 < 0.5 || half.1 < 0.5 {
-        return;
-    }
-    let center = (w as f32 * 0.5 + look.x * w as f32 * 0.5, h as f32 * 0.5 - look.y * h as f32 * 0.5);
-    let (sin, cos) = look.rotation.sin_cos();
-    let extent = (half.0 * cos.abs() + half.1 * sin.abs(), half.0 * sin.abs() + half.1 * cos.abs());
-    let x0 = (center.0 - extent.0).floor().max(0.0) as usize;
-    let x1 = ((center.0 + extent.0).ceil().max(0.0) as usize).min(w);
-    let y0 = (center.1 - extent.1).floor().max(0.0) as usize;
-    let y1 = ((center.1 + extent.1).ceil().max(0.0) as usize).min(h);
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let plain = look.rotation == 0.0 && (look.scale - 1.0).abs() < 1e-6;
-    let threads = threads();
-    let rows = (y1 - y0).div_ceil(threads);
-    std::thread::scope(|s| {
-        for (band, chunk) in canvas[y0 * w * 4..y1 * w * 4].chunks_mut(rows * w * 4).enumerate() {
-            s.spawn(move || {
-                for (r, line) in chunk.chunks_mut(w * 4).enumerate() {
-                    let y = y0 + band * rows + r;
-                    for x in x0..x1 {
-                        let (px, py) = (x as f32 + 0.5 - center.0, y as f32 + 0.5 - center.1);
-                        let (u, v) = (px * cos + py * sin, -px * sin + py * cos);
-                        let (sx, sy) = ((u / half.0 + 1.0) * 0.5 * sw as f32, (v / half.1 + 1.0) * 0.5 * sh as f32);
-                        if sx < 0.0 || sy < 0.0 || sx >= sw as f32 || sy >= sh as f32 {
-                            continue;
-                        }
-                        let color = if plain {
-                            let i = (sy as usize * sw + sx as usize) * 4;
-                            [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
-                        } else {
-                            sample(src, sw, sh, sx, sy)
-                        };
-                        let dst = &mut line[x * 4..x * 4 + 3];
-                        let alpha = alpha * color[3] / 255.0;
-                        for c in 0..3 {
-                            let out = dst[c] as f32 * (1.0 - alpha) + color[c] * alpha;
-                            dst[c] = out.clamp(0.0, 255.0) as u8;
-                        }
-                    }
-                }
-            });
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Device;
-
-    #[test]
-    fn composite_fits_scales_and_fades_layers() {
-        let (w, h) = (8, 4);
-        let mut canvas = vec![0u8; w * h * 4];
-        let src: Vec<u8> = (0..16).flat_map(|_| [200u8, 200, 200, 255]).collect();
-        let full = Look { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, brightness: 0.0, saturation: 1.0, contrast: 0.0, hue: 0.0, blur: 0.0 };
-        composite(&mut canvas, w, h, &src, 4, 4, &full);
-        let px = |c: &[u8], x: usize, y: usize| c[(y * w + x) * 4];
-        assert_eq!((px(&canvas, 0, 0), px(&canvas, 2, 0), px(&canvas, 5, 3), px(&canvas, 6, 3)), (0, 200, 200, 0));
-        let clear: Vec<u8> = (0..16).flat_map(|_| [200u8, 200, 200, 0]).collect();
-        let mut untouched = vec![0u8; w * h * 4];
-        composite(&mut untouched, w, h, &clear, 4, 4, &full);
-        assert!(untouched.iter().all(|v| *v == 0));
-        let mut faded = vec![0u8; w * h * 4];
-        composite(&mut faded, w, h, &src, 4, 4, &Look { opacity: 0.5, ..full });
-        assert_eq!(px(&faded, 3, 1), 100);
-        let mut small = vec![0u8; w * h * 4];
-        composite(&mut small, w, h, &src, 4, 4, &Look { scale: 0.5, ..full });
-        assert_eq!((px(&small, 2, 0), px(&small, 3, 1), px(&small, 4, 2)), (0, 200, 200));
-    }
-
-    #[test]
-    fn grading_matches_the_color_and_blur_devices() {
-        let neutral = Look { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, brightness: 0.0, saturation: 1.0, contrast: 0.0, hue: 0.0, blur: 0.0 };
-        let red = [220u8, 30, 30, 255].repeat(4);
-        assert!(grade(&red, 2, 2, &neutral).is_none());
-        let turned = grade(&red, 2, 2, &Look { hue: 180.0, ..neutral }).unwrap();
-        assert!(turned[0] < turned[1] && turned[0] < turned[2], "{:?}", &turned[..3]);
-        let gray = grade(&red, 2, 2, &Look { saturation: 0.0, ..neutral }).unwrap();
-        assert!(gray[0].abs_diff(gray[1]) <= 1 && gray[1].abs_diff(gray[2]) <= 1);
-        let flat = grade(&red, 2, 2, &Look { contrast: -1.0, ..neutral }).unwrap();
-        assert!(flat[..3].iter().all(|v| v.abs_diff(128) <= 1));
-        let dark = grade(&red, 2, 2, &Look { brightness: -0.5, ..neutral }).unwrap();
-        assert_eq!(dark[0], 110);
-        let (w, h) = (21, 1080);
-        let mut dot = vec![0u8; w * h * 4];
-        dot[(540 * w + 10) * 4] = 255;
-        let soft = grade(&dot, w, h, &Look { blur: 2.0, ..neutral }).unwrap();
-        let at = |x: usize, y: usize| soft[(y * w + x) * 4];
-        assert!(at(10, 540) < 255 && at(10, 540) > 0 && at(11, 540) > 0 && at(10, 541) > 0 && at(0, 0) == 0);
-    }
 
     fn render(project: &Project, format: Format, dir: &Path) -> PathBuf {
         let mut plugins = PluginHost::new(Arc::new(|| {}));

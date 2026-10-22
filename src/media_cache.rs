@@ -316,7 +316,9 @@ impl Decoder {
             newer: screen.newer.id(),
             mix,
             aspect: info.aspect(),
-            pixels: if mix >= 0.5 { newer.1 } else { older.1 },
+            pixels: if mix >= 0.5 { newer.1.clone() } else { older.1.clone() },
+            older_pixels: older.1,
+            newer_pixels: newer.1,
             size: [w as usize, h as usize],
             fps: info.fps,
         }
@@ -369,6 +371,8 @@ pub struct Frame {
     pub mix: f32,
     pub aspect: f32,
     pub pixels: Arc<Vec<u8>>,
+    pub older_pixels: Arc<Vec<u8>>,
+    pub newer_pixels: Arc<Vec<u8>>,
     pub size: [usize; 2],
     pub fps: f64,
 }
@@ -490,6 +494,8 @@ pub struct MediaCache {
     generation: u64,
     flows: HashMap<PathBuf, Result<Result<PathBuf, String>, FlowJob>>,
     pub ofx: crate::ofx::Rack,
+    /// The GPU compositor the preview draws with; None until the app hands over its GPU device.
+    pub screen: Option<crate::compositor::Screen>,
     live: bool,
 }
 
@@ -534,6 +540,7 @@ impl MediaCache {
         Self {
             sources: HashMap::new(),
             ofx: crate::ofx::Rack::new(waker.clone()),
+            screen: None,
             waker,
             audio: HashMap::new(),
             rate: 48000,

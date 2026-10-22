@@ -88,7 +88,14 @@ impl App {
             placed: Default::default(),
             seen_jumps: 0,
             scanner: Scanner::start(waker.clone(), false),
-            video: crate::media_cache::MediaCache::new(waker.clone()),
+            video: {
+                let mut video = crate::media_cache::MediaCache::new(waker.clone());
+                if let Some(render) = &cc.wgpu_render_state {
+                    crate::ui::waveform::install(render);
+                }
+                video.screen = cc.wgpu_render_state.clone().map(crate::compositor::Screen::new);
+                video
+            },
             browser: Default::default(),
             exports: Vec::new(),
             render: None,
@@ -747,7 +754,7 @@ impl App {
         self.audio.decay_meters((-dt * 6.0).exp());
         self.session.meters.clone_from(&self.audio.meters);
         self.audio.take_scope(&mut self.session.scope, 2048);
-        self.audio.take_probes(&mut self.session.probes, 2048);
+        self.audio.take_probes(&mut self.session.probes, &mut self.session.probes_seen, crate::audio::PROBE_HISTORY);
         if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
             ctx.request_repaint();
         }

@@ -10,7 +10,7 @@ pub fn paint_segments(painter: &Painter, rect: Rect, media: &MediaRef, from: f64
         let (x0, x1) = (x(g.start).max(visible.left()), x(g.end).min(visible.right()));
         if x1 > x0 {
             painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, REVERSED.gamma_multiply(0.14));
-            painter.line_segment([pos2(x0, rect.top() + 1.0), pos2(x1, rect.top() + 1.0)], Stroke::new(2.0, REVERSED.gamma_multiply(0.8)));
+            painter.line_segment([pos2(x0, rect.top() + 1.0), pos2(x1, rect.top() + 1.0)], Stroke::new(2.0_f32, REVERSED.gamma_multiply(0.8)));
             if x1 - x0 > 46.0 && rect.height() > 24.0 {
                 painter.text(pos2(x0 + 4.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, "◀ Reversed", FontId::proportional(9.5), REVERSED);
             }
@@ -19,7 +19,7 @@ pub fn paint_segments(painter: &Painter, rect: Rect, media: &MediaRef, from: f64
     for s in media.slices.iter().filter(|s| s.at > from + 1e-9 && s.at < to - 1e-9) {
         let px = x(s.at).round() + 0.5;
         if px >= visible.left() && px <= visible.right() {
-            painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0, color));
+            painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0_f32, color));
         }
         if s.fade_in > 1e-9 {
             paint_fade(painter, rect, x(s.at), x((s.at + s.fade_in).min(to)), true, color);
@@ -53,7 +53,7 @@ pub fn paint_fade(painter: &Painter, rect: Rect, x0: f32, x1: f32, rising: bool,
         }
     }
     painter.add(shade);
-    painter.add(Shape::line(line, Stroke::new(1.2, color)));
+    painter.add(Shape::line(line, Stroke::new(1.2_f32, color)));
 }
 
 pub fn paint_fades(painter: &Painter, rect: Rect, clip: &Clip, x_in: &dyn Fn(f64) -> f32, x_out: &dyn Fn(f64) -> f32, color: Color32) {

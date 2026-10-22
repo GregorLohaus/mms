@@ -90,7 +90,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                         continue;
                     }
                     let x = lane_x(rect.left(), lane[child]);
-                    let stroke = Stroke::new(1.5, tone(child));
+                    let stroke = Stroke::new(1.5_f32, tone(child));
                     if row == from {
                         if lane[child] != lane[from] {
                             painter.line_segment([pos2(lane_x(rect.left(), lane[from]), mid), pos2(x, rect.bottom())], stroke);
@@ -106,7 +106,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                 let dot = pos2(lane_x(rect.left(), lane[row]), mid);
                 if row == cursor {
                     painter.circle_filled(dot, 4.5, theme::ACCENT);
-                    painter.circle_stroke(dot, 6.5, Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)));
+                    painter.circle_stroke(dot, 6.5, Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6)));
                 } else {
                     painter.circle_filled(dot, 3.0, tone(row));
                 }

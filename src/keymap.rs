@@ -411,15 +411,17 @@ fn key_text(key: Key) -> &'static str {
 }
 
 pub fn describe(binding: &Binding, gesture: Option<&str>) -> String {
+    // Bindings use egui's COMMAND, which is the ⌘ key on macOS and Ctrl elsewhere.
+    let mac = cfg!(target_os = "macos");
     let mut parts: Vec<&str> = Vec::new();
     if binding.mods.command || binding.mods.ctrl {
-        parts.push("Ctrl");
+        parts.push(if mac && binding.mods.command { "Cmd" } else { "Ctrl" });
     }
     if binding.mods.shift {
         parts.push("Shift");
     }
     if binding.mods.alt {
-        parts.push("Alt");
+        parts.push(if mac { "Option" } else { "Alt" });
     }
     if let Some(key) = binding.key {
         parts.push(key_text(key));

@@ -54,6 +54,8 @@ add-clip <track> midi|audio|video <start> <length>
 set-media <clip> <path>
 tab clip|devices|automation|history
 automation <track>
+automation-lane <track> volume|pan|<device> <param index>
+automation-point <track> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
 render <path.mp4|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
@@ -464,10 +466,73 @@ impl App {
                 for (i, lane) in track.automation.iter().enumerate() {
                     let _ = writeln!(out, "lane {i} {}", track.param_label(lane.target));
                     for (j, p) in lane.points.iter().enumerate() {
-                        let _ = writeln!(out, "  {j} beat={:.3} value={:.3} shape={} tension={:.2}", p.beat, p.value, p.shape.key(), p.tension);
+                        let handles = if p.shape == crate::model::AutomationShape::Bezier { format!(" handles={}", p.handles.iter().flatten().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(",")) } else { String::new() };
+                        let _ = writeln!(out, "  {j} beat={:.3} value={:.3} shape={} tension={:.2}{handles}", p.beat, p.value, p.shape.key(), p.tension);
                     }
                 }
                 ok(out.trim_end().to_string())
+            }
+            "automation-lane" => {
+                let t = self.track_index(args, 1)?;
+                let target = match args.get(2).map(String::as_str) {
+                    Some("volume") => crate::model::ParamTarget::Volume,
+                    Some("pan") => crate::model::ParamTarget::Pan,
+                    _ => {
+                        let (_, d) = self.device(args, 2)?;
+                        let param: usize = arg(args, 3, "param index")?;
+                        if param >= d.params.len() {
+                            return Err(format!("no param {param}"));
+                        }
+                        crate::model::ParamTarget::Device { device: d.id, param }
+                    }
+                };
+                let track = &mut self.project.tracks[t];
+                let lane = track.ensure_lane(target);
+                track.automation_open = true;
+                ok(lane.to_string())
+            }
+            "automation-point" => {
+                let t = self.track_index(args, 1)?;
+                let l: usize = arg(args, 2, "lane")?;
+                let lane = self.project.tracks[t].automation.get_mut(l).ok_or_else(|| format!("no lane {l}"))?;
+                match args.get(3).map(String::as_str) {
+                    Some("add") => {
+                        let point = crate::model::AutomationPoint::new(arg::<f64>(args, 4, "beat")?.max(0.0), arg::<f32>(args, 5, "value")?.clamp(0.0, 1.0));
+                        ok(lane.insert(point).to_string())
+                    }
+                    Some("remove") => {
+                        let i: usize = arg(args, 4, "index")?;
+                        if i >= lane.points.len() {
+                            return Err(format!("no point {i}"));
+                        }
+                        lane.points.remove(i);
+                        ok("")
+                    }
+                    Some("set") => {
+                        let i: usize = arg(args, 4, "index")?;
+                        let mut point = *lane.points.get(i).ok_or_else(|| format!("no point {i}"))?;
+                        for field in &args[5..] {
+                            let (key, value) = field.split_once('=').ok_or_else(|| format!("expected key=value, got {field}"))?;
+                            let number = |v: &str| v.parse::<f32>().map_err(|_| format!("invalid {key} {v}"));
+                            match key {
+                                "beat" => point.beat = (number(value)? as f64).max(0.0),
+                                "value" => point.value = number(value)?.clamp(0.0, 1.0),
+                                "tension" => point.tension = number(value)?.clamp(-1.0, 1.0),
+                                "shape" => point.shape = crate::model::AutomationShape::from_key(value).ok_or_else(|| format!("unknown shape {value}"))?,
+                                "handles" => {
+                                    let v: Vec<f32> = value.split(',').map(number).collect::<Result<_, _>>()?;
+                                    let [t1, v1, t2, v2] = v[..] else { return Err("handles needs t1,v1,t2,v2".into()) };
+                                    point.handles = [[t1.clamp(0.0, 1.0), v1], [t2.clamp(0.0, 1.0), v2]];
+                                }
+                                _ => return Err(format!("unknown field {key}")),
+                            }
+                        }
+                        lane.points[i] = point;
+                        lane.sort();
+                        ok("")
+                    }
+                    _ => return Err("expected add|set|remove".into()),
+                }
             }
             "group" => {
                 let mut ids = Vec::new();
@@ -593,11 +658,13 @@ impl App {
                     engine.render(&mut block);
                 }
                 self.session.probes.clear();
+                self.session.probes_seen.clear();
                 while let Ok((id, p)) = rx.pop() {
                     self.session.probes.entry(id).or_default().push_back(p);
+                    *self.session.probes_seen.entry(id).or_default() += 1;
                 }
                 for h in self.session.probes.values_mut() {
-                    while h.len() > 2048 {
+                    while h.len() > crate::audio::PROBE_HISTORY {
                         h.pop_front();
                     }
                 }

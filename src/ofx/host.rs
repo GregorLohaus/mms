@@ -852,7 +852,32 @@ unsafe extern "C" fn param_get_property_set(p: *mut c_void, out: *mut *mut c_voi
     OK
 }
 
-unsafe fn write_values(param: &Param, outs: [*mut c_void; 4]) -> Status {
+// The suite's value functions are C-variadic; varargs.c receives the calls, asks for the parameter's shape to read
+// the right arguments, and passes them here as plain arrays.
+unsafe extern "C" {
+    fn mms_ofx_param_get_value(p: *mut c_void, ...) -> Status;
+    fn mms_ofx_param_get_value_at_time(p: *mut c_void, time: f64, ...) -> Status;
+    fn mms_ofx_param_get_derivative(p: *mut c_void, time: f64, ...) -> Status;
+    fn mms_ofx_param_get_integral(p: *mut c_void, t1: f64, t2: f64, ...) -> Status;
+    fn mms_ofx_param_set_value(p: *mut c_void, ...) -> Status;
+    fn mms_ofx_param_set_value_at_time(p: *mut c_void, time: f64, ...) -> Status;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mms_ofx_param_shape(p: *mut c_void, kind: *mut c_int, count: *mut c_int) -> Status {
+    let Some(param) = (unsafe { (p as *mut Param).as_ref() }) else { return BAD_HANDLE };
+    let (k, n) = if param.textual() { (2, 1) } else if param.integer() { (1, param.dimensions()) } else { (0, param.dimensions()) };
+    unsafe {
+        *kind = k;
+        *count = n as c_int;
+    }
+    OK
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mms_ofx_param_get(p: *mut c_void, outs: *const *mut c_void) -> Status {
+    let Some(param) = (unsafe { (p as *mut Param).as_ref() }) else { return BAD_HANDLE };
+    let outs = unsafe { std::slice::from_raw_parts(outs, 4) };
     if param.textual() {
         if !outs[0].is_null() {
             unsafe { *(outs[0] as *mut *const c_char) = param.text.as_ptr() };
@@ -872,59 +897,40 @@ unsafe fn write_values(param: &Param, outs: [*mut c_void; 4]) -> Status {
     OK
 }
 
-unsafe extern "C" fn param_get_value(p: *mut c_void, a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void) -> Status {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mms_ofx_param_derivative(p: *mut c_void, outs: *const *mut c_void) -> Status {
     let Some(param) = (unsafe { (p as *mut Param).as_ref() }) else { return BAD_HANDLE };
-    unsafe { write_values(param, [a, b, c, d]) }
-}
-
-unsafe extern "C" fn param_get_value_at_time(p: *mut c_void, _time: f64, a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void) -> Status {
-    let Some(param) = (unsafe { (p as *mut Param).as_ref() }) else { return BAD_HANDLE };
-    unsafe { write_values(param, [a, b, c, d]) }
-}
-
-unsafe extern "C" fn param_get_derivative(p: *mut c_void, _time: f64, a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void) -> Status {
-    let Some(param) = (unsafe { (p as *mut Param).as_ref() }) else { return BAD_HANDLE };
-    for out in [a, b, c, d].into_iter().take(param.dimensions()) {
+    for out in unsafe { std::slice::from_raw_parts(outs, 4) }.iter().take(param.dimensions()) {
         if !out.is_null() {
-            unsafe { *(out as *mut f64) = 0.0 };
+            unsafe { *(*out as *mut f64) = 0.0 };
         }
     }
     OK
 }
 
-unsafe extern "C" fn param_get_integral(p: *mut c_void, t1: f64, t2: f64, a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void) -> Status {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mms_ofx_param_integral(p: *mut c_void, t1: f64, t2: f64, outs: *const *mut c_void) -> Status {
     let Some(param) = (unsafe { (p as *mut Param).as_ref() }) else { return BAD_HANDLE };
-    for (i, out) in [a, b, c, d].into_iter().enumerate().take(param.dimensions()) {
+    for (i, out) in unsafe { std::slice::from_raw_parts(outs, 4) }.iter().enumerate().take(param.dimensions()) {
         if !out.is_null() {
-            unsafe { *(out as *mut f64) = param.values[i] * (t2 - t1) };
+            unsafe { *(*out as *mut f64) = param.values[i] * (t2 - t1) };
         }
     }
     OK
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn store(param: &mut Param, ints: [isize; 4], doubles: [f64; 4]) -> Status {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mms_ofx_param_set(p: *mut c_void, ints: *const c_int, doubles: *const f64, value: *const c_char) -> Status {
+    let Some(param) = (unsafe { (p as *mut Param).as_mut() }) else { return BAD_HANDLE };
     if param.textual() {
-        let s = unsafe { text(ints[0] as *const c_char) };
-        param.text = CString::new(s).unwrap_or_default();
+        param.text = CString::new(unsafe { text(value) }).unwrap_or_default();
         return OK;
     }
+    let (ints, doubles) = unsafe { (std::slice::from_raw_parts(ints, 4), std::slice::from_raw_parts(doubles, 4)) };
     for d in 0..param.dimensions() {
-        param.values[d] = if param.integer() { ints[d] as c_int as f64 } else { doubles[d] };
+        param.values[d] = if param.integer() { ints[d] as f64 } else { doubles[d] };
     }
     OK
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn param_set_value(p: *mut c_void, i0: isize, i1: isize, i2: isize, i3: isize, d0: f64, d1: f64, d2: f64, d3: f64) -> Status {
-    let Some(param) = (unsafe { (p as *mut Param).as_mut() }) else { return BAD_HANDLE };
-    unsafe { store(param, [i0, i1, i2, i3], [d0, d1, d2, d3]) }
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn param_set_value_at_time(p: *mut c_void, _time: f64, i0: isize, i1: isize, i2: isize, i3: isize, d0: f64, d1: f64, d2: f64) -> Status {
-    let Some(param) = (unsafe { (p as *mut Param).as_mut() }) else { return BAD_HANDLE };
-    unsafe { store(param, [i0, i1, i2, i3], [d0, d1, d2, 0.0]) }
 }
 
 unsafe extern "C" fn param_get_num_keys(_p: *mut c_void, out: *mut c_uint) -> Status {
@@ -966,12 +972,12 @@ pub struct ParameterSuite {
     get_handle: unsafe extern "C" fn(*mut c_void, *const c_char, *mut *mut c_void, *mut *mut c_void) -> Status,
     set_get_property_set: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> Status,
     get_property_set: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> Status,
-    get_value: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> Status,
-    get_value_at_time: unsafe extern "C" fn(*mut c_void, f64, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> Status,
-    get_derivative: unsafe extern "C" fn(*mut c_void, f64, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> Status,
-    get_integral: unsafe extern "C" fn(*mut c_void, f64, f64, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> Status,
-    set_value: unsafe extern "C" fn(*mut c_void, isize, isize, isize, isize, f64, f64, f64, f64) -> Status,
-    set_value_at_time: unsafe extern "C" fn(*mut c_void, f64, isize, isize, isize, isize, f64, f64, f64) -> Status,
+    get_value: unsafe extern "C" fn(*mut c_void, ...) -> Status,
+    get_value_at_time: unsafe extern "C" fn(*mut c_void, f64, ...) -> Status,
+    get_derivative: unsafe extern "C" fn(*mut c_void, f64, ...) -> Status,
+    get_integral: unsafe extern "C" fn(*mut c_void, f64, f64, ...) -> Status,
+    set_value: unsafe extern "C" fn(*mut c_void, ...) -> Status,
+    set_value_at_time: unsafe extern "C" fn(*mut c_void, f64, ...) -> Status,
     get_num_keys: unsafe extern "C" fn(*mut c_void, *mut c_uint) -> Status,
     get_key_time: unsafe extern "C" fn(*mut c_void, c_uint, *mut f64) -> Status,
     get_key_index: unsafe extern "C" fn(*mut c_void, f64, c_int, *mut c_int) -> Status,
@@ -987,12 +993,12 @@ static PARAMETER_SUITE: ParameterSuite = ParameterSuite {
     get_handle: param_get_handle,
     set_get_property_set: param_set_get_property_set,
     get_property_set: param_get_property_set,
-    get_value: param_get_value,
-    get_value_at_time: param_get_value_at_time,
-    get_derivative: param_get_derivative,
-    get_integral: param_get_integral,
-    set_value: param_set_value,
-    set_value_at_time: param_set_value_at_time,
+    get_value: mms_ofx_param_get_value,
+    get_value_at_time: mms_ofx_param_get_value_at_time,
+    get_derivative: mms_ofx_param_get_derivative,
+    get_integral: mms_ofx_param_get_integral,
+    set_value: mms_ofx_param_set_value,
+    set_value_at_time: mms_ofx_param_set_value_at_time,
     get_num_keys: param_get_num_keys,
     get_key_time: param_get_key_time,
     get_key_index: param_get_key_index,
@@ -1458,4 +1464,47 @@ pub fn host() -> *const OfxHost {
         (host as usize, props as usize)
     });
     host as *const OfxHost
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn param(kind: &str) -> Param {
+        Param { props: PropSet::default(), name: kind.into(), kind: kind.into(), values: [0.0; 4], text: CString::default(), curves: Vec::new() }
+    }
+
+    #[test]
+    fn variadic_value_calls_reach_the_parameter() {
+        let suite = &PARAMETER_SUITE;
+        let mut double = param("OfxParamTypeDouble2D");
+        let p = &mut double as *mut Param as *mut c_void;
+        let (mut x, mut y) = (0.0f64, 0.0f64);
+        unsafe {
+            assert_eq!((suite.set_value)(p, 0.25f64, -3.5f64), OK);
+            assert_eq!((suite.get_value)(p, &mut x as *mut f64, &mut y as *mut f64), OK);
+        }
+        assert_eq!((x, y), (0.25, -3.5));
+        unsafe { (suite.set_value_at_time)(p, 2.0f64, 1.5f64, 4.0f64) };
+        unsafe { (suite.get_integral)(p, 1.0f64, 3.0f64, &mut x as *mut f64, &mut y as *mut f64) };
+        assert_eq!((x, y), (3.0, 8.0));
+
+        let mut choice = param("OfxParamTypeChoice");
+        let p = &mut choice as *mut Param as *mut c_void;
+        let mut picked: c_int = 0;
+        unsafe {
+            (suite.set_value)(p, 7 as c_int);
+            (suite.get_value_at_time)(p, 0.0f64, &mut picked as *mut c_int);
+        }
+        assert_eq!(picked, 7);
+
+        let mut label = param("OfxParamTypeString");
+        let p = &mut label as *mut Param as *mut c_void;
+        let mut out: *const c_char = std::ptr::null();
+        unsafe {
+            (suite.set_value)(p, c"hello".as_ptr());
+            (suite.get_value)(p, &mut out as *mut *const c_char);
+            assert_eq!(CStr::from_ptr(out).to_str(), Ok("hello"));
+        }
+    }
 }

@@ -287,7 +287,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                             pos2(content.left(), content.center().y),
                             pos2(content.right(), content.center().y),
                         ],
-                        Stroke::new(1.0, ink.gamma_multiply(0.6)),
+                        Stroke::new(1.0_f32, ink.gamma_multiply(0.6)),
                     );
                     media_label(&painter, content, media.path.as_deref(), ink);
                 }
@@ -338,7 +338,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
             if x > rect.right() - 2.0 {
                 continue;
             }
-            painter.line_segment([pos2(x, head.bottom()), pos2(x, rect.bottom() - 1.0)], Stroke::new(1.0, Color32::from_black_alpha(110)));
+            painter.line_segment([pos2(x, head.bottom()), pos2(x, rect.bottom() - 1.0)], Stroke::new(1.0_f32, Color32::from_black_alpha(110)));
             painter.add(egui::Shape::convex_polygon(vec![pos2(x - 3.5, head.top()), pos2(x + 3.5, head.top()), pos2(x, head.top() + 4.0)], mark.gamma_multiply(0.7), Stroke::NONE));
         }
         if head.width() > 40.0 {
@@ -347,13 +347,13 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                 let a = -0.5 + i as f32 / 12.0 * 4.9;
                 c + vec2(a.cos(), a.sin()) * 3.2
             }).collect();
-            painter.add(egui::Shape::line(arc, Stroke::new(1.2, mark)));
+            painter.add(egui::Shape::line(arc, Stroke::new(1.2_f32, mark)));
         }
     }
     let edge = rect.left() + 0.5;
-    painter.line_segment([pos2(edge, rect.top()), pos2(edge, rect.bottom())], Stroke::new(1.0, Color32::from_black_alpha(70)));
+    painter.line_segment([pos2(edge, rect.top()), pos2(edge, rect.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
     if selected {
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::SELECT), StrokeKind::Inside);
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::SELECT), StrokeKind::Inside);
     }
 }
 
@@ -465,6 +465,7 @@ impl Arranger {
         self.content_rect = content;
         self.axis.left = content.left();
 
+        let before = self.axis;
         if !axis::alt_zoom(ui, content.union(headers), content.top(), &mut self.scroll_y, &mut self.vzoom, 0.3, 4.0) {
             axis::wheel(ui, full, &mut self.axis, &mut self.scroll_y);
         }
@@ -472,6 +473,11 @@ impl Arranger {
         let total = self.total_height(project);
         self.scroll_y = self.scroll_y.clamp(0.0, (total + 80.0 - content.height()).max(0.0));
 
+        // Panning sideways while playing hands the view back to the user; zooming keeps following.
+        let sideways = self.panning || ui.input(|i| i.smooth_scroll_delta.x.abs() > i.smooth_scroll_delta.y.abs());
+        if session.transport.playing && sideways && self.axis.px_per_beat == before.px_per_beat && self.axis.scroll != before.scroll {
+            session.transport.follow = false;
+        }
         let transport = &session.transport;
         if transport.playing && transport.follow && !matches!(self.drag, Drag::Seek) {
             self.axis.follow(content, transport.playhead);
@@ -489,7 +495,7 @@ impl Arranger {
 
         let painter = ui.painter_at(corner);
         painter.rect_filled(corner, 0.0, theme::HEADER);
-        painter.line_segment([corner.left_bottom(), corner.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+        painter.line_segment([corner.left_bottom(), corner.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
         let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(corner.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         if corner_ui.button("+ Track").clicked() {
             let n = project.tracks.len() + 1;
@@ -501,7 +507,7 @@ impl Arranger {
         let painter = ui.painter_at(content.union(ruler));
         axis::draw_playhead(&painter, content, &self.axis, session.transport.playhead);
         axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead);
-        painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0, theme::SEPARATOR));
+        painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
 
         self.dropped_files(ui, content, &rows, project, session, video);
 
@@ -610,7 +616,7 @@ impl Arranger {
             );
         }
         for row in rows {
-            painter.line_segment([pos2(rect.left(), row.rect().bottom()), pos2(rect.right(), row.rect().bottom())], Stroke::new(1.0, theme::SEPARATOR));
+            painter.line_segment([pos2(rect.left(), row.rect().bottom()), pos2(rect.right(), row.rect().bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
         }
 
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
@@ -822,7 +828,7 @@ impl Arranger {
                 pos2(self.axis.x(beat), target.top() + 2.0),
                 pos2(self.axis.x(beat + project.beats_per_bar as f64), target.bottom() - 2.0),
             );
-            painter.rect_stroke(ghost, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(ghost, 3.0, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
             if row.is_none() {
                 painter.text(target.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::ACCENT);
             }
@@ -954,7 +960,7 @@ impl Arranger {
                             });
                             paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave);
                             if session.transport.recording_clip == Some(clip.id) {
-                                painter.rect_stroke(cr, 0.0, Stroke::new(2.0, theme::ARM), StrokeKind::Inside);
+                                painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::ARM), StrokeKind::Inside);
                             }
                         }
                     }
@@ -967,7 +973,7 @@ impl Arranger {
         {
             let area = Rect::from_two_pos(*origin, pos);
             painter.rect_filled(area, 0.0, theme::SELECT.gamma_multiply(0.06));
-            painter.rect_stroke(area, 0.0, Stroke::new(1.0, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
+            painter.rect_stroke(area, 0.0, Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
         }
 
         if self.new_track_hint {
@@ -988,7 +994,7 @@ impl Arranger {
                 }
             }
             for x in [x0, x1] {
-                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, theme::SELECT.gamma_multiply(0.6)));
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.6)));
             }
         }
 
@@ -1000,7 +1006,7 @@ impl Arranger {
                         && self.hit_clip(project, rows, pos).is_some()
                     {
                         let x = self.axis.x(session.snap.apply(self.axis.beat(pos.x), bypass));
-                        painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.5, theme::SELECT));
+                        painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.5_f32, theme::SELECT));
                     }
                 }
                 Tool::Time if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Text),
@@ -1221,7 +1227,7 @@ impl Arranger {
                 session.selection.lane = Some((project.tracks[track].id, lane));
                 session.selection.track = Some(project.tracks[track].id);
             }
-            ui.painter_at(content).line_segment([pos2(content.left(), rect.bottom()), pos2(content.right(), rect.bottom())], Stroke::new(1.0, theme::SEPARATOR));
+            ui.painter_at(content).line_segment([pos2(content.left(), rect.bottom()), pos2(content.right(), rect.bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
         }
     }
 
@@ -1367,7 +1373,7 @@ impl Arranger {
                     if !subtitle.is_empty() && rect.height() > 34.0 {
                         p.text(pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::TEXT_DIM);
                     }
-                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
                     let chips = Rect::from_min_size(pos2(rect.right() - 92.0, rect.top() + 4.0), vec2(88.0, 18.0));
@@ -1424,7 +1430,7 @@ impl Arranger {
                         let v = t.automated_value(target, session.transport.playhead).unwrap_or(param.value);
                         p.text(pos2(left + 20.0, rect.top() + 30.0), Align2::LEFT_CENTER, param.format(v), FontId::monospace(10.0), theme::TEXT_DIM);
                     }
-                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
                 }
             }
         }
@@ -1443,13 +1449,13 @@ impl Arranger {
             let painter = ui.painter_at(area);
             match target.highlight {
                 Some(r) => {
-                    painter.rect_stroke(r, 2.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+                    painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, theme::ACCENT), StrokeKind::Inside);
                     painter.rect_filled(r, 2.0, theme::ACCENT.gamma_multiply(0.08));
                 }
                 None => {
                     let indent = target.parent.and_then(|p| project.track_index(p)).map_or(0.0, |i| (project.depth(i) + 1) as f32 * INDENT);
                     let x0 = area.left() + indent;
-                    painter.line_segment([pos2(x0, target.line), pos2(area.right(), target.line)], Stroke::new(2.0, theme::ACCENT));
+                    painter.line_segment([pos2(x0, target.line), pos2(area.right(), target.line)], Stroke::new(2.0_f32, theme::ACCENT));
                     painter.circle_filled(pos2(x0 + 3.0, target.line), 3.5, theme::ACCENT);
                 }
             }
@@ -1462,7 +1468,7 @@ impl Arranger {
                 }
             }
         }
-        ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+        ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
     }
 
     fn track_drop(project: &Project, rows: &[Row], pos: Pos2) -> TrackDrop {
@@ -1552,7 +1558,7 @@ impl Arranger {
         painter.rect_filled(corner, 0.0, theme::PANEL);
         painter.text(pos2(corner.left() + 10.0, corner.center().y), Align2::LEFT_CENTER, "Overview", FontId::proportional(10.5), theme::TEXT_DIM);
         painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
-        painter.line_segment([pos2(corner.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0, theme::SEPARATOR));
+        painter.line_segment([pos2(corner.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0_f32, theme::SEPARATOR));
         let inner = Rect::from_min_max(pos2(rect.left(), rect.top() + 3.0), pos2(rect.right(), rect.bottom() - 2.0));
         let (view_a, view_b) = self.axis.visible(content);
         let total = (project.end_beat().max(view_b).max(16.0) * 1.02).max(1.0);
@@ -1577,14 +1583,14 @@ impl Arranger {
             painter.rect_filled(Rect::from_min_max(pos2(bx(a), rect.top() + 1.0), pos2(bx(b), rect.top() + 3.0)), 0.0, theme::ACCENT.gamma_multiply(0.8));
         }
         let px = bx(session.transport.playhead).round() + 0.5;
-        painter.line_segment([pos2(px, inner.top()), pos2(px, inner.bottom())], Stroke::new(1.0, theme::PLAYHEAD.gamma_multiply(0.8)));
+        painter.line_segment([pos2(px, inner.top()), pos2(px, inner.bottom())], Stroke::new(1.0_f32, theme::PLAYHEAD.gamma_multiply(0.8)));
         let top = (inner.top() + self.scroll_y * sy).min(inner.bottom());
         let view = Rect::from_min_max(
             pos2(bx(view_a).max(inner.left()), top),
             pos2(bx(view_b).min(inner.right()).max(bx(view_a) + 4.0), (top + content.height() * sy).min(inner.bottom())),
         );
         painter.rect_filled(view, 0.0, Color32::from_white_alpha(14));
-        painter.rect_stroke(view, 0.0, Stroke::new(1.0, Color32::from_white_alpha(140)), StrokeKind::Inside);
+        painter.rect_stroke(view, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(140)), StrokeKind::Inside);
 
         let response = ui.interact(rect, ui.id().with("overview"), Sense::click_and_drag());
         let beat_at = |x: f32| ((x - inner.left()) / inner.width()) as f64 * total;
@@ -1602,6 +1608,9 @@ impl Arranger {
         {
             self.axis.scroll = (beat_at(pos.x) - grab_beat).max(0.0);
             self.scroll_y = ((pos.y - inner.top()) / sy - grab_y).max(0.0);
+            if session.transport.playing {
+                session.transport.follow = false;
+            }
         }
         if response.drag_stopped() || response.clicked() {
             self.map_grab = None;

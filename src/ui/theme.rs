@@ -36,7 +36,7 @@ pub fn apply(ctx: &egui::Context) {
     visuals.extreme_bg_color = PANEL_DARK;
     visuals.faint_bg_color = ROW;
     visuals.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.hyperlink_color = ACCENT;
     let radius = CornerRadius::same(3);
     for w in [
@@ -55,11 +55,11 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.active.weak_bg_fill = SELECTION;
     visuals.widgets.active.bg_fill = SELECTION;
     visuals.widgets.open.weak_bg_fill = SELECTION;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, SEPARATOR);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, SEPARATOR);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     ctx.set_visuals(visuals);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);

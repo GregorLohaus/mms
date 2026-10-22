@@ -119,7 +119,7 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
         theme::PANEL
     };
     ui.painter().rect_filled(rect, 0.0, fill);
-    ui.painter().line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    ui.painter().line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
     let mut colors: Vec<Color32> = Vec::new();
     if group {
         colors.push(project.tracks[index].color);
@@ -151,7 +151,7 @@ fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session,
         session.show_detail = true;
     }
     ui.painter().rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else { theme::PANEL });
-    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
     let top = header(ui, rect, project, None);
     let size = (rect.width() - 16.0).min((rect.height() - 250.0).max(80.0));
     let scope = Rect::from_min_size(pos2(rect.center().x - size * 0.5, top), vec2(size, size));

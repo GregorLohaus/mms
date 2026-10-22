@@ -414,6 +414,8 @@ pub struct Session {
     pub meters: HashMap<Uid, [f32; 2]>,
     pub scope: std::collections::VecDeque<[f32; 2]>,
     pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
+    /// How many probes each device has sent in total, so scopes can group them by a fixed count.
+    pub probes_seen: HashMap<Uid, u64>,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -457,6 +459,7 @@ impl Default for Session {
             meters: HashMap::new(),
             scope: std::collections::VecDeque::new(),
             probes: HashMap::new(),
+            probes_seen: HashMap::new(),
             midi_activity: (0, None),
         }
     }

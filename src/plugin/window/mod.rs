@@ -19,6 +19,7 @@ pub use unsupported::Desktop;
 
 pub type Handle = u64;
 
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub enum WindowEvent {
     Close(Handle),
     Resized(Handle, u32, u32),

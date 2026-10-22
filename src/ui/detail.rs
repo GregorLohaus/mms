@@ -3,7 +3,7 @@ use eframe::egui::{self, Rect, RichText, Sense, Stroke, Ui, pos2};
 use super::arranger::Arranger;
 use super::automation::lane_editor;
 use super::axis;
-use super::piano_roll::PianoRoll;
+use super::clip_editor::{self, ClipEditor};
 use super::{devices, hints, theme};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
@@ -15,9 +15,8 @@ const LIST_W: f32 = 210.0;
 
 #[derive(Default)]
 pub struct Detail {
-    piano_roll: PianoRoll,
-    audio: super::audio_editor::AudioEditor,
-    timeline: super::timeline_editor::TimelineEditor,
+    clip: ClipEditor,
+    timeline: ClipEditor,
 }
 
 impl Detail {
@@ -44,12 +43,12 @@ impl Detail {
                 }
             }
             ui.separator();
-            let whole_track = super::timeline_editor::nothing_selected(session);
+            let whole_track = clip_editor::nothing_selected(session);
             let timeline = session.detail_tab == DetailTab::Clip && (session.clip_view == ClipView::Timeline || whole_track);
             let context = match session.detail_tab {
                 DetailTab::Clip if timeline => {
                     let n = match self.timeline.count() {
-                        0 => super::timeline_editor::selected_clips(project, session).len(),
+                        0 => clip_editor::selected_clips(project, session).len(),
                         n => n,
                     };
                     let clips = format!("{n} clip{}", if n == 1 { "" } else { "s" });
@@ -88,7 +87,7 @@ impl Detail {
             }
         });
         let rect = ui.available_rect_before_wrap();
-        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, theme::SEPARATOR));
+        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::SEPARATOR));
         ui.add_space(2.0);
 
         let hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap());
@@ -97,7 +96,7 @@ impl Detail {
         }
 
         let scope = match session.detail_tab {
-            DetailTab::Clip if session.clip_view == ClipView::Timeline || super::timeline_editor::nothing_selected(session) => Some(Scope::NoteEditor),
+            DetailTab::Clip if session.clip_view == ClipView::Timeline || clip_editor::nothing_selected(session) => Some(Scope::NoteEditor),
             DetailTab::Clip => match session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| c.kind()) {
                 Some(ClipKind::Midi) => Some(Scope::NoteEditor),
                 Some(_) => Some(Scope::AudioEditor),
@@ -124,8 +123,8 @@ impl Detail {
     }
 
     fn clip_tab(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
-        if session.clip_view == ClipView::Timeline || super::timeline_editor::nothing_selected(session) {
-            self.timeline.show(ui, project, session, video);
+        if session.clip_view == ClipView::Timeline || clip_editor::nothing_selected(session) {
+            self.timeline.show_timeline(ui, project, session, video);
             return;
         }
         let Some(id) = session.selection.detail_clip else {
@@ -134,10 +133,8 @@ impl Detail {
             });
             return;
         };
-        match project.clip(id).map(|c| c.kind()) {
-            Some(ClipKind::Midi) => self.piano_roll.show(ui, project, session, id),
-            Some(_) => self.audio.show(ui, project, session, id, video),
-            None => {}
+        if project.clip(id).is_some() {
+            self.clip.show_clip(ui, project, session, video, id);
         }
     }
 }
@@ -234,6 +231,6 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
             ui.painter_at(editor).text(editor.center(), egui::Align2::CENTER_CENTER, "No automation lanes. Add one, or right-click a knob.", egui::FontId::proportional(12.0), theme::TEXT_DIM);
         }
     }
-    ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+    ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
 }
 

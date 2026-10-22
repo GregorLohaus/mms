@@ -427,6 +427,10 @@ impl Device {
                     Param::new("Scale", 0.0, 400.0, 100.0, "%"),
                     Param::new("Rotation", -180.0, 180.0, 0.0, "°"),
                     Param::new("Opacity", 0.0, 100.0, 100.0, "%"),
+                    // Appended so saved projects and automation keep their parameter indices.
+                    Param::new("Z", -500.0, 100.0, 0.0, "%"),
+                    Param::new("Rotation X", -180.0, 180.0, 0.0, "°"),
+                    Param::new("Rotation Y", -180.0, 180.0, 0.0, "°"),
                 ],
             ),
             "Color" => (

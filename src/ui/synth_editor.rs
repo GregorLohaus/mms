@@ -60,16 +60,16 @@ fn line(painter: &egui::Painter, rect: Rect, values: &[f32], stroke: Stroke) {
 }
 
 fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, table: usize, position: f32, color: Color32) {
-    painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, theme::GRID_BEAT));
+    painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::GRID_BEAT));
     if mode == 1 {
         for k in 0..6 {
             let p = k as f32 / 5.0;
             let shift = vec2(-(5 - k) as f32 * 4.0, -(5 - k) as f32 * 3.0);
             let r = rect.translate(shift).shrink2(vec2(10.0, 6.0));
-            line(painter, r, &crate::audio::synth::preview(1, wave, table, p, 96), Stroke::new(1.0, color.gamma_multiply(0.12 + 0.05 * k as f32)));
+            line(painter, r, &crate::audio::synth::preview(1, wave, table, p, 96), Stroke::new(1.0_f32, color.gamma_multiply(0.12 + 0.05 * k as f32)));
         }
     }
-    line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, 160), Stroke::new(1.8, color));
+    line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, 160), Stroke::new(1.8_f32, color));
 }
 
 fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
@@ -84,12 +84,12 @@ fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::au
         let e = (x + 1) as f64 / rect.width() as f64 * len;
         if let Some([lo, hi]) = b.range(a, e) {
             let px = rect.left() + x as f32 + 0.5;
-            painter.line_segment([pos2(px, mid - hi * rect.height() * 0.45), pos2(px, mid - lo * rect.height() * 0.45)], Stroke::new(1.0, color.gamma_multiply(0.8)));
+            painter.line_segment([pos2(px, mid - hi * rect.height() * 0.45), pos2(px, mid - lo * rect.height() * 0.45)], Stroke::new(1.0_f32, color.gamma_multiply(0.8)));
         }
     }
     let x = rect.left() + start * rect.width();
     painter.rect_filled(Rect::from_min_max(rect.min, pos2(x, rect.bottom())), 0.0, Color32::from_black_alpha(120));
-    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5, theme::SELECT));
+    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::SELECT));
 }
 
 fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32, color: Color32) {
@@ -101,7 +101,7 @@ fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32,
     let xs = x(t(a) + t(d) + 0.35);
     let points = vec![pos2(rect.left(), y(0.0)), pos2(xa, y(1.0)), pos2(xd, y(s)), pos2(xs, y(s)), pos2(rect.right(), y(0.0))];
     painter.add(Shape::convex_polygon(vec![pos2(rect.left(), rect.bottom()), pos2(xa, y(1.0)), pos2(xd, y(s)), pos2(xs, y(s)), pos2(rect.right(), rect.bottom())], color.gamma_multiply(0.12), Stroke::NONE));
-    painter.add(Shape::line(points.clone(), Stroke::new(1.6, color)));
+    painter.add(Shape::line(points.clone(), Stroke::new(1.6_f32, color)));
     for p in &points[1..4] {
         painter.circle_filled(*p, 2.5, color);
     }
@@ -110,7 +110,7 @@ fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32,
 pub(super) fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) -> egui::Response {
     Frame::new()
         .fill(theme::PANEL_DARK)
-        .stroke(Stroke::new(1.0, theme::SEPARATOR))
+        .stroke(Stroke::new(1.0_f32, theme::SEPARATOR))
         .corner_radius(4.0)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
@@ -215,7 +215,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         }
     });
     if response.dnd_hover_payload::<FileDrag>().is_some() {
-        ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(2.0, color), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
     }
     if let Some(file) = response.dnd_release_payload::<FileDrag>() {
         load_sample(track, device, osc, file.0.clone());

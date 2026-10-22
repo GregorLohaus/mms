@@ -319,6 +319,7 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
                     .attr("value", p.value)
                     .attr_opt("shape", (p.shape != AutomationShape::Curve).then_some(p.shape.key()))
                     .attr_opt("tension", (p.tension != 0.0).then_some(p.tension))
+                    .attr_opt("handles", (p.shape == AutomationShape::Bezier).then(|| p.handles.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")))
             }))
         })))
 }
@@ -576,6 +577,11 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 point.shape = AutomationShape::from_key(shape).ok_or_else(|| format!("Unknown automation shape {shape}"))?;
             }
             point.tension = p.parse_or("tension", 0.0f32)?.clamp(-1.0, 1.0);
+            if let Some(handles) = p.get("handles") {
+                let v: Vec<f32> = handles.split_whitespace().map(|v| v.parse().map_err(|_| format!("Bad automation handles {handles}"))).collect::<Result<_, _>>()?;
+                let [t1, v1, t2, v2] = v[..] else { return Err(format!("Bad automation handles {handles}")) };
+                point.handles = [[t1.clamp(0.0, 1.0), v1], [t2.clamp(0.0, 1.0), v2]];
+            }
             lane.points.push(point);
         }
         lane.sort();
@@ -932,7 +938,8 @@ mod tests {
         });
         let lane = project.tracks[1].ensure_lane(ParamTarget::Device { device: id, param: 1 });
         project.tracks[1].automation[lane].points.push(AutomationPoint::new(1.0, 0.5));
-        project.tracks[1].automation[lane].points.push(AutomationPoint { beat: 3.0, value: 0.25, shape: AutomationShape::Sine, tension: -0.375 });
+        project.tracks[1].automation[lane].points.push(AutomationPoint { shape: AutomationShape::Sine, tension: -0.375, ..AutomationPoint::new(3.0, 0.25) });
+        project.tracks[1].automation[lane].points.push(AutomationPoint { shape: AutomationShape::Bezier, handles: [[0.25, 0.5], [0.875, -0.125]], ..AutomationPoint::new(6.0, 0.75) });
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

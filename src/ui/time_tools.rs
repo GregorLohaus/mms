@@ -56,13 +56,13 @@ pub fn paint_band(painter: &Painter, rect: Rect, axis: &TimeAxis, time: Option<T
     painter.rect_filled(Rect::from_x_y_ranges(x0.max(rect.left())..=x1.min(rect.right()), rect.y_range()), 0.0, theme::SELECT.gamma_multiply(0.1));
     for x in [x0, x1] {
         if x >= rect.left() && x <= rect.right() {
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, theme::SELECT.gamma_multiply(0.6)));
+            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.6)));
         }
     }
 }
 
 pub fn paint_slice(painter: &Painter, x: f32, top: f32, bottom: f32) {
-    painter.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(1.5, theme::SELECT));
+    painter.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(1.5_f32, theme::SELECT));
 }
 
 pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) -> Option<TimeOp> {

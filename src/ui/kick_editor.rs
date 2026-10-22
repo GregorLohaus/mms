@@ -159,11 +159,11 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     painter.rect_filled(rect, 4.0, theme::BG);
     for ms in [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms / 1000.0 < span * 0.98) {
         let gx = x(ms / 1000.0);
-        painter.line_segment([pos2(gx, plot.top()), pos2(gx, plot.bottom())], Stroke::new(1.0, theme::GRID_SUB));
+        painter.line_segment([pos2(gx, plot.top()), pos2(gx, plot.bottom())], Stroke::new(1.0_f32, theme::GRID_SUB));
         let label = if ms >= 1000.0 { format!("{}s", ms / 1000.0) } else { format!("{ms}ms") };
         painter.text(pos2(gx + 3.0, rect.bottom() - 7.0), Align2::LEFT_CENTER, label, FontId::proportional(9.0), theme::TEXT_DIM.gamma_multiply(0.7));
     }
-    painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0, theme::GRID_BEAT));
+    painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0_f32, theme::GRID_BEAT));
 
     let wave = cached_wave(ui, device, &values(track, device), span);
     let mid = plot.center().y;
@@ -185,14 +185,14 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             continue;
         }
         if trace.len() > 1 {
-            painter.add(Shape::line(std::mem::take(&mut trace), Stroke::new(1.2, ink)));
+            painter.add(Shape::line(std::mem::take(&mut trace), Stroke::new(1.2_f32, ink)));
         }
         trace.clear();
         let (lo, hi) = wave[a..b].iter().fold((0f32, 0f32), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-        painter.line_segment([pos2(left, mid - hi * half), pos2(left, mid - lo * half)], Stroke::new(0.6, ink));
+        painter.line_segment([pos2(left, mid - hi * half), pos2(left, mid - lo * half)], Stroke::new(0.6_f32, ink));
     }
     if trace.len() > 1 {
-        painter.add(Shape::line(trace, Stroke::new(1.2, ink)));
+        painter.add(Shape::line(trace, Stroke::new(1.2_f32, ink)));
     }
 
     let steps = 220;
@@ -206,14 +206,14 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     for pair in amp.windows(2) {
         painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, plot.bottom()), pos2(pair[0].x, plot.bottom())], AMP.gamma_multiply(0.12), Stroke::NONE));
     }
-    painter.add(Shape::line(amp, Stroke::new(2.0, AMP)));
+    painter.add(Shape::line(amp, Stroke::new(2.0_f32, AMP)));
     let pitch: Vec<Pos2> = (0..=steps)
         .map(|i| {
             let px = plot.left() + i as f32 / steps as f32 * plot.width();
             pos2(px, pitch_y(s.sweep * sweep_at(t_at(px), s.sweep_time, s.sweep_curve)))
         })
         .collect();
-    painter.add(Shape::dashed_line(&pitch, Stroke::new(1.6, PITCH), 6.0, 4.0));
+    painter.add(Shape::dashed_line(&pitch, Stroke::new(1.6_f32, PITCH), 6.0, 4.0));
 
     for (handle, at) in handles {
         let color = match handle {
@@ -223,12 +223,12 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         let lit = active == Some(handle) || hovered == Some(handle);
         let radius = if lit { 6.0 } else { 4.5 };
         if matches!(handle, Handle::Curve | Handle::SweepCurve) {
-            painter.circle_stroke(at, radius, Stroke::new(2.0, color));
+            painter.circle_stroke(at, radius, Stroke::new(2.0_f32, color));
         } else {
             painter.circle_filled(at, radius, color);
         }
         if lit {
-            painter.circle_stroke(at, radius + 3.0, Stroke::new(1.0, color.gamma_multiply(0.5)));
+            painter.circle_stroke(at, radius + 3.0, Stroke::new(1.0_f32, color.gamma_multiply(0.5)));
         }
     }
     let pitch_w = painter.text(rect.right_top() + vec2(-10.0, 8.0), Align2::RIGHT_TOP, "PITCH", FontId::proportional(10.0), PITCH).width();
@@ -263,7 +263,7 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid) {
         .enumerate()
         .map(|(i, v)| pos2(rect.left() + 4.0 + i as f32 / wave.len() as f32 * (rect.width() - 8.0), rect.center().y - v / peak * rect.height() * 0.42))
         .collect();
-    painter.add(Shape::line(points, Stroke::new(1.2, CLICK)));
+    painter.add(Shape::line(points, Stroke::new(1.2_f32, CLICK)));
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {

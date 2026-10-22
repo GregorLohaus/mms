@@ -1136,7 +1136,12 @@ impl App {
             }
             "snap" => {
                 let label = args.get(1).ok_or("missing grid")?;
-                self.session.snap = crate::session::Snap::OPTIONS.iter().find(|(_, l)| l == label).map(|(s, _)| *s).ok_or("expected Off|1 Bar|1/2|1/4|1/8|1/16|1/32")?;
+                let (snap, last) = (self.session.snap, self.session.last_grid);
+                self.session.snap = match label.as_str() {
+                    "finer" => snap.finer(last),
+                    "coarser" => snap.coarser(last),
+                    _ => crate::session::Snap::OPTIONS.iter().find(|(_, l)| l == label).map(|(s, _)| *s).ok_or("expected Off|1 Bar|1/2|1/4|1/8|1/16|1/32|finer|coarser")?,
+                };
                 ok("")
             }
             "add-track" => {

@@ -148,6 +148,22 @@ impl Snap {
         (Snap::Grid(0.125), "1/32"),
     ];
 
+    /// The next smaller grid, stopping at the finest; with snapping off it switches on at `last`.
+    pub fn finer(self, last: f64) -> Snap {
+        match self {
+            Snap::Off => Snap::Grid(last),
+            Snap::Grid(g) => Self::OPTIONS.iter().filter_map(|(s, _)| match s { Snap::Grid(x) if *x < g - 1e-9 => Some(*x), _ => None }).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x)))).map_or(self, Snap::Grid),
+        }
+    }
+
+    /// The next larger grid, stopping at a bar; with snapping off it switches on at `last`.
+    pub fn coarser(self, last: f64) -> Snap {
+        match self {
+            Snap::Off => Snap::Grid(last),
+            Snap::Grid(g) => Self::OPTIONS.iter().filter_map(|(s, _)| match s { Snap::Grid(x) if *x > g + 1e-9 => Some(*x), _ => None }).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.min(x)))).map_or(self, Snap::Grid),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         Self::OPTIONS
             .iter()
@@ -418,6 +434,8 @@ pub struct Session {
     pub probes_seen: HashMap<Uid, u64>,
     /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
     pub duplicate_tracks: Vec<Uid>,
+    /// The grid to come back to when snapping is switched on again.
+    pub last_grid: f64,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -463,6 +481,7 @@ impl Default for Session {
             probes: HashMap::new(),
             probes_seen: HashMap::new(),
             duplicate_tracks: Vec::new(),
+            last_grid: 1.0,
             midi_activity: (0, None),
         }
     }
@@ -481,5 +500,19 @@ impl Session {
         self.selection.lane = Some((track, lane));
         self.detail_tab = DetailTab::Automation;
         self.show_detail = true;
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::Snap;
+
+    #[test]
+    fn grid_steps_finer_and_coarser_within_the_options() {
+        assert_eq!(Snap::Grid(1.0).finer(1.0), Snap::Grid(0.5));
+        assert_eq!(Snap::Grid(0.125).finer(1.0), Snap::Grid(0.125));
+        assert_eq!(Snap::Grid(1.0).coarser(1.0), Snap::Grid(2.0));
+        assert_eq!(Snap::Grid(4.0).coarser(1.0), Snap::Grid(4.0));
+        assert_eq!(Snap::Off.coarser(0.25), Snap::Grid(0.25));
     }
 }

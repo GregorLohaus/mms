@@ -817,6 +817,23 @@ impl App {
         if pressed(Action::Hints) {
             crate::keymap::set_hints(!crate::keymap::hints());
         }
+        let snap = self.session.snap;
+        let last = self.session.last_grid;
+        if pressed(Action::GridFiner) {
+            self.session.snap = snap.finer(last);
+        }
+        if pressed(Action::GridCoarser) {
+            self.session.snap = snap.coarser(last);
+        }
+        if pressed(Action::GridToggle) {
+            self.session.snap = match snap {
+                crate::session::Snap::Off => crate::session::Snap::Grid(last),
+                crate::session::Snap::Grid(_) => crate::session::Snap::Off,
+            };
+        }
+        if let crate::session::Snap::Grid(g) = self.session.snap {
+            self.session.last_grid = g;
+        }
         if undo {
             self.history.undo(&mut self.project, &mut self.session.selection);
             self.session.selection.prune(&self.project);

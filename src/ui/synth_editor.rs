@@ -310,7 +310,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Ducker")
+    device.plugin.is_none() && matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Ducker" | "EQ" | "Compressor" | "Multiband" | "Delay" | "Reverb")
 }
 
 fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
@@ -432,6 +432,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 match name.as_str() {
                     "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
                     "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
+                    "EQ" | "Compressor" | "Multiband" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name),
                     _ => polysynth_body(ui, track, device, session, media),
                 }
             });

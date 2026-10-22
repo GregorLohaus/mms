@@ -56,16 +56,21 @@ impl Clock {
     }
 }
 
-fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<Probe>>, seen: u64, playing: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, SCOPE_H), Sense::hover());
+/// A scrolling view of a device's input and output, optionally with the sidechain below and the
+/// gain it applied drawn on top. Effect editors share it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<Probe>>, seen: u64, playing: bool, size: egui::Vec2, sidechain: bool, gain_line: bool) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::bg());
     let inner = rect.shrink2(vec2(8.0, 8.0));
-    let lane = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max);
-    let plot = Rect::from_min_max(inner.min, pos2(inner.right(), lane.top() - 8.0));
+    let lane = if sidechain { Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max) } else { Rect::from_min_max(pos2(inner.left(), inner.bottom()), inner.max) };
+    let plot = Rect::from_min_max(inner.min, pos2(inner.right(), if sidechain { lane.top() - 8.0 } else { inner.bottom() }));
     let mid = plot.center().y;
     painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
-    painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
+    if sidechain {
+        painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
+    }
     let Some(history) = history.filter(|h| !h.is_empty()) else {
         painter.text(plot.center(), Align2::CENTER_CENTER, "Play the song to see the sidechain and the ducked result", FontId::proportional(12.0), theme::text_dim());
         return;
@@ -109,27 +114,35 @@ fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<P
     let clipped = painter.with_clip_rect(plot);
     super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
     super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
-    super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
+    if sidechain {
+        super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
+    }
     let gain: Vec<_> = buckets
         .iter()
         .enumerate()
         .filter_map(|(c, b)| b.map(|p| pos2(plot.left() - shift + (c as f32 + 0.5) * px, plot.top() + (1.0 - p.gain) * plot.height())))
         .collect();
-    clipped.add(egui::Shape::line(gain, Stroke::new(1.6_f32, theme::text())));
+    if gain_line {
+        clipped.add(egui::Shape::line(gain, Stroke::new(1.6_f32, theme::text())));
+    }
     painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
     if playing {
         ui.ctx().request_repaint();
     }
-    let latest = history.back().copied().unwrap_or_default();
-    let reduction = 20.0 * latest.gain.max(1e-4).log10();
-    painter.text(
-        rect.right_top() + vec2(-10.0, 8.0),
-        Align2::RIGHT_TOP,
-        if reduction > -0.05 { "0.0 dB".to_string() } else { format!("{reduction:.1} dB") },
-        FontId::monospace(11.0),
-        if latest.gain < 0.98 { theme::text() } else { theme::text_dim() },
-    );
-    painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, "SIDECHAIN", FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
+    if gain_line {
+        let latest = history.back().copied().unwrap_or_default();
+        let reduction = 20.0 * latest.gain.max(1e-4).log10();
+        painter.text(
+            rect.right_top() + vec2(-10.0, 8.0),
+            Align2::RIGHT_TOP,
+            if reduction > -0.05 { "0.0 dB".to_string() } else { format!("{reduction:.1} dB") },
+            FontId::monospace(11.0),
+            if latest.gain < 0.98 { theme::text() } else { theme::text_dim() },
+        );
+    }
+    if sidechain {
+        painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, "SIDECHAIN", FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
+    }
 }
 
 fn legend(ui: &mut Ui) {
@@ -159,7 +172,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             legend(ui);
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        scope(ui, device, session.probes.get(&device), seen, session.transport.playing);
+        scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), true, true);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(300.0);

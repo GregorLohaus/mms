@@ -99,6 +99,8 @@ pub struct Probe {
     pub input: f32,
     pub output: f32,
     pub gain: f32,
+    /// Per-band gain for multiband effects (low, mid, high).
+    pub bands: [f32; 3],
 }
 
 #[derive(Default)]

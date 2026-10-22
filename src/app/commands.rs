@@ -1333,6 +1333,15 @@ impl App {
             }
             "editor" => {
                 let (t, d) = self.device(args, 1)?;
+                if d.plugin.is_none() && crate::ui::synth_editor::has_editor(d) {
+                    let id = d.id;
+                    if args.get(2).map(String::as_str) == Some("close") {
+                        self.session.synth_editors.remove(&id);
+                    } else {
+                        self.session.synth_editors.insert(id);
+                    }
+                    return Ok(ok(""));
+                }
                 let (id, title) = (d.id, format!("{} — {}", d.name, self.project.tracks[t].name));
                 match args.get(2).map(String::as_str) {
                     Some("close") => self.audio.plugins.close_editor(id),

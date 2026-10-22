@@ -9,6 +9,7 @@ pub mod curve_editor;
 pub mod detail;
 pub mod devices;
 pub mod duck_editor;
+pub mod fx_editor;
 pub mod hints;
 pub mod history_panel;
 pub mod inspector;

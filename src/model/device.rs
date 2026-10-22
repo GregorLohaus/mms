@@ -285,6 +285,24 @@ pub mod kick {
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
 }
 
+pub mod multiband {
+    pub const LOW_CROSS: usize = 0;
+    pub const HIGH_CROSS: usize = 1;
+    pub const BAND_BASE: usize = 2;
+    pub const THRESHOLD: usize = 0;
+    pub const RATIO: usize = 1;
+    pub const GAIN: usize = 2;
+    pub const BAND_PARAMS: usize = 3;
+    pub const ATTACK: usize = 11;
+    pub const RELEASE: usize = 12;
+    pub const OUTPUT: usize = 13;
+    pub const BANDS: [&str; 3] = ["Low", "Mid", "High"];
+
+    pub fn band(index: usize, field: usize) -> usize {
+        BAND_BASE + index * BAND_PARAMS + field
+    }
+}
+
 pub mod poly {
     pub const VOLUME: usize = 0;
     pub const CUTOFF: usize = 1;
@@ -340,7 +358,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Ducker", "Delay", "Reverb"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Delay", "Reverb"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur"],
         }
     }
@@ -411,6 +429,7 @@ impl Device {
                     Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
                 ],
             ),
+            "Multiband" => (DeviceKind::AudioFx, multiband_params()),
             "Delay" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -501,6 +520,22 @@ fn kick_params() -> Vec<Param> {
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
         Param::choice("Click Sample", &["Off", "On"], 0),
     ]
+}
+
+fn multiband_params() -> Vec<Param> {
+    let mut params = vec![
+        Param::with_curve("Low Crossover", 40.0, 1000.0, 200.0, "Hz", Curve::Log),
+        Param::with_curve("High Crossover", 500.0, 12000.0, 2500.0, "Hz", Curve::Log),
+    ];
+    for name in multiband::BANDS {
+        params.push(Param::new(&format!("{name} Threshold"), -60.0, 0.0, -18.0, "dB"));
+        params.push(Param::new(&format!("{name} Ratio"), 1.0, 20.0, 3.0, ":1"));
+        params.push(Param::new(&format!("{name} Gain"), -18.0, 18.0, 0.0, "dB"));
+    }
+    params.push(Param::with_curve("Attack", 0.1, 100.0, 10.0, "ms", Curve::Log));
+    params.push(Param::with_curve("Release", 10.0, 1000.0, 120.0, "ms", Curve::Log));
+    params.push(Param::new("Output", -24.0, 12.0, 0.0, "dB"));
+    params
 }
 
 fn polysynth_params() -> Vec<Param> {

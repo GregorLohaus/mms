@@ -155,6 +155,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
+        "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate))),
         _ => return None,
     })
 }
@@ -667,6 +668,29 @@ impl Biquad {
         );
     }
 
+    fn lowpass(&mut self, freq: f32, sr: f32) {
+        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        self.set((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    fn highpass(&mut self, freq: f32, sr: f32) {
+        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        self.set((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    /// Gain in dB at a frequency.
+    fn response(&self, freq: f32, sr: f32) -> f32 {
+        let w = TAU * freq / sr;
+        let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+        let (nr, ni) = (self.b0 + self.b1 * c1 + self.b2 * c2, -(self.b1 * s1 + self.b2 * s2));
+        let (dr, di) = (1.0 + self.a1 * c1 + self.a2 * c2, -(self.a1 * s1 + self.a2 * s2));
+        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-12)).max(1e-12).log10()
+    }
+
     fn run(&mut self, x: f32, ch: usize) -> f32 {
         let y = self.b0 * x + self.z1[ch];
         self.z1[ch] = self.b1 * x - self.a1 * y + self.z2[ch];
@@ -679,6 +703,22 @@ pub struct Eq {
     sample_rate: f32,
     bands: [Biquad; 3],
     gains: [f32; 3],
+    last: Option<super::Probe>,
+}
+
+/// Where the EQ's three bands sit: a low shelf, a bell and a high shelf.
+pub const EQ_FREQS: [f32; 3] = [150.0, 1000.0, 6000.0];
+
+/// The EQ's combined response in dB at each frequency, as the editor draws it.
+pub fn eq_curve(gains: [f32; 3], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
+    let mut eq = Eq::new(sample_rate);
+    eq.update(gains);
+    freqs.iter().map(|f| eq.bands.iter().map(|b| b.response(*f, sample_rate)).sum()).collect()
+}
+
+/// Peak level of a block, for probes.
+fn peak(buf: &Block, len: usize) -> f32 {
+    buf.l[..len].iter().chain(&buf.r[..len]).fold(0f32, |m, v| m.max(v.abs()))
 }
 
 impl Eq {
@@ -687,6 +727,7 @@ impl Eq {
             sample_rate,
             bands: [Biquad::default(); 3],
             gains: [f32::NAN; 3],
+            last: None,
         };
         eq.update([0.0; 3]);
         eq
@@ -698,15 +739,27 @@ impl Eq {
         }
         self.gains = gains;
         let sr = self.sample_rate;
-        self.bands[0].low_shelf(150.0, gains[0], sr);
-        self.bands[1].peak(1000.0, gains[1], 0.7, sr);
-        self.bands[2].high_shelf(6000.0, gains[2], sr);
+        self.bands[0].low_shelf(EQ_FREQS[0], gains[0], sr);
+        self.bands[1].peak(EQ_FREQS[1], gains[1], 0.7, sr);
+        self.bands[2].high_shelf(EQ_FREQS[2], gains[2], sr);
     }
 }
 
 impl Effect for Eq {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         self.update([param(params, 0, 0.0), param(params, 1, 0.0), param(params, 2, 0.0)]);
+        let input = peak(buf, ctx.len);
+        self.process_bands(ctx, params, buf);
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
+    }
+}
+
+impl Eq {
+    fn process_bands(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let out = db_to_gain(param(params, 3, 0.0));
         for i in 0..ctx.len {
             let (mut l, mut r) = (buf.l[i], buf.r[i]);
@@ -799,16 +852,29 @@ impl Effect for Ducker {
 
 pub struct Compressor {
     env: f32,
+    last: Option<super::Probe>,
 }
 
 impl Compressor {
     fn new() -> Self {
-        Self { env: 0.0 }
+        Self { env: 0.0, last: None }
     }
 }
 
+/// Output level in dB of a compressor for an input level, as the editor's transfer curve draws it.
+pub fn compressor_curve(input_db: f32, threshold: f32, ratio: f32, makeup: f32) -> f32 {
+    let over = (input_db - threshold).max(0.0);
+    input_db - over * (1.0 - 1.0 / ratio.max(1.0)) + makeup
+}
+
 impl Effect for Compressor {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        let input = peak(buf, ctx.len);
+        let mut least = 1f32;
         let threshold = param(params, 0, -12.0);
         let ratio = param(params, 1, 4.0).max(1.0);
         let attack = (-1.0 / (param(params, 2, 10.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
@@ -820,10 +886,13 @@ impl Effect for Compressor {
             self.env = level + coef * (self.env - level);
             let env_db = 20.0 * self.env.max(1e-6).log10();
             let over = (env_db - threshold).max(0.0);
-            let gain = db_to_gain(-over * (1.0 - 1.0 / ratio) + makeup);
+            let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
+            least = least.min(reduction);
+            let gain = reduction * db_to_gain(makeup);
             buf.l[i] *= gain;
             buf.r[i] *= gain;
         }
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least, ..Default::default() });
     }
 }
 
@@ -831,6 +900,7 @@ pub struct Delay {
     buffer: [Vec<f32>; 2],
     write: usize,
     time: f32,
+    last: Option<super::Probe>,
 }
 
 impl Delay {
@@ -840,12 +910,25 @@ impl Delay {
             buffer: [vec![0.0; len], vec![0.0; len]],
             write: 0,
             time: -1.0,
+            last: None,
         }
     }
 }
 
 impl Effect for Delay {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        let input = peak(buf, ctx.len);
+        self.run(ctx, params, buf);
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
+    }
+}
+
+impl Delay {
+    fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let len = self.buffer[0].len();
         let target = (param(params, 0, 375.0) / 1000.0 * ctx.sample_rate).clamp(1.0, (len - 3) as f32);
         if self.time < 0.0 {
@@ -906,10 +989,97 @@ impl Allpass {
     }
 }
 
+/// A three-band compressor: Linkwitz-Riley crossovers split the signal, each band compresses on its
+/// own, and the bands are summed again.
+pub struct Multiband {
+    sample_rate: f32,
+    crossovers: [f32; 2],
+    low: [Biquad; 2],
+    rest: [Biquad; 2],
+    mid: [Biquad; 2],
+    high: [Biquad; 2],
+    env: [f32; 3],
+    last: Option<super::Probe>,
+}
+
+impl Multiband {
+    fn new(sample_rate: f32) -> Self {
+        Self { sample_rate, crossovers: [f32::NAN; 2], low: [Biquad::default(); 2], rest: [Biquad::default(); 2], mid: [Biquad::default(); 2], high: [Biquad::default(); 2], env: [0.0; 3], last: None }
+    }
+
+    fn update(&mut self, crossovers: [f32; 2]) {
+        if crossovers == self.crossovers {
+            return;
+        }
+        self.crossovers = crossovers;
+        let sr = self.sample_rate;
+        for f in &mut self.low {
+            f.lowpass(crossovers[0], sr);
+        }
+        for f in &mut self.rest {
+            f.highpass(crossovers[0], sr);
+        }
+        for f in &mut self.mid {
+            f.lowpass(crossovers[1], sr);
+        }
+        for f in &mut self.high {
+            f.highpass(crossovers[1], sr);
+        }
+    }
+}
+
+impl Effect for Multiband {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
+    fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        use crate::model::multiband as mb;
+        let low_cross = param(params, mb::LOW_CROSS, 200.0);
+        self.update([low_cross, param(params, mb::HIGH_CROSS, 2500.0).max(low_cross * 1.5)]);
+        let attack = (-1.0 / (param(params, mb::ATTACK, 10.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let bands: [(f32, f32, f32); 3] = std::array::from_fn(|b| (param(params, mb::band(b, mb::THRESHOLD), -18.0), param(params, mb::band(b, mb::RATIO), 3.0).max(1.0), db_to_gain(param(params, mb::band(b, mb::GAIN), 0.0))));
+        let output = db_to_gain(param(params, mb::OUTPUT, 0.0));
+        let input = peak(buf, ctx.len);
+        let mut least = [1f32; 3];
+        for i in 0..ctx.len {
+            let mut split = [[0f32; 3]; 2];
+            for (ch, x) in [buf.l[i], buf.r[i]].into_iter().enumerate() {
+                let twice = |pair: &mut [Biquad; 2], x: f32| {
+                    let once = pair[0].run(x, ch);
+                    pair[1].run(once, ch)
+                };
+                let low = twice(&mut self.low, x);
+                let rest = twice(&mut self.rest, x);
+                let mid = twice(&mut self.mid, rest);
+                let high = twice(&mut self.high, rest);
+                split[ch] = [low, mid, high];
+            }
+            let (mut l, mut r) = (0f32, 0f32);
+            for b in 0..3 {
+                let level = split[0][b].abs().max(split[1][b].abs());
+                let coef = if level > self.env[b] { attack } else { release };
+                self.env[b] = level + coef * (self.env[b] - level);
+                let (threshold, ratio, gain) = bands[b];
+                let over = (20.0 * self.env[b].max(1e-6).log10() - threshold).max(0.0);
+                let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
+                least[b] = least[b].min(reduction);
+                l += split[0][b] * reduction * gain;
+                r += split[1][b] * reduction * gain;
+            }
+            buf.l[i] = l * output;
+            buf.r[i] = r * output;
+        }
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.iter().copied().fold(1.0, f32::min), bands: least, ..Default::default() });
+    }
+}
+
 pub struct Reverb {
     sample_rate: f32,
     combs: [Vec<Comb>; 2],
     allpasses: [Vec<Allpass>; 2],
+    last: Option<super::Probe>,
 }
 
 const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
@@ -943,12 +1113,25 @@ impl Reverb {
             sample_rate,
             combs: [cl, cr],
             allpasses: [al, ar],
+            last: None,
         }
     }
 }
 
 impl Effect for Reverb {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        let input = peak(buf, ctx.len);
+        self.run(ctx, params, buf);
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
+    }
+}
+
+impl Reverb {
+    fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let size = 0.5 + param(params, 0, 50.0) / 100.0;
         let decay = param(params, 1, 2.5).max(0.05);
         let damp = param(params, 2, 40.0) / 100.0 * 0.6;
@@ -975,5 +1158,63 @@ impl Effect for Reverb {
                 *x = *x * (1.0 - mix) + wet * mix * 3.0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod editor_dsp_tests {
+    use super::*;
+
+    fn ctx(len: usize) -> Context {
+        Context { sample_rate: 48000.0, beat: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: 0.0 }
+    }
+
+    fn level_through(effect: &mut dyn Effect, params: &[f32], hz: f32, amplitude: f32) -> f32 {
+        let mut peak_out = 0f32;
+        for block in 0..400 {
+            let mut buf = Block::default();
+            for i in 0..SLICE {
+                let t = (block * SLICE + i) as f32 / 48000.0;
+                let v = (std::f32::consts::TAU * hz * t).sin() * amplitude;
+                (buf.l[i], buf.r[i]) = (v, v);
+            }
+            effect.process(&ctx(SLICE), params, &mut buf);
+            if block > 300 {
+                peak_out = peak_out.max(peak(&buf, SLICE));
+            }
+        }
+        peak_out
+    }
+
+    fn multiband(edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = crate::model::Device::create("Multiband", crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            d.params[*i].value = d.params[*i].normalize(*v);
+        }
+        d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    #[test]
+    fn eq_and_compressor_curves_match_their_settings() {
+        let curve = eq_curve([6.0, 0.0, -6.0], &[40.0, 1000.0, 15000.0], 48000.0);
+        assert!((curve[0] - 6.0).abs() < 0.7 && curve[1].abs() < 1.0 && (curve[2] + 6.0).abs() < 0.7, "{curve:?}");
+        assert_eq!(compressor_curve(-30.0, -12.0, 4.0, 0.0), -30.0);
+        assert_eq!(compressor_curve(0.0, -12.0, 4.0, 2.0), -12.0 + 3.0 + 2.0);
+    }
+
+    #[test]
+    fn multiband_passes_quiet_audio_and_compresses_only_the_loud_band() {
+        use crate::model::multiband as mb;
+        for hz in [80.0, 1000.0, 8000.0] {
+            let out = level_through(&mut Multiband::new(48000.0), &multiband(&[]), hz, 0.05);
+            assert!((out / 0.05 - 1.0).abs() < 0.2, "{hz} Hz below every threshold comes through: {out}");
+        }
+        let squash = multiband(&[(mb::band(0, mb::THRESHOLD), -30.0), (mb::band(0, mb::RATIO), 10.0), (mb::band(1, mb::RATIO), 1.0), (mb::band(2, mb::RATIO), 1.0)]);
+        let mut fx = Multiband::new(48000.0);
+        let bass = level_through(&mut fx, &squash, 80.0, 0.5);
+        assert!(bass < 0.25, "the low band is compressed: {bass}");
+        assert!(fx.probe().unwrap().bands[0] < 0.5 && fx.probe().unwrap().bands[2] > 0.99, "and only the low band reports reduction");
+        let treble = level_through(&mut Multiband::new(48000.0), &squash, 8000.0, 0.5);
+        assert!(treble > 0.4, "the highs pass untouched: {treble}");
     }
 }

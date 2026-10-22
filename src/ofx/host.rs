@@ -90,6 +90,40 @@ pub struct Clip {
     pub premultiplication: &'static str,
     pub components: &'static str,
     pub temporal: bool,
+    /// The bit depth the plugin works in; the host keeps float and converts at the image boundary.
+    pub depth: &'static str,
+}
+
+pub const FLOAT: &str = "OfxBitDepthFloat";
+pub const SHORT: &str = "OfxBitDepthShort";
+pub const BYTE: &str = "OfxBitDepthByte";
+
+/// The deepest of the bit depths a plugin says it supports (float when it doesn't say).
+pub fn best_depth(supported: &[String]) -> &'static str {
+    [FLOAT, SHORT, BYTE].into_iter().find(|d| supported.is_empty() || supported.iter().any(|s| s == d)).unwrap_or(FLOAT)
+}
+
+fn depth_bytes(depth: &str) -> usize {
+    match depth {
+        BYTE => 1,
+        SHORT => 2,
+        _ => 4,
+    }
+}
+
+/// Float pixels (0 to 1) as 8- or 16-bit integers, native byte order.
+fn to_depth(data: &[f32], depth: &str) -> Vec<u8> {
+    match depth {
+        BYTE => data.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect(),
+        _ => data.iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_ne_bytes()).collect(),
+    }
+}
+
+fn from_depth(bytes: &[u8], depth: &str, out: &mut [f32]) {
+    match depth {
+        BYTE => out.iter_mut().zip(bytes).for_each(|(o, b)| *o = *b as f32 / 255.0),
+        _ => out.iter_mut().zip(bytes.chunks_exact(2)).for_each(|(o, b)| *o = u16::from_ne_bytes([b[0], b[1]]) as f32 / 65535.0),
+    }
 }
 
 pub const REFERENCE_WIDTH: f64 = 1920.0;
@@ -301,12 +335,13 @@ impl Effect {
                 let mut props = c.props.clone();
                 let supported = c.props.all_strs("OfxImageEffectPropSupportedComponents");
                 let components = [RGBA, RGB, ALPHA].into_iter().find(|k| supported.is_empty() || supported.iter().any(|s| s == k)).unwrap_or(RGBA);
+                let depth = best_depth(&self.props.all_strs("OfxImageEffectPropSupportedPixelDepths"));
                 props.strs("OfxPropType", &["OfxTypeClip"]);
                 props.ints("OfxImageClipPropConnected", &[matches!(c.name.as_str(), "Source" | "Output") as i32]);
                 props.strs("OfxImageEffectPropComponents", &[components]);
                 props.strs("OfxImageClipPropUnmappedComponents", &[components]);
-                props.strs("OfxImageEffectPropPixelDepth", &["OfxBitDepthFloat"]);
-                props.strs("OfxImageClipPropUnmappedPixelDepth", &["OfxBitDepthFloat"]);
+                props.strs("OfxImageEffectPropPixelDepth", &[depth]);
+                props.strs("OfxImageClipPropUnmappedPixelDepth", &[depth]);
                 props.strs("OfxImageEffectPropPreMultiplication", &["OfxImageOpaque"]);
                 props.doubles("OfxImagePropPixelAspectRatio", &[1.0]);
                 props.doubles("OfxImageEffectPropFrameRate", &[fps]);
@@ -315,7 +350,7 @@ impl Effect {
                 props.doubles("OfxImageEffectPropUnmappedFrameRange", &[0.0, 1e6]);
                 props.strs("OfxImageClipPropFieldOrder", &["OfxFieldNone"]);
                 props.ints("OfxImageClipPropContinuousSamples", &[0]);
-                Box::new(Clip { props, name: c.name.clone(), data: std::ptr::null_mut(), width, height, premultiplication: "OfxImageOpaque", components, temporal: false })
+                Box::new(Clip { props, name: c.name.clone(), data: std::ptr::null_mut(), width, height, premultiplication: "OfxImageOpaque", components, temporal: false, depth })
             })
             .collect();
         Box::new(Self { props, params: ParamSet { props: self.params.props.clone(), params }, clips })
@@ -571,6 +606,26 @@ static PROPERTY_SUITE: PropertySuite = PropertySuite {
 struct Image {
     props: PropSet,
     _buffer: Option<Vec<f32>>,
+    converted: Option<Converted>,
+}
+
+/// An image's pixels in the plugin's bit depth, and for the output, the float pixels to write them back to.
+type Converted = (Vec<u8>, &'static str, Option<(*mut f32, usize)>);
+
+impl Image {
+    fn write_back(&self) {
+        if let Some((bytes, depth, Some((target, len)))) = &self.converted {
+            from_depth(bytes, depth, unsafe { std::slice::from_raw_parts_mut(*target, *len) });
+        }
+    }
+}
+
+/// Copies what plugins wrote into 8- or 16-bit output images back to the host's float pixels, for
+/// images still held when the render returns.
+pub fn write_back_outstanding() {
+    for image in IMAGES.lock().unwrap().iter() {
+        unsafe { (*(*image as *const Image)).write_back() };
+    }
 }
 
 pub type Fetch = fn(f64, usize, usize, usize) -> Option<Vec<f32>>;
@@ -605,7 +660,7 @@ unsafe extern "C" fn clip_define(e: *mut c_void, name: *const c_char, out: *mut 
     props.strs("OfxImageClipPropFieldExtraction", &["OfxFieldDoubled"]);
     props.ints("OfxImageEffectPropSupportsTiles", &[1]);
     effect.clips.retain(|c| c.name != name);
-    effect.clips.push(Box::new(Clip { props, name, data: std::ptr::null_mut(), width: 0, height: 0, premultiplication: "OfxImageOpaque", components: RGBA, temporal: false }));
+    effect.clips.push(Box::new(Clip { props, name, data: std::ptr::null_mut(), width: 0, height: 0, premultiplication: "OfxImageOpaque", components: RGBA, temporal: false, depth: FLOAT }));
     if !out.is_null() {
         unsafe { *out = &mut effect.clips.last_mut().unwrap().props as *mut PropSet as *mut c_void };
     }
@@ -650,13 +705,20 @@ unsafe extern "C" fn clip_get_image(c: *mut c_void, time: f64, _region: *const c
         buffer = fetch(time, channels(clip.components), clip.width as usize, clip.height as usize);
     }
     let data = buffer.as_mut().map_or(clip.data, |b: &mut Vec<f32>| b.as_mut_ptr());
+    let len = clip.width.max(0) as usize * clip.height.max(0) as usize * channels(clip.components);
+    let mut converted = (clip.depth != FLOAT).then(|| {
+        let floats = unsafe { std::slice::from_raw_parts(data, len) };
+        let back = (clip.name == "Output").then_some((data, len));
+        (to_depth(floats, clip.depth), clip.depth, back)
+    });
+    let pointer = converted.as_mut().map_or(data as *mut c_void, |c| c.0.as_mut_ptr() as *mut c_void);
     let mut props = PropSet::default();
     props.strs("OfxPropType", &["OfxTypeImage"]);
-    props.ptr("OfxImagePropData", data as *mut c_void);
+    props.ptr("OfxImagePropData", pointer);
     props.ints("OfxImagePropBounds", &[0, 0, clip.width, clip.height]);
     props.ints("OfxImagePropRegionOfDefinition", &[0, 0, clip.width, clip.height]);
-    props.ints("OfxImagePropRowBytes", &[clip.width * 4 * channels(clip.components) as i32]);
-    props.strs("OfxImageEffectPropPixelDepth", &["OfxBitDepthFloat"]);
+    props.ints("OfxImagePropRowBytes", &[clip.width * (depth_bytes(clip.depth) * channels(clip.components)) as i32]);
+    props.strs("OfxImageEffectPropPixelDepth", &[clip.depth]);
     props.strs("OfxImageEffectPropComponents", &[clip.components]);
     props.strs("OfxImageEffectPropPreMultiplication", &[clip.premultiplication]);
     let scale = scale_for(clip.width);
@@ -665,7 +727,7 @@ unsafe extern "C" fn clip_get_image(c: *mut c_void, time: f64, _region: *const c
     props.strs("OfxImagePropField", &["OfxFieldNone"]);
     props.strs("OfxImagePropUniqueIdentifier", &[&format!("{}:{time}", clip.name)]);
     props.doubles("OfxPropTime", &[time]);
-    let image = Box::into_raw(Box::new(Image { props, _buffer: buffer }));
+    let image = Box::into_raw(Box::new(Image { props, _buffer: buffer, converted }));
     IMAGES.lock().unwrap().push(image as usize);
     unsafe { *out = &mut (*image).props as *mut PropSet as *mut c_void };
     OK
@@ -675,7 +737,8 @@ unsafe extern "C" fn clip_release_image(h: *mut c_void) -> Status {
     let mut images = IMAGES.lock().unwrap();
     let Some(i) = images.iter().position(|p| *p == h as usize) else { return BAD_HANDLE };
     images.swap_remove(i);
-    drop(unsafe { Box::from_raw(h as *mut Image) });
+    let image = unsafe { Box::from_raw(h as *mut Image) };
+    image.write_back();
     OK
 }
 
@@ -1432,7 +1495,7 @@ pub fn host() -> *const OfxHost {
         props.ints("OfxImageEffectPropTemporalClipAccess", &[1]);
         props.strs("OfxImageEffectPropSupportedComponents", &["OfxImageComponentRGBA"]);
         props.strs("OfxImageEffectPropSupportedContexts", &["OfxImageEffectContextFilter", "OfxImageEffectContextGeneral"]);
-        props.strs("OfxImageEffectPropSupportedPixelDepths", &["OfxBitDepthFloat"]);
+        props.strs("OfxImageEffectPropSupportedPixelDepths", &[FLOAT, SHORT, BYTE]);
         props.ints("OfxImageEffectPropMultipleClipDepths", &[0]);
         props.ints("OfxImageEffectPropSupportsMultipleClipPARs", &[0]);
         props.ints("OfxImageEffectPropSetableFrameRate", &[0]);
@@ -1505,6 +1568,33 @@ mod tests {
             (suite.set_value)(p, c"hello".as_ptr());
             (suite.get_value)(p, &mut out as *mut *const c_char);
             assert_eq!(CStr::from_ptr(out).to_str(), Ok("hello"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn plugins_get_their_deepest_supported_depth() {
+        assert_eq!(best_depth(&[]), FLOAT);
+        assert_eq!(best_depth(&[BYTE.to_string()]), BYTE);
+        assert_eq!(best_depth(&[BYTE.to_string(), SHORT.to_string()]), SHORT);
+        assert_eq!(best_depth(&[BYTE.to_string(), FLOAT.to_string()]), FLOAT);
+    }
+
+    #[test]
+    fn integer_depths_round_trip_within_a_step() {
+        let pixels = [0.0, 0.25, 0.5, 1.0, 1.5, -0.2];
+        for (depth, step) in [(BYTE, 1.0 / 255.0), (SHORT, 1.0 / 65535.0)] {
+            let bytes = to_depth(&pixels, depth);
+            assert_eq!(bytes.len(), pixels.len() * depth_bytes(depth));
+            let mut back = [0f32; 6];
+            from_depth(&bytes, depth, &mut back);
+            for (a, b) in pixels.iter().zip(back) {
+                assert!((a.clamp(0.0, 1.0) - b).abs() <= step, "{depth}: {a} came back as {b}");
+            }
         }
     }
 }

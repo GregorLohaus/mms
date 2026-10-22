@@ -147,7 +147,7 @@ fn clip_preferences(plugin: &Plugin, effect: &mut Effect) -> String {
     out.strs("OfxImageEffectPropPreMultiplication", &[OPAQUE]);
     for clip in &effect.clips {
         out.strs(&format!("OfxImageClipPropComponents_{}", clip.name), &[clip.components]);
-        out.strs(&format!("OfxImageClipPropDepth_{}", clip.name), &["OfxBitDepthFloat"]);
+        out.strs(&format!("OfxImageClipPropDepth_{}", clip.name), &[clip.depth]);
         out.doubles(&format!("OfxImageClipPropPAR_{}", clip.name), &[1.0]);
     }
     let handle = effect as *mut Effect as *const c_void;
@@ -669,6 +669,7 @@ impl Worker {
         args.ptr("OfxImageEffectPropCudaStream", std::ptr::null_mut());
         args.ptr("OfxImageEffectPropOpenCLCommandQueue", std::ptr::null_mut());
         let status = plugin.call("OfxImageEffectActionRender", handle, Some(&mut args));
+        host::write_back_outstanding();
         plugin.call("OfxImageEffectActionEndSequenceRender", handle, Some(&mut sequence));
         if let Some(packed) = &packed_output {
             host::unpack(packed, output_channels, output);

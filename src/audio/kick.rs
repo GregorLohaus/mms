@@ -30,6 +30,7 @@ struct Settings {
     tone: f32,
     velocity: f32,
     output: f32,
+    click_sample: bool,
 }
 
 impl Settings {
@@ -57,6 +58,7 @@ impl Settings {
             tone: p(kick::TONE, 20000.0),
             velocity: p(kick::VELOCITY, 60.0) / 100.0,
             output: 10f32.powf(p(kick::OUTPUT, 0.0) / 20.0),
+            click_sample: p(kick::CLICK_SAMPLE, 0.0) >= 0.5,
         }
     }
 }
@@ -89,6 +91,20 @@ struct Voice {
     fade: f32,
     fading: bool,
     band: [f32; 2],
+    sample_tone: f32,
+}
+
+/// A sampled click plays in full for a few decay lengths, then fades over one, so short decays still
+/// keep the transient of the sample.
+fn sample_click(buffer: &AudioBuffer, t: f32, decay: f32) -> f32 {
+    let pos = t * buffer.rate as f32;
+    let i = pos as usize;
+    if i + 1 >= buffer.len() {
+        return 0.0;
+    }
+    let x = buffer.sample(i) + (buffer.sample(i + 1) - buffer.sample(i)) * (pos - i as f32);
+    let hold = decay * 4.0;
+    if t < hold { x } else { x * (-(t - hold) / decay).exp() }
 }
 
 pub struct KickSynth {
@@ -149,8 +165,11 @@ impl Instrument for KickSynth {
         }
     }
 
-    fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
+    fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
+        let sample = samples.first().and_then(|b| b.as_ref()).filter(|_| s.click_sample);
+        let sample_end = sample.map_or(0.0, |b| b.duration() as f32).min(s.click_decay * 10.0);
+        let sample_lp = 1.0 - (-TAU * s.click_tone.min(ctx.sample_rate * 0.49) / ctx.sample_rate).exp();
         let sr = ctx.sample_rate;
         let dt = 1.0 / sr;
         let end = s.attack + s.hold + s.decay;
@@ -180,8 +199,12 @@ impl Instrument for KickSynth {
                 let body = if s.shape > 0.0 { (sine * (1.0 + s.shape * 8.0)).tanh() / (1.0 + s.shape * 8.0).tanh() } else { sine };
                 let sub = body * amp_at(t, s.attack, s.hold, s.decay, s.curve) * s.sub_level;
                 let env = (-t / s.click_decay).exp();
-                let click = match s.click {
-                    0 => {
+                let click = match (sample, s.click) {
+                    (Some(buffer), _) => {
+                        v.sample_tone += (sample_click(buffer, t, s.click_decay) - v.sample_tone) * sample_lp;
+                        v.sample_tone
+                    }
+                    (None, 0) => {
                         let k = 1.4;
                         let a1 = 1.0 / (1.0 + click_g * (click_g + k));
                         let a2 = click_g * a1;
@@ -193,11 +216,11 @@ impl Instrument for KickSynth {
                         v.band[1] = 2.0 * v2 - v.band[1];
                         v1 * 2.0 * env
                     }
-                    1 => {
+                    (None, 1) => {
                         let n = t * s.click_tone;
                         if n < 1.0 { (1.0 - n) * (PI * n * 2.0).cos() } else { 0.0 }
                     }
-                    2 => {
+                    (None, 2) => {
                         v.click_phase = (v.click_phase + s.click_tone * 0.5 * dt).fract();
                         (TAU * v.click_phase).sin() * env * env
                     }
@@ -213,7 +236,7 @@ impl Instrument for KickSynth {
                 }
                 mix += x;
                 v.t += dt;
-                if v.t > end && v.t > s.click_decay * 8.0 {
+                if v.t > end && v.t > s.click_decay * 8.0 && v.t > sample_end {
                     v.active = false;
                 }
             }
@@ -234,7 +257,7 @@ impl Instrument for KickSynth {
     }
 }
 
-pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
+pub fn preview(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], seconds: f32, rate: f32) -> Vec<f32> {
     let mut synth = KickSynth::new();
     synth.note_on(NoteOn::held(36, 1.0), params);
     let mut out = Vec::new();
@@ -242,7 +265,7 @@ pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
     for frame in 0..blocks {
         let ctx = Context { sample_rate: rate, beat: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
         let mut block = Block::default();
-        synth.render(&ctx, params, &[], &mut block);
+        synth.render(&ctx, params, samples, &mut block);
         out.extend_from_slice(&block.l);
     }
     out
@@ -268,7 +291,7 @@ mod tests {
     fn the_sub_follows_its_envelope_and_lands_on_pitch() {
         let rate = 48000.0;
         let dry = values(&[(kick::DRIVE, 0.0), (kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 0.0), (kick::HOLD, 300.0), (kick::DECAY, 200.0)]);
-        let out = preview(&dry, 0.7, rate);
+        let out = preview(&dry, &[], 0.7, rate);
         let s = |t: f32| (t * rate) as usize;
         let body = &out[s(0.05)..s(0.3)];
         let crossings = body.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / 0.25;
@@ -281,12 +304,12 @@ mod tests {
     #[test]
     fn the_sweep_starts_high_and_the_click_adds_a_transient() {
         let rate = 48000.0;
-        let swept = preview(&values(&[(kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 36.0), (kick::SWEEP_TIME, 100.0)]), 0.3, rate);
+        let swept = preview(&values(&[(kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 36.0), (kick::SWEEP_TIME, 100.0)]), &[], 0.3, rate);
         let early = swept[..(0.02 * rate) as usize].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         let late = swept[(0.2 * rate) as usize..(0.22 * rate) as usize].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         assert!(early > late * 3, "{early} vs {late}");
         for click in 0..4 {
-            let with = preview(&values(&[(kick::CLICK_TYPE, click as f32), (kick::CLICK_LEVEL, 100.0), (kick::SUB_LEVEL, 0.0)]), 0.05, rate);
+            let with = preview(&values(&[(kick::CLICK_TYPE, click as f32), (kick::CLICK_LEVEL, 100.0), (kick::SUB_LEVEL, 0.0)]), &[], 0.05, rate);
             assert!(rms(&with[..(0.005 * rate) as usize]) > 0.01, "click {click} silent");
         }
     }
@@ -308,5 +331,24 @@ mod tests {
         }
         assert!(synth.voices.iter().filter(|v| v.active).count() == 1);
         assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn a_loaded_sample_becomes_the_click() {
+        let rate = 48000.0;
+        let blip: Vec<f32> = (0..480).map(|i| if i < 240 { 0.8 } else { -0.8 }).collect();
+        let sample = vec![Some(Arc::new(AudioBuffer::new(48000, blip.clone(), blip)))];
+        let click_only = |extra: &[(usize, f32)]| {
+            let mut edits = vec![(kick::SUB_LEVEL, 0.0), (kick::CLICK_LEVEL, 100.0), (kick::DRIVE, 0.0), (kick::CLICK_TONE, 16000.0)];
+            edits.extend_from_slice(extra);
+            preview(&values(&edits), &sample, 0.05, rate)
+        };
+        let off = click_only(&[]);
+        let on = click_only(&[(kick::CLICK_SAMPLE, 1.0)]);
+        assert!(on.iter().zip(&off).any(|(a, b)| (a - b).abs() > 0.05), "switching on the sample changes the click");
+        assert!(on[100] > 0.2 && on[400] < -0.2, "the click follows the sample's shape: {} {}", on[100], on[400]);
+        assert!(on[2000].abs() < 1e-3, "and stops when the sample ends");
+        let unloaded = preview(&values(&[(kick::SUB_LEVEL, 0.0), (kick::CLICK_LEVEL, 100.0), (kick::DRIVE, 0.0), (kick::CLICK_SAMPLE, 1.0)]), &[], 0.02, rate);
+        assert!(unloaded.iter().any(|v| v.abs() > 0.05), "without a sample loaded the synthesized click still plays");
     }
 }

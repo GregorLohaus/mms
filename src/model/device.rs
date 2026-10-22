@@ -278,6 +278,9 @@ pub mod kick {
     pub const TONE: usize = 18;
     pub const VELOCITY: usize = 19;
     pub const OUTPUT: usize = 20;
+    /// Play the loaded sample (sample slot 0) as the click instead of a synthesized one. A separate
+    /// switch rather than a fifth click type keeps saved click types where they were.
+    pub const CLICK_SAMPLE: usize = 21;
     pub const CLICKS: [&str; 4] = ["Noise", "Impulse", "Tok", "Zap"];
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
 }
@@ -453,7 +456,11 @@ impl Device {
             name: name.into(),
             kind,
             enabled: true,
-            samples: if name == "Polysynth" { vec![None; poly::OSC_COUNT] } else { Vec::new() },
+            samples: match name {
+                "Polysynth" => vec![None; poly::OSC_COUNT],
+                "Kick Synth" => vec![None; 1],
+                _ => Vec::new(),
+            },
             sidechain: None,
             inputs: Vec::new(),
             extras: Vec::new(),
@@ -486,6 +493,7 @@ fn kick_params() -> Vec<Param> {
         Param::with_curve("Tone", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
         Param::new("Velocity", 0.0, 100.0, 60.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+        Param::choice("Click Sample", &["Off", "On"], 0),
     ]
 }
 

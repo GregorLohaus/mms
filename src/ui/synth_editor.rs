@@ -308,7 +308,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
             .show(ctx, |ui| {
                 let track = &mut project.tracks[index];
                 match name.as_str() {
-                    "Kick Synth" => super::kick_editor::body(ui, track, device, session),
+                    "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
                     "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
                     _ => polysynth_body(ui, track, device, session, media),
                 }

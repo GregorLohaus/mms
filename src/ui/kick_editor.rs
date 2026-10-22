@@ -2,11 +2,15 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
+use std::path::PathBuf;
+
 use super::synth_editor::{choice, knob, panel, toggle, value};
 use super::theme;
 use crate::audio::kick::{amp_at, preview, sweep_at};
-use crate::model::{ParamTarget, Track, Uid, kick};
-use crate::session::Session;
+use crate::audio_data::AudioBuffer;
+use crate::media_cache::MediaCache;
+use crate::model::{MediaRef, ParamTarget, Track, Uid, kick};
+use crate::session::{FileDrag, Session};
 
 const T_MAX: f32 = 3.6;
 const RATE: f32 = 48000.0;
@@ -64,26 +68,31 @@ fn values(track: &Track, device: Uid) -> Vec<f32> {
     track.devices.iter().find(|d| d.id == device).map_or_else(Vec::new, |d| d.params.iter().map(|p| p.denormalize(p.value)).collect())
 }
 
-fn cached_wave(ui: &Ui, device: Uid, params: &[f32], span: f32) -> Arc<Vec<f32>> {
+/// The kick rendered for display, kept until a parameter or the click sample changes.
+fn cached_wave(ui: &Ui, key: &str, device: Uid, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], span: f32) -> Arc<AudioBuffer> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     span.to_bits().hash(&mut h);
     for v in params {
         v.to_bits().hash(&mut h);
     }
-    let key = h.finish();
-    let id = egui::Id::new(("kick_wave", device));
-    if let Some((k, wave)) = ui.ctx().data(|d| d.get_temp::<(u64, Arc<Vec<f32>>)>(id))
-        && k == key
+    for b in samples {
+        b.as_ref().map(Arc::as_ptr).hash(&mut h);
+    }
+    let hash = h.finish();
+    let id = egui::Id::new((key, device));
+    if let Some((k, wave)) = ui.ctx().data(|d| d.get_temp::<(u64, Arc<AudioBuffer>)>(id))
+        && k == hash
     {
         return wave;
     }
-    let wave = Arc::new(preview(params, span, RATE));
-    ui.ctx().data_mut(|d| d.insert_temp(id, (key, wave.clone())));
+    let wave = preview(params, samples, span, RATE);
+    let wave = Arc::new(AudioBuffer::new(RATE as u32, wave.clone(), wave));
+    ui.ctx().data_mut(|d| d.insert_temp(id, (hash, wave.clone())));
     wave
 }
 
-fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, samples: &[Option<Arc<AudioBuffer>>]) {
     let playhead = session.transport.playhead;
     let (rect, response) = ui.allocate_exact_size(vec2(GRAPH_W, GRAPH_H), Sense::click_and_drag());
     let plot = rect.shrink2(vec2(10.0, 14.0));
@@ -161,35 +170,8 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     }
     painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0_f32, theme::grid_beat()));
 
-    let wave = cached_wave(ui, device, &values(track, device), span);
-    let mid = plot.center().y;
-    let half = plot.height() * 0.48;
-    let ink = Color32::from_gray(95);
-    let mut trace: Vec<Pos2> = Vec::new();
-    for px in 0..(plot.width() * 2.0) as usize {
-        let left = plot.left() + px as f32 * 0.5;
-        let (t0, t1) = (t_at(left), t_at(left + 0.5));
-        let (a, b) = ((t0 * RATE) as usize, ((t1 * RATE).ceil() as usize).min(wave.len()));
-        if a >= wave.len() {
-            break;
-        }
-        if b <= a + 3 {
-            let pos = t0 * RATE;
-            let i = (pos as usize).min(wave.len() - 2);
-            let v = wave[i] + (wave[i + 1] - wave[i]) * (pos - i as f32);
-            trace.push(pos2(left, mid - v * half));
-            continue;
-        }
-        if trace.len() > 1 {
-            painter.add(Shape::line(std::mem::take(&mut trace), Stroke::new(1.2_f32, ink)));
-        }
-        trace.clear();
-        let (lo, hi) = wave[a..b].iter().fold((0f32, 0f32), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-        painter.line_segment([pos2(left, mid - hi * half), pos2(left, mid - lo * half)], Stroke::new(0.6_f32, ink));
-    }
-    if trace.len() > 1 {
-        painter.add(Shape::line(trace, Stroke::new(1.2_f32, ink)));
-    }
+    let wave = cached_wave(ui, "kick_wave", device, &values(track, device), samples, span);
+    super::preview::paint_samples(&painter, plot, &wave, &|px| (t_at(px) * RATE) as f64, Color32::from_gray(95));
 
     let steps = 220;
     let amp: Vec<Pos2> = (0..=steps)
@@ -242,7 +224,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     painter.text(rect.right_top() + vec2(-10.0, 24.0), Align2::RIGHT_TOP, tip, FontId::proportional(10.0), theme::text_dim());
 }
 
-fn click_preview(ui: &mut Ui, track: &Track, device: Uid) {
+fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<AudioBuffer>>]) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, theme::bg());
@@ -252,25 +234,77 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid) {
         params[kick::CLICK_LEVEL] = 100.0;
         params[kick::DRIVE] = 0.0;
     }
-    let wave = preview(&params, 0.05, 48000.0);
-    let peak = wave.iter().fold(1e-6f32, |m, v| m.max(v.abs()));
-    let points: Vec<Pos2> = wave
-        .iter()
-        .enumerate()
-        .map(|(i, v)| pos2(rect.left() + 4.0 + i as f32 / wave.len() as f32 * (rect.width() - 8.0), rect.center().y - v / peak * rect.height() * 0.42))
-        .collect();
-    painter.add(Shape::line(points, Stroke::new(1.2_f32, theme::arm())));
+    let span = if params.get(kick::CLICK_SAMPLE).is_some_and(|v| *v >= 0.5) { 0.25 } else { 0.05 };
+    let wave = cached_wave(ui, "kick_click", device, &params, samples, span);
+    let peak = (0..wave.len()).fold(1e-6f32, |m, i| m.max(wave.sample(i).abs()));
+    let normalized: Vec<f32> = (0..wave.len()).map(|i| wave.sample(i) / peak).collect();
+    let wave = AudioBuffer::new(wave.rate, normalized.clone(), normalized);
+    let plot = rect.shrink2(vec2(4.0, 2.0));
+    let per_px = wave.len() as f64 / plot.width() as f64;
+    super::preview::paint_samples(&painter, plot, &wave, &|x| (x - plot.left()) as f64 * per_px, theme::arm());
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+/// The click types as buttons, with Sample last: it switches to the loaded sample, asking for one if
+/// none is loaded yet.
+fn click_choice(ui: &mut Ui, track: &mut Track, device: Uid, loaded: bool, session: &mut Session) {
+    let playhead = session.transport.playhead;
+    let sampled = value(track, device, kick::CLICK_SAMPLE, playhead) >= 0.5;
+    let current = value(track, device, kick::CLICK_TYPE, playhead).round() as usize;
+    let mut pick: Option<Option<usize>> = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (i, label) in kick::CLICKS.iter().enumerate().map(|(i, l)| (Some(i), *l)).chain([(None, "Sample")]) {
+            let on = if sampled { i.is_none() } else { i == Some(current) };
+            let text = RichText::new(label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
+            let button = egui::Button::new(text).fill(if on { theme::arm() } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
+            if ui.add(button).clicked() && !on {
+                pick = Some(i);
+            }
+        }
+    });
+    match pick {
+        Some(Some(i)) => {
+            set(track, device, kick::CLICK_TYPE, i as f32);
+            set(track, device, kick::CLICK_SAMPLE, 0.0);
+        }
+        Some(None) => {
+            if !loaded && let Some(path) = pick_sample() {
+                load_click(track, device, path);
+                session.action_label = Some("Load Click Sample".into());
+            }
+            set(track, device, kick::CLICK_SAMPLE, 1.0);
+        }
+        None => {}
+    }
+}
+
+fn pick_sample() -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "aif", "aiff", "m4a"]).set_title("Load click sample").pick_file()
+}
+
+/// Puts a sample in the kick's click slot and switches the click to it.
+pub fn load_click(track: &mut Track, device: Uid, path: PathBuf) {
+    let Some(d) = track.devices.iter_mut().find(|d| d.id == device) else { return };
+    if d.samples.is_empty() {
+        d.samples.push(None);
+    }
+    let mut media = MediaRef::default();
+    media.set_path(path);
+    d.samples[0] = Some(media);
+    set(track, device, kick::CLICK_SAMPLE, 1.0);
+}
+
+pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+    let click = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
+    let samples = vec![click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p))];
     ui.horizontal_top(|ui| {
         panel(ui, GRAPH_W, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SUB").strong().size(12.0).color(theme::text()));
                 ui.label(RichText::new("amp envelope and pitch sweep").size(10.5).color(theme::text_dim()));
             });
-            graph(ui, track, device, session);
+            graph(ui, track, device, session, &samples);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (i, label) in [(kick::SUB_LEVEL, "Level"), (kick::PITCH, "Pitch"), (kick::SHAPE, "Shape"), (kick::ATTACK, "Attack"), (kick::HOLD, "Hold"), (kick::DECAY, "Decay"), (kick::CURVE, "Curve")] {
@@ -287,13 +321,25 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         });
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            panel(ui, 290.0, |ui| {
+            let response = panel(ui, 290.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CLICK").strong().size(12.0).color(theme::text()));
-                    ui.add_space(ui.available_width() - 196.0);
-                    choice(ui, track, device, kick::CLICK_TYPE, &kick::CLICKS, theme::arm());
+                    ui.add_space(ui.available_width() - 244.0);
+                    click_choice(ui, track, device, click.is_some(), session);
                 });
-                click_preview(ui, track, device);
+                click_preview(ui, track, device, &samples);
+                if value(track, device, kick::CLICK_SAMPLE, session.transport.playhead) >= 0.5 {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Load…").clicked()
+                            && let Some(path) = pick_sample()
+                        {
+                            load_click(track, device, path);
+                            session.action_label = Some("Load Click Sample".into());
+                        }
+                        let name = click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("Drop a sample here".to_string(), |n| n.to_string_lossy().into_owned());
+                        ui.add(egui::Label::new(RichText::new(name).size(11.0).color(theme::text_dim())).truncate());
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (i, label) in [(kick::CLICK_LEVEL, "Level"), (kick::CLICK_DECAY, "Decay"), (kick::CLICK_TONE, "Tone")] {
@@ -301,6 +347,13 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                     }
                 });
             });
+            if response.dnd_hover_payload::<FileDrag>().is_some() {
+                ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(2.0_f32, theme::arm()), egui::StrokeKind::Inside);
+            }
+            if let Some(file) = response.dnd_release_payload::<FileDrag>() {
+                load_click(track, device, file.0.clone());
+                session.action_label = Some("Load Click Sample".into());
+            }
             panel(ui, 290.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("EFFECTS").strong().size(12.0).color(theme::text()));

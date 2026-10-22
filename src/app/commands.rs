@@ -80,6 +80,7 @@ plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
 bounce
 probes-offline [seconds]
+kick-sample <track> <path>
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
@@ -683,6 +684,18 @@ impl App {
                     self.session.synth_editors.insert(id);
                 }
                 ok(id.0.to_string())
+            }
+            "kick-sample" => {
+                let t = self.track_index(args, 1)?;
+                let path = PathBuf::from(args[2..].join(" "));
+                if !path.is_file() {
+                    return Err(format!("no file {}", path.display()));
+                }
+                let track = &mut self.project.tracks[t];
+                let id = track.devices.iter().find(|d| d.name == "Kick Synth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Kick Synth on that track")?;
+                crate::ui::kick_editor::load_click(track, id, path);
+                self.session.action_label = Some("Load Click Sample".into());
+                ok("")
             }
             "synth-sample" => {
                 let t = self.track_index(args, 1)?;

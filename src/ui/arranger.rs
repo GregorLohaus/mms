@@ -228,6 +228,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
         crate::model::ClipContent::Midi(_) => clip.name.clone(),
         _ => format!("{} · {}", clip.kind().label(), clip.name),
     };
+    let label = if clip.link.is_some() { format!("🔗 {label}") } else { label };
     painter.with_clip_rect(head.intersect(painter.clip_rect())).text(
         pos2(head.left() + 4.0, head.center().y),
         Align2::LEFT_CENTER,
@@ -1146,6 +1147,21 @@ impl Arranger {
                     session.bounce_request = true;
                     ui.close();
                 }
+                let linked = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| c.link.is_some()));
+                if ids.len() > 1 && ui.add(egui::Button::new("Link Identical Clips").shortcut_text(keymap::text(Action::LinkClips))).clicked() {
+                    match project.link_clips(&ids) {
+                        0 => session.status = Some(("None of the selected clips are identical".into(), std::time::Instant::now())),
+                        n => session.action_label = Some(format!("Link {n} Clips")),
+                    }
+                    ui.close();
+                }
+                if linked && ui.add(egui::Button::new("Unlink").shortcut_text(keymap::text(Action::UnlinkClips))).clicked() {
+                    let mut chosen = ids.clone();
+                    chosen.push(id);
+                    project.unlink_clips(&chosen);
+                    session.action_label = Some("Unlink Clips".into());
+                    ui.close();
+                }
                 if ui.button("Toggle Mute").clicked() {
                     for id in &ids {
                         if let Some(c) = project.clip_mut(*id) {
@@ -1248,6 +1264,7 @@ impl Arranger {
         painter.rect_filled(area, 0.0, theme::panel());
         let mut remove_lane = None;
         let mut group_action: Option<GroupAction> = None;
+        let mut link_track: Option<Uid> = None;
         for row in rows {
             let rect = Rect::from_min_max(pos2(area.left(), row.rect().top()), pos2(area.right(), row.rect().bottom()));
             if !rect.intersects(area) {
@@ -1299,6 +1316,10 @@ impl Arranger {
                             let lane = track.ensure_lane(ParamTarget::Pan);
                             track.automation_open = true;
                             session.open_lane(track.id, lane);
+                            ui.close();
+                        }
+                        if ui.button("Link Identical Clips").on_hover_text("Find clips on this track that are exact copies and link them, so editing one edits all").clicked() {
+                            link_track = Some(id);
                             ui.close();
                         }
                         ui.separator();
@@ -1452,6 +1473,13 @@ impl Arranger {
         }
         if let Some(action) = group_action {
             apply_group_action(project, session, action);
+        }
+        if let Some(id) = link_track {
+            let clips: Vec<Uid> = project.track(id).map_or(Vec::new(), |t| t.clips.iter().map(|c| c.id).collect());
+            match project.link_clips(&clips) {
+                0 => session.status = Some(("No identical clips on this track".into(), std::time::Instant::now())),
+                n => session.action_label = Some(format!("Link {n} Clips")),
+            }
         }
         if let Some(payload) = egui::DragAndDrop::payload::<TrackDrag>(ui.ctx())
             && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
@@ -1742,6 +1770,15 @@ impl Arranger {
         if delete && !ids.is_empty() {
             project.remove_clips(&ids);
             session.selection.prune(project);
+        }
+        if pressed(Action::LinkClips) && ids.len() > 1 {
+            match project.link_clips(&ids) {
+                0 => session.status = Some(("None of the selected clips are identical".into(), std::time::Instant::now())),
+                n => session.action_label = Some(format!("Link {n} Clips")),
+            }
+        }
+        if pressed(Action::UnlinkClips) && project.unlink_clips(&ids) > 0 {
+            session.action_label = Some("Unlink Clips".into());
         }
         if duplicate && !ids.is_empty() {
             session.selection.clips = project.duplicate_clips(&ids).into_iter().collect();

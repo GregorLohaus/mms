@@ -602,6 +602,8 @@ pub enum ClipContent {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Clip {
     pub id: Uid,
+    /// Clips with the same link are clones: editing one edits all of them (see `Shared`).
+    pub link: Option<Uid>,
     pub name: String,
     pub color: Option<Color32>,
     pub start: f64,
@@ -630,6 +632,7 @@ impl Clip {
         };
         Self {
             id,
+            link: None,
             name,
             color: None,
             start,
@@ -814,6 +817,24 @@ impl Clip {
         matches!(self.content, ClipContent::Midi(_)) || self.active_loop().is_some()
     }
 
+    /// What linked clones have in common. Where each one sits (start, length, offset), its fades and
+    /// whether it's muted stay its own, so trimming one placement doesn't trim the others.
+    pub fn shared(&self) -> Shared {
+        Shared { name: self.name.clone(), color: self.color, content: self.content.clone(), loop_region: self.loop_region }
+    }
+
+    pub fn set_shared(&mut self, shared: &Shared) {
+        self.name = shared.name.clone();
+        self.color = shared.color;
+        self.content = shared.content.clone();
+        self.loop_region = shared.loop_region;
+    }
+
+    /// Same content, loop and placement window: what "identical" means when linking clips.
+    pub fn identical(&self, other: &Clip) -> bool {
+        self.content == other.content && self.loop_region == other.loop_region && (self.length - other.length).abs() < 1e-9 && (self.offset - other.offset).abs() < 1e-9
+    }
+
     pub fn trimmed(&self, start: f64, end: f64) -> Option<Clip> {
         let s = start.max(self.start);
         let e = end.min(self.end());
@@ -832,6 +853,14 @@ impl Clip {
         }
         Some(clip)
     }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Shared {
+    pub name: String,
+    pub color: Option<Color32>,
+    pub content: ClipContent,
+    pub loop_region: Option<(f64, f64)>,
 }
 
 pub fn fade_curve(x: f64) -> f64 {

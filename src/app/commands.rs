@@ -50,6 +50,7 @@ clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 select-clips <clip>...
+link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video <start> <length>
 set-media <clip> <path>
@@ -628,14 +629,15 @@ impl App {
                         };
                         let _ = writeln!(
                             out,
-                            "{} track={t} {} \"{}\" start={} length={} offset={}{} {media}",
+                            "{} track={t} {} \"{}\" start={} length={} offset={}{}{} {media}",
                             c.id.0,
                             c.kind().label(),
                             c.name,
                             c.start,
                             c.length,
                             c.offset,
-                            c.loop_region.map_or(String::new(), |(a, b)| format!(" loop={a}..{b}"))
+                            c.loop_region.map_or(String::new(), |(a, b)| format!(" loop={a}..{b}")),
+                            c.link.map_or(String::new(), |l| format!(" link={}", l.0))
                         );
                     }
                 }
@@ -672,6 +674,23 @@ impl App {
                 }
                 self.session.action_label = Some(label.into());
                 ok(m.notes.len().to_string())
+            }
+            "link-clips" | "unlink-clips" => {
+                let ids: Vec<Uid> = args[1..].iter().map(|a| a.parse().map(Uid).map_err(|_| format!("invalid clip id {a}"))).collect::<Result<_, _>>()?;
+                let n = if command == "link-clips" { self.project.link_clips(&ids) } else { self.project.unlink_clips(&ids) };
+                if n > 0 {
+                    self.session.action_label = Some(if command == "link-clips" { format!("Link {n} Clips") } else { "Unlink Clips".into() });
+                }
+                ok(n.to_string())
+            }
+            "link-identical" => {
+                let t = self.track_index(args, 1)?;
+                let ids: Vec<Uid> = self.project.tracks[t].clips.iter().map(|c| c.id).collect();
+                let n = self.project.link_clips(&ids);
+                if n > 0 {
+                    self.session.action_label = Some(format!("Link {n} Clips"));
+                }
+                ok(n.to_string())
             }
             "select-clips" => {
                 self.session.selection.clips.clear();

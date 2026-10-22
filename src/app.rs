@@ -19,6 +19,8 @@ use crate::ui::detail::Detail;
 use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport};
 
 pub struct App {
+    /// What linked clips shared last frame, to spot which clone was edited.
+    links: std::collections::HashMap<crate::model::Uid, crate::model::Shared>,
     project: Project,
     session: Session,
     history: History,
@@ -76,6 +78,7 @@ impl App {
         let audio = AudioEngine::new(waker.clone());
         let midi = crate::midi_input::MidiInputs::new(audio.live_sender(), waker.clone());
         let mut app = Self {
+            links: Default::default(),
             history: History::start(&project, &selection, "Demo Project"),
             saved: project.clone(),
             project,
@@ -901,6 +904,7 @@ impl eframe::App for App {
         let name = self.display_name();
 
         let Self {
+            links,
             project,
             session,
             history,
@@ -1052,6 +1056,7 @@ impl eframe::App for App {
         if session.plugin_disabled != video.ofx.disabled {
             session.plugin_disabled = video.ofx.disabled.clone();
         }
+        *links = project.sync_links(links);
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);

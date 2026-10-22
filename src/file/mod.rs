@@ -233,6 +233,7 @@ fn clip_element(clip: &Clip) -> Element {
     };
     let el = Element::new("clip")
         .attr("id", clip.id.0)
+        .attr_opt("link", clip.link.map(|l| l.0))
         .attr("kind", kind)
         .attr("name", &clip.name)
         .attr_opt("color", clip.color.map(color_hex))
@@ -477,6 +478,11 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
     clip.color = el.get("color").map(parse_color).transpose()?.filter(|c| *c != kind.default_color());
     clip.offset = el.parse_or("offset", 0.0)?;
     clip.muted = el.parse_or("muted", false)?;
+    clip.link = el.get("link").and_then(|v| v.parse::<u64>().ok()).map(|l| {
+        // New ids are handed out past every link too, so a fresh link never merges with a saved one.
+        ids.0 = ids.0.max(l + 1);
+        Uid(l)
+    });
     if el.get("loopStart").is_some() {
         clip.loop_region = Some((el.parse("loopStart")?, el.parse("loopEnd")?));
     }
@@ -803,6 +809,9 @@ mod tests {
     fn demo_round_trips() {
         let mut project = Project::demo();
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
+        let link = crate::model::Uid(project.next_id() + 500);
+        project.tracks[1].clips[1].link = Some(link);
+        project.tracks[1].clips[2].link = Some(link);
         let video = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| c.kind() == ClipKind::Video).unwrap();
         if let ClipContent::Video(media) = &mut video.content {
             media.set_path("/tmp/some file.mp4".into());
@@ -842,7 +851,9 @@ mod tests {
         synth.samples[2] = Some(sample);
         let bytes = to_bytes(&project, &Selection::default(), None).unwrap();
         let loaded = from_bytes(&bytes).unwrap().project;
-        assert_eq!(loaded, project);
+        let mut expected = project.clone();
+        expected.reserve_ids(link.0 + 1);
+        assert_eq!(loaded, expected, "everything round-trips, and fresh ids start past the saved link");
     }
 
     #[test]

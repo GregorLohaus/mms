@@ -7,7 +7,7 @@ mod scale;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, kick, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
@@ -647,6 +647,74 @@ impl Project {
             }
         }
         out
+    }
+
+    /// Links the identical clips among `ids` (each set of identical clips becomes its own link) and
+    /// returns how many clips got linked. Linked clips take the name and colour of the first one.
+    pub fn link_clips(&mut self, ids: &[Uid]) -> usize {
+        let clips: Vec<Clip> = ids.iter().filter_map(|id| self.clip(*id).cloned()).collect();
+        let mut groups: Vec<Vec<&Clip>> = Vec::new();
+        for clip in &clips {
+            match groups.iter_mut().find(|g| g[0].identical(clip)) {
+                Some(group) => group.push(clip),
+                None => groups.push(vec![clip]),
+            }
+        }
+        let mut linked = 0;
+        for group in groups.into_iter().filter(|g| g.len() > 1) {
+            let link = group.iter().find_map(|c| c.link).unwrap_or_else(|| self.new_id());
+            let shared = group[0].shared();
+            for clip in &group {
+                if let Some(c) = self.clip_mut(clip.id) {
+                    c.link = Some(link);
+                    c.set_shared(&shared);
+                    linked += 1;
+                }
+            }
+        }
+        linked
+    }
+
+    pub fn unlink_clips(&mut self, ids: &[Uid]) -> usize {
+        let mut count = 0;
+        for id in ids {
+            if let Some(c) = self.clip_mut(*id)
+                && c.link.take().is_some()
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Keeps linked clones identical: a clone whose shared part changed since `before` (last frame's
+    /// state) passes the change to the others. Returns the new state to compare against next time.
+    pub fn sync_links(&mut self, before: &HashMap<Uid, Shared>) -> HashMap<Uid, Shared> {
+        let mut groups: HashMap<Uid, Vec<Uid>> = HashMap::new();
+        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
+            if let Some(link) = clip.link {
+                groups.entry(link).or_default().push(clip.id);
+            }
+        }
+        let mut now = HashMap::new();
+        for members in groups.values() {
+            let source = members.iter().filter_map(|id| self.clip(*id)).find(|c| before.get(&c.id).is_some_and(|b| *b != c.shared())).map(Clip::shared);
+            if let Some(shared) = &source {
+                for id in members {
+                    if let Some(c) = self.clip_mut(*id)
+                        && c.shared() != *shared
+                    {
+                        c.set_shared(shared);
+                    }
+                }
+            }
+            for id in members {
+                if let Some(c) = self.clip(*id) {
+                    now.insert(*id, c.shared());
+                }
+            }
+        }
+        now
     }
 
     pub fn duplicate_clips(&mut self, ids: &[Uid]) -> Vec<Uid> {
@@ -1338,6 +1406,51 @@ mod warp_tests {
         assert_eq!(p.track(c).unwrap().parent, Some(g));
         p.remove_track(g);
         assert_eq!(names(&p), "A");
+    }
+
+    #[test]
+    fn linked_clips_stay_clones_but_keep_their_own_placement() {
+        let mut p = Project::empty();
+        let t = p.add_track("Keys");
+        let mut a = p.new_clip(ClipKind::Midi, 0.0, 4.0);
+        if let ClipContent::Midi(m) = &mut a.content {
+            m.add(Note::new(60, 0.0, 1.0, 0.8));
+        }
+        let mut b = a.clone();
+        b.id = p.new_id();
+        b.start = 8.0;
+        b.name = "Other name".into();
+        let mut odd = a.clone();
+        odd.id = p.new_id();
+        odd.length = 2.0;
+        let (ai, bi, oi) = (a.id, b.id, odd.id);
+        p.track_mut(t).unwrap().clips.extend([a, b, odd]);
+        assert_eq!(p.link_clips(&[ai, bi, oi]), 2, "only the two identical clips link");
+        assert_eq!(p.clip(bi).unwrap().name, p.clip(ai).unwrap().name);
+        assert!(p.clip(oi).unwrap().link.is_none());
+
+        let mut state = p.sync_links(&HashMap::new());
+        if let ClipContent::Midi(m) = &mut p.clip_mut(bi).unwrap().content {
+            m.add(Note::new(67, 2.0, 1.0, 0.8));
+        }
+        p.clip_mut(ai).unwrap().fade_in = 0.5;
+        state = p.sync_links(&state);
+        let notes = |p: &Project, id| match &p.clip(id).unwrap().content {
+            ClipContent::Midi(m) => m.notes.len(),
+            _ => 0,
+        };
+        assert_eq!(notes(&p, ai), 2, "a note added to one clone appears in the other");
+        assert_eq!((p.clip(ai).unwrap().start, p.clip(bi).unwrap().start), (0.0, 8.0), "placements stay apart");
+        assert_eq!(p.clip(bi).unwrap().fade_in, 0.0, "fades belong to each placement");
+        let right = p.split_clip(bi, 10.0).unwrap();
+        assert_eq!(p.clip(right).unwrap().link, p.clip(bi).unwrap().link, "both halves of a split clone stay linked");
+        state = p.sync_links(&state);
+        assert_eq!(p.unlink_clips(&[bi]), 1);
+        if let ClipContent::Midi(m) = &mut p.clip_mut(bi).unwrap().content {
+            m.notes.clear();
+        }
+        p.sync_links(&state);
+        assert_eq!(notes(&p, ai), 2, "an unlinked clip no longer edits the others");
     }
 
     #[test]

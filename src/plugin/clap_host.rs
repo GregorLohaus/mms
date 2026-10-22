@@ -13,6 +13,7 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::gui::*;
+use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
@@ -646,6 +647,13 @@ impl Instance for ClapInstance {
             sample_rate,
             tx,
         )))
+    }
+
+    fn latency(&mut self) -> u32 {
+        match self.inner.ext::<clap_plugin_latency>(CLAP_EXT_LATENCY).and_then(|l| l.get) {
+            Some(get) => unsafe { get(self.inner.plugin) },
+            None => 0,
+        }
     }
 
     fn save_state(&mut self) -> Option<Vec<u8>> {

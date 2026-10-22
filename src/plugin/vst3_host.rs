@@ -951,6 +951,10 @@ impl Instance for Vst3Instance {
         )))
     }
 
+    fn latency(&mut self) -> u32 {
+        unsafe { self.inner.processor.getLatencySamples() }
+    }
+
     fn save_state(&mut self) -> Option<Vec<u8>> {
         unsafe {
             let component = Stream::new(Vec::new());

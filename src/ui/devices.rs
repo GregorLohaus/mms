@@ -611,6 +611,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         );
                                     } else if let Some(error) = plugins.errors.get(&id) {
                                         ui.label(RichText::new(error).color(theme::arm()).size(11.0));
+                                    } else if plugins.latency(id) > 0 {
+                                        let samples = plugins.latency(id);
+                                        ui.label(RichText::new(format!("Latency {samples} samples, compensated")).color(theme::text_dim()).size(10.5))
+                                            .on_hover_text("The plugin's output arrives late; other tracks are delayed by the same amount so everything stays in time");
                                     }
                                     plugin_body(&mut ui, track, index, accent, session);
                                 }

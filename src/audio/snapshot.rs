@@ -83,6 +83,54 @@ pub struct TrackSnapshot {
     pub group: bool,
     pub dest: Option<usize>,
     pub state: TrackState,
+    /// Plugin delay compensation: holds the track back so it lines up with slower tracks where it's summed.
+    pub delay: DelayLine,
+}
+
+#[derive(Default)]
+pub struct DelayLine {
+    buffer: Vec<[f32; 2]>,
+    at: usize,
+}
+
+impl DelayLine {
+    pub fn new(samples: usize) -> Self {
+        Self { buffer: vec![[0.0; 2]; samples], at: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.buffer.len()
+    }
+
+    pub fn process(&mut self, block: &mut Block, len: usize) {
+        if self.buffer.is_empty() {
+            return;
+        }
+        for i in 0..len {
+            let out = self.buffer[self.at];
+            self.buffer[self.at] = [block.l[i], block.r[i]];
+            (block.l[i], block.r[i]) = (out[0], out[1]);
+            self.at = (self.at + 1) % self.buffer.len();
+        }
+    }
+}
+
+/// How much each track has to wait so every path lines up where it is summed (a group's input or the
+/// master). A group's own latency adds to that of the slowest track inside it.
+pub fn compensation(own: &[u32], dest: &[Option<usize>], depth: &[usize]) -> Vec<u32> {
+    let mut subtree = own.to_vec();
+    let mut groups: Vec<usize> = (0..own.len()).filter(|g| dest.contains(&Some(*g))).collect();
+    groups.sort_by_key(|g| std::cmp::Reverse(depth[*g]));
+    for g in groups {
+        let inner = (0..own.len()).filter(|c| dest[*c] == Some(g)).map(|c| subtree[c]).max().unwrap_or(0);
+        subtree[g] = own[g] + inner;
+    }
+    (0..own.len())
+        .map(|i| {
+            let slowest = (0..own.len()).filter(|j| dest[*j] == dest[i]).map(|j| subtree[j]).max().unwrap_or(0);
+            slowest - subtree[i]
+        })
+        .collect()
 }
 
 pub struct Snapshot {
@@ -320,6 +368,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         group: track.group,
         dest: None,
         state: TrackState::default(),
+        delay: DelayLine::default(),
     }
 }
 
@@ -356,6 +405,18 @@ pub fn build(
     for (i, t) in project.tracks.iter().enumerate() {
         tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
     }
+    let own: Vec<u32> = project
+        .tracks
+        .iter()
+        .map(|t| t.devices.iter().filter(|d| d.enabled && d.plugin.is_some()).map(|d| b.plugins.as_ref().map_or(0, |p| p.latency(d.id))).sum())
+        .collect();
+    let dest: Vec<Option<usize>> = tracks.iter().map(|t| t.dest).collect();
+    let depth: Vec<usize> = (0..tracks.len()).map(|i| project.depth(i)).collect();
+    for (track, wait) in tracks.iter_mut().zip(compensation(&own, &dest, &depth)) {
+        if wait > 0 {
+            track.delay = DelayLine::new(wait as usize);
+        }
+    }
     let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
     let sources: HashSet<usize> = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain)).collect();
     order.sort_by_key(|i| !sources.contains(i));
@@ -374,4 +435,30 @@ pub fn build(
         order,
         master,
     })
+}
+
+#[cfg(test)]
+mod compensation_tests {
+    use super::*;
+
+    #[test]
+    fn every_path_lines_up_where_it_is_summed() {
+        // 0: kick (no plugins), 1: group, 2: bass in the group with a 64-sample plugin,
+        // 3: pad in the group, 4: vocal with a 256-sample limiter.
+        let own = [0, 32, 64, 0, 256];
+        let dest = [None, None, Some(1), Some(1), None];
+        let depth = [0, 0, 1, 1, 0];
+        let wait = compensation(&own, &dest, &depth);
+        assert_eq!(wait[3], 64, "the pad waits for the bass inside the group");
+        assert_eq!(wait[2], 0);
+        assert_eq!(wait[1], 256 - (32 + 64), "the group (32 + 64) waits for the vocal at the master");
+        assert_eq!((wait[0], wait[4]), (256, 0));
+        let mut line = DelayLine::new(3);
+        let mut block = Block::default();
+        for i in 0..8 {
+            block.l[i] = i as f32 + 1.0;
+        }
+        line.process(&mut block, 8);
+        assert_eq!(&block.l[..6], &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    }
 }

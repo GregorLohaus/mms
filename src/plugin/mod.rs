@@ -91,6 +91,10 @@ pub trait Instance {
     fn take_resize(&mut self) -> Option<(u32, u32)>;
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration>;
     fn set_param(&mut self, id: u32, plain: f64);
+    /// How many samples late the plugin's output is, as it reports after being activated.
+    fn latency(&mut self) -> u32 {
+        0
+    }
 }
 
 pub struct NoteTracker {
@@ -282,6 +286,7 @@ pub struct PluginHost {
     pub errors: HashMap<Uid, String>,
     graveyard: HashMap<Uid, Arc<[u8]>>,
     offline: Option<Vec<Box<dyn Instance>>>,
+    latencies: HashMap<Uid, u32>,
 }
 
 #[cfg(target_os = "linux")]
@@ -316,6 +321,7 @@ impl PluginHost {
             errors: HashMap::new(),
             graveyard: HashMap::new(),
             offline: None,
+            latencies: HashMap::new(),
         }
     }
 
@@ -389,6 +395,9 @@ impl PluginHost {
         }
         let ids = device.params.iter().map(|p| p.id).collect();
         let processor = instance.processor(sample_rate, ids, send_initial);
+        if processor.is_some() {
+            self.latencies.insert(device.id, instance.latency());
+        }
         self.offline.as_mut()?.push(instance);
         processor
     }
@@ -428,10 +437,21 @@ impl PluginHost {
         }
         let ids = device.params.iter().map(|p| p.id).collect();
         let processor = slot.instance.processor(sample_rate, ids, send_initial);
-        if processor.is_none() {
-            self.errors.insert(device.id, "Plugin failed to activate".into());
+        match processor {
+            Some(_) => {
+                let latency = slot.instance.latency();
+                self.latencies.insert(device.id, latency);
+            }
+            None => {
+                self.errors.insert(device.id, "Plugin failed to activate".into());
+            }
         }
         processor
+    }
+
+    /// The latency a plugin device reported when it was last activated, in samples.
+    pub fn latency(&self, id: Uid) -> u32 {
+        self.latencies.get(&id).copied().unwrap_or(0)
     }
 
     pub fn retain(&mut self, project: &Project) {

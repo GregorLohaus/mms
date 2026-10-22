@@ -228,7 +228,7 @@ impl App {
                     .map_or(String::new(), |e| format!(" error=\"{e}\""));
                 let _ = writeln!(
                     out,
-                    "  device id={} \"{}\" {} {} params={}{}{}{}",
+                    "  device id={} \"{}\" {} {} params={}{}{}{}{}",
                     d.id.0,
                     d.name,
                     d.kind.key(),
@@ -236,7 +236,11 @@ impl App {
                     d.params.len(),
                     if d.enabled { "" } else { " disabled" },
                     editor,
-                    error
+                    error,
+                    match self.audio.plugins.latency(d.id) {
+                        0 => String::new(),
+                        n => format!(" latency={n}"),
+                    }
                 );
             }
         }

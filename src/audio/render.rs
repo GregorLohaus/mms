@@ -108,6 +108,11 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     if let Some(state) = state {
         std::mem::swap(&mut new.state, state);
     }
+    if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id)
+        && old.delay.len() == new.delay.len()
+    {
+        std::mem::swap(&mut new.delay, &mut old.delay);
+    }
 }
 
 fn stop_plugins(snapshot: &mut Snapshot) {
@@ -614,6 +619,7 @@ impl Renderer {
             }
             track.state.out = track.state.block.clone();
             fader(track, &ctx);
+            track.delay.process(&mut track.state.block, len);
             let dest = track.dest.filter(|d| *d != ti);
             let out = track.state.block.clone();
             let target = match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {

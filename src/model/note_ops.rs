@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Note, fresh_note_id};
+use super::{Note, Uid, fresh_note_id};
 
 fn chosen(notes: &[Note], selected: &BTreeSet<u32>) -> Vec<usize> {
     (0..notes.len()).filter(|i| selected.is_empty() || selected.contains(&notes[*i].id)).collect()
@@ -77,6 +77,91 @@ pub fn arpeggiate(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64) ->
     keep
 }
 
+/// What a note layer does to the notes under it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayerKind {
+    Quantize,
+    Arpeggiate,
+    Legato,
+}
+
+impl LayerKind {
+    pub const ALL: [LayerKind; 3] = [LayerKind::Quantize, LayerKind::Arpeggiate, LayerKind::Legato];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            LayerKind::Quantize => "quantize",
+            LayerKind::Arpeggiate => "arpeggiate",
+            LayerKind::Legato => "legato",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LayerKind::Quantize => "Quantize",
+            LayerKind::Arpeggiate => "Arpeggiate",
+            LayerKind::Legato => "Legato",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+
+    /// Applies this edit to the chosen notes (all of them when `selected` is empty).
+    pub fn apply(self, notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
+        match self {
+            LayerKind::Quantize => quantize(notes, selected, grid),
+            LayerKind::Arpeggiate => arpeggiate(notes, selected, grid),
+            LayerKind::Legato => legato(notes, selected),
+        }
+    }
+}
+
+/// A non-destructive note edit a track applies to the notes starting in its time range (in song
+/// beats) when they play. The notes themselves stay as they were written.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NoteLayer {
+    pub id: Uid,
+    pub kind: LayerKind,
+    pub start: f64,
+    pub end: f64,
+    pub grid: f64,
+    pub enabled: bool,
+}
+
+/// Runs a track's layers, in order, over notes laid out in song time.
+pub fn apply_layers(layers: &[NoteLayer], mut notes: Vec<Note>) -> Vec<Note> {
+    for layer in layers.iter().filter(|l| l.enabled && l.end > l.start) {
+        let chosen: BTreeSet<u32> = notes.iter().filter(|n| n.start >= layer.start - 1e-9 && n.start < layer.end - 1e-9).map(|n| n.id).collect();
+        if !chosen.is_empty() {
+            layer.kind.apply(&mut notes, &chosen, layer.grid);
+        }
+    }
+    notes
+}
+
+/// Writes a layer into the notes of the track's MIDI clips (where they play inside its range) and
+/// removes it. A looped clip's notes change in every repeat, since the repeats share one set of notes.
+pub fn bake_layer(track: &mut super::Track, index: usize) {
+    if index >= track.note_layers.len() {
+        return;
+    }
+    let layer = track.note_layers.remove(index);
+    for clip in &mut track.clips {
+        let origin = clip.start - clip.offset;
+        let (from, to) = (clip.start, clip.end());
+        let super::ClipContent::Midi(midi) = &mut clip.content else { continue };
+        let mut laid: Vec<Note> = midi.notes.iter().map(|n| Note { start: n.start + origin, ..n.clone() }).collect();
+        let chosen: BTreeSet<u32> = laid.iter().filter(|n| n.start >= layer.start.max(from) - 1e-9 && n.start < layer.end.min(to) - 1e-9).map(|n| n.id).collect();
+        if chosen.is_empty() {
+            continue;
+        }
+        layer.kind.apply(&mut laid, &chosen, layer.grid);
+        midi.notes = laid.into_iter().map(|n| Note { start: n.start - origin, ..n }).collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +198,34 @@ mod tests {
         assert_eq!(picked.len(), 5);
         let unique: BTreeSet<u32> = n.iter().map(|x| x.id).collect();
         assert_eq!(unique.len(), n.len(), "every note keeps a distinct id");
+    }
+
+    #[test]
+    fn layers_only_touch_notes_starting_in_their_range() {
+        let notes = notes(&[(60, 0.1, 0.5), (64, 4.1, 0.5), (67, 4.1, 0.5)]);
+        let quantize = NoteLayer { id: Uid(1), kind: LayerKind::Quantize, start: 0.0, end: 4.0, grid: 0.25, enabled: true };
+        let arp = NoteLayer { id: Uid(2), kind: LayerKind::Arpeggiate, start: 4.0, end: 8.0, grid: 0.25, enabled: true };
+        let out = apply_layers(&[quantize.clone(), arp.clone()], notes.clone());
+        assert_eq!(shape(&out), vec![(60, 0.0, 0.5), (64, 4.1, 0.25), (67, 4.35, 0.25)]);
+        let off = NoteLayer { enabled: false, ..quantize };
+        assert_eq!(shape(&apply_layers(&[off], notes.clone())), shape(&notes), "a switched-off layer does nothing");
+    }
+
+    #[test]
+    fn applying_a_layer_writes_it_into_the_clip() {
+        let mut project = super::super::Project::empty();
+        let t = project.add_track("Keys");
+        let mut clip = project.new_clip(super::super::ClipKind::Midi, 8.0, 8.0);
+        clip.offset = 2.0;
+        if let super::super::ClipContent::Midi(m) = &mut clip.content {
+            m.notes = notes(&[(60, 2.1, 0.5), (62, 9.1, 0.5)]);
+        }
+        let track = project.track_mut(t).unwrap();
+        track.clips.push(clip);
+        track.note_layers.push(NoteLayer { id: Uid(9), kind: LayerKind::Quantize, start: 8.0, end: 12.0, grid: 0.25, enabled: true });
+        bake_layer(track, 0);
+        assert!(track.note_layers.is_empty());
+        let super::super::ClipContent::Midi(m) = &track.clips[0].content else { unreachable!() };
+        assert_eq!(shape(&m.notes), vec![(60, 2.0, 0.5), (62, 9.1, 0.5)], "only notes playing inside the layer move");
     }
 }

@@ -839,6 +839,9 @@ impl App {
         }
         let snap = self.session.snap;
         let last = self.session.last_grid;
+        if pressed(Action::ToggleLayers) {
+            self.session.show_layers = !self.session.show_layers;
+        }
         if pressed(Action::ToggleAutomation) {
             self.session.show_automation = !self.session.show_automation;
         }

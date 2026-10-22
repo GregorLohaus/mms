@@ -49,6 +49,7 @@ panel inspector|detail|preview on|off
 clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato [grid beats]
+note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|apply|remove <i>] | show-layers on|off
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
@@ -653,6 +654,60 @@ impl App {
                     let _ = writeln!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}", n.id, n.pitch, n.start, n.length, n.velocity);
                 }
                 ok(out.trim_end().to_string())
+            }
+            "show-layers" => {
+                self.session.show_layers = args.get(1).map(String::as_str) != Some("off");
+                ok("")
+            }
+            "note-layer" => {
+                use crate::model::note_ops::{LayerKind, NoteLayer};
+                let t = self.track_index(args, 1)?;
+                let index = |i: usize| -> Result<usize, String> { arg(args, i, "layer index") };
+                let count = self.project.tracks[t].note_layers.len();
+                let check = |i: usize| if i < count { Ok(i) } else { Err(format!("no layer {i}")) };
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let lines: Vec<String> = self.project.tracks[t].note_layers.iter().enumerate().map(|(i, l)| format!("{i} {} {}..{} grid={} {}", l.kind.key(), l.start, l.end, l.grid, if l.enabled { "on" } else { "off" })).collect();
+                        return Ok(ok(lines.join("\n")));
+                    }
+                    Some("add") => {
+                        let key = args.get(3).ok_or("missing kind")?;
+                        let kind = LayerKind::from_key(key).ok_or("expected quantize|arpeggiate|legato")?;
+                        let (start, end): (f64, f64) = (arg(args, 4, "start")?, arg(args, 5, "end")?);
+                        if end <= start {
+                            return Err("end must be after start".into());
+                        }
+                        let grid: f64 = args.get(6).and_then(|g| g.parse().ok()).unwrap_or(0.25);
+                        let id = self.project.new_id();
+                        self.project.tracks[t].note_layers.push(NoteLayer { id, kind, start: start.max(0.0), end, grid, enabled: true });
+                        self.session.action_label = Some(format!("{} Layer", kind.label()));
+                    }
+                    Some("move") => {
+                        let i = check(index(3)?)?;
+                        let (start, end): (f64, f64) = (arg(args, 4, "start")?, arg(args, 5, "end")?);
+                        let l = &mut self.project.tracks[t].note_layers[i];
+                        (l.start, l.end) = (start.max(0.0), end.max(start + 1e-3));
+                        self.session.action_label = Some("Move Layer".into());
+                    }
+                    Some("toggle") => {
+                        let i = check(index(3)?)?;
+                        let l = &mut self.project.tracks[t].note_layers[i];
+                        l.enabled = !l.enabled;
+                        self.session.action_label = Some("Toggle Layer".into());
+                    }
+                    Some("apply") => {
+                        let i = check(index(3)?)?;
+                        crate::model::note_ops::bake_layer(&mut self.project.tracks[t], i);
+                        self.session.action_label = Some("Apply Layer".into());
+                    }
+                    Some("remove") => {
+                        let i = check(index(3)?)?;
+                        self.project.tracks[t].note_layers.remove(i);
+                        self.session.action_label = Some("Delete Layer".into());
+                    }
+                    Some(other) => return Err(format!("unknown note-layer action {other}")),
+                }
+                ok("")
             }
             "notes-edit" => {
                 let id = Uid(arg(args, 1, "clip id")?);

@@ -323,6 +323,9 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
                     .attr_opt("handles", (p.shape == AutomationShape::Bezier).then(|| p.handles.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")))
             }))
         })))
+        .child(Element::new("layers").children(track.note_layers.iter().map(|l| {
+            Element::new("layer").attr("id", l.id.0).attr("kind", l.kind.key()).attr("start", l.start).attr("end", l.end).attr("grid", l.grid).attr("enabled", l.enabled)
+        })))
 }
 
 fn ids_string<'a>(ids: impl Iterator<Item = &'a Uid>) -> Option<String> {
@@ -593,6 +596,17 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         lane.sort();
         track.automation.push(lane);
     }
+    for l in el.nested("layers", "layer") {
+        let kind = l.req("kind")?;
+        track.note_layers.push(crate::model::note_ops::NoteLayer {
+            id: ids.read(l)?,
+            kind: crate::model::note_ops::LayerKind::from_key(kind).ok_or_else(|| format!("Unknown note layer {kind}"))?,
+            start: l.parse("start")?,
+            end: l.parse("end")?,
+            grid: l.parse_or("grid", 0.25)?,
+            enabled: l.parse_or("enabled", true)?,
+        });
+    }
     Ok(track)
 }
 
@@ -809,6 +823,8 @@ mod tests {
     fn demo_round_trips() {
         let mut project = Project::demo();
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
+        let layer = project.new_id();
+        project.tracks[2].note_layers.push(crate::model::note_ops::NoteLayer { id: layer, kind: crate::model::note_ops::LayerKind::Arpeggiate, start: 4.0, end: 12.5, grid: 0.25, enabled: false });
         let link = crate::model::Uid(project.next_id() + 500);
         project.tracks[1].clips[1].link = Some(link);
         project.tracks[1].clips[2].link = Some(link);

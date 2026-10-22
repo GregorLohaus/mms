@@ -108,6 +108,16 @@ impl Snapshot {
 pub type Silent = Option<(Uid, std::sync::Arc<HashSet<u32>>)>;
 
 fn notes(track: &Track, silent: &Silent) -> Vec<(f64, NoteOn)> {
+    let mut events = clip_notes(track, silent);
+    if !track.note_layers.is_empty() {
+        let laid: Vec<crate::model::Note> = events.iter().enumerate().map(|(i, (_, n))| crate::model::Note { id: i as u32 + 1, pitch: n.pitch, start: n.beat, length: n.end - n.beat, velocity: n.velocity }).collect();
+        events = crate::model::note_ops::apply_layers(&track.note_layers, laid).into_iter().map(|n| (n.start, NoteOn { pitch: n.pitch, velocity: n.velocity, beat: n.start, end: n.start + n.length })).collect();
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    events
+}
+
+fn clip_notes(track: &Track, silent: &Silent) -> Vec<(f64, NoteOn)> {
     let mut events = Vec::new();
     for clip in track.clips.iter().filter(|c| !c.muted) {
         let ClipContent::Midi(midi) = &clip.content else { continue };

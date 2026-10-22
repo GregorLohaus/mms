@@ -444,6 +444,8 @@ pub struct Session {
     pub editors_seen: BTreeSet<Uid>,
     /// The device whose editor currently receives live MIDI, if any.
     pub midi_device: Option<Uid>,
+    /// Note layers are drawn (and can be edited) in the arranger.
+    pub show_layers: bool,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -494,6 +496,7 @@ impl Default for Session {
             editor_focus: None,
             editors_seen: BTreeSet::new(),
             midi_device: None,
+            show_layers: true,
             midi_activity: (0, None),
         }
     }

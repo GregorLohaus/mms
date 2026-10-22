@@ -7,7 +7,8 @@ use eframe::egui::{
 
 use super::axis::TimeAxis;
 use super::theme;
-use crate::model::{MidiData, Note, fresh_note_id, note_ops, split_note};
+use crate::model::note_ops::LayerKind;
+use crate::model::{MidiData, Note, fresh_note_id, split_note};
 use crate::session::Tool;
 use crate::session::{Focus, Session};
 use crate::keymap::{self, Action};
@@ -51,6 +52,8 @@ pub struct PianoRoll {
     last_length: f64,
     swipe: Option<(u32, f64)>,
     slice_hint: Option<(f64, Option<usize>)>,
+    /// A note layer the user asked for (Q, A, L): its kind, span, grid and the notes it was made from.
+    pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
 }
 
 impl Default for PianoRoll {
@@ -65,6 +68,7 @@ impl Default for PianoRoll {
             last_length: 1.0,
             swipe: None,
             slice_hint: None,
+            layer_request: None,
         }
     }
 }
@@ -632,18 +636,25 @@ impl PianoRoll {
             crate::session::Snap::Grid(g) => g,
             crate::session::Snap::Off => 0.25,
         };
-        let edited = if pressed(Action::NoteQuantize) {
-            Some((note_ops::quantize(notes, &selected, grid), "Quantize Notes"))
+        // Q, A and L don't edit the notes: they ask for a layer over the selected notes (or all of them)
+        // that the track applies when it plays.
+        let kind = if pressed(Action::NoteQuantize) {
+            Some(LayerKind::Quantize)
         } else if pressed(Action::NoteArpeggiate) {
-            Some((note_ops::arpeggiate(notes, &selected, grid), "Arpeggiate"))
+            Some(LayerKind::Arpeggiate)
         } else if pressed(Action::NoteLegato) {
-            Some((note_ops::legato(notes, &selected), "Legato"))
+            Some(LayerKind::Legato)
         } else {
             None
         };
-        if let Some((picked, label)) = edited {
-            self.selected = notes.iter().enumerate().filter(|(_, n)| picked.contains(&n.id)).map(|(i, _)| i).collect();
-            return Some(label);
+        if let Some(kind) = kind {
+            let chosen: Vec<&Note> = notes.iter().filter(|n| selected.is_empty() || selected.contains(&n.id)).collect();
+            let start = chosen.iter().map(|n| n.start).fold(f64::MAX, f64::min);
+            let end = chosen.iter().map(|n| n.end()).fold(f64::MIN, f64::max);
+            if start < end {
+                self.layer_request = Some((kind, (start / grid).floor() * grid, ((end / grid).ceil() * grid).max(start + grid), grid, chosen.iter().map(|n| n.id).collect()));
+            }
+            return None;
         }
         let (delete, all, dup, escape) = (pressed(Action::NoteDelete), pressed(Action::NoteSelectAll), pressed(Action::NoteDuplicate), pressed(Action::NoteDeselect));
         let (up, down, octave_up, octave_down, left, right) = (

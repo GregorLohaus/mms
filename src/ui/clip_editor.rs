@@ -623,6 +623,22 @@ impl ClipEditor {
         });
         let before = combined.clone();
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
+        if let Some((kind, start, end, layer_grid, notes)) = self.roll.layer_request.take() {
+            let mut tracks: Vec<Uid> = notes.iter().filter_map(|n| owner.get(n)).map(|(slot, _)| sources[*slot].track).collect();
+            if tracks.is_empty() {
+                tracks = sources.iter().map(|s| s.track).collect();
+            }
+            tracks.sort();
+            tracks.dedup();
+            for track in tracks {
+                let id = project.new_id();
+                if let Some(t) = project.track_mut(track) {
+                    t.note_layers.push(crate::model::note_ops::NoteLayer { id, kind, start, end, grid: layer_grid, enabled: true });
+                }
+            }
+            session.show_layers = true;
+            session.action_label = Some(format!("{} Layer", kind.label()));
+        }
         time_tools::time_drag(ui, &response, &self.roll.axis, session, 0.0, &mut self.time_anchor, tracks_in);
         let target = self.target;
         let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, target, n), |o| o.0);

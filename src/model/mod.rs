@@ -59,6 +59,8 @@ pub struct Track {
     pub group: bool,
     pub parent: Option<Uid>,
     pub collapsed: bool,
+    /// Non-destructive note edits applied when the track plays.
+    pub note_layers: Vec<note_ops::NoteLayer>,
 }
 
 impl Track {
@@ -80,6 +82,7 @@ impl Track {
             group: false,
             parent: None,
             collapsed: false,
+            note_layers: Vec::new(),
         }
     }
 
@@ -338,6 +341,9 @@ impl Project {
                     let id = self.new_id();
                     map.insert(device.id, id);
                     device.id = id;
+                }
+                for layer in &mut track.note_layers {
+                    layer.id = self.new_id();
                 }
             }
             let follow = |id: Uid| map.get(&id).copied().unwrap_or(id);

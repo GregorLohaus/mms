@@ -59,7 +59,7 @@ impl Clock {
 fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<Probe>>, seen: u64, playing: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, SCOPE_H), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, theme::bg());
+    painter.rect_filled(rect, 0.0, theme::bg());
     let inner = rect.shrink2(vec2(8.0, 8.0));
     let lane = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max);
     let plot = Rect::from_min_max(inner.min, pos2(inner.right(), lane.top() - 8.0));

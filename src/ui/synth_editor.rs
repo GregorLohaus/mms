@@ -106,7 +106,7 @@ pub(super) fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) -> egui:
     Frame::new()
         .fill(theme::panel_dark())
         .stroke(Stroke::new(1.0_f32, theme::separator()))
-        .corner_radius(4.0)
+        .corner_radius(0.0)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(width);
@@ -156,7 +156,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let height = if mode == 1 { TABLE_H } else { PREVIEW_H };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 3.0, theme::bg());
+        painter.rect_filled(rect, 0.0, theme::bg());
         let shade = if on { color } else { color.gamma_multiply(0.35) };
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(osc).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
@@ -267,7 +267,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         }
     });
     if response.dnd_hover_payload::<FileDrag>().is_some() {
-        ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
     }
     if let Some(file) = response.dnd_release_payload::<FileDrag>() {
         load_sample(track, device, osc, file.0.clone());
@@ -302,7 +302,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                 }
             });
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-            ui.painter().rect_filled(rect, 3.0, theme::bg());
+            ui.painter().rect_filled(rect, 0.0, theme::bg());
             let get = |i| value(track, device, i, playhead);
             envelope(&ui.painter_at(rect), rect.shrink(5.0), get(poly::F_ATTACK), get(poly::F_DECAY), get(poly::F_SUSTAIN) / 100.0, get(poly::F_RELEASE), filter);
             ui.horizontal(|ui| {
@@ -316,7 +316,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
         panel(ui, OSC_W, |ui| {
             ui.label(RichText::new("AMP ENVELOPE").strong().size(12.0).color(theme::text()));
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
-            ui.painter().rect_filled(rect, 3.0, theme::bg());
+            ui.painter().rect_filled(rect, 0.0, theme::bg());
             let get = |i| value(track, device, i, playhead);
             envelope(&ui.painter_at(rect), rect.shrink(6.0), get(poly::ATTACK), get(poly::DECAY), get(poly::SUSTAIN) / 100.0, get(poly::RELEASE), amp);
             ui.horizontal(|ui| {
@@ -340,6 +340,27 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
     });
 }
 
+/// A slim header for device windows: fold arrow, title and close button. The window moves by
+/// dragging anywhere that isn't a control. Returns true when closed.
+pub(super) fn window_header(ui: &mut Ui, title: &str, collapsed: &mut bool) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let arrow = if *collapsed { "⏵" } else { "⏷" };
+        if ui.add(egui::Button::new(RichText::new(arrow).size(10.0).color(theme::text_dim())).frame(false)).on_hover_text(if *collapsed { "Expand" } else { "Collapse" }).clicked() {
+            *collapsed = !*collapsed;
+        }
+        ui.label(RichText::new(title).size(11.5).strong().color(theme::text()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui.add(egui::Button::new(RichText::new("×").size(13.0).color(theme::text_dim())).frame(false)).on_hover_text("Close").clicked();
+        });
+    });
+    if !*collapsed {
+        ui.add_space(2.0);
+    }
+    close
+}
+
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
     let open: Vec<Uid> = session.synth_editors.iter().copied().collect();
     for device in open {
@@ -351,13 +372,23 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         let mut keep = true;
         let title = format!("{name} · {}", project.tracks[index].name);
         let sources: Vec<(Uid, String)> = project.tracks.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, t)| (t.id, t.name.clone())).collect();
-        egui::Window::new(title)
+        let frame = Frame::window(&ctx.style()).corner_radius(0.0).inner_margin(Margin::symmetric(8, 6));
+        egui::Window::new(&title)
             .id(egui::Id::new(("synth_editor", device)))
-            .open(&mut keep)
+            .title_bar(false)
             .resizable(false)
-            .collapsible(true)
+            .frame(frame)
             .default_pos(ctx.content_rect().center() - vec2(470.0, 260.0))
             .show(ctx, |ui| {
+                let folded = egui::Id::new(("synth_editor_folded", device));
+                let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
+                if window_header(ui, &title, &mut collapsed) {
+                    keep = false;
+                }
+                ui.data_mut(|d| d.insert_temp(folded, collapsed));
+                if collapsed {
+                    return;
+                }
                 let track = &mut project.tracks[index];
                 match name.as_str() {
                     "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),

@@ -161,7 +161,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
     }
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, theme::bg());
+    painter.rect_filled(rect, 0.0, theme::bg());
     for ms in [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms / 1000.0 < span * 0.98) {
         let gx = x(ms / 1000.0);
         painter.line_segment([pos2(gx, plot.top()), pos2(gx, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
@@ -227,7 +227,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
 fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<AudioBuffer>>]) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::bg());
+    painter.rect_filled(rect, 0.0, theme::bg());
     let mut params = values(track, device);
     if params.len() > kick::SUB_LEVEL {
         params[kick::SUB_LEVEL] = 0.0;
@@ -348,7 +348,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                 });
             });
             if response.dnd_hover_payload::<FileDrag>().is_some() {
-                ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(2.0_f32, theme::arm()), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, theme::arm()), egui::StrokeKind::Inside);
             }
             if let Some(file) = response.dnd_release_payload::<FileDrag>() {
                 load_click(track, device, file.0.clone());

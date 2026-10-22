@@ -113,9 +113,9 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars) {
     for (beat, level, _) in lines(axis, rect, bars, 10.0) {
         let x = axis.x(beat).round() + 0.5;
         let color = match level {
-            0 => theme::GRID_BAR,
-            1 => theme::GRID_BEAT,
-            _ => theme::GRID_SUB,
+            0 => theme::grid_bar(),
+            1 => theme::grid_beat(),
+            _ => theme::grid_sub(),
         };
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
     }
@@ -129,14 +129,14 @@ pub fn draw_ruler(
     loop_range: Option<(f64, f64)>,
     looping: bool,
 ) {
-    painter.rect_filled(rect, 0.0, theme::HEADER);
+    painter.rect_filled(rect, 0.0, theme::header());
     if let Some((a, b)) = loop_range {
         let r = Rect::from_x_y_ranges(axis.x(a)..=axis.x(b), rect.top()..=rect.top() + 8.0)
             .intersect(rect);
         let color = if looping {
-            theme::ACCENT.gamma_multiply(0.8)
+            theme::accent().gamma_multiply(0.8)
         } else {
-            theme::LOOP
+            theme::loop_range()
         };
         painter.rect_filled(r, 1.0, color);
     }
@@ -154,7 +154,7 @@ pub fn draw_ruler(
         };
         painter.line_segment(
             [pos2(x, rect.bottom() - h), pos2(x, rect.bottom())],
-            Stroke::new(1.0_f32, theme::GRID_BAR),
+            Stroke::new(1.0_f32, theme::grid_bar()),
         );
         if is_label {
             painter.text(
@@ -162,13 +162,13 @@ pub fn draw_ruler(
                 Align2::LEFT_BOTTOM,
                 format!("{}", bar + 1),
                 FontId::proportional(11.0),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
     }
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, theme::SEPARATOR),
+        Stroke::new(1.0_f32, theme::separator()),
     );
 }
 
@@ -177,7 +177,7 @@ pub fn draw_playhead(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) 
     if x >= rect.left() && x <= rect.right() {
         painter.line_segment(
             [pos2(x, rect.top()), pos2(x, rect.bottom())],
-            Stroke::new(1.0_f32, theme::PLAYHEAD),
+            Stroke::new(1.0_f32, theme::playhead()),
         );
     }
 }
@@ -188,7 +188,7 @@ pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat
         let b = rect.bottom();
         painter.add(eframe::egui::Shape::convex_polygon(
             vec![Pos2::new(x - 5.0, b - 8.0), Pos2::new(x + 5.0, b - 8.0), Pos2::new(x, b)],
-            theme::PLAYHEAD,
+            theme::playhead(),
             Stroke::NONE,
         ));
     }
@@ -355,12 +355,12 @@ pub fn loop_bar(
     if let Some((a, b)) = *region {
         let painter = ui.painter_at(ruler);
         let band = Rect::from_x_y_ranges(axis.x(a)..=axis.x(b), ruler.bottom() - 7.0..=ruler.bottom() - 1.0);
-        painter.rect_filled(band, 1.0, theme::CLIP_LOOP.gamma_multiply(0.75));
+        painter.rect_filled(band, 1.0, theme::clip_loop().gamma_multiply(0.75));
         for (x, dir) in [(band.left(), 1.0), (band.right(), -1.0)] {
-            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())], Stroke::new(1.5_f32, theme::CLIP_LOOP));
-            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x + 4.0 * dir, ruler.top() + 3.0)], Stroke::new(1.5_f32, theme::CLIP_LOOP));
+            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())], Stroke::new(1.5_f32, theme::clip_loop()));
+            painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x + 4.0 * dir, ruler.top() + 3.0)], Stroke::new(1.5_f32, theme::clip_loop()));
         }
-        painter.rect_stroke(band, 1.0, Stroke::new(1.0_f32, theme::CLIP_LOOP), StrokeKind::Inside);
+        painter.rect_stroke(band, 1.0, Stroke::new(1.0_f32, theme::clip_loop()), StrokeKind::Inside);
     }
     response.on_hover_text("Clip loop · drag to draw · drag ends or middle to adjust · double-click to remove");
     *region != before
@@ -369,7 +369,7 @@ pub fn loop_bar(
 pub fn loop_toggle(ui: &mut eframe::egui::Ui, rect: Rect, enabled: bool, id: eframe::egui::Id) -> bool {
     let response = ui.interact(rect, id, eframe::egui::Sense::click());
     let painter = ui.painter_at(rect);
-    let color = if enabled { theme::CLIP_LOOP } else if response.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    let color = if enabled { theme::clip_loop() } else if response.hovered() { theme::text() } else { theme::text_dim() };
     painter.text(rect.center(), Align2::CENTER_CENTER, "LOOP", FontId::proportional(10.0), color);
     response.on_hover_text(if enabled { "Turn clip looping off" } else { "Loop the clip" }).clicked()
 }

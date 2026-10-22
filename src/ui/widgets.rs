@@ -52,10 +52,10 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
     let start = 0.75 * PI;
     let sweep = 1.5 * PI;
     let angle = |v: f32| start + sweep * v;
-    painter.circle_filled(center, radius - 4.0, theme::HEADER);
+    painter.circle_filled(center, radius - 4.0, theme::header());
     painter.add(Shape::line(
         arc_points(center, radius, start, start + sweep),
-        Stroke::new(3.0_f32, theme::GRID_BEAT),
+        Stroke::new(3.0_f32, theme::grid_beat()),
     ));
     let bipolar = param.min < 0.0 && param.max > 0.0;
     let origin = if bipolar { -param.min / (param.max - param.min) } else { 0.0 };
@@ -68,10 +68,10 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
         ));
     }
     let tip = center + (radius - 6.0) * vec2(angle(shown).cos(), angle(shown).sin());
-    painter.line_segment([center, tip], Stroke::new(2.0_f32, theme::TEXT));
+    painter.line_segment([center, tip], Stroke::new(2.0_f32, theme::text()));
     if automated.is_some() {
         let base = center + (radius + 3.0) * vec2(angle(param.value).cos(), angle(param.value).sin());
-        painter.circle_filled(base, 2.0, theme::TEXT_DIM);
+        painter.circle_filled(base, 2.0, theme::text_dim());
         painter.circle_stroke(center, radius - 4.0, Stroke::new(1.0_f32, color));
     }
     let active = response.hovered() || response.dragged();
@@ -85,7 +85,7 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(10.5),
-        if active { theme::TEXT } else { theme::TEXT_DIM },
+        if active { theme::text() } else { theme::text_dim() },
     );
     response
 }
@@ -97,24 +97,24 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     }
     let painter = ui.painter_at(rect);
     let track = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 12.0));
-    painter.rect_filled(track, 2.0, theme::PANEL_DARK);
+    painter.rect_filled(track, 2.0, theme::panel_dark());
     let shown = automated.unwrap_or(param.value);
     let y = track.bottom() - shown * track.height();
     painter.rect_filled(
         Rect::from_min_max(pos2(track.left(), y), track.right_bottom()),
         2.0,
-        theme::ACCENT.gamma_multiply(0.7),
+        theme::accent().gamma_multiply(0.7),
     );
     let zero = track.bottom() - param.default * track.height();
     painter.line_segment(
         [pos2(rect.left() + 2.0, zero), pos2(rect.left() + 7.0, zero)],
-        Stroke::new(1.0_f32, theme::TEXT_DIM),
+        Stroke::new(1.0_f32, theme::text_dim()),
     );
     let handle = Rect::from_center_size(pos2(rect.center().x, y), vec2(22.0, 10.0));
-    painter.rect_filled(handle, 2.0, theme::TEXT);
+    painter.rect_filled(handle, 2.0, theme::text());
     painter.line_segment(
         [handle.left_center(), handle.right_center()],
-        Stroke::new(1.0_f32, theme::PANEL_DARK),
+        Stroke::new(1.0_f32, theme::panel_dark()),
     );
     response.on_hover_text(param.format(shown))
 }
@@ -127,7 +127,7 @@ pub fn meter_level(peak: f32) -> f32 {
 }
 
 pub fn paint_meter(painter: &egui::Painter, rect: Rect, peak: [f32; 2]) {
-    painter.rect_filled(rect, 1.0, theme::PANEL_DARK);
+    painter.rect_filled(rect, 1.0, theme::panel_dark());
     let gap = 1.0;
     let w = (rect.width() - gap) / 2.0;
     for (ch, level) in peak.iter().enumerate() {
@@ -137,11 +137,11 @@ pub fn paint_meter(painter: &egui::Painter, rect: Rect, peak: [f32; 2]) {
             continue;
         }
         let color = if *level >= 1.0 {
-            theme::ARM
+            theme::arm()
         } else if *level >= 0.5 {
-            theme::MUTE
+            theme::mute()
         } else {
-            theme::LIVE
+            theme::live()
         };
         painter.rect_filled(
             Rect::from_min_max(pos2(x, rect.bottom() - h), pos2(x + w, rect.bottom())),
@@ -160,9 +160,9 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
     let fill = if *on {
         color
     } else if response.hovered() {
-        theme::GRID_BAR
+        theme::grid_bar()
     } else {
-        theme::PANEL_DARK
+        theme::panel_dark()
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, fill);
@@ -174,7 +174,7 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
         if *on {
             theme::contrast_text(color)
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         },
     );
     response
@@ -184,7 +184,7 @@ pub fn section_label(ui: &mut Ui, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
             .size(10.0)
-            .color(theme::TEXT_DIM)
+            .color(theme::text_dim())
             .strong(),
     );
 }
@@ -223,14 +223,14 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
     let painter = ui.painter_at(rect.expand(1.0));
     let led_h = 4.0;
     let bars = Rect::from_min_max(pos2(rect.left(), rect.top() + led_h + 2.0), rect.max);
-    painter.rect_filled(bars, 1.0, theme::SEPARATOR);
+    painter.rect_filled(bars, 1.0, theme::separator());
     let gap = 1.0;
     let w = (bars.width() - gap) / 2.0;
     let y_of = |level: f32| bars.bottom() - meter_level(level) * bars.height();
     for ch in 0..2 {
         let x = bars.left() + ch as f32 * (w + gap);
         let top = y_of(peak[ch]);
-        for (from, to, color) in [(0.0, 0.5, theme::LIVE), (0.5, 1.0, theme::MUTE), (1.0, 2.0, theme::ARM)] {
+        for (from, to, color) in [(0.0, 0.5, theme::live()), (0.5, 1.0, theme::mute()), (1.0, 2.0, theme::arm())] {
             let a = y_of(to).max(top);
             let b = y_of(from).max(top);
             if b > a {
@@ -239,10 +239,10 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
         }
         if hold.level[ch] > 1e-4 {
             let y = y_of(hold.level[ch]);
-            painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5_f32, if hold.level[ch] >= 1.0 { theme::ARM } else { theme::TEXT }));
+            painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5_f32, if hold.level[ch] >= 1.0 { theme::arm() } else { theme::text() }));
         }
         let led = Rect::from_min_size(pos2(x, rect.top()), vec2(w, led_h));
-        painter.rect_filled(led, 1.0, if hold.clip[ch] { theme::ARM } else { theme::PANEL });
+        painter.rect_filled(led, 1.0, if hold.clip[ch] { theme::arm() } else { theme::panel() });
     }
     for mark in [0.0f32, -6.0, -12.0, -24.0, -48.0] {
         let y = y_of(10f32.powf(mark / 20.0)).round() + 0.5;
@@ -259,7 +259,7 @@ pub fn meter_scale(painter: &egui::Painter, rect: Rect) {
     for mark in [6.0f32, 0.0, -6.0, -12.0, -24.0, -48.0] {
         let y = bars.bottom() - meter_level(10f32.powf(mark / 20.0)) * bars.height();
         let text = if mark > 0.0 { format!("+{mark:.0}") } else { format!("{mark:.0}") };
-        painter.text(pos2(rect.left(), y), Align2::LEFT_CENTER, text, FontId::proportional(8.5), theme::TEXT_DIM);
+        painter.text(pos2(rect.left(), y), Align2::LEFT_CENTER, text, FontId::proportional(8.5), theme::text_dim());
     }
 }
 
@@ -276,7 +276,7 @@ pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32
 
 pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDeque<[f32; 2]>) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, theme::SEPARATOR);
+    painter.rect_filled(rect, 2.0, theme::separator());
     let field = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 14.0));
     let c = field.center();
     let half = field.width().min(field.height()) * 0.5 - 4.0;
@@ -285,12 +285,12 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     painter.line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], faint);
     painter.line_segment([c + vec2(-half, -half) * 0.7, c + vec2(half, half) * 0.7], faint);
     painter.line_segment([c + vec2(-half, half) * 0.7, c + vec2(half, -half) * 0.7], faint);
-    painter.text(pos2(c.x, field.top() + 2.0), Align2::CENTER_TOP, "M", FontId::proportional(8.5), theme::TEXT_DIM);
-    painter.text(pos2(field.left() + 3.0, c.y), Align2::LEFT_CENTER, "L", FontId::proportional(8.5), theme::TEXT_DIM);
-    painter.text(pos2(field.right() - 3.0, c.y), Align2::RIGHT_CENTER, "R", FontId::proportional(8.5), theme::TEXT_DIM);
+    painter.text(pos2(c.x, field.top() + 2.0), Align2::CENTER_TOP, "M", FontId::proportional(8.5), theme::text_dim());
+    painter.text(pos2(field.left() + 3.0, c.y), Align2::LEFT_CENTER, "L", FontId::proportional(8.5), theme::text_dim());
+    painter.text(pos2(field.right() - 3.0, c.y), Align2::RIGHT_CENTER, "R", FontId::proportional(8.5), theme::text_dim());
     let peak = samples.iter().map(|s| s[0].abs().max(s[1].abs())).fold(0f32, f32::max);
     let gain = if peak > 1e-4 { (0.9 / peak).min(8.0) } else { 1.0 };
-    let dot = theme::ACCENT.gamma_multiply(0.55);
+    let dot = theme::accent().gamma_multiply(0.55);
     for [l, r] in samples.iter().copied().step_by(2) {
         let side = (r - l) * std::f32::consts::FRAC_1_SQRT_2 * gain;
         let mid = (l + r) * std::f32::consts::FRAC_1_SQRT_2 * gain;
@@ -298,13 +298,13 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
         painter.rect_filled(Rect::from_center_size(p, vec2(1.5, 1.5)), 0.0, dot);
     }
     let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
-    painter.rect_filled(bar, 2.0, theme::PANEL);
-    painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0_f32, theme::TEXT_DIM));
-    painter.text(pos2(rect.left() + 3.0, bar.center().y), Align2::LEFT_CENTER, "−", FontId::proportional(10.0), theme::TEXT_DIM);
-    painter.text(pos2(rect.right() - 3.0, bar.center().y), Align2::RIGHT_CENTER, "+", FontId::proportional(10.0), theme::TEXT_DIM);
+    painter.rect_filled(bar, 2.0, theme::panel());
+    painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0_f32, theme::text_dim()));
+    painter.text(pos2(rect.left() + 3.0, bar.center().y), Align2::LEFT_CENTER, "−", FontId::proportional(10.0), theme::text_dim());
+    painter.text(pos2(rect.right() - 3.0, bar.center().y), Align2::RIGHT_CENTER, "+", FontId::proportional(10.0), theme::text_dim());
     if let Some(k) = correlation(samples) {
         let x = bar.left() + (k + 1.0) * 0.5 * bar.width();
-        let color = if k < 0.0 { theme::ARM } else if k < 0.3 { theme::MUTE } else { theme::LIVE };
+        let color = if k < 0.0 { theme::arm() } else if k < 0.3 { theme::mute() } else { theme::live() };
         let from = bar.center().x.min(x);
         let to = bar.center().x.max(x);
         painter.rect_filled(Rect::from_min_max(pos2(from, bar.top()), pos2(to.max(from + 2.0), bar.bottom())), 1.0, color);

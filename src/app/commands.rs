@@ -72,6 +72,7 @@ params <device> [filter]
 set-param <device> <param index> <0..1>
 undo | redo
 settings | show-settings [off]
+theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
@@ -473,6 +474,26 @@ impl App {
                     }
                 }
                 ok(out.trim_end().to_string())
+            }
+            "theme" => match args.get(1) {
+                Some(_) => {
+                    crate::ui::theme::switch(ctx, &args[1..].join(" "))?;
+                    ok(crate::ui::theme::name())
+                }
+                None => {
+                    let current = crate::ui::theme::name();
+                    let list: Vec<String> = crate::ui::theme::themes()
+                        .into_iter()
+                        .map(|(name, t)| format!("{}{name}{}", if name == current { "*" } else { " " }, t.err().map_or(String::new(), |e| format!(" (error: {e})"))))
+                        .collect();
+                    ok(list.join("\n"))
+                }
+            },
+            "waveform-colors" => {
+                let key = args.get(1).map(String::as_str).unwrap_or("");
+                let colors = crate::ui::theme::WaveColors::ALL.into_iter().find(|w| w.key() == key).ok_or("expected track|spectrum|loudness")?;
+                crate::ui::theme::set_wave_colors(colors);
+                ok("")
             }
             "duplicate-track" => {
                 let mut ids = Vec::new();

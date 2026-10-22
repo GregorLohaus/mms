@@ -224,11 +224,11 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
 }
 
 fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
-    let galley = painter.layout(text.to_string(), FontId::proportional(11.0), theme::ARM, canvas.width() - 24.0);
+    let galley = painter.layout(text.to_string(), FontId::proportional(11.0), theme::arm(), canvas.width() - 24.0);
     let size = galley.size();
     let at = pos2(canvas.center().x - size.x * 0.5, canvas.bottom() - size.y - 12.0);
     painter.rect_filled(Rect::from_min_size(at - vec2(6.0, 4.0), size + vec2(12.0, 8.0)), 4.0, Color32::from_black_alpha(190));
-    painter.galley(at, galley, theme::ARM);
+    painter.galley(at, galley, theme::arm());
 }
 
 pub fn canvas(rect: Rect) -> Rect {
@@ -291,7 +291,7 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             Overlay::Notice(text) => notice(&painter, canvas, &text),
         }
     }
-    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::SEPARATOR), StrokeKind::Inside);
+    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
 }
 
 pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
@@ -368,7 +368,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(&name).strong().color(theme::TEXT)).truncate())
+        ui.add(egui::Label::new(egui::RichText::new(&name).strong().color(theme::text())).truncate())
             .on_hover_text(path.display().to_string());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Timeline").on_hover_text("Back to the timeline preview").clicked() {
@@ -410,18 +410,18 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
                 let wave = canvas.shrink2(vec2(8.0, canvas.height() * 0.15));
                 paint_waveform(&painter, wave, &peaks, 0.0, duration, ClipKind::Audio.default_color());
                 let x = wave.left() + wave.width() * (now / duration.max(1e-6)) as f32;
-                painter.line_segment([pos2(x, canvas.top()), pos2(x, canvas.bottom())], Stroke::new(1.0_f32, theme::PLAYHEAD));
+                painter.line_segment([pos2(x, canvas.top()), pos2(x, canvas.bottom())], Stroke::new(1.0_f32, theme::playhead()));
             }
             None => {
-                painter.text(canvas.center(), Align2::CENTER_CENTER, "Reading audio…", FontId::proportional(12.0), theme::TEXT_DIM);
+                painter.text(canvas.center(), Align2::CENTER_CENTER, "Reading audio…", FontId::proportional(12.0), theme::text_dim());
             }
         },
         None => {
             let text = media.error(&path).map_or("Probing…".to_string(), |e| e.lines().next().unwrap_or("Error").to_string());
-            painter.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::TEXT_DIM);
+            painter.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
         }
     }
-    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::SEPARATOR), StrokeKind::Inside);
+    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let label = if preview.playing() { "⏸" } else { "▶" };
@@ -435,14 +435,14 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
                 preview.play()
             });
         }
-        ui.label(egui::RichText::new(format!("{} / {}", format(now), format(duration))).monospace().size(11.0).color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new(format!("{} / {}", format(now), format(duration))).monospace().size(11.0).color(theme::text_dim()));
     });
     let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::click_and_drag());
     let painter = ui.painter_at(bar);
-    painter.rect_filled(bar, 3.0, theme::PANEL_DARK);
+    painter.rect_filled(bar, 3.0, theme::panel_dark());
     if duration > 0.0 {
         let frac = (now / duration).clamp(0.0, 1.0) as f32;
-        painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, theme::ACCENT.gamma_multiply(0.6));
+        painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, theme::accent().gamma_multiply(0.6));
         if (response.clicked() || response.dragged())
             && let Some(p) = response.interact_pointer_pos()
         {
@@ -481,7 +481,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     ui.label(
         egui::RichText::new(super::axis::format_time(seconds))
             .monospace()
-            .color(theme::TEXT_DIM),
+            .color(theme::text_dim()),
     );
     let active: Vec<String> = project
         .tracks
@@ -491,7 +491,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
         .map(|(t, c)| format!("{} · {}", t.name, c.name))
         .collect();
     for line in active {
-        ui.add(egui::Label::new(egui::RichText::new(line).size(11.0).color(theme::TEXT_DIM)).truncate());
+        ui.add(egui::Label::new(egui::RichText::new(line).size(11.0).color(theme::text_dim())).truncate());
     }
 }
 

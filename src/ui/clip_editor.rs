@@ -201,15 +201,15 @@ fn partition(project: &Project, clips: &[Uid]) -> (Vec<Uid>, Vec<Uid>) {
 fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egui::Id) -> bool {
     let painter = ui.painter_at(row);
     let Some(folded) = folded else {
-        painter.text(pos2(row.left() + 7.0, row.center().y), Align2::LEFT_CENTER, title, FontId::proportional(10.5), theme::TEXT);
+        painter.text(pos2(row.left() + 7.0, row.center().y), Align2::LEFT_CENTER, title, FontId::proportional(10.5), theme::text());
         return false;
     };
     let response = ui.interact(row, id, Sense::click());
-    let color = if response.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    let color = if response.hovered() { theme::text() } else { theme::text_dim() };
     let c = pos2(row.left() + 10.0, row.center().y);
     let arrow = if folded { vec![pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 3.0, c.y), pos2(c.x - 2.0, c.y + 4.0)] } else { vec![pos2(c.x - 4.0, c.y - 2.0), pos2(c.x + 4.0, c.y - 2.0), pos2(c.x, c.y + 3.0)] };
     painter.add(Shape::convex_polygon(arrow, color, Stroke::NONE));
-    painter.text(pos2(row.left() + 17.0, row.center().y), Align2::LEFT_CENTER, title, FontId::proportional(10.5), theme::TEXT);
+    painter.text(pos2(row.left() + 17.0, row.center().y), Align2::LEFT_CENTER, title, FontId::proportional(10.5), theme::text());
     response.on_hover_text(if folded { "Expand this lane" } else { "Collapse this lane to a small strip" }).clicked()
 }
 
@@ -251,7 +251,7 @@ impl ClipEditor {
             } else {
                 "Select clips or a time range in the arranger to edit them together"
             };
-            ui.painter().text(full.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::TEXT_DIM);
+            ui.painter().text(full.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
             return;
         }
         self.show(ui, project, session, media, clips, false, sticky);
@@ -324,7 +324,7 @@ impl ClipEditor {
             if self.audio.controls(ui, panel, project, session, a, !single) {
                 self.audio.focus = None;
             }
-            ui.painter().line_segment([pos2(left - 3.0, full.top()), pos2(left - 3.0, full.bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
+            ui.painter().line_segment([pos2(left - 3.0, full.top()), pos2(left - 3.0, full.bottom())], Stroke::new(1.0_f32, theme::separator()));
         }
         let ruler = Rect::from_min_max(pos2(left + GUTTER, full.top()), pos2(full.right(), full.top() + RULER_H));
         let body = Rect::from_min_max(pos2(left, ruler.bottom()), full.max);
@@ -394,18 +394,18 @@ impl ClipEditor {
             };
             match key {
                 LaneKey::Midi if folded => {
-                    ui.painter().rect_filled(gutter, 0.0, theme::PANEL);
+                    ui.painter().rect_filled(gutter, 0.0, theme::panel());
                     self.midi_overview(ui, canvas, project, ids);
                 }
                 LaneKey::Midi => self.midi_lane(ui, rect, project, session, ids, &tracks_in, single),
                 LaneKey::Track(track) => {
                     self.audio.lane(ui, canvas, project, session, media, *track, ids, &view, single, folded, analysis.as_ref(), &mut self.time_anchor, &tracks_in, &lane_at);
                     let painter = ui.painter_at(gutter);
-                    painter.rect_filled(gutter, 0.0, theme::PANEL);
-                    painter.rect_filled(Rect::from_min_size(gutter.min, vec2(3.0, gutter.height())), 0.0, project.track(*track).map_or(theme::ACCENT, |t| t.color));
+                    painter.rect_filled(gutter, 0.0, theme::panel());
+                    painter.rect_filled(Rect::from_min_size(gutter.min, vec2(3.0, gutter.height())), 0.0, project.track(*track).map_or(theme::accent(), |t| t.color));
                     if !folded && gutter.height() > 34.0 {
                         let text = format!("{} clip{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
-                        painter.with_clip_rect(gutter.shrink2(vec2(4.0, 0.0))).text(pos2(gutter.left() + 7.0, gutter.top() + TITLE_H + 6.0), Align2::LEFT_CENTER, text, FontId::proportional(9.5), theme::TEXT_DIM);
+                        painter.with_clip_rect(gutter.shrink2(vec2(4.0, 0.0))).text(pos2(gutter.left() + 7.0, gutter.top() + TITLE_H + 6.0), Align2::LEFT_CENTER, text, FontId::proportional(9.5), theme::text_dim());
                     }
                 }
             }
@@ -413,7 +413,7 @@ impl ClipEditor {
             if (collapsible || *key != LaneKey::Midi) && lane_title(ui, row, &title, collapsible.then_some(folded), ui.id().with(("lane_title", *key))) {
                 toggle = Some(*key);
             }
-            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
         }
         if let Some(key) = toggle
             && !self.collapsed.remove(&key)
@@ -424,7 +424,7 @@ impl ClipEditor {
         let bars = project.bars();
         let corner = Rect::from_min_max(pos2(left, full.top()), pos2(ruler.left(), ruler.bottom()));
         let painter = ui.painter_at(corner.union(ruler));
-        painter.rect_filled(corner, 0.0, theme::HEADER);
+        painter.rect_filled(corner, 0.0, theme::header());
         let unrolled = clips.first().filter(|_| single).and_then(|id| project.clip(*id)).map(|c| (c.id, c.start - c.offset, c.offset, c.length, c.loop_region));
         match unrolled {
             Some((id, shift, offset, length, mut region)) => {
@@ -446,7 +446,7 @@ impl ClipEditor {
             }
             None => {
                 axis::draw_ruler(&painter, ruler, &view, &bars, None, false);
-                painter.text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, format!("{} clips", clips.len()), FontId::proportional(10.0), theme::TEXT_DIM);
+                painter.text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, format!("{} clips", clips.len()), FontId::proportional(10.0), theme::text_dim());
                 let response = ui.interact(ruler, ui.id().with("timeline_ruler"), Sense::click_and_drag());
                 if (response.clicked() || response.dragged())
                     && let Some(pos) = response.interact_pointer_pos()
@@ -468,7 +468,7 @@ impl ClipEditor {
 
     fn midi_overview(&self, ui: &mut Ui, canvas: Rect, project: &Project, ids: &[Uid]) {
         let painter = ui.painter_at(canvas);
-        painter.rect_filled(canvas, 0.0, theme::PANEL_DARK);
+        painter.rect_filled(canvas, 0.0, theme::panel_dark());
         let axis = &self.roll.axis;
         let pitches = ids.iter().filter_map(|id| match project.clip(*id).map(|c| &c.content) {
             Some(ClipContent::Midi(m)) => Some(m.notes.iter().map(|n| n.pitch)),
@@ -479,7 +479,7 @@ impl ClipEditor {
         for id in ids {
             let Some(clip) = project.clip(*id) else { continue };
             let ClipContent::Midi(m) = &clip.content else { continue };
-            let color = clip.tint(project.clip_track(*id).map_or(theme::ACCENT, |t| t.color));
+            let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
             for piece in clip.pieces() {
                 let r = Rect::from_x_y_ranges(axis.x(piece.start)..=axis.x(piece.end), canvas.top() + 2.0..=canvas.bottom() - 2.0);
                 if r.right() < canvas.left() || r.left() > canvas.right() {
@@ -551,7 +551,7 @@ impl ClipEditor {
                     }
                 }
             }
-            let color = clip.tint(project.clip_track(*id).map_or(theme::ACCENT, |t| t.color));
+            let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
             let track = project.clip_track(*id).map_or(Uid(0), |t| t.id);
             sources.push(Source { track, pitches: m.notes.iter().map(|n| n.pitch).collect(), origin, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
@@ -608,7 +608,7 @@ impl ClipEditor {
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
-        self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::ACCENT));
+        self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
         if sources.iter().any(|s| session.selection.time_tracks.contains(&s.track)) {
             time_tools::paint_band(&painter, grid, &self.roll.axis, session.selection.time, 0.0);
         }
@@ -616,16 +616,16 @@ impl ClipEditor {
 
         if !single {
             self.target_strip(ui, strip, project, &sources);
-            ui.painter().rect_filled(Rect::from_min_max(area.min, pos2(strip.left(), strip.bottom())), 0.0, theme::PANEL);
+            ui.painter().rect_filled(Rect::from_min_max(area.min, pos2(strip.left(), strip.bottom())), 0.0, theme::panel());
         }
 
         let scale = meters[meters.partition_point(|m| m.start <= playhead + 1e-9).saturating_sub(1)].scale;
         self.roll.keyboard(ui, keys, grid, scale);
-        self.roll.velocity_lane(ui, velocity, &mut combined, &|i| colors.get(i).copied().unwrap_or(theme::ACCENT));
+        self.roll.velocity_lane(ui, velocity, &mut combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
         let vcorner = Rect::from_min_max(pos2(area.left(), velocity.top()), pos2(velocity.left(), area.bottom()));
         let painter = ui.painter();
-        painter.rect_filled(vcorner, 0.0, theme::PANEL);
-        painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::TEXT_DIM);
+        painter.rect_filled(vcorner, 0.0, theme::panel());
+        painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::text_dim());
 
         let selected: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
         let renames = if combined != before { scatter(project, ids, &sources, &owner, &combined, self.target, single) } else { HashMap::new() };
@@ -651,7 +651,7 @@ impl ClipEditor {
     /// One row per track above the merged notes; clicking a row draws new notes into that track.
     fn target_strip(&mut self, ui: &mut Ui, strip: Rect, project: &Project, sources: &[Source]) {
         let painter = ui.painter_at(strip);
-        painter.rect_filled(strip, 0.0, theme::PANEL_DARK);
+        painter.rect_filled(strip, 0.0, theme::panel_dark());
         let mut tracks: Vec<Uid> = Vec::new();
         for s in sources {
             if !tracks.contains(&s.track) {
@@ -665,13 +665,13 @@ impl ClipEditor {
             let row = Rect::from_x_y_ranges(strip.x_range(), top..=top + (row_h - 1.0).max(1.0));
             let chosen = Some(*track) == self.target;
             if chosen {
-                painter.rect_filled(row, 0.0, theme::SELECT.gamma_multiply(0.08));
+                painter.rect_filled(row, 0.0, theme::select().gamma_multiply(0.08));
             }
             for s in sources.iter().filter(|s| s.track == *track) {
                 let r = Rect::from_x_y_ranges(self.roll.axis.x(s.start)..=self.roll.axis.x(s.end), row.y_range());
                 painter.rect_filled(r, 1.0, s.color.gamma_multiply(if chosen { 1.0 } else { 0.6 }));
                 if chosen {
-                    painter.rect_stroke(r, 1.0, Stroke::new(1.0_f32, theme::SELECT), egui::StrokeKind::Inside);
+                    painter.rect_stroke(r, 1.0, Stroke::new(1.0_f32, theme::select()), egui::StrokeKind::Inside);
                 }
                 if row_h >= 11.0 {
                     painter.with_clip_rect(r.intersect(strip)).text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, &s.name, FontId::proportional(9.5), theme::contrast_text(s.color));

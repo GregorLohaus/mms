@@ -37,7 +37,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             }
 
             egui::Grid::new("audio_settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(RichText::new("Driver").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Driver").color(theme::text_dim()));
                 egui::ComboBox::from_id_salt("audio_host")
                     .width(240.0)
                     .selected_text(settings.host.map_or("Automatic", audio::host_name))
@@ -49,7 +49,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                     });
                 ui.end_row();
 
-                ui.label(RichText::new("Output").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Output").color(theme::text_dim()));
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("audio_device")
                         .width(210.0)
@@ -66,7 +66,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Buffer").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Buffer").color(theme::text_dim()));
                 egui::ComboBox::from_id_salt("audio_buffer")
                     .width(240.0)
                     .selected_text(settings.buffer.label())
@@ -101,18 +101,18 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                             ("DSP load", format!("{:.0}%", engine.load() * 100.0)),
                             ("Dropouts", engine.xruns().to_string()),
                         ] {
-                            ui.label(RichText::new(label).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(label).color(theme::text_dim()));
                             ui.label(value);
                             ui.end_row();
                         }
                     });
                 }
                 None => {
-                    ui.label(RichText::new("Audio engine stopped").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Audio engine stopped").color(theme::text_dim()));
                 }
             }
             if let Some(error) = &engine.error {
-                ui.label(RichText::new(error).color(theme::ARM));
+                ui.label(RichText::new(error).color(theme::arm()));
             }
             ui.horizontal(|ui| {
                 if ui.button("Restart").clicked() {
@@ -126,7 +126,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             ui.separator();
             crate::ui::widgets::section_label(ui, "MIDI inputs");
             if midi.ports.is_empty() {
-                ui.label(RichText::new("No MIDI devices found").color(theme::TEXT_DIM));
+                ui.label(RichText::new("No MIDI devices found").color(theme::text_dim()));
             }
             let mut toggle = None;
             for port in &midi.ports {
@@ -136,7 +136,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                         toggle = Some((port.name.clone(), enabled));
                     }
                     if port.enabled && !port.connected {
-                        ui.label(RichText::new("unavailable").size(11.0).color(theme::ARM));
+                        ui.label(RichText::new("unavailable").size(11.0).color(theme::arm()));
                     }
                 });
             }
@@ -144,9 +144,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                 midi.set_enabled(&name, enabled);
             }
             if let Some(error) = &midi.error {
-                ui.label(RichText::new(error).size(11.0).color(theme::ARM));
+                ui.label(RichText::new(error).size(11.0).color(theme::arm()));
             }
-            ui.label(RichText::new("Input always plays the selected track.").size(11.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Input always plays the selected track.").size(11.0).color(theme::text_dim()));
         });
     session.show_audio_settings = open;
 }

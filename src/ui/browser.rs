@@ -110,7 +110,7 @@ impl Browser {
 
     fn folder_drop(&self, ui: &Ui, response: &egui::Response, rect: Rect, dir: &Path, actions: &mut Vec<Action>) {
         if response.dnd_hover_payload::<ClipDrag>().is_some() {
-            ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.5_f32, theme::accent()), StrokeKind::Inside);
         }
         if let Some(clips) = response.dnd_release_payload::<ClipDrag>() {
             actions.push(Action::Export(clips.0.clone(), dir.to_path_buf()));
@@ -128,9 +128,9 @@ impl Browser {
         let painter = ui.painter_at(rect);
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
         if selected {
-            painter.rect_filled(rect, 2.0, theme::ACCENT.gamma_multiply(0.25));
+            painter.rect_filled(rect, 2.0, theme::accent().gamma_multiply(0.25));
         } else if response.hovered() {
-            painter.rect_filled(rect, 2.0, theme::ROW_SELECTED);
+            painter.rect_filled(rect, 2.0, theme::row_selected());
         }
         let x = rect.left() + 4.0 + depth as f32 * INDENT;
         let y = rect.center().y;
@@ -143,8 +143,8 @@ impl Browser {
                 } else {
                     vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
                 };
-                painter.add(egui::Shape::convex_polygon(points, theme::TEXT_DIM, Stroke::NONE));
-                painter.text(pos2(x + 14.0, y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.0), theme::TEXT);
+                painter.add(egui::Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
+                painter.text(pos2(x + 14.0, y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.0), theme::text());
                 if response.clicked() {
                     if open {
                         self.expanded.remove(&entry.path);
@@ -158,7 +158,7 @@ impl Browser {
             Some(kind) => {
                 let (badge, color) = kind.badge();
                 painter.text(pos2(x + 2.0, y), Align2::LEFT_CENTER, badge, FontId::monospace(9.0), color);
-                painter.text(pos2(x + 30.0, y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.0), theme::TEXT);
+                painter.text(pos2(x + 30.0, y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.0), theme::text());
                 if response.clicked() {
                     self.selected = Some(entry.path.clone());
                     actions.push(Action::Preview(entry.path.clone()));
@@ -172,9 +172,9 @@ impl Browser {
                 {
                     let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, Id::new("browser_drag")));
                     let label = Rect::from_min_size(pos + vec2(14.0, 8.0), vec2(8.0 + entry.name.len() as f32 * 6.5, 20.0));
-                    layer.rect_filled(label, 3.0, theme::HEADER);
+                    layer.rect_filled(label, 3.0, theme::header());
                     layer.rect_stroke(label, 3.0, Stroke::new(1.0_f32, color), StrokeKind::Inside);
-                    layer.text(label.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &entry.name, FontId::proportional(11.5), theme::TEXT);
+                    layer.text(label.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &entry.name, FontId::proportional(11.5), theme::text());
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
                 if let Some(parent) = entry.path.parent() {
@@ -218,7 +218,7 @@ impl Browser {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if project.settings.browser_roots.is_empty() {
-                    ui.label(RichText::new("No folders yet. Add some in Settings.").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("No folders yet. Add some in Settings.").color(theme::text_dim()));
                 }
                 for root in &project.settings.browser_roots {
                     let entry = Entry {
@@ -227,7 +227,7 @@ impl Browser {
                         kind: None,
                     };
                     if !root.is_dir() {
-                        ui.label(RichText::new(format!("{} (missing)", root.display())).color(theme::ARM).size(11.0));
+                        ui.label(RichText::new(format!("{} (missing)", root.display())).color(theme::arm()).size(11.0));
                         continue;
                     }
                     self.row(ui, &entry, 0, &mut actions);

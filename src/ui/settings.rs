@@ -5,6 +5,52 @@ use crate::keymap::{self, Action, Scope};
 use crate::model::{AudioExport, Project};
 use crate::session::Session;
 
+/// Theme and waveform colouring. These belong to the user, not the project, so they live outside it.
+fn appearance(ui: &mut egui::Ui) {
+    widgets::section_label(ui, "Appearance");
+    let themes = theme::themes();
+    let current = theme::name();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Theme").color(theme::text_dim()));
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("theme").selected_text(&current).show_ui(ui, |ui| {
+            for (name, loaded) in &themes {
+                match loaded {
+                    Ok(_) => {
+                        if ui.selectable_label(*name == current, name).clicked() {
+                            pick = Some(name.clone());
+                        }
+                    }
+                    Err(e) => {
+                        ui.label(RichText::new(format!("{name}: {e}")).color(theme::arm()));
+                    }
+                }
+            }
+        });
+        if let Some(name) = pick {
+            let _ = theme::switch(ui.ctx(), &name);
+        }
+        if ui.small_button("Reload").on_hover_text("Read the theme files again").clicked() {
+            let _ = theme::switch(ui.ctx(), &current);
+        }
+        if ui.small_button("Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
+            && let Some(dir) = crate::platform::config_dir().map(|d| d.join("themes"))
+        {
+            let _ = std::fs::create_dir_all(&dir);
+            crate::platform::open_path(&dir);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Waveforms").color(theme::text_dim()));
+        let now = theme::wave_colors();
+        for colors in theme::WaveColors::ALL {
+            if ui.selectable_label(now == colors, colors.label()).clicked() && now != colors {
+                theme::set_wave_colors(colors);
+            }
+        }
+    });
+}
+
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
     if !session.show_settings {
         return;
@@ -16,6 +62,8 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
         .collapsible(false)
         .default_width(460.0)
         .show(ctx, |ui| {
+            appearance(ui);
+            ui.add_space(8.0);
             let settings = &mut project.settings;
             widgets::section_label(ui, "Browser folders");
             let mut remove = None;
@@ -32,7 +80,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                     if ui.small_button("🗙").on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
-                    let color = if root.is_dir() { theme::TEXT } else { theme::ARM };
+                    let color = if root.is_dir() { theme::text() } else { theme::arm() };
                     ui.add(egui::Label::new(RichText::new(root.display().to_string()).color(color)).truncate());
                 });
             }
@@ -52,7 +100,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
             widgets::section_label(ui, "Preview");
             ui.checkbox(&mut settings.preview_autoplay, "Play files when selected in the browser");
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Preview volume").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Preview volume").color(theme::text_dim()));
                 ui.add(egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1));
             });
             ui.add_space(8.0);
@@ -61,18 +109,18 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
             ui.add_space(8.0);
             widgets::section_label(ui, "Export");
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Audio clips as").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Audio clips as").color(theme::text_dim()));
                 for format in AudioExport::ALL {
                     ui.selectable_value(&mut settings.audio_export, format, format.key().to_uppercase());
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Video quality (CRF)").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Video quality (CRF)").color(theme::text_dim()));
                 ui.add(egui::Slider::new(&mut settings.video_quality, 14..=35))
                     .on_hover_text("Lower is better quality and larger files");
             });
             ui.add_space(4.0);
-            ui.label(RichText::new("Settings above are saved in the project and are part of its history.").color(theme::TEXT_DIM).size(11.0));
+            ui.label(RichText::new("Settings above are saved in the project and are part of its history.").color(theme::text_dim()).size(11.0));
             ui.add_space(8.0);
             widgets::section_label(ui, "Plugin folders (all projects)");
             let mut changed = false;
@@ -82,7 +130,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                     if ui.small_button("🗙").on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
-                    let color = if dir.is_dir() { theme::TEXT } else { theme::ARM };
+                    let color = if dir.is_dir() { theme::text() } else { theme::arm() };
                     ui.add(egui::Label::new(RichText::new(dir.display().to_string()).color(color)).truncate());
                 });
             }
@@ -108,10 +156,10 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                     Err(e) => session.plugin_error = Some(format!("Could not save plugin folders: {e}")),
                 }
             }
-            ui.collapsing(RichText::new("Always searched").size(11.0).color(theme::TEXT_DIM), |ui| {
+            ui.collapsing(RichText::new("Always searched").size(11.0).color(theme::text_dim()), |ui| {
                 for format in [crate::model::PluginFormat::Clap, crate::model::PluginFormat::Vst3, crate::model::PluginFormat::Ofx] {
                     for dir in crate::plugin::scan::search_paths(format) {
-                        ui.label(RichText::new(format!("{}  {}", format.label(), dir.display())).size(11.0).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(format!("{}  {}", format.label(), dir.display())).size(11.0).color(theme::text_dim()));
                     }
                 }
             });
@@ -128,14 +176,14 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                     }
                 });
             });
-            ui.collapsing(RichText::new("All shortcuts").size(11.0).color(theme::TEXT_DIM), |ui| {
+            ui.collapsing(RichText::new("All shortcuts").size(11.0).color(theme::text_dim()), |ui| {
                 egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                     for scope in Scope::ALL {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(scope.label()).size(11.0).strong().color(theme::TEXT));
+                        ui.label(RichText::new(scope.label()).size(11.0).strong().color(theme::text()));
                         egui::Grid::new(("shortcuts", scope)).num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
                             for spec in keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope)) {
-                                ui.label(RichText::new(spec.label).size(11.0).color(theme::TEXT_DIM));
+                                ui.label(RichText::new(spec.label).size(11.0).color(theme::text_dim()));
                                 hints::keycap(ui, spec.action);
                                 ui.end_row();
                             }

@@ -37,7 +37,7 @@ impl Detail {
                 (DetailTab::Automation, "AUTOMATION"),
             ] {
                 let selected = session.detail_tab == tab;
-                let text = RichText::new(label).size(11.0).strong().color(if selected { theme::ACCENT } else { theme::TEXT_DIM });
+                let text = RichText::new(label).size(11.0).strong().color(if selected { theme::accent() } else { theme::text_dim() });
                 if ui.selectable_label(selected, text).clicked() {
                     session.detail_tab = tab;
                 }
@@ -65,7 +65,7 @@ impl Detail {
                 _ => session.selection.track.and_then(|id| project.track(id)).map(|t| t.name.clone()),
             };
             if let Some(text) = context {
-                ui.label(RichText::new(text).color(theme::TEXT));
+                ui.label(RichText::new(text).color(theme::text()));
             }
             if session.detail_tab == DetailTab::Clip {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -75,7 +75,7 @@ impl Detail {
                         (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
                     ] {
                         let on = if whole_track { view == ClipView::Timeline } else { session.clip_view == view };
-                        let text = RichText::new(label).size(11.0).color(if on { theme::ACCENT } else { theme::TEXT_DIM });
+                        let text = RichText::new(label).size(11.0).color(if on { theme::accent() } else { theme::text_dim() });
                         let enabled = !(whole_track && view == ClipView::Clip);
                         let tip = if enabled { tip } else { "Select a clip to edit it on its own" };
                         if ui.add_enabled(enabled, egui::Button::selectable(on, text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() && !on {
@@ -87,7 +87,7 @@ impl Detail {
             }
         });
         let rect = ui.available_rect_before_wrap();
-        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
         ui.add_space(2.0);
 
         let hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap());
@@ -129,7 +129,7 @@ impl Detail {
         }
         let Some(id) = session.selection.detail_clip else {
             ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Click a clip to edit it here").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Click a clip to edit it here").color(theme::text_dim()));
             });
             return;
         };
@@ -142,7 +142,7 @@ impl Detail {
 fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger: &mut Arranger) {
     let Some(track_id) = session.selection.track else {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Select a track to edit its automation").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Select a track to edit its automation").color(theme::text_dim()));
         });
         return;
     };
@@ -223,14 +223,14 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
                 egui::Align2::LEFT_TOP,
                 track.param_label(target),
                 egui::FontId::proportional(10.5),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             axis::draw_playhead(&painter, editor, &view, session.transport.playhead);
         }
         None => {
-            ui.painter_at(editor).text(editor.center(), egui::Align2::CENTER_CENTER, "No automation lanes. Add one, or right-click a knob.", egui::FontId::proportional(12.0), theme::TEXT_DIM);
+            ui.painter_at(editor).text(editor.center(), egui::Align2::CENTER_CENTER, "No automation lanes. Add one, or right-click a knob.", egui::FontId::proportional(12.0), theme::text_dim());
         }
     }
-    ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+    ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
 }
 

@@ -12,7 +12,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let cursor = history.cursor();
     ui.horizontal(|ui| {
         widgets::section_label(ui, "History");
-        ui.label(RichText::new(format!("{} steps", entries.len())).size(10.5).color(theme::TEXT_DIM));
+        ui.label(RichText::new(format!("{} steps", entries.len())).size(10.5).color(theme::text_dim()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_enabled(history.can_redo(), egui::Button::new("Redo").small()).clicked() {
                 session.history_jump = history.redo_target();
@@ -60,11 +60,11 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     }
     let tone = |p: usize| {
         if on_path[p] {
-            theme::ACCENT
+            theme::accent()
         } else if ahead[p] {
-            theme::TEXT_DIM
+            theme::text_dim()
         } else {
-            theme::TEXT_DIM.gamma_multiply(0.45)
+            theme::text_dim().gamma_multiply(0.45)
         }
     };
     let graph_w = lanes.min(8) as f32 * LANE_W + 6.0;
@@ -79,9 +79,9 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                 let painter = ui.painter_at(rect);
                 if row == cursor {
-                    painter.rect_filled(rect, 2.0, theme::ACCENT.gamma_multiply(0.18));
+                    painter.rect_filled(rect, 2.0, theme::accent().gamma_multiply(0.18));
                 } else if response.hovered() {
-                    painter.rect_filled(rect, 2.0, theme::ROW_SELECTED);
+                    painter.rect_filled(rect, 2.0, theme::row_selected());
                 }
                 let mid = rect.center().y;
                 for child in 1..count {
@@ -105,8 +105,8 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                 }
                 let dot = pos2(lane_x(rect.left(), lane[row]), mid);
                 if row == cursor {
-                    painter.circle_filled(dot, 4.5, theme::ACCENT);
-                    painter.circle_stroke(dot, 6.5, Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6)));
+                    painter.circle_filled(dot, 4.5, theme::accent());
+                    painter.circle_stroke(dot, 6.5, Stroke::new(1.0_f32, theme::accent().gamma_multiply(0.6)));
                 } else {
                     painter.circle_filled(dot, 3.0, tone(row));
                 }
@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                         (e.label.clone(), format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60))
                     }
                 };
-                let color = if on_path[row] { theme::TEXT } else if ahead[row] { theme::TEXT_DIM } else { theme::TEXT_DIM.gamma_multiply(0.6) };
+                let color = if on_path[row] { theme::text() } else if ahead[row] { theme::text_dim() } else { theme::text_dim().gamma_multiply(0.6) };
                 let text_left = rect.left() + graph_w + 8.0;
                 let clip = painter.with_clip_rect(egui::Rect::from_min_max(pos2(text_left, rect.top()), pos2(rect.right() - 60.0, rect.bottom())));
                 clip.text(pos2(text_left, mid), Align2::LEFT_CENTER, label, FontId::proportional(12.0), color);

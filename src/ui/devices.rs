@@ -56,15 +56,15 @@ fn extras_editor(ui: &mut Ui, device: &mut Device) -> bool {
     for (slot, extra) in device.extras.iter_mut().enumerate() {
         match extra.mode.as_str() {
             "curves" => {
-                ui.label(RichText::new(&extra.label).size(10.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new(&extra.label).size(10.5).color(theme::text_dim()));
                 changed |= super::curve_editor::show(ui, extra, (id, slot));
             }
             "label" => {
-                ui.label(RichText::new(&extra.text).size(10.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new(&extra.text).size(10.5).color(theme::text_dim()));
             }
             mode => {
                 ui.horizontal(|ui| {
-                    ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(&extra.label).size(10.5).color(theme::TEXT_DIM)).truncate());
+                    ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(&extra.label).size(10.5).color(theme::text_dim())).truncate());
                     let browse = matches!(mode, "file" | "folder");
                     let width = ui.available_width() - if browse { 26.0 } else { 0.0 };
                     let edit = if mode == "multi" { egui::TextEdit::multiline(&mut extra.text).desired_rows(3) } else { egui::TextEdit::singleline(&mut extra.text) };
@@ -89,7 +89,7 @@ fn input_pickers(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
     for (slot, input) in device.inputs.iter_mut().enumerate().filter(|(_, i)| !i.main) {
         ui.horizontal(|ui| {
             let label = if input.mask && !input.label.to_lowercase().contains("mask") { format!("{} (mask)", input.label) } else { input.label.clone() };
-            ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(label).size(10.5).color(theme::TEXT_DIM)).truncate());
+            ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(label).size(10.5).color(theme::text_dim())).truncate());
             let none = if input.optional { "None" } else { "None (required)" };
             let current = input.source.and_then(|s| sources.iter().find(|(t, _)| *t == s)).map_or(none.to_string(), |(_, n)| n.clone());
             egui::ComboBox::from_id_salt(("video_input", id, slot))
@@ -148,8 +148,8 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::BG);
-    painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::GRID_BEAT));
+    painter.rect_filled(rect, 3.0, theme::bg());
+    painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::grid_beat()));
     let points: Vec<egui::Pos2> = (0..=64)
         .map(|i| {
             let t = i as f32 / 64.0 * span;
@@ -162,14 +162,14 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
     painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, color)));
     if let Some(p) = live {
         let gy = y(p.gain);
-        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0_f32, theme::TEXT.gamma_multiply(0.7)));
+        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.7)));
         if p.gain < 0.98 {
-            painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::ARM);
+            painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::arm());
         }
     }
     painter.circle_filled(depth, 4.0, color);
     painter.circle_stroke(bend, 4.0, Stroke::new(1.8_f32, color));
-    painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::TEXT_DIM);
+    painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::text_dim());
 }
 
 pub fn card_params(device: &Device) -> Vec<usize> {
@@ -215,27 +215,27 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), sense);
     let shown = automated.unwrap_or(param.value);
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, theme::PANEL);
+    painter.rect_filled(rect, 2.0, theme::panel());
     match options {
         2 => {
-            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::TEXT);
+            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
             if response.clicked() {
                 param.value = if param.value >= 0.5 { 0.0 } else { 1.0 };
                 response.mark_changed();
             }
             let on = shown >= 0.5;
             let pill = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 12.0));
-            painter.rect_filled(pill, 6.0, if on { accent.gamma_multiply(0.85) } else { theme::GRID_BEAT });
+            painter.rect_filled(pill, 6.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
             let knob = if on { pill.right() - 6.0 } else { pill.left() + 6.0 };
-            painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::TEXT } else { theme::TEXT_DIM });
-            painter.text(pos2(pill.left() - 6.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::TEXT_DIM);
+            painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::text() } else { theme::text_dim() });
+            painter.text(pos2(pill.left() - 6.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::text_dim());
             if response.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
         }
         n if n > 2 => {
-            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::TEXT);
-            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}  ▾", param.format(shown)), FontId::monospace(10.0), if response.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
+            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}  ▾", param.format(shown)), FontId::monospace(10.0), if response.hovered() { theme::text() } else { theme::text_dim() });
             let current = param.denormalize(param.value).round() as usize;
             let labels = param.labels.clone();
             let mut picked = None;
@@ -275,8 +275,8 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
                 2.0,
                 accent.gamma_multiply(if automated.is_some() { 0.35 } else { 0.25 }),
             );
-            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::TEXT);
-            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::TEXT_DIM);
+            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
+            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::text_dim());
         }
     }
     param_menu(response, track, target, session);
@@ -393,7 +393,7 @@ fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Sessi
         });
     }
     if !any {
-        ui.label(RichText::new("Nothing fits here").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Nothing fits here").color(theme::text_dim()));
     }
     ui.separator();
     let rescan = if session.scanning_plugins { "Scanning plugins…" } else { "Rescan Plugins" };
@@ -464,7 +464,7 @@ fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f
 
 fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
     let painter = ui.painter();
-    painter.rect(rect, 4.0, theme::PANEL_DARK, Stroke::new(1.0_f32, theme::SEPARATOR), egui::StrokeKind::Inside);
+    painter.rect(rect, 4.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
     painter.line_segment([pos2(rect.left() + 2.0, rect.top() + 1.0), pos2(rect.right() - 2.0, rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
 }
 
@@ -477,7 +477,7 @@ fn inner(ui: &mut Ui, rect: Rect) -> Ui {
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost) {
     let Some(track_id) = session.selection.track else {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Select a track to see its device chain").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Select a track to see its device chain").color(theme::text_dim()));
         });
         return;
     };
@@ -502,11 +502,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         Item::Track => {
                             card_frame(ui, rect, track.color);
                             let mut ui = inner(ui, rect);
-                            ui.label(RichText::new(&track.name).strong().color(theme::TEXT));
+                            ui.label(RichText::new(&track.name).strong().color(theme::text()));
                             widgets::section_label(&mut ui, "Track");
                             ui.horizontal(|ui| {
-                                param_knob(ui, track, ParamTarget::Volume, theme::ACCENT, session);
-                                param_knob(ui, track, ParamTarget::Pan, theme::ACCENT, session);
+                                param_knob(ui, track, ParamTarget::Volume, theme::accent(), session);
+                                param_knob(ui, track, ParamTarget::Pan, theme::accent(), session);
                             });
                         }
                         Item::Gap(None) => {}
@@ -521,7 +521,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 Some(from) => {
                                     let valid = from != slot && from + 1 != slot && from < track.devices.len() && fits(&track.devices, slot, track.devices[from].kind, Some(from));
                                     if valid {
-                                        plus(if hot { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.6) });
+                                        plus(if hot { theme::accent() } else { theme::accent().gamma_multiply(0.6) });
                                         if response.dnd_release_payload::<DeviceDrag>().is_some() {
                                             action = Some(Action::Move(from, slot));
                                         }
@@ -552,7 +552,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 (d.id, d.kind, d.name.clone(), card_params(d), d.plugin.as_ref().map(|p| p.format))
                             };
                             let accent = kind_color(kind);
-                            card_frame(ui, rect, if dragging == Some(index) { theme::SELECT } else { accent });
+                            card_frame(ui, rect, if dragging == Some(index) { theme::select() } else { accent });
                             let mut ui = inner(ui, rect);
                             ui.horizontal(|ui| {
                                 let mut enabled = track.devices[index].enabled;
@@ -563,7 +563,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         action = Some(Action::Remove(id));
                                     }
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                        let color = if enabled { theme::TEXT } else { theme::TEXT_DIM };
+                                        let color = if enabled { theme::text() } else { theme::text_dim() };
                                         let handle = ui.dnd_drag_source(egui::Id::new(("device_drag", id)), DeviceDrag(index), |ui| {
                                             ui.add(egui::Label::new(RichText::new(&name).strong().color(color)).truncate().selectable(false));
                                         });
@@ -592,7 +592,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     });
                                     if kind == DeviceKind::VideoFx {
                                         if track.devices[index].generator() {
-                                            ui.label(RichText::new("Generator: draws its own picture where the track has no clip").size(10.5).color(theme::TEXT_DIM));
+                                            ui.label(RichText::new("Generator: draws its own picture where the track has no clip").size(10.5).color(theme::text_dim()));
                                         }
                                         input_pickers(&mut ui, &mut track.devices[index], &sources);
                                         if extras_editor(&mut ui, &mut track.devices[index]) {
@@ -606,11 +606,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     if !installed && !session.scanning_plugins {
                                         ui.label(
                                             RichText::new("Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan.")
-                                                .color(theme::ARM)
+                                                .color(theme::arm())
                                                 .size(11.0),
                                         );
                                     } else if let Some(error) = plugins.errors.get(&id) {
-                                        ui.label(RichText::new(error).color(theme::ARM).size(11.0));
+                                        ui.label(RichText::new(error).color(theme::arm()).size(11.0));
                                     }
                                     plugin_body(&mut ui, track, index, accent, session);
                                 }

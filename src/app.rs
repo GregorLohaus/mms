@@ -62,7 +62,7 @@ fn new_project() -> Project {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
         crate::keymap::load();
-        theme::apply(&cc.egui_ctx);
+        theme::load(&cc.egui_ctx);
         let waker: crate::plugin::Waker = {
             let ctx = cc.egui_ctx.clone();
             std::sync::Arc::new(move || ctx.request_repaint())
@@ -257,7 +257,7 @@ impl App {
             egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(RichText::new(format!("Save changes to \"{name}\"?")).strong().size(14.0));
-                ui.label(RichText::new("Your changes will be lost if you don't save them.").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Your changes will be lost if you don't save them.").color(theme::text_dim()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
@@ -284,7 +284,7 @@ impl App {
         if let Some(error) = self.file_error.clone() {
             egui::Modal::new(egui::Id::new("file_error")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new(error).color(theme::ARM));
+                ui.label(RichText::new(error).color(theme::arm()));
                 ui.add_space(8.0);
                 if ui.button("OK").clicked() {
                     self.file_error = None;
@@ -880,7 +880,7 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("transport")
             .exact_height(36.0)
-            .frame(Frame::new().fill(theme::HEADER).inner_margin(Margin::symmetric(10, 4)))
+            .frame(Frame::new().fill(theme::header()).inner_margin(Margin::symmetric(10, 4)))
             .show(ctx, |ui| transport::show(ui, project, session, history, audio));
 
         if crate::keymap::hints() {
@@ -902,7 +902,7 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_width(230.0)
                 .width_range(180.0..=360.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(10)))
+                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::same(10)))
                 .show(ctx, |ui| inspector::show(ui, project, session));
         }
 
@@ -915,7 +915,7 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_width(380.0)
                 .width_range(220.0..=900.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(10)))
+                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::same(10)))
                 .show(ctx, |ui| {
                     crate::ui::widgets::section_label(ui, "Preview");
                     crate::ui::preview::panel(ui, project, session, video);
@@ -938,12 +938,12 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_height(320.0)
                 .height_range(140.0..=800.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 0, right: 0, top: 7, bottom: 4 }))
+                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 0, right: 0, top: 7, bottom: 4 }))
                 .show(ctx, |ui| detail.show(ui, project, session, arranger, &mut audio.plugins, video));
         }
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin {
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin {
                 left: if session.show_inspector { 7 } else { 0 },
                 right: if session.show_utilities { 7 } else { 0 },
                 top: 0,

@@ -15,7 +15,7 @@ pub fn show(
     audio: &AudioEngine,
 ) {
     ui.horizontal_centered(|ui| {
-        ui.label(RichText::new("mms").strong().size(15.0).color(theme::ACCENT));
+        ui.label(RichText::new("mms").strong().size(15.0).color(theme::accent()));
         ui.menu_button("File", |ui| {
             for (action, label, shortcut) in [
                 (FileAction::New, "New Project", Action::New),
@@ -67,14 +67,14 @@ pub fn show(
         }
         let play = if t.playing { "⏸" } else { "▶" };
         if ui
-            .add(egui::Button::new(RichText::new(play).color(if t.playing { theme::ACCENT } else { theme::TEXT })))
+            .add(egui::Button::new(RichText::new(play).color(if t.playing { theme::accent() } else { theme::text() })))
             .on_hover_text(keymap::label(Action::Play))
             .clicked()
         {
             t.toggle_from_cue(from_cue);
         }
         let pulse = t.counting && (ui.input(|i| i.time) * 4.0).fract() < 0.5;
-        let record_color = if t.recording && !pulse { theme::ARM } else if t.recording { theme::ARM.gamma_multiply(0.4) } else { theme::TEXT_DIM };
+        let record_color = if t.recording && !pulse { theme::arm() } else if t.recording { theme::arm().gamma_multiply(0.4) } else { theme::text_dim() };
         if ui
             .add(egui::Button::new(RichText::new("⏺").color(record_color)).selected(t.recording))
             .on_hover_text(format!("Record MIDI into the selected track ({})", keymap::text(Action::Record)))
@@ -91,11 +91,11 @@ pub fn show(
         let mode = if project.settings.comping { "Comp" } else { "Overdub" };
         ui.menu_button(RichText::new(mode).size(11.0), |ui| {
             let settings = &mut project.settings;
-            ui.label(RichText::new("Loop recording").size(11.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Loop recording").size(11.0).color(theme::text_dim()));
             ui.radio_value(&mut settings.comping, true, "Comp: one take per loop pass");
             ui.radio_value(&mut settings.comping, false, "Overdub: merge passes into the clip");
             ui.separator();
-            ui.label(RichText::new("Count-in").size(11.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Count-in").size(11.0).color(theme::text_dim()));
             ui.horizontal(|ui| {
                 for (bars, label) in [(0, "Off"), (1, "1 bar"), (2, "2 bars")] {
                     ui.selectable_value(&mut settings.count_in, bars, label);
@@ -110,7 +110,7 @@ pub fn show(
         if session.midi_activity.1.is_some_and(|at| at.elapsed().as_secs_f32() < 0.3) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
-        ui.label(RichText::new("MIDI").size(10.0).color(if lit { theme::LIVE } else { theme::TEXT_DIM.gamma_multiply(0.6) }))
+        ui.label(RichText::new("MIDI").size(10.0).color(if lit { theme::live() } else { theme::text_dim().gamma_multiply(0.6) }))
             .on_hover_text("MIDI input activity");
         ui.separator();
 
@@ -119,13 +119,13 @@ pub fn show(
             RichText::new(project.bars().format_position(t.playhead))
                 .monospace()
                 .size(14.0)
-                .color(theme::TEXT),
+                .color(theme::text()),
         );
         ui.label(
             RichText::new(axis::format_time(project.beats_to_seconds(t.playhead)))
                 .monospace()
                 .size(12.0)
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         ui.separator();
 
@@ -143,12 +143,12 @@ pub fn show(
             session.action_label = Some("Edit Section".into());
         }
         if sectioned {
-            ui.label(RichText::new("§").size(11.0).color(theme::ACCENT))
+            ui.label(RichText::new("§").size(11.0).color(theme::accent()))
                 .on_hover_text("Time signature, swing and scale show the section at the playhead");
         }
         ui.separator();
 
-        ui.label(RichText::new("Grid").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Grid").color(theme::text_dim()));
         egui::ComboBox::from_id_salt("snap")
             .selected_text(session.snap.label())
             .width(64.0)
@@ -178,7 +178,7 @@ pub fn show(
             ui.toggle_value(&mut session.show_inspector, "Inspector");
             if let Some((message, at)) = &session.status {
                 if at.elapsed().as_secs_f32() < 5.0 {
-                    ui.add(egui::Label::new(RichText::new(message).size(11.0).color(theme::TEXT_DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(message).size(11.0).color(theme::text_dim())).truncate());
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 } else {
                     session.status = None;
@@ -187,10 +187,10 @@ pub fn show(
             ui.separator();
             let (dot, text) = match &audio.status {
                 Some(status) => (
-                    if audio.error.is_some() || audio.xruns() > 0 { theme::MUTE } else { theme::LIVE },
+                    if audio.error.is_some() || audio.xruns() > 0 { theme::mute() } else { theme::live() },
                     format!("{} · {} kHz · {:.0}%", status.host, status.sample_rate as f32 / 1000.0, audio.load() * 100.0),
                 ),
-                None => (theme::ARM, "No audio".to_string()),
+                None => (theme::arm(), "No audio".to_string()),
             };
             let label = RichText::new(format!("⏺ {text}")).size(11.0).color(dot);
             if ui

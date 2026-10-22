@@ -18,7 +18,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             .copied()
             .filter(|_| session.selection.clips.len() == 1)
             .or(session.selection.detail_clip);
-        let track_color = clip_id.and_then(|id| project.clip_track(id)).map_or(theme::ACCENT, |t| t.color);
+        let track_color = clip_id.and_then(|id| project.clip_track(id)).map_or(theme::accent(), |t| t.color);
         if session.selection.clips.len() > 1 {
             widgets::section_label(ui, "Selection");
             ui.label(format!("{} clips selected", session.selection.clips.len()));
@@ -36,30 +36,30 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(ui.available_width()));
             });
             egui::Grid::new("clip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.label(RichText::new("Start").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Start").color(theme::text_dim()));
                 ui.add(egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| bars.format_position(v).trim().to_string()));
                 ui.end_row();
-                ui.label(RichText::new("Length").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Length").color(theme::text_dim()));
                 ui.add(egui::DragValue::new(&mut clip.length).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb)));
                 ui.end_row();
-                ui.label(RichText::new("Offset").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Offset").color(theme::text_dim()));
                 ui.add(egui::DragValue::new(&mut clip.offset).speed(0.05).fixed_decimals(2));
                 ui.end_row();
-                ui.label(RichText::new("Muted").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Muted").color(theme::text_dim()));
                 ui.checkbox(&mut clip.muted, "");
                 ui.end_row();
-                ui.label(RichText::new("Loop").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Loop").color(theme::text_dim()));
                 let mut looped = clip.loop_region.is_some();
                 if ui.checkbox(&mut looped, "").changed() {
                     clip.loop_region = looped.then_some((clip.offset, clip.offset + clip.length));
                 }
                 ui.end_row();
                 if let Some((a, b)) = &mut clip.loop_region {
-                    ui.label(RichText::new("Loop start").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Loop start").color(theme::text_dim()));
                     let hi = *b - 1.0 / 32.0;
                     ui.add(egui::DragValue::new(a).range(f64::MIN..=hi).speed(0.05).fixed_decimals(2));
                     ui.end_row();
-                    ui.label(RichText::new("Loop length").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Loop length").color(theme::text_dim()));
                     let mut len = *b - *a;
                     if ui.add(egui::DragValue::new(&mut len).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb))).changed() {
                         *b = *a + len;
@@ -68,12 +68,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 }
                 match &clip.content {
                     ClipContent::Midi(m) => {
-                        ui.label(RichText::new("Notes").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Notes").color(theme::text_dim()));
                         ui.label(m.notes.len().to_string());
                         ui.end_row();
                     }
                     ClipContent::Audio(m) | ClipContent::Video(m) => {
-                        ui.label(RichText::new("Source").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Source").color(theme::text_dim()));
                         let name = m
                             .path
                             .as_ref()
@@ -95,16 +95,16 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 ui.add(egui::TextEdit::singleline(&mut track.name).desired_width(ui.available_width()));
             });
             egui::Grid::new("track_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.label(RichText::new("Height").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Height").color(theme::text_dim()));
                 ui.add(egui::Slider::new(&mut track.height, 32.0..=200.0).show_value(false));
                 ui.end_row();
-                ui.label(RichText::new("Clips").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Clips").color(theme::text_dim()));
                 ui.label(track.clips.len().to_string());
                 ui.end_row();
-                ui.label(RichText::new("Devices").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Devices").color(theme::text_dim()));
                 ui.label(track.devices.len().to_string());
                 ui.end_row();
-                ui.label(RichText::new("Lanes").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Lanes").color(theme::text_dim()));
                 ui.label(track.automation.len().to_string());
                 ui.end_row();
             });
@@ -118,13 +118,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
 
         widgets::section_label(ui, "Project");
         egui::Grid::new("project_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            ui.label(RichText::new("Length").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Length").color(theme::text_dim()));
             ui.label(axis::format_length(project.end_beat(), bpb));
             ui.end_row();
-            ui.label(RichText::new("Duration").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Duration").color(theme::text_dim()));
             ui.label(axis::format_time(project.beats_to_seconds(project.end_beat())));
             ui.end_row();
-            ui.label(RichText::new("Loop").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Loop").color(theme::text_dim()));
             ui.label(format!(
                 "{} – {}",
                 bars.format_position(project.loop_range.0).trim(),

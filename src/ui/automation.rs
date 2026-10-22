@@ -216,7 +216,7 @@ pub fn lane_editor(
     if let Some(index) = ui.data(|d| d.get_temp::<usize>(menu_key)).filter(|i| *i < lane.points.len()) {
         egui::Popup::context_menu(&response).show(|ui| {
             if index > 0 {
-                ui.label(egui::RichText::new("From previous point").size(10.0).color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("From previous point").size(10.0).color(theme::text_dim()));
                 for shape in AutomationShape::ALL {
                     if ui.selectable_label(lane.points[index].shape == shape, shape.label()).clicked() {
                         lane.points[index].shape = shape;
@@ -245,12 +245,12 @@ pub fn lane_editor(
         response.mark_changed();
     }
 
-    painter.rect_filled(rect, 0.0, theme::LANE);
+    painter.rect_filled(rect, 0.0, theme::lane());
     super::axis::draw_grid(&painter, rect, axis, bars);
     let mid = value_y(rect, param.default);
     painter.line_segment(
         [pos2(rect.left(), mid), pos2(rect.right(), mid)],
-        Stroke::new(1.0_f32, theme::GRID_SUB),
+        Stroke::new(1.0_f32, theme::grid_sub()),
     );
 
     let line_color = color.gamma_multiply(0.9);
@@ -258,7 +258,7 @@ pub fn lane_editor(
         let y = value_y(rect, param.value);
         painter.line_segment(
             [pos2(rect.left(), y), pos2(rect.right(), y)],
-            Stroke::new(1.0_f32, theme::TEXT_DIM),
+            Stroke::new(1.0_f32, theme::text_dim()),
         );
     } else {
         let active = match drag {
@@ -297,14 +297,14 @@ pub fn lane_editor(
         if let Some(index) = active {
             let mut seg = Vec::new();
             sample(rect, axis, lane, index, &mut seg);
-            painter.add(Shape::line(seg, Stroke::new(2.0_f32, theme::TEXT)));
+            painter.add(Shape::line(seg, Stroke::new(2.0_f32, theme::text())));
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
             let p = lane.points[index];
             if p.shape.periodic()
                 && let Some(pos) = pointer
             {
                 let text = format!("{} × {}", p.cycles(), p.shape.label());
-                painter.text(pos + egui::vec2(10.0, -6.0), Align2::LEFT_BOTTOM, text, FontId::proportional(10.5), theme::TEXT);
+                painter.text(pos + egui::vec2(10.0, -6.0), Align2::LEFT_BOTTOM, text, FontId::proportional(10.5), theme::text());
             }
         }
 
@@ -318,9 +318,9 @@ pub fn lane_editor(
                     let anchor = point_pos(rect, axis, &lane.points[index - 1 + which]);
                     let at = handle_pos(rect, axis, lane, index, which);
                     let hot = hot_handle == Some((index, which));
-                    painter.line_segment([anchor, at], Stroke::new(1.0_f32, theme::TEXT_DIM.gamma_multiply(0.6)));
+                    painter.line_segment([anchor, at], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.6)));
                     let size = if hot { 4.5 } else { 3.0 };
-                    painter.rect_filled(Rect::from_center_size(at, egui::vec2(size, size) * 2.0), 1.0, if hot { theme::TEXT } else { theme::LANE });
+                    painter.rect_filled(Rect::from_center_size(at, egui::vec2(size, size) * 2.0), 1.0, if hot { theme::text() } else { theme::lane() });
                     painter.rect_stroke(Rect::from_center_size(at, egui::vec2(size, size) * 2.0), 1.0, Stroke::new(1.0_f32, line_color), egui::StrokeKind::Inside);
                 }
             }
@@ -333,17 +333,17 @@ pub fn lane_editor(
         for (i, p) in lane.points.iter().enumerate() {
             let pos = point_pos(rect, axis, p);
             if hovered == Some(i) {
-                painter.circle_filled(pos, 5.0, theme::TEXT);
+                painter.circle_filled(pos, 5.0, theme::text());
                 painter.text(
                     pos + egui::vec2(8.0, -8.0),
                     Align2::LEFT_BOTTOM,
                     param.format(p.value),
                     FontId::proportional(10.5),
-                    theme::TEXT,
+                    theme::text(),
                 );
             } else {
                 painter.circle_filled(pos, 3.5, line_color);
-                painter.circle_stroke(pos, 3.5, Stroke::new(1.0_f32, theme::LANE));
+                painter.circle_stroke(pos, 3.5, Stroke::new(1.0_f32, theme::lane()));
             }
         }
         if hovered.is_some() && !response.dragged() {

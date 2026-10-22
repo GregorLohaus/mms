@@ -353,7 +353,7 @@ impl PianoRoll {
     }
 
     pub(super) fn paint_rows(&self, painter: &egui::Painter, grid: Rect, meters: &[crate::model::Section], origin: f64) {
-        painter.rect_filled(grid, 0.0, theme::BG);
+        painter.rect_filled(grid, 0.0, theme::bg());
         let lo_pitch = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
         let hi_pitch = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
         let (view_a, view_b) = self.axis.visible(grid);
@@ -367,25 +367,25 @@ impl PianoRoll {
             for pitch in lo_pitch..=hi_pitch {
                 let y = self.pitch_y(grid, pitch);
                 let fill = match m.scale {
-                    Some(s) if s.is_root(pitch) => theme::SCALE_ROOT,
-                    Some(s) if s.contains(pitch) => theme::SCALE_ROW,
-                    Some(_) => theme::SCALE_OUT,
-                    None if is_black(pitch) => theme::ROW_ALT,
-                    None => theme::ROW,
+                    Some(s) if s.is_root(pitch) => theme::scale_root(),
+                    Some(s) if s.contains(pitch) => theme::scale_row(),
+                    Some(_) => theme::scale_out(),
+                    None if is_black(pitch) => theme::row_alt(),
+                    None => theme::row(),
                 };
                 painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, y..=y + self.note_h), 0.0, fill);
             }
             if i > 0 && m.scale != meters[i - 1].scale && x0 > grid.left() {
-                painter.line_segment([pos2(x0, grid.top()), pos2(x0, grid.bottom())], Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)));
+                painter.line_segment([pos2(x0, grid.top()), pos2(x0, grid.bottom())], Stroke::new(1.0_f32, theme::accent().gamma_multiply(0.5)));
             }
         }
         for pitch in lo_pitch..=hi_pitch {
             let y = self.pitch_y(grid, pitch);
             let row = Rect::from_min_size(pos2(grid.left(), y), vec2(grid.width(), self.note_h));
             if pitch % 12 == 0 {
-                painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, theme::GRID_BAR));
+                painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, theme::grid_bar()));
             } else if pitch % 12 == 5 {
-                painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, theme::GRID_SUB));
+                painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, theme::grid_sub()));
             }
         }
     }
@@ -410,7 +410,7 @@ impl PianoRoll {
             painter.rect_stroke(
                 r,
                 2.0,
-                Stroke::new(1.0_f32, if selected { theme::SELECT } else { Color32::from_black_alpha(140) }),
+                Stroke::new(1.0_f32, if selected { theme::select() } else { Color32::from_black_alpha(140) }),
                 StrokeKind::Inside,
             );
             if r.width() > 28.0 && self.note_h >= 10.0 {
@@ -439,16 +439,16 @@ impl PianoRoll {
             && let Some(pos) = pointer
         {
             let area = Rect::from_two_pos(*origin, pos);
-            painter.rect_filled(area, 0.0, theme::SELECT.gamma_multiply(0.06));
-            painter.rect_stroke(area, 0.0, Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
+            painter.rect_filled(area, 0.0, theme::select().gamma_multiply(0.06));
+            painter.rect_stroke(area, 0.0, Stroke::new(1.0_f32, theme::select().gamma_multiply(0.5)), StrokeKind::Inside);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn takes_panel(&mut self, ui: &mut Ui, rect: Rect, midi: &mut MidiData, color: Color32, snap: crate::session::Snap, bypass: bool, range: (f64, f64), axis: &TimeAxis) -> bool {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
-        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.rect_filled(rect, 0.0, theme::panel_dark());
+        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
         let count = midi.takes.len();
         let row_h = ((rect.height() - 2.0) / count as f32).min(TAKE_H);
         let lanes = Rect::from_min_max(pos2(rect.left() + KEY_W, rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0 + row_h * count as f32));
@@ -478,7 +478,7 @@ impl PianoRoll {
                     continue;
                 }
                 let y = lane.bottom() - 3.0 - (n.pitch - lo) as f32 / span * (lane.height() - 6.0);
-                painter.line_segment([pos2(x0.max(lane.left()), y), pos2(x1.min(lane.right()), y)], Stroke::new(2.0_f32, theme::TEXT_DIM.gamma_multiply(0.7)));
+                painter.line_segment([pos2(x0.max(lane.left()), y), pos2(x1.min(lane.right()), y)], Stroke::new(2.0_f32, theme::text_dim().gamma_multiply(0.7)));
                 for &(a, b) in &segments {
                     let (from, to) = (n.start.max(a), n.end().min(b));
                     if to > from {
@@ -489,13 +489,13 @@ impl PianoRoll {
             }
             let label = Rect::from_min_max(r.min, pos2(lanes.left(), r.bottom()));
             let used = !segments.is_empty();
-            painter.rect_filled(label, 0.0, if used { color.gamma_multiply(0.22) } else { theme::PANEL });
+            painter.rect_filled(label, 0.0, if used { color.gamma_multiply(0.22) } else { theme::panel() });
             painter.text(
                 pos2(label.left() + 6.0, label.center().y),
                 Align2::LEFT_CENTER,
                 format!("Take {}", i + 1),
                 FontId::proportional(10.0),
-                if used { theme::TEXT } else { theme::TEXT_DIM },
+                if used { theme::text() } else { theme::text_dim() },
             );
             if ui.interact(label, ui.id().with(("take_label", take.id)), Sense::click()).on_hover_text("Use this whole take").clicked() {
                 action = Some((take.id, range.0, range.1));
@@ -521,8 +521,8 @@ impl PianoRoll {
             if let Some(i) = midi.takes.iter().position(|t| t.id == take) {
                 let r = row(i);
                 let preview = Rect::from_min_max(pos2(axis.x(a), r.top()), pos2(axis.x(b), r.bottom()));
-                painter.rect_filled(preview, 2.0, theme::SELECT.gamma_multiply(0.15));
-                painter.rect_stroke(preview, 2.0, Stroke::new(1.0_f32, theme::SELECT), StrokeKind::Inside);
+                painter.rect_filled(preview, 2.0, theme::select().gamma_multiply(0.15));
+                painter.rect_stroke(preview, 2.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
             }
             if response.drag_stopped() {
                 self.swipe = None;
@@ -560,7 +560,7 @@ impl PianoRoll {
 
     pub(super) fn keyboard(&self, ui: &mut Ui, rect: Rect, grid: Rect, scale: Option<crate::model::Scale>) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::PANEL);
+        painter.rect_filled(rect, 0.0, theme::panel());
         let lo = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
         let hi = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
         for pitch in lo..=hi {
@@ -575,9 +575,9 @@ impl PianoRoll {
                 && s.contains(pitch)
             {
                 let mark = Rect::from_min_max(pos2(rect.right() - 5.0, r.top() + 1.0), pos2(rect.right() - 1.0, r.bottom() - 1.0));
-                painter.rect_filled(mark, 0.0, if s.is_root(pitch) { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.7) });
+                painter.rect_filled(mark, 0.0, if s.is_root(pitch) { theme::accent() } else { theme::accent().gamma_multiply(0.7) });
                 if s.is_root(pitch) && pitch % 12 != 0 && self.note_h >= 8.0 {
-                    painter.text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, note_name(pitch), FontId::proportional(9.5), theme::ACCENT);
+                    painter.text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, note_name(pitch), FontId::proportional(9.5), theme::accent());
                 }
             }
             if pitch % 12 == 0 {
@@ -591,7 +591,7 @@ impl PianoRoll {
                 );
             }
         }
-        painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
     }
 
     pub(super) fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32) {
@@ -611,15 +611,15 @@ impl PianoRoll {
             }
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
-        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.rect_filled(rect, 0.0, theme::panel_dark());
+        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
         for (i, n) in notes.iter().enumerate() {
             let x = self.axis.x(n.start);
             if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
                 continue;
             }
             let top = rect.bottom() - 3.0 - n.velocity * (rect.height() - 6.0);
-            let c = if self.selected.contains(&i) { theme::SELECT } else { color_of(i) };
+            let c = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
             painter.line_segment([pos2(x + 1.5, rect.bottom()), pos2(x + 1.5, top)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
             painter.circle_filled(pos2(x + 1.5, top), 3.0, c);
         }

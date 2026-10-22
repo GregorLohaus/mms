@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use super::devices::{duck_graph, sidechain_picker};
 use super::synth_editor::{knob, panel};
@@ -9,9 +9,6 @@ use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 190.0;
-const KEY: Color32 = Color32::from_rgb(204, 102, 102);
-const INPUT: Color32 = Color32::from_rgb(136, 141, 149);
-const OUTPUT: Color32 = Color32::from_rgb(129, 162, 190);
 
 fn db(level: f32) -> f32 {
     if level <= 1e-6 {
@@ -62,15 +59,15 @@ impl Clock {
 fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<Probe>>, seen: u64, playing: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, SCOPE_H), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, theme::BG);
+    painter.rect_filled(rect, 4.0, theme::bg());
     let inner = rect.shrink2(vec2(8.0, 8.0));
     let lane = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max);
     let plot = Rect::from_min_max(inner.min, pos2(inner.right(), lane.top() - 8.0));
     let mid = plot.center().y;
-    painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::GRID_SUB));
-    painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::SEPARATOR));
+    painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
+    painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
     let Some(history) = history.filter(|h| !h.is_empty()) else {
-        painter.text(plot.center(), Align2::CENTER_CENTER, "Play the song to see the sidechain and the ducked result", FontId::proportional(12.0), theme::TEXT_DIM);
+        painter.text(plot.center(), Align2::CENTER_CENTER, "Play the song to see the sidechain and the ducked result", FontId::proportional(12.0), theme::text_dim());
         return;
     };
     let id = ui.id().with(("duck_scope", device));
@@ -110,16 +107,16 @@ fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<P
     let bars = |f: &dyn Fn(&Probe) -> [f32; 2]| buckets.iter().map(|b| b.as_ref().map_or(super::waveform::GAP, f)).collect::<Vec<_>>();
     let band = |r: Rect| Rect::from_min_max(pos2(r.left() - shift, r.top()), pos2(r.left() - shift + (columns + 1) as f32 * px, r.bottom()));
     let clipped = painter.with_clip_rect(plot);
-    super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.input), lin(p.input)]), INPUT.gamma_multiply(0.7));
-    super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.output), lin(p.output)]), OUTPUT.gamma_multiply(0.9));
-    super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * db(p.key)]), KEY.gamma_multiply(0.8));
+    super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
+    super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
+    super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
     let gain: Vec<_> = buckets
         .iter()
         .enumerate()
         .filter_map(|(c, b)| b.map(|p| pos2(plot.left() - shift + (c as f32 + 0.5) * px, plot.top() + (1.0 - p.gain) * plot.height())))
         .collect();
-    clipped.add(egui::Shape::line(gain, Stroke::new(1.6_f32, theme::TEXT)));
-    painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::PLAYHEAD.gamma_multiply(0.5)));
+    clipped.add(egui::Shape::line(gain, Stroke::new(1.6_f32, theme::text())));
+    painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
     if playing {
         ui.ctx().request_repaint();
     }
@@ -130,20 +127,20 @@ fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<P
         Align2::RIGHT_TOP,
         if reduction > -0.05 { "0.0 dB".to_string() } else { format!("{reduction:.1} dB") },
         FontId::monospace(11.0),
-        if latest.gain < 0.98 { theme::TEXT } else { theme::TEXT_DIM },
+        if latest.gain < 0.98 { theme::text() } else { theme::text_dim() },
     );
-    painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, "SIDECHAIN", FontId::proportional(9.0), KEY.gamma_multiply(0.8));
+    painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, "SIDECHAIN", FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
 }
 
 fn legend(ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        for (color, label) in [(KEY, "Sidechain"), (INPUT, "Input"), (OUTPUT, "Output"), (theme::TEXT, "Gain")] {
+        for (color, label) in [(theme::arm(), "Sidechain"), (theme::text_dim(), "Input"), (theme::solo(), "Output"), (theme::text(), "Gain")] {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(10.0, 4.0)), 1.0, color);
-                ui.label(RichText::new(label).size(10.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new(label).size(10.5).color(theme::text_dim()));
             });
         }
     });
@@ -151,10 +148,10 @@ fn legend(ui: &mut Ui) {
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sources: &[(Uid, String)]) {
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-    let color = OUTPUT;
+    let color = theme::solo();
     panel(ui, WIDTH, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("SIDECHAIN").strong().size(12.0).color(theme::TEXT));
+            ui.label(RichText::new("SIDECHAIN").strong().size(12.0).color(theme::text()));
             if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
                 sidechain_picker(ui, d, sources);
             }
@@ -166,7 +163,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(300.0);
-                ui.label(RichText::new("Drag the dot for depth, the ring for the curve").size(10.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Drag the dot for depth, the ring for the curve").size(10.5).color(theme::text_dim()));
                 let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
                 duck_graph(ui, track, device, color, live, 92.0);
             });

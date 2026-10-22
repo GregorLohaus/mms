@@ -10,11 +10,11 @@ pub const STRIP_H: f32 = 16.0;
 pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
     let before = *scale;
     let text = scale.map_or("No Scale".to_string(), |s| s.label());
-    let color = if scale.is_some() { theme::TEXT } else { theme::TEXT_DIM };
+    let color = if scale.is_some() { theme::text() } else { theme::text_dim() };
     ui.menu_button(RichText::new(text).size(11.0).color(color), |ui| {
         ui.set_min_width(180.0);
         let root = scale.map_or(0, |s| s.root);
-        ui.label(RichText::new("Key").size(10.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Key").size(10.0).color(theme::text_dim()));
         egui::Grid::new("scale_roots").spacing(egui::vec2(2.0, 2.0)).show(ui, |ui| {
             for (i, name) in NOTE_NAMES.iter().enumerate() {
                 let selected = scale.is_some_and(|s| s.root as usize == i);
@@ -94,7 +94,7 @@ impl Strip {
         let response = ui.interact(rect, ui.id().with("sections"), Sense::click_and_drag());
         let meters = project.meters();
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
+        painter.rect_filled(rect, 0.0, theme::panel_dark());
         let (view_a, view_b) = axis.visible(rect);
         for (i, m) in meters.iter().enumerate() {
             let end = meters.get(i + 1).map_or(view_b, |n| n.start);
@@ -109,13 +109,13 @@ impl Strip {
             }
             if m.start > 0.0 {
                 let x = axis.x(m.start).round() + 0.5;
-                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::ACCENT));
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::accent()));
             }
             let label_x = x0.max(rect.left()) + 5.0;
             let clip = ui.painter_at(Rect::from_x_y_ranges(label_x..=(x1 - 3.0).max(label_x), rect.y_range()));
-            clip.text(pos2(label_x, rect.center().y), Align2::LEFT_CENTER, describe(m), FontId::proportional(10.0), theme::TEXT_DIM);
+            clip.text(pos2(label_x, rect.center().y), Align2::LEFT_CENTER, describe(m), FontId::proportional(10.0), theme::text_dim());
         }
-        painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
 
         let marker_at = |x: f32| meters.iter().skip(1).find(|m| (axis.x(m.start) - x).abs() <= 5.0).map(|m| m.start);
         if let Some(pos) = response.hover_pos()
@@ -169,7 +169,7 @@ impl Strip {
             .show(|ui| {
             let bars = project.bars();
             let label = if start > 0.0 { format!("From bar {}", bars.format_bar(start)) } else { "Song start".to_string() };
-            ui.label(RichText::new(label).size(10.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(label).size(10.0).color(theme::text_dim()));
             ui.horizontal(|ui| {
                 if edit_at(ui, project, start) {
                     session.action_label = Some("Edit Section".into());

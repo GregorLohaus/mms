@@ -353,7 +353,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
     let edge = rect.left() + 0.5;
     painter.line_segment([pos2(edge, rect.top()), pos2(edge, rect.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
     if selected {
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::SELECT), StrokeKind::Inside);
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
     }
 }
 
@@ -494,20 +494,20 @@ impl Arranger {
         self.map(ui, map, map_corner, content, project, session);
 
         let painter = ui.painter_at(corner);
-        painter.rect_filled(corner, 0.0, theme::HEADER);
-        painter.line_segment([corner.left_bottom(), corner.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.rect_filled(corner, 0.0, theme::header());
+        painter.line_segment([corner.left_bottom(), corner.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
         let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(corner.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         if corner_ui.button("+ Track").clicked() {
             let n = project.tracks.len() + 1;
             let id = project.add_track(format!("Track {n}"));
             session.selection.track = Some(id);
         }
-        corner_ui.label(egui::RichText::new(format!("{} tracks", project.tracks.len())).color(theme::TEXT_DIM).size(10.5));
+        corner_ui.label(egui::RichText::new(format!("{} tracks", project.tracks.len())).color(theme::text_dim()).size(10.5));
 
         let painter = ui.painter_at(content.union(ruler));
         axis::draw_playhead(&painter, content, &self.axis, session.transport.playhead);
         axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead);
-        painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0_f32, theme::separator()));
 
         self.dropped_files(ui, content, &rows, project, session, video);
 
@@ -565,18 +565,18 @@ impl Arranger {
     fn content(&mut self, ui: &mut Ui, rect: Rect, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool, video: &mut MediaCache) {
         let response = ui.interact(rect, ui.id().with("content"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::BG);
+        painter.rect_filled(rect, 0.0, theme::bg());
         for row in rows {
             if let Row::Track { index, rect: r } = row {
                 let selected = session.selection.track == Some(project.tracks[*index].id);
                 let fill = if selected {
-                    theme::ROW_SELECTED
+                    theme::row_selected()
                 } else if project.tracks[*index].group {
-                    theme::PANEL_DARK
+                    theme::panel_dark()
                 } else if index % 2 == 0 {
-                    theme::ROW
+                    theme::row()
                 } else {
-                    theme::ROW_ALT
+                    theme::row_alt()
                 };
                 painter.rect_filled(*r, 0.0, fill);
             }
@@ -612,11 +612,11 @@ impl Arranger {
             painter.rect_filled(
                 Rect::from_x_y_ranges(self.axis.x(a)..=self.axis.x(b), rect.y_range()),
                 0.0,
-                theme::ACCENT.gamma_multiply(0.04),
+                theme::accent().gamma_multiply(0.04),
             );
         }
         for row in rows {
-            painter.line_segment([pos2(rect.left(), row.rect().bottom()), pos2(rect.right(), row.rect().bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
+            painter.line_segment([pos2(rect.left(), row.rect().bottom()), pos2(rect.right(), row.rect().bottom())], Stroke::new(1.0_f32, theme::separator()));
         }
 
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
@@ -823,14 +823,14 @@ impl Arranger {
                 let top = rows.last().map_or(rect.top(), |r| r.rect().bottom());
                 Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 64.0))
             });
-            painter.rect_filled(target, 0.0, theme::ACCENT.gamma_multiply(0.08));
+            painter.rect_filled(target, 0.0, theme::accent().gamma_multiply(0.08));
             let ghost = Rect::from_min_max(
                 pos2(self.axis.x(beat), target.top() + 2.0),
                 pos2(self.axis.x(beat + project.beats_per_bar as f64), target.bottom() - 2.0),
             );
-            painter.rect_stroke(ghost, 3.0, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(ghost, 3.0, Stroke::new(1.5_f32, theme::accent()), StrokeKind::Inside);
             if row.is_none() {
-                painter.text(target.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::ACCENT);
+                painter.text(target.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::accent());
             }
         }
         if let Some(file) = response.dnd_release_payload::<FileDrag>()
@@ -960,7 +960,7 @@ impl Arranger {
                             });
                             paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave);
                             if session.transport.recording_clip == Some(clip.id) {
-                                painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::ARM), StrokeKind::Inside);
+                                painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::arm()), StrokeKind::Inside);
                             }
                         }
                     }
@@ -972,15 +972,15 @@ impl Arranger {
             && let Some(pos) = pointer
         {
             let area = Rect::from_two_pos(*origin, pos);
-            painter.rect_filled(area, 0.0, theme::SELECT.gamma_multiply(0.06));
-            painter.rect_stroke(area, 0.0, Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.5)), StrokeKind::Inside);
+            painter.rect_filled(area, 0.0, theme::select().gamma_multiply(0.06));
+            painter.rect_stroke(area, 0.0, Stroke::new(1.0_f32, theme::select().gamma_multiply(0.5)), StrokeKind::Inside);
         }
 
         if self.new_track_hint {
             let top = rows.last().map_or(rect.top(), |r| r.rect().bottom());
             let hint = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 64.0));
-            painter.rect_filled(hint, 0.0, theme::ACCENT.gamma_multiply(0.08));
-            painter.text(hint.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::ACCENT);
+            painter.rect_filled(hint, 0.0, theme::accent().gamma_multiply(0.08));
+            painter.text(hint.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::accent());
         }
 
         if let Some(time) = session.selection.time {
@@ -990,11 +990,11 @@ impl Arranger {
                     && session.selection.time_tracks.contains(&project.tracks[*index].id)
                 {
                     let band = Rect::from_x_y_ranges(x0..=x1, r.y_range());
-                    painter.rect_filled(band, 0.0, theme::SELECT.gamma_multiply(0.12));
+                    painter.rect_filled(band, 0.0, theme::select().gamma_multiply(0.12));
                 }
             }
             for x in [x0, x1] {
-                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.6)));
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::select().gamma_multiply(0.6)));
             }
         }
 
@@ -1006,7 +1006,7 @@ impl Arranger {
                         && self.hit_clip(project, rows, pos).is_some()
                     {
                         let x = self.axis.x(session.snap.apply(self.axis.beat(pos.x), bypass));
-                        painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.5_f32, theme::SELECT));
+                        painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.5_f32, theme::select()));
                     }
                 }
                 Tool::Time if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Text),
@@ -1227,13 +1227,13 @@ impl Arranger {
                 session.selection.lane = Some((project.tracks[track].id, lane));
                 session.selection.track = Some(project.tracks[track].id);
             }
-            ui.painter_at(content).line_segment([pos2(content.left(), rect.bottom()), pos2(content.right(), rect.bottom())], Stroke::new(1.0_f32, theme::SEPARATOR));
+            ui.painter_at(content).line_segment([pos2(content.left(), rect.bottom()), pos2(content.right(), rect.bottom())], Stroke::new(1.0_f32, theme::separator()));
         }
     }
 
     fn headers(&mut self, ui: &mut Ui, area: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, theme::PANEL);
+        painter.rect_filled(area, 0.0, theme::panel());
         let mut remove_lane = None;
         let mut group_action: Option<GroupAction> = None;
         for row in rows {
@@ -1331,7 +1331,7 @@ impl Arranger {
                         }
                     });
                     let p = ui.painter_at(visible);
-                    p.rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else if track.group { theme::PANEL_DARK } else { theme::PANEL });
+                    p.rect_filled(rect, 0.0, if selected { theme::row_selected() } else if track.group { theme::panel_dark() } else { theme::panel() });
                     for (level, color) in ancestors.iter().rev().enumerate() {
                         p.rect_filled(Rect::from_min_size(pos2(rect.left() + level as f32 * INDENT, rect.top()), vec2(3.0, rect.height())), 0.0, color.gamma_multiply(0.7));
                     }
@@ -1350,7 +1350,7 @@ impl Arranger {
                         } else {
                             vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)]
                         };
-                        p.add(egui::Shape::convex_polygon(shape, if toggle.hovered() { theme::TEXT } else { theme::TEXT_DIM }, Stroke::NONE));
+                        p.add(egui::Shape::convex_polygon(shape, if toggle.hovered() { theme::text() } else { theme::text_dim() }, Stroke::NONE));
                         text_x += 16.0;
                     }
                     p.text(
@@ -1358,7 +1358,7 @@ impl Arranger {
                         Align2::LEFT_CENTER,
                         &track.name,
                         FontId::proportional(12.5),
-                        if selected { theme::TEXT } else { theme::TEXT.gamma_multiply(0.85) },
+                        if selected { theme::text() } else { theme::text().gamma_multiply(0.85) },
                     );
                     let subtitle = if track.group {
                         format!("Group · {members} track{}{}", if members == 1 { "" } else { "s" }, if track.collapsed { " · collapsed" } else { "" })
@@ -1371,9 +1371,9 @@ impl Arranger {
                             .join(" · ")
                     };
                     if !subtitle.is_empty() && rect.height() > 34.0 {
-                        p.text(pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::TEXT_DIM);
+                        p.text(pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::text_dim());
                     }
-                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
                     let chips = Rect::from_min_size(pos2(rect.right() - 92.0, rect.top() + 4.0), vec2(88.0, 18.0));
@@ -1382,15 +1382,15 @@ impl Arranger {
                         child.set_clip_rect(visible);
                         child.spacing_mut().item_spacing.x = 3.0;
                         let was = track.automation_open;
-                        widgets::chip(&mut child, &mut track.automation_open, "A", theme::ACCENT).on_hover_text("Automation lanes");
+                        widgets::chip(&mut child, &mut track.automation_open, "A", theme::accent()).on_hover_text("Automation lanes");
                         if track.automation_open && !was && track.automation.is_empty() {
                             track.ensure_lane(ParamTarget::Volume);
                         }
                         if !track.group {
-                            widgets::chip(&mut child, &mut track.arm, "R", theme::ARM).on_hover_text("Record arm");
+                            widgets::chip(&mut child, &mut track.arm, "R", theme::arm()).on_hover_text("Record arm");
                         }
-                        widgets::chip(&mut child, &mut track.solo, "S", theme::SOLO).on_hover_text("Solo");
-                        widgets::chip(&mut child, &mut track.mute, "M", theme::MUTE).on_hover_text("Mute");
+                        widgets::chip(&mut child, &mut track.solo, "S", theme::solo()).on_hover_text("Solo");
+                        widgets::chip(&mut child, &mut track.mute, "M", theme::mute()).on_hover_text("Mute");
                     }
                 }
                 Row::Lane { track, lane, .. } => {
@@ -1419,18 +1419,18 @@ impl Arranger {
                     let ancestors = ancestry(project, track);
                     let t = &project.tracks[track];
                     let p = ui.painter_at(visible);
-                    p.rect_filled(rect, 0.0, if selected { theme::ROW_SELECTED } else { theme::PANEL_DARK });
+                    p.rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel_dark() });
                     for (level, color) in ancestors.iter().rev().enumerate() {
                         p.rect_filled(Rect::from_min_size(pos2(rect.left() + level as f32 * INDENT, rect.top()), vec2(3.0, rect.height())), 0.0, color.gamma_multiply(0.7));
                     }
                     let left = rect.left() + depth as f32 * INDENT;
                     p.rect_filled(Rect::from_min_size(pos2(left, rect.top()), vec2(4.0, rect.height())), 0.0, t.color.gamma_multiply(0.5));
-                    p.text(pos2(left + 20.0, rect.top() + 14.0), Align2::LEFT_CENTER, t.param_label(target), FontId::proportional(11.0), theme::TEXT);
+                    p.text(pos2(left + 20.0, rect.top() + 14.0), Align2::LEFT_CENTER, t.param_label(target), FontId::proportional(11.0), theme::text());
                     if let Some(param) = t.param(target) {
                         let v = t.automated_value(target, session.transport.playhead).unwrap_or(param.value);
-                        p.text(pos2(left + 20.0, rect.top() + 30.0), Align2::LEFT_CENTER, param.format(v), FontId::monospace(10.0), theme::TEXT_DIM);
+                        p.text(pos2(left + 20.0, rect.top() + 30.0), Align2::LEFT_CENTER, param.format(v), FontId::monospace(10.0), theme::text_dim());
                     }
-                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                 }
             }
         }
@@ -1449,14 +1449,14 @@ impl Arranger {
             let painter = ui.painter_at(area);
             match target.highlight {
                 Some(r) => {
-                    painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, theme::ACCENT), StrokeKind::Inside);
-                    painter.rect_filled(r, 2.0, theme::ACCENT.gamma_multiply(0.08));
+                    painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, theme::accent()), StrokeKind::Inside);
+                    painter.rect_filled(r, 2.0, theme::accent().gamma_multiply(0.08));
                 }
                 None => {
                     let indent = target.parent.and_then(|p| project.track_index(p)).map_or(0.0, |i| (project.depth(i) + 1) as f32 * INDENT);
                     let x0 = area.left() + indent;
-                    painter.line_segment([pos2(x0, target.line), pos2(area.right(), target.line)], Stroke::new(2.0_f32, theme::ACCENT));
-                    painter.circle_filled(pos2(x0 + 3.0, target.line), 3.5, theme::ACCENT);
+                    painter.line_segment([pos2(x0, target.line), pos2(area.right(), target.line)], Stroke::new(2.0_f32, theme::accent()));
+                    painter.circle_filled(pos2(x0 + 3.0, target.line), 3.5, theme::accent());
                 }
             }
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -1468,7 +1468,7 @@ impl Arranger {
                 }
             }
         }
-        ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0_f32, theme::SEPARATOR));
+        ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
     }
 
     fn track_drop(project: &Project, rows: &[Row], pos: Pos2) -> TrackDrop {
@@ -1529,7 +1529,7 @@ impl Arranger {
                 None => None,
             };
             if let Some(r) = r {
-                ui.painter_at(content).rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.12));
+                ui.painter_at(content).rect_filled(r, 0.0, theme::accent().gamma_multiply(0.12));
             }
         }
         if dropped.is_empty() {
@@ -1555,10 +1555,10 @@ impl Arranger {
 
     fn map(&mut self, ui: &mut Ui, rect: Rect, corner: Rect, content: Rect, project: &Project, session: &mut Session) {
         let painter = ui.painter_at(rect.union(corner));
-        painter.rect_filled(corner, 0.0, theme::PANEL);
-        painter.text(pos2(corner.left() + 10.0, corner.center().y), Align2::LEFT_CENTER, "Overview", FontId::proportional(10.5), theme::TEXT_DIM);
-        painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
-        painter.line_segment([pos2(corner.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0_f32, theme::SEPARATOR));
+        painter.rect_filled(corner, 0.0, theme::panel());
+        painter.text(pos2(corner.left() + 10.0, corner.center().y), Align2::LEFT_CENTER, "Overview", FontId::proportional(10.5), theme::text_dim());
+        painter.rect_filled(rect, 0.0, theme::panel_dark());
+        painter.line_segment([pos2(corner.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0_f32, theme::separator()));
         let inner = Rect::from_min_max(pos2(rect.left(), rect.top() + 3.0), pos2(rect.right(), rect.bottom() - 2.0));
         let (view_a, view_b) = self.axis.visible(content);
         let total = (project.end_beat().max(view_b).max(16.0) * 1.02).max(1.0);
@@ -1580,10 +1580,10 @@ impl Arranger {
         }
         if session.transport.looping {
             let (a, b) = project.loop_range;
-            painter.rect_filled(Rect::from_min_max(pos2(bx(a), rect.top() + 1.0), pos2(bx(b), rect.top() + 3.0)), 0.0, theme::ACCENT.gamma_multiply(0.8));
+            painter.rect_filled(Rect::from_min_max(pos2(bx(a), rect.top() + 1.0), pos2(bx(b), rect.top() + 3.0)), 0.0, theme::accent().gamma_multiply(0.8));
         }
         let px = bx(session.transport.playhead).round() + 0.5;
-        painter.line_segment([pos2(px, inner.top()), pos2(px, inner.bottom())], Stroke::new(1.0_f32, theme::PLAYHEAD.gamma_multiply(0.8)));
+        painter.line_segment([pos2(px, inner.top()), pos2(px, inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.8)));
         let top = (inner.top() + self.scroll_y * sy).min(inner.bottom());
         let view = Rect::from_min_max(
             pos2(bx(view_a).max(inner.left()), top),

@@ -2,17 +2,16 @@ use eframe::egui::{Align2, Color32, FontId, Mesh, Painter, Rect, Shape, Stroke, 
 
 use crate::model::{Clip, MediaRef, fade_curve};
 
-pub const REVERSED: Color32 = Color32::from_rgb(178, 148, 187);
 
 pub fn paint_segments(painter: &Painter, rect: Rect, media: &MediaRef, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32) {
     let visible = painter.clip_rect().intersect(rect);
     for g in media.segments(from, to).into_iter().filter(|g| g.reversed) {
         let (x0, x1) = (x(g.start).max(visible.left()), x(g.end).min(visible.right()));
         if x1 > x0 {
-            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, REVERSED.gamma_multiply(0.14));
-            painter.line_segment([pos2(x0, rect.top() + 1.0), pos2(x1, rect.top() + 1.0)], Stroke::new(2.0_f32, REVERSED.gamma_multiply(0.8)));
+            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, super::theme::violet().gamma_multiply(0.14));
+            painter.line_segment([pos2(x0, rect.top() + 1.0), pos2(x1, rect.top() + 1.0)], Stroke::new(2.0_f32, super::theme::violet().gamma_multiply(0.8)));
             if x1 - x0 > 46.0 && rect.height() > 24.0 {
-                painter.text(pos2(x0 + 4.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, "◀ Reversed", FontId::proportional(9.5), REVERSED);
+                painter.text(pos2(x0 + 4.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, "◀ Reversed", FontId::proportional(9.5), super::theme::violet());
             }
         }
     }

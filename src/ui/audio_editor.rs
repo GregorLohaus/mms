@@ -257,26 +257,26 @@ impl AudioEditor {
                 }
             });
             if closable {
-                ui.add(egui::Label::new(RichText::new(clip_name).color(theme::TEXT).strong()).truncate());
+                ui.add(egui::Label::new(RichText::new(clip_name).color(theme::text()).strong()).truncate());
             }
             let name = m.path.as_ref().and_then(|p| p.file_name()).map_or("No file".into(), |n| n.to_string_lossy().into_owned());
-            ui.add(egui::Label::new(RichText::new(name).color(theme::TEXT)).truncate());
+            ui.add(egui::Label::new(RichText::new(name).color(theme::text())).truncate());
             match (&a.buffer, &a.error) {
                 (Some(b), _) => {
-                    ui.label(RichText::new(format!("{} Hz · 32-bit float · {}", b.rate, axis::format_time(b.duration()))).size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(format!("{} Hz · 32-bit float · {}", b.rate, axis::format_time(b.duration()))).size(11.0).color(theme::text_dim()));
                 }
                 (None, _) if !a.has_audio => {
-                    ui.label(RichText::new("No audio stream").size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("No audio stream").size(11.0).color(theme::text_dim()));
                 }
                 (None, Some(e)) => {
-                    ui.add(egui::Label::new(RichText::new(e).size(11.0).color(theme::ARM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(e).size(11.0).color(theme::arm())).truncate());
                 }
                 _ => {
-                    ui.label(RichText::new("Decoding…").size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Decoding…").size(11.0).color(theme::text_dim()));
                 }
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Gain").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Gain").color(theme::text_dim()));
                 ui.add(egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2));
             });
             let mut looped = clip.loop_region.is_some();
@@ -315,14 +315,14 @@ impl AudioEditor {
                 });
                 match &a.flow {
                     Some(Flow::Rendering(p)) => {
-                        ui.label(RichText::new(format!("Rendering optical flow {:.0}% (blending meanwhile)", p * 100.0)).size(11.0).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(format!("Rendering optical flow {:.0}% (blending meanwhile)", p * 100.0)).size(11.0).color(theme::text_dim()));
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                     }
                     Some(Flow::Ready(_)) => {
-                        ui.label(RichText::new("Optical flow ready").size(11.0).color(theme::LIVE));
+                        ui.label(RichText::new("Optical flow ready").size(11.0).color(theme::live()));
                     }
                     Some(Flow::Failed(e)) => {
-                        ui.add(egui::Label::new(RichText::new(format!("Optical flow failed: {e}")).size(11.0).color(theme::ARM)).truncate());
+                        ui.add(egui::Label::new(RichText::new(format!("Optical flow failed: {e}")).size(11.0).color(theme::arm())).truncate());
                     }
                     None => {}
                 }
@@ -347,15 +347,15 @@ impl AudioEditor {
                             format!("{bpm:.2} BPM {} · {} beats", if g.steady { "steady" } else { "varying" }, beats.len())
                         }
                     };
-                    ui.label(RichText::new(detected).size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(detected).size(11.0).color(theme::text_dim()));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Tempo").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Tempo").color(theme::text_dim()));
                         for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
                             ui.selectable_value(&mut self.tempo_factor, factor, text).on_hover_text("Fix half- or double-time detection");
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Downbeat").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Downbeat").color(theme::text_dim()));
                         if ui.small_button("◀").clicked() {
                             self.downbeat_shift -= 1;
                         }
@@ -384,15 +384,15 @@ impl AudioEditor {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Sensitivity").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Sensitivity").color(theme::text_dim()));
                         ui.add(egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Min gap").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Min gap").color(theme::text_dim()));
                         ui.add(egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0));
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Strength").color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Strength").color(theme::text_dim()));
                         ui.add(egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                     });
                     let found = match (&a.transients, a.has_audio) {
@@ -400,7 +400,7 @@ impl AudioEditor {
                         (None, true) => "Analysing…".to_string(),
                         (None, false) => "Needs audio".to_string(),
                     };
-                    ui.label(RichText::new(found).size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(found).size(11.0).color(theme::text_dim()));
                     if ui
                         .add_enabled(a.transients.is_some(), egui::Button::new("Quantize Hits"))
                         .on_hover_text("Move the detected hits toward the grid by the chosen strength")
@@ -422,15 +422,15 @@ impl AudioEditor {
                     label = Some("Reset Stretch");
                 }
             });
-            ui.label(RichText::new(format!("{} stretch markers", m.markers.len())).size(11.0).color(theme::TEXT_DIM));
-            ui.label(RichText::new("Drag the waveform to warp. Double-click adds a marker, right-click removes one.").size(10.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{} stretch markers", m.markers.len())).size(11.0).color(theme::text_dim()));
+            ui.label(RichText::new("Drag the waveform to warp. Double-click adds a marker, right-click removes one.").size(10.5).color(theme::text_dim()));
             ui.add_space(4.0);
             widgets::section_label(ui, "Slices & Fades");
             let reversed = m.slices.iter().filter(|s| s.reversed).count();
-            ui.label(RichText::new(format!("{} slices{}", m.slices.iter().filter(|s| !s.auto).count(), if reversed > 0 { " · reversed parts" } else { "" })).size(11.0).color(theme::TEXT_DIM));
-            ui.label(RichText::new(format!("The slice tool cuts the clip, click a slice to select it, {} reverses it (or the whole clip). Drag the handles above the waveform to move a cut, right-click removes it. Drag the dots along the top for fades at the clip edges and on either side of every cut.", keymap::text(Action::Reverse))).size(10.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{} slices{}", m.slices.iter().filter(|s| !s.auto).count(), if reversed > 0 { " · reversed parts" } else { "" })).size(11.0).color(theme::text_dim()));
+            ui.label(RichText::new(format!("The slice tool cuts the clip, click a slice to select it, {} reverses it (or the whole clip). Drag the handles above the waveform to move a cut, right-click removes it. Drag the dots along the top for fades at the clip edges and on either side of every cut.", keymap::text(Action::Reverse))).size(10.5).color(theme::text_dim()));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Fade").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Fade").color(theme::text_dim()));
                 let mut fin = clip.fade_in;
                 let mut fout = clip.fade_out;
                 let a = ui.add(egui::DragValue::new(&mut fin).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("in "));
@@ -512,7 +512,7 @@ impl AudioEditor {
         let wave = Rect::from_min_max(pos2(canvas.left(), handles.bottom()), pos2(canvas.right(), (canvas.bottom() - 1.0).max(handles.bottom())));
         let fade_y = wave.top() + FADE_Y;
 
-        let track_color = project.track(track_id).map_or(theme::ACCENT, |t| t.color);
+        let track_color = project.track(track_id).map_or(theme::accent(), |t| t.color);
         let items: Vec<Item> = ids
             .iter()
             .filter_map(|id| {
@@ -782,9 +782,9 @@ impl AudioEditor {
         }
 
         let painter = ui.painter_at(canvas);
-        painter.rect_filled(canvas, 0.0, theme::BG);
+        painter.rect_filled(canvas, 0.0, theme::bg());
         if !collapsed {
-            painter.rect_filled(Rect::from_min_max(header.min, handles.max), 0.0, theme::PANEL_DARK);
+            painter.rect_filled(Rect::from_min_max(header.min, handles.max), 0.0, theme::panel_dark());
             axis::draw_grid(&painter, wave, axis, &bars);
             let covered = items
                 .iter()
@@ -810,7 +810,7 @@ impl AudioEditor {
                     let bar = Rect::from_x_y_ranges(x0..=x1, header.top() + 1.0..=header.bottom() - 1.0);
                     painter.rect_filled(bar, 2.0, if moving || focused { item.color } else { item.color.gamma_multiply(0.8) });
                     if focused {
-                        painter.rect_stroke(bar, 2.0, Stroke::new(1.0_f32, theme::SELECT), egui::StrokeKind::Inside);
+                        painter.rect_stroke(bar, 2.0, Stroke::new(1.0_f32, theme::select()), egui::StrokeKind::Inside);
                     }
                     painter.with_clip_rect(bar).text(pos2(bar.left() + 4.0, bar.top() + 7.0), Align2::LEFT_CENTER, &item.name, FontId::proportional(9.5), theme::contrast_text(item.color));
                 }
@@ -870,7 +870,7 @@ impl AudioEditor {
                     } else {
                         error.unwrap_or_else(|| if path.is_some() { "Decoding…".into() } else { "No media".into() })
                     };
-                    painter.text(wave_rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::TEXT_DIM);
+                    painter.text(wave_rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
                 }
                 let (from, to) = if single { (local.beat(canvas.left()), local.beat(canvas.right())) } else { (s.start - s.shift, s.end - s.shift) };
                 super::slices::paint_segments(&inside, wave, m, from, to, &|c| local.x(c), ink.gamma_multiply(0.9));
@@ -878,13 +878,13 @@ impl AudioEditor {
                     let (va, vb) = clip.visible_content();
                     let (a, b) = m.segment_around(at, va, vb);
                     let r = Rect::from_x_y_ranges(local.x(a)..=local.x(b), wave.y_range());
-                    inside.rect_filled(r, 0.0, theme::SELECT.gamma_multiply(0.08));
-                    inside.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::SELECT.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+                    inside.rect_filled(r, 0.0, theme::select().gamma_multiply(0.08));
+                    inside.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::select().gamma_multiply(0.7)), egui::StrokeKind::Inside);
                 }
                 if !marks.is_empty() {
                     let tick = match self.groove {
-                        Groove::Beats => theme::ACCENT,
-                        Groove::Hits => theme::CLIP_LOOP,
+                        Groove::Beats => theme::accent(),
+                        Groove::Hits => theme::clip_loop(),
                     };
                     let lane = wave.bottom() - 10.0;
                     for &(now, target, strong) in &marks {
@@ -907,13 +907,13 @@ impl AudioEditor {
                     let x = local.x(cut.at);
                     let active = self.cut_drag.is_some_and(|(c, at, _)| c == item.id && (at - cut.at).abs() < 1e-6);
                     let r = Rect::from_center_size(pos2(x, handles.center().y), vec2(5.0, handles.height() - 4.0));
-                    inside.rect_filled(r, 1.0, if active { theme::SELECT } else { ink });
+                    inside.rect_filled(r, 1.0, if active { theme::select() } else { ink });
                 }
                 if m.warped() {
                     for w in m.markers.iter().filter(|w| within(s, w.beat)) {
                         let x = local.x(w.beat);
                         let active = self.marker.is_some_and(|(c, id, _)| c == item.id && id == w.id);
-                        let c = if active { theme::SELECT } else { theme::MUTE };
+                        let c = if active { theme::select() } else { theme::mute() };
                         inside.line_segment([pos2(x, handles.top()), pos2(x, wave.bottom())], Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, c.gamma_multiply(0.8)));
                         inside.add(Shape::convex_polygon(vec![pos2(x - 5.0, handles.top() + 1.0), pos2(x + 5.0, handles.top() + 1.0), pos2(x, handles.bottom() - 1.0)], c, Stroke::NONE));
                     }
@@ -926,11 +926,11 @@ impl AudioEditor {
                 let p = pos2(axis.x(c + shift), fade_y);
                 let lit = hot_fade.is_some_and(|h| h.0 == item.id && h.1 == handle);
                 let r = if lit { 5.0 } else { 3.5 };
-                painter.circle_filled(p, r, if lit { theme::SELECT } else { ink });
-                painter.circle_stroke(p, r, Stroke::new(1.0_f32, theme::BG));
+                painter.circle_filled(p, r, if lit { theme::select() } else { ink });
+                painter.circle_stroke(p, r, Stroke::new(1.0_f32, theme::bg()));
             }
             if single {
-                painter.text(pos2(wave.left() + 6.0, wave.top() + 4.0), Align2::LEFT_TOP, if m.warped() { m.stretch.label() } else { "Unwarped" }, FontId::proportional(10.5), theme::TEXT_DIM);
+                painter.text(pos2(wave.left() + 6.0, wave.top() + 4.0), Align2::LEFT_TOP, if m.warped() { m.stretch.label() } else { "Unwarped" }, FontId::proportional(10.5), theme::text_dim());
             }
         }
         if session.selection.time_tracks.contains(&track_id) {

@@ -6,7 +6,6 @@ use eframe::egui::{
 
 const FILL: Color32 = Color32::WHITE;
 const OUTLINE: Color32 = Color32::BLACK;
-const LOOP: Color32 = super::theme::CLIP_LOOP;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Trim {
@@ -51,13 +50,13 @@ fn bracket(painter: &Painter, at: Pos2, shape: Trim) {
             })
             .collect();
         let end = *arc.last().unwrap();
-        for (width, color) in [(3.2_f32, OUTLINE), (1.6_f32, LOOP)] {
+        for (width, color) in [(3.2_f32, OUTLINE), (1.6_f32, super::theme::clip_loop())] {
             painter.add(Shape::line(arc.clone(), Stroke::new(width, color)));
         }
         let tangent = (end - arc[arc.len() - 2]).normalized();
         let normal = vec2(-tangent.y, tangent.x);
         let head = vec![end + tangent * 3.0, end - normal * 2.6, end + normal * 2.6];
-        painter.add(Shape::convex_polygon(head, LOOP, Stroke::new(0.8_f32, OUTLINE)));
+        painter.add(Shape::convex_polygon(head, super::theme::clip_loop(), Stroke::new(0.8_f32, OUTLINE)));
     }
 }
 
@@ -174,7 +173,7 @@ fn tool_shape(painter: &Painter, points: &[Vec2], at: Pos2, fill: Color32) {
 fn pen(painter: &Painter, at: Pos2) {
     tool_shape(painter, &[vec2(0.0, 0.0), vec2(2.0, -6.0), vec2(5.0, -3.0)], at, FILL);
     tool_shape(painter, &[vec2(2.0, -6.0), vec2(11.0, -15.0), vec2(14.0, -12.0), vec2(5.0, -3.0)], at, FILL);
-    tool_shape(painter, &[vec2(11.0, -15.0), vec2(13.0, -17.0), vec2(16.0, -14.0), vec2(14.0, -12.0)], at, super::theme::ACCENT);
+    tool_shape(painter, &[vec2(11.0, -15.0), vec2(13.0, -17.0), vec2(16.0, -14.0), vec2(14.0, -12.0)], at, super::theme::accent());
 }
 
 fn eraser(painter: &Painter, at: Pos2) {

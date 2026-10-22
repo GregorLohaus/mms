@@ -26,7 +26,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
             let s = &mut project.settings;
             let mut format = Format::from_key(&s.render_format).unwrap_or(Format::Mp4);
             egui::Grid::new("render_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(RichText::new("Format").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Format").color(theme::text_dim()));
                 egui::ComboBox::from_id_salt("render_format").selected_text(format.label()).show_ui(ui, |ui| {
                     for f in Format::ALL {
                         ui.selectable_value(&mut format, f, f.label());
@@ -34,7 +34,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Range").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Range").color(theme::text_dim()));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut s.render_loop, false, "Song")
                         .on_hover_text(format!("1.1.1 – {} ({})", bars.format_position(end).trim(), axis::format_time(end * spb)));
@@ -43,13 +43,13 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Tail").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Tail").color(theme::text_dim()));
                 ui.add(egui::DragValue::new(&mut s.render_tail).range(0.0..=30.0).speed(0.1).fixed_decimals(1).suffix(" s"))
                     .on_hover_text("Extra time after the end so reverbs and releases ring out");
                 ui.end_row();
 
                 if format == Format::Mp4 {
-                    ui.label(RichText::new("Resolution").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Resolution").color(theme::text_dim()));
                     let current = HEIGHTS.iter().find(|h| h.0 == s.render_height).map_or("Custom", |h| h.1);
                     egui::ComboBox::from_id_salt("render_size").selected_text(current).show_ui(ui, |ui| {
                         for (h, label) in HEIGHTS {
@@ -58,7 +58,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Frame rate").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Frame rate").color(theme::text_dim()));
                     egui::ComboBox::from_id_salt("render_fps").selected_text(format!("{} fps", s.render_fps)).show_ui(ui, |ui| {
                         for r in RATES {
                             ui.selectable_value(&mut s.render_fps, r, format!("{r} fps"));
@@ -66,7 +66,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Quality").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Quality").color(theme::text_dim()));
                     let mut quality = 51 - s.video_quality.min(51);
                     if ui.add(egui::Slider::new(&mut quality, 19..=37).show_value(false)).on_hover_text("Higher quality means larger files").changed() {
                         s.video_quality = 51 - quality;
@@ -87,7 +87,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                     Format::Flac => "Lossless 48 kHz stereo mixdown",
                 })
                 .size(11.0)
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
             );
             ui.add_space(8.0);
             match session.render_status.clone() {

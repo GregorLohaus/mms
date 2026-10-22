@@ -30,8 +30,8 @@ pub(super) fn choice(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, 
         ui.spacing_mut().item_spacing.x = 2.0;
         for (i, label) in labels.iter().enumerate() {
             let on = current == i;
-            let text = RichText::new(*label).size(10.5).color(if on { theme::BG } else { theme::TEXT_DIM });
-            let button = egui::Button::new(text).fill(if on { color } else { theme::HEADER }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
+            let text = RichText::new(*label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
+            let button = egui::Button::new(text).fill(if on { color } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
             if ui.add(button).clicked() && !on {
                 param.value = param.normalize(i as f32);
                 changed = true;
@@ -60,7 +60,7 @@ fn line(painter: &egui::Painter, rect: Rect, values: &[f32], stroke: Stroke) {
 }
 
 fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, table: usize, position: f32, color: Color32) {
-    painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::GRID_BEAT));
+    painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::grid_beat()));
     if mode == 1 {
         for k in 0..6 {
             let p = k as f32 / 5.0;
@@ -74,7 +74,7 @@ fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, t
 
 fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
     let Some(b) = buffer else {
-        painter.text(rect.center(), Align2::CENTER_CENTER, "Drop a sample here or load one", FontId::proportional(11.0), theme::TEXT_DIM);
+        painter.text(rect.center(), Align2::CENTER_CENTER, "Drop a sample here or load one", FontId::proportional(11.0), theme::text_dim());
         return;
     };
     let len = b.len() as f64;
@@ -89,7 +89,7 @@ fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::au
     }
     let x = rect.left() + start * rect.width();
     painter.rect_filled(Rect::from_min_max(rect.min, pos2(x, rect.bottom())), 0.0, Color32::from_black_alpha(120));
-    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::SELECT));
+    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::select()));
 }
 
 fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32, color: Color32) {
@@ -109,8 +109,8 @@ fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32,
 
 pub(super) fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) -> egui::Response {
     Frame::new()
-        .fill(theme::PANEL_DARK)
-        .stroke(Stroke::new(1.0_f32, theme::SEPARATOR))
+        .fill(theme::panel_dark())
+        .stroke(Stroke::new(1.0_f32, theme::separator()))
         .corner_radius(4.0)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
@@ -148,7 +148,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
     let response = panel(ui, OSC_W, |ui| {
         ui.horizontal(|ui| {
             toggle(ui, track, device, poly::osc(osc, poly::ON), "I", color);
-            ui.label(RichText::new(format!("OSC {}", osc + 1)).strong().size(12.0).color(theme::TEXT));
+            ui.label(RichText::new(format!("OSC {}", osc + 1)).strong().size(12.0).color(theme::text()));
             ui.add_space(ui.available_width() - 178.0);
             choice(ui, track, device, poly::osc(osc, poly::MODE), &poly::MODES, color);
         });
@@ -156,7 +156,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let mode = v(track, poly::MODE).round() as usize;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PREVIEW_H), Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 3.0, theme::BG);
+        painter.rect_filled(rect, 3.0, theme::bg());
         let shade = if on { color } else { color.gamma_multiply(0.35) };
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(osc).cloned().flatten());
         match mode {
@@ -183,7 +183,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
                         session.action_label = Some("Load Sample".into());
                     }
                     let name = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("No sample".to_string(), |n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(RichText::new(name).size(11.0).color(theme::TEXT_DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(name).size(11.0).color(theme::text_dim())).truncate());
                 });
             }
         }
@@ -210,7 +210,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         if mode == 2 {
             ui.horizontal(|ui| {
                 toggle(ui, track, device, poly::osc(osc, poly::LOOP), "⟲", color);
-                ui.label(RichText::new("Loop").size(10.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Loop").size(10.5).color(theme::text_dim()));
             });
         }
     });
@@ -236,10 +236,10 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
         }
     });
     ui.horizontal_top(|ui| {
-        let filter = theme::ACCENT;
+        let filter = theme::accent();
         panel(ui, OSC_W, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("FILTER").strong().size(12.0).color(theme::TEXT));
+                ui.label(RichText::new("FILTER").strong().size(12.0).color(theme::text()));
                 ui.add_space(ui.available_width() - 196.0);
                 choice(ui, track, device, poly::FILTER, &poly::FILTERS, filter);
             });
@@ -250,7 +250,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                 }
             });
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-            ui.painter().rect_filled(rect, 3.0, theme::BG);
+            ui.painter().rect_filled(rect, 3.0, theme::bg());
             let get = |i| value(track, device, i, playhead);
             envelope(&ui.painter_at(rect), rect.shrink(5.0), get(poly::F_ATTACK), get(poly::F_DECAY), get(poly::F_SUSTAIN) / 100.0, get(poly::F_RELEASE), filter);
             ui.horizontal(|ui| {
@@ -260,11 +260,11 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                 }
             });
         });
-        let amp = theme::SOLO;
+        let amp = theme::solo();
         panel(ui, OSC_W, |ui| {
-            ui.label(RichText::new("AMP ENVELOPE").strong().size(12.0).color(theme::TEXT));
+            ui.label(RichText::new("AMP ENVELOPE").strong().size(12.0).color(theme::text()));
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
-            ui.painter().rect_filled(rect, 3.0, theme::BG);
+            ui.painter().rect_filled(rect, 3.0, theme::bg());
             let get = |i| value(track, device, i, playhead);
             envelope(&ui.painter_at(rect), rect.shrink(6.0), get(poly::ATTACK), get(poly::DECAY), get(poly::SUSTAIN) / 100.0, get(poly::RELEASE), amp);
             ui.horizontal(|ui| {
@@ -274,16 +274,16 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                 }
             });
         });
-        let out = theme::TEXT_DIM;
+        let out = theme::text_dim();
         panel(ui, OSC_W, |ui| {
-            ui.label(RichText::new("OUTPUT").strong().size(12.0).color(theme::TEXT));
+            ui.label(RichText::new("OUTPUT").strong().size(12.0).color(theme::text()));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (i, label) in [(poly::VOLUME, "Volume"), (poly::VELOCITY, "Velocity"), (poly::GLIDE, "Glide")] {
                     knob(ui, track, device, i, label, out, session);
                 }
             });
-            ui.label(RichText::new("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.").size(10.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.").size(10.5).color(theme::text_dim()));
         });
     });
 }

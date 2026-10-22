@@ -23,7 +23,7 @@ fn cap_text(action: Action) -> String {
 }
 
 fn measure(ui: &Ui, text: String, font: FontId) -> f32 {
-    ui.painter().layout_no_wrap(text, font, theme::TEXT).size().x
+    ui.painter().layout_no_wrap(text, font, theme::text()).size().x
 }
 
 fn title_width(ui: &Ui, scope: Scope) -> f32 {
@@ -84,15 +84,15 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
     let spec = keymap::spec(action);
     let capturing = keymap::capturing() == Some(action);
     let text = cap_text(action);
-    let galley = ui.painter().layout_no_wrap(text, FontId::monospace(10.0), theme::TEXT);
+    let galley = ui.painter().layout_no_wrap(text, FontId::monospace(10.0), theme::text());
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 10.0, 16.0), Sense::click());
     let hovered = response.hovered();
     let (fill, stroke, ink) = if capturing {
-        (theme::ACCENT.gamma_multiply(0.18), theme::ACCENT, theme::ACCENT)
+        (theme::accent().gamma_multiply(0.18), theme::accent(), theme::accent())
     } else if hovered {
-        (theme::ROW_SELECTED, theme::ACCENT.gamma_multiply(0.7), theme::TEXT)
+        (theme::row_selected(), theme::accent().gamma_multiply(0.7), theme::text())
     } else {
-        (theme::HEADER, theme::BORDER, theme::TEXT.gamma_multiply(0.9))
+        (theme::header(), theme::border(), theme::text().gamma_multiply(0.9))
     };
     let painter = ui.painter();
     painter.rect(rect, 3.0, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
@@ -131,14 +131,14 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
 
 pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::PANEL_DARK);
-    painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::SEPARATOR));
+    painter.rect_filled(rect, 0.0, theme::panel_dark());
+    painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
     painter.text(
         pos2(rect.left() + PAD, rect.top() + 1.0 + ROW_H * 0.5),
         Align2::LEFT_CENTER,
         scope.label().to_uppercase(),
         FontId::proportional(9.5),
-        theme::TEXT_DIM.gamma_multiply(0.7),
+        theme::text_dim().gamma_multiply(0.7),
     );
     let max_rows = (((rect.height() - 2.0) / ROW_H).round() as usize).max(1);
     let (placed, rows, hidden) = layout(ui, scope, rect, max_rows);
@@ -146,7 +146,7 @@ pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
         let y = rect.top() + 1.0 + (rows - 1) as f32 * ROW_H + ROW_H * 0.5;
         let more = Rect::from_min_max(pos2(rect.right() - PAD - MORE_W + 6.0, y - 8.0), pos2(rect.right() - PAD, y + 8.0));
         let response = ui.interact(more, ui.id().with(("hints_more", scope)), Sense::hover());
-        painter.text(more.right_center(), Align2::RIGHT_CENTER, format!("+{} more", hidden.len()), FontId::proportional(10.5), if response.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+        painter.text(more.right_center(), Align2::RIGHT_CENTER, format!("+{} more", hidden.len()), FontId::proportional(10.5), if response.hovered() { theme::text() } else { theme::text_dim() });
         let list: Vec<String> = hidden.iter().map(|a| format!("{}   {}", keymap::text(*a), keymap::spec(*a).label)).collect();
         response.on_hover_text(format!("{}\n\nAll shortcuts are listed and editable in Settings", list.join("\n")));
     }
@@ -154,6 +154,6 @@ pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
         let mut child = ui.new_child(UiBuilder::new().id_salt(("hint", scope, keymap::spec(item.action).id)).max_rect(item.cap));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         keycap(&mut child, item.action);
-        painter.text(item.label, Align2::LEFT_CENTER, keymap::spec(item.action).label, FontId::proportional(10.5), theme::TEXT_DIM);
+        painter.text(item.label, Align2::LEFT_CENTER, keymap::spec(item.action).label, FontId::proportional(10.5), theme::text_dim());
     }
 }

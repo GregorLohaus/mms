@@ -10,7 +10,10 @@ use crate::session::{FileDrag, Session};
 
 const OSC_W: f32 = 300.0;
 const PREVIEW_H: f32 = 70.0;
-const COLORS: [Color32; 3] = [Color32::from_rgb(88, 196, 173), Color32::from_rgb(240, 198, 116), Color32::from_rgb(195, 151, 216)];
+const TABLE_H: f32 = 104.0;
+fn osc_color(osc: usize) -> Color32 {
+    [theme::accent(), theme::clip_loop(), theme::violet()][osc % 3]
+}
 
 pub(super) fn value(track: &Track, device: Uid, index: usize, playhead: f64) -> f32 {
     let target = ParamTarget::Device { device, param: index };
@@ -61,14 +64,6 @@ fn line(painter: &egui::Painter, rect: Rect, values: &[f32], stroke: Stroke) {
 
 fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, table: usize, position: f32, color: Color32) {
     painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::grid_beat()));
-    if mode == 1 {
-        for k in 0..6 {
-            let p = k as f32 / 5.0;
-            let shift = vec2(-(5 - k) as f32 * 4.0, -(5 - k) as f32 * 3.0);
-            let r = rect.translate(shift).shrink2(vec2(10.0, 6.0));
-            line(painter, r, &crate::audio::synth::preview(1, wave, table, p, 96), Stroke::new(1.0_f32, color.gamma_multiply(0.12 + 0.05 * k as f32)));
-        }
-    }
     line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, 160), Stroke::new(1.8_f32, color));
 }
 
@@ -132,7 +127,11 @@ fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf) {
     media.set_path(path);
     d.samples[osc] = Some(media);
     let mode = poly::osc(osc, poly::MODE);
-    if let Some(p) = d.params.get_mut(mode) {
+    let from_sample = d.params.get(poly::table_from_sample(osc)).is_some_and(|p| p.value >= 0.5);
+    let wavetable = d.params.get(mode).is_some_and(|p| p.denormalize(p.value).round() == 1.0);
+    if let Some(p) = d.params.get_mut(mode)
+        && !(wavetable && from_sample)
+    {
         p.value = p.normalize(2.0);
     }
     if let Some(p) = d.params.get_mut(poly::osc(osc, poly::ON)) {
@@ -142,7 +141,7 @@ fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf) {
 
 #[allow(clippy::too_many_arguments)]
 fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: &mut Session, media: &mut MediaCache) {
-    let color = COLORS[osc];
+    let color = osc_color(osc);
     let playhead = session.transport.playhead;
     let v = |track: &Track, field: usize| value(track, device, poly::osc(osc, field), playhead);
     let response = panel(ui, OSC_W, |ui| {
@@ -154,15 +153,32 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         });
         let on = v(track, poly::ON) >= 0.5;
         let mode = v(track, poly::MODE).round() as usize;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PREVIEW_H), Sense::hover());
+        let height = if mode == 1 { TABLE_H } else { PREVIEW_H };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3.0, theme::bg());
         let shade = if on { color } else { color.gamma_multiply(0.35) };
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(osc).cloned().flatten());
+        let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
+        let from_sample = value(track, device, poly::table_from_sample(osc), playhead) >= 0.5;
         match mode {
-            2 => {
-                let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
-                sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade);
+            2 => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade),
+            1 => {
+                let table = match (&buffer, from_sample) {
+                    (Some(b), true) => Some(crate::audio::synth::ensure_sample_table(b)),
+                    (None, true) => None,
+                    (_, false) => None,
+                };
+                let frames = match &table {
+                    Some(t) => crate::audio::synth::table_frames(t, t.frames(), 128),
+                    None if from_sample => Vec::new(),
+                    None => crate::audio::synth::table_frames(&crate::audio::synth::tables().tables[(v(track, poly::TABLE).round() as usize).min(5)], 16, 128),
+                };
+                if frames.is_empty() {
+                    painter.text(rect.center(), Align2::CENTER_CENTER, "Drop a sample here or load one to build a wavetable", FontId::proportional(11.0), theme::text_dim());
+                } else {
+                    super::wavetable::paint(&painter, rect.shrink(2.0), frames, v(track, poly::POSITION) / 100.0, shade);
+                }
             }
             _ => wave_preview(&painter, rect, mode, v(track, poly::WAVE).round() as usize, v(track, poly::TABLE).round() as usize, v(track, poly::POSITION) / 100.0, shade),
         }
@@ -172,7 +188,43 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
                 choice(ui, track, device, poly::osc(osc, poly::WAVE), &poly::WAVES, color);
             }
             1 => {
-                choice(ui, track, device, poly::osc(osc, poly::TABLE), &poly::TABLES, color);
+                let mut pick: Option<Option<usize>> = None;
+                let table = v(track, poly::TABLE).round() as usize;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                    for (i, label) in poly::TABLES.iter().enumerate().map(|(i, l)| (Some(i), *l)).chain([(None, "Sample")]) {
+                        let on = if from_sample { i.is_none() } else { i == Some(table) };
+                        let text = RichText::new(label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
+                        let button = egui::Button::new(text).fill(if on { color } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
+                        if ui.add(button).on_hover_text(if i.is_none() { "Build the wavetable from this oscillator's sample" } else { "" }).clicked() && !on {
+                            pick = Some(i);
+                        }
+                    }
+                });
+                if let Some(pick) = pick
+                    && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
+                {
+                    if let Some(i) = pick
+                        && let Some(p) = d.params.get_mut(poly::osc(osc, poly::TABLE))
+                    {
+                        p.value = p.normalize(i as f32);
+                    }
+                    if let Some(p) = d.params.get_mut(poly::table_from_sample(osc)) {
+                        p.value = if pick.is_none() { 1.0 } else { 0.0 };
+                    }
+                }
+                if from_sample {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Load…").clicked()
+                            && let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "aif", "aiff", "m4a"]).set_title("Load sample for the wavetable").pick_file()
+                        {
+                            load_sample(track, device, osc, path);
+                            session.action_label = Some("Load Sample".into());
+                        }
+                        let name = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("No sample".to_string(), |n| n.to_string_lossy().into_owned());
+                        ui.add(egui::Label::new(RichText::new(name).size(11.0).color(theme::text_dim())).truncate());
+                    });
+                }
             }
             _ => {
                 ui.horizontal(|ui| {

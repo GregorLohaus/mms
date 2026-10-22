@@ -27,4 +27,5 @@ pub mod time_tools;
 pub mod clip_editor;
 pub mod transport;
 pub mod waveform;
+pub mod wavetable;
 pub mod widgets;

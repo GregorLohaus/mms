@@ -276,7 +276,23 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
                 sidechain: d.sidechain.filter(|s| *s != track.id).and_then(|s| b.positions.get(&s).copied()),
                 key: Block::default(),
-                samples: d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect(),
+                samples: {
+                    let samples: Vec<_> = d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect();
+                    if d.name == "Polysynth" && d.plugin.is_none() {
+                        // Wavetables made from samples are built here, before the audio thread needs them.
+                        for (o, buffer) in samples.iter().enumerate() {
+                            let on = |field: usize| d.params.get(field).is_some_and(|p| p.denormalize(p.value) >= 0.5);
+                            let wavetable = d.params.get(crate::model::poly::osc(o, crate::model::poly::MODE)).is_some_and(|p| p.denormalize(p.value).round() == 1.0);
+                            if let Some(buffer) = buffer
+                                && wavetable
+                                && on(crate::model::poly::table_from_sample(o))
+                            {
+                                crate::audio::synth::ensure_sample_table(buffer);
+                            }
+                        }
+                    }
+                    samples
+                },
                 values: vec![0.0; params.len()],
                 params,
                 processor,

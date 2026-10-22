@@ -327,6 +327,12 @@ pub mod poly {
     pub fn osc(index: usize, field: usize) -> usize {
         OSC_BASE + index * OSC_PARAMS + field
     }
+
+    /// Whether an oscillator's wavetable comes from its sample. These come after every oscillator's
+    /// block so older parameter indices stay put.
+    pub fn table_from_sample(index: usize) -> usize {
+        OSC_BASE + OSC_COUNT * OSC_PARAMS + index
+    }
 }
 
 impl Device {
@@ -534,6 +540,9 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::with_curve(&n("Root"), 24.0, 96.0, 60.0, "", Curve::Steps));
         params.push(Param::choice(&n("Loop"), &["Off", "On"], 0));
     }
+    for i in 0..poly::OSC_COUNT {
+        params.push(Param::choice(&format!("Osc{} Table From Sample", i + 1), &["Off", "On"], 0));
+    }
     params
 }
 
@@ -544,7 +553,9 @@ mod tests {
     #[test]
     fn polysynth_layout_matches_its_indices() {
         let d = Device::create("Polysynth", crate::model::Uid(1)).unwrap();
-        assert_eq!(d.params.len(), poly::osc(poly::OSC_COUNT, 0));
+        assert_eq!(d.params.len(), poly::table_from_sample(poly::OSC_COUNT), "the sample-table switches follow every oscillator block");
+        assert_eq!(d.params[poly::table_from_sample(0)].name, "Osc1 Table From Sample");
+        assert_eq!(d.params[poly::table_from_sample(2)].name, "Osc3 Table From Sample");
         assert_eq!(d.params[poly::CUTOFF].name, "Cutoff");
         assert_eq!(d.params[poly::RELEASE].name, "Release");
         assert_eq!(d.params[poly::osc(1, poly::LOOP)].name, "Osc2 Loop");

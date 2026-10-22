@@ -81,6 +81,7 @@ clip-view clip|timeline
 bounce
 probes-offline [seconds]
 kick-sample <track> <path>
+synth-table <track> <osc> basic|pulse|harmonic|formant|sync|fm|sample
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
@@ -685,6 +686,30 @@ impl App {
                 }
                 ok(id.0.to_string())
             }
+            "synth-table" => {
+                let t = self.track_index(args, 1)?;
+                let osc: usize = arg(args, 2, "oscillator")?;
+                if osc >= crate::model::poly::OSC_COUNT {
+                    return Err("oscillator is 0, 1 or 2".into());
+                }
+                let name = args.get(3).ok_or("missing table")?.to_lowercase();
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
+                let index = crate::model::poly::TABLES.iter().position(|n| n.to_lowercase() == name);
+                if index.is_none() && name != "sample" {
+                    return Err(format!("expected sample or one of {}", crate::model::poly::TABLES.join(", ")));
+                }
+                let mut set = |param: usize, v: f32| {
+                    let p = &mut device.params[param];
+                    p.value = p.normalize(v);
+                };
+                set(crate::model::poly::osc(osc, crate::model::poly::MODE), 1.0);
+                set(crate::model::poly::table_from_sample(osc), if index.is_none() { 1.0 } else { 0.0 });
+                if let Some(i) = index {
+                    set(crate::model::poly::osc(osc, crate::model::poly::TABLE), i as f32);
+                }
+                self.session.action_label = Some("Wavetable".into());
+                ok("")
+            }
             "kick-sample" => {
                 let t = self.track_index(args, 1)?;
                 let path = PathBuf::from(args[2..].join(" "));
@@ -706,8 +731,10 @@ impl App {
                 let mut media = crate::model::MediaRef::default();
                 media.set_path(path);
                 *slot = Some(media);
-                for (field, v) in [(crate::model::poly::MODE, 2.0), (crate::model::poly::ON, 1.0)] {
-                    let p = &mut device.params[crate::model::poly::osc(osc, field)];
+                let mode = crate::model::poly::osc(osc, crate::model::poly::MODE);
+                let wavetable = device.params[mode].denormalize(device.params[mode].value).round() == 1.0 && device.params[crate::model::poly::table_from_sample(osc)].value >= 0.5;
+                for (param, v) in [(mode, if wavetable { 1.0 } else { 2.0 }), (crate::model::poly::osc(osc, crate::model::poly::ON), 1.0)] {
+                    let p = &mut device.params[param];
                     p.value = p.normalize(v);
                 }
                 ok("")

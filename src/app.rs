@@ -92,6 +92,7 @@ impl App {
                 let mut video = crate::media_cache::MediaCache::new(waker.clone());
                 if let Some(render) = &cc.wgpu_render_state {
                     crate::ui::waveform::install(render);
+                    crate::ui::wavetable::install(render);
                 }
                 video.screen = cc.wgpu_render_state.clone().map(crate::compositor::Screen::new);
                 video

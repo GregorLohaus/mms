@@ -81,6 +81,115 @@ impl Table {
     }
 }
 
+/// Frames in a wavetable made from a sample.
+const SAMPLE_FRAMES: usize = 32;
+
+/// The fundamental period, in samples, of the loudest stretch of a sound, if it has a steady pitch
+/// between 40 Hz and 2 kHz.
+fn period(mono: &[f32], rate: u32) -> Option<usize> {
+    let window = 4096.min(mono.len() / 2);
+    if window < 256 {
+        return None;
+    }
+    let start = (0..(mono.len() - window) / 1024 + 1).map(|k| k * 1024).max_by(|a, b| {
+        let energy = |s: usize| mono[s..s + window].iter().map(|v| v * v).sum::<f32>();
+        energy(*a).total_cmp(&energy(*b))
+    })?;
+    let x = &mono[start..start + window];
+    let (lo, hi) = ((rate / 2000).max(2) as usize, ((rate / 40) as usize).min(window / 2));
+    let energy: f32 = x.iter().map(|v| v * v).sum();
+    if energy < 1e-6 {
+        return None;
+    }
+    let r = |lag: usize| x[..window - lag].iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy;
+    let correlations: Vec<f32> = (lo..=hi).map(r).collect();
+    let dipped = correlations.iter().position(|c| *c < 0.0)?;
+    let best = (dipped..correlations.len()).max_by(|a, b| correlations[*a].total_cmp(&correlations[*b]))?;
+    (correlations[best] > 0.5).then_some(lo + best)
+}
+
+impl Table {
+    /// A wavetable read from a sound: frames spread across it, each one cycle long when the sound has
+    /// a steady pitch (starting at a rising zero crossing), or a 2048-sample window when it doesn't.
+    pub fn from_sample(buffer: &AudioBuffer) -> Self {
+        let mono: Vec<f32> = (0..buffer.len()).map(|i| buffer.sample(i)).collect();
+        if mono.len() < 64 {
+            return Self::build(1, |_, p| (TAU * p).sin());
+        }
+        let cycle = period(&mono, buffer.rate);
+        let length = cycle.unwrap_or(SIZE).min(mono.len() - 1);
+        let frames: Vec<Vec<f32>> = (0..SAMPLE_FRAMES)
+            .map(|f| {
+                let center = ((f as f32 + 0.5) / SAMPLE_FRAMES as f32 * mono.len() as f32) as usize;
+                let mut start = center.saturating_sub(length / 2).min(mono.len() - 1 - length);
+                if cycle.is_some()
+                    && let Some(zero) = (start..(start + length).min(mono.len() - 1 - length)).find(|&i| mono[i] <= 0.0 && mono[i + 1] > 0.0)
+                {
+                    start = zero;
+                }
+                let raw = &mono[start..start + length];
+                let mean = raw.iter().sum::<f32>() / length as f32;
+                // Cross-fade the ends so a window that isn't a whole cycle doesn't click at the wrap.
+                let fade = if cycle.is_some() { 0 } else { length / 16 };
+                (0..length)
+                    .map(|i| {
+                        let v = raw[i] - mean;
+                        if i < fade {
+                            let t = i as f32 / fade as f32;
+                            v * t + (raw[length - fade + i] - mean) * (1.0 - t)
+                        } else {
+                            v
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        Self::build(SAMPLE_FRAMES, |t, p| {
+            let frame = &frames[((t * (SAMPLE_FRAMES - 1) as f32).round() as usize).min(SAMPLE_FRAMES - 1)];
+            let x = p * frame.len() as f32;
+            let i = (x as usize).min(frame.len() - 1);
+            let next = frame[(i + 1) % frame.len()];
+            frame[i] + (next - frame[i]) * (x - i as f32)
+        })
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+}
+
+/// Wavetables made from samples, built off the audio thread and looked up by the buffer they came from.
+static SAMPLE_TABLES: std::sync::Mutex<Vec<(Arc<AudioBuffer>, Arc<Table>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Builds (or finds) the wavetable for a sample. Call from the UI or when preparing a render, never
+/// from the audio thread.
+pub fn ensure_sample_table(buffer: &Arc<AudioBuffer>) -> Arc<Table> {
+    if let Some(table) = sample_table(buffer) {
+        return table;
+    }
+    let table = Arc::new(Table::from_sample(buffer));
+    let mut cache = SAMPLE_TABLES.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|(b, _)| Arc::strong_count(b) > 1);
+    cache.push((buffer.clone(), table.clone()));
+    table
+}
+
+/// The ready wavetable for a sample, without waiting: the audio thread gets None while it's being built.
+pub fn sample_table(buffer: &Arc<AudioBuffer>) -> Option<Arc<Table>> {
+    let cache = SAMPLE_TABLES.try_lock().ok()?;
+    cache.iter().find(|(b, _)| Arc::ptr_eq(b, buffer)).map(|(_, t)| t.clone())
+}
+
+/// Points along every frame of a built-in table or a sample table, for display.
+pub fn table_frames(table: &Table, rows: usize, points: usize) -> Vec<Vec<f32>> {
+    (0..rows)
+        .map(|r| {
+            let position = if rows > 1 { r as f32 / (rows - 1) as f32 } else { 0.0 };
+            (0..points).map(|i| table.sample(position, 2, i as f32 / points as f32)).collect()
+        })
+        .collect()
+}
+
 pub struct Tables {
     pub classic: [Table; 4],
     pub tables: [Table; 6],
@@ -253,6 +362,7 @@ struct Osc {
     detune: f32,
     root: f32,
     looping: bool,
+    from_sample: bool,
 }
 
 pub struct Polysynth {
@@ -283,6 +393,7 @@ fn read_osc(params: &[f32], i: usize) -> Osc {
         detune: p(poly::DETUNE, 15.0) / 100.0,
         root: p(poly::ROOT, 60.0).round(),
         looping: p(poly::LOOP, 0.0) >= 0.5,
+        from_sample: param(params, poly::table_from_sample(i), 0.0) >= 0.5,
     }
 }
 
@@ -372,6 +483,10 @@ impl Instrument for Polysynth {
         let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|i| read_osc(params, i));
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
         let tables = self.tables;
+        let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
+            let osc = &oscs[o];
+            (osc.on && osc.mode == 1 && osc.from_sample).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
+        });
         for v in self.voices.iter_mut().filter(|v| v.active) {
             if ctx.beat >= v.end {
                 v.releasing = true;
@@ -441,7 +556,10 @@ impl Instrument for Polysynth {
                                 _ => {
                                     let phase = &mut v.phases[o][u];
                                     let s = match (osc.mode, osc.wave) {
-                                        (1, _) => tables.tables[osc.table.min(5)].sample(osc.position, mip, *phase),
+                                        (1, _) => match &sampled[o] {
+                                            Some(table) => table.sample(osc.position, mip, *phase),
+                                            None => tables.tables[osc.table.min(5)].sample(osc.position, mip, *phase),
+                                        },
                                         (_, 5) => {
                                             v.noise ^= v.noise << 13;
                                             v.noise ^= v.noise >> 17;
@@ -549,6 +667,30 @@ mod tests {
         let ratio = rms(&wide.0) / single;
         assert!(ratio > 0.5 && ratio < 2.0, "{ratio}");
         assert!(wide.0.iter().zip(&wide.1).any(|(a, b)| (a - b).abs() > 1e-3), "unison should spread in stereo");
+    }
+
+    #[test]
+    fn wavetables_from_samples_follow_the_sound_and_play_in_tune() {
+        let rate = 48000;
+        let morph: Vec<f32> = (0..rate)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let p = (220.0 * t).fract();
+                ((TAU * p).sin() * (1.0 - t) + (2.0 * p - 1.0) * t) * 0.8
+            })
+            .collect();
+        let detected = period(&morph, rate as u32).expect("a steady pitch");
+        assert!(detected.abs_diff(218) <= 1, "48000 / 220 = 218 samples: {detected}");
+        assert_eq!(period(&vec![0.0; 9000], rate as u32), None, "silence has no pitch");
+        let buffer = Arc::new(AudioBuffer::new(rate as u32, morph.clone(), morph));
+        let table = ensure_sample_table(&buffer);
+        assert!(Arc::ptr_eq(&table, &sample_table(&buffer).unwrap()), "built once, then found");
+        assert_eq!(table.frames(), SAMPLE_FRAMES);
+        let roughness = |position: f32| (0..512).map(|i| (table.sample(position, 0, (i + 1) as f32 / 512.0) - table.sample(position, 0, i as f32 / 512.0)).abs()).fold(0f32, f32::max);
+        assert!(roughness(1.0) > roughness(0.0) * 3.0, "the frames move from the sine toward the saw: {} vs {}", roughness(0.0), roughness(1.0));
+        let params = values(&[(poly::osc(0, poly::MODE), 1.0), (poly::table_from_sample(0), 1.0), (poly::osc(0, poly::POSITION), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
+        let (l, _) = play(&params, &[Some(buffer), None, None], 69, 0.4);
+        assert!((pitch_of(&l) - 440.0).abs() < 4.0, "a sample table plays at the note's pitch: {}", pitch_of(&l));
     }
 
     #[test]

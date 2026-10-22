@@ -1733,6 +1733,8 @@ impl Arranger {
         }
         if duplicate && !ids.is_empty() {
             session.selection.clips = project.duplicate_clips(&ids).into_iter().collect();
+        } else if duplicate && session.selection.track.is_some() {
+            session.duplicate_tracks = session.selection.selected_tracks();
         }
         if all {
             session.selection.clips = project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();

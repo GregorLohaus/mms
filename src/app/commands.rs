@@ -59,6 +59,7 @@ automation-point <track> <lane> add <beat> <value> | set <index> [beat=] [value=
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
 render <path.mp4|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
+duplicate-track <track>...
 add-track [name]
 plugins
 rescan-plugins
@@ -471,6 +472,14 @@ impl App {
                     }
                 }
                 ok(out.trim_end().to_string())
+            }
+            "duplicate-track" => {
+                let mut ids = Vec::new();
+                for i in 1..args.len().max(2) {
+                    ids.push(self.project.tracks[self.track_index(args, i)?].id);
+                }
+                let made = self.duplicate_tracks(&ids);
+                ok(made.iter().filter_map(|id| self.project.track_index(*id)).map(|i| i.to_string()).collect::<Vec<_>>().join(" "))
             }
             "automation-lane" => {
                 let t = self.track_index(args, 1)?;

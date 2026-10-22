@@ -19,6 +19,14 @@ use eframe::egui::Color32;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Uid(pub u64);
 
+/// "Bass" becomes "Bass 2", and "Bass 2" becomes "Bass 3".
+fn numbered(name: &str) -> String {
+    match name.rsplit_once(' ').and_then(|(base, n)| n.parse::<u32>().ok().map(|n| (base, n))) {
+        Some((base, n)) => format!("{base} {}", n + 1),
+        None => format!("{name} 2"),
+    }
+}
+
 pub const PALETTE: [Color32; 10] = [
     Color32::from_rgb(204, 102, 102),
     Color32::from_rgb(222, 147, 95),
@@ -310,6 +318,56 @@ impl Project {
             self.move_into(id, Some(group));
         }
         id
+    }
+
+    /// Copies tracks (a group with everything inside it) right after their originals, with every clip,
+    /// device, plugin state and automation lane. References inside a copied block follow the copy;
+    /// references to tracks outside it (a sidechain from the kick, a video input) stay as they were.
+    /// Returns the new top-level tracks.
+    pub fn duplicate_tracks(&mut self, ids: &[Uid]) -> Vec<Uid> {
+        let mut roots: Vec<usize> = ids.iter().filter_map(|id| self.track_index(*id)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        let blocks: Vec<(usize, usize)> = roots.iter().map(|&i| (i, self.block_end(i))).collect();
+        let blocks: Vec<(usize, usize)> = blocks.iter().copied().filter(|&(a, _)| !blocks.iter().any(|&(s, e)| s < a && a < e)).collect();
+        let mut created = Vec::new();
+        for &(start, end) in blocks.iter().rev() {
+            let mut map: HashMap<Uid, Uid> = HashMap::new();
+            let mut copy: Vec<Track> = self.tracks[start..end].to_vec();
+            for track in &mut copy {
+                let id = self.new_id();
+                map.insert(track.id, id);
+                track.id = id;
+                for clip in &mut track.clips {
+                    clip.id = self.new_id();
+                }
+                for device in &mut track.devices {
+                    let id = self.new_id();
+                    map.insert(device.id, id);
+                    device.id = id;
+                }
+            }
+            let follow = |id: Uid| map.get(&id).copied().unwrap_or(id);
+            for track in &mut copy {
+                track.parent = track.parent.map(follow);
+                for device in &mut track.devices {
+                    device.sidechain = device.sidechain.map(follow);
+                    for input in &mut device.inputs {
+                        input.source = input.source.map(follow);
+                    }
+                }
+                for lane in &mut track.automation {
+                    if let ParamTarget::Device { device, param } = lane.target {
+                        lane.target = ParamTarget::Device { device: follow(device), param };
+                    }
+                }
+            }
+            copy[0].name = numbered(&copy[0].name);
+            created.push(copy[0].id);
+            self.tracks.splice(end..end, copy);
+        }
+        created.reverse();
+        created
     }
 
     pub fn add_group(&mut self, name: impl Into<String>, parent: Option<Uid>) -> Uid {
@@ -1287,6 +1345,47 @@ mod warp_tests {
         assert_eq!(p.track(c).unwrap().parent, Some(g));
         p.remove_track(g);
         assert_eq!(names(&p), "A");
+    }
+
+    #[test]
+    fn duplicating_a_track_copies_everything_with_fresh_ids() {
+        let mut p = Project::empty();
+        let kick = p.add_track("Kick");
+        let group = p.add_group("Synths", None);
+        let bass = p.add_track_in("Bass 2", Some(group));
+        let mut synth = Device::create("Polysynth", p.new_id()).unwrap();
+        synth.params[0].value = 0.123;
+        synth.plugin = None;
+        let mut duck = Device::create("Ducker", p.new_id()).unwrap();
+        duck.sidechain = Some(kick);
+        let (synth_id, duck_id) = (synth.id, duck.id);
+        let clip = p.new_clip(ClipKind::Midi, 0.0, 4.0);
+        let t = p.track_mut(bass).unwrap();
+        t.devices.extend([synth, duck]);
+        t.clips.push(clip);
+        let lane = t.ensure_lane(ParamTarget::Device { device: synth_id, param: 0 });
+        t.automation[lane].points.push(AutomationPoint::new(1.0, 0.5));
+        let before = p.tracks.len();
+
+        let made = p.duplicate_tracks(&[group]);
+        assert_eq!(p.tracks.len(), before + 2, "the group comes with its child");
+        let copy = p.track_index(made[0]).unwrap();
+        assert_eq!(copy, p.track_index(bass).unwrap() + 1, "inserted right after the original block");
+        assert_eq!(p.tracks[copy].name, "Synths 2");
+        let child = &p.tracks[copy + 1];
+        assert_eq!((child.name.as_str(), child.parent), ("Bass 2", Some(made[0])), "only the copied top track is renamed; children hang off the copy");
+        let original = p.track(bass).unwrap();
+        assert_ne!(child.id, original.id);
+        assert_ne!(child.clips[0].id, original.clips[0].id);
+        assert_eq!(child.clips[0].content, original.clips[0].content);
+        let (new_synth, new_duck) = (&child.devices[0], &child.devices[1]);
+        assert!(new_synth.id != synth_id && new_duck.id != duck_id);
+        assert_eq!(new_synth.params, original.devices[0].params);
+        assert_eq!(new_duck.sidechain, Some(kick), "a sidechain from outside the copy keeps its source");
+        assert_eq!(child.automation[0].target, ParamTarget::Device { device: new_synth.id, param: 0 }, "automation follows the copied device");
+        assert_eq!(child.automation[0].points, original.automation[0].points);
+        assert_eq!(numbered("Bass"), "Bass 2");
+        assert_eq!(numbered("Bass 2"), "Bass 3");
     }
 
     #[test]

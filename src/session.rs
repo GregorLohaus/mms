@@ -416,6 +416,8 @@ pub struct Session {
     pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
     /// How many probes each device has sent in total, so scopes can group them by a fixed count.
     pub probes_seen: HashMap<Uid, u64>,
+    /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
+    pub duplicate_tracks: Vec<Uid>,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -460,6 +462,7 @@ impl Default for Session {
             scope: std::collections::VecDeque::new(),
             probes: HashMap::new(),
             probes_seen: HashMap::new(),
+            duplicate_tracks: Vec::new(),
             midi_activity: (0, None),
         }
     }

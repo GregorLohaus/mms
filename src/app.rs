@@ -381,6 +381,26 @@ impl App {
         Ok(target)
     }
 
+    /// Duplicates tracks with their live plugin state, selects the copies and returns them.
+    pub fn duplicate_tracks(&mut self, ids: &[crate::model::Uid]) -> Vec<crate::model::Uid> {
+        let synced = self.audio.plugins.with_states(&self.project);
+        for (track, live) in self.project.tracks.iter_mut().zip(&synced.tracks) {
+            for (device, live) in track.devices.iter_mut().zip(&live.devices) {
+                if let (Some(plugin), Some(state)) = (&mut device.plugin, live.plugin.as_ref().map(|p| p.state.clone())) {
+                    plugin.state = state;
+                }
+            }
+        }
+        let made = self.project.duplicate_tracks(ids);
+        if let Some(first) = made.first() {
+            self.session.selection.track = Some(*first);
+            self.session.selection.tracks = made.iter().copied().collect();
+            self.session.selection.clips.clear();
+            self.session.action_label = Some(if made.len() == 1 { "Duplicate Track" } else { "Duplicate Tracks" }.into());
+        }
+        made
+    }
+
     fn run_bounce(&mut self) {
         let now = std::time::Instant::now;
         if std::mem::take(&mut self.session.bounce_request) && self.bounce.is_none() {
@@ -1003,6 +1023,10 @@ impl eframe::App for App {
         self.file_ui(ctx);
         self.run_exports();
         self.run_render(ctx);
+        let duplicate = std::mem::take(&mut self.session.duplicate_tracks);
+        if !duplicate.is_empty() {
+            self.duplicate_tracks(&duplicate);
+        }
         self.run_bounce();
         self.auto_warp();
         self.sync_preview();

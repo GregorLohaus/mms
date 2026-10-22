@@ -72,6 +72,8 @@ rescan-plugins
 add-plugin <track> <plugin index|name> [clap|vst3]
 add-device <track> <builtin name>
 remove-device <device>
+device-enable <device> on|off
+ofx-hosts | ofx-restart <device>
 editor <device> open|close
 params <device> [filter]
 set-param <device> <param index> <0..1>
@@ -1414,6 +1416,31 @@ impl App {
                 let device = Device::create(name, id).ok_or_else(|| format!("unknown device {name}"))?;
                 self.project.tracks[t].insert_device(device);
                 ok(format!("{}", id.0))
+            }
+            "device-enable" => {
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let on = match args.get(2).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err("expected on or off".into()),
+                };
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("device vanished")?;
+                device.enabled = on;
+                ok("")
+            }
+            "ofx-hosts" => {
+                let mut out = String::new();
+                for (id, status) in crate::ofx::statuses() {
+                    let name = self.project.tracks.iter().flat_map(|t| &t.devices).find(|d| d.id == id).map_or("?", |d| d.name.as_str());
+                    let _ = writeln!(out, "{} \"{name}\" {status:?}", id.0);
+                }
+                ok(out.trim_end().to_string())
+            }
+            "ofx-restart" => {
+                let id = self.device(args, 1)?.1.id;
+                crate::ofx::restart(id);
+                ok("")
             }
             "remove-device" => {
                 let (t, d) = self.device(args, 1)?;

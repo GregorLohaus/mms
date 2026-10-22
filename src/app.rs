@@ -782,6 +782,7 @@ impl App {
         self.video.poll_audio();
         self.audio.sync(&self.project, transport.looping, &mut self.video);
         self.video.ofx.retain(&self.project);
+        self.video.ofx.schedule(&self.project, transport.playhead);
         if self.audio.is_running() {
             if transport.playing
                 && let Some(beat) = self.audio.playhead()

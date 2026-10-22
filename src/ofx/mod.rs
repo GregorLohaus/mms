@@ -39,6 +39,7 @@ pub struct Description {
 }
 
 pub use host::evaluate;
+pub use remote::{HostStatus, restart, status, statuses};
 
 fn extra_of(p: &host::Param) -> Option<crate::model::Extra> {
     if p.props.get_int("OfxParamPropSecret", 0).unwrap_or(0) != 0 {
@@ -715,36 +716,45 @@ impl Worker {
         }
     }
 
-    fn chain(&mut self, job: &RenderJob) -> Result<Vec<u8>, String> {
-        let (w, h) = (job.width as usize, job.height as usize);
-        let (mut a, premult) = to_float(&job.pixels, [w, h], w, h, false);
-        let mut premult = premult.to_string();
-        let mut b = vec![0f32; w * h * 4];
-        let frame = Inputs { time: job.time, fps: job.fps, images: &job.images, source: job.source.as_deref() };
-        READER.with(|r| *r.borrow_mut() = job.source.as_ref().map(|path| Reader { path: path.clone(), fps: job.fps, size: [w, h] }));
-        for stage in &job.chain {
-            if let Some(hook) = STAGE_HOOK.get() {
-                hook(job.seq, stage.device);
-            }
-            b.iter_mut().for_each(|x| *x = 0.0);
-            premult = self.render(stage, &frame, &mut a, &premult, &mut b, w as i32, h as i32)?;
-            std::mem::swap(&mut a, &mut b);
-        }
-        let mut out = vec![0u8; w * h * 4];
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        for y in 0..h {
-            let dst = &mut out[(h - 1 - y) * w * 4..(h - y) * w * 4];
-            for (d, s) in dst.chunks_exact_mut(4).zip(a[y * w * 4..(y + 1) * w * 4].chunks_exact(4)) {
-                let alpha = s[3].clamp(0.0, 1.0);
-                let scale = if premult == PREMULTIPLIED && alpha > 1e-6 { 1.0 / alpha } else { 1.0 };
-                for c in 0..3 {
-                    d[c] = byte(s[c] * scale);
-                }
-                d[3] = if premult == OPAQUE { 255 } else { byte(alpha) };
-            }
-        }
-        Ok(out)
+    #[allow(clippy::too_many_arguments)]
+    fn run_stage(&mut self, stage: &Stage, frame: &Inputs, input: &mut [f32], premult: &str, output: &mut [f32], width: i32, height: i32) -> Result<String, String> {
+        let size = [width as usize, height as usize];
+        READER.with(|r| *r.borrow_mut() = frame.source.map(|path| Reader { path: path.to_path_buf(), fps: frame.fps, size }));
+        self.render(stage, frame, input, premult, output, width, height)
     }
+
+    fn chain(&mut self, job: &RenderJob) -> Result<Vec<u8>, String> {
+        let frame = Inputs { time: job.time, fps: job.fps, images: &job.images, source: job.source.as_deref() };
+        let (w, h) = (job.width as i32, job.height as i32);
+        run_chain(job, |stage, input, premult, output| self.run_stage(stage, &frame, input, premult, output, w, h))
+    }
+}
+
+/// Converts the frame to float, passes it through each stage in turn and back to 8-bit RGBA.
+fn run_chain(job: &RenderJob, mut stage: impl FnMut(&Stage, &mut [f32], &str, &mut [f32]) -> Result<String, String>) -> Result<Vec<u8>, String> {
+    let (w, h) = (job.width as usize, job.height as usize);
+    let (mut a, premult) = to_float(&job.pixels, [w, h], w, h, false);
+    let mut premult = premult.to_string();
+    let mut b = vec![0f32; w * h * 4];
+    for s in &job.chain {
+        b.iter_mut().for_each(|x| *x = 0.0);
+        premult = stage(s, &mut a, &premult, &mut b)?;
+        std::mem::swap(&mut a, &mut b);
+    }
+    let mut out = vec![0u8; w * h * 4];
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    for y in 0..h {
+        let dst = &mut out[(h - 1 - y) * w * 4..(h - y) * w * 4];
+        for (d, s) in dst.chunks_exact_mut(4).zip(a[y * w * 4..(y + 1) * w * 4].chunks_exact(4)) {
+            let alpha = s[3].clamp(0.0, 1.0);
+            let scale = if premult == PREMULTIPLIED && alpha > 1e-6 { 1.0 / alpha } else { 1.0 };
+            for c in 0..3 {
+                d[c] = byte(s[c] * scale);
+            }
+            d[3] = if premult == OPAQUE { 255 } else { byte(alpha) };
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -760,7 +770,6 @@ pub struct Stage {
 }
 
 struct RenderJob {
-    seq: u64,
     track: Uid,
     key: u64,
     width: u32,
@@ -783,7 +792,6 @@ enum Job {
 }
 
 struct Done {
-    seq: u64,
     track: Uid,
     key: u64,
     size: [usize; 2],
@@ -792,22 +800,18 @@ struct Done {
     feedback: Vec<(Uid, Feedback)>,
 }
 
-static STAGE_HOOK: OnceLock<fn(u64, Uid)> = OnceLock::new();
-
+/// The plugins of this process, used when OFX runs in-process (tests and the plugin scanner).
 fn worker() -> Sender<Job> {
     static SENDER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
-    SENDER
-        .get_or_init(|| {
-            if remote::in_process() {
-                return Mutex::new(spawn_worker());
-            }
-            let (tx, rx) = channel::<Job>();
-            std::thread::Builder::new().name("ofx-proxy".into()).spawn(move || remote::proxy(rx)).expect("spawn ofx proxy");
-            Mutex::new(tx)
-        })
-        .lock()
-        .unwrap()
-        .clone()
+    SENDER.get_or_init(|| Mutex::new(spawn_worker())).lock().unwrap().clone()
+}
+
+/// Renders a chain in the background and sends the result to the job's reply channel.
+fn submit(job: RenderJob) -> Result<(), String> {
+    if remote::in_process() {
+        return worker().send(Job::Render(Box::new(job))).map_err(|_| "OFX worker stopped".to_string());
+    }
+    std::thread::Builder::new().name("ofx-chain".into()).spawn(move || remote::render(job)).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn spawn_worker() -> Sender<Job> {
@@ -850,7 +854,7 @@ fn spawn_worker() -> Sender<Job> {
                                 }
                                 Job::Render(r) => {
                                     if latest.get(&r.track) != Some(&i) {
-                                        let _ = r.reply.send(Done { seq: r.seq, track: r.track, key: u64::MAX, size: [0, 0], result: Err(String::new()), warning: None, feedback: Vec::new() });
+                                        let _ = r.reply.send(Done { track: r.track, key: u64::MAX, size: [0, 0], result: Err(String::new()), warning: None, feedback: Vec::new() });
                                         continue;
                                     }
                                     let started = std::time::Instant::now();
@@ -860,7 +864,7 @@ fn spawn_worker() -> Sender<Job> {
                                         eprintln!("ofx: rendered {}x{} through {} stages in {:?}", r.width, r.height, r.chain.len(), started.elapsed());
                                     }
                                     let feedback = std::mem::take(&mut worker.feedback);
-                                    let _ = r.reply.send(Done { seq: r.seq, track: r.track, key: r.key, size: [r.width as usize, r.height as usize], result, warning: None, feedback });
+                                    let _ = r.reply.send(Done { track: r.track, key: r.key, size: [r.width as usize, r.height as usize], result, warning: None, feedback });
                                 }
                             }
                         }
@@ -876,9 +880,9 @@ const EXPORT: u64 = 1 << 63;
 pub fn render_frame(pixels: Arc<Vec<u8>>, size: [usize; 2], time: f64, fps: f64, chain: &[Stage], images: Vec<Image>, source: Option<PathBuf>) -> Result<Vec<u8>, String> {
     let (tx, rx) = channel();
     let chain = chain.iter().map(|s| Stage { device: Uid(s.device.0 | EXPORT), ..s.clone() }).collect();
-    let job = RenderJob { seq: 0, track: Uid(EXPORT), key: 0, width: size[0] as u32, height: size[1] as u32, pixels, time, fps, chain, images, source, reply: tx };
-    worker().send(Job::Render(Box::new(job))).map_err(|e| e.to_string())?;
-    let done = rx.recv_timeout(Duration::from_secs(120)).map_err(|_| "OFX render timed out".to_string())?;
+    let job = RenderJob { track: Uid(EXPORT), key: 0, width: size[0] as u32, height: size[1] as u32, pixels, time, fps, chain, images, source, reply: tx };
+    submit(job)?;
+    let done = rx.recv_timeout(Duration::from_secs(600)).map_err(|_| "OFX render timed out".to_string())?;
     match done.warning {
         Some(warning) => Err(format!("{warning}. Remove or disable it to export.")),
         None => done.result,
@@ -886,16 +890,27 @@ pub fn render_frame(pixels: Arc<Vec<u8>>, size: [usize; 2], time: f64, fps: f64,
 }
 
 pub fn release_export(devices: impl IntoIterator<Item = Uid>) {
-    let _ = worker().send(Job::Destroy(devices.into_iter().map(|d| Uid(d.0 | EXPORT)).collect()));
+    let devices = devices.into_iter().map(|d| Uid(d.0 | EXPORT)).collect();
+    if remote::in_process() {
+        let _ = worker().send(Job::Destroy(devices));
+    } else {
+        remote::destroy(devices);
+    }
 }
 
 pub fn describe(bundle: &Path, id: &str) -> Result<Description, String> {
+    if !remote::in_process() {
+        return remote::describe(bundle, id);
+    }
     let (tx, rx) = channel();
     worker().send(Job::Describe(bundle.to_path_buf(), id.to_string(), tx)).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "OFX plugin did not respond".to_string())?
 }
 
 pub fn identifiers(bundle: &Path) -> Result<Vec<String>, String> {
+    if !remote::in_process() {
+        return remote::identifiers(bundle);
+    }
     let (tx, rx) = channel();
     worker().send(Job::List(bundle.to_path_buf(), tx)).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "OFX plugin did not respond".to_string())?
@@ -977,6 +992,7 @@ pub struct Rack {
     outputs: HashMap<Uid, Output>,
     waker: crate::plugin::Waker,
     live: HashSet<Uid>,
+    wanted: HashSet<Uid>,
     updates: Vec<(Uid, u32, f64)>,
     pub disabled: HashMap<Uid, Arc<HashSet<u32>>>,
     states: HashMap<Uid, Arc<[u8]>>,
@@ -996,7 +1012,7 @@ pub struct Frame<'a> {
 impl Rack {
     pub fn new(waker: crate::plugin::Waker) -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, outputs: HashMap::new(), waker, live: HashSet::new(), updates: Vec::new(), disabled: HashMap::new(), states: HashMap::new() }
+        Self { tx, rx, outputs: HashMap::new(), waker, live: HashSet::new(), wanted: HashSet::new(), updates: Vec::new(), disabled: HashMap::new(), states: HashMap::new() }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -1090,7 +1106,6 @@ impl Rack {
                 }
             });
             let job = RenderJob {
-                seq: 0,
                 track: frame.track,
                 key,
                 width: frame.size[0] as u32,
@@ -1103,9 +1118,9 @@ impl Rack {
                 source: frame.source,
                 reply: wtx,
             };
-            if worker().send(Job::Render(Box::new(job))).is_err() {
+            if let Err(e) = submit(job) {
                 out.busy = false;
-                out.error = Some("OFX worker stopped".into());
+                out.error = Some(e);
             }
         }
         if out.requested != out.shown || out.busy {
@@ -1155,25 +1170,55 @@ impl Rack {
         changed
     }
 
+    /// Unloads the plugins of devices that were removed or disabled.
     pub fn retain(&mut self, project: &crate::model::Project) {
-        let live: HashSet<Uid> = project
-            .tracks
-            .iter()
-            .flat_map(|t| &t.devices)
-            .filter(|d| d.plugin.as_ref().is_some_and(|p| p.format == PluginFormat::Ofx))
-            .map(|d| d.id)
-            .collect();
+        let devices = || project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.plugin.as_ref().is_some_and(|p| p.format == PluginFormat::Ofx));
+        let live: HashSet<Uid> = devices().filter(|d| d.enabled).map(|d| d.id).collect();
         if live == self.live {
             return;
         }
-        let tracks: HashSet<Uid> = project.tracks.iter().filter(|t| t.devices.iter().any(|d| live.contains(&d.id))).map(|t| t.id).collect();
+        let present: HashSet<Uid> = devices().map(|d| d.id).collect();
+        let tracks: HashSet<Uid> = project.tracks.iter().filter(|t| t.devices.iter().any(|d| present.contains(&d.id))).map(|t| t.id).collect();
         self.outputs.retain(|t, _| tracks.contains(t));
-        self.disabled.retain(|d, _| live.contains(d));
-        self.states.retain(|d, _| live.contains(d));
+        self.disabled.retain(|d, _| present.contains(d));
+        self.states.retain(|d, _| present.contains(d));
         self.live = live.clone();
-        let _ = worker().send(Job::Retain(live));
+        if remote::in_process() {
+            let _ = worker().send(Job::Retain(live));
+        } else {
+            remote::retain(&live);
+        }
+    }
+
+    /// Keeps the plugins of tracks with video at or just ahead of the playhead loaded, and loads them early.
+    /// The rest are unloaded once they have been idle for a while.
+    pub fn schedule(&mut self, project: &crate::model::Project, beat: f64) {
+        if remote::in_process() {
+            return;
+        }
+        let ahead = LOOKAHEAD * project.tempo / 60.0;
+        let soon = |t: &crate::model::Track| {
+            crate::ui::preview::generates(t) || t.clips.iter().any(|c| !c.muted && c.kind() == crate::model::ClipKind::Video && c.end() > beat && c.start < beat + ahead)
+        };
+        let devices = || project.tracks.iter().filter(|t| soon(t)).flat_map(|t| &t.devices).filter(|d| self.live.contains(&d.id));
+        let wanted: HashSet<Uid> = devices().map(|d| d.id).collect();
+        if wanted == self.wanted {
+            return;
+        }
+        let list = devices()
+            .filter_map(|d| {
+                let plugin = d.plugin.as_ref()?;
+                let path = crate::plugin::locate(plugin.format, &plugin.id, &plugin.path).unwrap_or_else(|| plugin.path.clone());
+                Some((d.id, path, plugin.id.clone()))
+            })
+            .collect();
+        remote::want(list);
+        self.wanted = wanted;
     }
 }
+
+/// How far ahead of the playhead, in seconds, plugins are loaded.
+const LOOKAHEAD: f64 = 6.0;
 
 #[cfg(test)]
 mod tests {
@@ -1200,7 +1245,6 @@ mod tests {
         let pixels: Vec<u8> = (0..w * h).flat_map(|i| [((i % w) * 4) as u8, ((i / w) * 7) as u8, 128, 255]).collect();
         let (tx, rx) = channel();
         let job = RenderJob {
-            seq: 0,
             track: Uid(1),
             key: 1,
             width: w as u32,
@@ -1239,7 +1283,7 @@ mod parameters {
         let run = |values: &[(u32, f64)]| {
             let (tx, rx) = channel();
             let pixels: Vec<u8> = (0..160 * 90).flat_map(|_| [100u8, 120, 140, 255]).collect();
-            let job = RenderJob { seq: 0, track: Uid(5), key: 1, width: 160, height: 90, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Stage { device: Uid(500), path: path.clone(), id: d.id.clone(), values: values.to_vec(), state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() }], images: Vec::new(), source: None, reply: tx };
+            let job = RenderJob { track: Uid(5), key: 1, width: 160, height: 90, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Stage { device: Uid(500), path: path.clone(), id: d.id.clone(), values: values.to_vec(), state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() }], images: Vec::new(), source: None, reply: tx };
             worker().send(Job::Render(Box::new(job))).unwrap();
             let done = rx.recv_timeout(Duration::from_secs(120)).unwrap();
             (done.result.unwrap()[..3].to_vec(), done.feedback)

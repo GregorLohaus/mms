@@ -282,6 +282,23 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     param_menu(response, track, target, session);
 }
 
+/// Each OFX device has its own process; says when it is not loaded or has crashed.
+fn ofx_status(ui: &mut Ui, id: Uid) {
+    match crate::ofx::status(id) {
+        crate::ofx::HostStatus::Crashed(why) => {
+            ui.label(RichText::new(format!("The plugin {why}; its video passes through unchanged.")).color(theme::arm()).size(11.0));
+            if ui.small_button("Restart").on_hover_text("Start the plugin again from its saved settings").clicked() {
+                crate::ofx::restart(id);
+            }
+        }
+        crate::ofx::HostStatus::Unloaded => {
+            ui.label(RichText::new("Unloaded until its video is near the playhead").color(theme::text_dim()).size(10.5))
+                .on_hover_text("Each OFX plugin runs in a process of its own, started ahead of the playhead and stopped when idle or disabled");
+        }
+        _ => {}
+    }
+}
+
 fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, session: &mut Session) {
     let id = track.devices[index].id;
     let search_id = egui::Id::new(("plugin_search", id));
@@ -611,6 +628,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         );
                                     } else if let Some(error) = plugins.errors.get(&id) {
                                         ui.label(RichText::new(error).color(theme::arm()).size(11.0));
+                                    } else if track.devices[index].plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx) && track.devices[index].enabled {
+                                        ofx_status(&mut ui, id);
                                     } else if plugins.latency(id) > 0 {
                                         let samples = plugins.latency(id);
                                         ui.label(RichText::new(format!("Latency {samples} samples, compensated")).color(theme::text_dim()).size(10.5))

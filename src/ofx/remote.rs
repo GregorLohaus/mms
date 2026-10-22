@@ -1,15 +1,20 @@
-use std::collections::HashMap;
+//! Every OFX device instance runs in its own `mms --ofx-host` process. A crash or hang takes down only that
+//! device: it is bypassed until a setting changes or it is restarted. Disabled devices have no process, and
+//! ones the preview will not need soon are unloaded after a while and loaded again ahead of the playhead.
+
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::shm::Segment;
-use super::{Description, Done, Feedback, Job, RenderJob, Stage};
+use super::{Description, Done, EXPORT, Feedback, Image, Inputs, RenderJob, Stage};
 use crate::model::Uid;
 
 pub const SUBCOMMAND: &str = "--ofx-host";
@@ -24,54 +29,38 @@ pub fn in_process() -> bool {
     cfg!(test) || IN_PROCESS.load(Ordering::Relaxed)
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct Blob {
-    segment: String,
-    size: usize,
-    offset: usize,
-    len: usize,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct WireRender {
-    track: Uid,
-    key: u64,
+/// One stage of a chain. The input and output frames sit at the start of the shared segment as RGBA floats,
+/// followed by the 8-bit images of other tracks the stage reads.
+#[derive(Serialize, Deserialize)]
+struct WireStage {
+    stage: Stage,
     width: u32,
     height: u32,
-    pixels: Blob,
     time: f64,
     fps: f64,
-    chain: Vec<Stage>,
-    images: Vec<(Uid, Blob, [usize; 2])>,
+    premult: String,
+    segment: String,
+    capacity: usize,
+    images: Vec<(Uid, usize, usize, [usize; 2])>,
     source: Option<PathBuf>,
-    output: Blob,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Request {
-    Describe(u64, PathBuf, String),
-    List(u64, PathBuf),
-    Render(u64, Box<WireRender>),
-    Retain(Vec<Uid>),
-    Destroy(Vec<Uid>),
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireDone {
-    track: Uid,
-    key: u64,
-    size: [usize; 2],
-    result: Result<usize, String>,
-    warning: Option<String>,
-    feedback: Vec<(Uid, Feedback)>,
+    Describe(PathBuf, String),
+    List(PathBuf),
+    Load(PathBuf, String),
+    Render(Box<WireStage>),
+    Destroy(Uid),
 }
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
-    Description(u64, Result<Description, String>),
-    List(u64, Result<Vec<String>, String>),
-    Stage(u64, Uid),
-    Done(u64, Box<WireDone>),
+    Description(Result<Description, String>),
+    List(Result<Vec<String>, String>),
+    Loaded(Result<(), String>),
+    Rendered(Result<String, String>, Option<Feedback>),
+    Destroyed,
 }
 
 fn write_frame<T: Serialize>(out: &mut impl Write, value: &T) -> std::io::Result<()> {
@@ -89,166 +78,194 @@ fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> std::io::Result<T> 
     bincode::deserialize(&bytes).map_err(std::io::Error::other)
 }
 
-static OUT: OnceLock<Mutex<BufWriter<std::io::Stdout>>> = OnceLock::new();
-
-fn send(reply: &Reply) {
-    if let Some(out) = OUT.get()
-        && let Ok(mut out) = out.lock()
-        && write_frame(&mut *out, reply).is_err()
-    {
-        std::process::exit(0);
-    }
+fn floats(bytes: &[u8]) -> &[f32] {
+    assert!(bytes.as_ptr().align_offset(4) == 0 && bytes.len().is_multiple_of(4));
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f32, bytes.len() / 4) }
 }
 
-fn announce(seq: u64, device: Uid) {
-    send(&Reply::Stage(seq, device));
+fn floats_mut(bytes: &mut [u8]) -> &mut [f32] {
+    assert!(bytes.as_ptr().align_offset(4) == 0 && bytes.len().is_multiple_of(4));
+    unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut f32, bytes.len() / 4) }
 }
 
-#[derive(Default)]
-struct Mappings(HashMap<String, Segment>);
-
-impl Mappings {
-    fn get(&mut self, blob: &Blob) -> Option<&mut Segment> {
-        if !self.0.contains_key(&blob.segment) {
-            if self.0.len() >= 16 {
-                self.0.clear();
-            }
-            let segment = Segment::open(&blob.segment, blob.size).ok()?;
-            self.0.insert(blob.segment.clone(), segment);
-        }
-        self.0.get_mut(&blob.segment)
-    }
-
-    fn read(&mut self, blob: &Blob) -> Vec<u8> {
-        self.get(blob).and_then(|s| s.bytes().get(blob.offset..blob.offset + blob.len).map(<[u8]>::to_vec)).unwrap_or_default()
-    }
-
-    fn write(&mut self, blob: &Blob, data: &[u8]) -> bool {
-        let Some(segment) = self.get(blob) else { return false };
-        let Some(target) = segment.bytes_mut().get_mut(blob.offset..blob.offset + data.len().min(blob.len)) else { return false };
-        target.copy_from_slice(&data[..target.len()]);
-        true
-    }
+fn as_bytes(data: &[f32]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, std::mem::size_of_val(data)) }
 }
 
 pub fn run_host() -> i32 {
     set_in_process();
-    let _ = OUT.set(Mutex::new(BufWriter::new(std::io::stdout())));
-    let _ = super::STAGE_HOOK.set(announce);
-    let mappings = Arc::new(Mutex::new(Mappings::default()));
-    let outputs: Arc<Mutex<HashMap<u64, Blob>>> = Arc::default();
-    let (done_tx, done_rx) = channel::<Done>();
-    {
-        let (mappings, outputs) = (mappings.clone(), outputs.clone());
-        std::thread::spawn(move || {
-            for done in done_rx {
-                let blob = outputs.lock().unwrap().remove(&done.seq);
-                let result = match (done.result, blob) {
-                    (Ok(pixels), Some(blob)) if mappings.lock().unwrap().write(&blob, &pixels) => Ok(pixels.len()),
-                    (Ok(_), _) => Err("could not hand the rendered frame back".to_string()),
-                    (Err(e), _) => Err(e),
-                };
-                let wire = WireDone { track: done.track, key: done.key, size: done.size, result, warning: done.warning, feedback: done.feedback };
-                send(&Reply::Done(done.seq, Box::new(wire)));
-            }
-        });
+    let server = std::thread::Builder::new().name("ofx".into()).stack_size(super::host::STACK).spawn(serve);
+    match server.map(|t| t.join()) {
+        Ok(Ok(())) => 0,
+        _ => 1,
     }
-    let jobs = super::spawn_worker();
+}
+
+fn serve() {
+    super::host::background();
+    let _ = super::host::FETCH.set(super::fetch);
+    let mut worker = super::Worker::default();
+    let mut mapping: Option<Segment> = None;
     let mut input = BufReader::new(std::io::stdin());
+    let mut out = BufWriter::new(std::io::stdout());
     while let Ok(request) = read_frame::<Request>(&mut input) {
-        let job = match request {
-            Request::Describe(seq, path, id) => {
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    if let Ok(result) = rx.recv() {
-                        send(&Reply::Description(seq, result));
-                    }
-                });
-                Job::Describe(path, id, tx)
+        let reply = match request {
+            Request::Describe(path, id) => Reply::Description(worker.describe(&path, &id)),
+            Request::List(path) => Reply::List(worker.identifiers(&path)),
+            Request::Load(path, id) => Reply::Loaded(worker.plugin(&path, &id).map(|_| ())),
+            Request::Destroy(device) => {
+                worker.destroy(device);
+                Reply::Destroyed
             }
-            Request::List(seq, path) => {
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    if let Ok(result) = rx.recv() {
-                        send(&Reply::List(seq, result));
-                    }
-                });
-                Job::List(path, tx)
+            Request::Render(wire) => {
+                let result = render_here(&mut worker, &mut mapping, &wire);
+                Reply::Rendered(result, worker.feedback.pop().map(|f| f.1))
             }
-            Request::Render(seq, wire) => {
-                let mut maps = mappings.lock().unwrap();
-                let pixels = Arc::new(maps.read(&wire.pixels));
-                let images = wire.images.iter().map(|(track, blob, size)| (*track, Arc::new(maps.read(blob)), *size)).collect();
-                drop(maps);
-                outputs.lock().unwrap().insert(seq, wire.output.clone());
-                Job::Render(Box::new(RenderJob {
-                    seq,
-                    track: wire.track,
-                    key: wire.key,
-                    width: wire.width,
-                    height: wire.height,
-                    pixels,
-                    time: wire.time,
-                    fps: wire.fps,
-                    chain: wire.chain,
-                    images,
-                    source: wire.source,
-                    reply: done_tx.clone(),
-                }))
-            }
-            Request::Retain(live) => Job::Retain(live.into_iter().collect()),
-            Request::Destroy(devices) => Job::Destroy(devices),
         };
-        if jobs.send(job).is_err() {
+        if write_frame(&mut out, &reply).is_err() {
             break;
         }
     }
-    0
 }
 
-enum Event {
-    Job(Job),
-    Reply(u64, Reply),
-    Exit(u64),
+fn render_here(worker: &mut super::Worker, mapping: &mut Option<Segment>, wire: &WireStage) -> Result<String, String> {
+    if mapping.as_ref().is_none_or(|m| m.name() != wire.segment) {
+        *mapping = None;
+        *mapping = Some(Segment::open(&wire.segment, wire.capacity).map_err(|e| format!("could not map the frame: {e}"))?);
+    }
+    let bytes = mapping.as_mut().unwrap().bytes_mut();
+    let (w, h) = (wire.width as usize, wire.height as usize);
+    let len = w * h * 4 * 4;
+    let images: Vec<Image> = wire.images.iter().filter_map(|(track, offset, n, size)| Some((*track, Arc::new(bytes.get(*offset..offset + n)?.to_vec()), *size))).collect();
+    let (input, rest) = bytes.split_at_mut(len);
+    let output = floats_mut(&mut rest[..len]);
+    output.fill(0.0);
+    let frame = Inputs { time: wire.time, fps: wire.fps, images: &images, source: wire.source.as_deref() };
+    worker.run_stage(&wire.stage, &frame, floats_mut(input), &wire.premult, output, w as i32, h as i32)
 }
 
-enum Pending {
-    Describe(Sender<Result<Description, String>>),
-    List(Sender<Result<Vec<String>, String>>),
-    Render { reply: Sender<Done>, size: [usize; 2], segment: usize, wire: Box<WireRender>, warning: Option<String> },
+/// Processes are keyed by device, so a device's export instance shares the process of its preview instance.
+fn key(device: Uid) -> Uid {
+    Uid(device.0 & !EXPORT)
 }
 
-struct Running {
+/// Describing and listing plugins happens in a process of its own.
+const PROBE: Uid = Uid(EXPORT - 1);
+/// A process the preview does not expect to need is unloaded after this long without work.
+const IDLE: Duration = Duration::from_secs(20);
+/// After a crash, a changed setting retries the plugin, but not more often than this.
+const COOLDOWN: Duration = Duration::from_secs(2);
+
+struct Host {
     process: Child,
     stdin: BufWriter<ChildStdin>,
+    replies: Receiver<Reply>,
+    segment: Option<Segment>,
+    used: Instant,
 }
 
-struct Pool {
-    segments: Vec<(Segment, bool)>,
-}
-
-impl Pool {
-    fn take(&mut self, size: usize) -> Option<usize> {
-        let free = self.segments.iter().enumerate().filter(|(_, (s, busy))| !busy && s.len() >= size).min_by_key(|(_, (s, _))| s.len()).map(|(i, _)| i);
-        let index = match free {
-            Some(i) => i,
-            None => {
-                let rounded = size.div_ceil(1 << 20).max(1) << 20;
-                self.segments.push((Segment::create(rounded).ok()?, false));
-                self.segments.len() - 1
+impl Host {
+    fn spawn() -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut process = crate::platform::command(exe)
+            .arg(SUBCOMMAND)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("could not start an OFX host process: {e}"))?;
+        let stdin = BufWriter::new(process.stdin.take().ok_or("no pipe to the OFX host")?);
+        let mut stdout = BufReader::new(process.stdout.take().ok_or("no pipe from the OFX host")?);
+        let (tx, replies) = channel();
+        std::thread::spawn(move || {
+            while let Ok(reply) = read_frame::<Reply>(&mut stdout) {
+                if tx.send(reply).is_err() {
+                    return;
+                }
             }
-        };
-        self.segments[index].1 = true;
-        Some(index)
+        });
+        Ok(Self { process, stdin, replies, segment: None, used: Instant::now() })
     }
 
-    fn release(&mut self, index: usize) {
-        if let Some(entry) = self.segments.get_mut(index) {
-            entry.1 = false;
+    fn call(&mut self, request: &Request, timeout: Duration) -> Result<Reply, String> {
+        self.used = Instant::now();
+        write_frame(&mut self.stdin, request).map_err(|_| "crashed".to_string())?;
+        let reply = match self.replies.recv_timeout(timeout) {
+            Ok(reply) => Ok(reply),
+            Err(RecvTimeoutError::Timeout) => Err(format!("stopped responding for {} s", timeout.as_secs())),
+            Err(RecvTimeoutError::Disconnected) => Err("crashed".to_string()),
+        };
+        self.used = Instant::now();
+        reply
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+struct Crash {
+    fingerprint: u64,
+    message: String,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct Slot {
+    host: Option<Host>,
+    crashed: Option<Crash>,
+}
+
+impl Slot {
+    /// Sends one request, starting the process if needed. A failed exchange kills the process.
+    fn exchange(&mut self, request: &Request, timeout: Duration) -> Result<Reply, String> {
+        if self.host.is_none() {
+            self.host = Some(Host::spawn()?);
         }
-        while self.segments.len() > 8 {
-            let Some(i) = self.segments.iter().position(|(_, busy)| !busy) else { break };
-            self.segments.remove(i);
+        let result = self.host.as_mut().unwrap().call(request, timeout);
+        if result.is_err() {
+            self.host = None;
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    slots: Mutex<HashMap<Uid, Arc<Mutex<Slot>>>>,
+    wanted: Mutex<HashSet<Uid>>,
+}
+
+fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        std::thread::Builder::new().name("ofx-reaper".into()).spawn(reap).expect("spawn ofx reaper");
+        Registry::default()
+    })
+}
+
+fn slot(device: Uid) -> Arc<Mutex<Slot>> {
+    registry().slots.lock().unwrap().entry(device).or_default().clone()
+}
+
+fn reap() {
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let registry = registry();
+        let wanted = registry.wanted.lock().unwrap().clone();
+        let slots: Vec<(Uid, Arc<Mutex<Slot>>)> = registry.slots.lock().unwrap().iter().map(|(d, s)| (*d, s.clone())).collect();
+        for (device, slot) in slots {
+            if wanted.contains(&device) {
+                continue;
+            }
+            if let Ok(mut slot) = slot.try_lock()
+                && slot.host.as_ref().is_some_and(|h| h.used.elapsed() > IDLE)
+            {
+                slot.host = None;
+            }
         }
     }
 }
@@ -260,231 +277,203 @@ fn fingerprint(stage: &Stage) -> u64 {
     h.finish()
 }
 
-struct Proxy {
-    running: Option<Running>,
-    generation: u64,
-    seq: u64,
-    pending: HashMap<u64, Pending>,
-    pool: Pool,
-    current: Option<(u64, Uid)>,
-    bypassed: HashMap<(PathBuf, String), u64>,
-    events: Sender<Event>,
+fn probe(request: Request) -> Result<Reply, String> {
+    let slot = slot(PROBE);
+    let mut slot = slot.lock().unwrap();
+    slot.exchange(&request, Duration::from_secs(60)).map_err(|e| format!("the OFX plugin {e} while it was being loaded"))
 }
 
-impl Proxy {
-    fn spawn(&mut self) -> Option<&mut Running> {
-        if self.running.is_none() {
-            self.generation += 1;
-            let generation = self.generation;
-            let exe = std::env::current_exe().ok()?;
-            let mut process = crate::platform::command(exe).arg(SUBCOMMAND).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().ok()?;
-            let stdin = BufWriter::new(process.stdin.take()?);
-            let mut stdout = BufReader::new(process.stdout.take()?);
-            let events = self.events.clone();
-            std::thread::spawn(move || {
-                while let Ok(reply) = read_frame::<Reply>(&mut stdout) {
-                    if events.send(Event::Reply(generation, reply)).is_err() {
-                        return;
-                    }
-                }
-                let _ = events.send(Event::Exit(generation));
-            });
-            self.running = Some(Running { process, stdin });
-        }
-        self.running.as_mut()
+pub(super) fn describe(bundle: &Path, id: &str) -> Result<Description, String> {
+    match probe(Request::Describe(bundle.to_path_buf(), id.to_string()))? {
+        Reply::Description(result) => result,
+        _ => Err("the OFX host answered out of turn".into()),
     }
+}
 
-    fn write(&mut self, request: &Request) -> bool {
-        match self.spawn() {
-            Some(running) => write_frame(&mut running.stdin, request).is_ok(),
-            None => false,
-        }
+pub(super) fn identifiers(bundle: &Path) -> Result<Vec<String>, String> {
+    match probe(Request::List(bundle.to_path_buf()))? {
+        Reply::List(result) => result,
+        _ => Err("the OFX host answered out of turn".into()),
     }
+}
 
-    fn submit(&mut self, job: Job) {
-        self.seq += 1;
-        let seq = self.seq;
-        match job {
-            Job::Describe(path, id, reply) => {
-                self.pending.insert(seq, Pending::Describe(reply));
-                if !self.write(&Request::Describe(seq, path, id)) {
-                    self.crashed();
-                }
-            }
-            Job::List(path, reply) => {
-                self.pending.insert(seq, Pending::List(reply));
-                if !self.write(&Request::List(seq, path)) {
-                    self.crashed();
-                }
-            }
-            Job::Retain(live) => {
-                if self.running.is_some() {
-                    self.write(&Request::Retain(live.into_iter().collect()));
-                }
-            }
-            Job::Destroy(devices) => {
-                if self.running.is_some() {
-                    self.write(&Request::Destroy(devices));
-                }
-            }
-            Job::Render(job) => self.render(seq, *job),
+enum Outcome {
+    Rendered(Result<String, String>, Option<Feedback>),
+    Bypassed(String),
+}
+
+fn bypassed(stage: &Stage, why: &str) -> String {
+    format!("{} {why} and is bypassed; change one of its settings or restart it", stage.id)
+}
+
+/// Runs a whole chain, handing each stage to its device's process.
+pub(super) fn render(job: RenderJob) {
+    let mut feedback = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let result = super::run_chain(&job, |stage, input, premult, output| match render_stage(stage, &job, input, premult, output) {
+        Outcome::Rendered(result, fb) => {
+            feedback.extend(fb.map(|fb| (stage.device, fb)));
+            result
         }
+        Outcome::Bypassed(note) => {
+            output.copy_from_slice(input);
+            warnings.push(note);
+            Ok(premult.to_string())
+        }
+    });
+    let warning = (!warnings.is_empty()).then(|| warnings.join(". "));
+    let size = [job.width as usize, job.height as usize];
+    let _ = job.reply.send(Done { track: job.track, key: job.key, size, result, warning, feedback });
+}
+
+fn render_stage(stage: &Stage, job: &RenderJob, input: &[f32], premult: &str, output: &mut [f32]) -> Outcome {
+    let slot = slot(key(stage.device));
+    let mut slot = slot.lock().unwrap();
+    let print = fingerprint(stage);
+    if let Some(crash) = &slot.crashed {
+        if crash.fingerprint == print || crash.at.elapsed() < COOLDOWN {
+            return Outcome::Bypassed(bypassed(stage, &crash.message));
+        }
+        slot.crashed = None;
     }
-
-    fn render(&mut self, seq: u64, mut job: RenderJob) {
-        let mut skipped = Vec::new();
-        job.chain.retain(|stage| {
-            let blocked = self.bypassed.get(&(stage.path.clone(), stage.id.clone())).is_some_and(|f| *f == fingerprint(stage));
-            if blocked {
-                skipped.push(stage.id.clone());
-            }
-            !blocked
-        });
-        let warning = (!skipped.is_empty()).then(|| format!("{} crashed and is bypassed; change one of its settings to try again", skipped.join(", ")));
-        let size = [job.width as usize, job.height as usize];
-        if job.chain.is_empty() {
-            let _ = job.reply.send(Done { seq: 0, track: job.track, key: job.key, size, result: Ok(job.pixels.to_vec()), warning, feedback: Vec::new() });
-            return;
-        }
-        let output_len = size[0] * size[1] * 4;
-        let total = job.pixels.len() + job.images.iter().map(|i| i.1.len()).sum::<usize>() + output_len;
-        let Some(index) = self.pool.take(total) else {
-            let _ = job.reply.send(Done { seq: 0, track: job.track, key: job.key, size, result: Err("could not allocate shared memory for the frame".into()), warning, feedback: Vec::new() });
-            return;
-        };
-        let segment = &mut self.pool.segments[index].0;
-        let (name, capacity) = (segment.name().to_string(), segment.len());
-        let mut offset = 0;
-        let mut place = |data: &[u8], segment: &mut Segment| {
-            segment.bytes_mut()[offset..offset + data.len()].copy_from_slice(data);
-            let blob = Blob { segment: name.clone(), size: capacity, offset, len: data.len() };
-            offset += data.len();
-            blob
-        };
-        let pixels = place(&job.pixels, segment);
-        let images = job.images.iter().map(|(track, data, size)| (*track, place(data, segment), *size)).collect();
-        let output = Blob { segment: name.clone(), size: capacity, offset, len: output_len };
-        let wire = WireRender {
-            track: job.track,
-            key: job.key,
-            width: job.width,
-            height: job.height,
-            pixels,
-            time: job.time,
-            fps: job.fps,
-            chain: job.chain.clone(),
-            images,
-            source: job.source,
-            output,
-        };
-        self.pending.insert(seq, Pending::Render { reply: job.reply, size, segment: index, wire: Box::new(wire.clone()), warning });
-        if !self.write(&Request::Render(seq, Box::new(wire))) {
-            self.crashed();
-        }
-    }
-
-    fn receive(&mut self, reply: Reply) {
-        match reply {
-            Reply::Stage(seq, device) => self.current = Some((seq, device)),
-            Reply::Description(seq, result) => {
-                if let Some(Pending::Describe(reply)) = self.pending.remove(&seq) {
-                    let _ = reply.send(result);
-                }
-            }
-            Reply::List(seq, result) => {
-                if let Some(Pending::List(reply)) = self.pending.remove(&seq) {
-                    let _ = reply.send(result);
-                }
-            }
-            Reply::Done(seq, done) => {
-                let Some(Pending::Render { reply, segment, wire, warning, .. }) = self.pending.remove(&seq) else { return };
-                let output = &wire.output;
-                let result = done.result.map(|len| self.pool.segments.get(segment).map(|s| s.0.bytes()[output.offset..output.offset + len.min(output.len)].to_vec()).unwrap_or_default());
-                self.pool.release(segment);
-                let warning = done.warning.or(warning);
-                let _ = reply.send(Done { seq, track: done.track, key: done.key, size: done.size, result, warning, feedback: done.feedback });
-                if self.current.is_some_and(|c| c.0 == seq) {
-                    self.current = None;
-                }
-            }
-        }
-    }
-
-    fn crashed(&mut self) {
-        if let Some(mut running) = self.running.take() {
-            let _ = running.process.kill();
-            let _ = running.process.wait();
-        }
-        let culprit = self.current.take();
-        let mut retry = Vec::new();
-        for (seq, pending) in self.pending.drain().collect::<Vec<_>>() {
-            match pending {
-                Pending::Describe(reply) => {
-                    let _ = reply.send(Err("the OFX plugin crashed while it was being loaded".into()));
-                }
-                Pending::List(reply) => {
-                    let _ = reply.send(Err("the OFX plugin crashed while it was being loaded".into()));
-                }
-                Pending::Render { reply, size, segment, wire, mut warning } => {
-                    if let Some(stage) = culprit.filter(|c| c.0 == seq).and_then(|(_, device)| wire.chain.iter().find(|s| s.device == device)) {
-                        self.bypassed.insert((stage.path.clone(), stage.id.clone()), fingerprint(stage));
-                        let note = format!("{} crashed and is bypassed; change one of its settings to try again", stage.id);
-                        warning = Some(warning.map_or(note.clone(), |w| format!("{w}. {note}")));
-                    }
-                    retry.push((reply, size, segment, wire, warning));
-                }
-            }
-        }
-        for (reply, size, segment, mut wire, warning) in retry {
-            let fail = |reply: &Sender<Done>, message: String| {
-                let _ = reply.send(Done { seq: 0, track: wire.track, key: wire.key, size, result: Err(message), warning: None, feedback: Vec::new() });
-            };
-            if culprit.is_none() {
-                fail(&reply, "the OFX plugin process crashed".into());
-                self.pool.release(segment);
-                continue;
-            }
-            let bypassed = &self.bypassed;
-            wire.chain.retain(|stage| bypassed.get(&(stage.path.clone(), stage.id.clone())) != Some(&fingerprint(stage)));
-            if wire.chain.is_empty() {
-                let input = self.pool.segments.get(segment).map(|s| s.0.bytes()[wire.pixels.offset..wire.pixels.offset + wire.pixels.len].to_vec()).unwrap_or_default();
-                self.pool.release(segment);
-                let _ = reply.send(Done { seq: 0, track: wire.track, key: wire.key, size, result: Ok(input), warning, feedback: Vec::new() });
-                continue;
-            }
-            self.seq += 1;
-            let seq = self.seq;
-            let request = Request::Render(seq, wire.clone());
-            self.pending.insert(seq, Pending::Render { reply, size, segment, wire, warning });
-            if !self.write(&request)
-                && let Some(Pending::Render { reply, segment, wire, .. }) = self.pending.remove(&seq)
-            {
-                self.pool.release(segment);
-                let _ = reply.send(Done { seq, track: wire.track, key: wire.key, size, result: Err("the OFX plugin process could not be restarted".into()), warning: None, feedback: Vec::new() });
-            }
+    let timeout = Duration::from_secs(if stage.device.0 & EXPORT != 0 { 120 } else { 30 });
+    match exchange_stage(&mut slot, stage, job, input, premult, output, timeout) {
+        Ok(outcome) => outcome,
+        Err(message) => {
+            let note = bypassed(stage, &message);
+            slot.crashed = Some(Crash { fingerprint: print, message, at: Instant::now() });
+            Outcome::Bypassed(note)
         }
     }
 }
 
-pub(super) fn proxy(jobs: Receiver<Job>) {
-    let (events, inbox) = channel::<Event>();
+/// Errors are failures of the process; a plugin that reports a failed render still answers `Ok`.
+fn exchange_stage(slot: &mut Slot, stage: &Stage, job: &RenderJob, input: &[f32], premult: &str, output: &mut [f32], timeout: Duration) -> Result<Outcome, String> {
+    if slot.host.is_none() {
+        slot.host = Some(Host::spawn()?);
+    }
+    let host = slot.host.as_mut().unwrap();
+    let frame = std::mem::size_of_val(input);
+    let used: Vec<&Image> = job.images.iter().filter(|i| stage.inputs.iter().any(|(_, track)| *track == i.0)).collect();
+    let needed = frame * 2 + used.iter().map(|i| i.1.len().next_multiple_of(16)).sum::<usize>();
+    if host.segment.as_ref().is_none_or(|s| s.len() < needed) {
+        host.segment = None;
+        match Segment::create(needed.div_ceil(1 << 20) << 20) {
+            Ok(segment) => host.segment = Some(segment),
+            Err(e) => return Ok(Outcome::Rendered(Err(format!("could not allocate shared memory for the frame: {e}")), None)),
+        }
+    }
+    let segment = host.segment.as_mut().unwrap();
+    let (name, capacity) = (segment.name().to_string(), segment.len());
+    let bytes = segment.bytes_mut();
+    bytes[..frame].copy_from_slice(as_bytes(input));
+    let mut offset = frame * 2;
+    let mut images = Vec::new();
+    for (track, pixels, size) in used {
+        bytes[offset..offset + pixels.len()].copy_from_slice(pixels);
+        images.push((*track, offset, pixels.len(), *size));
+        offset += pixels.len().next_multiple_of(16);
+    }
+    let wire = WireStage {
+        stage: stage.clone(),
+        width: job.width,
+        height: job.height,
+        time: job.time,
+        fps: job.fps,
+        premult: premult.to_string(),
+        segment: name,
+        capacity,
+        images,
+        source: job.source.clone(),
+    };
+    let reply = host.call(&Request::Render(Box::new(wire)), timeout);
+    let Ok(Reply::Rendered(result, feedback)) = reply else {
+        slot.host = None;
+        return Err(reply.err().unwrap_or_else(|| "answered out of turn".into()));
+    };
+    if result.is_ok()
+        && let Some(segment) = &slot.host.as_ref().unwrap().segment
     {
-        let events = events.clone();
+        output.copy_from_slice(floats(&segment.bytes()[frame..frame * 2]));
+    }
+    Ok(Outcome::Rendered(result, feedback))
+}
+
+/// Ends the processes of devices that are gone or disabled.
+pub(super) fn retain(live: &HashSet<Uid>) {
+    let dead: Vec<Arc<Mutex<Slot>>> = {
+        let mut slots = registry().slots.lock().unwrap();
+        let gone: Vec<Uid> = slots.keys().filter(|d| **d != PROBE && !live.contains(d)).copied().collect();
+        gone.iter().filter_map(|d| slots.remove(d)).collect()
+    };
+    if !dead.is_empty() {
+        std::thread::spawn(move || drop(dead));
+    }
+}
+
+pub(super) fn destroy(devices: Vec<Uid>) {
+    for device in devices {
+        let Some(slot) = registry().slots.lock().unwrap().get(&key(device)).cloned() else { continue };
+        let mut slot = slot.lock().unwrap();
+        if slot.host.is_some() {
+            let _ = slot.exchange(&Request::Destroy(device), Duration::from_secs(10));
+        }
+    }
+}
+
+/// Tells which devices the preview is about to use. Those are kept loaded, and started now if they are not.
+pub(super) fn want(devices: Vec<(Uid, PathBuf, String)>) {
+    let mut wanted = registry().wanted.lock().unwrap();
+    for (device, path, id) in devices.iter().filter(|d| !wanted.contains(&d.0)).cloned() {
         std::thread::spawn(move || {
-            for job in jobs {
-                if events.send(Event::Job(job)).is_err() {
-                    return;
-                }
+            let slot = slot(device);
+            let mut slot = slot.lock().unwrap();
+            if slot.host.is_some() || slot.crashed.is_some() {
+                return;
+            }
+            if let Err(message) = slot.exchange(&Request::Load(path, id), Duration::from_secs(60)) {
+                slot.crashed = Some(Crash { fingerprint: 0, message, at: Instant::now() });
             }
         });
     }
-    let mut proxy = Proxy { running: None, generation: 0, seq: 0, pending: HashMap::new(), pool: Pool { segments: Vec::new() }, current: None, bypassed: HashMap::new(), events };
-    for event in inbox {
-        match event {
-            Event::Job(job) => proxy.submit(job),
-            Event::Reply(generation, reply) if generation == proxy.generation => proxy.receive(reply),
-            Event::Exit(generation) if generation == proxy.generation => proxy.crashed(),
-            _ => {}
-        }
+    *wanted = devices.into_iter().map(|d| d.0).collect();
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostStatus {
+    Unloaded,
+    Running(u32),
+    Busy,
+    Crashed(String),
+}
+
+pub fn status(device: Uid) -> HostStatus {
+    if in_process() {
+        return HostStatus::Unloaded;
     }
+    let Some(slot) = registry().slots.lock().unwrap().get(&device).cloned() else { return HostStatus::Unloaded };
+    let Ok(slot) = slot.try_lock() else { return HostStatus::Busy };
+    match (&slot.crashed, &slot.host) {
+        (Some(crash), _) => HostStatus::Crashed(crash.message.clone()),
+        (None, Some(host)) => HostStatus::Running(host.process.id()),
+        (None, None) => HostStatus::Unloaded,
+    }
+}
+
+/// Every device that has a process or a crash on record.
+pub fn statuses() -> Vec<(Uid, HostStatus)> {
+    let devices: Vec<Uid> = registry().slots.lock().unwrap().keys().filter(|d| **d != PROBE).copied().collect();
+    let mut out: Vec<(Uid, HostStatus)> = devices.into_iter().map(|d| (d, status(d))).filter(|s| s.1 != HostStatus::Unloaded).collect();
+    out.sort_by_key(|s| s.0);
+    out
+}
+
+/// Clears a crash and ends the process, so the next frame starts the plugin fresh from the saved state.
+pub fn restart(device: Uid) {
+    let Some(slot) = registry().slots.lock().unwrap().get(&device).cloned() else { return };
+    std::thread::spawn(move || {
+        let mut slot = slot.lock().unwrap();
+        slot.crashed = None;
+        slot.host = None;
+    });
 }

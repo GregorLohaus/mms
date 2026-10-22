@@ -118,6 +118,40 @@ pub(super) fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) -> egui:
         .response
 }
 
+/// A card that grows to the tallest card sharing its `row`, so a row of cards lines up. egui lays out in
+/// one pass, so each card records its natural height and the row uses last pass's tallest.
+pub(super) fn row_panel(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (mut seen, mut tallest, mut settled) = ui.data(|d| d.get_temp::<(u64, f32, f32)>(row)).unwrap_or((pass, 0.0, 0.0));
+    if seen != pass {
+        if (settled - tallest).abs() > 0.5 {
+            ui.ctx().request_repaint();
+        }
+        (seen, settled, tallest) = (pass, tallest, 0.0);
+    }
+    let response = Frame::new()
+        .fill(theme::panel_dark())
+        .stroke(Stroke::new(1.0_f32, theme::separator()))
+        .corner_radius(0.0)
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            let natural = ui
+                .vertical(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    add(ui);
+                })
+                .response
+                .rect
+                .height();
+            tallest = tallest.max(natural);
+            ui.set_min_height(settled);
+        })
+        .response;
+    ui.data_mut(|d| d.insert_temp(row, (seen, tallest, settled)));
+    response
+}
+
 fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf) {
     let Some(d) = track.devices.iter_mut().find(|d| d.id == device) else { return };
     if d.samples.len() < poly::OSC_COUNT {
@@ -144,7 +178,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
     let color = osc_color(osc);
     let playhead = session.transport.playhead;
     let v = |track: &Track, field: usize| value(track, device, poly::osc(osc, field), playhead);
-    let response = panel(ui, OSC_W, |ui| {
+    let response = row_panel(ui, OSC_W, egui::Id::new(("poly_row", device, 0)), |ui| {
         ui.horizontal(|ui| {
             toggle(ui, track, device, poly::osc(osc, poly::ON), "I", color);
             ui.label(RichText::new(format!("OSC {}", osc + 1)).strong().size(12.0).color(theme::text()));
@@ -289,7 +323,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
     });
     ui.horizontal_top(|ui| {
         let filter = theme::accent();
-        panel(ui, OSC_W, |ui| {
+        row_panel(ui, OSC_W, egui::Id::new(("poly_row", device, 1)), |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("FILTER").strong().size(12.0).color(theme::text()));
                 ui.add_space(ui.available_width() - 196.0);
@@ -313,7 +347,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
             });
         });
         let amp = theme::solo();
-        panel(ui, OSC_W, |ui| {
+        row_panel(ui, OSC_W, egui::Id::new(("poly_row", device, 1)), |ui| {
             ui.label(RichText::new("AMP ENVELOPE").strong().size(12.0).color(theme::text()));
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
             ui.painter().rect_filled(rect, 0.0, theme::bg());
@@ -327,7 +361,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
             });
         });
         let out = theme::text_dim();
-        panel(ui, OSC_W, |ui| {
+        row_panel(ui, OSC_W, egui::Id::new(("poly_row", device, 1)), |ui| {
             ui.label(RichText::new("OUTPUT").strong().size(12.0).color(theme::text()));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;

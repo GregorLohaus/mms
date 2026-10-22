@@ -4,12 +4,6 @@ use std::time::Instant;
 
 use crate::model::{Project, Uid};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MainView {
-    Arrange,
-    Mix,
-}
-
 pub struct FileDrag(pub PathBuf);
 
 pub struct ClipDrag(pub Vec<Uid>);
@@ -396,7 +390,8 @@ pub struct Session {
     pub selection: Selection,
     pub transport: Transport,
     pub snap: Snap,
-    pub main_view: MainView,
+    /// The layout tabs: which panels are where.
+    pub layouts: crate::ui::layout::Layouts,
     pub detail_tab: DetailTab,
     pub clip_view: ClipView,
     pub focus: Focus,
@@ -457,7 +452,7 @@ impl Default for Session {
             selection: Selection::default(),
             transport: Transport::default(),
             snap: Snap::Grid(1.0),
-            main_view: MainView::Arrange,
+            layouts: crate::ui::layout::Layouts::default(),
             detail_tab: DetailTab::Clip,
             clip_view: ClipView::Clip,
             focus: Focus::Arranger,

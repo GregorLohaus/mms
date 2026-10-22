@@ -189,7 +189,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::Record, "record", "Record", global, &[(none, Key::R)]),
             key(Action::Undo, "undo", "Undo", global, &[(ctrl, Key::Z)]),
             key(Action::Redo, "redo", "Redo", global, &[(ctrl_shift, Key::Z), (ctrl, Key::Y)]),
-            key(Action::SwitchView, "view", "Arrange / Mix", global, &[(none, Key::Tab)]),
+            key(Action::SwitchView, "view", "Next Layout", global, &[(none, Key::Tab)]),
             key(Action::ToolSelect, "tool.select", "Select", global, &[(none, Key::Num1)]),
             key(Action::ToolTime, "tool.time", "Time", global, &[(none, Key::Num2)]),
             key(Action::ToolPen, "tool.pen", "Pen", global, &[(none, Key::Num3)]),

@@ -4,7 +4,7 @@ use super::{axis, theme};
 use crate::audio::AudioEngine;
 use crate::history::History;
 use crate::model::Project;
-use crate::session::{FileAction, MainView, Session, Snap, Tool};
+use crate::session::{FileAction, Session, Snap, Tool};
 use crate::keymap::{self, Action};
 
 pub fn show(
@@ -39,15 +39,7 @@ pub fn show(
             }
         });
         ui.add_space(4.0);
-        for (view, label) in [(MainView::Arrange, "ARRANGE"), (MainView::Mix, "MIX")] {
-            let selected = session.main_view == view;
-            if ui
-                .selectable_label(selected, RichText::new(label).size(11.0).strong())
-                .clicked()
-            {
-                session.main_view = view;
-            }
-        }
+        layout_tabs(ui, session);
         ui.separator();
 
         if ui.add_enabled(history.can_undo(), egui::Button::new("⟲")).on_hover_text(keymap::label(Action::Undo)).clicked() {
@@ -174,7 +166,7 @@ pub fn show(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.toggle_value(&mut session.show_settings, "Settings").on_hover_text("Project settings");
             ui.toggle_value(&mut session.show_utilities, "Utilities").on_hover_text("Preview, file browser and history");
-            ui.toggle_value(&mut session.show_detail, "Detail").on_hover_text("Bottom panel");
+            ui.toggle_value(&mut session.show_detail, "Detail").on_hover_text("Clip editor, devices and automation");
             ui.toggle_value(&mut session.show_inspector, "Inspector");
             if let Some((message, at)) = &session.status {
                 if at.elapsed().as_secs_f32() < 5.0 {
@@ -192,10 +184,15 @@ pub fn show(
                 ),
                 None => (theme::arm(), "No audio".to_string()),
             };
-            let label = RichText::new(format!("⏺ {text}")).size(11.0).color(dot);
+            // The status gives way to the tools when the window is narrow: just the dot, with the text as a tip.
+            let room = ui.available_width() > 190.0;
+            if ui.available_width() < 24.0 {
+                return;
+            }
+            let label = RichText::new(if room { format!("⏺ {text}") } else { "⏺".into() }).size(11.0).color(dot);
             if ui
                 .selectable_label(session.show_audio_settings, label)
-                .on_hover_text(audio.error.clone().unwrap_or_else(|| "Audio settings".into()))
+                .on_hover_text(audio.error.clone().unwrap_or_else(|| if room { "Audio settings".into() } else { text.clone() }))
                 .clicked()
             {
                 session.show_audio_settings = !session.show_audio_settings;
@@ -204,3 +201,100 @@ pub fn show(
     });
 }
 
+
+/// The layout tabs: click to switch, right-click to rename, duplicate or delete, + to add one, and
+/// the grid button to choose where each panel goes.
+fn layout_tabs(ui: &mut Ui, session: &mut Session) {
+    use crate::ui::layout;
+    let layouts = &mut session.layouts;
+    let mut remove = None;
+    for i in 0..layouts.list.len() {
+        let selected = layouts.current == i;
+        let renaming = ui.data(|d| d.get_temp::<usize>(egui::Id::new("layout_rename"))) == Some(i);
+        if renaming {
+            let edit = ui.add(egui::TextEdit::singleline(&mut layouts.list[i].name).desired_width(80.0).font(egui::FontId::proportional(11.0)));
+            if !edit.has_focus() && !edit.gained_focus() {
+                edit.request_focus();
+            }
+            if edit.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                ui.data_mut(|d| d.remove::<usize>(egui::Id::new("layout_rename")));
+                if layouts.list[i].name.trim().is_empty() {
+                    layouts.list[i].name = format!("Layout {}", i + 1);
+                }
+            }
+            continue;
+        }
+        let response = ui.selectable_label(selected, RichText::new(layouts.list[i].name.to_uppercase()).size(11.0).strong());
+        if response.clicked() {
+            layouts.current = i;
+        }
+        if response.double_clicked() {
+            ui.data_mut(|d| d.insert_temp(egui::Id::new("layout_rename"), i));
+        }
+        response.context_menu(|ui| {
+            if ui.button("Rename").clicked() {
+                ui.data_mut(|d| d.insert_temp(egui::Id::new("layout_rename"), i));
+                ui.close();
+            }
+            if ui.button("Duplicate").clicked() {
+                layouts.current = i;
+                layouts.duplicate(None);
+                ui.close();
+            }
+            if ui.add_enabled(layouts.list.len() > 1, egui::Button::new("Delete")).clicked() {
+                remove = Some(i);
+                ui.close();
+            }
+        });
+    }
+    if let Some(i) = remove {
+        layouts.remove(i);
+    }
+    if ui.small_button("+").on_hover_text("New layout from this one").clicked() {
+        layouts.duplicate(Some("Layout".into()));
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("layout_rename"), session.layouts.current));
+    }
+    let mut request = None;
+    ui.menu_button(RichText::new("Panels").size(11.0), |ui| {
+        request = layout::menu(ui, session.layouts.current());
+    })
+    .response
+    .on_hover_text("Choose where each panel goes");
+    if let Some(request) = request {
+        let at = ui.ctx().content_rect().center() - egui::vec2(300.0, 200.0);
+        apply_layout_request(session, request, at);
+    }
+}
+
+/// Carries out a layout request, keeping the Inspector/Detail/Utilities buttons in step: placing a
+/// panel shows it, and taking out the last panel of a button's group switches the button off.
+pub fn apply_layout_request(session: &mut Session, request: crate::ui::layout::Request, at: egui::Pos2) {
+    use crate::ui::layout::{Panel, Request};
+    let set = |session: &mut Session, panel: Panel, on: bool| match panel {
+        Panel::Inspector => session.show_inspector = on,
+        Panel::Detail => session.show_detail = on,
+        Panel::Preview | Panel::Browser | Panel::History => session.show_utilities = on,
+        Panel::Arranger | Panel::Mixer => {}
+    };
+    match request {
+        Request::Place(panel, dock) => {
+            session.layouts.current_mut().place(panel, dock, at);
+            set(session, panel, true);
+        }
+        Request::Hide(panel) => {
+            let layout = session.layouts.current_mut();
+            layout.remove(panel);
+            let group: &[Panel] = match panel {
+                Panel::Preview | Panel::Browser | Panel::History => &[Panel::Preview, Panel::Browser, Panel::History],
+                other => std::slice::from_ref(match other {
+                    Panel::Inspector => &Panel::Inspector,
+                    Panel::Detail => &Panel::Detail,
+                    _ => return,
+                }),
+            };
+            if group.iter().all(|p| layout.place_of(*p).is_none()) {
+                set(session, panel, false);
+            }
+        }
+    }
+}

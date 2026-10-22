@@ -13,7 +13,7 @@ use crate::keymap::{Action, Scope};
 use crate::model::Project;
 use crate::plugin::PluginEvent;
 use crate::plugin::scan::Scanner;
-use crate::session::{FileAction, MainView, Session, TransportCommand};
+use crate::session::{FileAction, Session, TransportCommand};
 use crate::ui::arranger::Arranger;
 use crate::ui::detail::Detail;
 use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport};
@@ -82,7 +82,7 @@ impl App {
             history: History::start(&project, &selection, "Demo Project"),
             saved: project.clone(),
             project,
-            session: Session::default(),
+            session: Session { layouts: crate::ui::layout::Layouts::load(), ..Session::default() },
             arranger: Arranger::default(),
             detail: Detail::default(),
             audio,
@@ -872,10 +872,7 @@ impl App {
             self.session.selection.prune(&self.project);
         }
         if view {
-            self.session.main_view = match self.session.main_view {
-                MainView::Arrange => MainView::Mix,
-                MainView::Mix => MainView::Arrange,
-            };
+            self.session.layouts.cycle();
         }
     }
 }
@@ -945,75 +942,124 @@ impl eframe::App for App {
 
         audio_settings::show(ctx, session, audio, midi);
 
-        if session.show_inspector {
-            egui::SidePanel::left("inspector")
-                .resizable(true)
-                .default_width(230.0)
-                .width_range(180.0..=360.0)
-                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::same(10)))
-                .show(ctx, |ui| inspector::show(ui, project, session));
-        }
-
         crate::ui::settings::show(ctx, project, session);
         crate::ui::synth_editor::show(ctx, project, session, video);
         crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
-        if session.show_utilities {
-            egui::SidePanel::right("utilities")
+
+        use crate::ui::layout::{self, Panel};
+        let shown: std::collections::HashSet<Panel> = Panel::ALL.into_iter().filter(|p| p.shown(session)).collect();
+        let shown = |p: Panel| shown.contains(&p);
+        session.layouts.ensure_shown(&shown);
+        let index = session.layouts.current;
+        let generation = session.layouts.generation;
+        let mut layout = session.layouts.current().clone();
+        let mut panels = Panels {
+            project: &mut *project,
+            session: &mut *session,
+            history: &*history,
+            arranger: &mut *arranger,
+            detail: &mut *detail,
+            audio: &mut *audio,
+            video: &mut *video,
+            browser: &mut *browser,
+            browser_actions: &mut browser_actions,
+        };
+        let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: Panel| panels.draw(ui, rect, panel);
+        let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
+        let any = |slots: &[layout::Slot]| slots.iter().any(|s| shown(s.panel));
+        let dock_frame = Frame::new().fill(theme::panel());
+
+        if any(&layout.left) {
+            let response = egui::SidePanel::left(dock_id("left"))
                 .resizable(true)
-                .default_width(380.0)
-                .width_range(220.0..=900.0)
-                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::same(10)))
+                .default_width(layout.left_width)
+                .width_range(160.0..=900.0)
+                .frame(dock_frame)
                 .show(ctx, |ui| {
-                    crate::ui::widgets::section_label(ui, "Preview");
-                    crate::ui::preview::panel(ui, project, session, video);
-                    ui.add_space(6.0);
-                    ui.separator();
-                    let rest = ui.available_height();
-                    let width = ui.available_width();
-                    let browser_h = (rest * 0.55).max(120.0);
-                    ui.allocate_ui(egui::vec2(width, browser_h), |ui| {
-                        ui.set_min_height(browser_h);
-                        browser_actions = browser.show(ui, project, session);
-                    });
-                    ui.separator();
-                    crate::ui::history_panel::show(ui, session, history);
+                    let rect = ui.available_rect_before_wrap();
+                    layout::stack(ui, dock_id("left"), rect, &mut layout.left, true, &shown, &mut draw);
+                    ui.allocate_rect(rect, egui::Sense::hover());
                 });
+            layout.left_width = response.response.rect.width();
         }
-
-        if session.show_detail {
-            egui::TopBottomPanel::bottom("detail")
+        if any(&layout.right) {
+            let response = egui::SidePanel::right(dock_id("right"))
                 .resizable(true)
-                .default_height(320.0)
-                .height_range(140.0..=800.0)
-                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 0, right: 0, top: 7, bottom: 4 }))
-                .show(ctx, |ui| detail.show(ui, project, session, arranger, &mut audio.plugins, video));
+                .default_width(layout.right_width)
+                .width_range(200.0..=1000.0)
+                .frame(dock_frame)
+                .show(ctx, |ui| {
+                    let rect = ui.available_rect_before_wrap();
+                    layout::stack(ui, dock_id("right"), rect, &mut layout.right, true, &shown, &mut draw);
+                    ui.allocate_rect(rect, egui::Sense::hover());
+                });
+            layout.right_width = response.response.rect.width();
         }
-
+        if any(&layout.bottom) {
+            let response = egui::TopBottomPanel::bottom(dock_id("bottom"))
+                .resizable(true)
+                .default_height(layout.bottom_height)
+                .height_range(120.0..=900.0)
+                .frame(dock_frame)
+                .show(ctx, |ui| {
+                    let rect = ui.available_rect_before_wrap();
+                    layout::stack(ui, dock_id("bottom"), rect, &mut layout.bottom, false, &shown, &mut draw);
+                    ui.allocate_rect(rect, egui::Sense::hover());
+                });
+            layout.bottom_height = response.response.rect.height();
+        }
+        let (left, right, bottom) = (any(&layout.left), any(&layout.right), any(&layout.bottom));
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin {
-                left: if session.show_inspector { 7 } else { 0 },
-                right: if session.show_utilities { 7 } else { 0 },
+                left: if left { 7 } else { 0 },
+                right: if right { 7 } else { 0 },
                 top: 0,
-                bottom: if session.show_detail { 7 } else { 0 },
+                bottom: if bottom { 7 } else { 0 },
             }))
             .show(ctx, |ui| {
-                let scope = match session.main_view {
-                    MainView::Arrange => Scope::Arranger,
-                    MainView::Mix => Scope::Mixer,
-                };
-                let area = ui.available_rect_before_wrap();
-                let (main, bar) = hints::split(ui, area, scope);
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));
-                match session.main_view {
-                    MainView::Arrange => arranger.show(&mut child, project, session, video),
-                    MainView::Mix => mixer::show(&mut child, project, session),
-                }
-                if let Some(bar) = bar {
-                    hints::bar(ui, bar, scope);
-                }
-                ui.advance_cursor_after_rect(area);
+                let rect = ui.available_rect_before_wrap();
+                layout::stack(ui, dock_id("center"), rect, &mut layout.center, true, &shown, &mut draw);
+                ui.advance_cursor_after_rect(rect);
             });
+
+        let mut requests = Vec::new();
+        for floating in layout.windows.iter_mut().filter(|w| shown(w.panel)) {
+            let panel = floating.panel;
+            let [x, y, w, h] = floating.rect;
+            let response = egui::Window::new(panel.label())
+                .id(egui::Id::new(("panel_window", panel, index, generation)))
+                .title_bar(false)
+                .resizable(true)
+                .collapsible(false)
+                .default_rect(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)))
+                .min_size(egui::vec2(200.0, 120.0))
+                .frame(Frame::window(&ctx.style()).corner_radius(0.0).inner_margin(Margin::ZERO).fill(theme::panel()))
+                .show(ctx, |ui| {
+                    if let Some(request) = layout::window_header(ui, panel) {
+                        requests.push(request);
+                    }
+                    let rect = ui.available_rect_before_wrap();
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    draw(&mut child, rect, panel);
+                    ui.allocate_rect(rect, egui::Sense::hover());
+                });
+            if let Some(r) = response {
+                // The response includes the frame's stroke, which the default rect doesn't.
+                let r = r.response.rect.shrink(ctx.style().visuals.window_stroke.width);
+                floating.rect = [r.left(), r.top(), r.width(), r.height()];
+            }
+        }
+        if session.layouts.current == index && session.layouts.generation == generation && session.layouts.list.get(index).is_some_and(|l| l.name == layout.name) {
+            *session.layouts.current_mut() = layout;
+        }
+        for request in requests {
+            crate::ui::transport::apply_layout_request(session, request, egui::pos2(160.0, 140.0));
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            session.layouts.save_if_changed();
+        }
 
         for action in browser_actions {
             match action {
@@ -1083,5 +1129,55 @@ impl eframe::App for App {
         self.video.collect();
         self.sync_audio(ctx);
         cursor::paint(ctx);
+    }
+}
+
+/// Everything the panels draw from, so a layout can put any panel anywhere.
+struct Panels<'a> {
+    project: &'a mut Project,
+    session: &'a mut Session,
+    history: &'a crate::history::History,
+    arranger: &'a mut crate::ui::arranger::Arranger,
+    detail: &'a mut crate::ui::detail::Detail,
+    audio: &'a mut crate::audio::AudioEngine,
+    video: &'a mut crate::media_cache::MediaCache,
+    browser: &'a mut crate::ui::browser::Browser,
+    browser_actions: &'a mut Vec<crate::ui::browser::Action>,
+}
+
+impl Panels<'_> {
+    fn draw(&mut self, ui: &mut egui::Ui, rect: egui::Rect, panel: crate::ui::layout::Panel) {
+        use crate::ui::layout::Panel;
+        let margin = match panel {
+            Panel::Arranger | Panel::Mixer => Margin::ZERO,
+            Panel::Detail => Margin { left: 0, right: 0, top: 7, bottom: 4 },
+            _ => Margin::same(10),
+        };
+        let inner = egui::Rect::from_min_max(rect.min + egui::vec2(margin.left as f32, margin.top as f32), rect.max - egui::vec2(margin.right as f32, margin.bottom as f32));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        let ui = &mut ui;
+        match panel {
+            Panel::Arranger | Panel::Mixer => {
+                let scope = if panel == Panel::Arranger { Scope::Arranger } else { Scope::Mixer };
+                let (main, bar) = hints::split(ui, inner, scope);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));
+                if panel == Panel::Arranger {
+                    self.arranger.show(&mut child, self.project, self.session, self.video);
+                } else {
+                    mixer::show(&mut child, self.project, self.session);
+                }
+                if let Some(bar) = bar {
+                    hints::bar(ui, bar, scope);
+                }
+            }
+            Panel::Inspector => inspector::show(ui, self.project, self.session),
+            Panel::Detail => self.detail.show(ui, self.project, self.session, self.arranger, &mut self.audio.plugins, self.video),
+            Panel::Preview => {
+                crate::ui::widgets::section_label(ui, "Preview");
+                crate::ui::preview::panel(ui, self.project, self.session, self.video);
+            }
+            Panel::Browser => self.browser_actions.extend(self.browser.show(ui, self.project, self.session)),
+            Panel::History => crate::ui::history_panel::show(ui, self.session, self.history),
+        }
     }
 }

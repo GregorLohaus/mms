@@ -6,7 +6,7 @@ use eframe::egui::{self, ViewportCommand};
 use super::App;
 use crate::control::split;
 use crate::model::{Device, PluginFormat, Uid};
-use crate::session::{DetailTab, MainView};
+use crate::session::DetailTab;
 
 pub enum Reply {
     Now(String),
@@ -44,7 +44,8 @@ ping
 help
 state
 play | pause | stop | seek <beat> | tempo <bpm> | scale <root> <scale>|none | swing <percent> | time-signature <beats> | loop on|off [start end]
-view arrange|mix
+view <layout name|index>
+layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|bottom|center|window|off [x y] | size left|right|bottom <px> | share <panel> <weight>]
 panel inspector|detail|preview on|off
 clips
 notes <clip>
@@ -178,8 +179,8 @@ impl App {
         );
         let _ = writeln!(
             out,
-            "view {:?} tab {:?} detail-clip={} track={} midi-device={} file={}",
-            self.session.main_view,
+            "view {} tab {:?} detail-clip={} track={} midi-device={} file={}",
+            self.session.layouts.current().name,
             self.session.detail_tab,
             self.session.selection.detail_clip.map_or("-".into(), |c| c.0.to_string()),
             self.session
@@ -451,12 +452,66 @@ impl App {
                 ok("")
             }
             "view" => {
-                self.session.main_view = match args.get(1).map(String::as_str) {
-                    Some("mix") => MainView::Mix,
-                    Some("arrange") => MainView::Arrange,
-                    _ => return Err("expected arrange|mix".into()),
-                };
-                ok("")
+                let name = args.get(1).ok_or("expected a layout name or index")?;
+                self.session.layouts.current = self.session.layouts.find(name).ok_or_else(|| format!("no layout {name}"))?;
+                ok(self.session.layouts.current().name.clone())
+            }
+            "layout" => {
+                use crate::ui::layout::{Dock, Panel, Request};
+                let layouts = &mut self.session.layouts;
+                match args.get(1).map(String::as_str) {
+                    None => {
+                        let mut out = String::new();
+                        for (i, l) in layouts.list.iter().enumerate() {
+                            let _ = writeln!(out, "{}{i} {}", if i == layouts.current { ">" } else { " " }, l.describe());
+                        }
+                        return Ok(ok(out.trim_end().to_string()));
+                    }
+                    Some("add") => {
+                        layouts.duplicate(args.get(2).cloned());
+                    }
+                    Some("remove") => {
+                        let i = layouts.find(args.get(2).ok_or("missing layout")?).ok_or("no such layout")?;
+                        if !layouts.remove(i) {
+                            return Err("the last layout stays".into());
+                        }
+                    }
+                    Some("rename") => {
+                        let name = args.get(2).ok_or("missing name")?.clone();
+                        layouts.current_mut().name = name;
+                    }
+                    Some("place") => {
+                        let panel = Panel::from_key(args.get(2).ok_or("missing panel")?).ok_or("expected arranger|mixer|inspector|detail|preview|browser|history")?;
+                        let request = match args.get(3).map(String::as_str) {
+                            Some("off") => Request::Hide(panel),
+                            Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|bottom|center|window|off")?),
+                            None => return Err("missing place".into()),
+                        };
+                        let at = eframe::egui::pos2(arg(args, 4, "x").unwrap_or(160.0), arg(args, 5, "y").unwrap_or(140.0));
+                        crate::ui::transport::apply_layout_request(&mut self.session, request, at);
+                    }
+                    Some("size") => {
+                        let px: f32 = arg(args, 3, "size")?;
+                        let layout = layouts.current_mut();
+                        match args.get(2).map(String::as_str) {
+                            Some("left") => layout.left_width = px,
+                            Some("right") => layout.right_width = px,
+                            Some("bottom") => layout.bottom_height = px,
+                            _ => return Err("expected left|right|bottom".into()),
+                        }
+                        layouts.generation += 1;
+                    }
+                    Some("share") => {
+                        let panel = Panel::from_key(args.get(2).ok_or("missing panel")?).ok_or("unknown panel")?;
+                        let share: f32 = arg(args, 3, "share")?;
+                        let layout = layouts.current_mut();
+                        for slot in [&mut layout.left, &mut layout.right, &mut layout.bottom, &mut layout.center].into_iter().flatten().filter(|s| s.panel == panel) {
+                            slot.share = share.max(0.05);
+                        }
+                    }
+                    _ => return Err("expected add|remove|rename|place|size|share".into()),
+                }
+                ok(self.session.layouts.current().describe())
             }
             "tab" => {
                 self.session.detail_tab = match args.get(1).map(String::as_str) {

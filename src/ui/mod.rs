@@ -13,6 +13,7 @@ pub mod fx_editor;
 pub mod hints;
 pub mod history_panel;
 pub mod inspector;
+pub mod layout;
 pub mod kick_editor;
 pub mod media;
 pub mod mixer;

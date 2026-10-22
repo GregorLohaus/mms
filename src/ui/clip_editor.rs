@@ -17,6 +17,7 @@ const RULER_H: f32 = 20.0;
 const STRIP_H: f32 = 18.0;
 const TITLE_H: f32 = 18.0;
 const COLLAPSED_H: f32 = 22.0;
+const AUTOMATION_H: f32 = 46.0;
 const SLOT_BITS: u32 = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -327,7 +328,21 @@ impl ClipEditor {
             ui.painter().line_segment([pos2(left - 3.0, full.top()), pos2(left - 3.0, full.bottom())], Stroke::new(1.0_f32, theme::separator()));
         }
         let ruler = Rect::from_min_max(pos2(left + GUTTER, full.top()), pos2(full.right(), full.top() + RULER_H));
-        let body = Rect::from_min_max(pos2(left, ruler.bottom()), full.max);
+        // With automation lanes shown, the timeline editor shows them too for the tracks it edits.
+        let mut automation: Vec<(usize, usize)> = Vec::new();
+        if !single && session.show_automation {
+            let mut seen: Vec<usize> = clips.iter().filter_map(|id| project.locate_clip(*id).map(|(t, _)| t)).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            for t in seen {
+                let track = &project.tracks[t];
+                if track.automation_open {
+                    automation.extend((0..track.automation.len()).map(|l| (t, l)));
+                }
+            }
+        }
+        let automation_h = (automation.len() as f32 * AUTOMATION_H).min((full.height() - RULER_H) * 0.4);
+        let body = Rect::from_min_max(pos2(left, ruler.bottom()), pos2(full.right(), full.bottom() - automation_h));
         let content = Rect::from_min_max(ruler.min, full.max);
 
         let collapsible = lanes.len() > 1;
@@ -422,6 +437,30 @@ impl ClipEditor {
         }
 
         let bars = project.bars();
+        if !automation.is_empty() {
+            let lane_h = automation_h / automation.len() as f32;
+            for (k, (t, l)) in automation.into_iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(left, body.bottom() + k as f32 * lane_h), vec2(full.right() - left, lane_h));
+                let gutter = Rect::from_min_max(rect.min, pos2(rect.left() + GUTTER, rect.bottom()));
+                let canvas = Rect::from_min_max(pos2(gutter.right(), rect.top()), rect.max);
+                let track = &mut project.tracks[t];
+                let (target, color, track_name) = (track.automation[l].target, track.color, track.name.clone());
+                let Some(param) = track.param(target).cloned() else { continue };
+                let label = track.param_label(target);
+                let id = ui.id().with(("timeline_automation", track.id, l));
+                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l], &param, &view, session.snap, color, &bars, session.tool != crate::session::Tool::Time);
+                if response.is_pointer_button_down_on() {
+                    session.focus = Focus::Detail;
+                }
+                axis::click_locate(ui, &response, &view, session, |b| b);
+                let painter = ui.painter_at(gutter);
+                painter.rect_filled(gutter, 0.0, theme::panel());
+                painter.rect_filled(Rect::from_min_size(gutter.min, vec2(3.0, gutter.height())), 0.0, color);
+                painter.with_clip_rect(gutter.shrink2(vec2(4.0, 0.0))).text(pos2(gutter.left() + 7.0, gutter.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(9.5), theme::text_dim());
+                ui.interact(gutter, id.with("label"), Sense::hover()).on_hover_text(format!("{track_name} · {label}"));
+                ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
+            }
+        }
         let corner = Rect::from_min_max(pos2(left, full.top()), pos2(ruler.left(), ruler.bottom()));
         let painter = ui.painter_at(corner.union(ruler));
         painter.rect_filled(corner, 0.0, theme::header());

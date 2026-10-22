@@ -103,6 +103,8 @@ pub struct Arranger {
     vzoom: f32,
     panning: bool,
     map_grab: Option<(f64, f32)>,
+    /// Mirrors Session::show_automation for the layout helpers that only see the project.
+    lanes_shown: bool,
 }
 
 impl Default for Arranger {
@@ -118,6 +120,7 @@ impl Default for Arranger {
             vzoom: 1.0,
             panning: false,
             map_grab: None,
+            lanes_shown: true,
         }
     }
 }
@@ -375,13 +378,18 @@ impl Arranger {
         (track.height * self.vzoom).max(14.0)
     }
 
+    /// Automation lanes under a track show when its A chip is on and lanes aren't hidden globally.
+    fn shown_lanes(&self, track: &crate::model::Track) -> usize {
+        if self.lanes_shown && track.automation_open { track.automation.len() } else { 0 }
+    }
+
     fn total_height(&self, project: &Project) -> f32 {
         project
             .tracks
             .iter()
             .enumerate()
             .filter(|(i, _)| !project.hidden(*i))
-            .map(|(_, t)| self.track_height(t) + t.total_height(LANE_H) - t.height)
+            .map(|(_, t)| self.track_height(t) + self.shown_lanes(t) as f32 * LANE_H)
             .sum()
     }
 
@@ -396,8 +404,8 @@ impl Arranger {
             let rect = Rect::from_min_max(pos2(content.left(), y.round()), pos2(content.right(), (y + height).round()));
             rows.push(Row::Track { index, rect });
             y += height;
-            if track.automation_open {
-                for lane in 0..track.automation.len() {
+            {
+                for lane in 0..self.shown_lanes(track) {
                     let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), LANE_H));
                     rows.push(Row::Lane { track: index, lane, rect });
                     y += LANE_H;
@@ -453,6 +461,7 @@ impl Arranger {
     }
 
     pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
+        self.lanes_shown = session.show_automation;
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let ruler = Rect::from_min_max(pos2(full.left() + HEADER_W, full.top()), pos2(full.right(), full.top() + RULER_H));
@@ -503,6 +512,9 @@ impl Arranger {
             session.selection.track = Some(id);
         }
         corner_ui.label(egui::RichText::new(format!("{} tracks", project.tracks.len())).color(theme::text_dim()).size(10.5));
+        corner_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::chip(ui, &mut session.show_automation, "A", theme::accent()).on_hover_text(format!("Show automation lanes ({})", keymap::text(Action::ToggleAutomation)));
+        });
 
         let painter = ui.painter_at(content.union(ruler));
         axis::draw_playhead(&painter, content, &self.axis, session.transport.playhead);
@@ -1576,7 +1588,7 @@ impl Arranger {
                 let color = clip.tint(track.color);
                 painter.rect_filled(r, 0.0, if clip.muted { color.gamma_multiply(0.35) } else { color.gamma_multiply(0.85) });
             }
-            y += (self.track_height(track) + track.total_height(LANE_H) - track.height) * sy;
+            y += (self.track_height(track) + self.shown_lanes(track) as f32 * LANE_H) * sy;
         }
         if session.transport.looping {
             let (a, b) = project.loop_range;

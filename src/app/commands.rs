@@ -55,6 +55,7 @@ add-clip <track> midi|audio|video <start> <length>
 set-media <clip> <path>
 tab clip|devices|automation|history
 automation <track>
+show-automation on|off
 automation-lane <track> volume|pan|<device> <param index>
 automation-point <track> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
@@ -504,6 +505,10 @@ impl App {
                 }
                 let made = self.duplicate_tracks(&ids);
                 ok(made.iter().filter_map(|id| self.project.track_index(*id)).map(|i| i.to_string()).collect::<Vec<_>>().join(" "))
+            }
+            "show-automation" => {
+                self.session.show_automation = args.get(1).map(String::as_str) != Some("off");
+                ok("")
             }
             "automation-lane" => {
                 let t = self.track_index(args, 1)?;

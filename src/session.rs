@@ -436,6 +436,8 @@ pub struct Session {
     pub duplicate_tracks: Vec<Uid>,
     /// The grid to come back to when snapping is switched on again.
     pub last_grid: f64,
+    /// Automation lanes are shown under tracks (and in the timeline editor) when this is on.
+    pub show_automation: bool,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -482,6 +484,7 @@ impl Default for Session {
             probes_seen: HashMap::new(),
             duplicate_tracks: Vec::new(),
             last_grid: 1.0,
+            show_automation: true,
             midi_activity: (0, None),
         }
     }

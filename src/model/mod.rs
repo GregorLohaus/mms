@@ -160,14 +160,6 @@ impl Track {
         self.automation
             .retain(|l| !matches!(l.target, ParamTarget::Device { device, .. } if device == id));
     }
-
-    pub fn total_height(&self, lane_height: f32) -> f32 {
-        if self.automation_open {
-            self.height + lane_height * self.automation.len() as f32
-        } else {
-            self.height
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -44,9 +44,16 @@ pub fn rows(track: &Track) -> (Vec<usize>, usize) {
     (row, ends.len().max(1))
 }
 
+/// The selected time range, when it covers this track: applying a layer writes only that part.
+pub fn time_range(session: &Session, track: Uid) -> Option<(f64, f64)> {
+    let selection = &session.selection;
+    selection.time.filter(|_| selection.time_tracks.is_empty() || selection.time_tracks.contains(&track)).map(|t| (t.start.min(t.end), t.start.max(t.end)))
+}
+
 /// Draws a track's note layers along `band`, clipped to `visible`, and lets them be moved, resized,
-/// switched off, applied to the notes and deleted.
-pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut Track, session: &mut Session) {
+/// switched off and deleted. A click opens the layer's settings. Returns the layer the user asked to
+/// apply to the notes, which the caller does with `note_ops::bake_layer`.
+pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut Track, session: &mut Session) -> Option<usize> {
     let bypass = keymap::active(ui, Action::SnapBypass);
     let snap = session.snap;
     let painter = ui.painter_at(visible);
@@ -105,60 +112,141 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         painter.rect_filled(r, 0.0, color.gamma_multiply(0.75 * shade));
         painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(shade)), StrokeKind::Inside);
         let grid = crate::session::Snap::Grid(layer.grid).label();
-        let text = match layer.kind {
+        let mut text = match layer.kind {
             LayerKind::Legato => "Legato".to_string(),
             kind => format!("{} {grid}", kind.label()),
         };
+        let summary = layer.settings.summary(layer.kind);
+        if !summary.is_empty() {
+            text = format!("{text} · {summary}");
+        }
         painter.with_clip_rect(r).text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(9.0), theme::contrast_text(color));
-        response
-            .on_hover_text(format!("{} layer: changes how notes starting here play, without editing them", layer.kind.label()))
-            .context_menu(|ui| {
-                let l = &mut track.note_layers[k];
-                if ui.checkbox(&mut l.enabled, "On").changed() {
-                    session.action_label = Some("Toggle Layer".into());
+        let response = response.on_hover_text(format!("{} layer: changes how notes starting here play, without editing them. Click for its settings.", layer.kind.label()));
+        let within = time_range(session, track.id);
+        let mut menu = |ui: &mut Ui| {
+            if let Some(action) = settings(ui, &mut track.note_layers[k], session, within) {
+                match action {
+                    Request::Apply => apply = Some(k),
+                    Request::Delete => remove = Some(k),
                 }
-                if l.kind != LayerKind::Legato {
-                    ui.menu_button("Grid", |ui| {
-                        for (snap, label) in crate::session::Snap::OPTIONS.iter().skip(1) {
-                            if let crate::session::Snap::Grid(g) = snap
-                                && ui.selectable_label((l.grid - g).abs() < 1e-9, *label).clicked()
-                            {
-                                l.grid = *g;
-                                session.action_label = Some("Layer Grid".into());
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                if ui.button("Apply to Notes").on_hover_text("Write the layer into the notes and remove it").clicked() {
-                    apply = Some(k);
-                    ui.close();
-                }
-                if ui.button("Delete Layer").clicked() {
-                    remove = Some(k);
-                    ui.close();
-                }
-            });
-    }
-    if let Some(k) = apply {
-        crate::model::note_ops::bake_layer(track, k);
-        session.action_label = Some("Apply Layer".into());
+                ui.close();
+            }
+        };
+        egui::Popup::menu(&response).id(id.with("settings")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(&mut menu);
+        response.context_menu(&mut menu);
     }
     if let Some(k) = remove {
         track.note_layers.remove(k);
         session.action_label = Some("Delete Layer".into());
     }
+    apply
+}
+
+/// Writes layer `k` of the track into its notes, inside the selected time range when there is one.
+pub fn apply(project: &mut crate::model::Project, track: Uid, k: usize, session: &mut Session) {
+    let spare = project.new_id();
+    let within = time_range(session, track);
+    if let Some(t) = project.track_mut(track)
+        && crate::model::note_ops::bake_layer(t, k, within, spare)
+    {
+        session.action_label = Some("Apply Layer".into());
+    }
+}
+
+enum Request {
+    Apply,
+    Delete,
+}
+
+fn grid_menu(ui: &mut Ui, label: &str, grid: &mut f64, session: &mut Session) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        egui::ComboBox::from_id_salt(label).selected_text(crate::session::Snap::Grid(*grid).label()).show_ui(ui, |ui| {
+            for (snap, name) in crate::session::Snap::OPTIONS.iter().skip(1) {
+                if let crate::session::Snap::Grid(g) = snap
+                    && ui.selectable_label((*grid - g).abs() < 1e-9, *name).clicked()
+                {
+                    *grid = *g;
+                    session.action_label = Some("Layer Settings".into());
+                }
+            }
+        });
+    });
+}
+
+fn percent(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, session: &mut Session) {
+    let slider = egui::Slider::new(value, range).text(label).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0));
+    if ui.add(slider).changed() {
+        session.action_label = Some("Layer Settings".into());
+    }
+}
+
+/// A layer's settings, the ones its kind uses, and the actions on it.
+fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session: &mut Session, within: Option<(f64, f64)>) -> Option<Request> {
+    use crate::model::note_ops::{Direction, beats};
+    ui.set_min_width(220.0);
+    ui.label(egui::RichText::new(format!("{} Layer", layer.kind.label())).strong().color(color(layer.kind)));
+    if ui.checkbox(&mut layer.enabled, "On").changed() {
+        session.action_label = Some("Toggle Layer".into());
+    }
+    let s = &mut layer.settings;
+    match layer.kind {
+        LayerKind::Quantize => {
+            grid_menu(ui, "Grid", &mut layer.grid, session);
+            percent(ui, "Strength", &mut s.strength, 0.0..=1.0, session);
+            percent(ui, "Swing", &mut s.swing, 0.0..=1.0, session);
+            if ui.checkbox(&mut s.ends, "Quantize note ends").changed() {
+                session.action_label = Some("Layer Settings".into());
+            }
+        }
+        LayerKind::Arpeggiate => {
+            grid_menu(ui, "Rate", &mut layer.grid, session);
+            ui.horizontal_wrapped(|ui| {
+                for d in Direction::ALL {
+                    if ui.selectable_label(s.direction == d, d.label()).clicked() && s.direction != d {
+                        s.direction = d;
+                        session.action_label = Some("Layer Settings".into());
+                    }
+                }
+            });
+            if ui.add(egui::Slider::new(&mut s.octaves, 1..=4).text("Octaves")).changed() {
+                session.action_label = Some("Layer Settings".into());
+            }
+            percent(ui, "Gate", &mut s.gate, 0.05..=1.0, session);
+        }
+        LayerKind::Legato => {
+            let slider = egui::Slider::new(&mut s.gap, -0.25..=0.25).step_by(1.0 / 64.0).text("Gap").custom_formatter(|v, _| match v {
+                v if v > 1e-9 => format!("{} gap", beats(v)),
+                v if v < -1e-9 => format!("{} overlap", beats(-v)),
+                _ => "none".into(),
+            });
+            if ui.add(slider).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
+                session.action_label = Some("Layer Settings".into());
+            }
+        }
+    }
+    ui.separator();
+    let inside = within.filter(|(a, b)| *a < layer.end && *b > layer.start);
+    let label = if inside.is_some() { "Apply to Notes in Time Selection" } else { "Apply to Notes" };
+    let hint = if inside.is_some() { "Write the layer into the notes inside the selected time range; the rest of the layer stays" } else { "Write the layer into the notes and remove it" };
+    if ui.button(label).on_hover_text(hint).clicked() {
+        return Some(Request::Apply);
+    }
+    if ui.button("Delete Layer").clicked() {
+        return Some(Request::Delete);
+    }
+    None
 }
 
 /// Paints what a track's layers make of its notes: the notes they move, lengthen or add, faintly,
 /// as they will play once every layer has had its turn.
-pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_roll::PianoRoll, notes: &[Note], color: Color32) {
-    for note in notes {
+pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_roll::PianoRoll, notes: &[(Note, Color32)]) {
+    for (note, color) in notes {
         let r = roll.note_rect(grid, note);
         if !r.intersects(grid) {
             continue;
         }
-        painter.rect_filled(r, 2.0, color.gamma_multiply(0.35));
-        painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, theme::text().gamma_multiply(0.55)), StrokeKind::Inside);
+        painter.rect_filled(r, 2.0, color.gamma_multiply(0.45));
+        painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
     }
 }

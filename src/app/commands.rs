@@ -51,7 +51,7 @@ clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | show-slides on|off
-note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|apply|remove <i>] | show-layers on|off
+note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap <value>] | show-layers on|off
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
@@ -763,7 +763,20 @@ impl App {
                 let check = |i: usize| if i < count { Ok(i) } else { Err(format!("no layer {i}")) };
                 match args.get(2).map(String::as_str) {
                     None | Some("list") => {
-                        let lines: Vec<String> = self.project.tracks[t].note_layers.iter().enumerate().map(|(i, l)| format!("{i} {} {}..{} grid={} {}", l.kind.key(), l.start, l.end, l.grid, if l.enabled { "on" } else { "off" })).collect();
+                        let lines: Vec<String> = self.project.tracks[t]
+                            .note_layers
+                            .iter()
+                            .enumerate()
+                            .map(|(i, l)| {
+                                let s = &l.settings;
+                                let settings = match l.kind {
+                                    LayerKind::Quantize => format!("strength={} swing={} ends={}", s.strength, s.swing, s.ends),
+                                    LayerKind::Arpeggiate => format!("direction={} octaves={} gate={}", s.direction.key(), s.octaves, s.gate),
+                                    LayerKind::Legato => format!("gap={}", s.gap),
+                                };
+                                format!("{i} {} {}..{} grid={} {} {settings}", l.kind.key(), l.start, l.end, l.grid, if l.enabled { "on" } else { "off" })
+                            })
+                            .collect();
                         return Ok(ok(lines.join("\n")));
                     }
                     Some("add") => {
@@ -775,7 +788,7 @@ impl App {
                         }
                         let grid: f64 = args.get(6).and_then(|g| g.parse().ok()).unwrap_or(0.25);
                         let id = self.project.new_id();
-                        self.project.tracks[t].note_layers.push(NoteLayer { id, kind, start: start.max(0.0), end, grid, enabled: true });
+                        self.project.tracks[t].note_layers.push(NoteLayer::new(id, kind, start.max(0.0), end, grid));
                         self.session.action_label = Some(format!("{} Layer", kind.label()));
                     }
                     Some("move") => {
@@ -793,8 +806,36 @@ impl App {
                     }
                     Some("apply") => {
                         let i = check(index(3)?)?;
-                        crate::model::note_ops::bake_layer(&mut self.project.tracks[t], i);
+                        let track = self.project.tracks[t].id;
+                        let within = match (args.get(4), args.get(5)) {
+                            (Some(_), Some(_)) => Some((arg(args, 4, "start")?, arg(args, 5, "end")?)),
+                            _ => crate::ui::note_layers::time_range(&self.session, track),
+                        };
+                        let spare = self.project.new_id();
+                        if !crate::model::note_ops::bake_layer(&mut self.project.tracks[t], i, within, spare) {
+                            return Err("the layer is outside that time range".into());
+                        }
                         self.session.action_label = Some("Apply Layer".into());
+                    }
+                    Some("set") => {
+                        use crate::model::note_ops::Direction;
+                        let i = check(index(3)?)?;
+                        let key = args.get(4).ok_or("missing setting")?.as_str();
+                        let value = args.get(5).ok_or("missing value")?;
+                        let number = || value.parse::<f64>().map_err(|_| format!("{value} is not a number"));
+                        let l = &mut self.project.tracks[t].note_layers[i];
+                        match key {
+                            "grid" => l.grid = number()?.max(1.0 / 64.0),
+                            "strength" => l.settings.strength = number()?.clamp(0.0, 1.0),
+                            "swing" => l.settings.swing = number()?.clamp(0.0, 1.0),
+                            "ends" => l.settings.ends = matches!(value.as_str(), "on" | "true" | "1"),
+                            "direction" => l.settings.direction = Direction::from_key(value).ok_or("expected up|down|updown|random")?,
+                            "octaves" => l.settings.octaves = number()?.clamp(1.0, 4.0) as u8,
+                            "gate" => l.settings.gate = number()?.clamp(0.05, 1.0),
+                            "gap" => l.settings.gap = number()?.clamp(-0.25, 0.25),
+                            _ => return Err("expected grid|strength|swing|ends|direction|octaves|gate|gap".into()),
+                        }
+                        self.session.action_label = Some("Layer Settings".into());
                     }
                     Some("remove") => {
                         let i = check(index(3)?)?;

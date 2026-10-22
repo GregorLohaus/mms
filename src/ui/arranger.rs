@@ -391,7 +391,10 @@ impl Arranger {
             let Row::Track { index, rect } = *row else { continue };
             let height = note_layers::BAND_H * note_layers::rows(&project.tracks[index]).1 as f32;
             let band = Rect::from_min_max(pos2(content.left(), rect.bottom() - height - 1.0), pos2(content.right(), rect.bottom() - 1.0));
-            note_layers::band(ui, band, content, &self.axis, &mut project.tracks[index], session);
+            if let Some(k) = note_layers::band(ui, band, content, &self.axis, &mut project.tracks[index], session) {
+                let track = project.tracks[index].id;
+                note_layers::apply(project, track, k, session);
+            }
         }
     }
 

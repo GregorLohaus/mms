@@ -634,6 +634,7 @@ impl ClipEditor {
         });
         let before = combined.clone();
         self.roll.slides = session.show_slides;
+        self.roll.time = sources.iter().find_map(|s| note_layers::time_range(session, s.track));
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
         if let Some((kind, start, end, layer_grid, notes)) = self.roll.layer_request.take() {
             let mut tracks: Vec<Uid> = notes.iter().filter_map(|n| owner.get(n)).map(|(slot, _)| sources[*slot].track).collect();
@@ -645,7 +646,7 @@ impl ClipEditor {
             for track in tracks {
                 let id = project.new_id();
                 if let Some(t) = project.track_mut(track) {
-                    t.note_layers.push(crate::model::note_ops::NoteLayer { id, kind, start, end, grid: layer_grid, enabled: true });
+                    t.note_layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start, end, layer_grid));
                 }
             }
             session.show_layers = true;
@@ -689,9 +690,12 @@ impl ClipEditor {
                         shown.push((clip.start, clip.end()));
                     }
                 }
-                let results: Vec<Note> = crate::model::note_ops::layer_results(t).into_iter().filter(|n| shown.iter().any(|(a, b)| n.start >= *a - 1e-9 && n.start < *b)).collect();
-                let color = sources.iter().find(|s| s.track == *track).map_or(theme::accent(), |s| s.color);
-                note_layers::paint_results(&painter, grid, &self.roll, &results, color);
+                let results: Vec<(Note, Color32)> = crate::model::note_ops::layer_results(t)
+                    .into_iter()
+                    .filter(|(n, _)| shown.iter().any(|(a, b)| n.start >= *a - 1e-9 && n.start < *b))
+                    .map(|(n, k)| (n, note_layers::color(t.note_layers[k].kind)))
+                    .collect();
+                note_layers::paint_results(&painter, grid, &self.roll, &results);
             }
         }
         if sources.iter().any(|s| session.selection.time_tracks.contains(&s.track)) {
@@ -704,8 +708,10 @@ impl ClipEditor {
             let band = Rect::from_min_max(pos2(bands.left(), top), pos2(bands.right(), top + height - 1.0));
             top += height;
             ui.painter().rect_filled(band, 0.0, theme::panel_dark());
-            if let Some(t) = project.track_mut(*track) {
-                note_layers::band(ui, band, band, &self.roll.axis, t, session);
+            if let Some(t) = project.track_mut(*track)
+                && let Some(k) = note_layers::band(ui, band, band, &self.roll.axis, t, session)
+            {
+                note_layers::apply(project, *track, k, session);
             }
         }
         if bands_h > 0.0 {

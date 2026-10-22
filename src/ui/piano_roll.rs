@@ -63,6 +63,8 @@ pub struct PianoRoll {
     pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
     /// Whether slides are drawn and editable (mirrors `Session::show_slides`).
     pub(super) slides: bool,
+    /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
+    pub(super) time: Option<(f64, f64)>,
     hover: Option<Pos2>,
 }
 
@@ -80,6 +82,7 @@ impl Default for PianoRoll {
             slice_hint: None,
             layer_request: None,
             slides: true,
+            time: None,
             hover: None,
         }
     }
@@ -789,11 +792,19 @@ impl PianoRoll {
             return Some("Slide Notes");
         }
         if let Some(kind) = kind {
-            let chosen: Vec<&Note> = notes.iter().filter(|n| selected.is_empty() || selected.contains(&n.id)).collect();
-            let start = chosen.iter().map(|n| n.start).fold(f64::MAX, f64::min);
-            let end = chosen.iter().map(|n| n.end()).fold(f64::MIN, f64::max);
-            if start < end {
-                self.layer_request = Some((kind, (start / grid).floor() * grid, ((end / grid).ceil() * grid).max(start + grid), grid, chosen.iter().map(|n| n.id).collect()));
+            let inside = |n: &Note| self.time.is_none_or(|(a, b)| n.start >= a - 1e-9 && n.start < b - 1e-9);
+            let chosen: Vec<&Note> = notes.iter().filter(|n| (selected.is_empty() || selected.contains(&n.id)) && inside(n)).collect();
+            let ids = chosen.iter().map(|n| n.id).collect();
+            match self.time {
+                // A selected time range is the layer's span, whatever notes are in it.
+                Some((a, b)) if b > a => self.layer_request = Some((kind, a.max(0.0), b, grid, ids)),
+                _ => {
+                    let start = chosen.iter().map(|n| n.start).fold(f64::MAX, f64::min);
+                    let end = chosen.iter().map(|n| n.end()).fold(f64::MIN, f64::max);
+                    if start < end {
+                        self.layer_request = Some((kind, (start / grid).floor() * grid, ((end / grid).ceil() * grid).max(start + grid), grid, ids));
+                    }
+                }
             }
             return None;
         }

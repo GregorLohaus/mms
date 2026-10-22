@@ -2,6 +2,7 @@ mod automation;
 mod clip;
 mod device;
 mod meter;
+pub mod note_ops;
 mod scale;
 mod settings;
 

@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use super::axis::TimeAxis;
 use super::theme;
-use crate::model::{MidiData, Note, fresh_note_id, split_note};
+use crate::model::{MidiData, Note, fresh_note_id, note_ops, split_note};
 use crate::session::Tool;
 use crate::session::{Focus, Session};
 use crate::keymap::{self, Action};
@@ -343,8 +343,11 @@ impl PianoRoll {
             }
         }
 
-        if session.focus == Focus::Detail && !ui.ctx().wants_keyboard_input() {
-            self.keys(ui, notes, snap);
+        if session.focus == Focus::Detail
+            && !ui.ctx().wants_keyboard_input()
+            && let Some(label) = self.keys(ui, notes, snap)
+        {
+            session.action_label = Some(label.into());
         }
 
     }
@@ -622,8 +625,26 @@ impl PianoRoll {
         }
     }
 
-    fn keys(&mut self, ui: &mut Ui, notes: &mut Vec<Note>, snap: crate::session::Snap) {
+    fn keys(&mut self, ui: &mut Ui, notes: &mut Vec<Note>, snap: crate::session::Snap) -> Option<&'static str> {
         let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
+        let selected: BTreeSet<u32> = self.selected.iter().filter_map(|i| notes.get(*i)).map(|n| n.id).collect();
+        let grid = match snap {
+            crate::session::Snap::Grid(g) => g,
+            crate::session::Snap::Off => 0.25,
+        };
+        let edited = if pressed(Action::NoteQuantize) {
+            Some((note_ops::quantize(notes, &selected, grid), "Quantize Notes"))
+        } else if pressed(Action::NoteArpeggiate) {
+            Some((note_ops::arpeggiate(notes, &selected, grid), "Arpeggiate"))
+        } else if pressed(Action::NoteLegato) {
+            Some((note_ops::legato(notes, &selected), "Legato"))
+        } else {
+            None
+        };
+        if let Some((picked, label)) = edited {
+            self.selected = notes.iter().enumerate().filter(|(_, n)| picked.contains(&n.id)).map(|(i, _)| i).collect();
+            return Some(label);
+        }
         let (delete, all, dup, escape) = (pressed(Action::NoteDelete), pressed(Action::NoteSelectAll), pressed(Action::NoteDuplicate), pressed(Action::NoteDeselect));
         let (up, down, octave_up, octave_down, left, right) = (
             pressed(Action::NoteUp),
@@ -677,5 +698,6 @@ impl PianoRoll {
                 notes[*i].start += dt;
             }
         }
+        None
     }
 }

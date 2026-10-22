@@ -48,6 +48,7 @@ view arrange|mix
 panel inspector|detail|preview on|off
 clips
 notes <clip>
+notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 select-clips <clip>...
 open-clip <clip>
 add-clip <track> midi|audio|video <start> <length>
@@ -621,6 +622,27 @@ impl App {
                     let _ = writeln!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}", n.id, n.pitch, n.start, n.length, n.velocity);
                 }
                 ok(out.trim_end().to_string())
+            }
+            "notes-edit" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let grid: f64 = args.get(3).and_then(|g| g.parse().ok()).unwrap_or(match self.session.snap {
+                    crate::session::Snap::Grid(g) => g,
+                    crate::session::Snap::Off => 0.25,
+                });
+                let selected = self.session.selection.notes.clone();
+                let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let crate::model::ClipContent::Midi(m) = &mut clip.content else { return Err("not a MIDI clip".into()) };
+                let (picked, label) = match args.get(2).map(String::as_str) {
+                    Some("quantize") => (crate::model::note_ops::quantize(&mut m.notes, &selected, grid), "Quantize Notes"),
+                    Some("arpeggiate") => (crate::model::note_ops::arpeggiate(&mut m.notes, &selected, grid), "Arpeggiate"),
+                    Some("legato") => (crate::model::note_ops::legato(&mut m.notes, &selected), "Legato"),
+                    _ => return Err("expected quantize|arpeggiate|legato".into()),
+                };
+                if !selected.is_empty() {
+                    self.session.selection.notes = picked;
+                }
+                self.session.action_label = Some(label.into());
+                ok(m.notes.len().to_string())
             }
             "select-clips" => {
                 self.session.selection.clips.clear();

@@ -294,6 +294,22 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
     painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
 }
 
+/// Bass and highs shares for spectrum colouring. Amplitudes rather than energies, with the upper bands
+/// lifted, so a full mix doesn't read as solid bass.
+fn spectrum_weights(low: f32, mid: f32, high: f32) -> (f32, f32) {
+    let (l, m, h) = (low.sqrt(), mid.sqrt() * 1.6, high.sqrt() * 3.0);
+    let total = l + m + h;
+    if total <= 1e-9 { (0.0, 0.0) } else { (l / total, h / total) }
+}
+
+/// 0 at -48 dB RMS up to 1 at full scale.
+fn loudness(energy: f32) -> f32 {
+    if energy <= 1e-12 {
+        return 0.0;
+    }
+    ((10.0 * energy.log10() + 48.0) / 48.0).clamp(0.0, 1.0)
+}
+
 pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
     let visible = painter.clip_rect().intersect(rect);
     if visible.width() <= 0.0 {
@@ -308,14 +324,26 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     if span >= 1.0 {
         // At least a sample per pixel: min/max bands, drawn by the GPU.
         let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
+        let tint = match theme::wave_colors() {
+            theme::WaveColors::Track => super::waveform::Tint::Flat(color),
+            theme::WaveColors::Spectrum => super::waveform::Tint::Spectrum,
+            theme::WaveColors::Loudness => super::waveform::Tint::Loudness,
+        };
         let columns = (0..super::waveform::columns_for(painter, band))
             .map(|k| {
                 let x = band.left() + k as f32 * px;
-                let (a, b) = (pos_at(x), pos_at(x + px));
-                buffer.range(a.min(b), a.max(b)).map_or(super::waveform::GAP, |[lo, hi]| [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96])
+                let (a, b) = (pos_at(x).min(pos_at(x + px)), pos_at(x).max(pos_at(x + px)));
+                let Some([lo, hi]) = buffer.range(a, b) else { return [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0] };
+                let [low, mid, high] = buffer.bands(a, b).unwrap_or_default();
+                let (wa, wb) = match tint {
+                    super::waveform::Tint::Spectrum => spectrum_weights(low, mid, high),
+                    super::waveform::Tint::Loudness => (loudness(low + mid + high), 0.0),
+                    super::waveform::Tint::Flat(_) => (0.0, 0.0),
+                };
+                [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96, wa, wb]
             })
             .collect();
-        super::waveform::paint(painter, band, columns, color);
+        super::waveform::paint_tinted(painter, band, columns, tint);
         return;
     }
     let (x0, x1) = (visible.left().floor() as i32, visible.right().ceil() as i32);

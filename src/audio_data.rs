@@ -18,6 +18,33 @@ pub struct AudioBuffer {
     pub left: Vec<f32>,
     pub right: Vec<f32>,
     pub levels: Vec<Level>,
+    /// Running energy totals of the bass, mids and highs, one entry per BAND_BLOCK samples.
+    bands: Vec<[f64; 3]>,
+}
+
+const BAND_BLOCK: usize = 64;
+
+/// Splits the mix at 250 Hz and 2.5 kHz with one-pole filters and sums each band's energy per block.
+fn band_energy(rate: u32, left: &[f32], right: &[f32]) -> Vec<[f64; 3]> {
+    let pole = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / rate.max(1) as f32).exp();
+    let (a_low, a_high) = (pole(250.0), pole(2500.0));
+    let (mut low, mut below_high) = (0f32, 0f32);
+    let mut totals = Vec::with_capacity(left.len() / BAND_BLOCK + 2);
+    let mut sum = [0f64; 3];
+    totals.push(sum);
+    for (i, (l, r)) in left.iter().zip(right).enumerate() {
+        let x = (l + r) * 0.5;
+        low += a_low * (x - low);
+        below_high += a_high * (x - below_high);
+        let (mid, high) = (below_high - low, x - below_high);
+        sum[0] += (low * low) as f64;
+        sum[1] += (mid * mid) as f64;
+        sum[2] += (high * high) as f64;
+        if (i + 1) % BAND_BLOCK == 0 || i + 1 == left.len() {
+            totals.push(sum);
+        }
+    }
+    totals
 }
 
 impl AudioBuffer {
@@ -52,7 +79,20 @@ impl AudioBuffer {
             };
             levels.push(level);
         }
-        Self { rate, left, right, levels }
+        let bands = band_energy(rate, &left, &right);
+        Self { rate, left, right, levels, bands }
+    }
+
+    /// Mean energy of the bass, mids and highs between two sample positions, at block resolution.
+    pub fn bands(&self, from: f64, to: f64) -> Option<[f32; 3]> {
+        let last = self.bands.len().checked_sub(1)?;
+        let a = ((from.max(0.0) as usize) / BAND_BLOCK).min(last);
+        let b = ((to.max(0.0) as usize).div_ceil(BAND_BLOCK)).clamp(a + 1, last.max(a + 1)).min(last);
+        if b <= a {
+            return None;
+        }
+        let n = ((b - a) * BAND_BLOCK) as f64;
+        Some([0, 1, 2].map(|k| ((self.bands[b][k] - self.bands[a][k]) / n) as f32))
     }
 
     pub fn len(&self) -> usize {
@@ -324,6 +364,19 @@ mod tests {
             }
         }
         AudioBuffer::new(rate, left.clone(), left)
+    }
+
+    #[test]
+    fn band_energy_separates_bass_from_highs() {
+        let tone = |hz: f32| -> AudioBuffer {
+            let s: Vec<f32> = (0..48000).map(|i| (i as f32 * std::f32::consts::TAU * hz / 48000.0).sin() * 0.5).collect();
+            AudioBuffer::new(48000, s.clone(), s)
+        };
+        let [low, mid, high] = tone(60.0).bands(4800.0, 9600.0).unwrap();
+        assert!(low > mid * 4.0 && low > high * 20.0, "60 Hz is bass: {low} {mid} {high}");
+        let [low, mid, high] = tone(8000.0).bands(4800.0, 9600.0).unwrap();
+        assert!(high > mid && high > low * 20.0, "8 kHz is highs: {low} {mid} {high}");
+        assert!(tone(60.0).bands(47990.0, 60000.0).is_some() && tone(60.0).bands(60000.0, 70000.0).is_none());
     }
 
     #[test]

@@ -1547,7 +1547,7 @@ impl Arranger {
         if dropped.is_empty() {
             return;
         }
-        let mut start = session.snap.floor(self.axis.beat(pos.x), false).max(0.0);
+        let mut start = session.snap.floor(self.axis.beat(pos.x), keymap::active(ui, Action::SnapBypass)).max(0.0);
         let mut track = track;
         session.selection.clips.clear();
         for path in dropped {

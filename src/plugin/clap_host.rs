@@ -33,7 +33,7 @@ use clap_sys::version::CLAP_VERSION;
 
 use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
-use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
+use crate::audio::dsp::{Block, Context, Expression, ExpressionBuffer, ExpressionKind, NoteOn, PluginProcessor, SLICE};
 use crate::model::PluginFormat;
 
 thread_local! {
@@ -850,6 +850,7 @@ impl Drop for ClapInstance {
 union EventSlot {
     header: clap_event_header,
     note: clap_event_note,
+    expression: clap_event_note_expression,
     midi: clap_event_midi,
     param: clap_event_param_value,
     transport: clap_event_transport,
@@ -972,6 +973,8 @@ struct ClapProcessor {
     tx: rtrb::Producer<PluginEvent>,
     controls: [[u8; 3]; 64],
     control_count: usize,
+    /// Note expression waiting for the next process call, to follow that block's note starts.
+    expressions: ExpressionBuffer,
 }
 
 unsafe impl Send for ClapProcessor {}
@@ -1013,10 +1016,11 @@ impl ClapProcessor {
             tx,
             controls: [[0; 3]; 64],
             control_count: 0,
+            expressions: Default::default(),
         }
     }
 
-    fn note(&mut self, on: bool, pitch: u8, velocity: f32) {
+    fn note(&mut self, on: bool, pitch: u8, velocity: f32, channel: u8) {
         let header = |size: usize, type_| clap_event_header {
             size: size as u32,
             time: 0,
@@ -1030,7 +1034,7 @@ impl ClapProcessor {
                     header: header(std::mem::size_of::<clap_event_midi>(), CLAP_EVENT_MIDI),
                     port_index: 0,
                     data: [
-                        if on { 0x90 } else { 0x80 },
+                        if on { 0x90 } else { 0x80 } | (channel & 15),
                         pitch & 127,
                         if on { ((velocity * 127.0) as u8).clamp(1, 127) } else { 0 },
                     ],
@@ -1045,7 +1049,7 @@ impl ClapProcessor {
                     ),
                     note_id: -1,
                     port_index: 0,
-                    channel: 0,
+                    channel: channel as i16,
                     key: pitch as i16,
                     velocity: velocity as f64,
                 },
@@ -1084,30 +1088,56 @@ impl PluginProcessor for ClapProcessor {
         transport.tsig_denom = 4;
         self.queue.push(EventSlot { transport });
 
-        let mut pending: [(bool, u8, f32); 256] = [(false, 0, 0.0); 256];
+        let mut pending: [(bool, u8, f32, u8); 256] = [(false, 0, 0.0, 0); 256];
         let mut count = 0;
-        let mut push = |on: bool, pitch: u8, vel: f32| {
+        let mut push = |on: bool, pitch: u8, vel: f32, ch: u8| {
             if count < pending.len() {
-                pending[count] = (on, pitch, vel);
+                pending[count] = (on, pitch, vel, ch);
                 count += 1;
             }
         };
-        self.notes.offs(ctx.beat, |p| push(false, p, 0.0));
-        let mut ons: [(bool, u8, f32); 256] = [(false, 0, 0.0); 256];
+        self.notes.offs(ctx.beat, |p, ch| push(false, p, 0.0, ch));
+        let mut ons: [(bool, u8, f32, u8); 256] = [(false, 0, 0.0, 0); 256];
         let mut n_ons = 0;
         self.notes.ons(
             notes,
-            |p| push(false, p, 0.0),
-            |p, v| {
+            |p, ch| push(false, p, 0.0, ch),
+            |p, v, ch| {
                 if n_ons < ons.len() {
-                    ons[n_ons] = (true, p, v);
+                    ons[n_ons] = (true, p, v, ch);
                     n_ons += 1;
                 }
             },
         );
-        for &(on, pitch, vel) in pending[..count].iter().chain(ons[..n_ons].iter()) {
-            self.note(on, pitch, vel);
+        for &(on, pitch, vel, ch) in pending[..count].iter().chain(ons[..n_ons].iter()) {
+            self.note(on, pitch, vel, ch);
         }
+        for i in 0..self.expressions.as_slice().len() {
+            let e = self.expressions.as_slice()[i];
+            let (expression_id, value) = match e.kind {
+                ExpressionKind::Bend => (CLAP_NOTE_EXPRESSION_TUNING, e.value as f64),
+                ExpressionKind::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, e.value as f64),
+                ExpressionKind::Timbre => (CLAP_NOTE_EXPRESSION_BRIGHTNESS, e.value as f64),
+            };
+            self.queue.push(EventSlot {
+                expression: clap_event_note_expression {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note_expression>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_NOTE_EXPRESSION,
+                        flags: 0,
+                    },
+                    expression_id,
+                    note_id: -1,
+                    port_index: 0,
+                    channel: e.channel as i16,
+                    key: -1,
+                    value,
+                },
+            });
+        }
+        self.expressions.clear();
         for i in 0..std::mem::take(&mut self.control_count) {
             let data = self.controls[i];
             self.queue.push(EventSlot {
@@ -1199,6 +1229,14 @@ impl PluginProcessor for ClapProcessor {
         if self.control_count < self.controls.len() {
             self.controls[self.control_count] = message;
             self.control_count += 1;
+        }
+    }
+
+    fn expression(&mut self, e: Expression) {
+        if self.midi {
+            self.midi(e.message());
+        } else {
+            self.expressions.push(e);
         }
     }
 

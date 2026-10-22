@@ -48,6 +48,18 @@ fn shape(shapes: &[Shape], meters: &[Section], mut pitch: u8, mut start: f64, mu
     Some((pitch, start, length))
 }
 
+const MAX_BENDS: usize = 512;
+
+/// Turns bends heard during a note into its slide, as fractions of the note's length. A note held
+/// without bending gets no slide.
+fn slide_from(bends: &[(f64, f32)], start: f64, end: f64) -> Vec<(f32, f32)> {
+    if bends.iter().all(|b| b.1.abs() < 0.05) {
+        return Vec::new();
+    }
+    let span = (end - start).max(1e-9);
+    bends.iter().map(|(beat, v)| (((beat - start) / span).clamp(0.0, 1.0) as f32, *v)).collect()
+}
+
 pub struct Recorder {
     pub track: Uid,
     pub clip: Uid,
@@ -65,6 +77,8 @@ pub struct Recorder {
     lap: u32,
     laps: BTreeMap<u32, Vec<Note>>,
     open: [Option<(f64, f32, u32)>; 128],
+    /// MPE pitch bend heard while each open note was held: (beat, semitones).
+    bends: Vec<Vec<(f64, f32)>>,
     shapes: Vec<Shape>,
     meters: Vec<Section>,
     bars: Bars,
@@ -137,6 +151,7 @@ impl Recorder {
             lap: 0,
             laps: BTreeMap::new(),
             open: [None; 128],
+            bends: vec![Vec::new(); 128],
             shapes,
             meters: project.meters(),
             bars: project.bars(),
@@ -167,7 +182,9 @@ impl Recorder {
             Some((_, e)) if end < start => e,
             _ => end,
         };
-        if let Some(note) = self.note(pitch, start, end, velocity) {
+        let bends = std::mem::take(&mut self.bends[pitch]);
+        if let Some(mut note) = self.note(pitch, start, end, velocity) {
+            note.slide = slide_from(&bends, start, end);
             self.laps.entry(lap).or_default().push(note);
         }
     }
@@ -195,7 +212,12 @@ impl Recorder {
             let lap = e.lap.saturating_sub(self.lap_base);
             self.advance(lap);
             let p = e.pitch as usize & 127;
-            if e.velocity > 0.0 {
+            if let Some(semitones) = e.bend {
+                let bends = &mut self.bends[p];
+                if self.open[p].is_some() && bends.len() < MAX_BENDS && bends.last().is_none_or(|b| (b.1 - semitones).abs() >= 0.05) {
+                    bends.push((e.beat, semitones));
+                }
+            } else if e.velocity > 0.0 {
                 self.close(p, e.beat);
                 self.open[p] = Some((e.beat, e.velocity, self.lap));
             } else {
@@ -310,7 +332,7 @@ mod tests {
     use crate::model::MidiData;
 
     fn played(track: Uid, pitch: u8, velocity: f32, beat: f64, lap: u32) -> Played {
-        Played { track, pitch, velocity, beat, lap, playing: true }
+        Played { track, pitch, velocity, beat, lap, playing: true, bend: None }
     }
 
     fn setup(looping: bool, comping: bool) -> (Project, Uid, Recorder) {
@@ -481,5 +503,19 @@ mod tests {
         let id = rec.clip;
         assert!(rec.finish(&mut project, 6.0, None).is_none());
         assert!(project.clip(id).is_none());
+    }
+
+    #[test]
+    fn mpe_bends_become_the_note_slide() {
+        let (mut project, track, mut rec) = setup(false, false);
+        let bend = |semitones: f32, beat: f64| Played { bend: Some(semitones), ..played(track, 60, 0.0, beat, 0) };
+        rec.feed(&[played(track, 60, 0.8, 4.0, 0), bend(0.0, 4.0), bend(1.0, 5.0), bend(2.0, 6.0), played(track, 60, 0.0, 6.0, 0)], 0);
+        rec.feed(&[played(track, 64, 0.8, 6.0, 0), bend(0.02, 6.5), played(track, 64, 0.0, 7.0, 0)], 0);
+        let id = rec.clip;
+        rec.finish(&mut project, 7.0, None);
+        let m = midi(&project, id);
+        let slid = m.notes.iter().find(|n| n.pitch == 60).unwrap();
+        assert_eq!(slid.slide, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 2.0)]);
+        assert!(m.notes.iter().find(|n| n.pitch == 64).unwrap().slide.is_empty(), "a held note that barely bends gets no slide");
     }
 }

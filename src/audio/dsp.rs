@@ -30,15 +30,22 @@ pub struct NoteOn {
     pub velocity: f32,
     pub beat: f64,
     pub end: f64,
+    /// 0 for an ordinary note. Notes with their own expression (MPE input, slides) each get a member
+    /// channel, 1 to 15, that their [`Expression`]s address.
+    pub channel: u8,
 }
 
 impl NoteOn {
     pub fn held(pitch: u8, velocity: f32) -> Self {
-        Self { pitch, velocity: velocity.max(1.0 / 127.0), beat: f64::NEG_INFINITY, end: f64::INFINITY }
+        Self { pitch, velocity: velocity.max(1.0 / 127.0), beat: f64::NEG_INFINITY, end: f64::INFINITY, channel: 0 }
     }
 
     pub fn off(pitch: u8) -> Self {
-        Self { pitch, velocity: 0.0, beat: f64::NEG_INFINITY, end: f64::NEG_INFINITY }
+        Self { pitch, velocity: 0.0, beat: f64::NEG_INFINITY, end: f64::NEG_INFINITY, channel: 0 }
+    }
+
+    pub fn on_channel(self, channel: u8) -> Self {
+        Self { channel, ..self }
     }
 
     pub fn is_off(&self) -> bool {
@@ -54,7 +61,7 @@ pub struct NoteBuffer {
 impl Default for NoteBuffer {
     fn default() -> Self {
         Self {
-            notes: [NoteOn { pitch: 0, velocity: 0.0, beat: 0.0, end: 0.0 }; 128],
+            notes: [NoteOn::off(0); 128],
             len: 0,
         }
     }
@@ -93,8 +100,79 @@ pub struct Context {
     pub swing: f64,
 }
 
+/// Per-note expression, as MPE carries it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ExpressionKind {
+    /// Semitones away from the note's pitch.
+    Bend,
+    /// 0 to 1.
+    Pressure,
+    /// 0 to 1, centred on 0.5 (MPE's CC 74 "slide").
+    Timbre,
+}
+
+/// Expression for the notes on `channel`, or for every note when `channel` is 0.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Expression {
+    pub channel: u8,
+    pub kind: ExpressionKind,
+    pub value: f32,
+}
+
+/// The pitch-bend range MPE member channels use, in semitones.
+pub const MPE_BEND_RANGE: f32 = 48.0;
+
+impl Expression {
+    /// The MIDI message an MPE instrument expects for this.
+    pub fn message(self) -> [u8; 3] {
+        let ch = self.channel & 15;
+        match self.kind {
+            ExpressionKind::Bend => {
+                let range = if self.channel == 0 { 2.0 } else { MPE_BEND_RANGE };
+                let v = (8192.0 + self.value / range * 8192.0).round().clamp(0.0, 16383.0) as u16;
+                [0xE0 | ch, (v & 127) as u8, (v >> 7) as u8]
+            }
+            ExpressionKind::Pressure => [0xD0 | ch, (self.value.clamp(0.0, 1.0) * 127.0).round() as u8, 0],
+            ExpressionKind::Timbre => [0xB0 | ch, 74, (self.value.clamp(0.0, 1.0) * 127.0).round() as u8],
+        }
+    }
+}
+
+pub struct ExpressionBuffer {
+    items: [Expression; 64],
+    len: usize,
+}
+
+impl Default for ExpressionBuffer {
+    fn default() -> Self {
+        Self { items: [Expression { channel: 0, kind: ExpressionKind::Bend, value: 0.0 }; 64], len: 0 }
+    }
+}
+
+impl ExpressionBuffer {
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Adds an expression, replacing an earlier one for the same channel and kind so a full block
+    /// keeps the latest value of each.
+    pub fn push(&mut self, e: Expression) {
+        if let Some(old) = self.items[..self.len].iter_mut().find(|o| o.channel == e.channel && o.kind == e.kind) {
+            *old = e;
+        } else if self.len < self.items.len() {
+            self.items[self.len] = e;
+            self.len += 1;
+        }
+    }
+
+    pub fn as_slice(&self) -> &[Expression] {
+        &self.items[..self.len]
+    }
+}
+
 pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
+    fn expression(&mut self, _e: Expression) {}
     fn release_all(&mut self);
     fn release_timed(&mut self) {
         self.release_all();
@@ -129,6 +207,10 @@ pub trait PluginProcessor: Send {
     fn release_all(&mut self);
     fn stop(&mut self);
     fn midi(&mut self, _message: [u8; 3]) {}
+    /// Per-note expression for a note on a member channel; only called with `channel` above 0.
+    fn expression(&mut self, e: Expression) {
+        self.midi(e.message());
+    }
     fn release_timed(&mut self) {
         self.release_all();
     }
@@ -401,6 +483,7 @@ impl NoteEffect for Arpeggiator {
                 velocity: note.velocity,
                 beat: t,
                 end: t + step_len * gate,
+                channel: note.channel,
             });
             self.step += 1;
             t += step_len;

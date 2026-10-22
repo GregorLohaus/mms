@@ -23,31 +23,52 @@ use render::Renderer;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LiveEvent {
-    Note { pitch: u8, velocity: f32 },
-    Control { controller: u8, value: u8 },
-    Bend(u16),
+    Note { channel: u8, pitch: u8, velocity: f32 },
+    Control { channel: u8, controller: u8, value: u8 },
+    Bend { channel: u8, value: u16 },
+    Pressure { channel: u8, value: u8 },
 }
 
 impl LiveEvent {
     pub fn parse(message: &[u8]) -> Option<Self> {
         let status = *message.first()? & 0xF0;
+        let channel = message[0] & 15;
         let a = message.get(1).copied().unwrap_or(0) & 0x7F;
         let b = message.get(2).copied().unwrap_or(0) & 0x7F;
         Some(match status {
-            0x90 if b > 0 => LiveEvent::Note { pitch: a, velocity: b as f32 / 127.0 },
-            0x80 | 0x90 => LiveEvent::Note { pitch: a, velocity: 0.0 },
-            0xB0 => LiveEvent::Control { controller: a, value: b },
-            0xE0 => LiveEvent::Bend(((b as u16) << 7) | a as u16),
+            0x90 if b > 0 => LiveEvent::Note { channel, pitch: a, velocity: b as f32 / 127.0 },
+            0x80 | 0x90 => LiveEvent::Note { channel, pitch: a, velocity: 0.0 },
+            0xB0 => LiveEvent::Control { channel, controller: a, value: b },
+            0xD0 => LiveEvent::Pressure { channel, value: a },
+            0xE0 => LiveEvent::Bend { channel, value: ((b as u16) << 7) | a as u16 },
             _ => return None,
         })
     }
 
-    pub fn message(self) -> [u8; 3] {
+    pub fn channel(self) -> u8 {
         match self {
-            LiveEvent::Note { pitch, velocity } if velocity > 0.0 => [0x90, pitch & 127, ((velocity * 127.0).round() as u8).clamp(1, 127)],
-            LiveEvent::Note { pitch, .. } => [0x80, pitch & 127, 0],
-            LiveEvent::Control { controller, value } => [0xB0, controller & 127, value & 127],
-            LiveEvent::Bend(v) => [0xE0, (v & 127) as u8, ((v >> 7) & 127) as u8],
+            LiveEvent::Note { channel, .. } | LiveEvent::Control { channel, .. } | LiveEvent::Bend { channel, .. } | LiveEvent::Pressure { channel, .. } => channel,
+        }
+    }
+
+    /// The same event on channel 0, for keyboards that aren't treated as MPE.
+    pub fn omni(self) -> Self {
+        match self {
+            LiveEvent::Note { pitch, velocity, .. } => LiveEvent::Note { channel: 0, pitch, velocity },
+            LiveEvent::Control { controller, value, .. } => LiveEvent::Control { channel: 0, controller, value },
+            LiveEvent::Bend { value, .. } => LiveEvent::Bend { channel: 0, value },
+            LiveEvent::Pressure { value, .. } => LiveEvent::Pressure { channel: 0, value },
+        }
+    }
+
+    pub fn message(self) -> [u8; 3] {
+        let ch = self.channel() & 15;
+        match self {
+            LiveEvent::Note { pitch, velocity, .. } if velocity > 0.0 => [0x90 | ch, pitch & 127, ((velocity * 127.0).round() as u8).clamp(1, 127)],
+            LiveEvent::Note { pitch, .. } => [0x80 | ch, pitch & 127, 0],
+            LiveEvent::Control { controller, value, .. } => [0xB0 | ch, controller & 127, value & 127],
+            LiveEvent::Pressure { value, .. } => [0xD0 | ch, value & 127, 0],
+            LiveEvent::Bend { value, .. } => [0xE0 | ch, (value & 127) as u8, ((value >> 7) & 127) as u8],
         }
     }
 }
@@ -60,6 +81,8 @@ pub struct Played {
     pub beat: f64,
     pub lap: u32,
     pub playing: bool,
+    /// Set for an MPE pitch bend of the held note `pitch`, in semitones; `velocity` is unused then.
+    pub bend: Option<f32>,
 }
 
 #[derive(Clone, Default)]

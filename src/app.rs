@@ -842,6 +842,9 @@ impl App {
         if pressed(Action::ToggleLayers) {
             self.session.show_layers = !self.session.show_layers;
         }
+        if pressed(Action::ToggleSlides) {
+            self.session.show_slides = !self.session.show_slides;
+        }
         if pressed(Action::ToggleAutomation) {
             self.session.show_automation = !self.session.show_automation;
         }

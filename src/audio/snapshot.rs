@@ -76,6 +76,7 @@ pub struct TrackSnapshot {
     pub id: Uid,
     pub regions: Vec<Region>,
     pub notes: Vec<(f64, NoteOn)>,
+    pub slides: Vec<SlideSnapshot>,
     pub devices: Vec<DeviceSlot>,
     pub volume: ParamSource,
     pub pan: ParamSource,
@@ -155,18 +156,53 @@ impl Snapshot {
 
 pub type Silent = Option<(Uid, std::sync::Arc<HashSet<u32>>)>;
 
-fn notes(track: &Track, silent: &Silent) -> Vec<(f64, NoteOn)> {
-    let mut events = clip_notes(track, silent);
-    if !track.note_layers.is_empty() {
-        let laid: Vec<crate::model::Note> = events.iter().enumerate().map(|(i, (_, n))| crate::model::Note { id: i as u32 + 1, pitch: n.pitch, start: n.beat, length: n.end - n.beat, velocity: n.velocity }).collect();
-        events = crate::model::note_ops::apply_layers(&track.note_layers, laid).into_iter().map(|n| (n.start, NoteOn { pitch: n.pitch, velocity: n.velocity, beat: n.start, end: n.start + n.length })).collect();
-        events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
-    events
+/// A sliding note's pitch curve in song time, which the renderer plays as per-note bend on the
+/// note's own channel.
+pub struct SlideSnapshot {
+    pub start: f64,
+    pub end: f64,
+    pub channel: u8,
+    pub points: Vec<(f32, f32)>,
 }
 
-fn clip_notes(track: &Track, silent: &Silent) -> Vec<(f64, NoteOn)> {
-    let mut events = Vec::new();
+impl SlideSnapshot {
+    pub fn bend(&self, beat: f64) -> f32 {
+        let at = ((beat - self.start) / (self.end - self.start).max(1e-9)) as f32;
+        crate::model::bend_at(&self.points, at)
+    }
+}
+
+/// The notes a track plays, in song time, with its note layers applied, plus the slides among them.
+/// Sliding notes take member channels 1 to 15 in turn so each one bends on its own.
+fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<SlideSnapshot>) {
+    let mut laid = clip_notes(track, silent);
+    if !track.note_layers.is_empty() {
+        for (i, n) in laid.iter_mut().enumerate() {
+            n.id = i as u32 + 1;
+        }
+        laid = crate::model::note_ops::apply_layers(&track.note_layers, laid);
+        laid.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+    let mut slides = Vec::new();
+    let mut channel = 0;
+    let events = laid
+        .into_iter()
+        .map(|mut n| {
+            let ch = if n.slide.is_empty() {
+                0
+            } else {
+                channel = channel % 15 + 1;
+                slides.push(SlideSnapshot { start: n.start, end: n.end(), channel, points: std::mem::take(&mut n.slide) });
+                channel
+            };
+            (n.start, NoteOn { pitch: n.pitch, velocity: n.velocity, beat: n.start, end: n.end(), channel: ch })
+        })
+        .collect();
+    (events, slides)
+}
+
+fn clip_notes(track: &Track, silent: &Silent) -> Vec<crate::model::Note> {
+    let mut laid = Vec::new();
     for clip in track.clips.iter().filter(|c| !c.muted) {
         let ClipContent::Midi(midi) = &clip.content else { continue };
         let keep = |id: u32| match silent {
@@ -180,20 +216,13 @@ fn clip_notes(track: &Track, silent: &Silent) -> Vec<(f64, NoteOn)> {
                 if rel < 0.0 || rel >= span {
                     continue;
                 }
-                events.push((
-                    piece.start + rel,
-                    NoteOn {
-                        pitch: note.pitch,
-                        velocity: note.velocity,
-                        beat: piece.start + rel,
-                        end: (piece.start + rel + note.length).min(piece.end),
-                    },
-                ));
+                let start = piece.start + rel;
+                laid.push(crate::model::Note { start, length: (start + note.length).min(piece.end) - start, ..note.clone() });
             }
         }
     }
-    events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    events
+    laid.sort_by(|a, b| a.start.total_cmp(&b.start));
+    laid
 }
 
 pub type RegionKey = (Uid, usize, StretchMode);
@@ -313,6 +342,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
 }
 
 fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
+    let (notes, slides) = if with_notes { notes(track, &b.silent) } else { (Vec::new(), Vec::new()) };
     let devices = track
         .devices
         .iter()
@@ -360,7 +390,8 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
     TrackSnapshot {
         id: track.id,
         regions: if with_notes { regions(track, b) } else { Vec::new() },
-        notes: if with_notes { notes(track, &b.silent) } else { Vec::new() },
+        notes,
+        slides,
         devices,
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),

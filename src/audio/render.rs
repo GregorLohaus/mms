@@ -20,7 +20,11 @@ struct Live {
     down: [bool; 128],
     sounding: [bool; 128],
     sustain: bool,
+    /// The channel each sounding pitch came in on, and the pitch last started on each channel.
+    channel: [u8; 128],
+    pitch_of: [u8; 16],
     notes: NoteBuffer,
+    expressions: dsp::ExpressionBuffer,
     controls: [[u8; 3]; MAX_CONTROLS],
     control_count: usize,
     release: Option<(Uid, NoteBuffer)>,
@@ -44,6 +48,7 @@ pub struct Renderer {
     shared: Arc<Shared>,
     notes_a: NoteBuffer,
     notes_b: NoteBuffer,
+    expressions: dsp::ExpressionBuffer,
     master: Block,
     frame: u64,
     halted: bool,
@@ -231,6 +236,7 @@ impl Renderer {
             shared,
             notes_a: NoteBuffer::default(),
             notes_b: NoteBuffer::default(),
+            expressions: dsp::ExpressionBuffer::default(),
             master: Block::default(),
             frame: 0,
             halted: false,
@@ -264,7 +270,10 @@ impl Renderer {
             down: [false; 128],
             sounding: [false; 128],
             sustain: false,
+            channel: [0; 128],
+            pitch_of: [0; 16],
             notes: NoteBuffer::default(),
+            expressions: dsp::ExpressionBuffer::default(),
             controls: [[0; 3]; MAX_CONTROLS],
             control_count: 0,
             release: None,
@@ -280,7 +289,7 @@ impl Renderer {
             let mut offs = NoteBuffer::default();
             for pitch in 0..128u8 {
                 if live.sounding[pitch as usize] {
-                    offs.push(dsp::NoteOn::off(pitch));
+                    offs.push(dsp::NoteOn::off(pitch).on_channel(live.channel[pitch as usize]));
                 }
             }
             live.release = Some((old, offs));
@@ -292,58 +301,85 @@ impl Renderer {
     }
 
     fn gather_live(&mut self) {
+        use dsp::{Expression, ExpressionKind};
         let playing = self.playing;
         let beat = self.beat;
         let lap = self.lap;
         let Some(live) = &mut self.live else { return };
         live.notes.clear();
+        live.expressions.clear();
         live.control_count = 0;
         let target = live.target;
-        let report = |live_played: &mut Producer<Played>, pitch: u8, velocity: f32| {
+        let report = |live_played: &mut Producer<Played>, pitch: u8, velocity: f32, bend: Option<f32>| {
             if let Some(track) = target {
-                let _ = live_played.push(Played { track, pitch, velocity, beat, lap, playing });
+                let _ = live_played.push(Played { track, pitch, velocity, beat, lap, playing, bend });
+            }
+        };
+        let control = |live: &mut Live, message: [u8; 3]| {
+            if live.control_count < MAX_CONTROLS {
+                live.controls[live.control_count] = message;
+                live.control_count += 1;
             }
         };
         while let Ok(event) = live.events.pop() {
             match event {
-                LiveEvent::Note { pitch, velocity } => {
+                LiveEvent::Note { channel, pitch, velocity } => {
                     let p = pitch as usize & 127;
                     if velocity > 0.0 {
                         if live.sounding[p] {
-                            live.notes.push(dsp::NoteOn::off(pitch));
-                            report(&mut live.played, pitch, 0.0);
+                            live.notes.push(dsp::NoteOn::off(pitch).on_channel(live.channel[p]));
+                            report(&mut live.played, pitch, 0.0, None);
                         }
                         live.down[p] = true;
                         live.sounding[p] = true;
-                        live.notes.push(dsp::NoteOn::held(pitch, velocity));
-                        report(&mut live.played, pitch, velocity);
+                        live.channel[p] = channel;
+                        live.pitch_of[channel as usize & 15] = pitch;
+                        live.notes.push(dsp::NoteOn::held(pitch, velocity).on_channel(channel));
+                        report(&mut live.played, pitch, velocity, None);
                     } else {
                         live.down[p] = false;
                         if live.sounding[p] && !live.sustain {
                             live.sounding[p] = false;
-                            live.notes.push(dsp::NoteOn::off(pitch));
-                            report(&mut live.played, pitch, 0.0);
+                            live.notes.push(dsp::NoteOn::off(pitch).on_channel(live.channel[p]));
+                            report(&mut live.played, pitch, 0.0, None);
                         }
                     }
                 }
-                LiveEvent::Control { controller: 64, value } => {
+                LiveEvent::Control { controller: 64, value, .. } => {
                     live.sustain = value >= 64;
                     if !live.sustain {
                         for p in 0..128usize {
                             if live.sounding[p] && !live.down[p] {
                                 live.sounding[p] = false;
-                                live.notes.push(dsp::NoteOn::off(p as u8));
-                                report(&mut live.played, p as u8, 0.0);
+                                live.notes.push(dsp::NoteOn::off(p as u8).on_channel(live.channel[p]));
+                                report(&mut live.played, p as u8, 0.0, None);
                             }
                         }
                     }
                 }
-                other => {
-                    if live.control_count < MAX_CONTROLS {
-                        live.controls[live.control_count] = other.message();
-                        live.control_count += 1;
+                LiveEvent::Control { channel, controller: 74, value } if channel > 0 => {
+                    live.expressions.push(Expression { channel, kind: ExpressionKind::Timbre, value: value as f32 / 127.0 });
+                }
+                LiveEvent::Bend { channel, value } => {
+                    let range = if channel > 0 { dsp::MPE_BEND_RANGE } else { 2.0 };
+                    let semitones = (value as f32 - 8192.0) / 8192.0 * range;
+                    live.expressions.push(Expression { channel, kind: ExpressionKind::Bend, value: semitones });
+                    if channel > 0 {
+                        let pitch = live.pitch_of[channel as usize & 15];
+                        if live.sounding[pitch as usize & 127] && live.channel[pitch as usize & 127] == channel {
+                            report(&mut live.played, pitch, 0.0, Some(semitones));
+                        }
+                    } else {
+                        control(live, event.message());
                     }
                 }
+                LiveEvent::Pressure { channel, value } => {
+                    live.expressions.push(Expression { channel, kind: ExpressionKind::Pressure, value: value as f32 / 127.0 });
+                    if channel == 0 {
+                        control(live, event.message());
+                    }
+                }
+                other => control(live, other.message()),
             }
         }
     }
@@ -558,6 +594,12 @@ impl Renderer {
             } else {
                 track.state.ahead = None;
             }
+            self.expressions.clear();
+            if playing {
+                for slide in track.slides.iter().take_while(|s| s.start < end).filter(|s| s.end > ctx.beat) {
+                    self.expressions.push(dsp::Expression { channel: slide.channel, kind: dsp::ExpressionKind::Bend, value: slide.bend(ctx.beat) });
+                }
+            }
             let mut controls: &[[u8; 3]] = &[];
             if let Some(live) = &mut self.live {
                 if let Some((id, offs)) = &live.release
@@ -573,6 +615,9 @@ impl Renderer {
                         self.notes_a.push(NoteOn { beat: ctx.beat, ..*n });
                     }
                     controls = &live.controls[..live.control_count];
+                    for e in live.expressions.as_slice() {
+                        self.expressions.push(*e);
+                    }
                 }
             }
             let TrackSnapshot { devices, state, .. } = track;
@@ -589,6 +634,9 @@ impl Renderer {
                         for note in self.notes_a.as_slice() {
                             inst.note_on(*note, &slot.values);
                         }
+                        for e in self.expressions.as_slice() {
+                            inst.expression(*e);
+                        }
                         inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
                     }
                     Some(Processor::Effect(fx)) => {
@@ -602,6 +650,9 @@ impl Renderer {
                     Some(Processor::Plugin(plugin)) => {
                         for message in controls {
                             plugin.midi(*message);
+                        }
+                        for e in self.expressions.as_slice().iter().filter(|e| e.channel > 0) {
+                            plugin.expression(*e);
                         }
                         if slot.instrument {
                             let mut synth = Block::default();

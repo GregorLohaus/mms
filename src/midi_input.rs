@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use midir::{Ignore, MidiInput, MidiInputConnection};
@@ -24,6 +24,8 @@ pub struct MidiInputs {
     pub error: Option<String>,
     activity: Arc<AtomicU64>,
     waker: crate::plugin::Waker,
+    /// Whether member channels carry per-note expression (MPE) or everything is folded onto one.
+    mpe: Arc<AtomicBool>,
 }
 
 fn display_name(raw: &str) -> String {
@@ -48,7 +50,16 @@ impl MidiInputs {
             error: None,
             activity: Arc::new(AtomicU64::new(0)),
             waker,
+            mpe: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn mpe(&self) -> bool {
+        self.mpe.load(Ordering::Relaxed)
+    }
+
+    pub fn set_mpe(&self, on: bool) {
+        self.mpe.store(on, Ordering::Relaxed);
     }
 
     pub fn activity(&self) -> u64 {
@@ -100,12 +111,13 @@ impl MidiInputs {
             let sender = self.sender.clone();
             let activity = self.activity.clone();
             let waker = self.waker.clone();
+            let mpe = self.mpe.clone();
             match input.connect(
                 port,
                 "mms input",
                 move |_, message, _| {
                     if let Some(event) = LiveEvent::parse(message) {
-                        sender.send(event);
+                        sender.send(if mpe.load(Ordering::Relaxed) { event } else { event.omni() });
                         activity.fetch_add(1, Ordering::Relaxed);
                         waker();
                     }
@@ -127,7 +139,7 @@ impl MidiInputs {
     }
 
     pub fn send(&self, event: LiveEvent) -> bool {
-        self.sender.send(event)
+        self.sender.send(if self.mpe.load(Ordering::Relaxed) { event } else { event.omni() })
     }
 }
 
@@ -145,12 +157,14 @@ mod tests {
 
     #[test]
     fn parses_channel_messages() {
-        assert_eq!(LiveEvent::parse(&[0x91, 60, 100]), Some(LiveEvent::Note { pitch: 60, velocity: 100.0 / 127.0 }));
-        assert_eq!(LiveEvent::parse(&[0x90, 60, 0]), Some(LiveEvent::Note { pitch: 60, velocity: 0.0 }));
-        assert_eq!(LiveEvent::parse(&[0x80, 61, 40]), Some(LiveEvent::Note { pitch: 61, velocity: 0.0 }));
-        assert_eq!(LiveEvent::parse(&[0xB0, 64, 127]), Some(LiveEvent::Control { controller: 64, value: 127 }));
-        assert_eq!(LiveEvent::parse(&[0xE0, 0, 64]), Some(LiveEvent::Bend(8192)));
+        assert_eq!(LiveEvent::parse(&[0x91, 60, 100]), Some(LiveEvent::Note { channel: 1, pitch: 60, velocity: 100.0 / 127.0 }));
+        assert_eq!(LiveEvent::parse(&[0x90, 60, 0]), Some(LiveEvent::Note { channel: 0, pitch: 60, velocity: 0.0 }));
+        assert_eq!(LiveEvent::parse(&[0x80, 61, 40]), Some(LiveEvent::Note { channel: 0, pitch: 61, velocity: 0.0 }));
+        assert_eq!(LiveEvent::parse(&[0xB0, 64, 127]), Some(LiveEvent::Control { channel: 0, controller: 64, value: 127 }));
+        assert_eq!(LiveEvent::parse(&[0xE3, 0, 64]), Some(LiveEvent::Bend { channel: 3, value: 8192 }));
+        assert_eq!(LiveEvent::parse(&[0xD2, 90]), Some(LiveEvent::Pressure { channel: 2, value: 90 }));
         assert_eq!(LiveEvent::parse(&[0xF8]), None);
-        assert_eq!(LiveEvent::Bend(8192).message(), [0xE0, 0, 64]);
+        assert_eq!(LiveEvent::Bend { channel: 0, value: 8192 }.message(), [0xE0, 0, 64]);
+        assert_eq!(LiveEvent::parse(&[0x95, 60, 100]).unwrap().omni().message(), [0x90, 60, 100]);
     }
 }

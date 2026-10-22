@@ -622,6 +622,7 @@ impl ClipEditor {
             None => b,
         });
         let before = combined.clone();
+        self.roll.slides = session.show_slides;
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
         if let Some((kind, start, end, layer_grid, notes)) = self.roll.layer_request.take() {
             let mut tracks: Vec<Uid> = notes.iter().filter_map(|n| owner.get(n)).map(|(slot, _)| sources[*slot].track).collect();

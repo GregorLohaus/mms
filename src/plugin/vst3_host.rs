@@ -11,7 +11,8 @@ use vst3::Steinberg::Linux::{
     IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait,
 };
 use vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
-use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent};
+use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteExpressionValueEvent, kNoteOffEvent, kNoteOnEvent, kPolyPressureEvent};
+use vst3::Steinberg::Vst::NoteExpressionTypeIDs_::{kBrightnessTypeID, kTuningTypeID};
 use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
 use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsHidden, kIsReadOnly};
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::{
@@ -26,7 +27,7 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
-use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
+use crate::audio::dsp::{Block, Context, Expression, ExpressionBuffer, ExpressionKind, NoteOn, PluginProcessor, SLICE};
 use crate::model::PluginFormat;
 
 fn ascii(buf: &[c_char]) -> String {
@@ -1145,9 +1146,16 @@ struct Vst3Processor {
     midi_map: [Option<u32>; 130],
     controls: [(u32, f64); 64],
     control_count: usize,
+    /// Note expression waiting for the next process call, to follow that block's note starts.
+    expressions: ExpressionBuffer,
 }
 
 unsafe impl Send for Vst3Processor {}
+
+/// Notes on member channels get the channel as their VST3 note id so expression can address them.
+fn note_id(channel: u8) -> int32 {
+    if channel > 0 { channel as int32 } else { -1 }
+}
 
 fn midi_map(controller: Option<&ComPtr<IEditController>>) -> [Option<u32>; 130] {
     let mut map = [None; 130];
@@ -1196,6 +1204,7 @@ impl Vst3Processor {
             midi_map,
             controls: [(0, 0.0); 64],
             control_count: 0,
+            expressions: ExpressionBuffer::default(),
         }
     }
 }
@@ -1209,34 +1218,59 @@ impl PluginProcessor for Vst3Processor {
         }
         unsafe { (*self.events.events.get()).clear() };
         let events = &self.events;
-        let push = |on: bool, p: u8, v: f32| {
+        let push = |on: bool, p: u8, v: f32, ch: u8| {
             let list = unsafe { &mut *events.events.get() };
             if list.len() < list.capacity() {
                 let mut e: Event = unsafe { std::mem::zeroed() };
                 e.r#type = if on { kNoteOnEvent } else { kNoteOffEvent } as uint16;
                 if on {
                     e.__field0.noteOn = NoteOnEvent {
-                        channel: 0,
+                        channel: ch as int16,
                         pitch: p as int16,
                         tuning: 0.0,
                         velocity: v,
                         length: 0,
-                        noteId: -1,
+                        noteId: note_id(ch),
                     };
                 } else {
                     e.__field0.noteOff = NoteOffEvent {
-                        channel: 0,
+                        channel: ch as int16,
                         pitch: p as int16,
                         velocity: 0.0,
-                        noteId: -1,
+                        noteId: note_id(ch),
                         tuning: 0.0,
                     };
                 }
                 list.push(e);
             }
         };
-        self.notes.offs(ctx.beat, |p| push(false, p, 0.0));
-        self.notes.ons(notes, |p| push(false, p, 0.0), |p, v| push(true, p, v));
+        self.notes.offs(ctx.beat, |p, ch| push(false, p, 0.0, ch));
+        self.notes.ons(notes, |p, ch| push(false, p, 0.0, ch), |p, v, ch| push(true, p, v, ch));
+        for x in self.expressions.as_slice() {
+            let list = unsafe { &mut *events.events.get() };
+            if list.len() >= list.capacity() {
+                break;
+            }
+            let mut e: Event = unsafe { std::mem::zeroed() };
+            let id = note_id(x.channel);
+            match x.kind {
+                ExpressionKind::Pressure => {
+                    e.r#type = kPolyPressureEvent as uint16;
+                    let pitch = self.notes.pitch_on(x.channel).unwrap_or(0);
+                    e.__field0.polyPressure = PolyPressureEvent { channel: x.channel as int16, pitch: pitch as int16, pressure: x.value, noteId: id };
+                }
+                kind => {
+                    e.r#type = kNoteExpressionValueEvent as uint16;
+                    let (type_id, value) = match kind {
+                        ExpressionKind::Bend => (kTuningTypeID, (0.5 + x.value as f64 / 240.0).clamp(0.0, 1.0)),
+                        _ => (kBrightnessTypeID, x.value.clamp(0.0, 1.0) as f64),
+                    };
+                    e.__field0.noteExpressionValue = NoteExpressionValueEvent { typeId: type_id, noteId: id, value };
+                }
+            }
+            list.push(e);
+        }
+        self.expressions.clear();
 
         self.changes.clear();
         let changes = &self.changes;
@@ -1303,9 +1337,14 @@ impl PluginProcessor for Vst3Processor {
         self.notes.release_timed();
     }
 
+    fn expression(&mut self, e: Expression) {
+        self.expressions.push(e);
+    }
+
     fn midi(&mut self, message: [u8; 3]) {
         let (number, value) = match message[0] & 0xF0 {
             0xB0 => (message[1] as usize, message[2] as f64 / 127.0),
+            0xD0 => (128, message[1] as f64 / 127.0),
             0xE0 => (129, (((message[2] as u16) << 7) | message[1] as u16) as f64 / 16383.0),
             _ => return,
         };

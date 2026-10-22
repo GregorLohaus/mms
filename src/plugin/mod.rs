@@ -100,6 +100,7 @@ pub trait Instance {
 pub struct NoteTracker {
     end: [f64; 128],
     on: [bool; 128],
+    channel: [u8; 128],
     release: bool,
     release_timed: bool,
 }
@@ -109,6 +110,7 @@ impl Default for NoteTracker {
         Self {
             end: [0.0; 128],
             on: [false; 128],
+            channel: [0; 128],
             release: false,
             release_timed: false,
         }
@@ -124,34 +126,41 @@ impl NoteTracker {
         self.release_timed = true;
     }
 
-    pub fn offs(&mut self, beat: f64, mut off: impl FnMut(u8)) {
+    pub fn offs(&mut self, beat: f64, mut off: impl FnMut(u8, u8)) {
         let release = std::mem::take(&mut self.release);
         let timed = std::mem::take(&mut self.release_timed);
         for pitch in 0..128 {
             let finite = self.end[pitch].is_finite();
             if self.on[pitch] && (release || (timed && finite) || self.end[pitch] <= beat) {
                 self.on[pitch] = false;
-                off(pitch as u8);
+                off(pitch as u8, self.channel[pitch]);
             }
         }
     }
 
-    pub fn ons(&mut self, notes: &[NoteOn], mut off: impl FnMut(u8), mut on: impl FnMut(u8, f32)) {
+    /// The pitch sounding on a member channel.
+    pub fn pitch_on(&self, channel: u8) -> Option<u8> {
+        (0..128).find(|p| self.on[*p] && self.channel[*p] == channel).map(|p| p as u8)
+    }
+
+    /// Feeds note starts and stops; `off` and `on` get the pitch, (velocity) and channel to send.
+    pub fn ons(&mut self, notes: &[NoteOn], mut off: impl FnMut(u8, u8), mut on: impl FnMut(u8, f32, u8)) {
         for n in notes {
             let p = n.pitch as usize & 127;
             if n.is_off() {
                 if self.on[p] && self.end[p].is_infinite() {
                     self.on[p] = false;
-                    off(n.pitch);
+                    off(n.pitch, self.channel[p]);
                 }
                 continue;
             }
             if self.on[p] {
-                off(n.pitch);
+                off(n.pitch, self.channel[p]);
             }
             self.on[p] = true;
             self.end[p] = n.end;
-            on(n.pitch, n.velocity);
+            self.channel[p] = n.channel;
+            on(n.pitch, n.velocity, n.channel);
         }
     }
 }

@@ -446,6 +446,8 @@ pub struct Session {
     pub midi_device: Option<Uid>,
     /// Note layers are drawn (and can be edited) in the arranger.
     pub show_layers: bool,
+    /// Note slides are drawn (and can be edited) in the note editor.
+    pub show_slides: bool,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -497,6 +499,7 @@ impl Default for Session {
             editors_seen: BTreeSet::new(),
             midi_device: None,
             show_layers: true,
+            show_slides: true,
             midi_activity: (0, None),
         }
     }

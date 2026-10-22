@@ -53,6 +53,10 @@ pub struct Note {
     pub start: f64,
     pub length: f64,
     pub velocity: f32,
+    /// A pitch slide through the note: points of (fraction of the note's length, semitones from its
+    /// pitch), joined by straight lines. The pitch holds before the first point and after the last.
+    /// Empty for a plain note. Played back as per-note pitch bend (MPE).
+    pub slide: Vec<(f32, f32)>,
 }
 
 impl Note {
@@ -63,11 +67,60 @@ impl Note {
             start,
             length,
             velocity,
+            slide: Vec::new(),
         }
     }
     pub fn end(&self) -> f64 {
         self.start + self.length
     }
+
+    /// The simple two-point slide the note editor draws: hold, then glide from `knee` (a fraction of
+    /// the note) to `semitones` at its end.
+    pub fn set_slide(&mut self, knee: f32, semitones: f32) {
+        self.slide = vec![(knee.clamp(0.0, 0.98), 0.0), (1.0, semitones)];
+    }
+}
+
+/// Semitones a slide has moved the pitch by at `at`, a fraction of the note's length.
+pub fn bend_at(slide: &[(f32, f32)], at: f32) -> f32 {
+    let Some(first) = slide.first() else { return 0.0 };
+    if at <= first.0 {
+        return if first.0 <= 0.0 { first.1 } else { 0.0 };
+    }
+    for w in slide.windows(2) {
+        let ((a, va), (b, vb)) = (w[0], w[1]);
+        if at <= b {
+            return if b - a < 1e-6 { vb } else { va + (vb - va) * (at - a) / (b - a) };
+        }
+    }
+    slide.last().map_or(0.0, |p| p.1)
+}
+
+type SlidePoints = Vec<(f32, f32)>;
+
+/// Cuts a slide at `at` (a fraction of the note) into the slides of the two halves.
+pub fn split_slide(slide: &[(f32, f32)], at: f32) -> (SlidePoints, SlidePoints) {
+    let mid = bend_at(slide, at);
+    let mut left: Vec<(f32, f32)> = slide.iter().filter(|p| p.0 < at).map(|(a, v)| (a / at, *v)).collect();
+    left.push((1.0, mid));
+    let mut right = vec![(0.0, mid)];
+    right.extend(slide.iter().filter(|p| p.0 > at).map(|(a, v)| ((a - at) / (1.0 - at), *v)));
+    let flat = |s: &[(f32, f32)]| s.iter().all(|p| p.1.abs() < 1e-4);
+    (if flat(&left) { Vec::new() } else { left }, if flat(&right) { Vec::new() } else { right })
+}
+
+/// Writes a slide as "fraction:semitones" pairs separated by spaces.
+pub fn slide_text(slide: &[(f32, f32)]) -> String {
+    slide.iter().map(|(a, v)| format!("{}:{}", a, v)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn parse_slide(text: &str) -> Option<Vec<(f32, f32)>> {
+    text.split_whitespace()
+        .map(|pair| {
+            let (a, v) = pair.split_once(':')?;
+            Some((a.parse::<f32>().ok()?.clamp(0.0, 1.0), v.parse::<f32>().ok()?.clamp(-48.0, 48.0)))
+        })
+        .collect()
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -876,6 +929,11 @@ pub fn split_note(notes: &mut Vec<Note>, index: usize, beat: f64) -> Option<u32>
     let mut right = note.clone();
     right.start = beat;
     right.length = note.end() - beat;
+    if !note.slide.is_empty() {
+        let (left, rest) = split_slide(&note.slide, ((beat - note.start) / note.length) as f32);
+        notes[index].slide = left;
+        right.slide = rest;
+    }
     right.id = fresh_note_id(notes);
     let id = right.id;
     notes.push(right);

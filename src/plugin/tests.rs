@@ -33,7 +33,7 @@ fn render(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f32, not
             swing: 0.0,
         };
         let notes: Vec<NoteOn> = match note {
-            Some(pitch) if i == 0 => vec![NoteOn { pitch, velocity: 0.9, beat: 0.0, end: 1.0 }],
+            Some(pitch) if i == 0 => vec![NoteOn { pitch, velocity: 0.9, beat: 0.0, end: 1.0, channel: 0 }],
             _ => Vec::new(),
         };
         block.clear();

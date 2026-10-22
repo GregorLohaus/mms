@@ -210,6 +210,7 @@ fn note_element(n: &Note) -> Element {
         .attr("start", n.start)
         .attr("length", n.length)
         .attr("velocity", n.velocity)
+        .attr_opt("slide", (!n.slide.is_empty()).then(|| crate::model::slide_text(&n.slide)))
 }
 
 fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
@@ -220,6 +221,9 @@ fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
             Some(_) => n.parse("id")?,
             None => crate::model::fresh_note_id(&notes),
         };
+        if let Some(slide) = n.get("slide") {
+            note.slide = crate::model::parse_slide(slide).ok_or_else(|| format!("Bad note slide {slide}"))?;
+        }
         notes.push(note);
     }
     Ok(notes)
@@ -917,6 +921,8 @@ mod tests {
             crate::model::Take { id: 1, notes: vec![Note::new(60, 0.0, 1.0, 0.7)] },
             crate::model::Take { id: 2, notes: vec![Note::new(62, 0.5, 0.5, 0.9), Note::new(64, 2.0, 1.0, 0.4)] },
         ];
+        midi.notes[0].set_slide(0.25, 7.0);
+        midi.notes[1].slide = vec![(0.0, -0.5), (0.5, 1.25), (1.0, 0.0)];
         midi.comp = vec![
             crate::model::CompSegment { start: 0.0, end: 2.0, take: 1 },
             crate::model::CompSegment { start: 2.0, end: 4.0, take: 2 },

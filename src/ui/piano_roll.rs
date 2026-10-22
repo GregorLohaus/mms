@@ -40,7 +40,14 @@ enum Drag {
         base: BTreeSet<usize>,
     },
     Erase,
+    /// Dragging a slide handle: the knee moves where the glide starts, the end sets where it lands.
+    Slide {
+        index: usize,
+        knee: bool,
+    },
 }
+
+const HANDLE_R: f32 = 3.5;
 
 pub struct PianoRoll {
     pub(super) axis: TimeAxis,
@@ -54,6 +61,9 @@ pub struct PianoRoll {
     slice_hint: Option<(f64, Option<usize>)>,
     /// A note layer the user asked for (Q, A, L): its kind, span, grid and the notes it was made from.
     pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
+    /// Whether slides are drawn and editable (mirrors `Session::show_slides`).
+    pub(super) slides: bool,
+    hover: Option<Pos2>,
 }
 
 impl Default for PianoRoll {
@@ -69,8 +79,20 @@ impl Default for PianoRoll {
             swipe: None,
             slice_hint: None,
             layer_request: None,
+            slides: true,
+            hover: None,
         }
     }
+}
+
+fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + ab * t)
+}
+
+fn light(color: Color32) -> Color32 {
+    Color32::from_rgb((color.r() as u16 / 2 + 120) as u8, (color.g() as u16 / 2 + 120) as u8, (color.b() as u16 / 2 + 120) as u8)
 }
 
 fn is_black(pitch: u8) -> bool {
@@ -88,6 +110,60 @@ impl PianoRoll {
 
     pub(super) fn y_pitch(&self, grid: Rect, y: f32) -> i32 {
         127 - ((y - grid.top() + self.scroll_y) / self.note_h).floor() as i32
+    }
+
+    /// The y of the middle of a (possibly fractional) pitch's row.
+    fn pitch_cy(&self, grid: Rect, pitch: f32) -> f32 {
+        grid.top() - self.scroll_y + (127.0 - pitch) * self.note_h + self.note_h / 2.0 + 0.5
+    }
+
+    /// The slide drawn through a note: from its start along its pitch, through each point.
+    fn slide_line(&self, grid: Rect, note: &Note) -> Vec<Pos2> {
+        let at = |f: f32, v: f32| pos2(self.axis.x(note.start + f as f64 * note.length), self.pitch_cy(grid, note.pitch as f32 + v));
+        let mut line = vec![at(0.0, if note.slide.first().is_some_and(|p| p.0 <= 0.0) { note.slide[0].1 } else { 0.0 })];
+        line.extend(note.slide.iter().map(|(f, v)| at(*f, *v)));
+        line.push(at(1.0, note.slide.last().map_or(0.0, |p| p.1)));
+        line
+    }
+
+    /// The knee and end handles of a note's slide, shown while the note is hovered or selected. A
+    /// note without a slide shows only a faint end handle inside its right end, for pulling one out.
+    fn slide_handles(&self, grid: Rect, note: &Note, active: bool) -> Option<(Option<Pos2>, Pos2)> {
+        if !self.slides || !active {
+            return None;
+        }
+        if note.slide.is_empty() {
+            let r = self.note_rect(grid, note);
+            let zone = (r.width() / 3.0).min(6.0);
+            return (r.width() > 20.0).then(|| (None, pos2(r.right() - zone - HANDLE_R - 2.0, r.center().y)));
+        }
+        let line = self.slide_line(grid, note);
+        let knee = line[1];
+        let end = line[line.len() - 2];
+        Some((Some(knee), end))
+    }
+
+    /// Whether the pointer is over a note or along its slide, which shows the slide's handles.
+    fn slide_active(&self, grid: Rect, notes: &[Note], i: usize, pos: Option<Pos2>) -> bool {
+        if self.selected.contains(&i) {
+            return true;
+        }
+        let Some(pos) = pos else { return false };
+        let note = &notes[i];
+        if self.note_rect(grid, note).expand(2.0).contains(pos) {
+            return self.hit(grid, notes, pos).is_none_or(|h| h.0 == i);
+        }
+        !note.slide.is_empty() && self.slide_line(grid, note).windows(2).any(|w| egui::emath::Rect::from_two_pos(w[0], w[1]).expand(HANDLE_R + 3.0).contains(pos) && distance_to_segment(pos, w[0], w[1]) <= HANDLE_R + 3.0)
+    }
+
+    fn slide_hit(&self, grid: Rect, notes: &[Note], pos: Pos2) -> Option<(usize, bool)> {
+        notes.iter().enumerate().rev().find_map(|(i, n)| {
+            let (knee, end) = self.slide_handles(grid, n, self.slide_active(grid, notes, i, Some(pos)))?;
+            if end.distance(pos) <= HANDLE_R + 3.0 {
+                return Some((i, false));
+            }
+            knee.filter(|k| k.distance(pos) <= HANDLE_R + 3.0).map(|_| (i, true))
+        })
     }
 
     pub(super) fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
@@ -194,7 +270,17 @@ impl PianoRoll {
             }
         }
 
+        self.hover = response.hover_pos();
         if tool == Tool::Pointer
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some((index, knee)) = self.slide_hit(grid, notes, origin)
+        {
+            self.selected = BTreeSet::from([index]);
+            self.drag = Drag::Slide { index, knee };
+        }
+        if tool == Tool::Pointer
+            && matches!(self.drag, Drag::None)
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -266,6 +352,29 @@ impl PianoRoll {
                     self.last_length = new_len;
                     super::cursor::trim(ui.ctx(), true, false);
                 }
+                Drag::Slide { index, knee } => {
+                    let note = &mut notes[*index];
+                    if *knee {
+                        let beat = snap.apply(self.axis.beat(pos.x), bypass);
+                        let last = note.slide.last().map_or(1.0, |p| p.0);
+                        let at = (((beat - note.start) / note.length) as f32).clamp(0.0, (last - 0.02).max(0.0));
+                        if let Some(first) = note.slide.first_mut() {
+                            first.0 = at;
+                        }
+                    } else {
+                        let pitch = 127.0 - (pos.y - grid.top() + self.scroll_y - self.note_h / 2.0) / self.note_h;
+                        let semitones = pitch - note.pitch as f32;
+                        let semitones = if bypass { (semitones * 100.0).round() / 100.0 } else { semitones.round() };
+                        let semitones = semitones.clamp(-48.0, 48.0);
+                        if note.slide.is_empty() {
+                            note.set_slide(0.5, semitones);
+                        } else if let Some(last) = note.slide.last_mut() {
+                            last.1 = semitones;
+                        }
+                    }
+                    session.action_label = Some("Slide Note".into());
+                    ui.ctx().set_cursor_icon(if *knee { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
+                }
                 Drag::Erase => {
                     if let Some((i, _)) = self.hit(grid, notes, pos) {
                         notes.remove(i);
@@ -316,6 +425,12 @@ impl PianoRoll {
             && let Some(pos) = pointer
         {
             match self.hit(grid, notes, pos) {
+                _ if let Some((i, _)) = self.slide_hit(grid, notes, pos)
+                    && !notes[i].slide.is_empty() =>
+                {
+                    notes[i].slide.clear();
+                    session.action_label = Some("Remove Slide".into());
+                }
                 Some((i, _)) => {
                     notes.remove(i);
                     self.selected.clear();
@@ -336,7 +451,9 @@ impl PianoRoll {
         {
             match tool {
                 Tool::Pointer => {
-                    if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
+                    if let Some((_, knee)) = self.slide_hit(grid, notes, pos) {
+                        ui.ctx().set_cursor_icon(if knee { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
+                    } else if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
                         super::cursor::trim(ui.ctx(), true, false);
                     }
                 }
@@ -401,13 +518,8 @@ impl PianoRoll {
                 continue;
             }
             let color = color_of(i);
-            let light = Color32::from_rgb(
-                (color.r() as u16 / 2 + 120) as u8,
-                (color.g() as u16 / 2 + 120) as u8,
-                (color.b() as u16 / 2 + 120) as u8,
-            );
             let selected = self.selected.contains(&i);
-            let base = if selected { light } else { color };
+            let base = if selected { light(color) } else { color };
             let fill = base.gamma_multiply(0.45 + 0.55 * note.velocity);
             let fill = Color32::from_rgb(fill.r(), fill.g(), fill.b());
             painter.rect_filled(r, 2.0, fill);
@@ -425,6 +537,31 @@ impl PianoRoll {
                     FontId::proportional(9.0),
                     theme::contrast_text(fill),
                 );
+            }
+        }
+        if !self.slides {
+            return;
+        }
+        let hover = self.hover.filter(|p| grid.contains(*p));
+        for (i, note) in notes.iter().enumerate() {
+            let r = self.note_rect(grid, note);
+            if r.left() > grid.right() || r.right() < grid.left() {
+                continue;
+            }
+            let color = light(color_of(i));
+            if !note.slide.is_empty() {
+                let line = self.slide_line(grid, note);
+                painter.add(egui::Shape::line(line.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(120))));
+                painter.add(egui::Shape::line(line.clone(), Stroke::new(1.5_f32, color)));
+                let target = line[line.len() - 1];
+                let ghost = Rect::from_min_max(pos2(target.x - (r.width() * 0.25).min(18.0), target.y - self.note_h / 2.0 + 1.0), pos2(target.x, target.y + self.note_h / 2.0 - 1.0));
+                painter.rect_stroke(ghost, 2.0, Stroke::new(1.0_f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
+            }
+            if let Some((knee, end)) = self.slide_handles(grid, note, self.slide_active(grid, notes, i, hover)) {
+                let faint = note.slide.is_empty();
+                for p in knee.into_iter().chain(std::iter::once(end)) {
+                    painter.circle(p, HANDLE_R, if faint { color.gamma_multiply(0.35) } else { color }, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+                }
             }
         }
     }
@@ -647,6 +784,10 @@ impl PianoRoll {
         } else {
             None
         };
+        if pressed(Action::NoteSlide) {
+            crate::model::note_ops::slide_to_next(notes, &selected);
+            return Some("Slide Notes");
+        }
         if let Some(kind) = kind {
             let chosen: Vec<&Note> = notes.iter().filter(|n| selected.is_empty() || selected.contains(&n.id)).collect();
             let start = chosen.iter().map(|n| n.start).fold(f64::MAX, f64::min);

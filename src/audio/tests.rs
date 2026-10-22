@@ -371,7 +371,7 @@ impl LiveRig {
     }
 
     fn note(&mut self, pitch: u8, velocity: f32) {
-        self.live.push(super::LiveEvent::Note { pitch, velocity }).unwrap();
+        self.live.push(super::LiveEvent::Note { channel: 0, pitch, velocity }).unwrap();
     }
 
     fn played(&mut self) -> Vec<super::Played> {
@@ -406,13 +406,13 @@ fn live_notes_sound_while_stopped_and_release_on_note_off() {
 fn sustain_pedal_holds_notes_until_released() {
     let (project, keys, _) = synth_project();
     let mut live = LiveRig::new(&project, Some(keys), false);
-    live.live.push(super::LiveEvent::Control { controller: 64, value: 127 }).unwrap();
+    live.live.push(super::LiveEvent::Control { channel: 0, controller: 64, value: 127 }).unwrap();
     live.note(64, 0.9);
     live.rig.run(0.2);
     live.note(64, 0.0);
     live.rig.run(1.0);
     assert!(live.rig.run(0.2).0 > 0.05, "pedal keeps the note");
-    live.live.push(super::LiveEvent::Control { controller: 64, value: 0 }).unwrap();
+    live.live.push(super::LiveEvent::Control { channel: 0, controller: 64, value: 0 }).unwrap();
     live.rig.run(1.0);
     assert!(live.rig.run(0.2).0 < 1e-3);
     let offs = live.played().iter().filter(|p| p.velocity == 0.0).count();
@@ -678,7 +678,7 @@ fn key_filter_snaps_notes_to_the_project_scale() {
         fx.process(&ctx, &[mode], &buf, &mut out);
         out.as_slice().iter().map(|n| (n.pitch, n.is_off())).collect::<Vec<_>>()
     };
-    let timed = |pitch| NoteOn { pitch, velocity: 0.8, beat: 0.0, end: 1.0 };
+    let timed = |pitch| NoteOn { pitch, velocity: 0.8, beat: 0.0, end: 1.0, channel: 0 };
     let mut fx = KeyFilter::default();
     assert_eq!(run(0.0, &[timed(60), timed(61), timed(66)], &mut fx), vec![(60, false), (60, false), (65, false)]);
     assert_eq!(run(1.0, &[timed(61), timed(70)], &mut fx), vec![(62, false), (71, false)]);
@@ -868,4 +868,41 @@ fn fades_around_a_cut_dip_the_audio_there() {
     let before = rms(&out[(1.0 * SR) as usize..(1.4 * SR) as usize]);
     let after = rms(&out[(2.6 * SR) as usize..(2.9 * SR) as usize]);
     assert!(at_cut < before * 0.15 && before > 0.2 && after > 0.2, "cut {at_cut} before {before} after {after}");
+}
+
+#[test]
+fn slides_bend_the_note_they_belong_to() {
+    let (mut project, keys, _) = synth_project();
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 8.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        let mut note = crate::model::Note::new(48, 0.0, 4.0, 0.9);
+        note.slide = vec![(0.5, 0.0), (0.5, 12.0)];
+        m.add(note);
+    }
+    project.track_mut(keys).unwrap().clips.push(clip);
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let before = crossings(&capture(&mut rig, 0.9)[4800..]);
+    capture(&mut rig, 0.3);
+    let after = crossings(&capture(&mut rig, 0.6)[4800..]);
+    assert!((after / before - 2.0).abs() < 0.15, "an octave slide doubles the pitch: {before} Hz then {after} Hz");
+}
+
+#[test]
+fn mpe_bend_moves_only_the_note_on_its_channel() {
+    let (project, keys, _) = synth_project();
+    let pitch_of = |bend_channel: u8| {
+        let mut live = LiveRig::new(&project, Some(keys), false);
+        live.live.push(super::LiveEvent::Note { channel: 2, pitch: 48, velocity: 0.9 }).unwrap();
+        live.live.push(super::LiveEvent::Bend { channel: bend_channel, value: 8192 + 8192 / 4 }).unwrap();
+        live.rig.run(0.2);
+        let played = live.played();
+        (crossings(&capture(&mut live.rig, 0.5)), played.iter().filter_map(|p| p.bend).collect::<Vec<_>>())
+    };
+    let (unbent, none) = pitch_of(5);
+    let (bent, bends) = pitch_of(2);
+    assert!(none.is_empty());
+    assert_eq!(bends, vec![12.0], "a quarter of the 48-semitone MPE range, reported for recording");
+    assert!((bent / unbent - 2.0).abs() < 0.15, "{unbent} Hz then {bent} Hz");
 }

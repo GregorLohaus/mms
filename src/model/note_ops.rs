@@ -77,6 +77,29 @@ pub fn arpeggiate(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64) ->
     keep
 }
 
+/// Makes each chosen note slide, over its second half, into the pitch of the next chosen note, the
+/// way a 303 slide ties a line together. When every chosen note already slides, the slides go instead.
+pub fn slide_to_next(notes: &mut [Note], selected: &BTreeSet<u32>) -> BTreeSet<u32> {
+    let picked = chosen(notes, selected);
+    if picked.iter().all(|i| !notes[*i].slide.is_empty()) {
+        for &i in &picked {
+            notes[i].slide.clear();
+        }
+        return ids(notes, &picked);
+    }
+    let mut order = picked.clone();
+    order.sort_by(|a, b| notes[*a].start.total_cmp(&notes[*b].start));
+    for (k, &i) in order.iter().enumerate() {
+        let start = notes[i].start;
+        let Some(&next) = order[k + 1..].iter().find(|j| notes[**j].start > start + 1e-6) else { continue };
+        let interval = notes[next].pitch as f32 - notes[i].pitch as f32;
+        if interval != 0.0 {
+            notes[i].set_slide(0.5, interval);
+        }
+    }
+    ids(notes, &picked)
+}
+
 /// What a note layer does to the notes under it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LayerKind {
@@ -198,6 +221,30 @@ mod tests {
         assert_eq!(picked.len(), 5);
         let unique: BTreeSet<u32> = n.iter().map(|x| x.id).collect();
         assert_eq!(unique.len(), n.len(), "every note keeps a distinct id");
+    }
+
+    #[test]
+    fn slides_reach_the_next_note_and_toggle_off() {
+        let mut n = notes(&[(60, 0.0, 1.0), (67, 1.0, 1.0), (64, 2.0, 1.0)]);
+        slide_to_next(&mut n, &BTreeSet::new());
+        let slides: Vec<_> = n.iter().map(|x| x.slide.last().map(|p| p.1)).collect();
+        assert_eq!(slides, vec![Some(7.0), Some(-3.0), None], "the last note has nothing to slide into");
+        assert_eq!(crate::model::bend_at(&n[0].slide, 0.25), 0.0);
+        assert_eq!(crate::model::bend_at(&n[0].slide, 0.75), 3.5);
+        slide_to_next(&mut n, &BTreeSet::from([2, 3]));
+        assert!(!n[1].slide.is_empty(), "one chosen note without a slide means add, not remove");
+        slide_to_next(&mut n, &BTreeSet::from([2]));
+        assert!(n[1].slide.is_empty());
+    }
+
+    #[test]
+    fn splitting_a_note_splits_its_slide() {
+        let mut n = notes(&[(60, 0.0, 2.0)]);
+        n[0].set_slide(0.5, 4.0);
+        crate::model::split_note(&mut n, 0, 1.5).unwrap();
+        assert_eq!(n[0].slide, vec![(0.5 / 0.75, 0.0), (1.0, 2.0)]);
+        assert_eq!(n[1].slide.first(), Some(&(0.0, 2.0)));
+        assert_eq!(crate::model::bend_at(&n[1].slide, 1.0), 4.0);
     }
 
     #[test]

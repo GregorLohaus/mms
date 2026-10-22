@@ -48,7 +48,8 @@ view arrange|mix
 panel inspector|detail|preview on|off
 clips
 notes <clip>
-notes-edit <clip> quantize|arpeggiate|legato [grid beats]
+notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
+note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | show-slides on|off
 note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|apply|remove <i>] | show-layers on|off
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
@@ -97,7 +98,8 @@ picture <clip> hold|blend|flow | flow <clip>
 transients <clip> | markers <clip>
 beatgrid <clip> | warp-grid <clip>
 record [on|off] | midi-inputs | midi-input <name> on|off
-midi-send on <pitch> [vel 1-127] | off <pitch> | cc <n> <value> | bend <0-16383>
+midi-send on <pitch> [vel 1-127] | off <pitch> | cc <n> <value> | bend <0-16383> | raw <hex bytes>
+mpe [on|off]   (MIDI input: per-note expression on member channels)
 takes <clip> | comp <clip> <take> <start> <end>
 sections | section-add <beat> | section-remove <start> | section-move <from> <to> | section-set <beat> scale|swing|time-signature <value>
 clip-loop <clip> [<start> <end> | off]
@@ -314,14 +316,27 @@ impl App {
                 self.midi.set_enabled(&port, args.get(2).map(String::as_str) != Some("off"));
                 ok(port)
             }
+            "mpe" => {
+                match args.get(1).map(String::as_str) {
+                    Some("on") => self.midi.set_mpe(true),
+                    Some("off") => self.midi.set_mpe(false),
+                    None => {}
+                    _ => return Err("expected on|off".into()),
+                }
+                ok(if self.midi.mpe() { "on" } else { "off" })
+            }
             "midi-send" => {
                 use crate::audio::LiveEvent;
                 let event = match args.get(1).map(String::as_str) {
-                    Some("on") => LiveEvent::Note { pitch: arg(args, 2, "pitch")?, velocity: arg::<f32>(args, 3, "velocity").unwrap_or(100.0) / 127.0 },
-                    Some("off") => LiveEvent::Note { pitch: arg(args, 2, "pitch")?, velocity: 0.0 },
-                    Some("cc") => LiveEvent::Control { controller: arg(args, 2, "controller")?, value: arg(args, 3, "value")? },
-                    Some("bend") => LiveEvent::Bend(arg(args, 2, "value")?),
-                    _ => return Err("expected on|off|cc|bend".into()),
+                    Some("on") => LiveEvent::Note { channel: 0, pitch: arg(args, 2, "pitch")?, velocity: arg::<f32>(args, 3, "velocity").unwrap_or(100.0) / 127.0 },
+                    Some("off") => LiveEvent::Note { channel: 0, pitch: arg(args, 2, "pitch")?, velocity: 0.0 },
+                    Some("cc") => LiveEvent::Control { channel: 0, controller: arg(args, 2, "controller")?, value: arg(args, 3, "value")? },
+                    Some("bend") => LiveEvent::Bend { channel: 0, value: arg(args, 2, "value")? },
+                    Some("raw") => {
+                        let bytes: Vec<u8> = args[2..].iter().map(|b| u8::from_str_radix(b.trim_start_matches("0x"), 16)).collect::<Result<_, _>>().map_err(|_| "expected hex bytes")?;
+                        LiveEvent::parse(&bytes).ok_or("unsupported message")?
+                    }
+                    _ => return Err("expected on|off|cc|bend|raw".into()),
                 };
                 if !self.midi.send(event) {
                     return Err("audio engine not running".into());
@@ -655,9 +670,29 @@ impl App {
                 let mut out = String::new();
                 for n in &m.notes {
                     let sel = if self.session.selection.notes.contains(&n.id) { "*" } else { " " };
-                    let _ = writeln!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}", n.id, n.pitch, n.start, n.length, n.velocity);
+                    let slide = if n.slide.is_empty() { String::new() } else { format!(" slide={}", crate::model::slide_text(&n.slide)) };
+                    let _ = writeln!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}{slide}", n.id, n.pitch, n.start, n.length, n.velocity);
                 }
                 ok(out.trim_end().to_string())
+            }
+            "note-slide" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let note: u32 = arg(args, 2, "note id")?;
+                let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let crate::model::ClipContent::Midi(m) = &mut clip.content else { return Err("not a MIDI clip".into()) };
+                let n = m.notes.iter_mut().find(|n| n.id == note).ok_or("no such note")?;
+                match args.get(3).map(String::as_str) {
+                    Some("off") => n.slide.clear(),
+                    Some(text) if text.contains(':') => n.slide = crate::model::parse_slide(&args[3..].join(" ")).ok_or("expected fraction:semitones pairs")?,
+                    Some(_) => n.set_slide(arg(args, 3, "knee 0..1")?, arg(args, 4, "semitones")?),
+                    None => return Err("expected off | <knee> <semitones> | <fraction:semitones>...".into()),
+                }
+                self.session.action_label = Some("Slide Note".into());
+                ok(crate::model::slide_text(&n.slide))
+            }
+            "show-slides" => {
+                self.session.show_slides = args.get(1).map(String::as_str) != Some("off");
+                ok("")
             }
             "show-layers" => {
                 self.session.show_layers = args.get(1).map(String::as_str) != Some("off");
@@ -726,7 +761,8 @@ impl App {
                     Some("quantize") => (crate::model::note_ops::quantize(&mut m.notes, &selected, grid), "Quantize Notes"),
                     Some("arpeggiate") => (crate::model::note_ops::arpeggiate(&mut m.notes, &selected, grid), "Arpeggiate"),
                     Some("legato") => (crate::model::note_ops::legato(&mut m.notes, &selected), "Legato"),
-                    _ => return Err("expected quantize|arpeggiate|legato".into()),
+                    Some("slide") => (crate::model::note_ops::slide_to_next(&mut m.notes, &selected), "Slide Notes"),
+                    _ => return Err("expected quantize|arpeggiate|legato|slide".into()),
                 };
                 if !selected.is_empty() {
                     self.session.selection.notes = picked;

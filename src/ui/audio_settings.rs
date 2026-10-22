@@ -146,7 +146,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             if let Some(error) = &midi.error {
                 ui.label(RichText::new(error).size(11.0).color(theme::arm()));
             }
-            ui.label(RichText::new("Input always plays the selected track.").size(11.0).color(theme::text_dim()));
+            let mut mpe = midi.mpe();
+            if ui.checkbox(&mut mpe, "MPE").on_hover_text("Each note on its own channel with per-note pitch bend (±48 semitones), pressure and CC 74 timbre. Off folds every channel onto one.").changed() {
+                midi.set_mpe(mpe);
+            }
+            ui.label(RichText::new("Input plays the open device editor's track, else the selected track.").size(11.0).color(theme::text_dim()));
         });
     session.show_audio_settings = open;
 }

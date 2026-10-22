@@ -7,7 +7,7 @@ mod scale;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, fade_curve, fresh_note_id, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, bend_at, fade_curve, fresh_note_id, parse_slide, slide_text, split_note, warp_beat, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, kick, multiband, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};

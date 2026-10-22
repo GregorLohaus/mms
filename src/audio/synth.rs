@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, midi_hz, param};
+use super::dsp::{Block, Context, Expression, ExpressionKind, Instrument, NoteOn, midi_hz, param};
 use crate::audio_data::AudioBuffer;
 use crate::model::poly;
 
@@ -346,6 +346,22 @@ struct Voice {
     env: Envelope,
     filters: [Filter; 2],
     noise: u32,
+    /// The member channel the note came on (0 for none) and its expression: semitones of bend,
+    /// pressure, and timbre relative to centre.
+    channel: u8,
+    expression: [f32; 3],
+}
+
+fn expression_slot(kind: ExpressionKind) -> usize {
+    match kind {
+        ExpressionKind::Bend => 0,
+        ExpressionKind::Pressure => 1,
+        ExpressionKind::Timbre => 2,
+    }
+}
+
+fn expression_value(e: Expression) -> f32 {
+    if e.kind == ExpressionKind::Timbre { e.value - 0.5 } else { e.value }
 }
 
 #[derive(Clone, Copy)]
@@ -370,11 +386,13 @@ pub struct Polysynth {
     counter: u64,
     last: Option<f32>,
     tables: &'static Tables,
+    /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
+    channels: [[f32; 3]; 16],
 }
 
 impl Polysynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables() }
+        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables(), channels: [[0.0; 3]; 16] }
     }
 }
 
@@ -428,6 +446,8 @@ impl Instrument for Polysynth {
             end: note.end,
             age: self.counter,
             noise: 0x9E37_79B9 ^ (self.counter as u32).wrapping_mul(2_654_435_761),
+            channel: note.channel,
+            expression: if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 3] },
             ..Voice::default()
         };
         for o in 0..poly::OSC_COUNT {
@@ -442,6 +462,16 @@ impl Instrument for Polysynth {
         voice.env.start();
         self.last = Some(pitch);
         self.voices[slot] = voice;
+    }
+
+    fn expression(&mut self, e: Expression) {
+        let (slot, value) = (expression_slot(e.kind), expression_value(e));
+        self.channels[e.channel as usize & 15][slot] = value;
+        if e.channel > 0 {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
+                v.expression[slot] = value;
+            }
+        }
     }
 
     fn release_all(&mut self) {
@@ -501,7 +531,10 @@ impl Instrument for Polysynth {
                 let n = (ctx.len - i).min(16);
                 v.pitch = v.target + (v.pitch - v.target) * glide.powi(n as i32);
                 let env_level = v.env.level;
-                let hz = cutoff * 2f32.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0);
+                let global = self.channels[0];
+                let bend = v.expression[0] + global[0];
+                let brightness = (v.expression[1] + global[1]) * 2.0 + (v.expression[2] + global[2]) * 4.0;
+                let hz = cutoff * 2f32.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
                 let g = (PI * hz.clamp(20.0, sr * 0.45) / sr).tan();
                 let mut plans = [[(0f32, 0f32, 0f32, 0usize); UNISON]; poly::OSC_COUNT];
                 for (o, osc) in oscs.iter().enumerate() {
@@ -510,7 +543,7 @@ impl Instrument for Polysynth {
                     }
                     for u in 0..osc.unison {
                         let spread = if osc.unison > 1 { u as f32 / (osc.unison - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
-                        let freq = midi_hz(v.pitch + osc.transpose + spread * osc.detune);
+                        let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune);
                         let (l, r) = pan_gains(osc.pan + spread * 0.7);
                         let level = osc.level / (osc.unison as f32).sqrt();
                         plans[o][u] = (freq, l * level, r * level, mip_for(freq, sr));

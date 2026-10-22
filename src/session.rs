@@ -438,6 +438,12 @@ pub struct Session {
     pub last_grid: f64,
     /// Automation lanes are shown under tracks (and in the timeline editor) when this is on.
     pub show_automation: bool,
+    /// The device editor that takes live MIDI: the last one opened or clicked, while it stays open.
+    pub editor_focus: Option<Uid>,
+    /// Editors open last frame, to notice newly opened ones.
+    pub editors_seen: BTreeSet<Uid>,
+    /// The device whose editor currently receives live MIDI, if any.
+    pub midi_device: Option<Uid>,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -485,6 +491,9 @@ impl Default for Session {
             duplicate_tracks: Vec::new(),
             last_grid: 1.0,
             show_automation: true,
+            editor_focus: None,
+            editors_seen: BTreeSet::new(),
+            midi_device: None,
             midi_activity: (0, None),
         }
     }

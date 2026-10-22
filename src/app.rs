@@ -687,13 +687,30 @@ impl App {
         }
     }
 
+    /// Live MIDI goes to the track of the device editor last opened or clicked while one is open,
+    /// and otherwise to the selected track.
+    fn midi_target(&mut self) -> Option<crate::model::Uid> {
+        let mut open: Vec<crate::model::Uid> = self.session.synth_editors.iter().copied().collect();
+        for track in &self.project.tracks {
+            open.extend(track.devices.iter().filter(|d| d.plugin.is_some() && self.audio.plugins.editor_open(d.id)).map(|d| d.id));
+        }
+        if let Some(new) = open.iter().find(|id| !self.session.editors_seen.contains(id)) {
+            self.session.editor_focus = Some(*new);
+        }
+        self.session.editors_seen = open.iter().copied().collect();
+        let device = self.session.editor_focus.filter(|f| open.contains(f)).or_else(|| open.first().copied());
+        self.session.midi_device = device;
+        device.and_then(|d| self.project.tracks.iter().find(|t| t.devices.iter().any(|x| x.id == d)).map(|t| t.id)).or(self.session.selection.track)
+    }
+
     fn sync_recording(&mut self) {
         self.midi.poll();
         let activity = self.midi.activity();
         if activity != self.session.midi_activity.0 {
             self.session.midi_activity = (activity, Some(std::time::Instant::now()));
         }
-        self.audio.set_live_target(self.session.selection.track);
+        let target = self.midi_target();
+        self.audio.set_live_target(target);
         let played = self.audio.take_played();
         let transport = &mut self.session.transport;
         transport.counting = self.audio.counting_in();

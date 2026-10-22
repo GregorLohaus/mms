@@ -174,7 +174,7 @@ impl App {
         );
         let _ = writeln!(
             out,
-            "view {:?} tab {:?} detail-clip={} track={} file={}",
+            "view {:?} tab {:?} detail-clip={} track={} midi-device={} file={}",
             self.session.main_view,
             self.session.detail_tab,
             self.session.selection.detail_clip.map_or("-".into(), |c| c.0.to_string()),
@@ -183,6 +183,7 @@ impl App {
                 .track
                 .and_then(|id| self.project.track(id))
                 .map_or("-".into(), |t| t.name.clone()),
+            self.session.midi_device.map_or("-".into(), |d| d.0.to_string()),
             self.path.as_ref().map_or("-".into(), |p| p.display().to_string())
         );
         match &self.audio.status {

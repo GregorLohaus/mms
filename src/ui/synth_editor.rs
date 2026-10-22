@@ -342,7 +342,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
 
 /// A slim header for device windows: fold arrow, title and close button. The window moves by
 /// dragging anywhere that isn't a control. Returns true when closed.
-pub(super) fn window_header(ui: &mut Ui, title: &str, collapsed: &mut bool) -> bool {
+pub(super) fn window_header(ui: &mut Ui, title: &str, collapsed: &mut bool, midi: bool) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -353,6 +353,8 @@ pub(super) fn window_header(ui: &mut Ui, title: &str, collapsed: &mut bool) -> b
         ui.label(RichText::new(title).size(11.5).strong().color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = ui.add(egui::Button::new(RichText::new("×").size(13.0).color(theme::text_dim())).frame(false)).on_hover_text("Close").clicked();
+            let (color, tip) = if midi { (theme::accent(), "Live MIDI plays this device") } else { (theme::text_dim().gamma_multiply(0.5), "Click the window to play this device from MIDI") };
+            ui.label(RichText::new("MIDI").size(9.5).strong().color(color)).on_hover_text(tip);
         });
     });
     if !*collapsed {
@@ -382,8 +384,11 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
             .show(ctx, |ui| {
                 let folded = egui::Id::new(("synth_editor_folded", device));
                 let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
-                if window_header(ui, &title, &mut collapsed) {
+                if window_header(ui, &title, &mut collapsed, session.midi_device == Some(device)) {
                     keep = false;
+                }
+                if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
+                    session.editor_focus = Some(device);
                 }
                 ui.data_mut(|d| d.insert_temp(folded, collapsed));
                 if collapsed {

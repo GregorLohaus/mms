@@ -4,6 +4,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Ui
 
 use super::audio_editor::{AudioEditor, CONTROLS_W};
 use super::axis::{self, TimeAxis};
+use super::note_layers;
 use super::piano_roll::{PianoRoll, TAKE_H};
 use super::theme;
 use super::time_tools::{self, TimeOp};
@@ -558,7 +559,17 @@ impl ClipEditor {
         let velocity = Rect::from_min_max(pos2(strip.left(), area.bottom() - (area.height() * 0.2).clamp(24.0, 56.0)), area.right_bottom());
         let takes_h = if take_count > 0 { (take_count as f32 * TAKE_H + 2.0).min(area.height() * 0.3) } else { 0.0 };
         let takes = Rect::from_min_max(pos2(area.left(), velocity.top() - takes_h), pos2(area.right(), velocity.top()));
-        let grid = Rect::from_min_max(pos2(strip.left(), strip.bottom()), pos2(area.right(), takes.top() - 1.0));
+        let mut layered: Vec<(Uid, f32)> = Vec::new();
+        for id in ids {
+            if let Some(t) = project.clip_track(*id).filter(|t| session.show_layers && !t.note_layers.is_empty())
+                && !layered.iter().any(|l| l.0 == t.id)
+            {
+                layered.push((t.id, note_layers::rows(t).1 as f32 * note_layers::BAND_H + 1.0));
+            }
+        }
+        let bands_h: f32 = layered.iter().map(|l| l.1).sum();
+        let bands = Rect::from_min_max(pos2(strip.left(), strip.bottom()), pos2(area.right(), strip.bottom() + bands_h));
+        let grid = Rect::from_min_max(pos2(strip.left(), bands.bottom()), pos2(area.right(), takes.top() - 1.0));
         let keys = Rect::from_min_max(pos2(area.left(), grid.top()), pos2(grid.left(), grid.bottom()));
 
         let mut sources = Vec::new();
@@ -665,11 +676,43 @@ impl ClipEditor {
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
         self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
+        if session.show_layers {
+            for (track, _) in &layered {
+                let Some(t) = project.track(*track) else { continue };
+                // Only where the editor shows song time: a looped clip's repeats are not drawn here.
+                let mut shown: Vec<(f64, f64)> = Vec::new();
+                for (slot, id) in ids.iter().enumerate() {
+                    let Some(clip) = project.clip(*id).filter(|_| sources[slot].track == *track) else { continue };
+                    if single {
+                        shown.extend(clip.pieces().iter().filter(|p| (p.start - p.content - sources[slot].origin).abs() < 1e-9).map(|p| (p.start, p.end)));
+                    } else {
+                        shown.push((clip.start, clip.end()));
+                    }
+                }
+                let results: Vec<Note> = crate::model::note_ops::layer_results(t).into_iter().filter(|n| shown.iter().any(|(a, b)| n.start >= *a - 1e-9 && n.start < *b)).collect();
+                let color = sources.iter().find(|s| s.track == *track).map_or(theme::accent(), |s| s.color);
+                note_layers::paint_results(&painter, grid, &self.roll, &results, color);
+            }
+        }
         if sources.iter().any(|s| session.selection.time_tracks.contains(&s.track)) {
             time_tools::paint_band(&painter, grid, &self.roll.axis, session.selection.time, 0.0);
         }
         self.roll.paint_marquee(&painter, response.interact_pointer_pos().or(response.hover_pos()));
 
+        let mut top = bands.top();
+        for (track, height) in &layered {
+            let band = Rect::from_min_max(pos2(bands.left(), top), pos2(bands.right(), top + height - 1.0));
+            top += height;
+            ui.painter().rect_filled(band, 0.0, theme::panel_dark());
+            if let Some(t) = project.track_mut(*track) {
+                note_layers::band(ui, band, band, &self.roll.axis, t, session);
+            }
+        }
+        if bands_h > 0.0 {
+            let corner = Rect::from_min_max(pos2(area.left(), bands.top()), pos2(bands.left(), bands.bottom()));
+            ui.painter().rect_filled(corner, 0.0, theme::panel());
+            ui.painter().text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, "Layers", FontId::proportional(10.0), theme::text_dim());
+        }
         if !single {
             self.target_strip(ui, strip, project, &sources);
             ui.painter().rect_filled(Rect::from_min_max(area.min, pos2(strip.left(), strip.bottom())), 0.0, theme::panel());

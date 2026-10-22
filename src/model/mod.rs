@@ -64,6 +64,28 @@ pub struct Track {
 }
 
 impl Track {
+    /// The notes of the track's unmuted MIDI clips where they play, in song beats, sorted by start.
+    /// Looped clips repeat their notes; notes are cut where a piece of the clip ends.
+    pub fn laid_notes(&self, keep: &dyn Fn(Uid, u32) -> bool) -> Vec<Note> {
+        let mut laid = Vec::new();
+        for clip in self.clips.iter().filter(|c| !c.muted) {
+            let ClipContent::Midi(midi) = &clip.content else { continue };
+            for piece in clip.pieces() {
+                let span = piece.end - piece.start;
+                for note in midi.notes.iter().filter(|n| keep(clip.id, n.id)) {
+                    let rel = note.start - piece.content;
+                    if rel < 0.0 || rel >= span {
+                        continue;
+                    }
+                    let start = piece.start + rel;
+                    laid.push(Note { start, length: (start + note.length).min(piece.end) - start, ..note.clone() });
+                }
+            }
+        }
+        laid.sort_by(|a, b| a.start.total_cmp(&b.start));
+        laid
+    }
+
     pub fn new(id: Uid, name: impl Into<String>, color: Color32) -> Self {
         Self {
             id,

@@ -177,11 +177,7 @@ impl SlideSnapshot {
 fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<SlideSnapshot>) {
     let mut laid = clip_notes(track, silent);
     if !track.note_layers.is_empty() {
-        for (i, n) in laid.iter_mut().enumerate() {
-            n.id = i as u32 + 1;
-        }
-        laid = crate::model::note_ops::apply_layers(&track.note_layers, laid);
-        laid.sort_by(|a, b| a.start.total_cmp(&b.start));
+        laid = crate::model::note_ops::layered(&track.note_layers, laid);
     }
     let mut slides = Vec::new();
     let mut channel = 0;
@@ -202,27 +198,10 @@ fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<SlideSnapsh
 }
 
 fn clip_notes(track: &Track, silent: &Silent) -> Vec<crate::model::Note> {
-    let mut laid = Vec::new();
-    for clip in track.clips.iter().filter(|c| !c.muted) {
-        let ClipContent::Midi(midi) = &clip.content else { continue };
-        let keep = |id: u32| match silent {
-            Some((clip_id, kept)) if *clip_id == clip.id => kept.contains(&id),
-            _ => true,
-        };
-        for piece in clip.pieces() {
-            let span = piece.end - piece.start;
-            for note in midi.notes.iter().filter(|n| keep(n.id)) {
-                let rel = note.start - piece.content;
-                if rel < 0.0 || rel >= span {
-                    continue;
-                }
-                let start = piece.start + rel;
-                laid.push(crate::model::Note { start, length: (start + note.length).min(piece.end) - start, ..note.clone() });
-            }
-        }
-    }
-    laid.sort_by(|a, b| a.start.total_cmp(&b.start));
-    laid
+    track.laid_notes(&|clip, id| match silent {
+        Some((clip_id, kept)) if *clip_id == clip => kept.contains(&id),
+        _ => true,
+    })
 }
 
 pub type RegionKey = (Uid, usize, StretchMode);

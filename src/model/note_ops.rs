@@ -164,6 +164,31 @@ pub fn apply_layers(layers: &[NoteLayer], mut notes: Vec<Note>) -> Vec<Note> {
     notes
 }
 
+/// Numbers notes laid out in song time and runs the layers over them, sorted by start.
+pub fn layered(layers: &[NoteLayer], mut laid: Vec<Note>) -> Vec<Note> {
+    for (i, n) in laid.iter_mut().enumerate() {
+        n.id = i as u32 + 1;
+    }
+    let mut notes = apply_layers(layers, laid);
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    notes
+}
+
+/// The notes a track's layers change or add, in song time, as they play after every layer. Notes
+/// the layers leave as they were are left out.
+pub fn layer_results(track: &super::Track) -> Vec<Note> {
+    if !track.note_layers.iter().any(|l| l.enabled && l.end > l.start) {
+        return Vec::new();
+    }
+    let laid = track.laid_notes(&|_, _| true);
+    let result = layered(&track.note_layers, laid.clone());
+    let unchanged = |n: &Note| {
+        let from = laid.partition_point(|o| o.start < n.start - 1e-6);
+        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).any(|o| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6)
+    };
+    result.into_iter().filter(|n| !unchanged(n)).collect()
+}
+
 /// Writes a layer into the notes of the track's MIDI clips (where they play inside its range) and
 /// removes it. A looped clip's notes change in every repeat, since the repeats share one set of notes.
 pub fn bake_layer(track: &mut super::Track, index: usize) {

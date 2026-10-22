@@ -7,6 +7,7 @@ use eframe::egui::{
 
 use super::automation::lane_editor;
 use super::axis::{self, TimeAxis};
+use super::note_layers;
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
 use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
@@ -383,124 +384,14 @@ impl Arranger {
     /// Note layers as bars along the bottom of their track: drag to move, drag an end to resize,
     /// right-click to apply, switch off, change the grid or delete.
     fn note_layers(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
-        use crate::model::note_ops::LayerKind;
         if !session.show_layers {
             return;
         }
-        const LAYER_H: f32 = 13.0;
-        const EDGE: f32 = 5.0;
-        #[derive(Clone, Copy)]
-        enum Grab {
-            Move(f64),
-            Start,
-            End,
-        }
-        let bypass = keymap::active(ui, Action::SnapBypass);
-        let (snap, axis) = (session.snap, self.axis);
-        let painter = ui.painter_at(content);
-        let grab_key = ui.id().with("note_layer_grab");
-        let mut apply: Option<(usize, usize)> = None;
-        let mut remove: Option<(usize, usize)> = None;
         for row in rows {
             let Row::Track { index, rect } = *row else { continue };
-            let band = Rect::from_min_max(pos2(content.left(), rect.bottom() - LAYER_H - 1.0), pos2(content.right(), rect.bottom() - 1.0));
-            for k in 0..project.tracks[index].note_layers.len() {
-                let layer = project.tracks[index].note_layers[k].clone();
-                let full = Rect::from_x_y_ranges(axis.x(layer.start)..=axis.x(layer.end), band.y_range());
-                let r = full.intersect(content);
-                if r.width() <= 0.0 || r.height() <= 0.0 {
-                    continue;
-                }
-                let id = ui.id().with(("note_layer", layer.id));
-                let response = ui.interact(r, id, Sense::click_and_drag());
-                let edge_at = |x: f32| if (x - full.left()).abs() <= EDGE { Some(Grab::Start) } else if (x - full.right()).abs() <= EDGE { Some(Grab::End) } else { None };
-                if response.drag_started_by(egui::PointerButton::Primary)
-                    && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-                {
-                    let grab = edge_at(origin.x).unwrap_or(Grab::Move(axis.beat(origin.x) - layer.start));
-                    ui.data_mut(|d| d.insert_temp(grab_key, (layer.id, grab)));
-                }
-                if response.dragged()
-                    && let Some(pos) = response.interact_pointer_pos()
-                    && let Some((grabbed, grab)) = ui.data(|d| d.get_temp::<(Uid, Grab)>(grab_key))
-                    && grabbed == layer.id
-                {
-                    let beat = axis.beat(pos.x);
-                    let min = snap.min_length();
-                    let l = &mut project.tracks[index].note_layers[k];
-                    match grab {
-                        Grab::Move(offset) => {
-                            let length = l.end - l.start;
-                            l.start = snap.apply(beat - offset, bypass).max(0.0);
-                            l.end = l.start + length;
-                        }
-                        Grab::Start => l.start = snap.apply(beat, bypass).clamp(0.0, l.end - min),
-                        Grab::End => l.end = snap.apply(beat, bypass).max(l.start + min),
-                    }
-                    session.action_label = Some("Move Layer".into());
-                }
-                if response.drag_stopped() {
-                    ui.data_mut(|d| d.remove::<(Uid, Grab)>(grab_key));
-                }
-                if let Some(pos) = response.hover_pos() {
-                    match edge_at(pos.x) {
-                        Some(_) => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
-                        None => ui.ctx().set_cursor_icon(if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab }),
-                    }
-                }
-                let color = match layer.kind {
-                    LayerKind::Quantize => theme::solo(),
-                    LayerKind::Arpeggiate => theme::violet(),
-                    LayerKind::Legato => theme::live(),
-                };
-                let shade = if layer.enabled { 1.0 } else { 0.35 };
-                painter.rect_filled(r, 0.0, color.gamma_multiply(0.75 * shade));
-                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(shade)), StrokeKind::Inside);
-                let grid = crate::session::Snap::Grid(layer.grid).label();
-                let text = match layer.kind {
-                    LayerKind::Legato => "Legato".to_string(),
-                    kind => format!("{} {grid}", kind.label()),
-                };
-                painter.with_clip_rect(r).text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(9.0), theme::contrast_text(color));
-                let tracks = &mut project.tracks;
-                response
-                    .on_hover_text(format!("{} layer: changes how notes starting here play, without editing them", layer.kind.label()))
-                    .context_menu(|ui| {
-                        let l = &mut tracks[index].note_layers[k];
-                        if ui.checkbox(&mut l.enabled, "On").changed() {
-                            session.action_label = Some("Toggle Layer".into());
-                        }
-                        if l.kind != LayerKind::Legato {
-                            ui.menu_button("Grid", |ui| {
-                                for (snap, label) in crate::session::Snap::OPTIONS.iter().skip(1) {
-                                    if let crate::session::Snap::Grid(g) = snap
-                                        && ui.selectable_label((l.grid - g).abs() < 1e-9, *label).clicked()
-                                    {
-                                        l.grid = *g;
-                                        session.action_label = Some("Layer Grid".into());
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                        if ui.button("Apply to Notes").on_hover_text("Write the layer into the notes and remove it").clicked() {
-                            apply = Some((index, k));
-                            ui.close();
-                        }
-                        if ui.button("Delete Layer").clicked() {
-                            remove = Some((index, k));
-                            ui.close();
-                        }
-                    });
-            }
-        }
-        if let Some((t, k)) = apply {
-            crate::model::note_ops::bake_layer(&mut project.tracks[t], k);
-            session.action_label = Some("Apply Layer".into());
-        }
-        if let Some((t, k)) = remove {
-            project.tracks[t].note_layers.remove(k);
-            session.action_label = Some("Delete Layer".into());
+            let height = note_layers::BAND_H * note_layers::rows(&project.tracks[index]).1 as f32;
+            let band = Rect::from_min_max(pos2(content.left(), rect.bottom() - height - 1.0), pos2(content.right(), rect.bottom() - 1.0));
+            note_layers::band(ui, band, content, &self.axis, &mut project.tracks[index], session);
         }
     }
 

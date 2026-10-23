@@ -12,6 +12,7 @@ use crate::keymap::{self, Action};
 pub enum BarItem {
     Logo,
     File,
+    Projects,
     Layouts,
     Panels,
     Undo,
@@ -33,9 +34,10 @@ pub enum BarItem {
 }
 
 impl BarItem {
-    pub const ALL: [BarItem; 20] = [
+    pub const ALL: [BarItem; 21] = [
         BarItem::Logo,
         BarItem::File,
+        BarItem::Projects,
         BarItem::Layouts,
         BarItem::Panels,
         BarItem::Undo,
@@ -60,6 +62,7 @@ impl BarItem {
         match self {
             BarItem::Logo => "logo",
             BarItem::File => "file",
+            BarItem::Projects => "projects",
             BarItem::Layouts => "layouts",
             BarItem::Panels => "panels",
             BarItem::Undo => "undo",
@@ -85,6 +88,7 @@ impl BarItem {
         match self {
             BarItem::Logo => "Name",
             BarItem::File => "File menu",
+            BarItem::Projects => "Project tabs",
             BarItem::Layouts => "Layout tabs",
             BarItem::Panels => "Panels menu",
             BarItem::Undo => "Undo and redo",
@@ -194,6 +198,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
                 (FileAction::Open, "Open…", Action::Open),
                 (FileAction::Save, "Save", Action::Save),
                 (FileAction::SaveAs, "Save As…", Action::SaveAs),
+                (FileAction::Close, "Close Project", Action::CloseProject),
                 (FileAction::Quit, "Quit", Action::Quit),
             ] {
                 // Render sits just above Quit.
@@ -206,6 +211,9 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             }
         });
     });
+    if on(BarItem::Projects) {
+        bar(ui, |ui| project_tabs(ui, session));
+    }
     bar(ui, |ui| {
         if on(BarItem::Layouts) {
             layout_tabs(ui, session);
@@ -390,6 +398,31 @@ fn status_message(ui: &mut Ui, session: &mut Session) {
         } else {
             session.status = None;
         }
+    }
+}
+
+/// The open projects, one tab each: click to bring one to the front, middle-click or right-click
+/// to close it. A dot marks unsaved changes.
+fn project_tabs(ui: &mut Ui, session: &mut Session) {
+    use crate::session::ProjectRequest;
+    for (i, tab) in session.projects.iter().enumerate() {
+        let front = i == session.front_project;
+        let text = RichText::new(if tab.dirty { format!("{} •", tab.name) } else { tab.name.clone() }).size(11.5);
+        let response = icon(ui, front, text).on_hover_text(tab.path.as_ref().map_or("Not saved yet".into(), |p| p.display().to_string()));
+        if response.clicked() {
+            session.project_request = Some(ProjectRequest::Show(i));
+        }
+        if response.middle_clicked() {
+            session.project_request = Some(ProjectRequest::Close(i));
+        }
+        response.context_menu(|ui| {
+            if crate::ui::widgets::menu_item_shortcut(ui, "Close", &keymap::text(Action::CloseProject)).clicked() {
+                session.project_request = Some(ProjectRequest::Close(i));
+            }
+        });
+    }
+    if icon(ui, false, "+").on_hover_text(format!("New project ({})", keymap::text(Action::New))).clicked() {
+        session.file_request = Some(FileAction::New);
     }
 }
 

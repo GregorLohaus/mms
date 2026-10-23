@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Frame, Key, Margin, RichText, ViewportCommand};
 
 mod commands;
+mod projects;
 
 use crate::audio::AudioEngine;
 use crate::control::{Request, Server};
@@ -51,6 +52,10 @@ pub struct App {
     file_error: Option<String>,
     allow_close: bool,
     title: String,
+    /// One slot per project tab, in order: the projects behind the front one, and `None` where
+    /// the front one is (its state is in the fields above).
+    parked: Vec<Option<Box<projects::Parked>>>,
+    front: usize,
 }
 
 fn new_project() -> Project {
@@ -119,6 +124,8 @@ impl App {
             file_error: None,
             allow_close: false,
             title: String::new(),
+            parked: vec![None],
+            front: 0,
         };
         app.session.selection = selection;
         app.placed = app.project.placement();
@@ -157,17 +164,37 @@ impl App {
         self.replace_project(project, selection, history, None);
     }
 
+    /// Opens the project at `path` in a tab of its own, or shows its tab if it is open already.
     fn open_path(&mut self, path: &Path) {
-        match file::load(path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Some(index) = self.tab_of(&path) {
+            if let Err(e) = self.show_project(index) {
+                self.file_error = Some(e);
+            }
+            return;
+        }
+        match file::load(&path) {
             Ok(loaded) => {
+                if let Err(e) = self.make_room() {
+                    self.file_error = Some(e);
+                    return;
+                }
                 let history = match loaded.history {
                     Some((entries, cursor)) => History::restore(entries, cursor, &loaded.project, &loaded.selection),
                     None => History::start(&loaded.project, &loaded.selection, "Open Project"),
                 };
-                self.replace_project(loaded.project, loaded.selection, history, Some(path.to_path_buf()));
+                self.replace_project(loaded.project, loaded.selection, history, Some(path));
                 self.file_error = None;
             }
             Err(e) => self.file_error = Some(format!("Could not open project: {e}")),
+        }
+    }
+
+    /// Makes a new project in a tab of its own.
+    fn new_tab(&mut self) {
+        match self.make_room() {
+            Ok(()) => self.new_document(),
+            Err(e) => self.file_error = Some(e),
         }
     }
 
@@ -219,7 +246,7 @@ impl App {
 
     fn perform(&mut self, ctx: &egui::Context, action: FileAction) {
         match action {
-            FileAction::New => self.new_document(),
+            FileAction::New => self.new_tab(),
             FileAction::Open => {
                 if let Some(path) = self.file_dialog().pick_file() {
                     self.open_path(&path);
@@ -231,6 +258,13 @@ impl App {
             FileAction::SaveAs => {
                 self.save(true);
             }
+            FileAction::Close => self.close_front(),
+            // Asked about (or saved) the project in front: it goes, and Quit moves on to the next
+            // with unsaved changes until there are none.
+            FileAction::Quit if self.any_dirty() => {
+                self.close_front();
+                self.request(ctx, FileAction::Quit);
+            }
             FileAction::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -239,7 +273,10 @@ impl App {
     }
 
     fn request(&mut self, ctx: &egui::Context, action: FileAction) {
-        let discards = matches!(action, FileAction::New | FileAction::Open | FileAction::Quit);
+        if action == FileAction::Quit {
+            self.show_first_dirty();
+        }
+        let discards = matches!(action, FileAction::Close | FileAction::Quit);
         if discards && self.dirty() {
             self.pending = Some(action);
         } else {
@@ -248,9 +285,9 @@ impl App {
     }
 
     fn file_ui(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.any_dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.pending = Some(FileAction::Quit);
+            self.request(ctx, FileAction::Quit);
         }
         if let Some(action) = self.session.file_request.take() {
             self.request(ctx, action);
@@ -831,6 +868,7 @@ impl App {
             (Action::Save, FileAction::Save),
             (Action::Open, FileAction::Open),
             (Action::New, FileAction::New),
+            (Action::CloseProject, FileAction::Close),
             (Action::Quit, FileAction::Quit),
         ]
         .into_iter()
@@ -846,6 +884,13 @@ impl App {
         let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
         if pressed(Action::NextTab) {
             self.session.next_tab();
+        }
+        let count = self.parked.len();
+        if pressed(Action::NextProject) && count > 1 {
+            self.session.project_request = Some(crate::session::ProjectRequest::Show((self.front + 1) % count));
+        }
+        if pressed(Action::PreviousProject) && count > 1 {
+            self.session.project_request = Some(crate::session::ProjectRequest::Show((self.front + count - 1) % count));
         }
         if play {
             let from_cue = self.session.tool == crate::session::Tool::Time;
@@ -926,6 +971,7 @@ impl eframe::App for App {
             ctx.options_mut(|o| o.input_options.zoom_modifier = zoom);
         }
         self.global_keys(ctx);
+        self.project_requests(ctx);
         self.sync_recording();
         let name = self.display_name();
 

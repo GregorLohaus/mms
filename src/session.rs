@@ -103,7 +103,34 @@ pub enum FileAction {
     Open,
     Save,
     SaveAs,
+    Close,
     Quit,
+}
+
+/// What the project tabs asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProjectRequest {
+    Show(usize),
+    Close(usize),
+}
+
+/// A project tab as the bar shows it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ProjectTab {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+}
+
+/// The part of the session that belongs to one project, kept with it while another is in front.
+#[derive(Default)]
+pub struct ProjectView {
+    selection: Selection,
+    transport: Transport,
+    synth_editors: BTreeSet<Uid>,
+    editors_seen: BTreeSet<Uid>,
+    editor_focus: Option<Uid>,
+    midi_device: Option<Uid>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -452,6 +479,50 @@ pub struct Session {
     /// What the lane under the note editor shows and edits.
     pub note_lane: NoteLane,
     pub midi_activity: (u64, Option<Instant>),
+    /// The open projects, in tab order, and which one is in front.
+    pub projects: Vec<ProjectTab>,
+    pub front_project: usize,
+    pub project_request: Option<ProjectRequest>,
+}
+
+impl Session {
+    /// Takes out what belongs to the project in front, for it to go into the background, and
+    /// forgets what the engine reported about it.
+    pub fn park(&mut self) -> ProjectView {
+        let mut transport = std::mem::take(&mut self.transport);
+        if transport.playing {
+            transport.pause();
+        }
+        transport.commands.clear();
+        self.meters.clear();
+        self.scope.clear();
+        self.probes.clear();
+        self.probes_seen.clear();
+        self.taps.clear();
+        self.plugin_disabled.clear();
+        self.history_jump = None;
+        self.auto_warp.clear();
+        self.duplicate_tracks.clear();
+        self.action_label = None;
+        ProjectView {
+            selection: std::mem::take(&mut self.selection),
+            transport,
+            synth_editors: std::mem::take(&mut self.synth_editors),
+            editors_seen: std::mem::take(&mut self.editors_seen),
+            editor_focus: self.editor_focus.take(),
+            midi_device: self.midi_device.take(),
+        }
+    }
+
+    /// Puts back what `park` took out, for its project coming to the front.
+    pub fn unpark(&mut self, view: ProjectView) {
+        self.selection = view.selection;
+        self.transport = view.transport;
+        self.synth_editors = view.synth_editors;
+        self.editors_seen = view.editors_seen;
+        self.editor_focus = view.editor_focus;
+        self.midi_device = view.midi_device;
+    }
 }
 
 impl Default for Session {
@@ -507,6 +578,9 @@ impl Default for Session {
             show_slides: true,
             note_lane: NoteLane::Velocity,
             midi_activity: (0, None),
+            projects: Vec::new(),
+            front_project: 0,
+            project_request: None,
         }
     }
 }

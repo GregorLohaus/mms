@@ -78,6 +78,7 @@ editor <device> open|close
 params <device> [filter]
 set-param <device> <param index> <0..1>
 undo | redo
+projects | project <n> | close-project [discard]   (new and open make tabs)
 settings | show-settings [off] | show-audio [off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
@@ -1678,7 +1679,29 @@ impl App {
                 ok("")
             }
             "new" => {
-                self.new_document();
+                self.new_tab();
+                match self.file_error.take() {
+                    Some(e) => return Err(e),
+                    None => ok(""),
+                }
+            }
+            "projects" => ok(self
+                .project_tabs()
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{}{} {}{}", if i == self.front { ">" } else { " " }, i + 1, t.name, if t.dirty { " •" } else { "" }))
+                .collect::<Vec<_>>()
+                .join("\n")),
+            "project" => {
+                let n: usize = arg(args, 1, "tab number")?;
+                self.show_project(n.wrapping_sub(1))?;
+                ok("")
+            }
+            "close-project" => {
+                if self.dirty() && args.get(1).map(String::as_str) != Some("discard") {
+                    return Err("unsaved changes (close-project discard closes it anyway)".into());
+                }
+                self.close_front();
                 ok("")
             }
             "history" if args.len() > 1 => {

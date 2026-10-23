@@ -1190,6 +1190,13 @@ impl Rack {
         }
     }
 
+    /// Unloads every plugin, for a project going into the background. Their states are already in
+    /// the project.
+    pub fn unload_all(&mut self) {
+        self.retain(&crate::model::Project::empty());
+        self.updates.clear();
+    }
+
     /// Keeps the plugins of tracks with video at or just ahead of the playhead loaded, and loads them early.
     /// The rest are unloaded once they have been idle for a while.
     pub fn schedule(&mut self, project: &crate::model::Project, beat: f64) {

@@ -311,6 +311,25 @@ impl AudioEngine {
         self.synced = None;
     }
 
+    /// Puts the front project's plugins away and starts the engine afresh for the one coming in
+    /// front, whose plugins come back in `states`. Says the states of the ones put away.
+    pub fn swap_project(&mut self, states: HashMap<Uid, Arc<[u8]>>) -> HashMap<Uid, Arc<[u8]>> {
+        let running = self.running.is_some();
+        self.halt();
+        self.running = None;
+        let away = self.plugins.unload_all();
+        self.plugins.restore(states);
+        if running {
+            self.restart();
+        } else {
+            self.known.clear();
+            self.regions.clear();
+            self.synced = None;
+            self.meters.clear();
+        }
+        away
+    }
+
     pub fn restart(&mut self) {
         self.halt();
         self.running = None;

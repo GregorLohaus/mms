@@ -606,6 +606,29 @@ impl PluginHost {
         project
     }
 
+    /// Unloads every plugin, for a project going into the background. Says what state each was
+    /// in, and the states of the plugins it was keeping for an undo, so `restore` can bring them back.
+    pub fn unload_all(&mut self) -> HashMap<Uid, Arc<[u8]>> {
+        let ids: Vec<Uid> = self.slots.keys().copied().collect();
+        for id in ids {
+            self.close_editor(id);
+            if let Some(mut slot) = self.slots.remove(&id)
+                && let Some(state) = slot.instance.save_state()
+            {
+                self.graveyard.insert(id, state.into());
+            }
+        }
+        self.errors.clear();
+        self.latencies.clear();
+        std::mem::take(&mut self.graveyard)
+    }
+
+    /// The states `unload_all` gave, for the project coming back to the front: its plugins load in
+    /// them as they are needed again.
+    pub fn restore(&mut self, states: HashMap<Uid, Arc<[u8]>>) {
+        self.graveyard = states;
+    }
+
     pub fn rescan_params(&mut self, id: Uid) -> Option<Vec<ParamInfo>> {
         self.slots.get_mut(&id).map(|s| s.instance.params())
     }

@@ -55,6 +55,7 @@ pub fn shade_outside(painter: &egui::Painter, rect: Rect, axis: &TimeAxis, mut c
     }
 }
 
+#[derive(Clone)]
 struct Source {
     track: Uid,
     pitches: Vec<u8>,
@@ -76,6 +77,7 @@ pub struct ClipEditor {
     fitted: bool,
     pitch_fit: Option<f32>,
     target: Option<Uid>,
+    seen_track: Option<Uid>,
     refit_pitch: bool,
     time_anchor: Option<(f64, f32)>,
 }
@@ -538,18 +540,34 @@ impl ClipEditor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn midi_lane(&mut self, ui: &mut Ui, area: Rect, project: &mut Project, session: &mut Session, ids: &[Uid], tracks_in: &dyn Fn(f32, f32) -> BTreeSet<Uid>, single: bool) {
-        let track_rows = {
-            let mut seen: Vec<Uid> = Vec::new();
-            for id in ids {
-                if let Some(t) = project.clip_track(*id).map(|t| t.id)
-                    && !seen.contains(&t)
-                {
-                    seen.push(t);
-                }
+    fn midi_lane(&mut self, ui: &mut Ui, area: Rect, project: &mut Project, session: &mut Session, all: &[Uid], tracks_in: &dyn Fn(f32, f32) -> BTreeSet<Uid>, single: bool) {
+        let mut tracks: Vec<Uid> = Vec::new();
+        for id in all {
+            if let Some(t) = project.clip_track(*id).map(|t| t.id)
+                && !tracks.contains(&t)
+            {
+                tracks.push(t);
             }
-            seen.len().max(1)
-        };
+        }
+        let Some(&first) = tracks.first() else { return };
+        // One track's notes are edited at a time: the one picked in the strip, following the track
+        // selected in the arranger. The other tracks' notes show faintly behind them.
+        if session.selection.track != self.seen_track {
+            self.seen_track = session.selection.track;
+            if let Some(t) = session.selection.track.filter(|t| tracks.contains(t)) {
+                self.target = Some(t);
+            }
+        }
+        let target = self.target.filter(|t| tracks.contains(t)).or(session.selection.track.filter(|t| tracks.contains(t))).unwrap_or(first);
+        if self.target != Some(target) {
+            self.roll.selected.clear();
+            self.rank.clear();
+            session.selection.notes.clear();
+        }
+        self.target = Some(target);
+        let ids: Vec<Uid> = all.iter().copied().filter(|id| project.clip_track(*id).is_some_and(|t| t.id == target)).collect();
+        let ids = &ids[..];
+        let track_rows = tracks.len();
         let take_count = match project.clip(ids[0]).map(|c| &c.content) {
             Some(ClipContent::Midi(m)) if single => m.takes.len(),
             _ => 0,
@@ -564,7 +582,7 @@ impl ClipEditor {
             if let Some(t) = project.clip_track(*id).filter(|t| session.show_layers && !t.note_layers.is_empty())
                 && !layered.iter().any(|l| l.0 == t.id)
             {
-                layered.push((t.id, note_layers::rows(t).1 as f32 * note_layers::BAND_H + 1.0));
+                layered.push((t.id, note_layers::rows(t) as f32 * note_layers::BAND_H + 1.0));
             }
         }
         let bands_h: f32 = layered.iter().map(|l| l.1).sum();
@@ -575,12 +593,13 @@ impl ClipEditor {
         let mut sources = Vec::new();
         let mut owner: HashMap<u32, (usize, u32)> = HashMap::new();
         let mut combined = Vec::new();
-        let mut ghosts: Vec<(usize, Note)> = Vec::new();
+        let mut ghosts: Vec<(Color32, Note)> = Vec::new();
         let mut covered = Vec::new();
         for (slot, id) in ids.iter().enumerate() {
             let Some(clip) = project.clip(*id) else { continue };
             let ClipContent::Midi(m) = &clip.content else { continue };
             let origin = clip.start - clip.offset;
+            let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
             for n in &m.notes {
                 let v = note_code(single, slot, n.id);
                 owner.insert(v, (slot, n.id));
@@ -597,16 +616,32 @@ impl ClipEditor {
                     }
                     let len = piece.end - piece.start;
                     for n in m.notes.iter().filter(|n| n.start >= piece.content && n.start < piece.content + len) {
-                        ghosts.push((slot, Note { start: piece.start + n.start - piece.content, length: n.length.min(piece.content + len - n.start), ..n.clone() }));
+                        ghosts.push((color, Note { start: piece.start + n.start - piece.content, length: n.length.min(piece.content + len - n.start), ..n.clone() }));
                     }
                 }
             }
-            let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
             let track = project.clip_track(*id).map_or(Uid(0), |t| t.id);
             sources.push(Source { track, pitches: m.notes.iter().map(|n| n.pitch).collect(), origin, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
         if sources.len() != ids.len() {
             return;
+        }
+        let mut strip_sources = Vec::new();
+        let mut others: Vec<(Color32, Note)> = Vec::new();
+        for id in all {
+            let Some(clip) = project.clip(*id) else { continue };
+            let ClipContent::Midi(m) = &clip.content else { continue };
+            let Some(track) = project.clip_track(*id) else { continue };
+            let color = clip.tint(track.color);
+            if track.id != target {
+                for piece in clip.pieces() {
+                    let len = piece.end - piece.start;
+                    for n in m.notes.iter().filter(|n| n.start >= piece.content && n.start < piece.content + len) {
+                        others.push((color, Note { start: piece.start + n.start - piece.content, length: n.length.min(piece.content + len - n.start), ..n.clone() }));
+                    }
+                }
+            }
+            strip_sources.push(Source { track: track.id, pitches: Vec::new(), origin: clip.start - clip.offset, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
         combined.sort_by_key(|n| self.rank.get(&n.id).copied().unwrap_or(usize::MAX));
         let refit = self.refit_pitch || self.pitch_fit.is_some_and(|h| (h - grid.height()).abs() > 8.0);
@@ -634,27 +669,18 @@ impl ClipEditor {
         });
         let before = combined.clone();
         self.roll.slides = session.show_slides;
-        self.roll.time = sources.iter().find_map(|s| note_layers::time_range(session, s.track));
+        self.roll.time = note_layers::time_range(session, target);
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
-        if let Some((kind, start, end, layer_grid, notes)) = self.roll.layer_request.take() {
-            let mut tracks: Vec<Uid> = notes.iter().filter_map(|n| owner.get(n)).map(|(slot, _)| sources[*slot].track).collect();
-            if tracks.is_empty() {
-                tracks = sources.iter().map(|s| s.track).collect();
-            }
-            tracks.sort();
-            tracks.dedup();
-            for track in tracks {
-                let id = project.new_id();
-                if let Some(t) = project.track_mut(track) {
-                    t.note_layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start, end, layer_grid));
-                }
+        if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
+            let id = project.new_id();
+            if let Some(t) = project.track_mut(target) {
+                t.note_layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start, end, layer_grid));
             }
             session.show_layers = true;
             session.action_label = Some(format!("{} Layer", kind.label()));
         }
         time_tools::time_drag(ui, &response, &self.roll.axis, session, 0.0, &mut self.time_anchor, tracks_in);
-        let target = self.target;
-        let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, target, n), |o| o.0);
+        let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, Some(target), n), |o| o.0);
 
         let meters = project.meters();
         let bars = project.bars();
@@ -669,10 +695,16 @@ impl ClipEditor {
                 }
             }
         }
-        for (slot, n) in &ghosts {
+        for (color, n) in &others {
             let r = self.roll.note_rect(grid, n);
             if r.intersects(grid) {
-                painter.rect_filled(r, 2.0, sources[*slot].color.gamma_multiply(0.28));
+                painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+            }
+        }
+        for (color, n) in &ghosts {
+            let r = self.roll.note_rect(grid, n);
+            if r.intersects(grid) {
+                painter.rect_filled(r, 2.0, color.gamma_multiply(0.28));
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
@@ -698,7 +730,7 @@ impl ClipEditor {
                 note_layers::paint_results(&painter, grid, &self.roll, &results);
             }
         }
-        if sources.iter().any(|s| session.selection.time_tracks.contains(&s.track)) {
+        if session.selection.time_tracks.contains(&target) {
             time_tools::paint_band(&painter, grid, &self.roll.axis, session.selection.time, 0.0);
         }
         self.roll.paint_marquee(&painter, response.interact_pointer_pos().or(response.hover_pos()));
@@ -720,7 +752,7 @@ impl ClipEditor {
             ui.painter().text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, "Layers", FontId::proportional(10.0), theme::text_dim());
         }
         if !single {
-            self.target_strip(ui, strip, project, &sources);
+            self.target_strip(ui, strip, project, session, &strip_sources);
             ui.painter().rect_filled(Rect::from_min_max(area.min, pos2(strip.left(), strip.bottom())), 0.0, theme::panel());
         }
 
@@ -733,10 +765,11 @@ impl ClipEditor {
         painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::text_dim());
 
         let selected: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
-        let renames = if combined != before { scatter(project, ids, &sources, &owner, &combined, self.target, single) } else { HashMap::new() };
+        let renames = if combined != before { scatter(project, ids, &sources, &owner, &combined, Some(target), single) } else { HashMap::new() };
         let renamed = |v: u32| renames.get(&v).copied().unwrap_or(v);
         self.rank = combined.iter().enumerate().map(|(i, n)| (renamed(n.id), i)).collect();
         session.selection.notes = selected.into_iter().map(renamed).collect();
+        session.selection.merged_notes = !single;
 
         if take_count > 0
             && let Some(clip) = project.clip_mut(ids[0])
@@ -753,8 +786,8 @@ impl ClipEditor {
         }
     }
 
-    /// One row per track above the merged notes; clicking a row draws new notes into that track.
-    fn target_strip(&mut self, ui: &mut Ui, strip: Rect, project: &Project, sources: &[Source]) {
+    /// One row per track above the notes; clicking a row edits that track's notes.
+    fn target_strip(&mut self, ui: &mut Ui, strip: Rect, project: &Project, session: &mut Session, sources: &[Source]) {
         let painter = ui.painter_at(strip);
         painter.rect_filled(strip, 0.0, theme::panel_dark());
         let mut tracks: Vec<Uid> = Vec::new();
@@ -788,12 +821,22 @@ impl ClipEditor {
             && let Some(pos) = tags.interact_pointer_pos()
         {
             let track = tracks[row_at(pos.y)];
-            self.target = if self.target == Some(track) { None } else { Some(track) };
+            if self.target != Some(track) {
+                self.target = Some(track);
+                self.roll.selected.clear();
+                self.rank.clear();
+                session.selection.notes.clear();
+            }
+            // The arranger selects the track too, unless that would change which clips are shown.
+            if !nothing_selected(session) {
+                session.selection.track = Some(track);
+                self.seen_track = Some(track);
+            }
         }
         if let Some(pos) = tags.hover_pos() {
             let track = tracks[row_at(pos.y)];
             let name = project.track(track).map_or(String::new(), |t| t.name.clone());
-            tags.on_hover_text(format!("{name} · click to draw new notes into this track"));
+            tags.on_hover_text(format!("{name} · click to edit this track's notes"));
         }
     }
 }

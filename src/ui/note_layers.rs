@@ -26,22 +26,9 @@ pub fn color(kind: LayerKind) -> Color32 {
     }
 }
 
-/// Which row each layer sits in, so overlapping layers are stacked, and how many rows that takes.
-pub fn rows(track: &Track) -> (Vec<usize>, usize) {
-    let mut ends: Vec<f64> = Vec::new();
-    let mut order: Vec<usize> = (0..track.note_layers.len()).collect();
-    order.sort_by(|a, b| track.note_layers[*a].start.total_cmp(&track.note_layers[*b].start));
-    let mut row = vec![0; track.note_layers.len()];
-    for k in order {
-        let l = &track.note_layers[k];
-        let free = ends.iter().position(|e| *e <= l.start + 1e-9);
-        row[k] = free.unwrap_or(ends.len());
-        match free {
-            Some(r) => ends[r] = l.end,
-            None => ends.push(l.end),
-        }
-    }
-    (row, ends.len().max(1))
+/// How many rows a track's layers take: one each, top to bottom in the order they apply.
+pub fn rows(track: &Track) -> usize {
+    track.note_layers.len().max(1)
 }
 
 /// The selected time range, when it covers this track: applying a layer writes only that part.
@@ -50,9 +37,16 @@ pub fn time_range(session: &Session, track: Uid) -> Option<(f64, f64)> {
     selection.time.filter(|_| selection.time_tracks.is_empty() || selection.time_tracks.contains(&track)).map(|t| (t.start.min(t.end), t.start.max(t.end)))
 }
 
-/// Draws a track's note layers along `band`, clipped to `visible`, and lets them be moved, resized,
-/// switched off and deleted. A click opens the layer's settings. Returns the layer the user asked to
-/// apply to the notes, which the caller does with `note_ops::bake_layer`.
+/// The part of the selected time range a layer is applied in, when the range overlaps the layer;
+/// otherwise the whole layer is.
+pub fn apply_range(session: &Session, track: Uid, layer: &crate::model::note_ops::NoteLayer) -> Option<(f64, f64)> {
+    time_range(session, track).filter(|(a, b)| *a < layer.end - 1e-9 && *b > layer.start + 1e-9)
+}
+
+/// Draws a track's note layers along `band`, one row each in the order they apply, clipped to
+/// `visible`, and lets them be moved, resized, reordered (dragged up or down), switched off and
+/// deleted. A click opens the layer's settings. Returns the layer the user asked to apply to the
+/// notes, which the caller does with `apply`.
 pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut Track, session: &mut Session) -> Option<usize> {
     let bypass = keymap::active(ui, Action::SnapBypass);
     let snap = session.snap;
@@ -60,11 +54,12 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
     let grab_key = ui.id().with("note_layer_grab");
     let mut apply = None;
     let mut remove = None;
-    let (rows, count) = rows(track);
+    let mut order = None;
+    let count = rows(track);
     let row_h = band.height() / count as f32;
-    for (k, row) in rows.into_iter().enumerate() {
+    for k in 0..track.note_layers.len() {
         let layer = track.note_layers[k].clone();
-        let top = band.top() + row as f32 * row_h;
+        let top = band.top() + k as f32 * row_h;
         let full = Rect::from_x_y_ranges(axis.x(layer.start)..=axis.x(layer.end), top..=top + row_h - if count > 1 { 1.0 } else { 0.0 });
         let r = full.intersect(visible);
         if r.width() <= 0.0 || r.height() <= 0.0 {
@@ -92,6 +87,10 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
                     let length = l.end - l.start;
                     l.start = snap.apply(beat - offset, bypass).max(0.0);
                     l.end = l.start + length;
+                    let row = (((pos.y - band.top()) / row_h).floor().max(0.0) as usize).min(count - 1);
+                    if row != k {
+                        order = Some((k, row));
+                    }
                 }
                 Grab::Start => l.start = snap.apply(beat, bypass).clamp(0.0, l.end - min),
                 Grab::End => l.end = snap.apply(beat, bypass).max(l.start + min),
@@ -122,12 +121,17 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         }
         painter.with_clip_rect(r).text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(9.0), theme::contrast_text(color));
         let response = response.on_hover_text(format!("{} layer: changes how notes starting here play, without editing them. Click for its settings.", layer.kind.label()));
-        let within = time_range(session, track.id);
+        let within = apply_range(session, track.id, &layer);
+        let range = within.map_or((layer.start, layer.end), |(a, b)| (a.max(layer.start), b.min(layer.end)));
+        let above = crate::model::note_ops::layers_above(track, k, range).len();
+        let last = track.note_layers.len() - 1;
         let mut menu = |ui: &mut Ui| {
-            if let Some(action) = settings(ui, &mut track.note_layers[k], session, within) {
+            if let Some(action) = settings(ui, &mut track.note_layers[k], session, within, above, (k > 0, k < last)) {
                 match action {
                     Request::Apply => apply = Some(k),
                     Request::Delete => remove = Some(k),
+                    Request::Up => order = Some((k, k - 1)),
+                    Request::Down => order = Some((k, k + 1)),
                 }
                 ui.close();
             }
@@ -138,16 +142,21 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
     if let Some(k) = remove {
         track.note_layers.remove(k);
         session.action_label = Some("Delete Layer".into());
+    } else if let Some((from, to)) = order {
+        let layer = track.note_layers.remove(from);
+        track.note_layers.insert(to, layer);
+        session.action_label = Some("Reorder Layers".into());
     }
     apply
 }
 
-/// Writes layer `k` of the track into its notes, inside the selected time range when there is one.
+/// Writes layer `k` of the track into its notes, with the layers above it that it builds on, inside
+/// the selected time range when there is one.
 pub fn apply(project: &mut crate::model::Project, track: Uid, k: usize, session: &mut Session) {
-    let spare = project.new_id();
-    let within = time_range(session, track);
+    let spares: Vec<Uid> = (0..=k).map(|_| project.new_id()).collect();
+    let within = project.track(track).and_then(|t| t.note_layers.get(k)).and_then(|l| apply_range(session, track, l));
     if let Some(t) = project.track_mut(track)
-        && crate::model::note_ops::bake_layer(t, k, within, spare)
+        && crate::model::note_ops::bake_layer(t, k, within, &spares)
     {
         session.action_label = Some("Apply Layer".into());
     }
@@ -156,6 +165,8 @@ pub fn apply(project: &mut crate::model::Project, track: Uid, k: usize, session:
 enum Request {
     Apply,
     Delete,
+    Up,
+    Down,
 }
 
 fn grid_menu(ui: &mut Ui, label: &str, grid: &mut f64, session: &mut Session) {
@@ -182,7 +193,7 @@ fn percent(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeIncl
 }
 
 /// A layer's settings, the ones its kind uses, and the actions on it.
-fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session: &mut Session, within: Option<(f64, f64)>) -> Option<Request> {
+fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
     use crate::model::note_ops::{Direction, beats};
     ui.set_min_width(220.0);
     ui.label(egui::RichText::new(format!("{} Layer", layer.kind.label())).strong().color(color(layer.kind)));
@@ -226,11 +237,28 @@ fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session:
         }
     }
     ui.separator();
-    let inside = within.filter(|(a, b)| *a < layer.end && *b > layer.start);
+    let inside = within;
     let label = if inside.is_some() { "Apply to Notes in Time Selection" } else { "Apply to Notes" };
-    let hint = if inside.is_some() { "Write the layer into the notes inside the selected time range; the rest of the layer stays" } else { "Write the layer into the notes and remove it" };
+    let mut hint = if inside.is_some() { "Write the layer into the notes inside the selected time range; the rest of the layer stays" } else { "Write the layer into the notes and remove it" }.to_string();
+    if above > 0 {
+        hint += &format!(". The {above} layer{} above it that {} under it {} written too, since this layer works on what they make", if above == 1 { "" } else { "s" }, if above == 1 { "lies" } else { "lie" }, if above == 1 { "is" } else { "are" });
+    }
+    let label = if above > 0 { format!("{label} (with {above} above)") } else { label.to_string() };
     if ui.button(label).on_hover_text(hint).clicked() {
         return Some(Request::Apply);
+    }
+    let moved = ui.horizontal(|ui| {
+        if ui.add_enabled(up, egui::Button::new("Move Up")).on_hover_text("Apply this layer earlier").clicked() {
+            return Some(Request::Up);
+        }
+        if ui.add_enabled(down, egui::Button::new("Move Down")).on_hover_text("Apply this layer later, to what the layers above make").clicked() {
+            return Some(Request::Down);
+        }
+        None
+    })
+    .inner;
+    if moved.is_some() {
+        return moved;
     }
     if ui.button("Delete Layer").clicked() {
         return Some(Request::Delete);

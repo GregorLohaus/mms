@@ -201,6 +201,9 @@ pub struct Selection {
     pub detail_clip: Option<Uid>,
     pub lane: Option<(Uid, usize)>,
     pub notes: BTreeSet<u32>,
+    /// The notes are the timeline editor's ids for notes from several clips, which it checks
+    /// against the clips itself, rather than ids in the detail clip.
+    pub merged_notes: bool,
     pub time: Option<TimeSelection>,
     pub time_tracks: BTreeSet<Uid>,
 }
@@ -258,6 +261,7 @@ impl Selection {
             self.lane = None;
         }
         match self.detail_clip.and_then(|id| project.clip(id)).map(|c| &c.content) {
+            _ if self.merged_notes => {}
             Some(crate::model::ClipContent::Midi(m)) => self.notes.retain(|n| m.notes.iter().any(|x| x.id == *n)),
             _ => self.notes.clear(),
         }

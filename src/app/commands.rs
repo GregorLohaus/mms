@@ -51,7 +51,7 @@ clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | show-slides on|off
-note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap <value>] | show-layers on|off
+note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap <value>] | show-layers on|off
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
@@ -809,10 +809,10 @@ impl App {
                         let track = self.project.tracks[t].id;
                         let within = match (args.get(4), args.get(5)) {
                             (Some(_), Some(_)) => Some((arg(args, 4, "start")?, arg(args, 5, "end")?)),
-                            _ => crate::ui::note_layers::time_range(&self.session, track),
+                            _ => crate::ui::note_layers::apply_range(&self.session, track, &self.project.tracks[t].note_layers[i]),
                         };
-                        let spare = self.project.new_id();
-                        if !crate::model::note_ops::bake_layer(&mut self.project.tracks[t], i, within, spare) {
+                        let spares: Vec<Uid> = (0..=i).map(|_| self.project.new_id()).collect();
+                        if !crate::model::note_ops::bake_layer(&mut self.project.tracks[t], i, within, &spares) {
                             return Err("the layer is outside that time range".into());
                         }
                         self.session.action_label = Some("Apply Layer".into());
@@ -836,6 +836,13 @@ impl App {
                             _ => return Err("expected grid|strength|swing|ends|direction|octaves|gate|gap".into()),
                         }
                         self.session.action_label = Some("Layer Settings".into());
+                    }
+                    Some("order") => {
+                        let (from, to) = (check(index(3)?)?, check(index(4)?)?);
+                        let layers = &mut self.project.tracks[t].note_layers;
+                        let layer = layers.remove(from);
+                        layers.insert(to, layer);
+                        self.session.action_label = Some("Reorder Layers".into());
                     }
                     Some("remove") => {
                         let i = check(index(3)?)?;

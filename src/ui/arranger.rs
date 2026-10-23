@@ -381,15 +381,15 @@ impl Arranger {
     }
 
     /// Automation lanes under a track show when its A chip is on and lanes aren't hidden globally.
-    /// Note layers as bars along the bottom of their track: drag to move, drag an end to resize,
-    /// right-click to apply, switch off, change the grid or delete.
+    /// Note layers as bars along the bottom of their track, a row each in the order they apply: drag
+    /// to move or reorder, drag an end to resize, click for settings, applying and deleting.
     fn note_layers(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
         if !session.show_layers {
             return;
         }
         for row in rows {
             let Row::Track { index, rect } = *row else { continue };
-            let height = note_layers::BAND_H * note_layers::rows(&project.tracks[index]).1 as f32;
+            let height = (note_layers::BAND_H * note_layers::rows(&project.tracks[index]) as f32).min(rect.height() * 0.6);
             let band = Rect::from_min_max(pos2(content.left(), rect.bottom() - height - 1.0), pos2(content.right(), rect.bottom() - 1.0));
             if let Some(k) = note_layers::band(ui, band, content, &self.axis, &mut project.tracks[index], session) {
                 let track = project.tracks[index].id;

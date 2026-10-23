@@ -60,31 +60,45 @@ fn band(x: f32) -> vec4<f32> {
     return spectrum.high;
 }
 
-// A fill under `top`, strongest at the curve and fading to `floor` of that at the bottom.
+// A fill under `top`: full just under the curve, fading to `floor` further down. The fade goes by
+// depth below the curve, the same in every column, so neighbouring columns blend smoothly.
 fn fill(h: f32, top: f32, floor: f32) -> f32 {
     if h > top || top <= 0.0 {
         return 0.0;
     }
-    return mix(floor, 1.0, h / top);
+    return mix(floor, 1.0, exp(-(top - h) / 0.35));
+}
+
+// How far the pixel at `x` (0..1 across) and `h` (0..1 up) is from the curve of `row`, in pixels:
+// the nearest of the curve's segments within a few pixels either side.
+fn distance(row: i32, x: f32, h: f32) -> f32 {
+    let size = spectrum.size.xy;
+    let p = vec2<f32>(0.0, h * size.y);
+    var best = 1e9;
+    var a = vec2<f32>(-8.0, level(row, x - 8.0 / size.x) * size.y);
+    for (var k = -7; k <= 8; k++) {
+        let b = vec2<f32>(f32(k), level(row, x + f32(k) / size.x) * size.y);
+        let ab = b - a;
+        let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+        best = min(best, length(p - (a + ab * t)));
+        a = b;
+    }
+    return best;
 }
 
 @fragment
 fn fs_spectrum(in: Varying) -> @location(0) vec4<f32> {
-    let size = spectrum.size.xy;
     let x = in.uv.x;
     let h = 1.0 - in.uv.y;
     let before = level(0, x);
     let after = level(1, x);
 
-    var out = spectrum.before * 0.35 * fill(h, before, 0.1);
+    let out = spectrum.before * 0.35 * fill(h, before, 0.1);
 
-    // The line's distance across the curve rather than straight down, so steep slopes stay as thick.
-    let px = 1.0 / size.x;
-    let slope = (level(1, x + px) - level(1, x - px)) * 0.5 * size.y;
-    let across = abs(h - after) * size.y / sqrt(1.0 + slope * slope);
+    let across = distance(1, x, h);
     let line = clamp(spectrum.size.z * 0.5 + 0.5 - across, 0.0, 1.0);
-    let glow = exp(-across / 5.0) * 0.25;
-    let alpha = clamp(0.45 * fill(h, after, 0.08) + line + glow * step(0.002, after), 0.0, 1.0);
+    let glow = exp(-across / 5.0) * 0.25 * step(0.002, after);
+    let alpha = clamp(0.45 * fill(h, after, 0.08) + line + glow, 0.0, 1.0);
     let color = band(x) * alpha;
     return color + out * (1.0 - color.a);
 }

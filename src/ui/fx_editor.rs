@@ -77,12 +77,12 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
-        spectrum::paint(ui, &painter, rect, device, session, [color; 3], [rect.right(); 2]);
         frequency_grid(&painter, rect);
         let db_y = |db: f32| rect.center().y - db / 20.0 * rect.height() * 0.5;
         for db in [-12.0, 0.0, 12.0] {
             painter.line_segment([pos2(rect.left(), db_y(db)), pos2(rect.right(), db_y(db))], Stroke::new(1.0_f32, if db == 0.0 { theme::grid_bar() } else { theme::grid_sub() }));
         }
+        spectrum::paint(ui, &painter, rect, device, session, [color; 3], [rect.right(); 2]);
         let gains = [value(track, device, 0, playhead), value(track, device, 1, playhead), value(track, device, 2, playhead)];
         let xs: Vec<f32> = (0..=rect.width() as usize).map(|i| rect.left() + i as f32).collect();
         let freqs: Vec<f32> = xs.iter().map(|x| x_hz(rect, *x)).collect();
@@ -160,12 +160,15 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
         painter.rect_filled(rect, 0.0, theme::bg());
         let cross = [value(track, device, mb::LOW_CROSS, playhead), value(track, device, mb::HIGH_CROSS, playhead)];
         let edges = [rect.left(), log_x(rect, cross[0]), log_x(rect, cross[1]), rect.right()];
-        spectrum::paint(ui, &painter, rect, device, session, colors, [edges[1], edges[2]]);
+        let band = |b: usize| Rect::from_x_y_ranges(edges[b]..=edges[b + 1], rect.y_range());
+        for (b, color) in colors.iter().enumerate() {
+            painter.rect_filled(band(b), 0.0, color.gamma_multiply(0.12));
+        }
         frequency_grid(&painter, rect);
+        spectrum::paint(ui, &painter, rect, device, session, colors, [edges[1], edges[2]]);
         let reduction = latest(session, device).map(|p| p.bands);
         for b in 0..3 {
-            let band = Rect::from_x_y_ranges(edges[b]..=edges[b + 1], rect.y_range());
-            painter.rect_filled(band, 0.0, colors[b].gamma_multiply(0.12));
+            let band = band(b);
             if let Some(r) = reduction {
                 let db = -20.0 * r[b].max(1e-4).log10();
                 let bar = Rect::from_x_y_ranges(band.x_range(), rect.top()..=rect.top() + (db / 24.0).clamp(0.0, 1.0) * rect.height());

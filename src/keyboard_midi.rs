@@ -6,6 +6,7 @@
 use eframe::egui::{Context, Event, Key};
 
 use crate::audio::{LiveEvent, LiveSender};
+use crate::keymap::Action;
 
 /// The piano: A is the lowest C, the row of letters the white keys and the row above the black.
 const PIANO: [(Key, u8); 18] = [
@@ -51,12 +52,19 @@ impl Default for KeyboardMidi {
 
 impl KeyboardMidi {
     /// What the keys do, for a hover text.
-    pub fn help() -> &'static str {
-        "Play notes on the computer keyboard; shortcuts are ignored meanwhile\n\
-         A S D F G H J K L ; '   white keys\n\
-         W E T Y U O P   black keys\n\
-         Z / X   octave down / up\n\
-         C / V   velocity down / up"
+    pub fn help() -> String {
+        let key = |a| crate::keymap::text(a);
+        format!(
+            "Play notes on the computer keyboard; other shortcuts are ignored meanwhile\n\
+             A S D F G H J K L ; '   white keys\n\
+             W E T Y U O P   black keys\n\
+             {} / {}   octave down / up\n\
+             {} / {}   velocity down / up",
+            key(Action::KeysOctaveDown),
+            key(Action::KeysOctaveUp),
+            key(Action::KeysVelocityDown),
+            key(Action::KeysVelocityUp)
+        )
     }
 
     /// Takes the keys that play out of this frame's input and sends their notes to `live`. Says
@@ -74,6 +82,20 @@ impl KeyboardMidi {
         let mut played = false;
         let mut notes = Vec::new();
         let before = (self.base, self.velocity);
+        // Its own shortcuts first, so a key they use isn't taken for a note.
+        let pressed = |action| ctx.input_mut(|i| crate::keymap::pressed(i, action));
+        if pressed(Action::KeysOctaveDown) {
+            self.base = self.base.saturating_sub(12);
+        }
+        if pressed(Action::KeysOctaveUp) && self.base <= 127 - 12 - 17 {
+            self.base += 12;
+        }
+        if pressed(Action::KeysVelocityDown) {
+            self.velocity = self.velocity.saturating_sub(VELOCITY_STEP).max(1);
+        }
+        if pressed(Action::KeysVelocityUp) {
+            self.velocity = (self.velocity + VELOCITY_STEP).min(127);
+        }
         ctx.input_mut(|i| {
             i.events.retain(|e| {
                 let Event::Key { key, physical_key, pressed, repeat, modifiers } = e else { return true };
@@ -87,17 +109,7 @@ impl KeyboardMidi {
                     }
                     return false;
                 }
-                if *pressed && !repeat {
-                    match key {
-                        Key::Z => self.base = self.base.saturating_sub(12),
-                        Key::X if self.base <= 127 - 12 - 17 => self.base += 12,
-                        Key::C => self.velocity = self.velocity.saturating_sub(VELOCITY_STEP).max(1),
-                        Key::V => self.velocity = (self.velocity + VELOCITY_STEP).min(127),
-                        _ => return true,
-                    }
-                    return false;
-                }
-                !matches!(key, Key::Z | Key::X | Key::C | Key::V)
+                true
             });
         });
         self.changed |= (self.base, self.velocity) != before;

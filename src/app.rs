@@ -1017,9 +1017,11 @@ impl eframe::App for App {
                 .frame(Frame::NONE)
                 .show_separator_line(false)
                 .show(ctx, |ui| {
-                    let height = hints::height(ui, Scope::Global, ui.available_width(), 2);
+                    // While the keyboard plays notes, its own shortcuts are the only ones that work.
+                    let scope = if session.keys.on { Scope::KeyboardMidi } else { Scope::Global };
+                    let height = hints::height(ui, scope, ui.available_width(), 2);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-                    hints::bar(ui, rect, Scope::Global);
+                    hints::bar(ui, rect, scope);
                 });
         }
 

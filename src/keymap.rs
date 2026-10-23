@@ -13,10 +13,12 @@ pub enum Scope {
     Automation,
     Devices,
     Mixer,
+    /// While the computer keyboard plays notes, the only shortcuts that work.
+    KeyboardMidi,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 7] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer];
+    pub const ALL: [Scope; 8] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::KeyboardMidi];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -27,6 +29,7 @@ impl Scope {
             Scope::Automation => "Automation",
             Scope::Devices => "Devices",
             Scope::Mixer => "Mixer",
+            Scope::KeyboardMidi => "Keyboard MIDI",
         }
     }
 }
@@ -51,6 +54,10 @@ pub enum Action {
     SaveAs,
     Quit,
     KeyboardMidi,
+    KeysOctaveDown,
+    KeysOctaveUp,
+    KeysVelocityDown,
+    KeysVelocityUp,
     CloseProject,
     NextProject,
     PreviousProject,
@@ -183,6 +190,7 @@ pub fn specs() -> &'static [Spec] {
         };
         let gesture = |action, id, label, scopes, gesture, mods| Spec { action, id, label, scopes, gesture: Some(gesture), defaults: vec![Binding::held(mods)] };
         let global: &'static [Scope] = &[Scope::Global];
+        let keyboard: &'static [Scope] = &[Scope::KeyboardMidi];
         let arranger: &'static [Scope] = &[Scope::Arranger];
         let notes: &'static [Scope] = &[Scope::NoteEditor];
         let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
@@ -206,7 +214,11 @@ pub fn specs() -> &'static [Spec] {
             key(Action::Render, "render", "Render", global, &[(ctrl, Key::R)]),
             key(Action::Quit, "quit", "Quit", global, &[(ctrl, Key::Q)]),
             key(Action::CloseProject, "project.close", "Close Project", global, &[(ctrl, Key::W)]),
-            key(Action::KeyboardMidi, "keyboard-midi", "Keyboard MIDI", global, &[(ctrl_shift, Key::M)]),
+            key(Action::KeyboardMidi, "keyboard-midi", "Keyboard MIDI", &[Scope::Global, Scope::KeyboardMidi], &[(ctrl_shift, Key::M)]),
+            key(Action::KeysOctaveDown, "keyboard.octave-down", "Octave Down", keyboard, &[(shift, Key::Z)]),
+            key(Action::KeysOctaveUp, "keyboard.octave-up", "Octave Up", keyboard, &[(shift, Key::X)]),
+            key(Action::KeysVelocityDown, "keyboard.velocity-down", "Velocity Down", keyboard, &[(shift, Key::C)]),
+            key(Action::KeysVelocityUp, "keyboard.velocity-up", "Velocity Up", keyboard, &[(shift, Key::V)]),
             key(Action::NextProject, "project.next", "Next Project", global, &[(ctrl_shift, Key::CloseBracket)]),
             key(Action::PreviousProject, "project.previous", "Previous Project", global, &[(ctrl_shift, Key::OpenBracket)]),
             key(Action::Hints, "hints", "Shortcut Hints", global, &[(none, Key::F1)]),
@@ -391,7 +403,7 @@ pub fn set_muted(muted: bool) {
 }
 
 pub fn pressed(i: &mut InputState, action: Action) -> bool {
-    if action != Action::KeyboardMidi && MUTED.load(std::sync::atomic::Ordering::Relaxed) {
+    if !spec(action).scopes.contains(&Scope::KeyboardMidi) && MUTED.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
     let s = state();

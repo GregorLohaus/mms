@@ -940,7 +940,7 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("transport")
             .exact_height(36.0)
-            .frame(Frame::new().fill(theme::header()).inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(theme::header()).inner_margin(0))
             .show(ctx, |ui| transport::show(ui, project, session, history, audio));
 
         if crate::keymap::hints() {

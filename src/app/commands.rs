@@ -80,6 +80,7 @@ undo | redo
 settings | show-settings [off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
+top-bar [<item> on|off]
 settings-set autoplay|volume|audio-export|video-quality|auto-warp|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
@@ -1152,6 +1153,19 @@ impl App {
                 }
                 crate::config::set_settings(c);
                 ok("")
+            }
+            "top-bar" => {
+                use crate::ui::transport::BarItem;
+                if let Some(key) = args.get(1) {
+                    let item = BarItem::from_key(key).ok_or("unknown item")?;
+                    match args.get(2).map(String::as_str) {
+                        Some("on") => item.set_shown(true),
+                        Some("off") => item.set_shown(false),
+                        _ => return Err("expected on|off".into()),
+                    }
+                }
+                let settings = crate::config::settings();
+                ok(BarItem::ALL.iter().map(|i| format!("{} {}", i.key(), if i.shown(&settings) { "on" } else { "off" })).collect::<Vec<_>>().join("\n"))
             }
             "hints" => {
                 match args.get(1).map(String::as_str) {

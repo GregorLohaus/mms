@@ -199,6 +199,17 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     }
                 }
                 widgets::form(ui, |form| {
+                    use super::transport::BarItem;
+                    form.heading("Top bar");
+                    let settings = crate::config::settings();
+                    for item in BarItem::ALL {
+                        let mut shown = item.shown(&settings);
+                        if switch(form, item.label(), &mut shown) {
+                            item.set_shown(shown);
+                        }
+                    }
+                });
+                widgets::form(ui, |form| {
                     form.heading("Shortcuts");
                     let mut hints = keymap::hints();
                     if switch(form, &format!("Hint bars ({})", keymap::text(Action::Hints)), &mut hints) {

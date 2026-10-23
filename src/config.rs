@@ -45,6 +45,8 @@ pub struct Settings {
     pub plugin_folders: Vec<PathBuf>,
     /// Show shortcut hints along the bottom of panels.
     pub shortcut_hints: bool,
+    /// The parts of the top bar left out, by key (see `ui::transport::BarItem`).
+    pub hidden_bar_items: Vec<String>,
 }
 
 impl Default for Settings {
@@ -58,6 +60,7 @@ impl Default for Settings {
             video_quality: 20,
             plugin_folders: Vec::new(),
             shortcut_hints: true,
+            hidden_bar_items: Vec::new(),
         }
     }
 }

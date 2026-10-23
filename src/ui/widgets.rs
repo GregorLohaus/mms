@@ -246,17 +246,37 @@ pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// How wide the column of labels in a form is.
 const LABEL_W: f32 = 140.0;
 
-/// A row of a form, like Settings: `label` in a column of its own, so a form's controls line up,
-/// then the controls `add` puts beside it.
-pub fn field<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(vec2(LABEL_W, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_width(LABEL_W);
-            ui.label(egui::RichText::new(label).color(theme::text_dim()));
+/// A form laid out like a table, as in Settings: rows one `theme::ROW_H` high, each a label in a
+/// cell of its own and the controls in cells beside it, with a thin line between rows and between
+/// cells. Controls are outlined, so laying them one point over each other makes neighbouring
+/// outlines one shared line.
+pub fn form(ui: &mut Ui, add: impl FnOnce(&mut Form<'_>)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = -1.0;
+        add(&mut Form { ui });
+    });
+}
+
+pub struct Form<'a> {
+    ui: &'a mut Ui,
+}
+
+impl Form<'_> {
+    /// A row: `label`, then the controls `add` puts in it.
+    pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let width = self.ui.available_width();
+        let row = self.ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = -1.0;
+            ui.set_min_size(vec2(width, theme::ROW_H));
+            let (cell, _) = ui.allocate_exact_size(vec2(LABEL_W, theme::ROW_H), Sense::hover());
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            ui.painter().text(pos2(cell.left() + 8.0, cell.center().y), Align2::LEFT_CENTER, label, font, theme::text_dim());
+            ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+            add(ui)
         });
-        add(ui)
-    })
-    .inner
+        self.ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+        row.inner
+    }
 }
 
 /// A small cross that closes or removes something: two thin strokes, no frame, brighter when hovered.

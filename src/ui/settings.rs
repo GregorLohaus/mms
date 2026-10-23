@@ -10,42 +10,44 @@ fn appearance(ui: &mut egui::Ui) {
     widgets::section_label(ui, "Appearance");
     let themes = theme::themes();
     let current = theme::name();
-    widgets::field(ui, "Theme", |ui| {
-        let mut pick = None;
-        egui::ComboBox::from_id_salt("theme").selected_text(&current).height(420.0).show_ui(ui, |ui| {
-            for (heading, dark) in [("Dark", true), ("Light", false)] {
-                ui.label(RichText::new(heading).size(11.0).strong().color(theme::text_dim()));
-                for (name, _) in themes.iter().filter(|(_, t)| t.as_ref().is_ok_and(|t| t.dark == dark)) {
-                    if ui.selectable_label(*name == current, name).clicked() {
-                        pick = Some(name.clone());
+    widgets::form(ui, |form| {
+        form.row("Theme", |ui| {
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("theme").selected_text(&current).height(420.0).show_ui(ui, |ui| {
+                for (heading, dark) in [("Dark", true), ("Light", false)] {
+                    ui.label(RichText::new(heading).size(11.0).strong().color(theme::text_dim()));
+                    for (name, _) in themes.iter().filter(|(_, t)| t.as_ref().is_ok_and(|t| t.dark == dark)) {
+                        if ui.selectable_label(*name == current, name).clicked() {
+                            pick = Some(name.clone());
+                        }
                     }
                 }
+                for (name, e) in themes.iter().filter_map(|(n, t)| t.as_ref().err().map(|e| (n, e))) {
+                    ui.label(RichText::new(format!("{name}: {e}")).color(theme::arm()));
+                }
+            });
+            if let Some(name) = pick {
+                let _ = theme::switch(ui.ctx(), &name);
             }
-            for (name, e) in themes.iter().filter_map(|(n, t)| t.as_ref().err().map(|e| (n, e))) {
-                ui.label(RichText::new(format!("{name}: {e}")).color(theme::arm()));
+            if ui.button("Reload").on_hover_text("Read the theme files again").clicked() {
+                let _ = theme::switch(ui.ctx(), &current);
+            }
+            if ui.button("Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
+                && let Some(dir) = crate::platform::config_dir().map(|d| d.join("themes"))
+            {
+                let _ = std::fs::create_dir_all(&dir);
+                crate::platform::open_path(&dir);
             }
         });
-        if let Some(name) = pick {
-            let _ = theme::switch(ui.ctx(), &name);
-        }
-        if ui.button("Reload").on_hover_text("Read the theme files again").clicked() {
-            let _ = theme::switch(ui.ctx(), &current);
-        }
-        if ui.button("Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
-            && let Some(dir) = crate::platform::config_dir().map(|d| d.join("themes"))
-        {
-            let _ = std::fs::create_dir_all(&dir);
-            crate::platform::open_path(&dir);
-        }
-    });
-    widgets::field(ui, "Waveforms", |ui| {
-        let now = theme::wave_colors();
-        widgets::segments(ui, |ui| {
-            for colors in theme::WaveColors::ALL {
-                if widgets::segment(ui, now == colors, colors.label()).clicked() && now != colors {
-                    theme::set_wave_colors(colors);
+        form.row("Waveforms", |ui| {
+            let now = theme::wave_colors();
+            widgets::segments(ui, |ui| {
+                for colors in theme::WaveColors::ALL {
+                    if widgets::segment(ui, now == colors, colors.label()).clicked() && now != colors {
+                        theme::set_wave_colors(colors);
+                    }
                 }
-            }
+            });
         });
     });
 }
@@ -106,25 +108,25 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             ui.add_space(8.0);
             widgets::section_label(ui, "Preview");
             ui.checkbox(&mut settings.preview_autoplay, "Play files when selected in the browser");
-            widgets::field(ui, "Preview volume", |ui| {
-                ui.add(egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1));
+            widgets::form(ui, |form| {
+                form.row("Preview volume", |ui| ui.add(egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1)));
             });
             ui.add_space(8.0);
             widgets::section_label(ui, "Import");
             ui.checkbox(&mut settings.auto_warp, "Detect tempo and warp audio to the grid when importing");
             ui.add_space(8.0);
             widgets::section_label(ui, "Export");
-            widgets::field(ui, "Audio clips as", |ui| {
-                widgets::segments(ui, |ui| {
-                    for format in AudioExport::ALL {
-                        if widgets::segment(ui, settings.audio_export == format, format.key().to_uppercase()).clicked() {
-                            settings.audio_export = format;
+            widgets::form(ui, |form| {
+                form.row("Audio clips as", |ui| {
+                    widgets::segments(ui, |ui| {
+                        for format in AudioExport::ALL {
+                            if widgets::segment(ui, settings.audio_export == format, format.key().to_uppercase()).clicked() {
+                                settings.audio_export = format;
+                            }
                         }
-                    }
+                    });
                 });
-            });
-            widgets::field(ui, "Video quality (CRF)", |ui| {
-                ui.add(egui::Slider::new(&mut settings.video_quality, 14..=35)).on_hover_text("Lower is better quality and larger files");
+                form.row("Video quality (CRF)", |ui| ui.add(egui::Slider::new(&mut settings.video_quality, 14..=35)).on_hover_text("Lower is better quality and larger files"));
             });
             if config != before {
                 crate::config::set_settings(config);

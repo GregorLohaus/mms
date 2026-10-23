@@ -27,7 +27,6 @@ pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
                 }
             }
         });
-        crate::ui::widgets::menu_separator(ui);
         if crate::ui::widgets::menu_choice(ui, scale.is_none(), "No Scale").clicked() {
             *scale = None;
             ui.close();
@@ -177,7 +176,6 @@ impl Strip {
                     }
                 });
             });
-            crate::ui::widgets::menu_separator(ui);
             let at = bars.snap_to_bar(beat);
             if at > 0.0
                 && meters.iter().all(|m| (m.start - at).abs() > 1e-6)

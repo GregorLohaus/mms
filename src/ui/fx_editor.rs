@@ -156,7 +156,6 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
                         ui.close();
                     }
                 }
-                crate::ui::widgets::menu_separator(ui);
                 if crate::ui::widgets::menu_item(ui, "Delete Band").clicked() {
                     set(track, device, field(i, eq::ON), 0.0);
                     session.action_label = Some("Delete EQ Band".into());

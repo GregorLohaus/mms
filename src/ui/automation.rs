@@ -232,7 +232,6 @@ pub fn lane_editor(
                     changed = true;
                     ui.close();
                 }
-                crate::ui::widgets::menu_separator(ui);
             }
             if crate::ui::widgets::menu_item(ui, "Delete Point").clicked() {
                 lane.points.remove(index);

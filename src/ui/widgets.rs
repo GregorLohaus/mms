@@ -303,52 +303,65 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
 }
 
-/// A break between groups of menu rows: a thin band of the dividing colour.
-pub fn menu_separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_at_least(vec2(0.0, 3.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::separator());
-}
-
 /// The inside of a popup that holds more than rows (a form, checkboxes, a grid): with a margin,
 /// since menus themselves have none so that their rows reach the edges.
 pub fn popup_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new().inner_margin(egui::Margin::same(8)).show(ui, add).inner
 }
 
-/// How wide the column of labels in a form is.
+/// How wide the column of labels in a form is at most; in a narrow panel it is a share of the width.
 const LABEL_W: f32 = 140.0;
 
-/// A form laid out like a table, as in Settings: rows one `theme::ROW_H` high, each a label in a
-/// cell of its own and the controls in cells beside it, with a thin line between rows and between
-/// cells. Controls are outlined, so laying them one point over each other makes neighbouring
-/// outlines one shared line.
+/// A form laid out like a table, as in Settings or the Inspector: rows one `theme::ROW_H` high,
+/// each a label in a cell of its own and the controls in cells beside it, with a thin line between
+/// rows and between cells. Controls are outlined, so laying them one point over each other makes
+/// neighbouring outlines one shared line.
 pub fn form(ui: &mut Ui, add: impl FnOnce(&mut Form<'_>)) {
+    let label_w = (ui.available_width() * 0.42).clamp(64.0, LABEL_W);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = -1.0;
-        add(&mut Form { ui });
+        add(&mut Form { ui, label_w });
     });
 }
 
 pub struct Form<'a> {
     ui: &'a mut Ui,
+    label_w: f32,
 }
 
 impl Form<'_> {
-    /// A row: `label`, then the controls `add` puts in it.
+    /// A row: `label`, then the controls `add` puts in it. A control that should fill the rest of
+    /// the row can take `ui.available_width()`.
     pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let width = self.ui.available_width();
+        let (width, label_w) = (self.ui.available_width(), self.label_w);
         let row = self.ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = -1.0;
             ui.set_min_size(vec2(width, theme::ROW_H));
-            let (cell, _) = ui.allocate_exact_size(vec2(LABEL_W, theme::ROW_H), Sense::hover());
+            let (cell, _) = ui.allocate_exact_size(vec2(label_w, theme::ROW_H), Sense::hover());
             let font = egui::TextStyle::Body.resolve(ui.style());
-            ui.painter().text(pos2(cell.left() + 8.0, cell.center().y), Align2::LEFT_CENTER, label, font, theme::text_dim());
+            let label = ui.painter().layout(label.to_string(), font, theme::text_dim(), cell.width() - 12.0);
+            ui.painter().with_clip_rect(cell).galley(pos2(cell.left() + 8.0, cell.center().y - label.size().y / 2.0), label, theme::text_dim());
             ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
             add(ui)
         });
         self.ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
         row.inner
     }
+
+    /// A row showing `value` as text.
+    pub fn text(&mut self, label: &str, value: impl Into<egui::WidgetText>) -> Response {
+        self.row(label, |ui| {
+            ui.add_space(9.0);
+            ui.add(egui::Label::new(value).truncate())
+        })
+    }
+}
+
+/// Puts `widget` in the rest of a form row, filling it.
+pub fn fill(ui: &mut Ui, widget: impl egui::Widget) -> Response {
+    let size = vec2(ui.available_width(), theme::ROW_H);
+    ui.spacing_mut().slider_width = size.x;
+    ui.add_sized(size, widget)
 }
 
 /// A small cross that closes or removes something: two thin strokes, no frame, brighter when hovered.

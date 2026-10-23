@@ -53,11 +53,9 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
                 (FileAction::Quit, "Quit", Action::Quit),
             ] {
                 if action == FileAction::Quit {
-                    crate::ui::widgets::menu_separator(ui);
                     if crate::ui::widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
                         session.show_render = true;
                     }
-                    crate::ui::widgets::menu_separator(ui);
                 }
                 if crate::ui::widgets::menu_item_shortcut(ui, label, &keymap::text(shortcut)).clicked() {
                     session.file_request = Some(action);
@@ -117,7 +115,6 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             for (bars, label) in [(0, "Off"), (1, "1 bar"), (2, "2 bars")] {
                 crate::ui::widgets::menu_value(ui, &mut settings.count_in, bars, label);
             }
-            crate::ui::widgets::menu_separator(ui);
             if crate::ui::widgets::menu_choice(ui, settings.input_quantize, "Quantize recorded notes to the grid").clicked() {
                 settings.input_quantize = !settings.input_quantize;
             }

@@ -1158,7 +1158,7 @@ impl Arranger {
                     ui.close();
                 }
                 let midi = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| c.kind() == ClipKind::Midi));
-                if midi && ui.add(egui::Button::new("Bounce in Place (Pre-FX)").shortcut_text(keymap::text(Action::Bounce))).clicked() {
+                if midi && crate::ui::widgets::menu_item_shortcut(ui, "Bounce in Place (Pre-FX)", &keymap::text(Action::Bounce)).clicked() {
                     if !session.selection.clips.contains(&id) {
                         session.selection.select_clip(id, false);
                     }
@@ -1167,14 +1167,14 @@ impl Arranger {
                     ui.close();
                 }
                 let linked = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| c.link.is_some()));
-                if ids.len() > 1 && ui.add(egui::Button::new("Link Identical Clips").shortcut_text(keymap::text(Action::LinkClips))).clicked() {
+                if ids.len() > 1 && crate::ui::widgets::menu_item_shortcut(ui, "Link Identical Clips", &keymap::text(Action::LinkClips)).clicked() {
                     match project.link_clips(&ids) {
                         0 => session.status = Some(("None of the selected clips are identical".into(), std::time::Instant::now())),
                         n => session.action_label = Some(format!("Link {n} Clips")),
                     }
                     ui.close();
                 }
-                if linked && ui.add(egui::Button::new("Unlink").shortcut_text(keymap::text(Action::UnlinkClips))).clicked() {
+                if linked && crate::ui::widgets::menu_item_shortcut(ui, "Unlink", &keymap::text(Action::UnlinkClips)).clicked() {
                     let mut chosen = ids.clone();
                     chosen.push(id);
                     project.unlink_clips(&chosen);
@@ -1214,7 +1214,6 @@ impl Arranger {
                             ui.close();
                         }
                     }
-                    crate::ui::widgets::menu_separator(ui);
                     for kind in [ClipKind::Video, ClipKind::Audio] {
                         if crate::ui::widgets::menu_item(ui, format!("Import {}…", kind.label())).clicked() {
                             ui.close();
@@ -1231,7 +1230,6 @@ impl Arranger {
                             }
                         }
                     }
-                    crate::ui::widgets::menu_separator(ui);
                 }
                 if crate::ui::widgets::menu_item(ui, "Set Loop Here").clicked() {
                     project.loop_range = (beat, beat + project.beats_per_bar as f64 * 4.0);
@@ -1340,13 +1338,12 @@ impl Arranger {
                             link_track = Some(id);
                             ui.close();
                         }
-                        crate::ui::widgets::menu_separator(ui);
-                        if ui.add(egui::Button::new("Group").shortcut_text(keymap::text(Action::Group))).clicked() {
+                        if crate::ui::widgets::menu_item_shortcut(ui, "Group", &keymap::text(Action::Group)).clicked() {
                             group_action = Some(GroupAction::Group(if selected && chosen.len() > 1 { chosen.clone() } else { vec![id] }));
                             ui.close();
                         }
                         if track.group {
-                            if ui.add(egui::Button::new("Ungroup").shortcut_text(keymap::text(Action::Ungroup))).clicked() {
+                            if crate::ui::widgets::menu_item_shortcut(ui, "Ungroup", &keymap::text(Action::Ungroup)).clicked() {
                                 group_action = Some(GroupAction::Ungroup(id));
                                 ui.close();
                             }
@@ -1367,7 +1364,6 @@ impl Arranger {
                                 }
                             }
                         });
-                        crate::ui::widgets::menu_separator(ui);
                         if crate::ui::widgets::menu_item(ui, "Move Up").clicked() {
                             group_action = Some(GroupAction::Shift(id, true));
                             ui.close();

@@ -401,7 +401,6 @@ fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Sessi
                 }
             }
             if !plugins.is_empty() {
-                crate::ui::widgets::menu_separator(ui);
                 for info in plugins {
                     let text = format!("{}  ·  {}  ·  {}", info.name, info.vendor, info.format.label());
                     if crate::ui::widgets::menu_item(ui, text).clicked() {

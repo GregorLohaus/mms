@@ -126,8 +126,20 @@ pub struct Probe {
     pub bands: [f32; 3],
 }
 
+/// How many devices can have their sound copied out at once, for the spectrum views.
+pub const TAPS: usize = 4;
+
+/// A device's recent input and output, mixed to mono, while the song plays.
+#[derive(Default)]
+pub struct Tap {
+    pub input: std::collections::VecDeque<f32>,
+    pub output: std::collections::VecDeque<f32>,
+}
+
 #[derive(Default)]
 pub struct Shared {
+    /// The devices whose input and output the renderer copies out, by id; 0 is none.
+    taps: [AtomicU64; TAPS],
     playhead: AtomicU64,
     seq: AtomicU64,
     load: AtomicU32,
@@ -135,6 +147,12 @@ pub struct Shared {
     halted: std::sync::atomic::AtomicBool,
     lap: AtomicU32,
     counting: std::sync::atomic::AtomicBool,
+}
+
+impl Shared {
+    pub(crate) fn tapped(&self, device: Uid) -> bool {
+        self.taps.iter().any(|t| t.load(Ordering::Relaxed) == device.0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,6 +215,7 @@ struct Running {
     played: rtrb::Consumer<Played>,
     scope: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
+    taps: rtrb::Consumer<(Uid, f32, f32)>,
     sample_rate: f32,
 }
 
@@ -346,6 +365,8 @@ impl AudioEngine {
         renderer.connect_scope(scope_tx);
         let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_probes(probes_tx);
+        let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
+        renderer.connect_taps(taps_tx);
         let stream = match format {
             SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
             SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
@@ -375,6 +396,7 @@ impl AudioEngine {
             played: played_rx,
             scope: scope_rx,
             probes: probes_rx,
+            taps: taps_rx,
             sample_rate: config.sample_rate as f32,
         });
         if let Ok(mut slot) = self.live.0.lock() {
@@ -494,6 +516,34 @@ impl AudioEngine {
         while out.len() > keep {
             out.pop_front();
         }
+    }
+
+    /// Copies out the input and output of these devices (the first `TAPS` of them) while playing.
+    pub fn watch(&self, devices: &[Uid]) {
+        for (k, slot) in self.shared.taps.iter().enumerate() {
+            slot.store(devices.get(k).map_or(0, |d| d.0), Ordering::Relaxed);
+        }
+    }
+
+    /// Moves the watched devices' sound into `out`, keeping the last `keep` samples of each.
+    pub fn take_taps(&mut self, out: &mut HashMap<Uid, Tap>, keep: usize) {
+        if let Some(running) = &mut self.running {
+            while let Ok((id, input, output)) = running.taps.pop() {
+                let tap = out.entry(id).or_default();
+                tap.input.push_back(input);
+                tap.output.push_back(output);
+            }
+        }
+        for tap in out.values_mut() {
+            for side in [&mut tap.input, &mut tap.output] {
+                let extra = side.len().saturating_sub(keep);
+                side.drain(..extra);
+            }
+        }
+    }
+
+    pub fn running_rate(&self) -> Option<f32> {
+        self.running.as_ref().map(|r| r.sample_rate)
     }
 
     pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, seen: &mut HashMap<Uid, u64>, keep: usize) {

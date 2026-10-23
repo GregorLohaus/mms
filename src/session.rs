@@ -431,6 +431,10 @@ pub struct Session {
     pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
     /// How many probes each device has sent in total, so scopes can group them by a fixed count.
     pub probes_seen: HashMap<Uid, u64>,
+    /// The recent input and output of the effects whose editors show a spectrum.
+    pub taps: HashMap<Uid, crate::audio::Tap>,
+    /// The sample rate the taps were recorded at.
+    pub tap_rate: f32,
     /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
     pub duplicate_tracks: Vec<Uid>,
     /// The grid to come back to when snapping is switched on again.
@@ -491,6 +495,8 @@ impl Default for Session {
             scope: std::collections::VecDeque::new(),
             probes: HashMap::new(),
             probes_seen: HashMap::new(),
+            taps: HashMap::new(),
+            tap_rate: 48000.0,
             duplicate_tracks: Vec::new(),
             last_grid: 1.0,
             show_automation: true,

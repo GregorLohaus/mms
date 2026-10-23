@@ -62,6 +62,8 @@ pub struct Renderer {
     live: Option<Live>,
     scope: Option<Producer<[f32; 2]>>,
     probes: Option<Producer<(Uid, super::Probe)>>,
+    taps: Option<Producer<(Uid, f32, f32)>>,
+    tap_input: Block,
     click: Click,
 }
 
@@ -250,6 +252,8 @@ impl Renderer {
             live: None,
             scope: None,
             probes: None,
+            taps: None,
+            tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
         }
     }
@@ -260,6 +264,10 @@ impl Renderer {
 
     pub fn connect_probes(&mut self, probes: Producer<(Uid, super::Probe)>) {
         self.probes = Some(probes);
+    }
+
+    pub fn connect_taps(&mut self, taps: Producer<(Uid, f32, f32)>) {
+        self.taps = Some(taps);
     }
 
     pub fn connect_live(&mut self, events: Consumer<LiveEvent>, played: Producer<Played>, target: Option<Uid>) {
@@ -640,7 +648,20 @@ impl Renderer {
                         inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
                     }
                     Some(Processor::Effect(fx)) => {
+                        let tapped = playing && self.taps.is_some() && self.shared.tapped(slot.id);
+                        if tapped {
+                            self.tap_input.l[..len].copy_from_slice(&state.block.l[..len]);
+                            self.tap_input.r[..len].copy_from_slice(&state.block.r[..len]);
+                        }
                         fx.process_keyed(&ctx, &slot.values, &mut state.block, slot.sidechain.map(|_| &slot.key));
+                        if tapped && let Some(tx) = self.taps.as_mut() {
+                            let mono = |b: &Block, i: usize| (b.l[i] + b.r[i]) * 0.5;
+                            for i in 0..len {
+                                if tx.push((slot.id, mono(&self.tap_input, i), mono(&state.block, i))).is_err() {
+                                    break;
+                                }
+                            }
+                        }
                         if playing
                             && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
                         {

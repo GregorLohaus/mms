@@ -1,9 +1,11 @@
 //! Editors for the built-in audio effects: EQ, Compressor, Multiband, Delay and Reverb. Each shows
 //! what the effect does (a response or transfer curve, echoes, a room) with handles for its main
-//! settings, plus a live view of its input and output while the song plays.
+//! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
+//! and Multiband the spectrum before and after.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
+use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{knob, panel, value};
 use super::theme;
 use crate::audio::dsp::{EQ_FREQS, compressor_curve, eq_curve};
@@ -58,14 +60,6 @@ fn handle(ui: &mut Ui, id: egui::Id, at: Pos2, color: Color32, painter: &egui::P
     response.dragged().then(|| response.interact_pointer_pos()).flatten()
 }
 
-fn log_x(rect: Rect, hz: f32) -> f32 {
-    rect.left() + ((hz / 20.0).ln() / (1000f32).ln()) * rect.width()
-}
-
-fn x_hz(rect: Rect, x: f32) -> f32 {
-    20.0 * (1000f32).powf(((x - rect.left()) / rect.width()).clamp(0.0, 1.0))
-}
-
 fn frequency_grid(painter: &egui::Painter, rect: Rect) {
     for hz in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
         let x = log_x(rect, hz);
@@ -83,6 +77,7 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
+        spectrum::paint(ui, &painter, rect, device, session, [color; 3], [rect.right(); 2]);
         frequency_grid(&painter, rect);
         let db_y = |db: f32| rect.center().y - db / 20.0 * rect.height() * 0.5;
         for db in [-12.0, 0.0, 12.0] {
@@ -160,12 +155,13 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
     let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
     panel(ui, WIDTH, |ui| {
         title(ui, "BANDS", "drag the crossovers; each band compresses on its own");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H * 0.75), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
-        frequency_grid(&painter, rect);
         let cross = [value(track, device, mb::LOW_CROSS, playhead), value(track, device, mb::HIGH_CROSS, playhead)];
         let edges = [rect.left(), log_x(rect, cross[0]), log_x(rect, cross[1]), rect.right()];
+        spectrum::paint(ui, &painter, rect, device, session, colors, [edges[1], edges[2]]);
+        frequency_grid(&painter, rect);
         let reduction = latest(session, device).map(|p| p.bands);
         for b in 0..3 {
             let band = Rect::from_x_y_ranges(edges[b]..=edges[b + 1], rect.y_range());

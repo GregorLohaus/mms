@@ -95,6 +95,7 @@ impl App {
                 if let Some(render) = &cc.wgpu_render_state {
                     crate::ui::waveform::install(render);
                     crate::ui::wavetable::install(render);
+                    crate::ui::spectrum::install(render);
                 }
                 video.screen = cc.wgpu_render_state.clone().map(crate::compositor::Screen::new);
                 video
@@ -796,6 +797,17 @@ impl App {
         self.session.meters.clone_from(&self.audio.meters);
         self.audio.take_scope(&mut self.session.scope, 2048);
         self.audio.take_probes(&mut self.session.probes, &mut self.session.probes_seen, crate::audio::PROBE_HISTORY);
+        let spectral: Vec<crate::model::Uid> = self
+            .session
+            .synth_editors
+            .iter()
+            .copied()
+            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && crate::ui::spectrum::shown_for(&d.name)))
+            .collect();
+        self.audio.watch(&spectral);
+        self.session.taps.retain(|id, _| spectral.contains(id));
+        self.audio.take_taps(&mut self.session.taps, crate::ui::spectrum::SIZE);
+        self.session.tap_rate = self.audio.running_rate().unwrap_or(self.session.tap_rate);
         if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
             ctx.request_repaint();
         }

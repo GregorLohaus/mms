@@ -209,10 +209,11 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
     }
 }
 
-fn fader(track: &mut TrackSnapshot, ctx: &Context) {
-    let db = track.volume.at(ctx.beat);
+/// Applies a track's volume and pan, as automated at `beat`.
+fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
+    let db = track.volume.at(beat);
     let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db) };
-    let pan = (track.pan.at(ctx.beat) / 100.0).clamp(-1.0, 1.0);
+    let pan = (track.pan.at(beat) / 100.0).clamp(-1.0, 1.0);
     let angle = (pan + 1.0) * FRAC_PI_4;
     let target = [
         gain * angle.cos() * std::f32::consts::SQRT_2,
@@ -575,9 +576,11 @@ impl Renderer {
     fn render_slice(&mut self, len: usize) {
         let beats_per_sample = self.snapshot.tempo / 60.0 / self.sample_rate as f64;
         self.gather_live();
+        // Stopped, a clock of its own keeps time for what plays live (an arpeggiator's steps), but
+        // the song stays where the playhead is: automation and the meter are read there.
         let clock = if self.playing { self.beat } else { self.idle_beat };
         let meters = &self.snapshot.meters;
-        let at = if self.playing { clock } else { self.beat };
+        let at = self.beat;
         let meter = meters.get(meters.partition_point(|m| m.0 <= at + 1e-9).saturating_sub(1)).copied().unwrap_or((0.0, 0, 0.0));
         if !self.playing {
             self.idle_beat += len as f64 * beats_per_sample;
@@ -617,7 +620,7 @@ impl Renderer {
                 }
             }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
-            update_values(track, ctx.beat);
+            update_values(track, at);
             if track.group {
                 track.state.block = track.state.bus.clone();
             } else {
@@ -782,7 +785,7 @@ impl Renderer {
                 }
             }
             track.state.out = track.state.block.clone();
-            fader(track, &ctx);
+            fader(track, &ctx, at);
             track.delay.process(&mut track.state.block, len);
             let dest = track.dest.filter(|d| *d != ti);
             let out = track.state.block.clone();
@@ -797,10 +800,10 @@ impl Renderer {
         }
         self.snapshot.order = order;
         let master = &mut self.snapshot.master;
-        update_values(master, ctx.beat);
+        update_values(master, at);
         master.state.block = self.master.clone();
         effects(master, &ctx);
-        fader(master, &ctx);
+        fader(master, &ctx, at);
         if let Some(scope) = &mut self.scope {
             for i in 0..len {
                 if scope.push([master.state.block.l[i], master.state.block.r[i]]).is_err() {

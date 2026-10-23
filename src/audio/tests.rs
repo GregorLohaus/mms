@@ -1007,3 +1007,27 @@ fn live_chords_through_note_effects_keep_their_level_and_let_go() {
     }
 }
 
+
+#[test]
+fn stopped_live_playing_hears_automation_at_the_playhead() {
+    // A fade-out late in the song, as the demo has: playing live while stopped at the start must
+    // not drift into it however long the transport stays stopped.
+    let (mut project, keys, _) = synth_project();
+    let master = project.master.id;
+    let lane = project.master.ensure_lane(crate::model::ParamTarget::Volume);
+    let unity = project.master.volume.normalize(0.0);
+    project.master.automation[lane].points = vec![crate::model::AutomationPoint::new(8.0, unity), crate::model::AutomationPoint::new(12.0, 0.0)];
+    let _ = master;
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    let probe = |live: &mut LiveRig| {
+        live.note(60, 0.8);
+        let (peak, _) = live.rig.run(0.3);
+        live.note(60, 0.0);
+        live.rig.run(1.0);
+        peak
+    };
+    let before = probe(&mut live);
+    live.rig.run(10.0); // 20 beats at 120 bpm: past the whole fade
+    let after = probe(&mut live);
+    assert!(before > 0.05 && (after / before - 1.0).abs() < 0.1, "the note is as loud after waiting stopped: {before} then {after}");
+}

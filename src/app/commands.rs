@@ -264,6 +264,8 @@ impl App {
                 );
             }
         }
+        let master = self.session.meters.get(&self.project.master.id).map_or(0.0, |m| m[0].max(m[1]));
+        let _ = writeln!(out, "master level={master:.3}");
         let _ = write!(
             out,
             "plugins {}{}",

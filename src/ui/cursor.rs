@@ -1,13 +1,15 @@
-//! The app's own mouse cursors. Each is a few shapes around its hot spot. On macOS they are drawn
-//! once into images that the system moves with the mouse, so they never trail behind it; elsewhere
-//! they are painted on top of every frame, over the hidden system cursor.
+//! The app's own mouse cursors: a few plain white shapes around the hot spot, without outlines.
+//! On macOS they are drawn once into images that the system moves with the mouse, so they never
+//! trail behind it; elsewhere they are painted on top of every frame, over the hidden system cursor.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use eframe::egui::{self, Color32, CursorIcon, Rect, Vec2, pos2, vec2};
 
-const FILL: Color32 = Color32::WHITE;
-const OUTLINE: Color32 = Color32::BLACK;
+/// Every cursor is plain white shapes, with no outline.
+const WHITE: Color32 = Color32::WHITE;
+/// How wide the cursors' lines are, in points.
+const LINE: f32 = 1.6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Trim {
@@ -37,19 +39,21 @@ enum Part {
 
 type Parts = Vec<Part>;
 
-fn stroked(parts: &mut Parts, points: Vec<Vec2>, closed: bool) {
-    for (width, color) in [(3.5_f32, OUTLINE), (1.6_f32, FILL)] {
-        parts.push(Part::Line(points.clone(), closed, width, color));
-    }
+fn fill(parts: &mut Parts, points: &[Vec2]) {
+    parts.push(Part::Fill(points.to_vec(), WHITE));
+}
+
+fn line(parts: &mut Parts, points: &[Vec2]) {
+    parts.push(Part::Line(points.to_vec(), false, LINE, WHITE));
 }
 
 fn bracket(parts: &mut Parts, shape: Trim) {
     let dir = if shape.right { -1.0 } else { 1.0 };
-    let foot = 5.0 * dir;
-    stroked(parts, vec![vec2(foot, -10.0), vec2(0.0, -10.0), vec2(0.0, 10.0), vec2(foot, 10.0)], false);
+    let foot = 4.5 * dir;
+    line(parts, &[vec2(foot, -9.0), vec2(0.0, -9.0), vec2(0.0, 9.0), vec2(foot, 9.0)]);
     if shape.looping {
-        let center = vec2(-dir * 9.0, -13.0);
-        let r = 4.0;
+        let center = vec2(-dir * 8.5, -12.0);
+        let r = 3.5;
         let arc: Vec<Vec2> = (0..=14)
             .map(|i| {
                 let a = -PI * 0.15 + i as f32 / 14.0 * PI * 1.55;
@@ -59,12 +63,8 @@ fn bracket(parts: &mut Parts, shape: Trim) {
         let end = *arc.last().unwrap();
         let tangent = (end - arc[arc.len() - 2]).normalized();
         let normal = vec2(-tangent.y, tangent.x);
-        for (width, color) in [(3.2_f32, OUTLINE), (1.6_f32, super::theme::clip_loop())] {
-            parts.push(Part::Line(arc.clone(), false, width, color));
-        }
-        let head = vec![end + tangent * 3.0, end - normal * 2.6, end + normal * 2.6];
-        parts.push(Part::Fill(head.clone(), super::theme::clip_loop()));
-        parts.push(Part::Line(head, true, 0.8, OUTLINE));
+        parts.push(Part::Line(arc, false, 1.3, WHITE));
+        fill(parts, &[end + tangent * 2.8, end - normal * 2.4, end + normal * 2.4]);
     }
 }
 
@@ -73,22 +73,22 @@ fn rotated(points: &[Vec2], angle: f32) -> Vec<Vec2> {
     points.iter().map(|p| rot * *p).collect()
 }
 
-/// A small triangle pointing along `angle`, set a little away from the hot spot.
-fn pointer(parts: &mut Parts, angle: f32) {
-    parts.push(Part::Fill(rotated(&[vec2(2.0, -4.0), vec2(7.5, 0.0), vec2(2.0, 4.0)], angle), FILL));
+/// A small triangle pointing along `angle`, its base `from` the hot spot.
+fn pointer(parts: &mut Parts, angle: f32, from: f32) {
+    fill(parts, &rotated(&[vec2(from, -4.0), vec2(from + 5.5, 0.0), vec2(from, 4.0)], angle));
 }
 
 /// Two triangles pointing away from each other.
-fn double_arrow(parts: &mut Parts, angle: f32) {
-    pointer(parts, angle);
-    pointer(parts, angle + PI);
+fn double_arrow(parts: &mut Parts, angle: f32, from: f32) {
+    pointer(parts, angle, from);
+    pointer(parts, angle + PI, from);
 }
 
+/// The pointer: a slanted arrowhead with its tip on the hot spot.
 fn arrow(parts: &mut Parts) {
-    let outline = vec![vec2(0.0, 0.0), vec2(0.0, 16.0), vec2(4.0, 12.5), vec2(7.0, 18.5), vec2(9.5, 17.5), vec2(6.5, 11.5), vec2(11.5, 11.5)];
-    parts.push(Part::Fill(vec![vec2(0.0, 0.0), vec2(0.0, 16.0), vec2(4.0, 12.5), vec2(11.5, 11.5)], FILL));
-    parts.push(Part::Fill(vec![vec2(4.0, 12.5), vec2(7.0, 18.5), vec2(9.5, 17.5), vec2(6.5, 11.5)], FILL));
-    parts.push(Part::Line(outline, true, 1.0, OUTLINE));
+    let notch = vec2(4.0, 10.6);
+    fill(parts, &[vec2(0.0, 0.0), vec2(0.0, 14.5), notch]);
+    fill(parts, &[vec2(0.0, 0.0), notch, vec2(10.4, 10.4)]);
 }
 
 /// A rectangle with rounded corners, as a polygon.
@@ -104,67 +104,51 @@ fn rounded(r: Rect, radius: f32) -> Vec<Vec2> {
         .collect()
 }
 
-fn boxed(parts: &mut Parts, r: Rect, radius: f32) {
-    let points = rounded(r, radius);
-    parts.push(Part::Fill(points.clone(), FILL));
-    parts.push(Part::Line(points, true, 1.0, OUTLINE));
-}
-
+/// A palm with four fingers, short when the hand is closed.
 fn hand(parts: &mut Parts, closed: bool) {
-    let palm = Rect::from_center_size(pos2(0.0, 3.0), vec2(12.0, 9.0));
-    boxed(parts, palm.expand(0.5), 3.0);
-    let fingers = if closed { 2.5 } else { 6.0 };
+    let palm = Rect::from_center_size(pos2(0.0, 3.0), vec2(11.0, 8.0));
+    fill(parts, &rounded(palm, 2.5));
+    let reach = if closed { 2.0 } else { 5.5 };
     for i in 0..4 {
-        let x = palm.left() + 1.5 + i as f32 * 3.0;
-        boxed(parts, Rect::from_min_max(pos2(x, palm.top() - fingers), pos2(x + 2.4, palm.top() + 2.0)).expand(0.5), 1.2);
+        let x = palm.left() + 0.3 + i as f32 * 2.7;
+        fill(parts, &rounded(Rect::from_min_max(pos2(x, palm.top() - reach), pos2(x + 2.2, palm.top() + 1.0)), 1.1));
     }
-    parts.push(Part::Fill(rounded(Rect::from_min_max(pos2(palm.left() + 0.5, palm.top() - 0.5), pos2(palm.right() - 0.5, palm.top() + 3.5)), 0.0), FILL));
 }
 
 fn text_beam(parts: &mut Parts) {
-    for (width, color) in [(3.0_f32, OUTLINE), (1.2_f32, FILL)] {
-        for line in [[vec2(0.0, -8.0), vec2(0.0, 8.0)], [vec2(-3.5, -8.0), vec2(3.5, -8.0)], [vec2(-3.5, 8.0), vec2(3.5, 8.0)]] {
-            parts.push(Part::Line(line.to_vec(), false, width, color));
-        }
-    }
+    line(parts, &[vec2(0.0, -8.0), vec2(0.0, 8.0)]);
+    line(parts, &[vec2(-3.0, -8.0), vec2(3.0, -8.0)]);
+    line(parts, &[vec2(-3.0, 8.0), vec2(3.0, 8.0)]);
 }
 
+/// Four short lines around the hot spot, which is left clear.
 fn crosshair(parts: &mut Parts) {
-    for (width, color) in [(3.0_f32, OUTLINE), (1.2_f32, FILL)] {
-        parts.push(Part::Line(vec![vec2(-8.0, 0.0), vec2(8.0, 0.0)], false, width, color));
-        parts.push(Part::Line(vec![vec2(0.0, -8.0), vec2(0.0, 8.0)], false, width, color));
+    for angle in [0.0, FRAC_PI_2, PI, -FRAC_PI_2] {
+        line(parts, &rotated(&[vec2(2.5, 0.0), vec2(8.0, 0.0)], angle));
     }
 }
 
-fn tool_shape(parts: &mut Parts, points: &[Vec2], fill: Color32) {
-    parts.push(Part::Fill(points.to_vec(), fill));
-    parts.push(Part::Line(points.to_vec(), true, 1.0, OUTLINE));
-}
-
+/// A pencil writing at the hot spot: its tip apart from its body.
 fn pen(parts: &mut Parts) {
-    tool_shape(parts, &[vec2(0.0, 0.0), vec2(2.0, -6.0), vec2(5.0, -3.0)], FILL);
-    tool_shape(parts, &[vec2(2.0, -6.0), vec2(11.0, -15.0), vec2(14.0, -12.0), vec2(5.0, -3.0)], FILL);
-    tool_shape(parts, &[vec2(11.0, -15.0), vec2(13.0, -17.0), vec2(16.0, -14.0), vec2(14.0, -12.0)], super::theme::accent());
+    fill(parts, &[vec2(0.0, 0.0), vec2(1.3, -4.2), vec2(4.2, -1.3)]);
+    fill(parts, &[vec2(2.2, -5.4), vec2(12.0, -15.2), vec2(15.2, -12.0), vec2(5.4, -2.2)]);
 }
 
+/// An eraser rubbing at the hot spot: its rubber end apart from its sleeve.
 fn eraser(parts: &mut Parts) {
-    tool_shape(parts, &[vec2(0.0, 0.0), vec2(6.0, -6.0), vec2(11.0, -1.0), vec2(5.0, 5.0)], Color32::from_rgb(204, 102, 102));
-    tool_shape(parts, &[vec2(6.0, -6.0), vec2(12.0, -12.0), vec2(17.0, -7.0), vec2(11.0, -1.0)], FILL);
+    fill(parts, &[vec2(0.0, 0.0), vec2(5.5, -5.5), vec2(10.5, -0.5), vec2(5.0, 5.0)]);
+    fill(parts, &[vec2(6.6, -6.6), vec2(12.0, -12.0), vec2(17.0, -7.0), vec2(11.6, -1.6)]);
 }
 
+/// The cut line through the hot spot, with a blade above it.
 fn knife(parts: &mut Parts) {
-    for (width, color) in [(3.0_f32, OUTLINE), (1.2_f32, FILL)] {
-        parts.push(Part::Line(vec![vec2(0.0, -9.0), vec2(0.0, 9.0)], false, width, color));
-    }
-    tool_shape(parts, &[vec2(2.0, -12.0), vec2(9.0, -19.0), vec2(11.0, -17.0), vec2(4.0, -10.0)], FILL);
-    tool_shape(parts, &[vec2(9.0, -19.0), vec2(13.0, -23.0), vec2(15.0, -21.0), vec2(11.0, -17.0)], Color32::from_gray(90));
+    line(parts, &[vec2(0.0, -8.0), vec2(0.0, 8.0)]);
+    fill(parts, &[vec2(2.5, -10.0), vec2(10.0, -17.5), vec2(12.5, -15.0), vec2(5.0, -7.5)]);
 }
 
 fn not_allowed(parts: &mut Parts) {
-    parts.push(Part::Ring(Vec2::ZERO, 7.0, 3.5, OUTLINE));
-    parts.push(Part::Ring(Vec2::ZERO, 7.0, 2.0, FILL));
-    parts.push(Part::Line(vec![vec2(-5.0, -5.0), vec2(5.0, 5.0)], false, 3.5, OUTLINE));
-    parts.push(Part::Line(vec![vec2(-5.0, -5.0), vec2(5.0, 5.0)], false, 2.0, FILL));
+    parts.push(Part::Ring(Vec2::ZERO, 6.5, LINE, WHITE));
+    line(parts, &[vec2(-4.6, -4.6), vec2(4.6, 4.6)]);
 }
 
 /// The shapes of the cursor for `icon`; the trim bracket when a trim was asked for this frame.
@@ -174,21 +158,21 @@ fn shapes(icon: CursorIcon, trim: Option<Trim>) -> Parts {
     match (icon, trim) {
         (CursorIcon::ResizeHorizontal, Some(shape)) => bracket(p, shape),
         (CursorIcon::None, _) => {}
-        (CursorIcon::ResizeHorizontal | CursorIcon::ResizeColumn, _) => double_arrow(p, 0.0),
-        (CursorIcon::ResizeVertical | CursorIcon::ResizeRow, _) => double_arrow(p, FRAC_PI_2),
-        (CursorIcon::ResizeNeSw, _) => double_arrow(p, -FRAC_PI_4),
-        (CursorIcon::ResizeNwSe, _) => double_arrow(p, FRAC_PI_4),
-        (CursorIcon::ResizeEast, _) => pointer(p, 0.0),
-        (CursorIcon::ResizeSouth, _) => pointer(p, FRAC_PI_2),
-        (CursorIcon::ResizeWest, _) => pointer(p, PI),
-        (CursorIcon::ResizeNorth, _) => pointer(p, -FRAC_PI_2),
-        (CursorIcon::ResizeNorthEast, _) => pointer(p, -FRAC_PI_4),
-        (CursorIcon::ResizeSouthEast, _) => pointer(p, FRAC_PI_4),
-        (CursorIcon::ResizeSouthWest, _) => pointer(p, 3.0 * FRAC_PI_4),
-        (CursorIcon::ResizeNorthWest, _) => pointer(p, -3.0 * FRAC_PI_4),
+        (CursorIcon::ResizeHorizontal | CursorIcon::ResizeColumn, _) => double_arrow(p, 0.0, 2.0),
+        (CursorIcon::ResizeVertical | CursorIcon::ResizeRow, _) => double_arrow(p, FRAC_PI_2, 2.0),
+        (CursorIcon::ResizeNeSw, _) => double_arrow(p, -FRAC_PI_4, 2.0),
+        (CursorIcon::ResizeNwSe, _) => double_arrow(p, FRAC_PI_4, 2.0),
+        (CursorIcon::ResizeEast, _) => pointer(p, 0.0, 2.0),
+        (CursorIcon::ResizeSouth, _) => pointer(p, FRAC_PI_2, 2.0),
+        (CursorIcon::ResizeWest, _) => pointer(p, PI, 2.0),
+        (CursorIcon::ResizeNorth, _) => pointer(p, -FRAC_PI_2, 2.0),
+        (CursorIcon::ResizeNorthEast, _) => pointer(p, -FRAC_PI_4, 2.0),
+        (CursorIcon::ResizeSouthEast, _) => pointer(p, FRAC_PI_4, 2.0),
+        (CursorIcon::ResizeSouthWest, _) => pointer(p, 3.0 * FRAC_PI_4, 2.0),
+        (CursorIcon::ResizeNorthWest, _) => pointer(p, -3.0 * FRAC_PI_4, 2.0),
         (CursorIcon::Move | CursorIcon::AllScroll, _) => {
-            double_arrow(p, 0.0);
-            double_arrow(p, FRAC_PI_2);
+            double_arrow(p, 0.0, 4.5);
+            double_arrow(p, FRAC_PI_2, 4.5);
         }
         (CursorIcon::Grab, _) => hand(p, false),
         (CursorIcon::Grabbing, _) => hand(p, true),
@@ -412,6 +396,21 @@ mod tests {
             })
             .collect();
         assert!(tips[0] > 5.0 && tips[1] < -5.0, "{tips:?}");
+    }
+
+    #[test]
+    fn every_cursor_is_plain_white() {
+        let trims = [None, Some(Trim { right: true, looping: true }), Some(Trim { right: false, looping: false })];
+        for icon in [CursorIcon::Default, CursorIcon::Grab, CursorIcon::Grabbing, CursorIcon::Text, CursorIcon::Crosshair, CursorIcon::Cell, CursorIcon::Alias, CursorIcon::NoDrop, CursorIcon::NotAllowed, CursorIcon::Move, CursorIcon::ResizeEast] {
+            for trim in trims {
+                for part in shapes(icon, trim) {
+                    let color = match part {
+                        Part::Fill(_, c) | Part::Line(_, _, _, c) | Part::Ring(_, _, _, c) => c,
+                    };
+                    assert_eq!(color, Color32::WHITE, "{icon:?} {trim:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
     let before = *scale;
     let text = scale.map_or("No Scale".to_string(), |s| s.label());
     let color = if scale.is_some() { theme::text() } else { theme::text_dim() };
-    ui.menu_button(RichText::new(text).size(11.0).color(color), |ui| {
+    ui.menu_button(RichText::new(text).color(color), |ui| {
         ui.set_min_width(180.0);
         let root = scale.map_or(0, |s| s.root);
         crate::ui::widgets::menu_heading(ui, "Key");
@@ -44,20 +44,25 @@ pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
     *scale != before
 }
 
-pub fn meter_widgets(ui: &mut Ui, meter: &mut Section) -> bool {
-    let mut changed = ui
-        .add(egui::DragValue::new(&mut meter.beats_per_bar).range(1..=16).suffix("/4"))
-        .on_hover_text("Time signature")
-        .changed();
+pub fn time_signature(ui: &mut Ui, meter: &mut Section) -> bool {
+    ui.add(egui::DragValue::new(&mut meter.beats_per_bar).range(1..=16).suffix("/4")).on_hover_text("Time signature").changed()
+}
+
+pub fn swing(ui: &mut Ui, meter: &mut Section) -> bool {
     let mut swing = meter.swing * 100.0;
-    if ui
+    let changed = ui
         .add(egui::DragValue::new(&mut swing).range(0.0..=100.0).speed(0.5).fixed_decimals(0).prefix("Swing ").suffix("%"))
         .on_hover_text("Swing for Quantize devices and recording")
-        .changed()
-    {
+        .changed();
+    if changed {
         meter.swing = (swing / 100.0).clamp(0.0, 1.0);
-        changed = true;
     }
+    changed
+}
+
+pub fn meter_widgets(ui: &mut Ui, meter: &mut Section) -> bool {
+    let mut changed = time_signature(ui, meter);
+    changed |= swing(ui, meter);
     changed |= scale_menu(ui, &mut meter.scale);
     changed
 }

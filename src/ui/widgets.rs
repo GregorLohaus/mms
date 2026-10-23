@@ -222,6 +222,40 @@ pub fn bar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// Runs `add` with egui's own fields (numbers, pickers, menus) unframed, at the bar's full height
+/// and text size, for `bar_cell`s to frame as bar buttons.
+pub fn bar_fields<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    bar(ui, |ui| {
+        ui.spacing_mut().interact_size.y = ui.available_height();
+        ui.style_mut().override_font_id = Some(FontId::proportional(12.0));
+        ui.visuals_mut().button_frame = false;
+        // Pickers draw a frame of their own whatever `button_frame` says; it goes too.
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+            state.weak_bg_fill = Color32::TRANSPARENT;
+            state.bg_stroke = Stroke::NONE;
+            state.expansion = 0.0;
+        }
+        add(ui)
+    })
+}
+
+/// A field in a bar drawn like a bar button: padded, tinted while hovered (behind the field), with
+/// a divider on its right.
+pub fn bar_cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let left = ui.cursor().left();
+    let background = ui.painter().add(Shape::Noop);
+    ui.add_space(10.0);
+    let inner = add(ui);
+    ui.add_space(10.0);
+    let rect = Rect::from_x_y_ranges(left..=ui.cursor().left(), ui.max_rect().y_range());
+    if ui.rect_contains_pointer(rect) {
+        ui.painter().set(background, Shape::rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6)));
+    }
+    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+    inner
+}
+
 /// One of a row of choices, or a switch on its own: a bar button at a row's height.
 pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
     flat_button(ui, selected, text.into(), theme::ROW_H, theme::accent())
@@ -346,6 +380,15 @@ impl Form<'_> {
         });
         self.ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
         row.inner
+    }
+
+    /// A heading over the rows that follow: a row of dim small capitals across the whole form.
+    pub fn heading(&mut self, text: &str) {
+        let width = self.ui.available_width();
+        let (rect, _) = self.ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
+        let painter = self.ui.painter();
+        painter.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), egui::TextStyle::Small.resolve(self.ui.style()), theme::text_dim());
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
     }
 
     /// A row showing `value` as text.

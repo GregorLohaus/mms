@@ -1216,7 +1216,7 @@ impl Panels<'_> {
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + 2.0), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector => Margin::ZERO,
             v if v.is_detail() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
             _ => Margin::same(10),
         };

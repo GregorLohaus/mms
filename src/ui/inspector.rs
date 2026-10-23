@@ -20,14 +20,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             .or(session.selection.detail_clip);
         let track_color = clip_id.and_then(|id| project.clip_track(id)).map_or(theme::accent(), |t| t.color);
         if session.selection.clips.len() > 1 {
-            widgets::section_label(ui, "Selection");
             widgets::form(ui, |form| {
+                form.heading("Selection");
                 form.text("Clips", session.selection.clips.len().to_string());
             });
             ui.add_space(10.0);
         } else if let Some(clip) = clip_id.and_then(|id| project.clip_mut(id)) {
-            widgets::section_label(ui, &format!("{} clip", clip.kind().label()));
             widgets::form(ui, |form| {
+                form.heading(&format!("{} clip", clip.kind().label()));
                 form.row("Name", |ui| {
                     let mut shown = clip.tint(track_color);
                     if egui::color_picker::color_edit_button_srgba(ui, &mut shown, Alpha::Opaque).on_hover_text("Clip colour").changed() {
@@ -75,8 +75,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
         }
 
         if let Some(track) = session.selection.track.and_then(|id| project.track_mut(id)) {
-            widgets::section_label(ui, "Track");
             widgets::form(ui, |form| {
+                form.heading("Track");
                 form.row("Name", |ui| {
                     egui::color_picker::color_edit_button_srgba(ui, &mut track.color, Alpha::Opaque);
                     widgets::fill(ui, egui::TextEdit::singleline(&mut track.name));
@@ -96,8 +96,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             ui.add_space(10.0);
         }
 
-        widgets::section_label(ui, "Project");
         widgets::form(ui, |form| {
+            form.heading("Project");
             form.text("Length", axis::format_length(project.end_beat(), bpb));
             form.text("Duration", axis::format_time(project.beats_to_seconds(project.end_beat())));
             form.text("Loop", format!("{} – {}", bars.format_position(project.loop_range.0).trim(), bars.format_position(project.loop_range.1).trim()));

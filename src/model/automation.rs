@@ -186,11 +186,98 @@ impl AutomationLane {
     pub fn sort(&mut self) {
         self.points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
     }
+
+    /// The value going on from `beat`: where the lane steps there, the value it steps to (where
+    /// `value_at` gives the one it steps from).
+    pub fn value_from(&self, beat: f64) -> Option<f32> {
+        match self.points.iter().rev().find(|p| (p.beat - beat).abs() < 1e-9) {
+            Some(p) => Some(p.value),
+            None => self.value_at(beat),
+        }
+    }
+
+    /// The stretch from `start` to `end`, moved to start at 0: the points inside it, between its
+    /// values at both ends so the shape comes whole. Empty for a lane with no points.
+    pub fn copy_range(&self, start: f64, end: f64) -> Vec<AutomationPoint> {
+        let (Some(first), Some(last)) = (self.value_from(start), self.value_at(end)) else { return Vec::new() };
+        let mut out = vec![AutomationPoint::new(0.0, first)];
+        out.extend(self.points.iter().filter(|p| p.beat > start && p.beat < end).map(|p| AutomationPoint { beat: p.beat - start, ..*p }));
+        out.push(AutomationPoint { shape: self.end_shape(end), ..AutomationPoint::new(end - start, last) });
+        out
+    }
+
+    /// How a stretch cut at `end` reaches it: held if the segment there holds, else straight.
+    fn end_shape(&self, end: f64) -> AutomationShape {
+        match self.points.iter().find(|p| p.beat >= end).map(|p| p.shape) {
+            Some(AutomationShape::Hold) => AutomationShape::Hold,
+            _ => AutomationShape::Curve,
+        }
+    }
+
+    /// Clears the stretch from `start` to `end` to a straight line between its values at both
+    /// ends, leaving the rest of the lane as it was.
+    pub fn clear_range(&mut self, start: f64, end: f64) {
+        let (Some(first), Some(last)) = (self.value_at(start), self.value_from(end)) else { return };
+        self.points.retain(|p| p.beat < start || p.beat > end);
+        self.insert(AutomationPoint::new(start, first));
+        self.insert(AutomationPoint::new(end, last));
+    }
+
+    /// Lays `points` (a stretch from `copy_range`, `length` long) in at `at`, over what was there.
+    /// The lane on either side keeps its values, stepping to the pasted stretch at its ends.
+    pub fn paste(&mut self, at: f64, points: &[AutomationPoint], length: f64) {
+        if points.is_empty() {
+            return;
+        }
+        let end = at + length;
+        let (before, after) = (self.value_at(at), self.value_from(end));
+        let shape = self.end_shape(end);
+        self.points.retain(|p| p.beat < at || p.beat > end);
+        if let Some(value) = before {
+            self.insert(AutomationPoint::new(at, value));
+        }
+        // Points at the same beat keep the order they go in, so the steps come out right.
+        for p in points {
+            self.insert(AutomationPoint { beat: at + p.beat, ..*p });
+        }
+        if let Some(value) = after {
+            self.insert(AutomationPoint { shape, ..AutomationPoint::new(end, value) });
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ramp() -> AutomationLane {
+        let mut lane = AutomationLane::new(ParamTarget::Volume);
+        lane.points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(8.0, 1.0)];
+        lane
+    }
+
+    #[test]
+    fn a_stretch_copies_whole_and_pastes_over_another_place() {
+        let at = |l: &AutomationLane, b: f64| l.value_at(b).unwrap();
+        let source = ramp();
+        let stretch = source.copy_range(2.0, 4.0);
+        assert_eq!(stretch.iter().map(|p| (p.beat, p.value)).collect::<Vec<_>>(), vec![(0.0, 0.25), (2.0, 0.5)]);
+
+        let mut target = AutomationLane::new(ParamTarget::Pan);
+        target.points = vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(16.0, 1.0)];
+        target.paste(8.0, &stretch, 2.0);
+        assert_eq!(at(&target, 7.9), 1.0, "the lane before the paste is as it was");
+        assert!((at(&target, 9.0) - 0.375).abs() < 1e-6, "the pasted ramp plays in the middle");
+        assert_eq!(at(&target, 10.5), 1.0, "and after it, the lane goes on as it was");
+        assert!((at(&target, 8.0) - 1.0).abs() < 1e-6 && (at(&target, 8.001) - 0.25).abs() < 1e-3, "stepping to the paste at its start");
+
+        let mut cleared = ramp();
+        cleared.points.insert(1, AutomationPoint::new(3.0, 0.9));
+        cleared.clear_range(2.0, 4.0);
+        assert!((at(&cleared, 3.0) - (at(&cleared, 2.0) + at(&cleared, 4.0)) / 2.0).abs() < 1e-6, "a cleared stretch runs straight");
+        assert!(cleared.points.iter().all(|p| p.beat <= 2.0 || p.beat >= 4.0));
+        assert!(AutomationLane::new(ParamTarget::Volume).copy_range(0.0, 4.0).is_empty());
+    }
 
     fn lane(shape: AutomationShape, tension: f32) -> AutomationLane {
         let mut lane = AutomationLane::new(ParamTarget::Volume);

@@ -1,4 +1,4 @@
-use crate::model::{Clip, Project, Uid};
+use crate::model::{AutomationPoint, Clip, Project, Uid};
 use crate::session::{Selection, TimeSelection};
 
 fn time_tracks(selection: &Selection) -> Option<(TimeSelection, Vec<Uid>)> {
@@ -6,7 +6,31 @@ fn time_tracks(selection: &Selection) -> Option<(TimeSelection, Vec<Uid>)> {
     Some((time, selection.time_tracks.iter().copied().collect()))
 }
 
+/// Every automation lane in order down the arranger, by track and lane index: copied lanes paste
+/// into the lanes the same distance down from the target.
+fn lanes(project: &Project) -> Vec<(Uid, usize)> {
+    project.tracks.iter().flat_map(|t| (0..t.automation.len()).map(move |l| (t.id, l))).collect()
+}
+
+fn lane_mut(project: &mut Project, (track, lane): (Uid, usize)) -> Option<&mut crate::model::AutomationLane> {
+    project.track_mut(track)?.automation.get_mut(lane)
+}
+
+/// The lanes a time selection covers, if it covers lanes.
+fn time_lanes(selection: &Selection) -> Option<(TimeSelection, Vec<(Uid, usize)>)> {
+    let time = selection.time?;
+    (!selection.time_lanes.is_empty()).then(|| (time, selection.time_lanes.iter().copied().collect()))
+}
+
 pub fn delete_time(project: &mut Project, selection: &mut Selection) -> Option<&'static str> {
+    if let Some((time, chosen)) = time_lanes(selection) {
+        for lane in chosen {
+            if let Some(lane) = lane_mut(project, lane) {
+                lane.clear_range(time.start, time.end);
+            }
+        }
+        return Some("Clear Automation");
+    }
     let (time, tracks) = time_tracks(selection)?;
     project.delete_range(time.start, time.end, &tracks);
     selection.prune(project);
@@ -14,6 +38,17 @@ pub fn delete_time(project: &mut Project, selection: &mut Selection) -> Option<&
 }
 
 pub fn duplicate_time(project: &mut Project, selection: &mut Selection) -> Option<&'static str> {
+    if let Some((time, chosen)) = time_lanes(selection) {
+        let len = time.end - time.start;
+        for lane in chosen {
+            if let Some(lane) = lane_mut(project, lane) {
+                let stretch = lane.copy_range(time.start, time.end);
+                lane.paste(time.end, &stretch, len);
+            }
+        }
+        selection.time = Some(TimeSelection { start: time.end, end: time.end + len });
+        return Some("Duplicate Automation");
+    }
     let (time, tracks) = time_tracks(selection)?;
     let new = project.duplicate_range(time.start, time.end, &tracks);
     let len = time.end - time.start;
@@ -87,7 +122,17 @@ pub fn slice(project: &mut Project, selection: &mut Selection, clip: Option<Uid>
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clipboard {
     pub clips: Vec<(usize, Clip)>,
+    /// Stretches of automation, each by how far down from the topmost copied lane it was.
+    pub lanes: Vec<(usize, Vec<AutomationPoint>)>,
     pub length: f64,
+}
+
+impl Clipboard {
+    /// What it holds, for a status message.
+    pub fn describe(&self) -> String {
+        let (n, what) = if self.lanes.is_empty() { (self.clips.len(), "clip") } else { (self.lanes.len(), "automation lane") };
+        format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+    }
 }
 
 fn leaves(project: &Project) -> Vec<Uid> {
@@ -95,6 +140,17 @@ fn leaves(project: &Project) -> Vec<Uid> {
 }
 
 pub fn copy(project: &Project, selection: &Selection) -> Option<Clipboard> {
+    if let Some((time, chosen)) = time_lanes(selection) {
+        let order = lanes(project);
+        let rank = |l: &(Uid, usize)| order.iter().position(|x| x == l);
+        let base = chosen.iter().filter_map(rank).min()?;
+        let picked = chosen
+            .iter()
+            .filter_map(|l| Some((rank(l)? - base, project.track(l.0)?.automation.get(l.1)?.copy_range(time.start, time.end))))
+            .filter(|(_, points)| !points.is_empty())
+            .collect::<Vec<_>>();
+        return (!picked.is_empty()).then(|| Clipboard { clips: Vec::new(), lanes: picked, length: time.end - time.start });
+    }
     let leaves = leaves(project);
     let rank = |t: Uid| leaves.iter().position(|x| *x == t);
     let mut picked: Vec<(usize, Clip)> = Vec::new();
@@ -116,7 +172,7 @@ pub fn copy(project: &Project, selection: &Selection) -> Option<Clipboard> {
         picked = clips.into_iter().map(|(r, c)| (r, Clip { start: c.start - origin, ..c.clone() })).collect();
     }
     let base = picked.iter().map(|p| p.0).min()?;
-    Some(Clipboard { clips: picked.into_iter().map(|(r, c)| (r - base, c)).collect(), length })
+    Some(Clipboard { clips: picked.into_iter().map(|(r, c)| (r - base, c)).collect(), lanes: Vec::new(), length })
 }
 
 pub fn cut(project: &mut Project, selection: &mut Selection) -> Option<Clipboard> {
@@ -129,6 +185,32 @@ pub fn cut(project: &mut Project, selection: &mut Selection) -> Option<Clipboard
     }
     selection.prune(project);
     Some(board)
+}
+
+/// Pastes copied automation at `at`: the topmost stretch into the topmost lane of the time
+/// selection (or the lane clicked last), the rest into the lanes below it. Says whether any went in.
+pub fn paste_lanes(project: &mut Project, selection: &mut Selection, board: &Clipboard, at: f64) -> bool {
+    let order = lanes(project);
+    let target = match time_lanes(selection) {
+        Some((_, chosen)) => chosen.iter().filter_map(|l| order.iter().position(|x| x == l)).min(),
+        None => selection.lane.and_then(|l| order.iter().position(|x| *x == l)),
+    };
+    let Some(base) = target else { return false };
+    let mut pasted = std::collections::BTreeSet::new();
+    for (r, points) in &board.lanes {
+        let Some(&lane) = order.get(base + r) else { continue };
+        if let Some(target) = lane_mut(project, lane) {
+            target.paste(at, points, board.length);
+            pasted.insert(lane);
+        }
+    }
+    let any = !pasted.is_empty();
+    if any {
+        selection.time = Some(TimeSelection { start: at, end: at + board.length });
+        selection.time_tracks.clear();
+        selection.time_lanes = pasted;
+    }
+    any
 }
 
 pub fn paste(project: &mut Project, selection: &mut Selection, board: &Clipboard, at: f64) -> Vec<Uid> {
@@ -205,5 +287,38 @@ mod tests {
         paste(&mut p, &mut sel, &board, 10.0);
         let pasted = &p.track(b).unwrap().clips[0];
         assert_eq!((pasted.start, pasted.length, pasted.offset), (10.0, 4.0, 2.0));
+    }
+
+    #[test]
+    fn automation_copies_into_other_lanes_and_leaves_clips_alone() {
+        use crate::model::{AutomationLane, AutomationPoint, ParamTarget};
+        let mut p = Project::empty();
+        let a = p.add_track("A");
+        let b = p.add_track("B");
+        let clip = p.new_clip(ClipKind::Midi, 0.0, 16.0);
+        p.track_mut(a).unwrap().clips.push(clip);
+        let mut volume = AutomationLane::new(ParamTarget::Volume);
+        volume.points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(8.0, 1.0)];
+        p.track_mut(a).unwrap().automation.push(volume);
+        let mut pan = AutomationLane::new(ParamTarget::Pan);
+        pan.points = vec![AutomationPoint::new(0.0, 0.5)];
+        p.track_mut(b).unwrap().automation.push(pan);
+
+        let mut sel = Selection { time: Some(TimeSelection { start: 0.0, end: 8.0 }), time_lanes: [(a, 0)].into(), ..Default::default() };
+        let board = copy(&p, &sel).unwrap();
+        assert_eq!((board.lanes.len(), board.clips.len()), (1, 0), "a lane selection copies the curve, not the clip under it");
+        sel.time = None;
+        sel.time_lanes.clear();
+        sel.lane = Some((b, 0));
+        assert!(paste_lanes(&mut p, &mut sel, &board, 16.0));
+        let pan = &p.track(b).unwrap().automation[0];
+        assert!((pan.value_at(20.0).unwrap() - 0.5).abs() < 1e-6, "the ramp lands in the other track's lane");
+        assert_eq!(pan.value_at(8.0), Some(0.5), "which is unchanged before it");
+        assert_eq!(sel.time_lanes, [(b, 0)].into(), "and the pasted stretch is selected");
+
+        duplicate_time(&mut p, &mut sel);
+        assert!((p.track(b).unwrap().automation[0].value_at(28.0).unwrap() - 0.5).abs() < 1e-6, "duplicate repeats it after itself");
+        delete_time(&mut p, &mut sel);
+        assert_eq!(p.track(a).unwrap().clips.len(), 1, "no clip was touched");
     }
 }

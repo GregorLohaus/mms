@@ -225,7 +225,10 @@ pub struct Selection {
     /// against the clips itself, rather than ids in the detail clip.
     pub merged_notes: bool,
     pub time: Option<TimeSelection>,
+    /// The tracks a time selection takes the clips of.
     pub time_tracks: BTreeSet<Uid>,
+    /// Or the automation lanes it takes the curves of, by track and lane index.
+    pub time_lanes: BTreeSet<(Uid, usize)>,
 }
 
 impl Selection {
@@ -286,8 +289,10 @@ impl Selection {
             _ => self.notes.clear(),
         }
         self.time_tracks.retain(|id| project.track(*id).is_some());
+        self.time_lanes.retain(|(id, lane)| project.track(*id).is_some_and(|t| *lane < t.automation.len()));
         if self.time.is_none() {
             self.time_tracks.clear();
+            self.time_lanes.clear();
         }
     }
 }

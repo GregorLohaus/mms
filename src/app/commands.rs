@@ -115,7 +115,8 @@ snap Off|1 Bar|1/2|1/4|1/8|1/16|1/32
 history [entry]
 history-jump <n>
 tool pointer|time|pen|erase|slice
-select-time <start> <end> <track>...
+select-time <start> <end> <track>... | select-lane-time <start> <end> <track> <lane> [<track> <lane>...]
+copy | cut | paste [beat]   (a time selection on lanes copies automation; delete-time and duplicate-time work on it too)
 delete-time | duplicate-time
 split
 slice <clip> <beat>
@@ -1113,6 +1114,57 @@ impl App {
                 }
                 self.session.selection.time = Some(crate::session::TimeSelection { start: start.min(end), end: start.max(end) });
                 self.session.selection.time_tracks = tracks;
+                self.session.selection.time_lanes.clear();
+                ok("")
+            }
+            "select-lane-time" => {
+                let start: f64 = arg(args, 1, "start")?;
+                let end: f64 = arg(args, 2, "end")?;
+                let mut lanes = std::collections::BTreeSet::new();
+                for pair in args[3..].chunks(2) {
+                    let track = &self.project.tracks[self.track_index(pair, 0)?];
+                    let lane: usize = arg(pair, 1, "lane index")?;
+                    if lane >= track.automation.len() {
+                        return Err(format!("track {} has no lane {lane}", track.name));
+                    }
+                    lanes.insert((track.id, lane));
+                }
+                if lanes.is_empty() {
+                    return Err("expected <track> <lane> pairs".into());
+                }
+                self.session.selection.time = Some(crate::session::TimeSelection { start: start.min(end), end: start.max(end) });
+                self.session.selection.time_lanes = lanes;
+                self.session.selection.time_tracks.clear();
+                ok("")
+            }
+            "copy" | "cut" => {
+                let board = if command == "cut" {
+                    crate::ops::cut(&mut self.project, &mut self.session.selection)
+                } else {
+                    crate::ops::copy(&self.project, &self.session.selection)
+                }
+                .ok_or("nothing selected")?;
+                let text = board.describe();
+                self.session.clipboard = Some(board);
+                if command == "cut" {
+                    self.session.action_label = Some("Cut".into());
+                }
+                ok(text)
+            }
+            "paste" => {
+                let board = self.session.clipboard.clone().ok_or("nothing copied")?;
+                let at = match args.get(1) {
+                    Some(_) => arg(args, 1, "beat")?,
+                    None => self.session.selection.time.map_or(self.session.transport.playhead, |t| t.start),
+                };
+                if board.lanes.is_empty() {
+                    if crate::ops::paste(&mut self.project, &mut self.session.selection, &board, at).is_empty() {
+                        return Err("nowhere to paste".into());
+                    }
+                } else if !crate::ops::paste_lanes(&mut self.project, &mut self.session.selection, &board, at) {
+                    return Err("select an automation lane to paste into".into());
+                }
+                self.session.action_label = Some(if board.lanes.is_empty() { "Paste" } else { "Paste Automation" }.into());
                 ok("")
             }
             "delete-time" | "duplicate-time" | "split" | "slice" => {

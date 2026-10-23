@@ -62,6 +62,8 @@ enum Drag {
     Time {
         anchor: f64,
         anchor_y: f32,
+        /// Begun on an automation lane: the selection takes lanes, not clips.
+        lanes: bool,
     },
     Erase,
 }
@@ -793,15 +795,24 @@ impl Arranger {
                     }
                     session.selection.clips = selected;
                 }
-                Drag::Time { anchor, anchor_y } => {
+                Drag::Time { anchor, anchor_y, lanes } => {
                     let beat = snap.apply(self.axis.beat(pos.x), bypass).max(0.0);
                     let (start, end) = if beat >= *anchor { (*anchor, beat) } else { (beat, *anchor) };
                     let (top, bottom) = (anchor_y.min(pos.y), anchor_y.max(pos.y));
-                    session.selection.time_tracks = rows
-                        .iter()
-                        .filter(|r| r.rect().bottom() > top && r.rect().top() < bottom)
-                        .map(|r| project.tracks[r.track()].id)
-                        .collect();
+                    let crossed = rows.iter().filter(|r| r.rect().bottom() > top && r.rect().top() < bottom);
+                    let selection = &mut session.selection;
+                    if *lanes {
+                        selection.time_lanes = crossed
+                            .filter_map(|r| match r {
+                                Row::Lane { track, lane, .. } => Some((project.tracks[*track].id, *lane)),
+                                Row::Track { .. } => None,
+                            })
+                            .collect();
+                        selection.time_tracks.clear();
+                    } else {
+                        selection.time_tracks = crossed.filter(|r| matches!(r, Row::Track { .. })).map(|r| project.tracks[r.track()].id).collect();
+                        selection.time_lanes.clear();
+                    }
                     session.selection.time = (end - start > 1e-9).then_some(TimeSelection { start, end });
                     ui.ctx().set_cursor_icon(CursorIcon::Text);
                 }
@@ -1018,10 +1029,12 @@ impl Arranger {
         if let Some(time) = session.selection.time {
             let (x0, x1) = (self.axis.x(time.start), self.axis.x(time.end));
             for row in rows {
-                if let Row::Track { index, rect: r } = row
-                    && session.selection.time_tracks.contains(&project.tracks[*index].id)
-                {
-                    let band = Rect::from_x_y_ranges(x0..=x1, r.y_range());
+                let chosen = match *row {
+                    Row::Track { index, .. } => session.selection.time_tracks.contains(&project.tracks[index].id),
+                    Row::Lane { track, lane, .. } => session.selection.time_lanes.contains(&(project.tracks[track].id, lane)),
+                };
+                if chosen {
+                    let band = Rect::from_x_y_ranges(x0..=x1, row.rect().y_range());
                     painter.rect_filled(band, 0.0, theme::select().gamma_multiply(0.12));
                 }
             }
@@ -1062,6 +1075,7 @@ impl Arranger {
                     self.drag = Drag::Time {
                         anchor: snap.apply(beat, bypass).max(0.0),
                         anchor_y: origin.y,
+                        lanes: matches!(Self::row_at(rows, origin.y), Some(Row::Lane { .. })),
                     };
                 }
                 Tool::Pen => {
@@ -1102,7 +1116,17 @@ impl Arranger {
                     if let Some(row) = Self::row_at(rows, pos.y) {
                         let id = project.tracks[row.track()].id;
                         session.selection.track = Some(id);
-                        session.selection.time_tracks = [id].into();
+                        match row {
+                            Row::Lane { lane, .. } => {
+                                session.selection.lane = Some((id, lane));
+                                session.selection.time_lanes = [(id, lane)].into();
+                                session.selection.time_tracks.clear();
+                            }
+                            Row::Track { .. } => {
+                                session.selection.time_tracks = [id].into();
+                                session.selection.time_lanes.clear();
+                            }
+                        }
                     }
                 }
                 Tool::Pen => match hit {
@@ -1267,10 +1291,21 @@ impl Arranger {
             child.set_clip_rect(r);
             let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane], &param, &self.axis, snap, color, &bars, session.tool != Tool::Time);
             axis::click_locate(ui, &response, &self.axis, session, |b| b);
+            let track_id = project.tracks[track].id;
             if response.clicked() || response.drag_started() {
                 session.focus = Focus::Arranger;
-                session.selection.lane = Some((project.tracks[track].id, lane));
-                session.selection.track = Some(project.tracks[track].id);
+                session.selection.lane = Some((track_id, lane));
+                session.selection.track = Some(track_id);
+            }
+            // With the Time tool a click picks this lane for the next time selection or paste.
+            if response.clicked() && session.tool == Tool::Time {
+                session.selection.time = None;
+                session.selection.time_tracks.clear();
+                session.selection.time_lanes = [(track_id, lane)].into();
+            }
+            if let Some(time) = session.selection.time.filter(|_| session.selection.time_lanes.contains(&(track_id, lane))) {
+                let band = Rect::from_x_y_ranges(self.axis.x(time.start)..=self.axis.x(time.end), lane_rect.y_range());
+                ui.painter_at(r).rect_filled(band, 0.0, theme::select().gamma_multiply(0.18));
             }
             ui.painter_at(content).line_segment([pos2(content.left(), rect.bottom()), pos2(content.right(), rect.bottom())], Stroke::new(1.0_f32, theme::separator()));
         }
@@ -1710,8 +1745,7 @@ impl Arranger {
         if pressed(Action::Copy)
             && let Some(board) = crate::ops::copy(project, &session.selection)
         {
-            let n = board.clips.len();
-            let text = format!("{n} clip{}", if n == 1 { "" } else { "s" });
+            let text = board.describe();
             ui.ctx().copy_text(text.clone());
             session.clipboard = Some(board);
             session.status = Some((format!("Copied {text}"), std::time::Instant::now()));
@@ -1719,8 +1753,7 @@ impl Arranger {
         if pressed(Action::Cut)
             && let Some(board) = crate::ops::cut(project, &mut session.selection)
         {
-            let n = board.clips.len();
-            ui.ctx().copy_text(format!("{n} clip{}", if n == 1 { "" } else { "s" }));
+            ui.ctx().copy_text(board.describe());
             session.clipboard = Some(board);
             session.action_label = Some("Cut".into());
             return;
@@ -1728,6 +1761,15 @@ impl Arranger {
         if pressed(Action::Paste)
             && let Some(board) = session.clipboard.clone()
         {
+            if !board.lanes.is_empty() {
+                let at = session.selection.time.map_or(session.transport.playhead, |t| t.start);
+                if crate::ops::paste_lanes(project, &mut session.selection, &board, at) {
+                    session.action_label = Some("Paste Automation".into());
+                } else {
+                    session.status = Some(("Click an automation lane to paste into".into(), std::time::Instant::now()));
+                }
+                return;
+            }
             if let Some(top) = project.tracks.iter().map(|t| t.id).find(|t| session.selection.time.is_some() && session.selection.time_tracks.contains(t)) {
                 session.selection.track = Some(top);
             }

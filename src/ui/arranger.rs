@@ -527,15 +527,25 @@ impl Arranger {
         let painter = ui.painter_at(corner);
         painter.rect_filled(corner, 0.0, theme::header());
         painter.line_segment([corner.left_bottom(), corner.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
-        let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(corner.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        if corner_ui.button("+ Track").clicked() {
+        // A bar of full-height cells: add a track, how many there are, and whether lanes show.
+        let bar = Rect::from_min_max(corner.min, pos2(corner.right(), corner.bottom() - 1.0));
+        let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        corner_ui.spacing_mut().item_spacing.x = 0.0;
+        if widgets::bar_button(&mut corner_ui, false, "+ Track").on_hover_text("Add a track").clicked() {
             let n = project.tracks.len() + 1;
             let id = project.add_track(format!("Track {n}"));
             session.selection.track = Some(id);
         }
-        corner_ui.label(egui::RichText::new(format!("{} tracks", project.tracks.len())).color(theme::text_dim()).size(10.5));
         corner_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            widgets::chip(ui, &mut session.show_automation, "A", theme::accent()).on_hover_text(format!("Show automation lanes ({})", keymap::text(Action::ToggleAutomation)));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let lanes = widgets::bar_button(ui, session.show_automation, "A").on_hover_text(format!("Show automation lanes ({})", keymap::text(Action::ToggleAutomation)));
+            if lanes.clicked() {
+                session.show_automation = !session.show_automation;
+            }
+            ui.painter().vline(lanes.rect.left() + 0.5, lanes.rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                widgets::text_cell(ui, egui::RichText::new(format!("{} tracks", project.tracks.len())).color(theme::text_dim()).size(10.5), 0.0);
+            });
         });
 
         let painter = ui.painter_at(content.union(ruler));

@@ -4,24 +4,26 @@ use super::{theme, widgets};
 use crate::history::History;
 use crate::session::Session;
 
-const ROW_H: f32 = 20.0;
+const ROW_H: f32 = theme::ROW_H;
 const LANE_W: f32 = 12.0;
 
 pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let entries = history.entries();
     let cursor = history.cursor();
-    ui.horizontal(|ui| {
-        widgets::section_label(ui, "History");
-        ui.label(RichText::new(format!("{} steps", entries.len())).size(10.5).color(theme::text_dim()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(history.can_redo(), egui::Button::new("Redo").small()).clicked() {
-                session.history_jump = history.redo_target();
-            }
-            if ui.add_enabled(history.can_undo(), egui::Button::new("Undo").small()).clicked() {
-                session.history_jump = history.parent_of(cursor);
-            }
+    widgets::form(ui, |form| {
+        form.line(|ui| {
+            let title = RichText::new(format!("HISTORY · {} steps", entries.len())).size(10.5).color(theme::text_dim());
+            widgets::line_with_buttons(ui, title, |ui| {
+                if ui.add_enabled_ui(history.can_redo(), |ui| widgets::segment(ui, false, "Redo")).inner.clicked() {
+                    session.history_jump = history.redo_target();
+                }
+                if ui.add_enabled_ui(history.can_undo(), |ui| widgets::segment(ui, false, "Undo")).inner.clicked() {
+                    session.history_jump = history.parent_of(cursor);
+                }
+            });
         });
     });
+    ui.add_space(-1.0);
 
     let count = entries.len() + 1;
     let parent = |p: usize| history.parent_of(p).unwrap_or(0);
@@ -70,6 +72,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let graph_w = lanes.min(8) as f32 * LANE_W + 6.0;
     let lane_x = |left: f32, l: usize| left + 8.0 + l.min(7) as f32 * LANE_W;
 
+    ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
         .id_salt("history_panel")
         .auto_shrink([false, false])
@@ -78,6 +81,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
             for row in range {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                 let painter = ui.painter_at(rect);
+                painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
                 if row == cursor {
                     painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.18));
                 } else if response.hovered() {

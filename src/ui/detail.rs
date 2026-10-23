@@ -52,16 +52,16 @@ impl Detail {
         // In a panel too narrow for it, the switch is left out rather than drawn over the tabs.
         if view == View::Editor && ui.available_width() >= reserve - 10.0 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for (mode, label, tip) in [
                     (ClipView::Timeline, "Timeline", "Edit every selected clip at its place in the song"),
                     (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
                 ] {
                     let on = if whole_track { mode == ClipView::Timeline } else { session.clip_view == mode };
-                    let text = RichText::new(label).size(11.0).color(if on { theme::accent() } else { theme::text_dim() });
                     let enabled = !(whole_track && mode == ClipView::Clip);
                     let tip = if enabled { tip } else { "Select a clip to edit it on its own" };
-                    if ui.add_enabled(enabled, egui::Button::selectable(on, text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() && !on {
+                    let clicked = ui.add_enabled_ui(enabled, |ui| super::widgets::bar_button(ui, on, RichText::new(label).size(11.0)).on_hover_text(tip).on_disabled_hover_text(tip).clicked()).inner;
+                    if clicked && !on {
                         session.clip_view = mode;
                         session.selection.notes.clear();
                     }

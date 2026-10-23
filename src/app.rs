@@ -940,7 +940,7 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("transport")
             .exact_height(36.0)
-            .frame(Frame::new().fill(theme::header()).inner_margin(Margin::symmetric(10, 4)))
+            .frame(Frame::new().fill(theme::header()).inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 }))
             .show(ctx, |ui| transport::show(ui, project, session, history, audio));
 
         if crate::keymap::hints() {
@@ -1164,6 +1164,9 @@ struct Panels<'a> {
     homes: std::collections::HashMap<crate::ui::layout::View, String>,
 }
 
+/// How tall the bar of tabs across the top of a panel is.
+const TAB_BAR_H: f32 = 26.0;
+
 impl Panels<'_> {
     /// Draws a panel: its view, or for a tabbed panel the open tab under a row of tabs. Detail
     /// views put what they are editing in that row too.
@@ -1188,31 +1191,29 @@ impl Panels<'_> {
         let header = tabs.len() > 1 || view.is_detail();
         let mut area = rect;
         if header {
-            area = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, 7.0), rect.max);
-            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
-            row.horizontal(|ui| {
-                if tabs.len() > 1 {
+            // A bar across the top: the tabs as full-height buttons, then what a detail view edits.
+            let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TAB_BAR_H));
+            ui.painter().rect_filled(bar, 0.0, theme::panel_dark());
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            if tabs.len() > 1 {
+                crate::ui::widgets::bar(&mut row, |ui| {
                     for tab in &tabs {
-                        let selected = *tab == view;
-                        let text = RichText::new(tab.label().to_uppercase()).size(11.0).strong().color(if selected { theme::accent() } else { theme::text_dim() });
-                        if ui.selectable_label(selected, text).clicked()
+                        let text = RichText::new(tab.label().to_uppercase()).size(11.0).strong();
+                        if crate::ui::widgets::bar_button(ui, *tab == view, text).clicked()
                             && let Panel::Tabs(name) = panel
                         {
                             self.session.tabs.insert(name.clone(), *tab);
                             self.session.view_owners.insert(*tab, key.clone());
                         }
                     }
-                    if view.is_detail() {
-                        ui.separator();
-                    }
-                }
-                if view.is_detail() {
-                    self.detail.header(ui, view, self.project, self.session);
-                }
-            });
-            let top = row.min_rect().bottom() + 3.0;
-            ui.painter().line_segment([egui::pos2(rect.left(), top), egui::pos2(rect.right(), top)], egui::Stroke::new(1.0_f32, theme::separator()));
-            area = egui::Rect::from_min_max(egui::pos2(rect.left(), top + 2.0), rect.max);
+                });
+            }
+            if view.is_detail() {
+                row.add_space(10.0);
+                self.detail.header(&mut row, view, self.project, self.session);
+            }
+            ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::separator()));
+            area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + 2.0), rect.max);
         }
         let margin = match view {
             View::Arranger | View::Mixer => Margin::ZERO,

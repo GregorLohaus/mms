@@ -180,6 +180,48 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
     response
 }
 
+/// A button in a bar (a tab, a tool, a transport control): the bar's full height, square, with a
+/// thin line on its right dividing it from the next, like the lines between panels. Tinted when
+/// hovered; when selected, tinted with an accent line along its foot. Runs of them go in `bar`.
+pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+    let galley = text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let size = vec2(galley.size().x + 20.0, ui.available_height().max(galley.size().y + 8.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 0.0, theme::selection());
+        painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, theme::accent());
+    } else if response.hovered() && ui.is_enabled() {
+        painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+    let color = match (ui.is_enabled(), selected || response.hovered()) {
+        (false, _) => theme::text_dim().gamma_multiply(0.5),
+        (true, true) => theme::text(),
+        (true, false) => theme::text_dim(),
+    };
+    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    bar_divider(ui, rect.right() - 0.5);
+    response
+}
+
+/// A thin full-height line in a bar, at `x`.
+fn bar_divider(ui: &Ui, x: f32) {
+    let rect = ui.max_rect();
+    ui.painter().vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+}
+
+/// Runs `add` with no space between its widgets, for a run of bar buttons, after a divider that
+/// opens the run.
+pub fn bar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let x = ui.cursor().left() - 0.5;
+        bar_divider(ui, x);
+        add(ui)
+    })
+    .inner
+}
+
 /// A small cross that closes or removes something: two thin strokes, no frame, brighter when hovered.
 pub fn close_button(ui: &mut Ui) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, CursorIcon, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, CursorIcon, Id, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::theme;
@@ -554,7 +554,9 @@ impl Layouts {
     }
 }
 
-const SPLIT: f32 = 6.0;
+/// The line between two panels of a dock, and how far either side of it grabs it.
+const SPLIT: f32 = 1.0;
+const GRAB: f32 = 3.0;
 const MIN_SHARE: f32 = 0.06;
 
 /// Lays a dock's shown panels out along `rect`, one after another, with draggable splitters between
@@ -588,14 +590,12 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
         } else {
             Rect::from_min_max(pos2(rects[k].right(), rect.top()), pos2(rects[k + 1].left(), rect.bottom()))
         };
-        let response = ui.interact(gap, id.with(("split", k)), Sense::drag());
+        let response = ui.interact(if vertical { gap.expand2(vec2(0.0, GRAB)) } else { gap.expand2(vec2(GRAB, 0.0)) }, id.with(("split", k)), Sense::drag());
         let lit = response.hovered() || response.dragged();
         if lit {
             ui.ctx().set_cursor_icon(if vertical { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });
         }
-        let mid = gap.center();
-        let line = if vertical { [pos2(gap.left() + 4.0, mid.y), pos2(gap.right() - 4.0, mid.y)] } else { [pos2(mid.x, gap.top() + 4.0), pos2(mid.x, gap.bottom() - 4.0)] };
-        ui.painter().line_segment(line, Stroke::new(1.0_f32, if lit { theme::accent() } else { theme::bg() }));
+        ui.painter().rect_filled(gap, 0.0, if lit { theme::accent() } else { theme::separator() });
         if response.dragged() {
             let delta = if vertical { response.drag_delta().y } else { response.drag_delta().x };
             let pair = slots[a].share.max(MIN_SHARE) + slots[b].share.max(MIN_SHARE);

@@ -156,7 +156,7 @@ pub fn show(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_height(left.height());
-                ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     controls(ui, project, session, history, &shown);
                     let used = ui.min_rect().width();
                     ui.data_mut(|d| d.insert_temp(width_key, used));

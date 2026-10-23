@@ -1025,14 +1025,8 @@ impl eframe::App for App {
                 });
             layout.bottom_height = response.response.rect.height();
         }
-        let (left, right, bottom) = (any(&layout.left), any(&layout.right), any(&layout.bottom));
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin {
-                left: if left { 7 } else { 0 },
-                right: if right { 7 } else { 0 },
-                top: 0,
-                bottom: if bottom { 7 } else { 0 },
-            }))
+            .frame(Frame::new().fill(theme::panel()))
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 layout::stack(ui, dock_id("center"), rect, &mut layout.center, true, &shown, &mut draw);

@@ -77,7 +77,7 @@ editor <device> open|close
 params <device> [filter]
 set-param <device> <param index> <0..1>
 undo | redo
-settings | show-settings [off]
+settings | show-settings [off] | show-audio [off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
@@ -1219,6 +1219,10 @@ impl App {
             }
             "show-settings" => {
                 self.session.show_settings = args.get(1).map(String::as_str) != Some("off");
+                ok("")
+            }
+            "show-audio" => {
+                self.session.show_audio_settings = args.get(1).map(String::as_str) != Some("off");
                 ok("")
             }
             "browse" => {

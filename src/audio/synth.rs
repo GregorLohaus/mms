@@ -378,7 +378,6 @@ struct Osc {
     detune: f32,
     root: f32,
     looping: bool,
-    from_sample: bool,
 }
 
 pub struct Polysynth {
@@ -411,7 +410,6 @@ fn read_osc(params: &[f32], i: usize) -> Osc {
         detune: p(poly::DETUNE, 15.0) / 100.0,
         root: p(poly::ROOT, 60.0).round(),
         looping: p(poly::LOOP, 0.0) >= 0.5,
-        from_sample: param(params, poly::table_from_sample(i), 0.0) >= 0.5,
     }
 }
 
@@ -515,7 +513,7 @@ impl Instrument for Polysynth {
         let tables = self.tables;
         let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
             let osc = &oscs[o];
-            (osc.on && osc.mode == 1 && osc.from_sample).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
+            (osc.on && osc.mode == 1 && osc.table == poly::SAMPLE_TABLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
         });
         for v in self.voices.iter_mut().filter(|v| v.active) {
             if ctx.beat >= v.end {
@@ -591,7 +589,7 @@ impl Instrument for Polysynth {
                                     let s = match (osc.mode, osc.wave) {
                                         (1, _) => match &sampled[o] {
                                             Some(table) => table.sample(osc.position, mip, *phase),
-                                            None => tables.tables[osc.table.min(5)].sample(osc.position, mip, *phase),
+                                            None => tables.tables.get(osc.table).map_or(0.0, |t| t.sample(osc.position, mip, *phase)),
                                         },
                                         (_, 5) => {
                                             v.noise ^= v.noise << 13;
@@ -632,7 +630,7 @@ pub fn preview(mode: usize, wave: usize, table: usize, position: f32, points: us
         .map(|i| {
             let phase = i as f32 / points as f32;
             match (mode, wave) {
-                (1, _) => tables.tables[table.min(5)].sample(position, 2, phase),
+                (1, _) => tables.tables.get(table).map_or(0.0, |t| t.sample(position, 2, phase)),
                 (_, 5) => ((i as f32 * 12.9898).sin() * 43758.545).fract() * 2.0 - 1.0,
                 (_, 4) => tables.tables[1].sample(position, 2, phase),
                 (_, w) => tables.classic[w.min(3)].sample(0.0, 2, phase),
@@ -721,7 +719,7 @@ mod tests {
         assert_eq!(table.frames(), SAMPLE_FRAMES);
         let roughness = |position: f32| (0..512).map(|i| (table.sample(position, 0, (i + 1) as f32 / 512.0) - table.sample(position, 0, i as f32 / 512.0)).abs()).fold(0f32, f32::max);
         assert!(roughness(1.0) > roughness(0.0) * 3.0, "the frames move from the sine toward the saw: {} vs {}", roughness(0.0), roughness(1.0));
-        let params = values(&[(poly::osc(0, poly::MODE), 1.0), (poly::table_from_sample(0), 1.0), (poly::osc(0, poly::POSITION), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
+        let params = values(&[(poly::osc(0, poly::MODE), 1.0), (poly::osc(0, poly::TABLE), poly::SAMPLE_TABLE as f32), (poly::osc(0, poly::POSITION), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
         let (l, _) = play(&params, &[Some(buffer), None, None], 69, 0.4);
         assert!((pitch_of(&l) - 440.0).abs() < 4.0, "a sample table plays at the note's pitch: {}", pitch_of(&l));
     }

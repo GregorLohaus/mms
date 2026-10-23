@@ -234,7 +234,7 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<
         params[kick::CLICK_LEVEL] = 100.0;
         params[kick::DRIVE] = 0.0;
     }
-    let span = if params.get(kick::CLICK_SAMPLE).is_some_and(|v| *v >= 0.5) { 0.25 } else { 0.05 };
+    let span = if params.get(kick::CLICK_TYPE).is_some_and(|v| v.round() as usize == kick::SAMPLE_CLICK) { 0.25 } else { 0.05 };
     let wave = cached_wave(ui, "kick_click", device, &params, samples, span);
     let peak = (0..wave.len()).fold(1e-6f32, |m, i| m.max(wave.sample(i).abs()));
     let normalized: Vec<f32> = (0..wave.len()).map(|i| wave.sample(i) / peak).collect();
@@ -244,17 +244,14 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<
     super::preview::paint_samples(&painter, plot, &wave, &|x| (x - plot.left()) as f64 * per_px, theme::arm());
 }
 
-/// The click types as buttons, with Sample last: it switches to the loaded sample, asking for one if
-/// none is loaded yet.
+/// The click types as buttons. Sample plays the loaded sample, asking for one if none is loaded yet.
 fn click_choice(ui: &mut Ui, track: &mut Track, device: Uid, loaded: bool, session: &mut Session) {
-    let playhead = session.transport.playhead;
-    let sampled = value(track, device, kick::CLICK_SAMPLE, playhead) >= 0.5;
-    let current = value(track, device, kick::CLICK_TYPE, playhead).round() as usize;
-    let mut pick: Option<Option<usize>> = None;
+    let current = value(track, device, kick::CLICK_TYPE, session.transport.playhead).round() as usize;
+    let mut pick = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        for (i, label) in kick::CLICKS.iter().enumerate().map(|(i, l)| (Some(i), *l)).chain([(None, "Sample")]) {
-            let on = if sampled { i.is_none() } else { i == Some(current) };
+        for (i, &label) in kick::CLICKS.iter().enumerate() {
+            let on = i == current;
             let text = RichText::new(label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
             let button = egui::Button::new(text).fill(if on { theme::arm() } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
             if ui.add(button).clicked() && !on {
@@ -263,17 +260,13 @@ fn click_choice(ui: &mut Ui, track: &mut Track, device: Uid, loaded: bool, sessi
         }
     });
     match pick {
-        Some(Some(i)) => {
-            set(track, device, kick::CLICK_TYPE, i as f32);
-            set(track, device, kick::CLICK_SAMPLE, 0.0);
-        }
-        Some(None) => {
-            if !loaded && let Some(path) = pick_sample() {
+        Some(kick::SAMPLE_CLICK) if !loaded => {
+            if let Some(path) = pick_sample() {
                 load_click(track, device, path);
                 session.action_label = Some("Load Click Sample".into());
             }
-            set(track, device, kick::CLICK_SAMPLE, 1.0);
         }
+        Some(i) => set(track, device, kick::CLICK_TYPE, i as f32),
         None => {}
     }
 }
@@ -291,7 +284,7 @@ pub fn load_click(track: &mut Track, device: Uid, path: PathBuf) {
     let mut media = MediaRef::default();
     media.set_path(path);
     d.samples[0] = Some(media);
-    set(track, device, kick::CLICK_SAMPLE, 1.0);
+    set(track, device, kick::CLICK_TYPE, kick::SAMPLE_CLICK as f32);
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
@@ -328,7 +321,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                     click_choice(ui, track, device, click.is_some(), session);
                 });
                 click_preview(ui, track, device, &samples);
-                if value(track, device, kick::CLICK_SAMPLE, session.transport.playhead) >= 0.5 {
+                if value(track, device, kick::CLICK_TYPE, session.transport.playhead).round() as usize == kick::SAMPLE_CLICK {
                     ui.horizontal(|ui| {
                         if ui.small_button("Load…").clicked()
                             && let Some(path) = pick_sample()

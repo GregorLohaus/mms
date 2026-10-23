@@ -278,10 +278,9 @@ pub mod kick {
     pub const TONE: usize = 18;
     pub const VELOCITY: usize = 19;
     pub const OUTPUT: usize = 20;
-    /// Play the loaded sample (sample slot 0) as the click instead of a synthesized one. A separate
-    /// switch rather than a fifth click type keeps saved click types where they were.
-    pub const CLICK_SAMPLE: usize = 21;
-    pub const CLICKS: [&str; 4] = ["Noise", "Impulse", "Tok", "Zap"];
+    pub const CLICKS: [&str; 5] = ["Noise", "Impulse", "Tok", "Zap", "Sample"];
+    /// The click type that plays the loaded sample (sample slot 0).
+    pub const SAMPLE_CLICK: usize = 4;
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
 }
 
@@ -339,17 +338,13 @@ pub mod poly {
     pub const OSC_PARAMS: usize = 14;
     pub const MODES: [&str; 3] = ["Classic", "Wavetable", "Sample"];
     pub const WAVES: [&str; 6] = ["Sine", "Triangle", "Saw", "Square", "Pulse", "Noise"];
-    pub const TABLES: [&str; 6] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM"];
+    pub const TABLES: [&str; 7] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM", "Sample"];
+    /// The wavetable built from the oscillator's sample; the ones before it are built in.
+    pub const SAMPLE_TABLE: usize = 6;
     pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
 
     pub fn osc(index: usize, field: usize) -> usize {
         OSC_BASE + index * OSC_PARAMS + field
-    }
-
-    /// Whether an oscillator's wavetable comes from its sample. These come after every oscillator's
-    /// block so older parameter indices stay put.
-    pub fn table_from_sample(index: usize) -> usize {
-        OSC_BASE + OSC_COUNT * OSC_PARAMS + index
     }
 }
 
@@ -518,7 +513,6 @@ fn kick_params() -> Vec<Param> {
         Param::with_curve("Tone", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
         Param::new("Velocity", 0.0, 100.0, 60.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
-        Param::choice("Click Sample", &["Off", "On"], 0),
     ]
 }
 
@@ -575,9 +569,6 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::with_curve(&n("Root"), 24.0, 96.0, 60.0, "", Curve::Steps));
         params.push(Param::choice(&n("Loop"), &["Off", "On"], 0));
     }
-    for i in 0..poly::OSC_COUNT {
-        params.push(Param::choice(&format!("Osc{} Table From Sample", i + 1), &["Off", "On"], 0));
-    }
     params
 }
 
@@ -588,9 +579,8 @@ mod tests {
     #[test]
     fn polysynth_layout_matches_its_indices() {
         let d = Device::create("Polysynth", crate::model::Uid(1)).unwrap();
-        assert_eq!(d.params.len(), poly::table_from_sample(poly::OSC_COUNT), "the sample-table switches follow every oscillator block");
-        assert_eq!(d.params[poly::table_from_sample(0)].name, "Osc1 Table From Sample");
-        assert_eq!(d.params[poly::table_from_sample(2)].name, "Osc3 Table From Sample");
+        assert_eq!(d.params.len(), poly::osc(poly::OSC_COUNT, 0), "the oscillator blocks come last");
+        assert_eq!(d.params[poly::osc(2, poly::TABLE)].format(poly::SAMPLE_TABLE as f32 / 6.0), "Sample");
         assert_eq!(d.params[poly::CUTOFF].name, "Cutoff");
         assert_eq!(d.params[poly::RELEASE].name, "Release");
         assert_eq!(d.params[poly::osc(1, poly::LOOP)].name, "Osc2 Loop");

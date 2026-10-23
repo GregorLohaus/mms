@@ -919,18 +919,10 @@ impl App {
                 }
                 let name = args.get(3).ok_or("missing table")?.to_lowercase();
                 let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
-                let index = crate::model::poly::TABLES.iter().position(|n| n.to_lowercase() == name);
-                if index.is_none() && name != "sample" {
-                    return Err(format!("expected sample or one of {}", crate::model::poly::TABLES.join(", ")));
-                }
-                let mut set = |param: usize, v: f32| {
-                    let p = &mut device.params[param];
+                let index = crate::model::poly::TABLES.iter().position(|n| n.to_lowercase() == name).ok_or_else(|| format!("expected one of {}", crate::model::poly::TABLES.join(", ")))?;
+                for (param, v) in [(crate::model::poly::MODE, 1.0), (crate::model::poly::TABLE, index as f32)] {
+                    let p = &mut device.params[crate::model::poly::osc(osc, param)];
                     p.value = p.normalize(v);
-                };
-                set(crate::model::poly::osc(osc, crate::model::poly::MODE), 1.0);
-                set(crate::model::poly::table_from_sample(osc), if index.is_none() { 1.0 } else { 0.0 });
-                if let Some(i) = index {
-                    set(crate::model::poly::osc(osc, crate::model::poly::TABLE), i as f32);
                 }
                 self.session.action_label = Some("Wavetable".into());
                 ok("")
@@ -957,7 +949,8 @@ impl App {
                 media.set_path(path);
                 *slot = Some(media);
                 let mode = crate::model::poly::osc(osc, crate::model::poly::MODE);
-                let wavetable = device.params[mode].denormalize(device.params[mode].value).round() == 1.0 && device.params[crate::model::poly::table_from_sample(osc)].value >= 0.5;
+                let table = &device.params[crate::model::poly::osc(osc, crate::model::poly::TABLE)];
+                let wavetable = device.params[mode].denormalize(device.params[mode].value).round() == 1.0 && table.denormalize(table.value).round() as usize == crate::model::poly::SAMPLE_TABLE;
                 for (param, v) in [(mode, if wavetable { 1.0 } else { 2.0 }), (crate::model::poly::osc(osc, crate::model::poly::ON), 1.0)] {
                     let p = &mut device.params[param];
                     p.value = p.normalize(v);

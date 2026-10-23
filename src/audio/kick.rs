@@ -30,7 +30,6 @@ struct Settings {
     tone: f32,
     velocity: f32,
     output: f32,
-    click_sample: bool,
 }
 
 impl Settings {
@@ -58,7 +57,6 @@ impl Settings {
             tone: p(kick::TONE, 20000.0),
             velocity: p(kick::VELOCITY, 60.0) / 100.0,
             output: 10f32.powf(p(kick::OUTPUT, 0.0) / 20.0),
-            click_sample: p(kick::CLICK_SAMPLE, 0.0) >= 0.5,
         }
     }
 }
@@ -167,7 +165,7 @@ impl Instrument for KickSynth {
 
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
-        let sample = samples.first().and_then(|b| b.as_ref()).filter(|_| s.click_sample);
+        let sample = samples.first().and_then(|b| b.as_ref()).filter(|_| s.click == kick::SAMPLE_CLICK);
         let sample_end = sample.map_or(0.0, |b| b.duration() as f32).min(s.click_decay * 10.0);
         let sample_lp = 1.0 - (-TAU * s.click_tone.min(ctx.sample_rate * 0.49) / ctx.sample_rate).exp();
         let sr = ctx.sample_rate;
@@ -224,6 +222,7 @@ impl Instrument for KickSynth {
                         v.click_phase = (v.click_phase + s.click_tone * 0.5 * dt).fract();
                         (TAU * v.click_phase).sin() * env * env
                     }
+                    (None, kick::SAMPLE_CLICK) => 0.0,
                     _ => {
                         let f = 80.0 + s.click_tone * 2.0 * env * env;
                         v.click_phase = (v.click_phase + f * dt).fract();
@@ -344,11 +343,11 @@ mod tests {
             preview(&values(&edits), &sample, 0.05, rate)
         };
         let off = click_only(&[]);
-        let on = click_only(&[(kick::CLICK_SAMPLE, 1.0)]);
-        assert!(on.iter().zip(&off).any(|(a, b)| (a - b).abs() > 0.05), "switching on the sample changes the click");
+        let on = click_only(&[(kick::CLICK_TYPE, kick::SAMPLE_CLICK as f32)]);
+        assert!(on.iter().zip(&off).any(|(a, b)| (a - b).abs() > 0.05), "switching to the sample changes the click");
         assert!(on[100] > 0.2 && on[400] < -0.2, "the click follows the sample's shape: {} {}", on[100], on[400]);
         assert!(on[2000].abs() < 1e-3, "and stops when the sample ends");
-        let unloaded = preview(&values(&[(kick::SUB_LEVEL, 0.0), (kick::CLICK_LEVEL, 100.0), (kick::DRIVE, 0.0), (kick::CLICK_SAMPLE, 1.0)]), &[], 0.02, rate);
-        assert!(unloaded.iter().any(|v| v.abs() > 0.05), "without a sample loaded the synthesized click still plays");
+        let unloaded = preview(&values(&[(kick::SUB_LEVEL, 0.0), (kick::CLICK_LEVEL, 100.0), (kick::DRIVE, 0.0), (kick::CLICK_TYPE, kick::SAMPLE_CLICK as f32)]), &[], 0.02, rate);
+        assert!(unloaded.iter().all(|v| v.abs() < 1e-6), "without a sample loaded there is no click");
     }
 }

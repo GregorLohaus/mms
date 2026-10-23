@@ -29,8 +29,8 @@ pub(super) fn choice(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, 
     let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return false };
     let current = param.denormalize(param.value).round() as usize;
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
         for (i, label) in labels.iter().enumerate() {
             let on = current == i;
             let text = RichText::new(*label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
@@ -161,7 +161,7 @@ fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf) {
     media.set_path(path);
     d.samples[osc] = Some(media);
     let mode = poly::osc(osc, poly::MODE);
-    let from_sample = d.params.get(poly::table_from_sample(osc)).is_some_and(|p| p.value >= 0.5);
+    let from_sample = d.params.get(poly::osc(osc, poly::TABLE)).is_some_and(|p| p.denormalize(p.value).round() as usize == poly::SAMPLE_TABLE);
     let wavetable = d.params.get(mode).is_some_and(|p| p.denormalize(p.value).round() == 1.0);
     if let Some(p) = d.params.get_mut(mode)
         && !(wavetable && from_sample)
@@ -194,19 +194,16 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let shade = if on { color } else { color.gamma_multiply(0.35) };
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(osc).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
-        let from_sample = value(track, device, poly::table_from_sample(osc), playhead) >= 0.5;
+        let from_sample = v(track, poly::TABLE).round() as usize == poly::SAMPLE_TABLE;
         match mode {
             2 => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade),
             1 => {
-                let table = match (&buffer, from_sample) {
-                    (Some(b), true) => Some(crate::audio::synth::ensure_sample_table(b)),
-                    (None, true) => None,
-                    (_, false) => None,
-                };
-                let frames = match &table {
-                    Some(t) => crate::audio::synth::table_frames(t, t.frames(), 128),
-                    None if from_sample => Vec::new(),
-                    None => crate::audio::synth::table_frames(&crate::audio::synth::tables().tables[(v(track, poly::TABLE).round() as usize).min(5)], 16, 128),
+                let frames = match buffer.as_ref().filter(|_| from_sample) {
+                    Some(b) => {
+                        let t = crate::audio::synth::ensure_sample_table(b);
+                        crate::audio::synth::table_frames(&t, t.frames(), 128)
+                    }
+                    None => crate::audio::synth::tables().tables.get(v(track, poly::TABLE).round() as usize).map_or_else(Vec::new, |t| crate::audio::synth::table_frames(t, 16, 128)),
                 };
                 if frames.is_empty() {
                     painter.text(rect.center(), Align2::CENTER_CENTER, "Drop a sample here or load one to build a wavetable", FontId::proportional(11.0), theme::text_dim());
@@ -222,31 +219,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
                 choice(ui, track, device, poly::osc(osc, poly::WAVE), &poly::WAVES, color);
             }
             1 => {
-                let mut pick: Option<Option<usize>> = None;
-                let table = v(track, poly::TABLE).round() as usize;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                    for (i, label) in poly::TABLES.iter().enumerate().map(|(i, l)| (Some(i), *l)).chain([(None, "Sample")]) {
-                        let on = if from_sample { i.is_none() } else { i == Some(table) };
-                        let text = RichText::new(label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
-                        let button = egui::Button::new(text).fill(if on { color } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
-                        if ui.add(button).on_hover_text(if i.is_none() { "Build the wavetable from this oscillator's sample" } else { "" }).clicked() && !on {
-                            pick = Some(i);
-                        }
-                    }
-                });
-                if let Some(pick) = pick
-                    && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
-                {
-                    if let Some(i) = pick
-                        && let Some(p) = d.params.get_mut(poly::osc(osc, poly::TABLE))
-                    {
-                        p.value = p.normalize(i as f32);
-                    }
-                    if let Some(p) = d.params.get_mut(poly::table_from_sample(osc)) {
-                        p.value = if pick.is_none() { 1.0 } else { 0.0 };
-                    }
-                }
+                choice(ui, track, device, poly::osc(osc, poly::TABLE), &poly::TABLES, color);
                 if from_sample {
                     ui.horizontal(|ui| {
                         if ui.small_button("Load…").clicked()

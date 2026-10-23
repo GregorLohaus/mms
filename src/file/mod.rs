@@ -418,8 +418,6 @@ fn read_scale(el: &Element) -> Result<Option<crate::model::Scale>, String> {
 
 fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     let mut s = Settings::default();
-    // Projects saved before the app's own settings moved to its configuration also hold browser
-    // folders, preview, import and export settings here; those are left unread.
     let Some(el) = el else { return Ok(s) };
     s.metronome = el.parse_or("metronome", s.metronome)?;
     s.comping = el.parse_or("comping", s.comping)?;

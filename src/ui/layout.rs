@@ -253,13 +253,6 @@ impl Layout {
     }
 }
 
-/// What `layouts.toml` held before layouts got a file each.
-#[derive(Deserialize)]
-struct OldFile {
-    current: usize,
-    layouts: Vec<Layout>,
-}
-
 pub struct Layouts {
     pub list: Vec<Layout>,
     pub current: usize,
@@ -313,15 +306,6 @@ fn write_files(dir: &Path, list: &[Layout], current: usize, config: &mut toml::T
     }
     config.insert("layout".into(), toml::Value::String(list[current.min(list.len() - 1)].name.clone()));
     config.insert("layouts".into(), toml::Value::Array(list.iter().map(|l| toml::Value::String(l.name.clone())).collect()));
-}
-
-/// Moves the layouts of an old `layouts.toml` into their own files under `dir`.
-pub fn migrate(text: &str, dir: &Path, config: &mut toml::Table) {
-    if let Ok(old) = toml::from_str::<OldFile>(text)
-        && !old.layouts.is_empty()
-    {
-        write_files(&dir.join("layouts"), &old.layouts, old.current, config);
-    }
 }
 
 /// The layouts in `dir`, in the order `config` names them, and which of them it says is in use.

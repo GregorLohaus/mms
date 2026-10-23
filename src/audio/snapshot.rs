@@ -348,11 +348,10 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                     if d.name == "Polysynth" && d.plugin.is_none() {
                         // Wavetables made from samples are built here, before the audio thread needs them.
                         for (o, buffer) in samples.iter().enumerate() {
-                            let on = |field: usize| d.params.get(field).is_some_and(|p| p.denormalize(p.value) >= 0.5);
-                            let wavetable = d.params.get(crate::model::poly::osc(o, crate::model::poly::MODE)).is_some_and(|p| p.denormalize(p.value).round() == 1.0);
+                            let real = |field: usize| d.params.get(crate::model::poly::osc(o, field)).map_or(0.0, |p| p.denormalize(p.value).round());
                             if let Some(buffer) = buffer
-                                && wavetable
-                                && on(crate::model::poly::table_from_sample(o))
+                                && real(crate::model::poly::MODE) == 1.0
+                                && real(crate::model::poly::TABLE) == crate::model::poly::SAMPLE_TABLE as f32
                             {
                                 crate::audio::synth::ensure_sample_table(buffer);
                             }

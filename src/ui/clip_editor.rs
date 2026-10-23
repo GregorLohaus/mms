@@ -527,7 +527,7 @@ impl ClipEditor {
                 if r.right() < canvas.left() || r.left() > canvas.right() {
                     continue;
                 }
-                painter.rect_filled(r, 2.0, color.gamma_multiply(0.3));
+                painter.rect_filled(r, 0.0, color.gamma_multiply(0.3));
                 let len = piece.end - piece.start;
                 for n in m.notes.iter().filter(|n| n.start >= piece.content && n.start < piece.content + len) {
                     let x0 = axis.x(piece.start + n.start - piece.content);
@@ -698,13 +698,13 @@ impl ClipEditor {
         for (color, n) in &others {
             let r = self.roll.note_rect(grid, n);
             if r.intersects(grid) {
-                painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
             }
         }
         for (color, n) in &ghosts {
             let r = self.roll.note_rect(grid, n);
             if r.intersects(grid) {
-                painter.rect_filled(r, 2.0, color.gamma_multiply(0.28));
+                painter.rect_filled(r, 0.0, color.gamma_multiply(0.28));
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
@@ -807,9 +807,9 @@ impl ClipEditor {
             }
             for s in sources.iter().filter(|s| s.track == *track) {
                 let r = Rect::from_x_y_ranges(self.roll.axis.x(s.start)..=self.roll.axis.x(s.end), row.y_range());
-                painter.rect_filled(r, 1.0, s.color.gamma_multiply(if chosen { 1.0 } else { 0.6 }));
+                painter.rect_filled(r, 0.0, s.color.gamma_multiply(if chosen { 1.0 } else { 0.6 }));
                 if chosen {
-                    painter.rect_stroke(r, 1.0, Stroke::new(1.0_f32, theme::select()), egui::StrokeKind::Inside);
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::select()), egui::StrokeKind::Inside);
                 }
                 if row_h >= 11.0 {
                     painter.with_clip_rect(r.intersect(strip)).text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, &s.name, FontId::proportional(9.5), theme::contrast_text(s.color));

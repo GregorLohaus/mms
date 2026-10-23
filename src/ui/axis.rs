@@ -138,7 +138,7 @@ pub fn draw_ruler(
         } else {
             theme::loop_range()
         };
-        painter.rect_filled(r, 1.0, color);
+        painter.rect_filled(r, 0.0, color);
     }
     let (start, _) = axis.visible(rect);
     let label_every = bar_every(axis, bars.beats_per_bar(start), 48.0);
@@ -355,12 +355,12 @@ pub fn loop_bar(
     if let Some((a, b)) = *region {
         let painter = ui.painter_at(ruler);
         let band = Rect::from_x_y_ranges(axis.x(a)..=axis.x(b), ruler.bottom() - 7.0..=ruler.bottom() - 1.0);
-        painter.rect_filled(band, 1.0, theme::clip_loop().gamma_multiply(0.75));
+        painter.rect_filled(band, 0.0, theme::clip_loop().gamma_multiply(0.75));
         for (x, dir) in [(band.left(), 1.0), (band.right(), -1.0)] {
             painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())], Stroke::new(1.5_f32, theme::clip_loop()));
             painter.line_segment([pos2(x, ruler.top() + 3.0), pos2(x + 4.0 * dir, ruler.top() + 3.0)], Stroke::new(1.5_f32, theme::clip_loop()));
         }
-        painter.rect_stroke(band, 1.0, Stroke::new(1.0_f32, theme::clip_loop()), StrokeKind::Inside);
+        painter.rect_stroke(band, 0.0, Stroke::new(1.0_f32, theme::clip_loop()), StrokeKind::Inside);
     }
     response.on_hover_text("Clip loop · drag to draw · drag ends or middle to adjust · double-click to remove");
     *region != before

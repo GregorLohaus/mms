@@ -286,9 +286,9 @@ impl AudioEditor {
             }
             ui.add_space(4.0);
             widgets::section_label(ui, "Stretch");
-            ui.horizontal_wrapped(|ui| {
+            widgets::segments(ui, |ui| {
                 for mode in StretchMode::ALL {
-                    if ui.selectable_label(m.stretch == mode, mode.label()).clicked() && m.stretch != mode {
+                    if widgets::segment(ui, m.stretch == mode, mode.label()).clicked() && m.stretch != mode {
                         m.stretch = mode;
                         if mode != StretchMode::Off {
                             m.ensure_markers(offset + length, spb);
@@ -300,14 +300,14 @@ impl AudioEditor {
             if video {
                 ui.add_space(4.0);
                 widgets::section_label(ui, "Picture");
-                ui.horizontal(|ui| {
+                widgets::segments(ui, |ui| {
                     for mode in PictureMode::ALL {
                         let hint = match mode {
                             PictureMode::Hold => "Show the nearest frame",
                             PictureMode::Blend => "Cross-fade neighbouring frames",
                             PictureMode::Flow => "Optical-flow interpolation (rendered in the background)",
                         };
-                        if ui.selectable_label(m.picture == mode, mode.label()).on_hover_text(hint).clicked() && m.picture != mode {
+                        if widgets::segment(ui, m.picture == mode, mode.label()).on_hover_text(hint).clicked() && m.picture != mode {
                             m.picture = mode;
                             label = Some("Picture Mode");
                         }
@@ -329,9 +329,12 @@ impl AudioEditor {
             }
             ui.add_space(4.0);
             widgets::section_label(ui, "Groove");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.groove, Groove::Beats, "Beats").on_hover_text("Track the beat (kick-weighted) and warp it onto the grid");
-                ui.selectable_value(&mut self.groove, Groove::Hits, "Hits").on_hover_text("Detect individual hits and quantize them to the grid");
+            widgets::segments(ui, |ui| {
+                for (groove, label, tip) in [(Groove::Beats, "Beats", "Track the beat (kick-weighted) and warp it onto the grid"), (Groove::Hits, "Hits", "Detect individual hits and quantize them to the grid")] {
+                    if widgets::segment(ui, self.groove == groove, label).on_hover_text(tip).clicked() {
+                        self.groove = groove;
+                    }
+                }
             });
             let grid_size = match session.snap {
                 Snap::Grid(g) => g,
@@ -350,9 +353,13 @@ impl AudioEditor {
                     ui.label(RichText::new(detected).size(11.0).color(theme::text_dim()));
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Tempo").color(theme::text_dim()));
-                        for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
-                            ui.selectable_value(&mut self.tempo_factor, factor, text).on_hover_text("Fix half- or double-time detection");
-                        }
+                        widgets::segments(ui, |ui| {
+                            for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
+                                if widgets::segment(ui, self.tempo_factor == factor, text).on_hover_text("Fix half- or double-time detection").clicked() {
+                                    self.tempo_factor = factor;
+                                }
+                            }
+                        });
                     });
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Downbeat").color(theme::text_dim()));
@@ -808,9 +815,9 @@ impl AudioEditor {
                 if x1 > x0 {
                     let moving = self.moving.is_some_and(|(c, _)| c == item.id);
                     let bar = Rect::from_x_y_ranges(x0..=x1, header.top() + 1.0..=header.bottom() - 1.0);
-                    painter.rect_filled(bar, 2.0, if moving || focused { item.color } else { item.color.gamma_multiply(0.8) });
+                    painter.rect_filled(bar, 0.0, if moving || focused { item.color } else { item.color.gamma_multiply(0.8) });
                     if focused {
-                        painter.rect_stroke(bar, 2.0, Stroke::new(1.0_f32, theme::select()), egui::StrokeKind::Inside);
+                        painter.rect_stroke(bar, 0.0, Stroke::new(1.0_f32, theme::select()), egui::StrokeKind::Inside);
                     }
                     painter.with_clip_rect(bar).text(pos2(bar.left() + 4.0, bar.top() + 7.0), Align2::LEFT_CENTER, &item.name, FontId::proportional(9.5), theme::contrast_text(item.color));
                 }
@@ -907,7 +914,7 @@ impl AudioEditor {
                     let x = local.x(cut.at);
                     let active = self.cut_drag.is_some_and(|(c, at, _)| c == item.id && (at - cut.at).abs() < 1e-6);
                     let r = Rect::from_center_size(pos2(x, handles.center().y), vec2(5.0, handles.height() - 4.0));
-                    inside.rect_filled(r, 1.0, if active { theme::select() } else { ink });
+                    inside.rect_filled(r, 0.0, if active { theme::select() } else { ink });
                 }
                 if m.warped() {
                     for w in m.markers.iter().filter(|w| within(s, w.beat)) {

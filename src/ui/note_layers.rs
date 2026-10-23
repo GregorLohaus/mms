@@ -212,9 +212,9 @@ fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session:
         }
         LayerKind::Arpeggiate => {
             grid_menu(ui, "Rate", &mut layer.grid, session);
-            ui.horizontal_wrapped(|ui| {
+            super::widgets::segments(ui, |ui| {
                 for d in Direction::ALL {
-                    if ui.selectable_label(s.direction == d, d.label()).clicked() && s.direction != d {
+                    if super::widgets::segment(ui, s.direction == d, d.label()).clicked() && s.direction != d {
                         s.direction = d;
                         session.action_label = Some("Layer Settings".into());
                     }
@@ -274,7 +274,7 @@ pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_ro
         if !r.intersects(grid) {
             continue;
         }
-        painter.rect_filled(r, 2.0, color.gamma_multiply(0.45));
-        painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
+        painter.rect_filled(r, 0.0, color.gamma_multiply(0.45));
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
     }
 }

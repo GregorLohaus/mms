@@ -97,7 +97,7 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     }
     let painter = ui.painter_at(rect);
     let track = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 12.0));
-    painter.rect_filled(track, 2.0, theme::panel_dark());
+    painter.rect_filled(track, 0.0, theme::panel_dark());
     let shown = automated.unwrap_or(param.value);
     let y = track.bottom() - shown * track.height();
     painter.rect_filled(
@@ -111,7 +111,7 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
         Stroke::new(1.0_f32, theme::text_dim()),
     );
     let handle = Rect::from_center_size(pos2(rect.center().x, y), vec2(22.0, 10.0));
-    painter.rect_filled(handle, 2.0, theme::text());
+    painter.rect_filled(handle, 0.0, theme::text());
     painter.line_segment(
         [handle.left_center(), handle.right_center()],
         Stroke::new(1.0_f32, theme::panel_dark()),
@@ -127,7 +127,7 @@ pub fn meter_level(peak: f32) -> f32 {
 }
 
 pub fn paint_meter(painter: &egui::Painter, rect: Rect, peak: [f32; 2]) {
-    painter.rect_filled(rect, 1.0, theme::panel_dark());
+    painter.rect_filled(rect, 0.0, theme::panel_dark());
     let gap = 1.0;
     let w = (rect.width() - gap) / 2.0;
     for (ch, level) in peak.iter().enumerate() {
@@ -165,7 +165,7 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
         theme::panel_dark()
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, fill);
+    painter.rect_filled(rect, 0.0, fill);
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -180,17 +180,19 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
     response
 }
 
-/// A button in a bar (a tab, a tool, a transport control): the bar's full height, square, with a
-/// thin line on its right dividing it from the next, like the lines between panels. Tinted when
-/// hovered; when selected, tinted with an accent line along its foot. Runs of them go in `bar`.
-pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
-    let galley = text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
-    let size = vec2(galley.size().x + 20.0, ui.available_height().max(galley.size().y + 8.0));
+/// How tall a row of `segment`s is.
+const SEGMENT_H: f32 = 20.0;
+
+/// A flat button `height` tall: square, a thin line on its right dividing it from the next, tinted
+/// when hovered, and when selected tinted with a line of `accent` along its foot.
+fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, height: f32, accent: Color32) -> Response {
+    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let size = vec2(galley.size().x + 20.0, height.max(galley.size().y + 4.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, 0.0, theme::selection());
-        painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, theme::accent());
+        painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, accent);
     } else if response.hovered() && ui.is_enabled() {
         painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
     }
@@ -200,26 +202,48 @@ pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>
         (true, false) => theme::text_dim(),
     };
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-    bar_divider(ui, rect.right() - 0.5);
+    painter.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
     response
 }
 
-/// A thin full-height line in a bar, at `x`.
-fn bar_divider(ui: &Ui, x: f32) {
-    let rect = ui.max_rect();
-    ui.painter().vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+/// A button in a bar (a tab, a tool, a transport control): the bar's full height. Runs of them go
+/// in `bar`.
+pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+    let height = ui.available_height();
+    flat_button(ui, selected, text.into(), height, theme::accent())
 }
 
-/// Runs `add` with no space between its widgets, for a run of bar buttons, after a divider that
-/// opens the run.
+/// Runs `add` with no space between its widgets, for a run of bar buttons, after a full-height line
+/// that opens the run.
 pub fn bar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let x = ui.cursor().left() - 0.5;
-        bar_divider(ui, x);
+        ui.painter().vline(x, ui.max_rect().y_range(), Stroke::new(1.0_f32, theme::separator()));
         add(ui)
     })
     .inner
+}
+
+/// One of a row of choices, or a switch on its own: a bar button at a row's height.
+pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+    flat_button(ui, selected, text.into(), SEGMENT_H, theme::accent())
+}
+
+/// A `segment` whose selection is marked in `accent`, for editors with colours of their own.
+pub fn segment_in(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>, accent: Color32) -> Response {
+    flat_button(ui, selected, text.into(), SEGMENT_H, accent)
+}
+
+/// Lays out a row of segments with no space between, wrapping when it runs out of width, in a thin
+/// frame.
+pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        add(ui)
+    });
+    ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    row.inner
 }
 
 /// A small cross that closes or removes something: two thin strokes, no frame, brighter when hovered.
@@ -278,7 +302,7 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
     let painter = ui.painter_at(rect.expand(1.0));
     let led_h = 4.0;
     let bars = Rect::from_min_max(pos2(rect.left(), rect.top() + led_h + 2.0), rect.max);
-    painter.rect_filled(bars, 1.0, theme::separator());
+    painter.rect_filled(bars, 0.0, theme::separator());
     let gap = 1.0;
     let w = (bars.width() - gap) / 2.0;
     let y_of = |level: f32| bars.bottom() - meter_level(level) * bars.height();
@@ -297,7 +321,7 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
             painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5_f32, if hold.level[ch] >= 1.0 { theme::arm() } else { theme::text() }));
         }
         let led = Rect::from_min_size(pos2(x, rect.top()), vec2(w, led_h));
-        painter.rect_filled(led, 1.0, if hold.clip[ch] { theme::arm() } else { theme::panel() });
+        painter.rect_filled(led, 0.0, if hold.clip[ch] { theme::arm() } else { theme::panel() });
     }
     for mark in [0.0f32, -6.0, -12.0, -24.0, -48.0] {
         let y = y_of(10f32.powf(mark / 20.0)).round() + 0.5;
@@ -331,7 +355,7 @@ pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32
 
 pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDeque<[f32; 2]>) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, theme::separator());
+    painter.rect_filled(rect, 0.0, theme::separator());
     let field = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 14.0));
     let c = field.center();
     let half = field.width().min(field.height()) * 0.5 - 4.0;
@@ -353,7 +377,7 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
         painter.rect_filled(Rect::from_center_size(p, vec2(1.5, 1.5)), 0.0, dot);
     }
     let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
-    painter.rect_filled(bar, 2.0, theme::panel());
+    painter.rect_filled(bar, 0.0, theme::panel());
     painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0_f32, theme::text_dim()));
     painter.text(pos2(rect.left() + 3.0, bar.center().y), Align2::LEFT_CENTER, "−", FontId::proportional(10.0), theme::text_dim());
     painter.text(pos2(rect.right() - 3.0, bar.center().y), Align2::RIGHT_CENTER, "+", FontId::proportional(10.0), theme::text_dim());

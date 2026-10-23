@@ -108,10 +108,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 ui.label(track.automation.len().to_string());
                 ui.end_row();
             });
-            ui.horizontal(|ui| {
-                ui.toggle_value(&mut track.mute, "Mute");
-                ui.toggle_value(&mut track.solo, "Solo");
-                ui.toggle_value(&mut track.arm, "Arm");
+            widgets::segments(ui, |ui| {
+                for (on, label) in [(&mut track.mute, "Mute"), (&mut track.solo, "Solo"), (&mut track.arm, "Arm")] {
+                    if widgets::segment(ui, *on, label).clicked() {
+                        *on = !*on;
+                    }
+                }
             });
             ui.add_space(10.0);
         }

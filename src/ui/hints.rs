@@ -95,7 +95,7 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
         (theme::header(), theme::border(), theme::text().gamma_multiply(0.9))
     };
     let painter = ui.painter();
-    painter.rect(rect, 3.0, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    painter.rect(rect, 0.0, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
     painter.galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, ink);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

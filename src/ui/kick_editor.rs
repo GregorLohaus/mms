@@ -248,13 +248,10 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<
 fn click_choice(ui: &mut Ui, track: &mut Track, device: Uid, loaded: bool, session: &mut Session) {
     let current = value(track, device, kick::CLICK_TYPE, session.transport.playhead).round() as usize;
     let mut pick = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    super::widgets::segments(ui, |ui| {
         for (i, &label) in kick::CLICKS.iter().enumerate() {
             let on = i == current;
-            let text = RichText::new(label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
-            let button = egui::Button::new(text).fill(if on { theme::arm() } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
-            if ui.add(button).clicked() && !on {
+            if super::widgets::segment_in(ui, on, RichText::new(label).size(10.5), theme::arm()).clicked() && !on {
                 pick = Some(i);
             }
         }

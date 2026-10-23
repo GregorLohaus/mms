@@ -227,7 +227,7 @@ fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
     let galley = painter.layout(text.to_string(), FontId::proportional(11.0), theme::arm(), canvas.width() - 24.0);
     let size = galley.size();
     let at = pos2(canvas.center().x - size.x * 0.5, canvas.bottom() - size.y - 12.0);
-    painter.rect_filled(Rect::from_min_size(at - vec2(6.0, 4.0), size + vec2(12.0, 8.0)), 4.0, Color32::from_black_alpha(190));
+    painter.rect_filled(Rect::from_min_size(at - vec2(6.0, 4.0), size + vec2(12.0, 8.0)), 0.0, Color32::from_black_alpha(190));
     painter.galley(at, galley, theme::arm());
 }
 
@@ -467,7 +467,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     });
     let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::click_and_drag());
     let painter = ui.painter_at(bar);
-    painter.rect_filled(bar, 3.0, theme::panel_dark());
+    painter.rect_filled(bar, 0.0, theme::panel_dark());
     if duration > 0.0 {
         let frac = (now / duration).clamp(0.0, 1.0) as f32;
         painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, theme::accent().gamma_multiply(0.6));

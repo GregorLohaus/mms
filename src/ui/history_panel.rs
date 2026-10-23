@@ -79,9 +79,9 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                 let painter = ui.painter_at(rect);
                 if row == cursor {
-                    painter.rect_filled(rect, 2.0, theme::accent().gamma_multiply(0.18));
+                    painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.18));
                 } else if response.hovered() {
-                    painter.rect_filled(rect, 2.0, theme::row_selected());
+                    painter.rect_filled(rect, 0.0, theme::row_selected());
                 }
                 let mid = rect.center().y;
                 for child in 1..count {

@@ -38,11 +38,14 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                 ui.end_row();
 
                 ui.label(RichText::new("Range").color(theme::text_dim()));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut s.render_loop, false, "Song")
-                        .on_hover_text(format!("1.1.1 – {} ({})", bars.format_position(end).trim(), axis::format_time(end * spb)));
-                    ui.selectable_value(&mut s.render_loop, true, "Loop")
-                        .on_hover_text(format!("{} – {}", bars.format_position(loop_a).trim(), bars.format_position(loop_b).trim()));
+                super::widgets::segments(ui, |ui| {
+                    let song = format!("1.1.1 – {} ({})", bars.format_position(end).trim(), axis::format_time(end * spb));
+                    let looped = format!("{} – {}", bars.format_position(loop_a).trim(), bars.format_position(loop_b).trim());
+                    for (value, label, tip) in [(false, "Song", song), (true, "Loop", looped)] {
+                        if super::widgets::segment(ui, s.render_loop == value, label).on_hover_text(tip).clicked() {
+                            s.render_loop = value;
+                        }
+                    }
                 });
                 ui.end_row();
 

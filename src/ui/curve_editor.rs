@@ -22,11 +22,10 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
     let mut state: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut changed = false;
     if extra.curves.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        super::widgets::segments(ui, |ui| {
             for (i, c) in extra.curves.iter().enumerate() {
                 let colour = Color32::from_rgb(c.colour[0], c.colour[1], c.colour[2]);
-                if ui.selectable_label(state.active == i, RichText::new(&c.label).size(10.0).color(colour)).clicked() {
+                if super::widgets::segment_in(ui, state.active == i, RichText::new(&c.label).size(10.0), colour).clicked() {
                     state.active = i;
                 }
             }
@@ -36,7 +35,7 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 110.0), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::bg());
+    painter.rect_filled(rect, 0.0, theme::bg());
     let plot = rect.shrink(6.0);
     let (x0, x1, y0, y1) = bounds(extra);
     let to_screen = |x: f64, y: f64| pos2(plot.left() + ((x - x0) / (x1 - x0)) as f32 * plot.width(), plot.bottom() - ((y - y0) / (y1 - y0)) as f32 * plot.height());

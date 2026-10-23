@@ -42,11 +42,13 @@ fn appearance(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Waveforms").color(theme::text_dim()));
         let now = theme::wave_colors();
-        for colors in theme::WaveColors::ALL {
-            if ui.selectable_label(now == colors, colors.label()).clicked() && now != colors {
-                theme::set_wave_colors(colors);
+        widgets::segments(ui, |ui| {
+            for colors in theme::WaveColors::ALL {
+                if widgets::segment(ui, now == colors, colors.label()).clicked() && now != colors {
+                    theme::set_wave_colors(colors);
+                }
             }
-        }
+        });
     });
 }
 
@@ -117,9 +119,13 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             widgets::section_label(ui, "Export");
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Audio clips as").color(theme::text_dim()));
-                for format in AudioExport::ALL {
-                    ui.selectable_value(&mut settings.audio_export, format, format.key().to_uppercase());
-                }
+                widgets::segments(ui, |ui| {
+                    for format in AudioExport::ALL {
+                        if widgets::segment(ui, settings.audio_export == format, format.key().to_uppercase()).clicked() {
+                            settings.audio_export = format;
+                        }
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Video quality (CRF)").color(theme::text_dim()));

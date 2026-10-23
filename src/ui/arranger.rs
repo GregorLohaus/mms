@@ -321,7 +321,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         pos2(x + 1.0, content.top() + 3.0),
                         pos2((x + frame_w - 1.0).min(content.right()), content.bottom() - 3.0),
                     );
-                    painter.rect_filled(f, 1.0, if alt { body.gamma_multiply(0.8) } else { body.gamma_multiply(1.3) });
+                    painter.rect_filled(f, 0.0, if alt { body.gamma_multiply(0.8) } else { body.gamma_multiply(1.3) });
                     alt = !alt;
                     x += frame_w;
                 }
@@ -635,7 +635,7 @@ impl Arranger {
                         continue;
                     }
                     let bar = Rect::from_min_max(pos2(x0, y + 0.5), pos2(x1.max(x0 + 1.0), y + lane - 0.5));
-                    painter.rect_filled(bar, 1.0, c.tint(t.color).gamma_multiply(0.75));
+                    painter.rect_filled(bar, 0.0, c.tint(t.color).gamma_multiply(0.75));
                 }
             }
         }
@@ -860,7 +860,7 @@ impl Arranger {
                 pos2(self.axis.x(beat), target.top() + 2.0),
                 pos2(self.axis.x(beat + project.beats_per_bar as f64), target.bottom() - 2.0),
             );
-            painter.rect_stroke(ghost, 3.0, Stroke::new(1.5_f32, theme::accent()), StrokeKind::Inside);
+            painter.rect_stroke(ghost, 0.0, Stroke::new(1.5_f32, theme::accent()), StrokeKind::Inside);
             if row.is_none() {
                 painter.text(target.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::accent());
             }
@@ -1507,8 +1507,8 @@ impl Arranger {
             let painter = ui.painter_at(area);
             match target.highlight {
                 Some(r) => {
-                    painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, theme::accent()), StrokeKind::Inside);
-                    painter.rect_filled(r, 2.0, theme::accent().gamma_multiply(0.08));
+                    painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, theme::accent()), StrokeKind::Inside);
+                    painter.rect_filled(r, 0.0, theme::accent().gamma_multiply(0.08));
                 }
                 None => {
                     let indent = target.parent.and_then(|p| project.track_index(p)).map_or(0.0, |i| (project.depth(i) + 1) as f32 * INDENT);

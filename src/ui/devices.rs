@@ -148,7 +148,7 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::bg());
+    painter.rect_filled(rect, 0.0, theme::bg());
     painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::grid_beat()));
     let points: Vec<egui::Pos2> = (0..=64)
         .map(|i| {
@@ -215,7 +215,7 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), sense);
     let shown = automated.unwrap_or(param.value);
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, theme::panel());
+    painter.rect_filled(rect, 0.0, theme::panel());
     match options {
         2 => {
             painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
@@ -225,7 +225,7 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
             }
             let on = shown >= 0.5;
             let pill = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 12.0));
-            painter.rect_filled(pill, 6.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
+            painter.rect_filled(pill, 0.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
             let knob = if on { pill.right() - 6.0 } else { pill.left() + 6.0 };
             painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::text() } else { theme::text_dim() });
             painter.text(pos2(pill.left() - 6.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::text_dim());
@@ -308,9 +308,12 @@ fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, se
     let mut show_inactive: bool = ui.data(|d| d.get_temp(inactive_id)).unwrap_or(false);
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search parameters").desired_width(ui.available_width() - if disabled.is_empty() { 0.0 } else { 70.0 }));
-        if !disabled.is_empty() {
-            ui.toggle_value(&mut show_inactive, RichText::new("Inactive").size(10.5))
-                .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()));
+        if !disabled.is_empty()
+            && widgets::segment(ui, show_inactive, RichText::new("Inactive").size(10.5))
+                .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()))
+                .clicked()
+        {
+            show_inactive = !show_inactive;
         }
     });
     ui.data_mut(|d| {
@@ -481,7 +484,7 @@ fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f
 
 fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
     let painter = ui.painter();
-    painter.rect(rect, 4.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    painter.rect(rect, 0.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
     painter.line_segment([pos2(rect.left() + 2.0, rect.top() + 1.0), pos2(rect.right() - 2.0, rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
 }
 
@@ -597,7 +600,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         widgets::section_label(ui, &format!("{} · {}", format.label(), kind.label()));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             let open = plugins.editor_open(id);
-                                            if plugins.has_editor(id) && ui.selectable_label(open, "Editor").clicked() {
+                                            if plugins.has_editor(id) && widgets::segment(ui, open, "Editor").clicked() {
                                                 action = Some(Action::Editor(id, !open));
                                             }
                                         });
@@ -642,7 +645,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         widgets::section_label(ui, kind.label());
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             let open = session.synth_editors.contains(&id);
-                                            if ui.selectable_label(open, "Editor").on_hover_text("Live view of the sidechain and the ducked result").clicked() {
+                                            if widgets::segment(ui, open, "Editor").on_hover_text("Live view of the sidechain and the ducked result").clicked() {
                                                 if open {
                                                     session.synth_editors.remove(&id);
                                                 } else {
@@ -667,7 +670,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         if super::synth_editor::has_editor(&track.devices[index]) {
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 let open = session.synth_editors.contains(&id);
-                                                if ui.selectable_label(open, "Editor").on_hover_text("Open the editor window").clicked() {
+                                                if widgets::segment(ui, open, "Editor").on_hover_text("Open the editor window").clicked() {
                                                     if open {
                                                         session.synth_editors.remove(&id);
                                                     } else {

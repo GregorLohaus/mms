@@ -29,13 +29,10 @@ pub(super) fn choice(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, 
     let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return false };
     let current = param.denormalize(param.value).round() as usize;
     let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+    super::widgets::segments(ui, |ui| {
         for (i, label) in labels.iter().enumerate() {
             let on = current == i;
-            let text = RichText::new(*label).size(10.5).color(if on { theme::bg() } else { theme::text_dim() });
-            let button = egui::Button::new(text).fill(if on { color } else { theme::header() }).corner_radius(3.0).min_size(vec2(0.0, 18.0));
-            if ui.add(button).clicked() && !on {
+            if super::widgets::segment_in(ui, on, RichText::new(*label).size(10.5), color).clicked() && !on {
                 param.value = param.normalize(i as f32);
                 changed = true;
             }

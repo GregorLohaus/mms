@@ -525,10 +525,10 @@ impl PianoRoll {
             let base = if selected { light(color) } else { color };
             let fill = base.gamma_multiply(0.45 + 0.55 * note.velocity);
             let fill = Color32::from_rgb(fill.r(), fill.g(), fill.b());
-            painter.rect_filled(r, 2.0, fill);
+            painter.rect_filled(r, 0.0, fill);
             painter.rect_stroke(
                 r,
-                2.0,
+                0.0,
                 Stroke::new(1.0_f32, if selected { theme::select() } else { Color32::from_black_alpha(140) }),
                 StrokeKind::Inside,
             );
@@ -558,7 +558,7 @@ impl PianoRoll {
                 painter.add(egui::Shape::line(line.clone(), Stroke::new(1.5_f32, color)));
                 let target = line[line.len() - 1];
                 let ghost = Rect::from_min_max(pos2(target.x - (r.width() * 0.25).min(18.0), target.y - self.note_h / 2.0 + 1.0), pos2(target.x, target.y + self.note_h / 2.0 - 1.0));
-                painter.rect_stroke(ghost, 2.0, Stroke::new(1.0_f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
+                painter.rect_stroke(ghost, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
             }
             if let Some((knee, end)) = self.slide_handles(grid, note, self.slide_active(grid, notes, i, hover)) {
                 let faint = note.slide.is_empty();
@@ -609,8 +609,8 @@ impl PianoRoll {
             for &(a, b) in &segments {
                 let seg = Rect::from_min_max(pos2(axis.x(a).max(lane.left()), lane.top() + 1.0), pos2(axis.x(b).min(lane.right()), lane.bottom() - 1.0));
                 if seg.width() > 0.0 {
-                    painter.rect_filled(seg, 2.0, color.gamma_multiply(0.28));
-                    painter.rect_stroke(seg, 2.0, Stroke::new(1.0_f32, color.gamma_multiply(0.8)), StrokeKind::Inside);
+                    painter.rect_filled(seg, 0.0, color.gamma_multiply(0.28));
+                    painter.rect_stroke(seg, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.8)), StrokeKind::Inside);
                 }
             }
             let (lo, hi) = take.notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
@@ -665,8 +665,8 @@ impl PianoRoll {
             if let Some(i) = midi.takes.iter().position(|t| t.id == take) {
                 let r = row(i);
                 let preview = Rect::from_min_max(pos2(axis.x(a), r.top()), pos2(axis.x(b), r.bottom()));
-                painter.rect_filled(preview, 2.0, theme::select().gamma_multiply(0.15));
-                painter.rect_stroke(preview, 2.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
+                painter.rect_filled(preview, 0.0, theme::select().gamma_multiply(0.15));
+                painter.rect_stroke(preview, 0.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
             }
             if response.drag_stopped() {
                 self.swipe = None;

@@ -255,7 +255,9 @@ pub fn apply(ctx: &egui::Context) {
     visuals.selection.bg_fill = p.accent.gamma_multiply(0.55);
     visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
     visuals.hyperlink_color = p.accent;
-    let radius = CornerRadius::same(3);
+    // Square everywhere: widgets, menus, popups and windows, like the bars and panels.
+    let radius = CornerRadius::ZERO;
+    visuals.menu_corner_radius = CornerRadius::ZERO;
     for w in [
         &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,

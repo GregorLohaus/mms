@@ -318,10 +318,15 @@ impl Renderer {
         live.expressions.clear();
         live.control_count = 0;
         let target = live.target;
-        let report = |live_played: &mut Producer<Played>, pitch: u8, velocity: f32, bend: Option<f32>| {
+        let report = |live_played: &mut Producer<Played>, pitch: u8, velocity: f32, expression: Option<(ExpressionKind, f32)>| {
             if let Some(track) = target {
-                let _ = live_played.push(Played { track, pitch, velocity, beat, lap, playing, bend });
+                let _ = live_played.push(Played { track, pitch, velocity, beat, lap, playing, expression });
             }
+        };
+        // Expression on a member channel belongs to the note held there, if any.
+        let held = |live: &Live, channel: u8| {
+            let pitch = live.pitch_of[channel as usize & 15];
+            (live.sounding[pitch as usize & 127] && live.channel[pitch as usize & 127] == channel).then_some(pitch)
         };
         let control = |live: &mut Live, message: [u8; 3]| {
             if live.control_count < MAX_CONTROLS {
@@ -366,23 +371,32 @@ impl Renderer {
                     }
                 }
                 LiveEvent::Control { channel, controller: 74, value } if channel > 0 => {
-                    live.expressions.push(Expression { channel, kind: ExpressionKind::Timbre, value: value as f32 / 127.0 });
+                    let value = value as f32 / 127.0;
+                    live.expressions.push(Expression { channel, kind: ExpressionKind::Timbre, value });
+                    if let Some(pitch) = held(live, channel) {
+                        report(&mut live.played, pitch, 0.0, Some((ExpressionKind::Timbre, value)));
+                    }
                 }
                 LiveEvent::Bend { channel, value } => {
                     let range = if channel > 0 { dsp::MPE_BEND_RANGE } else { 2.0 };
                     let semitones = (value as f32 - 8192.0) / 8192.0 * range;
-                    live.expressions.push(Expression { channel, kind: ExpressionKind::Bend, value: semitones });
+                    live.expressions.push(Expression { channel, kind: ExpressionKind::Pitch, value: semitones });
                     if channel > 0 {
-                        let pitch = live.pitch_of[channel as usize & 15];
-                        if live.sounding[pitch as usize & 127] && live.channel[pitch as usize & 127] == channel {
-                            report(&mut live.played, pitch, 0.0, Some(semitones));
+                        if let Some(pitch) = held(live, channel) {
+                            report(&mut live.played, pitch, 0.0, Some((ExpressionKind::Pitch, semitones)));
                         }
                     } else {
                         control(live, event.message());
                     }
                 }
                 LiveEvent::Pressure { channel, value } => {
-                    live.expressions.push(Expression { channel, kind: ExpressionKind::Pressure, value: value as f32 / 127.0 });
+                    let value = value as f32 / 127.0;
+                    live.expressions.push(Expression { channel, kind: ExpressionKind::Pressure, value });
+                    if channel > 0
+                        && let Some(pitch) = held(live, channel)
+                    {
+                        report(&mut live.played, pitch, 0.0, Some((ExpressionKind::Pressure, value)));
+                    }
                     if channel == 0 {
                         control(live, event.message());
                     }
@@ -604,8 +618,8 @@ impl Renderer {
             }
             self.expressions.clear();
             if playing {
-                for slide in track.slides.iter().take_while(|s| s.start < end).filter(|s| s.end > ctx.beat) {
-                    self.expressions.push(dsp::Expression { channel: slide.channel, kind: dsp::ExpressionKind::Bend, value: slide.bend(ctx.beat) });
+                for e in track.expressions.iter().take_while(|e| e.start < end).filter(|e| e.end > ctx.beat) {
+                    self.expressions.push(dsp::Expression { channel: e.channel, kind: e.kind, value: e.value(ctx.beat) });
                 }
             }
             let mut controls: &[[u8; 3]] = &[];

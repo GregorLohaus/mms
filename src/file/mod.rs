@@ -204,13 +204,12 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
 }
 
 fn note_element(n: &Note) -> Element {
-    Element::new("note")
-        .attr("id", n.id)
-        .attr("pitch", n.pitch)
-        .attr("start", n.start)
-        .attr("length", n.length)
-        .attr("velocity", n.velocity)
-        .attr_opt("slide", (!n.slide.is_empty()).then(|| crate::model::slide_text(&n.slide)))
+    let mut el = Element::new("note").attr("id", n.id).attr("pitch", n.pitch).attr("start", n.start).attr("length", n.length).attr("velocity", n.velocity);
+    for kind in crate::model::ExpressionKind::ALL {
+        let curve = n.curve(kind);
+        el = el.attr_opt(kind.key(), (!curve.is_empty()).then(|| crate::model::curve_text(curve)));
+    }
+    el
 }
 
 fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
@@ -221,8 +220,10 @@ fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
             Some(_) => n.parse("id")?,
             None => crate::model::fresh_note_id(&notes),
         };
-        if let Some(slide) = n.get("slide") {
-            note.slide = crate::model::parse_slide(slide).ok_or_else(|| format!("Bad note slide {slide}"))?;
+        for kind in crate::model::ExpressionKind::ALL {
+            if let Some(text) = n.get(kind.key()) {
+                *note.curve_mut(kind) = crate::model::parse_curve(text, kind).ok_or_else(|| format!("Bad note {} {text}", kind.key()))?;
+            }
         }
         notes.push(note);
     }
@@ -935,6 +936,8 @@ mod tests {
         ];
         midi.notes[0].set_slide(0.25, 7.0);
         midi.notes[1].slide = vec![(0.0, -0.5), (0.5, 1.25), (1.0, 0.0)];
+        midi.notes[1].pressure = vec![(0.0, 0.25), (1.0, 0.75)];
+        midi.notes[2].timbre = vec![(0.5, 0.875)];
         midi.comp = vec![
             crate::model::CompSegment { start: 0.0, end: 2.0, take: 1 },
             crate::model::CompSegment { start: 2.0, end: 4.0, take: 2 },

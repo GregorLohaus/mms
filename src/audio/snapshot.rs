@@ -76,7 +76,7 @@ pub struct TrackSnapshot {
     pub id: Uid,
     pub regions: Vec<Region>,
     pub notes: Vec<(f64, NoteOn)>,
-    pub slides: Vec<SlideSnapshot>,
+    pub expressions: Vec<ExpressionSnapshot>,
     pub devices: Vec<DeviceSlot>,
     pub volume: ParamSource,
     pub pan: ParamSource,
@@ -158,43 +158,49 @@ pub type Silent = Option<(Uid, std::sync::Arc<HashSet<u32>>)>;
 
 /// A sliding note's pitch curve in song time, which the renderer plays as per-note bend on the
 /// note's own channel.
-pub struct SlideSnapshot {
+pub struct ExpressionSnapshot {
     pub start: f64,
     pub end: f64,
     pub channel: u8,
-    pub points: Vec<(f32, f32)>,
+    pub kind: crate::model::ExpressionKind,
+    pub points: crate::model::Curve,
 }
 
-impl SlideSnapshot {
-    pub fn bend(&self, beat: f64) -> f32 {
+impl ExpressionSnapshot {
+    pub fn value(&self, beat: f64) -> f32 {
         let at = ((beat - self.start) / (self.end - self.start).max(1e-9)) as f32;
-        crate::model::bend_at(&self.points, at)
+        crate::model::curve_at(&self.points, at, self.kind.rest())
     }
 }
 
-/// The notes a track plays, in song time, with its note layers applied, plus the slides among them.
-/// Sliding notes take member channels 1 to 15 in turn so each one bends on its own.
-fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<SlideSnapshot>) {
+/// The notes a track plays, in song time, with its note layers applied, plus the expression curves
+/// among them. Expressive notes take member channels 1 to 15 in turn so each one changes on its own.
+fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<ExpressionSnapshot>) {
     let mut laid = clip_notes(track, silent);
     if !track.note_layers.is_empty() {
         laid = crate::model::note_ops::layered(&track.note_layers, laid);
     }
-    let mut slides = Vec::new();
+    let mut expressions = Vec::new();
     let mut channel = 0;
     let events = laid
         .into_iter()
         .map(|mut n| {
-            let ch = if n.slide.is_empty() {
-                0
-            } else {
+            let ch = if n.expressive() {
                 channel = channel % 15 + 1;
-                slides.push(SlideSnapshot { start: n.start, end: n.end(), channel, points: std::mem::take(&mut n.slide) });
+                for kind in crate::model::ExpressionKind::ALL {
+                    let points = std::mem::take(n.curve_mut(kind));
+                    if !points.is_empty() {
+                        expressions.push(ExpressionSnapshot { start: n.start, end: n.end(), channel, kind, points });
+                    }
+                }
                 channel
+            } else {
+                0
             };
             (n.start, NoteOn { pitch: n.pitch, velocity: n.velocity, beat: n.start, end: n.end(), channel: ch })
         })
         .collect();
-    (events, slides)
+    (events, expressions)
 }
 
 fn clip_notes(track: &Track, silent: &Silent) -> Vec<crate::model::Note> {
@@ -321,7 +327,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
 }
 
 fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
-    let (notes, slides) = if with_notes { notes(track, &b.silent) } else { (Vec::new(), Vec::new()) };
+    let (notes, expressions) = if with_notes { notes(track, &b.silent) } else { (Vec::new(), Vec::new()) };
     let devices = track
         .devices
         .iter()
@@ -369,7 +375,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         id: track.id,
         regions: if with_notes { regions(track, b) } else { Vec::new() },
         notes,
-        slides,
+        expressions,
         devices,
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),

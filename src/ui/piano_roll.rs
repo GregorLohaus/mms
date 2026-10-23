@@ -8,7 +8,7 @@ use eframe::egui::{
 use super::axis::TimeAxis;
 use super::theme;
 use crate::model::note_ops::LayerKind;
-use crate::model::{MidiData, Note, fresh_note_id, split_note};
+use crate::model::{ExpressionKind, MidiData, Note, curve_at, fresh_note_id, simplify_curve, split_note};
 use crate::session::Tool;
 use crate::session::{Focus, Session};
 use crate::keymap::{self, Action};
@@ -66,6 +66,8 @@ pub struct PianoRoll {
     /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
     pub(super) time: Option<(f64, f64)>,
     hover: Option<Pos2>,
+    /// Where the last frame of a stroke in the expression lane ended, so the next one draws on from it.
+    stroke: Option<Pos2>,
 }
 
 impl Default for PianoRoll {
@@ -84,8 +86,40 @@ impl Default for PianoRoll {
             slides: true,
             time: None,
             hover: None,
+            stroke: None,
         }
     }
+}
+
+/// The values the expression lane shows, bottom to top. Pitch shows an octave either way; a slide
+/// that goes further runs off the lane.
+fn lane_range(kind: ExpressionKind) -> (f32, f32) {
+    match kind {
+        ExpressionKind::Pitch => (-12.0, 12.0),
+        _ => kind.range(),
+    }
+}
+
+/// Draws the stroke from `a` to `b` (screen points, `value` turning a height into a value) into the
+/// part of `note`'s curve under it, spanning `x0..x1` on screen. Points already there give way.
+fn stroke_curve(note: &mut Note, kind: ExpressionKind, (x0, x1): (f32, f32), a: (f32, f32), b: (f32, f32)) {
+    let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    if b.0 < x0 || a.0 > x1 || x1 - x0 < 1.0 {
+        return;
+    }
+    let along = |x: f32| if b.0 - a.0 < 1e-3 { b.1 } else { a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0) };
+    let (xa, xb) = (a.0.max(x0), b.0.min(x1));
+    let (fa, fb) = ((xa - x0) / (x1 - x0), (xb - x0) / (x1 - x0));
+    let (lo, hi) = kind.range();
+    let round = |v: f32| (v * 1e4).round() / 1e4;
+    let (fa, fb) = (round(fa), round(fb));
+    let curve = note.curve_mut(kind);
+    curve.retain(|p| p.0 < fa - 1e-4 || p.0 > fb + 1e-4);
+    curve.push((fa, round(along(xa).clamp(lo, hi))));
+    if fb - fa > 1e-4 {
+        curve.push((fb, round(along(xb).clamp(lo, hi))));
+    }
+    curve.sort_by(|p, q| p.0.total_cmp(&q.0));
 }
 
 fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -766,6 +800,89 @@ impl PianoRoll {
             let c = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
             painter.line_segment([pos2(x + 1.5, rect.bottom()), pos2(x + 1.5, top)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
             painter.circle_filled(pos2(x + 1.5, top), 3.0, c);
+        }
+    }
+
+    /// The lane under the notes for one kind of expression: each note's curve across its length.
+    /// Dragging draws over the curves of the notes under the stroke (only the selected ones when
+    /// some are), a click sets one level for the note, and a double click clears its curve.
+    pub(super) fn expression_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], kind: ExpressionKind, color_of: &dyn Fn(usize) -> Color32) {
+        let (lo, hi) = lane_range(kind);
+        let inner = rect.shrink2(vec2(0.0, 4.0));
+        let y_of = |v: f32| inner.bottom() - (v - lo) / (hi - lo) * inner.height();
+        let value_at = |y: f32| lo + (inner.bottom() - y) / inner.height() * (hi - lo);
+        let span = |n: &Note| (self.axis.x(n.start), self.axis.x(n.end()));
+        let response = ui.interact(rect, ui.id().with("expression"), Sense::click_and_drag());
+        let editable = |i: usize| self.selected.is_empty() || self.selected.contains(&i);
+        if response.double_clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            for (i, n) in notes.iter_mut().enumerate() {
+                let (x0, x1) = span(n);
+                if editable(i) && pos.x >= x0 && pos.x <= x1 {
+                    n.curve_mut(kind).clear();
+                }
+            }
+        } else if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let from = self.stroke.filter(|_| !response.drag_started() && !response.clicked()).unwrap_or(pos);
+            let (a, b) = ((from.x, value_at(from.y)), (pos.x, value_at(pos.y)));
+            for (i, n) in notes.iter_mut().enumerate() {
+                let x = span(n);
+                // A click over a note sets one level across it.
+                let (a, b) = if response.clicked() { ((x.0, a.1), (x.1, a.1)) } else { (a, b) };
+                if editable(i) && (!response.clicked() || (pos.x >= x.0 && pos.x <= x.1)) {
+                    stroke_curve(n, kind, x, a, b);
+                }
+            }
+            self.stroke = Some(pos);
+        }
+        if response.drag_stopped() || response.clicked() {
+            self.stroke = None;
+            for n in notes.iter_mut() {
+                simplify_curve(n.curve_mut(kind), kind.step());
+                let rest = kind.rest();
+                if n.curve(kind).iter().all(|p| (p.1 - rest).abs() < kind.step()) {
+                    n.curve_mut(kind).clear();
+                }
+            }
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::panel_dark());
+        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
+        let rest_y = y_of(kind.rest());
+        if kind.rest() > lo {
+            painter.hline(rect.x_range(), rest_y, Stroke::new(1.0_f32, theme::separator()));
+        }
+        for (i, n) in notes.iter().enumerate() {
+            let (x0, x1) = span(n);
+            if x1 < rect.left() || x0 > rect.right() {
+                continue;
+            }
+            let c = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
+            let curve = n.curve(kind);
+            if curve.is_empty() {
+                painter.line_segment([pos2(x0, rest_y), pos2(x1, rest_y)], Stroke::new(1.5_f32, c.gamma_multiply(0.35)));
+                continue;
+            }
+            let mut line = vec![pos2(x0, y_of(curve_at(curve, 0.0, kind.rest())))];
+            line.extend(curve.iter().map(|(f, v)| pos2(x0 + f * (x1 - x0), y_of(*v))));
+            line.push(pos2(x1, y_of(curve_at(curve, 1.0, kind.rest()))));
+            let mut fill = egui::Mesh::default();
+            let shade = c.gamma_multiply(0.22);
+            for w in line.windows(2) {
+                let k = fill.vertices.len() as u32;
+                for p in [w[0], w[1], pos2(w[1].x, rest_y), pos2(w[0].x, rest_y)] {
+                    fill.colored_vertex(p, shade);
+                }
+                fill.add_triangle(k, k + 1, k + 2);
+                fill.add_triangle(k, k + 2, k + 3);
+            }
+            painter.add(fill);
+            painter.line(line, Stroke::new(1.5_f32, c));
+            painter.vline(x0, inner.y_range(), Stroke::new(1.0_f32, c.gamma_multiply(0.5)));
         }
     }
 

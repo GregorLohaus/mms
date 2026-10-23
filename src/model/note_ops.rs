@@ -345,7 +345,7 @@ pub fn apply_in(kind: LayerKind, notes: &mut Vec<Note>, (a, b): (f64, f64), grid
     let mut tails: Vec<&Note> = before.values().filter(|o| !present.contains(&o.id) && o.end() > b + 1e-9).collect();
     tails.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.pitch.cmp(&y.pitch)));
     for old in tails {
-        notes.push(Note { id: next, start: b, length: old.end() - b, slide: Vec::new(), ..old.clone() });
+        notes.push(Note { id: next, ..old.split_at(b).1 });
         next += 1;
     }
 }
@@ -487,13 +487,37 @@ mod tests {
     }
 
     #[test]
+    fn splitting_a_note_shares_out_its_curves() {
+        use crate::model::{ExpressionKind, curve_at};
+        let mut note = Note::new(60, 0.0, 4.0, 0.8);
+        note.pressure = vec![(0.0, 0.0), (1.0, 1.0)];
+        note.timbre = vec![(0.0, 0.5), (0.25, 0.5), (1.0, 0.9)];
+        let (left, right) = note.split_at(1.0);
+        assert_eq!((left.length, right.start, right.length), (1.0, 1.0, 3.0));
+        assert_eq!(curve_at(&left.pressure, 1.0, 0.0), 0.25, "the left half ends where the cut was");
+        assert_eq!(curve_at(&right.pressure, 0.0, 0.0), 0.25, "and the right half starts there");
+        assert!(left.timbre.is_empty(), "a half that stays at rest has no curve");
+        assert!((curve_at(&right.timbre, 1.0, ExpressionKind::Timbre.rest()) - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn simplifying_keeps_the_shape() {
+        let mut curve = vec![(0.0, 0.0), (0.25, 0.25), (0.5, 0.5), (0.75, 0.2), (1.0, 0.2)];
+        crate::model::simplify_curve(&mut curve, 0.01);
+        assert_eq!(curve, vec![(0.0, 0.0), (0.5, 0.5), (0.75, 0.2), (1.0, 0.2)]);
+        let mut flat = vec![(0.0, 0.3), (0.5, 0.3), (1.0, 0.3)];
+        crate::model::simplify_curve(&mut flat, 0.01);
+        assert_eq!(flat, vec![(0.0, 0.3)], "a level is one point");
+    }
+
+    #[test]
     fn slides_reach_the_next_note_and_toggle_off() {
         let mut n = notes(&[(60, 0.0, 1.0), (67, 1.0, 1.0), (64, 2.0, 1.0)]);
         slide_to_next(&mut n, &BTreeSet::new());
         let slides: Vec<_> = n.iter().map(|x| x.slide.last().map(|p| p.1)).collect();
         assert_eq!(slides, vec![Some(7.0), Some(-3.0), None], "the last note has nothing to slide into");
-        assert_eq!(crate::model::bend_at(&n[0].slide, 0.25), 0.0);
-        assert_eq!(crate::model::bend_at(&n[0].slide, 0.75), 3.5);
+        assert_eq!(crate::model::curve_at(&n[0].slide, 0.25, 0.0), 0.0);
+        assert_eq!(crate::model::curve_at(&n[0].slide, 0.75, 0.0), 3.5);
         slide_to_next(&mut n, &BTreeSet::from([2, 3]));
         assert!(!n[1].slide.is_empty(), "one chosen note without a slide means add, not remove");
         slide_to_next(&mut n, &BTreeSet::from([2]));
@@ -507,7 +531,7 @@ mod tests {
         crate::model::split_note(&mut n, 0, 1.5).unwrap();
         assert_eq!(n[0].slide, vec![(0.5 / 0.75, 0.0), (1.0, 2.0)]);
         assert_eq!(n[1].slide.first(), Some(&(0.0, 2.0)));
-        assert_eq!(crate::model::bend_at(&n[1].slide, 1.0), 4.0);
+        assert_eq!(crate::model::curve_at(&n[1].slide, 1.0, 0.0), 4.0);
     }
 
     #[test]

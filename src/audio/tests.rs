@@ -899,7 +899,7 @@ fn mpe_bend_moves_only_the_note_on_its_channel() {
         live.live.push(super::LiveEvent::Bend { channel: bend_channel, value: 8192 + 8192 / 4 }).unwrap();
         live.rig.run(0.2);
         let played = live.played();
-        (crossings(&capture(&mut live.rig, 0.5)), played.iter().filter_map(|p| p.bend).collect::<Vec<_>>())
+        (crossings(&capture(&mut live.rig, 0.5)), played.iter().filter_map(|p| p.expression.map(|e| e.1)).collect::<Vec<_>>())
     };
     let (unbent, none) = pitch_of(5);
     let (bent, bends) = pitch_of(2);

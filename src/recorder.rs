@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::audio::Played;
-use crate::model::{Bars, ClipContent, Section, ClipKind, CompSegment, Note, Project, Take, Uid};
+use crate::model::{Bars, ClipContent, Section, ClipKind, CompSegment, Curve, ExpressionKind, Note, Project, Take, Uid};
 
 const MIN_LENGTH: f64 = 1.0 / 64.0;
 
@@ -48,16 +48,19 @@ fn shape(shapes: &[Shape], meters: &[Section], mut pitch: u8, mut start: f64, mu
     Some((pitch, start, length))
 }
 
-const MAX_BENDS: usize = 512;
+const MAX_HEARD: usize = 512;
 
-/// Turns bends heard during a note into its slide, as fractions of the note's length. A note held
-/// without bending gets no slide.
-fn slide_from(bends: &[(f64, f32)], start: f64, end: f64) -> Vec<(f32, f32)> {
-    if bends.iter().all(|b| b.1.abs() < 0.05) {
+/// What one kind of expression did while a note was held: (beat, value).
+type Heard = [Vec<(f64, f32)>; 3];
+
+/// Turns expression heard during a note into its curve, as fractions of the note's length. A note
+/// held without it moving from rest gets none.
+fn curve_from(heard: &[(f64, f32)], start: f64, end: f64, kind: ExpressionKind) -> Curve {
+    if heard.iter().all(|h| (h.1 - kind.rest()).abs() < kind.step()) {
         return Vec::new();
     }
     let span = (end - start).max(1e-9);
-    bends.iter().map(|(beat, v)| (((beat - start) / span).clamp(0.0, 1.0) as f32, *v)).collect()
+    heard.iter().map(|(beat, v)| (((beat - start) / span).clamp(0.0, 1.0) as f32, *v)).collect()
 }
 
 pub struct Recorder {
@@ -77,8 +80,8 @@ pub struct Recorder {
     lap: u32,
     laps: BTreeMap<u32, Vec<Note>>,
     open: [Option<(f64, f32, u32)>; 128],
-    /// MPE pitch bend heard while each open note was held: (beat, semitones).
-    bends: Vec<Vec<(f64, f32)>>,
+    /// MPE expression heard while each open note was held, by kind.
+    heard: Vec<Heard>,
     shapes: Vec<Shape>,
     meters: Vec<Section>,
     bars: Bars,
@@ -151,7 +154,7 @@ impl Recorder {
             lap: 0,
             laps: BTreeMap::new(),
             open: [None; 128],
-            bends: vec![Vec::new(); 128],
+            heard: vec![Heard::default(); 128],
             shapes,
             meters: project.meters(),
             bars: project.bars(),
@@ -182,9 +185,11 @@ impl Recorder {
             Some((_, e)) if end < start => e,
             _ => end,
         };
-        let bends = std::mem::take(&mut self.bends[pitch]);
+        let heard = std::mem::take(&mut self.heard[pitch]);
         if let Some(mut note) = self.note(pitch, start, end, velocity) {
-            note.slide = slide_from(&bends, start, end);
+            for kind in ExpressionKind::ALL {
+                *note.curve_mut(kind) = curve_from(&heard[kind as usize], start, end, kind);
+            }
             self.laps.entry(lap).or_default().push(note);
         }
     }
@@ -212,10 +217,10 @@ impl Recorder {
             let lap = e.lap.saturating_sub(self.lap_base);
             self.advance(lap);
             let p = e.pitch as usize & 127;
-            if let Some(semitones) = e.bend {
-                let bends = &mut self.bends[p];
-                if self.open[p].is_some() && bends.len() < MAX_BENDS && bends.last().is_none_or(|b| (b.1 - semitones).abs() >= 0.05) {
-                    bends.push((e.beat, semitones));
+            if let Some((kind, value)) = e.expression {
+                let heard = &mut self.heard[p][kind as usize];
+                if self.open[p].is_some() && heard.len() < MAX_HEARD && heard.last().is_none_or(|h| (h.1 - value).abs() >= kind.step()) {
+                    heard.push((e.beat, value));
                 }
             } else if e.velocity > 0.0 {
                 self.close(p, e.beat);
@@ -332,7 +337,7 @@ mod tests {
     use crate::model::MidiData;
 
     fn played(track: Uid, pitch: u8, velocity: f32, beat: f64, lap: u32) -> Played {
-        Played { track, pitch, velocity, beat, lap, playing: true, bend: None }
+        Played { track, pitch, velocity, beat, lap, playing: true, expression: None }
     }
 
     fn setup(looping: bool, comping: bool) -> (Project, Uid, Recorder) {
@@ -508,7 +513,7 @@ mod tests {
     #[test]
     fn mpe_bends_become_the_note_slide() {
         let (mut project, track, mut rec) = setup(false, false);
-        let bend = |semitones: f32, beat: f64| Played { bend: Some(semitones), ..played(track, 60, 0.0, beat, 0) };
+        let bend = |semitones: f32, beat: f64| Played { expression: Some((ExpressionKind::Pitch, semitones)), ..played(track, 60, 0.0, beat, 0) };
         rec.feed(&[played(track, 60, 0.8, 4.0, 0), bend(0.0, 4.0), bend(1.0, 5.0), bend(2.0, 6.0), played(track, 60, 0.0, 6.0, 0)], 0);
         rec.feed(&[played(track, 64, 0.8, 6.0, 0), bend(0.02, 6.5), played(track, 64, 0.0, 7.0, 0)], 0);
         let id = rec.clip;
@@ -517,5 +522,27 @@ mod tests {
         let slid = m.notes.iter().find(|n| n.pitch == 60).unwrap();
         assert_eq!(slid.slide, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 2.0)]);
         assert!(m.notes.iter().find(|n| n.pitch == 64).unwrap().slide.is_empty(), "a held note that barely bends gets no slide");
+    }
+
+    #[test]
+    fn mpe_pressure_and_timbre_become_the_note_curves() {
+        let (mut project, track, mut rec) = setup(false, false);
+        let heard = |kind, value: f32, beat: f64| Played { expression: Some((kind, value)), ..played(track, 60, 0.0, beat, 0) };
+        rec.feed(
+            &[
+                played(track, 60, 0.8, 4.0, 0),
+                heard(ExpressionKind::Pressure, 0.0, 4.0),
+                heard(ExpressionKind::Pressure, 1.0, 5.0),
+                heard(ExpressionKind::Timbre, 0.5, 5.0),
+                played(track, 60, 0.0, 6.0, 0),
+            ],
+            0,
+        );
+        let id = rec.clip;
+        rec.finish(&mut project, 7.0, None);
+        let note = midi(&project, id).notes.iter().find(|n| n.pitch == 60).unwrap().clone();
+        assert_eq!(note.pressure, vec![(0.0, 0.0), (0.5, 1.0)]);
+        assert!(note.timbre.is_empty(), "timbre that stays at its centre is no curve");
+        assert!(note.slide.is_empty());
     }
 }

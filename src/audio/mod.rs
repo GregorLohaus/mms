@@ -81,8 +81,9 @@ pub struct Played {
     pub beat: f64,
     pub lap: u32,
     pub playing: bool,
-    /// Set for an MPE pitch bend of the held note `pitch`, in semitones; `velocity` is unused then.
-    pub bend: Option<f32>,
+    /// Set for MPE expression of the held note `pitch` (semitones of bend, or pressure or timbre
+    /// from 0 to 1); `velocity` is unused then.
+    pub expression: Option<(crate::model::ExpressionKind, f32)>,
 }
 
 #[derive(Clone, Default)]

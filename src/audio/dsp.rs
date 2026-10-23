@@ -102,16 +102,7 @@ pub struct Context {
     pub swing: f64,
 }
 
-/// Per-note expression, as MPE carries it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ExpressionKind {
-    /// Semitones away from the note's pitch.
-    Bend,
-    /// 0 to 1.
-    Pressure,
-    /// 0 to 1, centred on 0.5 (MPE's CC 74 "slide").
-    Timbre,
-}
+pub use crate::model::ExpressionKind;
 
 /// Expression for the notes on `channel`, or for every note when `channel` is 0.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -129,7 +120,7 @@ impl Expression {
     pub fn message(self) -> [u8; 3] {
         let ch = self.channel & 15;
         match self.kind {
-            ExpressionKind::Bend => {
+            ExpressionKind::Pitch => {
                 let range = if self.channel == 0 { 2.0 } else { MPE_BEND_RANGE };
                 let v = (8192.0 + self.value / range * 8192.0).round().clamp(0.0, 16383.0) as u16;
                 [0xE0 | ch, (v & 127) as u8, (v >> 7) as u8]
@@ -147,7 +138,7 @@ pub struct ExpressionBuffer {
 
 impl Default for ExpressionBuffer {
     fn default() -> Self {
-        Self { items: [Expression { channel: 0, kind: ExpressionKind::Bend, value: 0.0 }; 64], len: 0 }
+        Self { items: [Expression { channel: 0, kind: ExpressionKind::Pitch, value: 0.0 }; 64], len: 0 }
     }
 }
 

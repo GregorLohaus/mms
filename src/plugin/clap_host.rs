@@ -1115,7 +1115,7 @@ impl PluginProcessor for ClapProcessor {
         for i in 0..self.expressions.as_slice().len() {
             let e = self.expressions.as_slice()[i];
             let (expression_id, value) = match e.kind {
-                ExpressionKind::Bend => (CLAP_NOTE_EXPRESSION_TUNING, e.value as f64),
+                ExpressionKind::Pitch => (CLAP_NOTE_EXPRESSION_TUNING, e.value as f64),
                 ExpressionKind::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, e.value as f64),
                 ExpressionKind::Timbre => (CLAP_NOTE_EXPRESSION_BRIGHTNESS, e.value as f64),
             };

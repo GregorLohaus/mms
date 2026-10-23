@@ -9,6 +9,7 @@ use super::piano_roll::{PianoRoll, TAKE_H};
 use super::theme;
 use super::time_tools::{self, TimeOp};
 use crate::keymap::{self, Action};
+use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
 use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid, fresh_note_id};
 use crate::session::{Focus, Session, TimeSelection};
@@ -574,7 +575,7 @@ impl ClipEditor {
         };
         let strip_h = if single { 0.0 } else { (track_rows as f32 * 11.0 + 2.0).clamp(STRIP_H, 36.0) };
         let strip = Rect::from_min_max(pos2(area.left() + GUTTER, area.top()), pos2(area.right(), area.top() + strip_h));
-        let velocity = Rect::from_min_max(pos2(strip.left(), area.bottom() - (area.height() * 0.2).clamp(24.0, 56.0)), area.right_bottom());
+        let velocity = Rect::from_min_max(pos2(strip.left(), area.bottom() - (area.height() * 0.22).clamp(32.0, 80.0)), area.right_bottom());
         let takes_h = if take_count > 0 { (take_count as f32 * TAKE_H + 2.0).min(area.height() * 0.3) } else { 0.0 };
         let takes = Rect::from_min_max(pos2(area.left(), velocity.top() - takes_h), pos2(area.right(), velocity.top()));
         let mut layered: Vec<(Uid, f32)> = Vec::new();
@@ -758,11 +759,13 @@ impl ClipEditor {
 
         let scale = meters[meters.partition_point(|m| m.start <= playhead + 1e-9).saturating_sub(1)].scale;
         self.roll.keyboard(ui, keys, grid, scale);
-        self.roll.velocity_lane(ui, velocity, &mut combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
+        let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
+        match session.note_lane {
+            NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of),
+            NoteLane::Expression(kind) => self.roll.expression_lane(ui, velocity, &mut combined, kind, &color_of),
+        }
         let vcorner = Rect::from_min_max(pos2(area.left(), velocity.top()), pos2(velocity.left(), area.bottom()));
-        let painter = ui.painter();
-        painter.rect_filled(vcorner, 0.0, theme::panel());
-        painter.text(pos2(vcorner.left() + 6.0, vcorner.top() + 10.0), Align2::LEFT_CENTER, "Velocity", FontId::proportional(10.0), theme::text_dim());
+        lane_picker(ui, vcorner, &mut session.note_lane);
 
         let selected: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
         let renames = if combined != before { scatter(project, ids, &sources, &owner, &combined, Some(target), single) } else { HashMap::new() };
@@ -929,3 +932,24 @@ mod tests {
     }
 }
 
+/// The corner beside the lane under the notes: which of the notes' values the lane shows, as a
+/// cell that opens the list of them.
+fn lane_picker(ui: &mut Ui, corner: Rect, lane: &mut NoteLane) {
+    let painter = ui.painter();
+    painter.rect_filled(corner, 0.0, theme::panel());
+    painter.hline(corner.x_range(), corner.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
+    let cell = Rect::from_min_size(corner.min, vec2(corner.width(), theme::ROW_H));
+    let response = ui.interact(cell, ui.id().with("note_lane"), Sense::click()).on_hover_text("What the lane shows: velocity, or an MPE expression");
+    if response.hovered() {
+        painter.rect_filled(cell, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+    let color = if response.hovered() { theme::text() } else { theme::text_dim() };
+    painter.text(pos2(cell.left() + 5.0, cell.center().y), Align2::LEFT_CENTER, lane.label(), FontId::proportional(10.0), color);
+    painter.text(pos2(cell.right() - 3.0, cell.center().y), Align2::RIGHT_CENTER, "⏷", FontId::proportional(8.0), color);
+    painter.hline(cell.x_range(), cell.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+    egui::Popup::menu(&response).show(|ui| {
+        for choice in NoteLane::ALL {
+            super::widgets::menu_value(ui, lane, choice, choice.label());
+        }
+    });
+}

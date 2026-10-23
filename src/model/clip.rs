@@ -46,6 +46,73 @@ impl ClipKind {
     }
 }
 
+/// Points of (fraction of a note's length, value), joined by straight lines; the value holds
+/// before the first point and after the last. Empty for none, when the kind's rest value holds.
+pub type Curve = Vec<(f32, f32)>;
+
+/// What a note can change while it sounds, each carried per note as MPE does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ExpressionKind {
+    /// Semitones away from the note's pitch: its slide.
+    Pitch,
+    /// 0 to 1.
+    Pressure,
+    /// 0 to 1, centred on 0.5 (MPE's CC 74).
+    Timbre,
+}
+
+impl ExpressionKind {
+    pub const ALL: [ExpressionKind; 3] = [ExpressionKind::Pitch, ExpressionKind::Pressure, ExpressionKind::Timbre];
+
+    /// Its name in files and on the control socket.
+    pub fn key(self) -> &'static str {
+        match self {
+            ExpressionKind::Pitch => "slide",
+            ExpressionKind::Pressure => "pressure",
+            ExpressionKind::Timbre => "timbre",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "pitch" => Some(ExpressionKind::Pitch),
+            _ => Self::ALL.into_iter().find(|k| k.key() == key),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExpressionKind::Pitch => "Pitch",
+            ExpressionKind::Pressure => "Pressure",
+            ExpressionKind::Timbre => "Timbre",
+        }
+    }
+
+    /// The values it can take.
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            ExpressionKind::Pitch => (-48.0, 48.0),
+            ExpressionKind::Pressure | ExpressionKind::Timbre => (0.0, 1.0),
+        }
+    }
+
+    /// The smallest change in it worth keeping.
+    pub fn step(self) -> f32 {
+        match self {
+            ExpressionKind::Pitch => 0.05,
+            ExpressionKind::Pressure | ExpressionKind::Timbre => 1.0 / 127.0,
+        }
+    }
+
+    /// Its value when a note has no curve for it.
+    pub fn rest(self) -> f32 {
+        match self {
+            ExpressionKind::Timbre => 0.5,
+            ExpressionKind::Pitch | ExpressionKind::Pressure => 0.0,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Note {
     pub id: u32,
@@ -53,10 +120,11 @@ pub struct Note {
     pub start: f64,
     pub length: f64,
     pub velocity: f32,
-    /// A pitch slide through the note: points of (fraction of the note's length, semitones from its
-    /// pitch), joined by straight lines. The pitch holds before the first point and after the last.
-    /// Empty for a plain note. Played back as per-note pitch bend (MPE).
-    pub slide: Vec<(f32, f32)>,
+    /// A pitch slide through the note, in semitones from its pitch. Played back as per-note pitch
+    /// bend (MPE), like the pressure and timbre curves.
+    pub slide: Curve,
+    pub pressure: Curve,
+    pub timbre: Curve,
 }
 
 impl Note {
@@ -68,10 +136,33 @@ impl Note {
             length,
             velocity,
             slide: Vec::new(),
+            pressure: Vec::new(),
+            timbre: Vec::new(),
         }
     }
     pub fn end(&self) -> f64 {
         self.start + self.length
+    }
+
+    pub fn curve(&self, kind: ExpressionKind) -> &Curve {
+        match kind {
+            ExpressionKind::Pitch => &self.slide,
+            ExpressionKind::Pressure => &self.pressure,
+            ExpressionKind::Timbre => &self.timbre,
+        }
+    }
+
+    pub fn curve_mut(&mut self, kind: ExpressionKind) -> &mut Curve {
+        match kind {
+            ExpressionKind::Pitch => &mut self.slide,
+            ExpressionKind::Pressure => &mut self.pressure,
+            ExpressionKind::Timbre => &mut self.timbre,
+        }
+    }
+
+    /// Whether it changes anything while it sounds, and so needs a channel of its own.
+    pub fn expressive(&self) -> bool {
+        ExpressionKind::ALL.into_iter().any(|k| !self.curve(k).is_empty())
     }
 
     /// The simple two-point slide the note editor draws: hold, then glide from `knee` (a fraction of
@@ -79,46 +170,82 @@ impl Note {
     pub fn set_slide(&mut self, knee: f32, semitones: f32) {
         self.slide = vec![(knee.clamp(0.0, 0.98), 0.0), (1.0, semitones)];
     }
+
+    /// The note cut at `beat` into the part before and the part after, each with its share of the
+    /// curves. Both keep this note's id.
+    pub fn split_at(&self, beat: f64) -> (Note, Note) {
+        let at = ((beat - self.start) / self.length) as f32;
+        let (mut left, mut right) = (self.clone(), self.clone());
+        left.length = beat - self.start;
+        right.start = beat;
+        right.length = self.end() - beat;
+        for kind in ExpressionKind::ALL {
+            let (a, b) = split_curve(self.curve(kind), at, kind.rest());
+            *left.curve_mut(kind) = a;
+            *right.curve_mut(kind) = b;
+        }
+        (left, right)
+    }
 }
 
-/// Semitones a slide has moved the pitch by at `at`, a fraction of the note's length.
-pub fn bend_at(slide: &[(f32, f32)], at: f32) -> f32 {
-    let Some(first) = slide.first() else { return 0.0 };
+/// A curve's value at `at`, a fraction of the note's length; `rest` when it has no points.
+pub fn curve_at(curve: &[(f32, f32)], at: f32, rest: f32) -> f32 {
+    let Some(first) = curve.first() else { return rest };
     if at <= first.0 {
-        return if first.0 <= 0.0 { first.1 } else { 0.0 };
+        return first.1;
     }
-    for w in slide.windows(2) {
+    for w in curve.windows(2) {
         let ((a, va), (b, vb)) = (w[0], w[1]);
         if at <= b {
             return if b - a < 1e-6 { vb } else { va + (vb - va) * (at - a) / (b - a) };
         }
     }
-    slide.last().map_or(0.0, |p| p.1)
+    curve.last().map_or(rest, |p| p.1)
 }
 
-type SlidePoints = Vec<(f32, f32)>;
-
-/// Cuts a slide at `at` (a fraction of the note) into the slides of the two halves.
-pub fn split_slide(slide: &[(f32, f32)], at: f32) -> (SlidePoints, SlidePoints) {
-    let mid = bend_at(slide, at);
-    let mut left: Vec<(f32, f32)> = slide.iter().filter(|p| p.0 < at).map(|(a, v)| (a / at, *v)).collect();
+/// Cuts a curve at `at` (a fraction of the note) into the curves of the two halves; a half that
+/// stays at `rest` throughout has none.
+pub fn split_curve(curve: &[(f32, f32)], at: f32, rest: f32) -> (Curve, Curve) {
+    if curve.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mid = curve_at(curve, at, rest);
+    let mut left: Curve = curve.iter().filter(|p| p.0 < at).map(|(a, v)| (a / at, *v)).collect();
     left.push((1.0, mid));
     let mut right = vec![(0.0, mid)];
-    right.extend(slide.iter().filter(|p| p.0 > at).map(|(a, v)| ((a - at) / (1.0 - at), *v)));
-    let flat = |s: &[(f32, f32)]| s.iter().all(|p| p.1.abs() < 1e-4);
+    right.extend(curve.iter().filter(|p| p.0 > at).map(|(a, v)| ((a - at) / (1.0 - at), *v)));
+    let flat = |c: &[(f32, f32)]| c.iter().all(|p| (p.1 - rest).abs() < 1e-4);
     (if flat(&left) { Vec::new() } else { left }, if flat(&right) { Vec::new() } else { right })
 }
 
-/// Writes a slide as "fraction:semitones" pairs separated by spaces.
-pub fn slide_text(slide: &[(f32, f32)]) -> String {
-    slide.iter().map(|(a, v)| format!("{}:{}", a, v)).collect::<Vec<_>>().join(" ")
+/// Drops the points a straight line through their neighbours already gives to within `tolerance`.
+pub fn simplify_curve(curve: &mut Curve, tolerance: f32) {
+    let mut i = 1;
+    while i + 1 < curve.len() {
+        let (a, p, b) = (curve[i - 1], curve[i], curve[i + 1]);
+        let line = if b.0 - a.0 < 1e-6 { a.1 } else { a.1 + (b.1 - a.1) * (p.0 - a.0) / (b.0 - a.0) };
+        if (line - p.1).abs() <= tolerance {
+            curve.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    if curve.len() == 2 && (curve[0].1 - curve[1].1).abs() <= tolerance {
+        curve.truncate(1);
+    }
 }
 
-pub fn parse_slide(text: &str) -> Option<Vec<(f32, f32)>> {
+/// Writes a curve as "fraction:value" pairs separated by spaces.
+pub fn curve_text(curve: &[(f32, f32)]) -> String {
+    curve.iter().map(|(a, v)| format!("{}:{}", a, v)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn parse_curve(text: &str, kind: ExpressionKind) -> Option<Curve> {
+    let (lo, hi) = kind.range();
     text.split_whitespace()
         .map(|pair| {
             let (a, v) = pair.split_once(':')?;
-            Some((a.parse::<f32>().ok()?.clamp(0.0, 1.0), v.parse::<f32>().ok()?.clamp(-48.0, 48.0)))
+            Some((a.parse::<f32>().ok()?.clamp(0.0, 1.0), v.parse::<f32>().ok()?.clamp(lo, hi)))
         })
         .collect()
 }
@@ -925,15 +1052,8 @@ pub fn split_note(notes: &mut Vec<Note>, index: usize, beat: f64) -> Option<u32>
     if beat <= note.start + 1e-9 || beat >= note.end() - 1e-9 {
         return None;
     }
-    notes[index].length = beat - note.start;
-    let mut right = note.clone();
-    right.start = beat;
-    right.length = note.end() - beat;
-    if !note.slide.is_empty() {
-        let (left, rest) = split_slide(&note.slide, ((beat - note.start) / note.length) as f32);
-        notes[index].slide = left;
-        right.slide = rest;
-    }
+    let (left, mut right) = note.split_at(beat);
+    notes[index] = left;
     right.id = fresh_note_id(notes);
     let id = right.id;
     notes.push(right);

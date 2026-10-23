@@ -449,6 +449,8 @@ pub struct Session {
     pub show_layers: bool,
     /// Note slides are drawn (and can be edited) in the note editor.
     pub show_slides: bool,
+    /// What the lane under the note editor shows and edits.
+    pub note_lane: NoteLane,
     pub midi_activity: (u64, Option<Instant>),
 }
 
@@ -503,6 +505,7 @@ impl Default for Session {
             midi_device: None,
             show_layers: true,
             show_slides: true,
+            note_lane: NoteLane::Velocity,
             midi_activity: (0, None),
         }
     }
@@ -607,5 +610,40 @@ mod panel_tests {
         session.next_tab();
         assert_eq!(session.tabs["Tools"], View::History);
         assert_eq!(session.view_owners[&View::History], "Tools");
+    }
+}
+
+/// The lane under the note editor: each note's velocity, or one of its expression curves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoteLane {
+    Velocity,
+    Expression(crate::model::ExpressionKind),
+}
+
+impl NoteLane {
+    pub const ALL: [NoteLane; 4] = [
+        NoteLane::Velocity,
+        NoteLane::Expression(crate::model::ExpressionKind::Pitch),
+        NoteLane::Expression(crate::model::ExpressionKind::Pressure),
+        NoteLane::Expression(crate::model::ExpressionKind::Timbre),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteLane::Velocity => "Velocity",
+            NoteLane::Expression(kind) => kind.label(),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            NoteLane::Velocity => "velocity",
+            NoteLane::Expression(crate::model::ExpressionKind::Pitch) => "pitch",
+            NoteLane::Expression(kind) => kind.key(),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.key() == key)
     }
 }

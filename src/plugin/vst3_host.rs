@@ -1262,7 +1262,7 @@ impl PluginProcessor for Vst3Processor {
                 kind => {
                     e.r#type = kNoteExpressionValueEvent as uint16;
                     let (type_id, value) = match kind {
-                        ExpressionKind::Bend => (kTuningTypeID, (0.5 + x.value as f64 / 240.0).clamp(0.0, 1.0)),
+                        ExpressionKind::Pitch => (kTuningTypeID, (0.5 + x.value as f64 / 240.0).clamp(0.0, 1.0)),
                         _ => (kBrightnessTypeID, x.value.clamp(0.0, 1.0) as f64),
                     };
                     e.__field0.noteExpressionValue = NoteExpressionValueEvent { typeId: type_id, noteId: id, value };

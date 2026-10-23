@@ -354,7 +354,7 @@ struct Voice {
 
 fn expression_slot(kind: ExpressionKind) -> usize {
     match kind {
-        ExpressionKind::Bend => 0,
+        ExpressionKind::Pitch => 0,
         ExpressionKind::Pressure => 1,
         ExpressionKind::Timbre => 2,
     }

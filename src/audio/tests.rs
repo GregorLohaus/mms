@@ -1006,3 +1006,4 @@ fn live_chords_through_note_effects_keep_their_level_and_let_go() {
         assert!(live.rig.run(0.5).0 < 0.002, "{fx:?}: and nothing keeps sounding after them");
     }
 }
+

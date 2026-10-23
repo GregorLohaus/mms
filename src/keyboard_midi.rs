@@ -39,11 +39,13 @@ pub struct KeyboardMidi {
     pub velocity: u8,
     /// The keys held down and the notes they started.
     held: Vec<(Key, u8)>,
+    /// The octave or velocity changed this frame: worth saying, as it is easy to change by accident.
+    pub changed: bool,
 }
 
 impl Default for KeyboardMidi {
     fn default() -> Self {
-        Self { on: false, base: 60, velocity: 100, held: Vec::new() }
+        Self { on: false, base: 60, velocity: 100, held: Vec::new(), changed: false }
     }
 }
 
@@ -71,6 +73,7 @@ impl KeyboardMidi {
         }
         let mut played = false;
         let mut notes = Vec::new();
+        let before = (self.base, self.velocity);
         ctx.input_mut(|i| {
             i.events.retain(|e| {
                 let Event::Key { key, physical_key, pressed, repeat, modifiers } = e else { return true };
@@ -97,6 +100,7 @@ impl KeyboardMidi {
                 !matches!(key, Key::Z | Key::X | Key::C | Key::V)
             });
         });
+        self.changed |= (self.base, self.velocity) != before;
         for (key, step, pressed) in notes {
             if pressed {
                 if self.held.iter().any(|(k, _)| *k == key) {
@@ -112,6 +116,11 @@ impl KeyboardMidi {
             }
         }
         played
+    }
+
+    /// Where the keyboard plays, for a status message.
+    pub fn describe(&self) -> String {
+        format!("Keyboard MIDI: A plays {}, velocity {}", crate::ui::piano_roll::note_name(self.base), self.velocity)
     }
 
     /// Lets go of every note still held: when the mode is turned off or the window loses focus.

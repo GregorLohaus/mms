@@ -981,6 +981,9 @@ impl eframe::App for App {
         if self.session.keys.handle(ctx, &self.audio.live_sender()) {
             self.session.midi_activity.1 = Some(std::time::Instant::now());
         }
+        if std::mem::take(&mut self.session.keys.changed) {
+            self.session.status = Some((self.session.keys.describe(), std::time::Instant::now()));
+        }
         self.global_keys(ctx);
         self.project_requests(ctx);
         self.sync_recording();

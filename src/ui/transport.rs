@@ -409,6 +409,7 @@ fn status_message(ui: &mut Ui, session: &mut Session) {
         if at.elapsed().as_secs_f32() < 5.0 {
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(message).size(11.0).color(theme::text_dim())).truncate());
+            ui.add_space(12.0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         } else {
             session.status = None;

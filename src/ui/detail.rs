@@ -41,10 +41,16 @@ impl Detail {
             View::Editor => session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| format!("{} · {}", c.kind().label(), c.name)),
             _ => session.selection.track.and_then(|id| project.track(id)).map(|t| t.name.clone()),
         };
+        // The editor's Clip/Timeline switch goes at the right end; the text gives way to it.
+        let reserve = if view == View::Editor { 130.0 } else { 0.0 };
         if let Some(text) = context {
-            ui.label(RichText::new(text).color(theme::text()));
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - reserve).max(0.0));
+                ui.add(egui::Label::new(RichText::new(text).color(theme::text())).truncate());
+            });
         }
-        if view == View::Editor {
+        // In a panel too narrow for it, the switch is left out rather than drawn over the tabs.
+        if view == View::Editor && ui.available_width() >= reserve - 10.0 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
                 for (mode, label, tip) in [

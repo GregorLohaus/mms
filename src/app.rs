@@ -836,6 +836,9 @@ impl App {
             self.session.tool = crate::session::Tool::ALL[n].0;
         }
         let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
+        if pressed(Action::NextTab) {
+            self.session.next_tab();
+        }
         if play {
             let from_cue = self.session.tool == crate::session::Tool::Time;
             self.session.transport.toggle_from_cue(from_cue);
@@ -965,6 +968,7 @@ impl eframe::App for App {
         let index = session.layouts.current;
         let generation = session.layouts.generation;
         let mut layout = session.layouts.current().clone();
+        let homes = session.view_homes();
         let mut panels = Panels {
             project: &mut *project,
             session: &mut *session,
@@ -975,7 +979,7 @@ impl eframe::App for App {
             video: &mut *video,
             browser: &mut *browser,
             browser_actions: &mut browser_actions,
-            drawn: Vec::new(),
+            homes,
         };
         let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: &Panel| panels.draw(ui, rect, panel);
         let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
@@ -1155,9 +1159,9 @@ struct Panels<'a> {
     video: &'a mut crate::media_cache::MediaCache,
     browser: &'a mut crate::ui::browser::Browser,
     browser_actions: &'a mut Vec<crate::ui::browser::Action>,
-    /// The views drawn so far this frame, each with the panel it is in: a view shows in one panel
-    /// at a time, since its widgets and state are one of each.
-    drawn: Vec<(crate::ui::layout::View, String)>,
+    /// The panel (by key) each view shows in this frame: one at a time, since its widgets and
+    /// state are one of each. See `Session::view_homes`.
+    homes: std::collections::HashMap<crate::ui::layout::View, String>,
 }
 
 impl Panels<'_> {
@@ -1173,6 +1177,14 @@ impl Panels<'_> {
                 (open, def.tabs.clone())
             }
         };
+        // A click anywhere in a panel makes it the one that shows its view, from the next frame on.
+        let key = panel.key();
+        if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
+            self.session.view_owners.insert(view, key.clone());
+            if let Panel::Tabs(name) = panel {
+                self.session.recent_tabbed = Some(name.clone());
+            }
+        }
         let header = tabs.len() > 1 || view.is_detail();
         let mut area = rect;
         if header {
@@ -1187,6 +1199,7 @@ impl Panels<'_> {
                             && let Panel::Tabs(name) = panel
                         {
                             self.session.tabs.insert(name.clone(), *tab);
+                            self.session.view_owners.insert(*tab, key.clone());
                         }
                     }
                     if view.is_detail() {
@@ -1206,12 +1219,11 @@ impl Panels<'_> {
             v if v.is_detail() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
             _ => Margin::same(10),
         };
-        if let Some((_, there)) = self.drawn.iter().find(|(v, _)| *v == view) {
-            let text = format!("{} is showing in {there}", view.label());
+        if let Some(there) = self.homes.get(&view).filter(|home| **home != key) {
+            let text = format!("{} is showing in {} · click to show it here", view.label(), Panel::from(there.clone()).label());
             ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), theme::text_dim());
             return;
         }
-        self.drawn.push((view, panel.label()));
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(margin.left as f32, margin.top as f32), area.max - egui::vec2(margin.right as f32, margin.bottom as f32));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(view));
         let ui = &mut ui;

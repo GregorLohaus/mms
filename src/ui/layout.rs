@@ -334,6 +334,11 @@ impl Layout {
         [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center].into_iter().find(|d| self.dock(*d).iter().any(|s| s.panel == *panel))
     }
 
+    /// Every placed panel, docked or in a window.
+    pub fn panels(&self) -> impl Iterator<Item = &Panel> {
+        [&self.left, &self.right, &self.bottom, &self.center].into_iter().flatten().map(|s| &s.panel).chain(self.windows.iter().map(|w| &w.panel))
+    }
+
     /// Every placed panel, docked or in a window, mutably.
     fn panels_mut(&mut self) -> impl Iterator<Item = &mut Panel> {
         [&mut self.left, &mut self.right, &mut self.bottom, &mut self.center].into_iter().flatten().map(|s| &mut s.panel).chain(self.windows.iter_mut().map(|w| &mut w.panel))

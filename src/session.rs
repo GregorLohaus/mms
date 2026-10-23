@@ -393,6 +393,11 @@ pub struct Session {
     pub tabbed_panels: Vec<crate::ui::layout::TabbedPanel>,
     /// The tab open in each tabbed panel, by its name.
     pub tabs: HashMap<String, crate::ui::layout::View>,
+    /// The panel (by key) each view was last clicked in. When several panels could show a view,
+    /// this one does.
+    pub view_owners: HashMap<crate::ui::layout::View, String>,
+    /// The tabbed panel clicked last, whose tabs Next Tab steps through.
+    pub recent_tabbed: Option<String>,
     pub clip_view: ClipView,
     pub focus: Focus,
     pub show_audio_settings: bool,
@@ -456,6 +461,8 @@ impl Default for Session {
             layouts: crate::ui::layout::Layouts::default(),
             tabbed_panels: crate::ui::layout::TabbedPanel::defaults(),
             tabs: HashMap::new(),
+            view_owners: HashMap::new(),
+            recent_tabbed: None,
             clip_view: ClipView::Clip,
             focus: Focus::Arranger,
             show_audio_settings: false,
@@ -523,6 +530,42 @@ impl Session {
         self.layouts.reveal(view, &self.tabbed_panels);
     }
 
+    /// Which panel (by key) shows each view in the current layout: of the panels that have it open,
+    /// the one it was last clicked in, else the first.
+    pub fn view_homes(&self) -> HashMap<crate::ui::layout::View, String> {
+        use crate::ui::layout::Panel;
+        let mut open: Vec<(crate::ui::layout::View, String)> = Vec::new();
+        for panel in self.layouts.current().panels().filter(|p| p.shown(&self.tabbed_panels)) {
+            let view = match panel {
+                Panel::View(v) => Some(*v),
+                Panel::Tabs(name) => self.tabbed_panels.iter().find(|t| t.name == *name).and_then(|t| self.open_tab(t)),
+            };
+            if let Some(view) = view {
+                open.push((view, panel.key()));
+            }
+        }
+        let mut homes = HashMap::new();
+        for (view, key) in &open {
+            let owner = self.view_owners.get(view).filter(|o| open.contains(&(*view, (*o).clone())));
+            homes.entry(*view).or_insert_with(|| owner.cloned().unwrap_or_else(|| key.clone()));
+        }
+        homes
+    }
+
+    /// Opens the next tab of the tabbed panel clicked last (or the first one placed), and shows
+    /// its view there.
+    pub fn next_tab(&mut self) {
+        use crate::ui::layout::Panel;
+        let placed = |name: &str| self.layouts.current().place_of(&Panel::Tabs(name.into())).is_some();
+        let Some(panel) = self.recent_tabbed.as_deref().filter(|n| placed(n)).and_then(|n| self.tabbed_panels.iter().find(|t| t.name == n)).or_else(|| self.tabbed_panels.iter().find(|t| placed(&t.name))) else { return };
+        let Some(open) = self.open_tab(panel) else { return };
+        let next = panel.tabs[(panel.tabs.iter().position(|v| *v == open).unwrap_or(0) + 1) % panel.tabs.len()];
+        let name = panel.name.clone();
+        self.tabs.insert(name.clone(), next);
+        self.view_owners.insert(next, name.clone());
+        self.recent_tabbed = Some(name);
+    }
+
     /// The tab open in a tabbed panel: the one last chosen, else its first.
     pub fn open_tab(&self, panel: &crate::ui::layout::TabbedPanel) -> Option<crate::ui::layout::View> {
         self.tabs.get(&panel.name).copied().filter(|v| panel.tabs.contains(v)).or(panel.tabs.first().copied())
@@ -540,5 +583,29 @@ mod snap_tests {
         assert_eq!(Snap::Grid(1.0).coarser(1.0), Snap::Grid(2.0));
         assert_eq!(Snap::Grid(4.0).coarser(1.0), Snap::Grid(4.0));
         assert_eq!(Snap::Off.coarser(0.25), Snap::Grid(0.25));
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    use crate::ui::layout::{Dock, Panel, TabbedPanel, View};
+
+    #[test]
+    fn the_panel_clicked_last_shows_a_view_and_next_tab_steps_through_its_tabs() {
+        let mut session = Session::default();
+        session.tabbed_panels.push(TabbedPanel { name: "Tools".into(), tabs: vec![View::Browser, View::History, View::Devices] });
+        session.layouts.current_mut().place(Panel::Tabs("Tools".into()), Dock::Right, eframe::egui::pos2(0.0, 0.0));
+        session.show_view(View::Devices);
+        assert_eq!(session.view_homes()[&View::Devices], "Tools", "both have it open: the first placed shows it");
+        session.view_owners.insert(View::Devices, "Detail".into());
+        assert_eq!(session.view_homes()[&View::Devices], "Detail", "until the other is clicked");
+
+        session.recent_tabbed = Some("Tools".into());
+        session.next_tab();
+        assert_eq!(session.tabs["Tools"], View::Browser, "from the last tab back to the first");
+        session.next_tab();
+        assert_eq!(session.tabs["Tools"], View::History);
+        assert_eq!(session.view_owners[&View::History], "Tools");
     }
 }

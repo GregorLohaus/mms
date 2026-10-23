@@ -45,9 +45,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                         .width(240.0)
                         .selected_text(settings.host.map_or("Automatic", audio::host_name))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut settings.host, None, "Automatic");
+                            crate::ui::widgets::menu_value(ui, &mut settings.host, None, "Automatic");
                             for host in &hosts {
-                                ui.selectable_value(&mut settings.host, Some(*host), audio::host_name(*host));
+                                crate::ui::widgets::menu_value(ui, &mut settings.host, Some(*host), audio::host_name(*host));
                             }
                         });
                 });
@@ -58,9 +58,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                             .width(210.0)
                             .selected_text(settings.device.clone().unwrap_or_else(|| "Default".into()))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut settings.device, None, "Default");
+                                crate::ui::widgets::menu_value(ui, &mut settings.device, None, "Default");
                                 for name in &cache.devices {
-                                    ui.selectable_value(&mut settings.device, Some(name.clone()), name);
+                                    crate::ui::widgets::menu_value(ui, &mut settings.device, Some(name.clone()), name);
                                 }
                             });
                         if ui.small_button("⟳").on_hover_text("Rescan devices").clicked() {
@@ -75,7 +75,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                         .selected_text(settings.buffer.label())
                         .show_ui(ui, |ui| {
                             for option in BufferSize::OPTIONS {
-                                ui.selectable_value(&mut settings.buffer, option, option.label());
+                                crate::ui::widgets::menu_value(ui, &mut settings.buffer, option, option.label());
                             }
                         });
                 });

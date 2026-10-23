@@ -108,7 +108,7 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
         }
     }
     response.context_menu(|ui| {
-        if ui.button("Reset to Default").clicked() {
+        if crate::ui::widgets::menu_item(ui, "Reset to Default").clicked() {
             keymap::reset(Some(action));
             ui.close();
         }

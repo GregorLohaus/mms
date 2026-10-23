@@ -15,9 +15,9 @@ fn appearance(ui: &mut egui::Ui) {
             let mut pick = None;
             egui::ComboBox::from_id_salt("theme").selected_text(&current).height(420.0).show_ui(ui, |ui| {
                 for (heading, dark) in [("Dark", true), ("Light", false)] {
-                    ui.label(RichText::new(heading).size(11.0).strong().color(theme::text_dim()));
+                    crate::ui::widgets::menu_heading(ui, heading);
                     for (name, _) in themes.iter().filter(|(_, t)| t.as_ref().is_ok_and(|t| t.dark == dark)) {
-                        if ui.selectable_label(*name == current, name).clicked() {
+                        if crate::ui::widgets::menu_choice(ui, *name == current, name).clicked() {
                             pick = Some(name.clone());
                         }
                     }

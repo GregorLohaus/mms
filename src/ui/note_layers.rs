@@ -126,7 +126,7 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         let above = crate::model::note_ops::layers_above(track, k, range).len();
         let last = track.note_layers.len() - 1;
         let mut menu = |ui: &mut Ui| {
-            if let Some(action) = settings(ui, &mut track.note_layers[k], session, within, above, (k > 0, k < last)) {
+            if let Some(action) = super::widgets::popup_body(ui, |ui| settings(ui, &mut track.note_layers[k], session, within, above, (k > 0, k < last))) {
                 match action {
                     Request::Apply => apply = Some(k),
                     Request::Delete => remove = Some(k),
@@ -175,7 +175,7 @@ fn grid_menu(ui: &mut Ui, label: &str, grid: &mut f64, session: &mut Session) {
         egui::ComboBox::from_id_salt(label).selected_text(crate::session::Snap::Grid(*grid).label()).show_ui(ui, |ui| {
             for (snap, name) in crate::session::Snap::OPTIONS.iter().skip(1) {
                 if let crate::session::Snap::Grid(g) = snap
-                    && ui.selectable_label((*grid - g).abs() < 1e-9, *name).clicked()
+                    && crate::ui::widgets::menu_choice(ui, (*grid - g).abs() < 1e-9, *name).clicked()
                 {
                     *grid = *g;
                     session.action_label = Some("Layer Settings".into());

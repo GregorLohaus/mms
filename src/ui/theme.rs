@@ -297,6 +297,8 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(8.0, 2.0);
         s.spacing.interact_size.y = ROW_H;
+        // Menu rows reach the menu's edges; popups with more than rows add their own margin.
+        s.spacing.menu_margin = egui::Margin::ZERO;
         s.spacing.slider_rail_height = ROW_H;
     });
 }

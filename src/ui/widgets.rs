@@ -243,6 +243,78 @@ pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     row.inner
 }
 
+/// A row of a menu, a dropdown's list or a popup: the menu's full width and one row high, with a
+/// thin line under it and a tint when hovered; when `selected`, tinted with an accent bar at its
+/// start. Rows sit with no space between, so this sets the menu's spacing so.
+fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, shortcut: Option<&str>) -> Response {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let hint = shortcut.map(|s| ui.painter().layout_no_wrap(s.to_string(), egui::TextStyle::Small.resolve(ui.style()), theme::text_dim()));
+    let width = galley.size().x + 24.0 + hint.as_ref().map_or(0.0, |h| h.size().x + 24.0);
+    let (rect, response) = ui.allocate_at_least(vec2(width, theme::ROW_H), Sense::click());
+    let painter = ui.painter();
+    let enabled = ui.is_enabled();
+    if selected {
+        painter.rect_filled(rect, 0.0, theme::selection());
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, theme::accent());
+    } else if response.hovered() && enabled {
+        painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+    let color = if !enabled { theme::text_dim().gamma_multiply(0.5) } else if selected || response.hovered() { theme::text() } else { theme::text_dim() };
+    painter.galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    if let Some(hint) = hint {
+        painter.galley(pos2(rect.right() - 10.0 - hint.size().x, rect.center().y - hint.size().y / 2.0), hint, theme::text_dim());
+    }
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+    response
+}
+
+/// An action in a menu.
+pub fn menu_item(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    menu_row(ui, text.into(), false, None)
+}
+
+/// An action in a menu with its shortcut at the end of the row.
+pub fn menu_item_shortcut(ui: &mut Ui, text: impl Into<egui::WidgetText>, shortcut: &str) -> Response {
+    menu_row(ui, text.into(), false, Some(shortcut))
+}
+
+/// An option in a menu or a dropdown's list, marked when it is the one chosen.
+pub fn menu_choice(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+    menu_row(ui, text.into(), selected, None)
+}
+
+/// A `menu_choice` that sets `current` to `value` when picked.
+pub fn menu_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: impl Into<egui::WidgetText>) -> Response {
+    let mut response = menu_choice(ui, *current == value, text);
+    if response.clicked() && *current != value {
+        *current = value;
+        response.mark_changed();
+    }
+    response
+}
+
+/// A heading over a group of menu rows: a row of dim small text that does nothing.
+pub fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, _) = ui.allocate_at_least(vec2(0.0, theme::ROW_H), Sense::hover());
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), font, theme::text_dim());
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+}
+
+/// A break between groups of menu rows: a thin band of the dividing colour.
+pub fn menu_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_at_least(vec2(0.0, 3.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::separator());
+}
+
+/// The inside of a popup that holds more than rows (a form, checkboxes, a grid): with a margin,
+/// since menus themselves have none so that their rows reach the edges.
+pub fn popup_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new().inner_margin(egui::Margin::same(8)).show(ui, add).inner
+}
+
 /// How wide the column of labels in a form is.
 const LABEL_W: f32 = 140.0;
 

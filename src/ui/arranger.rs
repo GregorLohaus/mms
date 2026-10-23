@@ -1148,11 +1148,11 @@ impl Arranger {
         match self.context {
             Some(ContextTarget::Clip(id)) => {
                 let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
-                if ui.button("Open in Editor").clicked() {
+                if crate::ui::widgets::menu_item(ui, "Open in Editor").clicked() {
                     session.open_clip(project, id);
                     ui.close();
                 }
-                if ui.button("Duplicate").clicked() {
+                if crate::ui::widgets::menu_item(ui, "Duplicate").clicked() {
                     let new = project.duplicate_clips(&ids);
                     session.selection.clips = new.into_iter().collect();
                     ui.close();
@@ -1181,7 +1181,7 @@ impl Arranger {
                     session.action_label = Some("Unlink Clips".into());
                     ui.close();
                 }
-                if ui.button("Toggle Mute").clicked() {
+                if crate::ui::widgets::menu_item(ui, "Toggle Mute").clicked() {
                     for id in &ids {
                         if let Some(c) = project.clip_mut(*id) {
                             c.muted = !c.muted;
@@ -1189,7 +1189,7 @@ impl Arranger {
                     }
                     ui.close();
                 }
-                if ui.button("Delete").clicked() {
+                if crate::ui::widgets::menu_item(ui, "Delete").clicked() {
                     project.remove_clips(&ids);
                     session.selection.prune(project);
                     ui.close();
@@ -1197,7 +1197,7 @@ impl Arranger {
             }
             Some(ContextTarget::Empty { track, beat }) => {
                 if let Some(index) = track.filter(|t| project.tracks.get(*t).is_some_and(|t| t.group)) {
-                    if ui.button("Add Track to Group").clicked() {
+                    if crate::ui::widgets::menu_item(ui, "Add Track to Group").clicked() {
                         let group = project.tracks[index].id;
                         let id = project.add_track_in("Track", Some(group));
                         session.selection.track = Some(id);
@@ -1205,7 +1205,7 @@ impl Arranger {
                     }
                 } else if let Some(track) = track {
                     for kind in ClipKind::ALL {
-                        if ui.button(format!("New {} Clip", kind.label())).clicked() {
+                        if crate::ui::widgets::menu_item(ui, format!("New {} Clip", kind.label())).clicked() {
                             let clip = project.new_clip(kind, beat, project.beats_per_bar as f64 * 2.0);
                             let id = clip.id;
                             project.tracks[track].clips.push(clip);
@@ -1214,9 +1214,9 @@ impl Arranger {
                             ui.close();
                         }
                     }
-                    ui.separator();
+                    crate::ui::widgets::menu_separator(ui);
                     for kind in [ClipKind::Video, ClipKind::Audio] {
-                        if ui.button(format!("Import {}…", kind.label())).clicked() {
+                        if crate::ui::widgets::menu_item(ui, format!("Import {}…", kind.label())).clicked() {
                             ui.close();
                             if let Some(path) = super::media::pick(kind)
                                 && let Some(clip) = project.media_clip(&path, beat, project.beats_per_bar as f64 * 4.0)
@@ -1231,14 +1231,14 @@ impl Arranger {
                             }
                         }
                     }
-                    ui.separator();
+                    crate::ui::widgets::menu_separator(ui);
                 }
-                if ui.button("Set Loop Here").clicked() {
+                if crate::ui::widgets::menu_item(ui, "Set Loop Here").clicked() {
                     project.loop_range = (beat, beat + project.beats_per_bar as f64 * 4.0);
                     session.transport.looping = true;
                     ui.close();
                 }
-                if ui.button("Add Track").clicked() {
+                if crate::ui::widgets::menu_item(ui, "Add Track").clicked() {
                     let n = project.tracks.len() + 1;
                     project.add_track(format!("Track {n}"));
                     ui.close();
@@ -1324,23 +1324,23 @@ impl Arranger {
                         session.show_view(crate::ui::layout::View::Devices);
                     }
                     response.context_menu(|ui| {
-                        if ui.button("Show Volume Automation").clicked() {
+                        if crate::ui::widgets::menu_item(ui, "Show Volume Automation").clicked() {
                             let lane = track.ensure_lane(ParamTarget::Volume);
                             track.automation_open = true;
                             session.open_lane(track.id, lane);
                             ui.close();
                         }
-                        if ui.button("Show Pan Automation").clicked() {
+                        if crate::ui::widgets::menu_item(ui, "Show Pan Automation").clicked() {
                             let lane = track.ensure_lane(ParamTarget::Pan);
                             track.automation_open = true;
                             session.open_lane(track.id, lane);
                             ui.close();
                         }
-                        if ui.button("Link Identical Clips").on_hover_text("Find clips on this track that are exact copies and link them, so editing one edits all").clicked() {
+                        if crate::ui::widgets::menu_item(ui, "Link Identical Clips").on_hover_text("Find clips on this track that are exact copies and link them, so editing one edits all").clicked() {
                             link_track = Some(id);
                             ui.close();
                         }
-                        ui.separator();
+                        crate::ui::widgets::menu_separator(ui);
                         if ui.add(egui::Button::new("Group").shortcut_text(keymap::text(Action::Group))).clicked() {
                             group_action = Some(GroupAction::Group(if selected && chosen.len() > 1 { chosen.clone() } else { vec![id] }));
                             ui.close();
@@ -1350,33 +1350,33 @@ impl Arranger {
                                 group_action = Some(GroupAction::Ungroup(id));
                                 ui.close();
                             }
-                            if ui.button("Add Track to Group").clicked() {
+                            if crate::ui::widgets::menu_item(ui, "Add Track to Group").clicked() {
                                 group_action = Some(GroupAction::AddInside(id));
                                 ui.close();
                             }
                         }
                         ui.menu_button("Move to Group", |ui| {
-                            if ui.add_enabled(parent.is_some(), egui::Button::new("Top Level")).clicked() {
+                            if ui.add_enabled_ui(parent.is_some(), |ui| crate::ui::widgets::menu_item(ui, "Top Level")).inner.clicked() {
                                 group_action = Some(GroupAction::Move(id, None));
                                 ui.close();
                             }
                             for (g, name) in &groups {
-                                if ui.add_enabled(parent != Some(*g), egui::Button::new(name)).clicked() {
+                                if ui.add_enabled_ui(parent != Some(*g), |ui| crate::ui::widgets::menu_item(ui, name)).inner.clicked() {
                                     group_action = Some(GroupAction::Move(id, Some(*g)));
                                     ui.close();
                                 }
                             }
                         });
-                        ui.separator();
-                        if ui.button("Move Up").clicked() {
+                        crate::ui::widgets::menu_separator(ui);
+                        if crate::ui::widgets::menu_item(ui, "Move Up").clicked() {
                             group_action = Some(GroupAction::Shift(id, true));
                             ui.close();
                         }
-                        if ui.button("Move Down").clicked() {
+                        if crate::ui::widgets::menu_item(ui, "Move Down").clicked() {
                             group_action = Some(GroupAction::Shift(id, false));
                             ui.close();
                         }
-                        if ui.button(if track.group { "Delete Group and Tracks" } else { "Delete Track" }).clicked() {
+                        if crate::ui::widgets::menu_item(ui, if track.group { "Delete Group and Tracks" } else { "Delete Track" }).clicked() {
                             group_action = Some(GroupAction::Delete(id));
                             ui.close();
                         }
@@ -1455,11 +1455,11 @@ impl Arranger {
                     }
                     let tid = t.id;
                     response.context_menu(|ui| {
-                        if ui.button("Remove Lane").clicked() {
+                        if crate::ui::widgets::menu_item(ui, "Remove Lane").clicked() {
                             remove_lane = Some((track, lane));
                             ui.close();
                         }
-                        if ui.button("Clear Points").clicked() {
+                        if crate::ui::widgets::menu_item(ui, "Clear Points").clicked() {
                             if let Some(t) = project.track_mut(tid) {
                                 t.automation[lane].points.clear();
                             }

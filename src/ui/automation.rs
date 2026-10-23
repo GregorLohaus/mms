@@ -216,9 +216,9 @@ pub fn lane_editor(
     if let Some(index) = ui.data(|d| d.get_temp::<usize>(menu_key)).filter(|i| *i < lane.points.len()) {
         egui::Popup::context_menu(&response).show(|ui| {
             if index > 0 {
-                ui.label(egui::RichText::new("From previous point").size(10.0).color(theme::text_dim()));
+                crate::ui::widgets::menu_heading(ui, "From previous point");
                 for shape in AutomationShape::ALL {
-                    if ui.selectable_label(lane.points[index].shape == shape, shape.label()).clicked() {
+                    if crate::ui::widgets::menu_choice(ui, lane.points[index].shape == shape, shape.label()).clicked() {
                         lane.points[index].shape = shape;
                         changed = true;
                         ui.close();
@@ -226,15 +226,15 @@ pub fn lane_editor(
                 }
                 let point = lane.points[index];
                 let shaped = if point.shape == AutomationShape::Bezier { point.handles != DEFAULT_HANDLES } else { point.tension != 0.0 };
-                if shaped && ui.button("Reset Curve").clicked() {
+                if shaped && crate::ui::widgets::menu_item(ui, "Reset Curve").clicked() {
                     lane.points[index].tension = 0.0;
                     lane.points[index].handles = DEFAULT_HANDLES;
                     changed = true;
                     ui.close();
                 }
-                ui.separator();
+                crate::ui::widgets::menu_separator(ui);
             }
-            if ui.button("Delete Point").clicked() {
+            if crate::ui::widgets::menu_item(ui, "Delete Point").clicked() {
                 lane.points.remove(index);
                 changed = true;
                 ui.close();

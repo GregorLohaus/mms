@@ -387,7 +387,7 @@ impl AudioEditor {
                 Groove::Hits => {
                     egui::ComboBox::from_id_salt("hit_band").selected_text(self.band.label()).show_ui(ui, |ui| {
                         for band in Band::ALL {
-                            ui.selectable_value(&mut self.band, band, band.label());
+                            crate::ui::widgets::menu_value(ui, &mut self.band, band, band.label());
                         }
                     });
                     ui.horizontal(|ui| {

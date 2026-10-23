@@ -668,15 +668,15 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
             for (k, view) in panel.tabs.iter().enumerate() {
                 let chip = ui.add(egui::Button::new(egui::RichText::new(view.label()).size(11.0)).small()).on_hover_text("Right-click to move or remove");
                 chip.context_menu(|ui| {
-                    if ui.add_enabled(k > 0, egui::Button::new("Move Left")).clicked() {
+                    if ui.add_enabled_ui(k > 0, |ui| crate::ui::widgets::menu_item(ui, "Move Left")).inner.clicked() {
                         moved = Some((k, k - 1));
                         ui.close();
                     }
-                    if ui.add_enabled(k + 1 < panel.tabs.len(), egui::Button::new("Move Right")).clicked() {
+                    if ui.add_enabled_ui(k + 1 < panel.tabs.len(), |ui| crate::ui::widgets::menu_item(ui, "Move Right")).inner.clicked() {
                         moved = Some((k, k + 1));
                         ui.close();
                     }
-                    if ui.button("Remove").clicked() {
+                    if crate::ui::widgets::menu_item(ui, "Remove").clicked() {
                         moved = Some((k, usize::MAX));
                         ui.close();
                     }
@@ -696,7 +696,7 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
             let missing: Vec<View> = View::ALL.into_iter().filter(|v| !panel.tabs.contains(v)).collect();
             ui.menu_button("+", |ui| {
                 for view in missing {
-                    if ui.button(view.label()).clicked() {
+                    if crate::ui::widgets::menu_item(ui, view.label()).clicked() {
                         panel.tabs.push(view);
                         changed = true;
                         ui.close();

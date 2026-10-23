@@ -163,7 +163,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
                 }
             }
             for target in targets {
-                if track.lane_index(target).is_none() && ui.button(track.param_label(target)).clicked() {
+                if track.lane_index(target).is_none() && crate::ui::widgets::menu_item(ui, track.param_label(target)).clicked() {
                     add = Some(target);
                     ui.close();
                 }

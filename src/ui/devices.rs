@@ -41,9 +41,9 @@ pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Uid
         .selected_text(RichText::new(current).size(10.5))
         .width(108.0)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut device.sidechain, None, "No sidechain");
+            crate::ui::widgets::menu_value(ui, &mut device.sidechain, None, "No sidechain");
             for (id, name) in sources {
-                ui.selectable_value(&mut device.sidechain, Some(*id), name);
+                crate::ui::widgets::menu_value(ui, &mut device.sidechain, Some(*id), name);
             }
         })
         .response
@@ -96,9 +96,9 @@ fn input_pickers(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
                 .selected_text(RichText::new(current).size(10.5))
                 .width(150.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut input.source, None, none);
+                    crate::ui::widgets::menu_value(ui, &mut input.source, None, none);
                     for (track, name) in sources {
-                        ui.selectable_value(&mut input.source, Some(*track), name);
+                        crate::ui::widgets::menu_value(ui, &mut input.source, Some(*track), name);
                     }
                 })
                 .response
@@ -192,13 +192,13 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
         response
     };
     response.context_menu(|ui| {
-        if ui.button("Show Automation").clicked() {
+        if crate::ui::widgets::menu_item(ui, "Show Automation").clicked() {
             let lane = track.ensure_lane(target);
             track.automation_open = true;
             session.open_lane(track_id, lane);
             ui.close();
         }
-        if ui.button("Reset").clicked() {
+        if crate::ui::widgets::menu_item(ui, "Reset").clicked() {
             if let Some(p) = track.param_mut(target) {
                 p.value = p.default;
             }
@@ -242,7 +242,7 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
             egui::Popup::menu(&response).id(response.id.with("choices")).show(|ui| {
                 egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                     for (i, label) in labels.iter().enumerate() {
-                        if ui.selectable_label(current == i, label).clicked() {
+                        if crate::ui::widgets::menu_choice(ui, current == i, label).clicked() {
                             picked = Some(i);
                         }
                     }
@@ -395,16 +395,16 @@ fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Sessi
         any = true;
         ui.menu_button(kind.label(), |ui| {
             for name in builtins {
-                if ui.button(*name).clicked() {
+                if crate::ui::widgets::menu_item(ui, *name).clicked() {
                     *action = Some(Action::Add(name, slot));
                     ui.close();
                 }
             }
             if !plugins.is_empty() {
-                ui.separator();
+                crate::ui::widgets::menu_separator(ui);
                 for info in plugins {
                     let text = format!("{}  ·  {}  ·  {}", info.name, info.vendor, info.format.label());
-                    if ui.button(text).clicked() {
+                    if crate::ui::widgets::menu_item(ui, text).clicked() {
                         *action = Some(Action::AddPlugin(info.clone(), slot));
                         ui.close();
                     }

@@ -32,7 +32,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                 form.row("Format", |ui| {
                     egui::ComboBox::from_id_salt("render_format").selected_text(format.label()).show_ui(ui, |ui| {
                         for f in Format::ALL {
-                            ui.selectable_value(&mut format, f, f.label());
+                            crate::ui::widgets::menu_value(ui, &mut format, f, f.label());
                         }
                     });
                 });
@@ -59,7 +59,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                         let current = HEIGHTS.iter().find(|h| h.0 == s.render_height).map_or("Custom", |h| h.1);
                         egui::ComboBox::from_id_salt("render_size").selected_text(current).show_ui(ui, |ui| {
                             for (h, label) in HEIGHTS {
-                                ui.selectable_value(&mut s.render_height, h, label);
+                                crate::ui::widgets::menu_value(ui, &mut s.render_height, h, label);
                             }
                         });
                     });
@@ -67,7 +67,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                     form.row("Frame rate", |ui| {
                         egui::ComboBox::from_id_salt("render_fps").selected_text(format!("{} fps", s.render_fps)).show_ui(ui, |ui| {
                             for r in RATES {
-                                ui.selectable_value(&mut s.render_fps, r, format!("{r} fps"));
+                                crate::ui::widgets::menu_value(ui, &mut s.render_fps, r, format!("{r} fps"));
                             }
                         });
                     });

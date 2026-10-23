@@ -53,13 +53,13 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
                 (FileAction::Quit, "Quit", Action::Quit),
             ] {
                 if action == FileAction::Quit {
-                    ui.separator();
-                    if ui.add(egui::Button::new("Render…").shortcut_text(keymap::text(Action::Render))).clicked() {
+                    crate::ui::widgets::menu_separator(ui);
+                    if crate::ui::widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
                         session.show_render = true;
                     }
-                    ui.separator();
+                    crate::ui::widgets::menu_separator(ui);
                 }
-                if ui.add(egui::Button::new(label).shortcut_text(keymap::text(shortcut))).clicked() {
+                if crate::ui::widgets::menu_item_shortcut(ui, label, &keymap::text(shortcut)).clicked() {
                     session.file_request = Some(action);
                 }
             }
@@ -110,18 +110,17 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         let comp = icon(ui, false, if project.settings.comping { "Comp" } else { "Overdub" }).on_hover_text("Recording options");
         egui::Popup::menu(&comp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             let settings = &mut project.settings;
-            ui.label(RichText::new("Loop recording").size(11.0).color(theme::text_dim()));
-            ui.radio_value(&mut settings.comping, true, "Comp: one take per loop pass");
-            ui.radio_value(&mut settings.comping, false, "Overdub: merge passes into the clip");
-            ui.separator();
-            ui.label(RichText::new("Count-in").size(11.0).color(theme::text_dim()));
-            ui.horizontal(|ui| {
-                for (bars, label) in [(0, "Off"), (1, "1 bar"), (2, "2 bars")] {
-                    ui.selectable_value(&mut settings.count_in, bars, label);
-                }
-            });
-            ui.separator();
-            ui.checkbox(&mut settings.input_quantize, "Quantize recorded notes to the grid");
+            crate::ui::widgets::menu_heading(ui, "Loop recording");
+            crate::ui::widgets::menu_value(ui, &mut settings.comping, true, "Comp: one take per loop pass");
+            crate::ui::widgets::menu_value(ui, &mut settings.comping, false, "Overdub: merge passes into the clip");
+            crate::ui::widgets::menu_heading(ui, "Count-in");
+            for (bars, label) in [(0, "Off"), (1, "1 bar"), (2, "2 bars")] {
+                crate::ui::widgets::menu_value(ui, &mut settings.count_in, bars, label);
+            }
+            crate::ui::widgets::menu_separator(ui);
+            if crate::ui::widgets::menu_choice(ui, settings.input_quantize, "Quantize recorded notes to the grid").clicked() {
+                settings.input_quantize = !settings.input_quantize;
+            }
         });
     });
     let lit = session.midi_activity.1.is_some_and(|at| at.elapsed().as_secs_f32() < 0.15);
@@ -155,7 +154,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         ui.label(RichText::new("Grid").color(theme::text_dim()));
         egui::ComboBox::from_id_salt("snap").selected_text(session.snap.label()).width(64.0).show_ui(ui, |ui| {
             for (snap, label) in Snap::OPTIONS {
-                ui.selectable_value(&mut session.snap, snap, label);
+                crate::ui::widgets::menu_value(ui, &mut session.snap, snap, label);
             }
         });
         ui.add_space(4.0);
@@ -231,16 +230,16 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
             ui.data_mut(|d| d.insert_temp(egui::Id::new("layout_rename"), i));
         }
         response.context_menu(|ui| {
-            if ui.button("Rename").clicked() {
+            if crate::ui::widgets::menu_item(ui, "Rename").clicked() {
                 ui.data_mut(|d| d.insert_temp(egui::Id::new("layout_rename"), i));
                 ui.close();
             }
-            if ui.button("Duplicate").clicked() {
+            if crate::ui::widgets::menu_item(ui, "Duplicate").clicked() {
                 layouts.current = i;
                 layouts.duplicate(None);
                 ui.close();
             }
-            if ui.add_enabled(layouts.list.len() > 1, egui::Button::new("Delete")).clicked() {
+            if ui.add_enabled_ui(layouts.list.len() > 1, |ui| crate::ui::widgets::menu_item(ui, "Delete")).inner.clicked() {
                 remove = Some(i);
                 ui.close();
             }
@@ -257,8 +256,10 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
     // A popup that only a click outside closes, so it stays open while panels are placed and edited.
     let button = icon(ui, false, "Panels").on_hover_text("Choose where each panel goes, and make tabbed panels");
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
-        layout::tabbed_editor(ui, session);
+        super::widgets::popup_body(ui, |ui| {
+            request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
+            layout::tabbed_editor(ui, session);
+        });
     });
     if let Some(request) = request {
         let at = ui.ctx().content_rect().center() - egui::vec2(300.0, 200.0);

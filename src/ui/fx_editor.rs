@@ -150,14 +150,14 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2}", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q));
             response.context_menu(|ui| {
                 for (k, name) in eq::TYPES.iter().enumerate() {
-                    if ui.selectable_label(band.kind == k, *name).clicked() {
+                    if crate::ui::widgets::menu_choice(ui, band.kind == k, *name).clicked() {
                         set(track, device, field(i, eq::TYPE), k as f32);
                         session.action_label = Some("EQ Band Type".into());
                         ui.close();
                     }
                 }
-                ui.separator();
-                if ui.button("Delete Band").clicked() {
+                crate::ui::widgets::menu_separator(ui);
+                if crate::ui::widgets::menu_item(ui, "Delete Band").clicked() {
                     set(track, device, field(i, eq::ON), 0.0);
                     session.action_label = Some("Delete EQ Band".into());
                     ui.close();

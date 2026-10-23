@@ -14,11 +14,11 @@ pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
     ui.menu_button(RichText::new(text).size(11.0).color(color), |ui| {
         ui.set_min_width(180.0);
         let root = scale.map_or(0, |s| s.root);
-        ui.label(RichText::new("Key").size(10.0).color(theme::text_dim()));
-        egui::Grid::new("scale_roots").spacing(egui::vec2(2.0, 2.0)).show(ui, |ui| {
+        crate::ui::widgets::menu_heading(ui, "Key");
+        egui::Grid::new("scale_roots").spacing(egui::vec2(0.0, 0.0)).show(ui, |ui| {
             for (i, name) in NOTE_NAMES.iter().enumerate() {
                 let selected = scale.is_some_and(|s| s.root as usize == i);
-                if ui.selectable_label(selected, RichText::new(*name).monospace().size(11.0)).clicked() {
+                if crate::ui::widgets::menu_choice(ui, selected, RichText::new(*name).monospace().size(11.0)).clicked() {
                     let kind = scale.map_or(ScaleKind::Major, |s| s.kind);
                     *scale = Some(Scale { root: i as u8, kind });
                 }
@@ -27,14 +27,14 @@ pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
                 }
             }
         });
-        ui.separator();
-        if ui.selectable_label(scale.is_none(), "No Scale").clicked() {
+        crate::ui::widgets::menu_separator(ui);
+        if crate::ui::widgets::menu_choice(ui, scale.is_none(), "No Scale").clicked() {
             *scale = None;
             ui.close();
         }
         for kind in ScaleKind::ALL {
             let selected = scale.is_some_and(|s| s.kind == kind);
-            if ui.selectable_label(selected, kind.label()).clicked() {
+            if crate::ui::widgets::menu_choice(ui, selected, kind.label()).clicked() {
                 *scale = Some(Scale { root, kind });
                 ui.close();
             }
@@ -169,23 +169,25 @@ impl Strip {
             .show(|ui| {
             let bars = project.bars();
             let label = if start > 0.0 { format!("From bar {}", bars.format_bar(start)) } else { "Song start".to_string() };
-            ui.label(RichText::new(label).size(10.0).color(theme::text_dim()));
-            ui.horizontal(|ui| {
-                if edit_at(ui, project, start) {
-                    session.action_label = Some("Edit Section".into());
-                }
+            crate::ui::widgets::menu_heading(ui, &label);
+            crate::ui::widgets::popup_body(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if edit_at(ui, project, start) {
+                        session.action_label = Some("Edit Section".into());
+                    }
+                });
             });
-            ui.separator();
+            crate::ui::widgets::menu_separator(ui);
             let at = bars.snap_to_bar(beat);
             if at > 0.0
                 && meters.iter().all(|m| (m.start - at).abs() > 1e-6)
-                && ui.button(format!("Add change at bar {}", bars.format_bar(at))).clicked()
+                && crate::ui::widgets::menu_item(ui, format!("Add change at bar {}", bars.format_bar(at))).clicked()
                 && let Some(added) = project.add_section(at)
             {
                 self.menu = Some((added, added));
                 session.action_label = Some("Add Section".into());
             }
-            if start > 0.0 && ui.button("Remove change").clicked() {
+            if start > 0.0 && crate::ui::widgets::menu_item(ui, "Remove change").clicked() {
                 project.remove_section(start);
                 session.action_label = Some("Remove Section".into());
                 self.menu = None;

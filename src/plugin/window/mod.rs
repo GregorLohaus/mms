@@ -15,7 +15,13 @@ pub use win32::Desktop;
 #[cfg(target_os = "macos")]
 mod cocoa;
 #[cfg(target_os = "macos")]
-pub use cocoa::Desktop;
+pub use cocoa::{Desktop, front_process, with_pool};
+
+/// Runs `f`; only macOS needs an autorelease pool around it.
+#[cfg(not(target_os = "macos"))]
+pub fn with_pool<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod unsupported;

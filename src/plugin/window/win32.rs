@@ -118,6 +118,28 @@ impl Desktop {
         unsafe { DestroyWindow(window as HWND) };
     }
 
+    /// For a plugin process, which makes its editors' windows itself.
+    pub fn connect_for_host() -> Result<Self, String> {
+        Self::connect()
+    }
+
+    /// Shows or hides every editor window; only a plugin process on macOS needs telling.
+    pub fn show_all(&self, _show: bool) {}
+
+    /// Handles the window messages waiting, waiting up to `wait` seconds for one: a plugin process
+    /// has no message loop but this.
+    pub fn pump(&self, wait: f64) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage};
+        unsafe {
+            MsgWaitForMultipleObjects(0, ptr::null(), 0, (wait * 1000.0) as u32, QS_ALLINPUT);
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
     pub fn poll(&self) -> Vec<WindowEvent> {
         EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
     }

@@ -106,6 +106,11 @@ pub trait Instance {
     fn crashed(&mut self) -> bool {
         false
     }
+    /// Whether the user closed its editor's window somewhere mms doesn't see (in the plugin's own
+    /// process), since last asked.
+    fn editor_closed(&mut self) -> bool {
+        false
+    }
 }
 
 /// Where a plugin instance runs.
@@ -728,9 +733,25 @@ impl PluginHost {
                 }
                 let wait = wait.unwrap_or(Duration::from_millis(250));
                 slot.next_idle = now + wait;
+                if slot.editor.is_some() && slot.instance.editor_closed() {
+                    slot.editor = None;
+                }
             }
             let wait = slot.next_idle.saturating_duration_since(now);
             next = Some(next.map_or(wait, |n| n.min(wait)));
+        }
+        // Editors in plugin processes show while mms (or one of them) is the app in front, and hide
+        // behind any other, as mms's own do.
+        #[cfg(target_os = "macos")]
+        {
+            let hosts: Vec<_> = self.hosts.values().filter_map(|h| h.upgrade()).collect();
+            if !hosts.is_empty() {
+                let front = window::front_process();
+                let ours = front.is_some_and(|p| p == std::process::id() || hosts.iter().any(|h| h.pid() == p));
+                for host in &hosts {
+                    host.show_editors(ours);
+                }
+            }
         }
         // Restarting in place would race the audio thread, which may still be using the plugin; a
         // fresh instance in the same state comes up with its new latency, and compensation follows.

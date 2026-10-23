@@ -14,13 +14,14 @@ use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{Desktop, Editor, Instance, ParamInfo, PluginEvent, PluginProcessor};
+use super::window::{Desktop, WindowEvent};
+use super::{Editor, Instance, ParamInfo, PluginEvent, PluginProcessor};
 use crate::audio::dsp::{Block, Context, Expression, NoteOn, SLICE};
 use crate::model::PluginFormat;
 use crate::ofx::shm::Segment;
@@ -81,6 +82,12 @@ enum Request {
     Activate { slot: u64, sample_rate: f32, params: Vec<u32>, send_initial: bool },
     Idle(u64),
     Latency(u64),
+    HasEditor(u64),
+    /// Opens the editor in a window of the host process, with this title.
+    OpenEditor(u64, String),
+    CloseEditor(u64),
+    /// Shows or hides every editor window, as mms comes to the front or goes behind another app.
+    ShowEditors(bool),
     Destroy(u64),
 }
 
@@ -102,9 +109,11 @@ enum Reply {
     Done(bool),
     Activated(Result<u32, String>),
     Latency(u32),
-    /// Parameter changes, and whether it asked for its parameters to be read again and to be
-    /// restarted.
-    Events(Vec<(u32, f64)>, bool, bool),
+    /// Parameter changes; whether it asked for its parameters to be read again, and to be
+    /// restarted; and whether the user closed its editor window.
+    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, closed: bool },
+    /// The editor opened, and whether it can be resized.
+    Editor(Result<bool, String>),
 }
 
 fn write_frame<T: Serialize>(out: &mut impl Write, value: &T) -> std::io::Result<()> {
@@ -160,17 +169,76 @@ fn drain(fd: RawFd) {
 
 // The host process.
 
+/// The plugins of a host process, its loaders, and the windows of their editors.
+struct Hosting {
+    slots: HashMap<u64, Hosted>,
+    clap: super::clap_host::Loader,
+    vst3: super::vst3_host::Loader,
+    waker: super::Waker,
+    desktop: Option<Desktop>,
+}
+
 pub fn run_host() -> i32 {
-    let mut slots: HashMap<u64, Hosted> = HashMap::new();
-    let mut clap = super::clap_host::Loader::default();
-    let mut vst3 = super::vst3_host::Loader::default();
-    let waker: super::Waker = Arc::new(|| {});
-    let mut input = BufReader::new(std::io::stdin());
+    // Requests come in on a thread of their own, so the main thread can keep editor windows going
+    // while it waits for them.
+    let (tx, rx) = channel::<Request>();
+    std::thread::spawn(move || {
+        let mut input = BufReader::new(std::io::stdin());
+        while let Ok(request) = read_frame::<Request>(&mut input) {
+            if tx.send(request).is_err() {
+                break;
+            }
+        }
+    });
+    let mut hosting = Hosting { slots: HashMap::new(), clap: Default::default(), vst3: Default::default(), waker: Arc::new(|| {}), desktop: None };
     let mut out = BufWriter::new(std::io::stdout());
-    while let Ok(request) = read_frame::<Request>(&mut input) {
-        let reply = match request {
+    while super::window::with_pool(|| hosting.turn(&rx, &mut out)) {}
+    0
+}
+
+impl Hosting {
+    /// One turn of the host process's loop: the requests waiting (or the next within a moment),
+    /// then the editor windows' events. Says whether to go on.
+    fn turn(&mut self, rx: &Receiver<Request>, out: &mut impl Write) -> bool {
+        let hosting = self;
+        let editing = hosting.slots.values().any(|h| h.editor.is_some());
+        let first = if editing {
+            match rx.try_recv() {
+                Ok(request) => Some(request),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return false,
+            }
+        } else {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(request) => Some(request),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        };
+        let mut next = first;
+        while let Some(request) = next {
+            let reply = hosting.handle(request);
+            if write_frame(out, &reply).is_err() {
+                return false;
+            }
+            next = rx.try_recv().ok();
+        }
+        // Without an editor open there is nothing to wait for, but a window just closed is only let go
+        // of on the next turn of the event loop.
+        if let Some(desktop) = &hosting.desktop {
+            desktop.pump(if editing { 0.005 } else { 0.0 });
+        }
+        hosting.windows();
+        true
+    }
+}
+
+impl Hosting {
+    fn handle(&mut self, request: Request) -> Reply {
+        let slots = &mut self.slots;
+        match request {
             Request::Load { slot, clap: is_clap, path, id, segment, wake, done } => {
-                let instance = if is_clap { clap.instantiate(&path, &id, waker.clone()) } else { vst3.instantiate(&path, &id, waker.clone()) };
+                let instance = if is_clap { self.clap.instantiate(&path, &id, self.waker.clone()) } else { self.vst3.instantiate(&path, &id, self.waker.clone()) };
                 Reply::Loaded(instance.and_then(|instance| {
                     let hosted = Hosted::start(instance, &segment, &wake, &done)?;
                     slots.insert(slot, hosted);
@@ -198,25 +266,97 @@ pub fn run_host() -> i32 {
             }),
             Request::Idle(slot) => {
                 let mut events = Vec::new();
+                let mut closed = false;
                 if let Some(h) = slots.get_mut(&slot) {
                     h.instance.idle(&mut events);
+                    closed = std::mem::take(&mut h.editor_closed);
                 }
                 let values = events.iter().filter_map(|e| if let PluginEvent::Value { id, plain } = e { Some((*id, *plain)) } else { None }).collect();
-                Reply::Events(values, events.iter().any(|e| matches!(e, PluginEvent::Rescan)), events.iter().any(|e| matches!(e, PluginEvent::Restart)))
+                Reply::Events {
+                    values,
+                    rescan: events.iter().any(|e| matches!(e, PluginEvent::Rescan)),
+                    restart: events.iter().any(|e| matches!(e, PluginEvent::Restart)),
+                    closed,
+                }
             }
             Request::Latency(slot) => Reply::Latency(slots.get_mut(&slot).map_or(0, |h| h.instance.latency())),
-            Request::Destroy(slot) => {
-                slots.remove(&slot);
-                clap.release_unused();
-                vst3.release_unused();
+            Request::HasEditor(slot) => Reply::Done(slots.get_mut(&slot).is_some_and(|h| h.instance.has_editor())),
+            Request::OpenEditor(slot, title) => Reply::Editor(self.open_editor(slot, &title)),
+            Request::CloseEditor(slot) => {
+                self.close_editor(slot);
                 Reply::Done(true)
             }
-        };
-        if write_frame(&mut out, &reply).is_err() {
-            break;
+            Request::ShowEditors(show) => {
+                if let Some(desktop) = &self.desktop {
+                    desktop.show_all(show);
+                }
+                Reply::Done(true)
+            }
+            Request::Destroy(slot) => {
+                self.close_editor(slot);
+                self.slots.remove(&slot);
+                self.clap.release_unused();
+                self.vst3.release_unused();
+                Reply::Done(true)
+            }
         }
     }
-    0
+
+    /// Opens a plugin's editor in a window of this process; says whether it can be resized.
+    fn open_editor(&mut self, slot: u64, title: &str) -> Result<bool, String> {
+        if self.desktop.is_none() {
+            self.desktop = Some(Desktop::connect_for_host()?);
+        }
+        let desktop = self.desktop.as_ref().unwrap();
+        let hosted = self.slots.get_mut(&slot).ok_or("No such plugin")?;
+        if hosted.editor.is_none() {
+            hosted.editor = Some(hosted.instance.open_editor(desktop, title)?);
+        }
+        Ok(hosted.editor.as_ref().is_some_and(|e| e.resizable))
+    }
+
+    fn close_editor(&mut self, slot: u64) {
+        let Some(hosted) = self.slots.get_mut(&slot) else { return };
+        if let Some(editor) = hosted.editor.take() {
+            hosted.instance.close_editor();
+            if let Some(desktop) = &self.desktop {
+                desktop.destroy(editor.window);
+            }
+        }
+    }
+
+    /// Follows what happened to the editor windows: closed by the user, resized either way.
+    fn windows(&mut self) {
+        let Some(desktop) = &self.desktop else { return };
+        for event in desktop.poll() {
+            let window = match event {
+                WindowEvent::Close(w) | WindowEvent::Resized(w, ..) => w,
+            };
+            let Some(hosted) = self.slots.values_mut().find(|h| h.editor.as_ref().is_some_and(|e| e.window == window)) else { continue };
+            match event {
+                WindowEvent::Close(_) => {
+                    hosted.instance.close_editor();
+                    hosted.editor = None;
+                    hosted.editor_closed = true;
+                    desktop.destroy(window);
+                }
+                WindowEvent::Resized(_, w, h) => {
+                    if let Some((aw, ah)) = hosted.instance.editor_resized(w, h)
+                        && (aw, ah) != (w, h)
+                    {
+                        desktop.resize(window, aw, ah, true);
+                    }
+                }
+            }
+        }
+        for hosted in self.slots.values_mut() {
+            if let Some(editor) = &hosted.editor
+                && let Some((w, h)) = hosted.instance.take_resize()
+            {
+                desktop.resize(editor.window, w, h, editor.resizable);
+            }
+        }
+    }
 }
 
 fn wire_param(p: ParamInfo) -> WireParam {
@@ -226,6 +366,9 @@ fn wire_param(p: ParamInfo) -> WireParam {
 /// An instance in the host, with the thread that processes its slices.
 struct Hosted {
     instance: Box<dyn Instance>,
+    editor: Option<Editor>,
+    /// The user closed the editor's window, which mms hasn't heard yet.
+    editor_closed: bool,
     processor: Arc<Mutex<Option<Box<dyn PluginProcessor>>>>,
     exchange: Arc<SharedSegment>,
     wake: RawFd,
@@ -246,7 +389,7 @@ impl Hosted {
             let (exchange, processor) = (exchange.clone(), processor.clone());
             std::thread::Builder::new().name("plugin".into()).spawn(move || serve_slices(&exchange.0, &processor, wake, done)).map_err(|e| e.to_string())?
         };
-        Ok(Self { instance, processor, exchange, wake, thread: Some(thread) })
+        Ok(Self { instance, editor: None, editor_closed: false, processor, exchange, wake, thread: Some(thread) })
     }
 }
 
@@ -326,9 +469,22 @@ pub struct Host {
     calls: Mutex<(BufWriter<ChildStdin>, Receiver<Reply>)>,
     dead: AtomicBool,
     next_slot: AtomicU64,
+    /// Whether its editor windows are showing, as last told.
+    shown: AtomicBool,
 }
 
 impl Host {
+    pub fn pid(&self) -> u32 {
+        self.child.lock().unwrap().id()
+    }
+
+    /// Shows or hides its plugins' editor windows, telling the process only when that changes.
+    pub fn show_editors(&self, show: bool) {
+        if self.shown.swap(show, Ordering::Relaxed) != show {
+            let _ = self.call(&Request::ShowEditors(show), CALL_TIMEOUT);
+        }
+    }
+
     pub fn spawn() -> Result<Arc<Self>, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut child = std::process::Command::new(exe)
@@ -352,7 +508,7 @@ impl Host {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Arc::new(Self { child: Mutex::new(child), calls: Mutex::new((BufWriter::new(stdin), rx)), dead: AtomicBool::new(false), next_slot: AtomicU64::new(1) }))
+        Ok(Arc::new(Self { child: Mutex::new(child), calls: Mutex::new((BufWriter::new(stdin), rx)), dead: AtomicBool::new(false), next_slot: AtomicU64::new(1), shown: AtomicBool::new(true) }))
     }
 
     /// Whether the process has ended or stopped answering.
@@ -402,7 +558,7 @@ impl Host {
         let loaded = self.call(&request, LOAD_TIMEOUT);
         channel.unlink();
         match loaded? {
-            Reply::Loaded(Ok(())) => Ok(Box::new(RemoteInstance { host: self.clone(), slot, channel: Arc::new(channel), state: None, latency: 0 })),
+            Reply::Loaded(Ok(())) => Ok(Box::new(RemoteInstance { host: self.clone(), slot, channel: Arc::new(channel), state: None, latency: 0, has_editor: None, editor_closed: false })),
             Reply::Loaded(Err(e)) => Err(e),
             _ => Err("Unexpected reply from the plugin process".into()),
         }
@@ -472,6 +628,9 @@ struct RemoteInstance {
     /// The state it was last saved in, which is all there is to reload it from if it crashes.
     state: Option<Vec<u8>>,
     latency: u32,
+    has_editor: Option<bool>,
+    /// The user closed its editor window, in the host process.
+    editor_closed: bool,
 }
 
 impl Instance for RemoteInstance {
@@ -505,16 +664,30 @@ impl Instance for RemoteInstance {
         matches!(self.host.call(&Request::LoadState(self.slot, data.to_vec()), LOAD_TIMEOUT), Ok(Reply::Done(true)))
     }
 
-    // Editors of plugins in their own process aren't shown yet.
     fn has_editor(&mut self) -> bool {
-        false
+        if self.has_editor.is_none() {
+            self.has_editor = Some(matches!(self.host.call(&Request::HasEditor(self.slot), CALL_TIMEOUT), Ok(Reply::Done(true))));
+        }
+        self.has_editor == Some(true)
     }
 
-    fn open_editor(&mut self, _desktop: &Desktop, _title: &str) -> Result<Editor, String> {
-        Err("The editors of plugins in their own process can't be shown yet".into())
+    /// The editor opens in a window of the plugin's own process, which mms doesn't hold: its
+    /// handle here is 0, which mms's windows ignore.
+    fn open_editor(&mut self, _desktop: &Desktop, title: &str) -> Result<Editor, String> {
+        match self.host.call(&Request::OpenEditor(self.slot, title.to_string()), LOAD_TIMEOUT)? {
+            Reply::Editor(Ok(resizable)) => Ok(Editor { window: 0, resizable }),
+            Reply::Editor(Err(e)) => Err(e),
+            _ => Err("Unexpected reply from the plugin process".into()),
+        }
     }
 
-    fn close_editor(&mut self) {}
+    fn close_editor(&mut self) {
+        let _ = self.host.call(&Request::CloseEditor(self.slot), CALL_TIMEOUT);
+    }
+
+    fn editor_closed(&mut self) -> bool {
+        std::mem::take(&mut self.editor_closed)
+    }
 
     fn editor_resized(&mut self, _width: u32, _height: u32) -> Option<(u32, u32)> {
         None
@@ -525,7 +698,8 @@ impl Instance for RemoteInstance {
     }
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
-        if let Ok(Reply::Events(values, rescan, restart)) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
+        if let Ok(Reply::Events { values, rescan, restart, closed }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
+            self.editor_closed |= closed;
             events.extend(values.into_iter().map(|(id, plain)| PluginEvent::Value { id, plain }));
             if rescan {
                 events.push(PluginEvent::Rescan);

@@ -73,6 +73,10 @@ pub struct Renderer {
     history: Vec<Heard>,
     history_next: usize,
     history_len: usize,
+    /// How long the device takes to play a buffer once it has it, in samples.
+    output_delay: u64,
+    /// The first frame of the buffer being rendered.
+    buffer_start: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -283,7 +287,22 @@ impl Renderer {
             history: vec![Heard::default(); HISTORY],
             history_next: 0,
             history_len: 0,
+            output_delay: 0,
+            buffer_start: 0,
         }
+    }
+
+    pub fn set_output_delay(&mut self, samples: u64) {
+        if samples != self.output_delay {
+            self.output_delay = samples;
+            self.shared.output_delay.store(samples, Ordering::Relaxed);
+        }
+    }
+
+    /// The frame coming out of the speakers now: this buffer starts playing once the device has
+    /// worked through what it was given before.
+    fn sounding(&self) -> u64 {
+        self.buffer_start.saturating_sub(self.output_delay)
     }
 
     fn remember(&mut self, heard: Heard) {
@@ -292,13 +311,12 @@ impl Renderer {
         self.history_len = (self.history_len + 1).min(HISTORY);
     }
 
-    /// The beat and lap heard at `frame`: what was read the mix's latency earlier.
+    /// The beat and lap heard at output `frame`: what was read the mix's latency before it.
     fn heard(&self, frame: u64) -> (f64, u32) {
-        let latency = self.snapshot.latency as u64;
-        if latency == 0 || self.history_len == 0 {
+        if self.history_len == 0 {
             return (self.beat, self.lap);
         }
-        let target = frame.saturating_sub(latency);
+        let target = frame.saturating_sub(self.snapshot.latency as u64);
         let mut oldest = None;
         for k in 1..=self.history_len {
             let h = self.history[(self.history_next + HISTORY - k) % HISTORY];
@@ -364,7 +382,7 @@ impl Renderer {
         use dsp::{Expression, ExpressionKind};
         let playing = self.playing;
         // What is played now is heard with the mix, so it goes down where the mix is heard.
-        let (beat, lap) = self.heard(self.frame);
+        let (beat, lap) = self.heard(self.sounding());
         let Some(live) = &mut self.live else { return };
         live.notes.clear();
         live.expressions.clear();
@@ -882,6 +900,7 @@ impl Renderer {
         }
         let channels = self.channels.max(1);
         let frames = data.len() / channels;
+        self.buffer_start = self.frame;
         let mut done = 0;
         while done < frames {
             let len = self.slice_len(frames - done);
@@ -912,7 +931,7 @@ impl Renderer {
             done += len;
         }
         self.publish_meters();
-        let (beat, lap) = self.heard(self.frame);
+        let (beat, lap) = self.heard(self.sounding());
         self.shared.playhead.store(beat.to_bits(), Ordering::Relaxed);
         self.shared.lap.store(lap, Ordering::Release);
         let budget = frames as f32 / self.sample_rate;

@@ -217,7 +217,7 @@ impl App {
             let level = self.session.meters.get(&track.id).map_or(0.0, |m| m[0].max(m[1]));
             let _ = writeln!(
                 out,
-                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}",
+                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}{}",
                 track.id.0,
                 track.name,
                 track.mute,
@@ -226,7 +226,11 @@ impl App {
                 level,
                 if track.group { if track.collapsed { " group collapsed" } else { " group" } } else { "" },
                 track.parent.map_or(String::new(), |p| format!(" parent={}", p.0)),
-                if track.own_process { " own-process" } else { "" }
+                if track.own_process { " own-process" } else { "" },
+                match self.video.ofx.lead(track.id) {
+                    0.0 => String::new(),
+                    lead => format!(" ofx-lead={:.0}ms", lead * 1000.0),
+                }
             );
             for d in &track.devices {
                 let kind = d.plugin.as_ref().map_or("builtin", |p| p.format.key());

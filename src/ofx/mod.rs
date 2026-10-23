@@ -984,6 +984,8 @@ struct Output {
     texture: Option<TextureHandle>,
     error: Option<String>,
     image: Option<Image>,
+    /// How long its frames take, on average: playback asks this far ahead so they come in time.
+    render: Option<Duration>,
 }
 
 pub struct Rack {
@@ -1028,6 +1030,10 @@ impl Rack {
             }
             let Some(out) = self.outputs.get_mut(&done.track) else { continue };
             out.busy = false;
+            if let Some(since) = out.since {
+                let took = since.elapsed();
+                out.render = Some(out.render.map_or(took, |r| r.mul_f32(0.7) + took.mul_f32(0.3)));
+            }
             if done.key == u64::MAX {
                 continue;
             }
@@ -1086,7 +1092,7 @@ impl Rack {
             }
             h.finish() & (u64::MAX >> 1)
         };
-        let out = self.outputs.entry(frame.track).or_insert(Output { requested: None, shown: None, since: None, busy: false, texture: None, error: None, image: None });
+        let out = self.outputs.entry(frame.track).or_insert(Output { requested: None, shown: None, since: None, busy: false, texture: None, error: None, image: None, render: None });
         let gap = Duration::from_millis(42);
         let waited = out.since.map_or(gap, |t| t.elapsed());
         if out.requested != Some(key) && !out.busy && waited < gap {
@@ -1135,6 +1141,12 @@ impl Rack {
 
     pub fn image(&self, track: Uid) -> Option<Image> {
         self.outputs.get(&track).and_then(|o| o.image.clone())
+    }
+
+    /// How far ahead of the playhead to ask for a track's frames while playing, in seconds: as long
+    /// as they take to render, so each is ready when its moment is heard.
+    pub fn lead(&self, track: Uid) -> f64 {
+        self.outputs.get(&track).and_then(|o| o.render).map_or(0.0, |r| r.as_secs_f64().min(1.0))
     }
 
     pub fn busy(&self, track: Uid) -> bool {

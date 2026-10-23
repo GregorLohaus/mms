@@ -148,6 +148,8 @@ pub struct Shared {
     halted: std::sync::atomic::AtomicBool,
     lap: AtomicU32,
     counting: std::sync::atomic::AtomicBool,
+    /// How long the device takes to play what it is given, in samples, as its driver reports.
+    output_delay: AtomicU64,
 }
 
 impl Shared {
@@ -442,10 +444,17 @@ impl AudioEngine {
     ) -> Result<cpal::Stream, String> {
         let errors = self.stream_error.clone();
         let shared = self.shared.clone();
+        let rate = config.sample_rate as f64;
         device
             .build_output_stream::<T, _, _>(
                 *config,
-                move |data, _| renderer.process(data),
+                move |data, info| {
+                    // When the driver says the buffer will be heard, the playhead waits for it.
+                    let at = info.timestamp();
+                    let delay = (at.playback.duration_since(at.callback).as_secs_f64() * rate).round() as u64;
+                    renderer.set_output_delay(delay);
+                    renderer.process(data)
+                },
                 move |err| {
                     if err.kind() == cpal::ErrorKind::Xrun {
                         shared.xruns.fetch_add(1, Ordering::Relaxed);
@@ -530,6 +539,11 @@ impl AudioEngine {
 
     pub fn lap(&self) -> u32 {
         self.shared.lap.load(Ordering::Acquire)
+    }
+
+    /// How long the device takes to play what it is given, in samples.
+    pub fn output_delay(&self) -> u64 {
+        self.shared.output_delay.load(Ordering::Relaxed)
     }
 
     pub fn counting_in(&self) -> bool {

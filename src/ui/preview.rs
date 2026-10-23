@@ -89,6 +89,12 @@ fn blank(size: [usize; 2]) -> Arc<Vec<u8>> {
     })
 }
 
+/// The beat whose frame a track with OFX plugins should be asked for now while playing: as far
+/// past `beat` as its frames take to render.
+fn ahead(project: &Project, track: &Track, beat: f64, video: &MediaCache) -> f64 {
+    beat + video.ofx.lead(track.id) * project.tempo / 60.0
+}
+
 pub const GENERATOR_SIZE: [usize; 2] = [1280, 720];
 pub const GENERATOR_FPS: f64 = 30.0;
 
@@ -101,9 +107,10 @@ fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: 
     if look.opacity <= 0.001 {
         return None;
     }
-    let stages = ofx_stages(track, beat);
-    let images = input_images(ui, project, &stages, beat, video);
-    let time = (project.beats_to_seconds(beat) * GENERATOR_FPS).floor();
+    let at = if video.live() { ahead(project, track, beat, video) } else { beat };
+    let stages = ofx_stages(track, at);
+    let images = input_images(ui, project, &stages, at, video);
+    let time = (project.beats_to_seconds(at) * GENERATOR_FPS).floor();
     let (texture, error) = video.ofx.process(
         ui.ctx(),
         crate::ofx::Frame { track: track.id, pixels: blank(GENERATOR_SIZE), size: GENERATOR_SIZE, time, fps: GENERATOR_FPS, chain: &stages, images, source: None },
@@ -166,12 +173,16 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     if look.opacity <= 0.001 {
         return None;
     }
-    let content = clip.content_at(beat - clip.start);
+    // An OFX chain takes a while to render, so while playing its frames are asked for that far
+    // ahead (within the clip) and come back about when their moment is heard.
+    let processed_track = !ofx_stages(track, beat).is_empty();
+    let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
+    let content = clip.content_at(at - clip.start);
     let local = media.source_of(content, 60.0 / project.tempo).max(0.0);
     let reversed = video.live() && media.reversed_at(content);
     if video.live()
         && let Some(path) = media.path.as_deref()
-        && let Some(next) = clip.next_jump(beat - clip.start, project.tempo / 60.0)
+        && let Some(next) = clip.next_jump(at - clip.start, project.tempo / 60.0)
     {
         let target = media.source_of(next, 60.0 / project.tempo).max(0.0);
         video.prefetch(path, target, media.reversed_at(next));
@@ -196,8 +207,8 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
         let fill = clip.tint(track.color).gamma_multiply(0.8).to_srgba_unmultiplied();
         return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, transform: look.transform, grade: compositor::Grade::default(), opacity: look.opacity });
     };
-    let stages = ofx_stages(track, beat);
-    let images = if stages.iter().any(|s| !s.inputs.is_empty()) { input_images(ui, project, &stages, beat, video) } else { Vec::new() };
+    let stages = ofx_stages(track, at);
+    let images = if stages.iter().any(|s| !s.inputs.is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
     let processed = (!stages.is_empty()).then(|| {
         video.ofx.process(
             ui.ctx(),

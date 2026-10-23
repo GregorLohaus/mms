@@ -104,6 +104,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                             "Buffer",
                             status.buffer.map_or("Driver default".into(), |n| format!("{n} samples ({:.1} ms)", n as f32 / status.sample_rate as f32 * 1000.0)),
                         );
+                        let delay = engine.output_delay();
+                        form.text("Output delay", if delay > 0 { format!("{:.1} ms ({delay} samples)", delay as f32 / status.sample_rate as f32 * 1000.0) } else { "Not reported".into() })
+                            .on_hover_text("How long the device takes to play what mms gives it, as its driver reports; the playhead waits for it");
                         form.text("DSP load", format!("{:.0}%", engine.load() * 100.0));
                         form.text("Dropouts", engine.xruns().to_string());
                     }

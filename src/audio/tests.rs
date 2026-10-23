@@ -937,7 +937,8 @@ fn a_late_mix_holds_back_the_playhead_and_metronome() {
     }
     let first = first.expect("a click");
     assert!((first - 0.05).abs() < 0.002, "the first click comes with the late mix, at {first}");
-    let played = (1.0 * SR / BLOCK as f32).floor() * BLOCK as f32 / SR;
+    // The last buffer has only begun to play.
+    let played = ((1.0 * SR / BLOCK as f32).floor() - 1.0) * BLOCK as f32 / SR;
     let heard = (played - 0.05) as f64 * 2.0;
     assert!((rig.playhead() - heard).abs() < 0.01, "the playhead shows what is heard: {} vs {heard}", rig.playhead());
 }
@@ -955,4 +956,19 @@ fn offline_renders_start_where_a_late_mix_is_heard() {
     offline.render(&mut buf);
     let first = buf.iter().step_by(2).position(|x| x.abs() > 0.05).expect("a click");
     assert!(first < 48, "the first beat's click opens the render, at sample {first}");
+}
+
+#[test]
+fn the_playhead_waits_for_the_device_to_play_its_buffer() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    rig.renderer.set_output_delay(4800); // the driver says 100 ms
+    rig.run(1.0);
+    let blocks = (1.0 * SR / BLOCK as f32).floor();
+    let sounding = ((blocks - 1.0) * BLOCK as f32 / SR - 0.1) as f64 * 2.0;
+    assert!((rig.playhead() - sounding).abs() < 0.01, "{} vs {sounding}", rig.playhead());
+    assert_eq!(rig.shared.output_delay.load(Ordering::Relaxed), 4800);
 }

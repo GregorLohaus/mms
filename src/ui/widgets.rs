@@ -367,15 +367,26 @@ impl Form<'_> {
     /// A row: `label`, then the controls `add` puts in it. A control that should fill the rest of
     /// the row can take `ui.available_width()`.
     pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+        self.cells(Some(label), add)
+    }
+
+    /// A row without a label: cells across the whole form, like a list's entries or its buttons.
+    pub fn line<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
+        self.cells(None, add)
+    }
+
+    fn cells<R>(&mut self, label: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
         let (width, label_w) = (self.ui.available_width(), self.label_w);
         let row = self.ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = -1.0;
             ui.set_min_size(vec2(width, theme::ROW_H));
-            let (cell, _) = ui.allocate_exact_size(vec2(label_w, theme::ROW_H), Sense::hover());
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let label = ui.painter().layout(label.to_string(), font, theme::text_dim(), cell.width() - 12.0);
-            ui.painter().with_clip_rect(cell).galley(pos2(cell.left() + 8.0, cell.center().y - label.size().y / 2.0), label, theme::text_dim());
-            ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+            if let Some(label) = label {
+                let (cell, _) = ui.allocate_exact_size(vec2(label_w, theme::ROW_H), Sense::hover());
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let label = ui.painter().layout(label.to_string(), font, theme::text_dim(), cell.width() - 12.0);
+                ui.painter().with_clip_rect(cell).galley(pos2(cell.left() + 8.0, cell.center().y - label.size().y / 2.0), label, theme::text_dim());
+                ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+            }
             add(ui)
         });
         self.ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
@@ -398,6 +409,29 @@ impl Form<'_> {
             ui.add(egui::Label::new(value).truncate())
         })
     }
+}
+
+/// A form line with buttons at its end, laid out from the right by `buttons` (so the first one
+/// it adds is the last on the line), and `text` filling the rest of the line.
+pub fn line_with_buttons<R>(ui: &mut Ui, text: impl Into<egui::WidgetText>, buttons: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let inner = buttons(ui);
+        let response = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| text_cell(ui, text, 0.0)).inner;
+        (response, inner)
+    })
+    .inner
+}
+
+/// Text in a cell of a form row, left-aligned and cut short with "…", leaving `room` at the row's
+/// end for the cells after it.
+pub fn text_cell(ui: &mut Ui, text: impl Into<egui::WidgetText>, room: f32) -> Response {
+    let size = vec2((ui.available_width() - room).max(0.0), theme::ROW_H);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size);
+        ui.add_space(9.0);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
 }
 
 /// Puts a slider in the rest of a form row: its bar filling the row but for a cell at the end for

@@ -10,7 +10,6 @@ use super::theme;
 use crate::model::ClipKind;
 use crate::session::{ClipDrag, FileDrag, FilePreview, Session};
 
-const ROW_H: f32 = 20.0;
 const INDENT: f32 = 14.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -124,15 +123,17 @@ impl Browser {
         depth: usize,
         actions: &mut Vec<Action>,
     ) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
         if selected {
-            painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.25));
+            painter.rect_filled(rect, 0.0, theme::selection());
+            painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, theme::accent());
         } else if response.hovered() {
-            painter.rect_filled(rect, 0.0, theme::row_selected());
+            painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
         }
-        let x = rect.left() + 4.0 + depth as f32 * INDENT;
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+        let x = rect.left() + 9.0 + depth as f32 * INDENT;
         let y = rect.center().y;
         match entry.kind {
             None => {
@@ -199,18 +200,20 @@ impl Browser {
 
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> Vec<Action> {
         let mut actions = Vec::new();
-        ui.horizontal(|ui| {
-            super::widgets::section_label(ui, "Browser");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
-                    self.refresh(None);
-                }
-                if ui.small_button("⚙").on_hover_text("Browser folders").clicked() {
-                    session.show_settings = true;
-                }
+        super::widgets::form(ui, |form| {
+            form.line(|ui| {
+                let title = RichText::new("BROWSER").small().color(theme::text_dim());
+                super::widgets::line_with_buttons(ui, title, |ui| {
+                    if super::widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
+                        self.refresh(None);
+                    }
+                    if super::widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
+                        session.show_settings = true;
+                    }
+                });
             });
+            form.line(|ui| super::widgets::fill(ui, egui::TextEdit::singleline(&mut self.filter).hint_text("Filter files")));
         });
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter files").desired_width(ui.available_width()));
         let needle = self.filter.to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("browser")
@@ -219,7 +222,9 @@ impl Browser {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let folders = crate::config::settings().browser_folders;
                 if folders.is_empty() {
-                    ui.label(RichText::new("No folders yet. Add some in Settings.").color(theme::text_dim()));
+                    super::widgets::form(ui, |form| {
+                        form.line(|ui| super::widgets::text_cell(ui, RichText::new("No folders yet. Add some in Settings.").color(theme::text_dim()), 0.0));
+                    });
                 }
                 for root in &folders {
                     let entry = Entry {
@@ -228,7 +233,9 @@ impl Browser {
                         kind: None,
                     };
                     if !root.is_dir() {
-                        ui.label(RichText::new(format!("{} (missing)", root.display())).color(theme::arm()).size(11.0));
+                        super::widgets::form(ui, |form| {
+                            form.line(|ui| super::widgets::text_cell(ui, RichText::new(format!("{} (missing)", root.display())).color(theme::arm()), 0.0));
+                        });
                         continue;
                     }
                     self.row(ui, &entry, 0, &mut actions);

@@ -972,3 +972,37 @@ fn the_playhead_waits_for_the_device_to_play_its_buffer() {
     assert!((rig.playhead() - sounding).abs() < 0.01, "{} vs {sounding}", rig.playhead());
     assert_eq!(rig.shared.output_delay.load(Ordering::Relaxed), 4800);
 }
+
+#[test]
+fn live_chords_through_note_effects_keep_their_level_and_let_go() {
+    for fx in [vec!["Key Filter", "Quantize"], vec!["Quantize", "Key Filter"]] {
+        let mut project = Project::demo();
+        let index = project.tracks.iter().position(|t| t.name == "Chords").unwrap();
+        let keys = project.tracks[index].id;
+        for (k, name) in fx.iter().enumerate() {
+            let id = project.new_id();
+            project.tracks[index].devices.insert(k, Device::create(name, id).unwrap());
+        }
+        let mut live = LiveRig::new(&project, Some(keys), false);
+        let mut peaks = Vec::new();
+        // Overlapping, out-of-scale and repeated chords, played while stopped.
+        let chords: [&[u8]; 4] = [&[60, 64, 67], &[62, 65, 69], &[61, 64, 66], &[59, 63, 66]];
+        for _ in 0..6 {
+            let mut round = 0f32;
+            for chord in chords {
+                for p in chord {
+                    live.note(*p, 0.8);
+                }
+                round = round.max(live.rig.run(0.25).0);
+                for p in chord {
+                    live.note(*p, 0.0);
+                }
+                live.rig.run(0.05);
+            }
+            peaks.push(round);
+        }
+        assert!(peaks.iter().all(|p| *p > peaks[0] * 0.7), "{fx:?}: the chords stay as loud: {peaks:?}");
+        live.rig.run(2.0);
+        assert!(live.rig.run(0.5).0 < 0.002, "{fx:?}: and nothing keeps sounding after them");
+    }
+}

@@ -118,6 +118,7 @@ slice <clip> <beat>
 history-verify
 new | open <path> | save [path]
 screenshot <path.png>
+window-size <width> <height>
 move <x> <y>
 click <x> <y> [right] [double] [shift|ctrl|alt]
 drag <x1> <y1> <x2> <y2> [steps] [middle] [shift|ctrl|alt]
@@ -1697,6 +1698,11 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
                 ctx.request_repaint();
                 Reply::Screenshot(path)
+            }
+            "window-size" => {
+                let size = egui::vec2(arg(args, 1, "width")?, arg(args, 2, "height")?);
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                ok("")
             }
             "quit" => {
                 self.allow_close = true;

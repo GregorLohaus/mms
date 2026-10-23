@@ -135,9 +135,10 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         ui.label(RichText::new(axis::format_time(project.beats_to_seconds(playhead))).monospace().size(12.0).color(theme::text_dim()));
         ui.add_space(10.0);
     });
+    // The tempo, section and grid fields are cells the bar's full height, sharing their outlines.
     bar(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.x = -1.0;
+        ui.spacing_mut().interact_size.y = ui.available_height();
         ui.add(egui::DragValue::new(&mut project.tempo).range(20.0..=400.0).speed(0.2).fixed_decimals(2).suffix(" bpm"));
         let sectioned = project.sections.iter().any(|s| s.start > 0.0);
         let changed = super::sections::edit_at(ui, project, playhead);
@@ -145,15 +146,15 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             session.action_label = Some("Edit Section".into());
         }
         if sectioned {
+            ui.add_space(8.0);
             ui.label(RichText::new("§").size(11.0).color(theme::accent())).on_hover_text("Time signature, swing and scale show the section at the playhead");
+            ui.add_space(8.0);
         }
-        ui.label(RichText::new("Grid").color(theme::text_dim()));
-        egui::ComboBox::from_id_salt("snap").selected_text(session.snap.label()).width(64.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("snap").selected_text(format!("Grid {}", session.snap.label())).width(84.0).show_ui(ui, |ui| {
             for (snap, label) in Snap::OPTIONS {
                 crate::ui::widgets::menu_value(ui, &mut session.snap, snap, label);
             }
         });
-        ui.add_space(4.0);
     });
     bar(ui, |ui| {
         let shortcuts = [Action::ToolSelect, Action::ToolTime, Action::ToolPen, Action::ToolErase, Action::ToolSlice];

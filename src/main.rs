@@ -10,6 +10,7 @@ mod demo;
 mod export;
 mod file;
 mod history;
+mod keyboard_midi;
 mod keymap;
 mod midi_file;
 mod midi_input;

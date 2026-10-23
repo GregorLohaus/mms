@@ -22,6 +22,7 @@ pub enum BarItem {
     Metronome,
     Recording,
     Midi,
+    Keyboard,
     Position,
     Clock,
     Tempo,
@@ -34,7 +35,7 @@ pub enum BarItem {
 }
 
 impl BarItem {
-    pub const ALL: [BarItem; 21] = [
+    pub const ALL: [BarItem; 22] = [
         BarItem::Logo,
         BarItem::File,
         BarItem::Projects,
@@ -47,6 +48,7 @@ impl BarItem {
         BarItem::Metronome,
         BarItem::Recording,
         BarItem::Midi,
+        BarItem::Keyboard,
         BarItem::Position,
         BarItem::Clock,
         BarItem::Tempo,
@@ -72,6 +74,7 @@ impl BarItem {
             BarItem::Metronome => "metronome",
             BarItem::Recording => "recording",
             BarItem::Midi => "midi",
+            BarItem::Keyboard => "keyboard",
             BarItem::Position => "position",
             BarItem::Clock => "clock",
             BarItem::Tempo => "tempo",
@@ -98,6 +101,7 @@ impl BarItem {
             BarItem::Metronome => "Metronome",
             BarItem::Recording => "Recording options",
             BarItem::Midi => "MIDI activity",
+            BarItem::Keyboard => "Keyboard MIDI",
             BarItem::Position => "Position",
             BarItem::Clock => "Time",
             BarItem::Tempo => "Tempo",
@@ -294,6 +298,17 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         ui.add_space(8.0);
         ui.label(RichText::new("MIDI").size(10.0).color(if lit { theme::live() } else { theme::text_dim().gamma_multiply(0.6) })).on_hover_text("MIDI input activity");
         ui.add_space(8.0);
+    }
+
+    if on(BarItem::Keyboard) {
+        bar(ui, |ui| {
+            let keys = &mut session.keys;
+            let text = if keys.on { format!("Keys {} · {}", crate::ui::piano_roll::note_name(keys.base), keys.velocity) } else { "Keys".into() };
+            let hint = format!("{}\n\n{} turns it on and off", crate::keyboard_midi::KeyboardMidi::help(), keymap::text(Action::KeyboardMidi));
+            if icon(ui, keys.on, text).on_hover_text(hint).clicked() {
+                keys.on = !keys.on;
+            }
+        });
     }
 
     let playhead = session.transport.playhead;

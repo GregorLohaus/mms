@@ -50,6 +50,7 @@ pub enum Action {
     Save,
     SaveAs,
     Quit,
+    KeyboardMidi,
     CloseProject,
     NextProject,
     PreviousProject,
@@ -205,6 +206,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::Render, "render", "Render", global, &[(ctrl, Key::R)]),
             key(Action::Quit, "quit", "Quit", global, &[(ctrl, Key::Q)]),
             key(Action::CloseProject, "project.close", "Close Project", global, &[(ctrl, Key::W)]),
+            key(Action::KeyboardMidi, "keyboard-midi", "Keyboard MIDI", global, &[(ctrl_shift, Key::M)]),
             key(Action::NextProject, "project.next", "Next Project", global, &[(ctrl_shift, Key::CloseBracket)]),
             key(Action::PreviousProject, "project.previous", "Previous Project", global, &[(ctrl_shift, Key::OpenBracket)]),
             key(Action::Hints, "hints", "Shortcut Hints", global, &[(none, Key::F1)]),
@@ -381,7 +383,17 @@ pub fn reset(action: Option<Action>) {
     save(&s);
 }
 
+static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns every shortcut off but the one for keyboard MIDI, while the keyboard plays notes.
+pub fn set_muted(muted: bool) {
+    MUTED.store(muted, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn pressed(i: &mut InputState, action: Action) -> bool {
+    if action != Action::KeyboardMidi && MUTED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     let s = state();
     if s.capture.is_some() {
         return false;

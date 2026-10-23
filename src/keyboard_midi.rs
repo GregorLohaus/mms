@@ -1,0 +1,123 @@
+//! The computer keyboard as a MIDI keyboard. While it is on, the keys play notes the way a MIDI
+//! input does (into the open device editor's track, else the selected track) and every shortcut
+//! but the one turning it off is ignored. Keys go by where they sit, not what they print, so the
+//! piano is the same on any layout.
+
+use eframe::egui::{Context, Event, Key};
+
+use crate::audio::{LiveEvent, LiveSender};
+
+/// The piano: A is the lowest C, the row of letters the white keys and the row above the black.
+const PIANO: [(Key, u8); 18] = [
+    (Key::A, 0),
+    (Key::W, 1),
+    (Key::S, 2),
+    (Key::E, 3),
+    (Key::D, 4),
+    (Key::F, 5),
+    (Key::T, 6),
+    (Key::G, 7),
+    (Key::Y, 8),
+    (Key::H, 9),
+    (Key::U, 10),
+    (Key::J, 11),
+    (Key::K, 12),
+    (Key::O, 13),
+    (Key::L, 14),
+    (Key::P, 15),
+    (Key::Semicolon, 16),
+    (Key::Quote, 17),
+];
+
+const VELOCITY_STEP: u8 = 20;
+
+pub struct KeyboardMidi {
+    pub on: bool,
+    /// The note the A key plays.
+    pub base: u8,
+    /// 1 to 127.
+    pub velocity: u8,
+    /// The keys held down and the notes they started.
+    held: Vec<(Key, u8)>,
+}
+
+impl Default for KeyboardMidi {
+    fn default() -> Self {
+        Self { on: false, base: 60, velocity: 100, held: Vec::new() }
+    }
+}
+
+impl KeyboardMidi {
+    /// What the keys do, for a hover text.
+    pub fn help() -> &'static str {
+        "Play notes on the computer keyboard; shortcuts are ignored meanwhile\n\
+         A S D F G H J K L ; '   white keys\n\
+         W E T Y U O P   black keys\n\
+         Z / X   octave down / up\n\
+         C / V   velocity down / up"
+    }
+
+    /// Takes the keys that play out of this frame's input and sends their notes to `live`. Says
+    /// whether it played anything.
+    pub fn handle(&mut self, ctx: &Context, live: &LiveSender) -> bool {
+        let typing = ctx.wants_keyboard_input();
+        crate::keymap::set_muted(self.on && !typing);
+        if !self.on || !ctx.input(|i| i.focused) {
+            self.release_all(live);
+            return false;
+        }
+        if typing {
+            return false;
+        }
+        let mut played = false;
+        let mut notes = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let Event::Key { key, physical_key, pressed, repeat, modifiers } = e else { return true };
+                if modifiers.command || modifiers.ctrl || modifiers.alt {
+                    return true;
+                }
+                let key = physical_key.unwrap_or(*key);
+                if let Some(&(_, step)) = PIANO.iter().find(|(k, _)| *k == key) {
+                    if !repeat {
+                        notes.push((key, step, *pressed));
+                    }
+                    return false;
+                }
+                if *pressed && !repeat {
+                    match key {
+                        Key::Z => self.base = self.base.saturating_sub(12),
+                        Key::X if self.base <= 127 - 12 - 17 => self.base += 12,
+                        Key::C => self.velocity = self.velocity.saturating_sub(VELOCITY_STEP).max(1),
+                        Key::V => self.velocity = (self.velocity + VELOCITY_STEP).min(127),
+                        _ => return true,
+                    }
+                    return false;
+                }
+                !matches!(key, Key::Z | Key::X | Key::C | Key::V)
+            });
+        });
+        for (key, step, pressed) in notes {
+            if pressed {
+                if self.held.iter().any(|(k, _)| *k == key) {
+                    continue;
+                }
+                let pitch = (self.base + step).min(127);
+                live.send(LiveEvent::Note { channel: 0, pitch, velocity: self.velocity as f32 / 127.0 });
+                self.held.push((key, pitch));
+                played = true;
+            } else if let Some(i) = self.held.iter().position(|(k, _)| *k == key) {
+                let (_, pitch) = self.held.remove(i);
+                live.send(LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
+            }
+        }
+        played
+    }
+
+    /// Lets go of every note still held: when the mode is turned off or the window loses focus.
+    fn release_all(&mut self, live: &LiveSender) {
+        for (_, pitch) in self.held.drain(..) {
+            live.send(LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
+        }
+    }
+}

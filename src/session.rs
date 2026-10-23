@@ -488,6 +488,8 @@ pub struct Session {
     /// What the lane under the note editor shows and edits.
     pub note_lane: NoteLane,
     pub midi_activity: (u64, Option<Instant>),
+    /// The computer keyboard played as a MIDI keyboard.
+    pub keys: crate::keyboard_midi::KeyboardMidi,
     /// The open projects, in tab order, and which one is in front.
     pub projects: Vec<ProjectTab>,
     pub front_project: usize,
@@ -607,6 +609,7 @@ impl Default for Session {
             show_slides: true,
             note_lane: NoteLane::Velocity,
             midi_activity: (0, None),
+            keys: Default::default(),
             projects: Vec::new(),
             front_project: 0,
             project_request: None,

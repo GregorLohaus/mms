@@ -890,6 +890,9 @@ impl App {
         if pressed(Action::NextTab) {
             self.session.next_tab();
         }
+        if pressed(Action::KeyboardMidi) {
+            self.session.keys.on = !self.session.keys.on;
+        }
         let count = self.parked.len();
         if pressed(Action::NextProject) && count > 1 {
             self.session.project_request = Some(crate::session::ProjectRequest::Show((self.front + 1) % count));
@@ -974,6 +977,9 @@ impl eframe::App for App {
         let zoom = crate::keymap::modifiers(Action::Zoom);
         if ctx.options(|o| o.input_options.zoom_modifier) != zoom {
             ctx.options_mut(|o| o.input_options.zoom_modifier = zoom);
+        }
+        if self.session.keys.handle(ctx, &self.audio.live_sender()) {
+            self.session.midi_activity.1 = Some(std::time::Instant::now());
         }
         self.global_keys(ctx);
         self.project_requests(ctx);

@@ -588,6 +588,7 @@ impl Renderer {
         let ctx = Context {
             sample_rate: self.sample_rate,
             beat: clock,
+            position: at,
             beats_per_sample,
             len,
             tempo: self.snapshot.tempo,

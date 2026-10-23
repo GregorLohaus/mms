@@ -1308,9 +1308,9 @@ impl PluginProcessor for Vst3Processor {
         context.state = (kTempoValid | kProjectTimeMusicValid | kTimeSigValid) as uint32
             | if ctx.playing { kPlaying as uint32 } else { 0 };
         context.sampleRate = self.sample_rate;
-        context.projectTimeSamples = ctx.frame as i64;
+        context.projectTimeSamples = if ctx.beats_per_sample > 0.0 { (ctx.position / ctx.beats_per_sample).round() as i64 } else { 0 };
         context.continousTimeSamples = ctx.frame as i64;
-        context.projectTimeMusic = ctx.beat;
+        context.projectTimeMusic = ctx.position;
         context.tempo = ctx.tempo;
         context.timeSigNumerator = 4;
         context.timeSigDenominator = 4;

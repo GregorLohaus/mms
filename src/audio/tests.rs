@@ -677,7 +677,7 @@ fn quantize_delays_early_live_notes_to_the_next_grid_line() {
 fn key_filter_snaps_notes_to_the_project_scale() {
     use super::dsp::{Context, KeyFilter, NoteBuffer, NoteEffect, NoteOn};
     let scale = crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major };
-    let ctx = Context { sample_rate: SR, beat: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: 0.0 };
+    let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: 0.0 };
     let run = |mode: f32, input: &[NoteOn], fx: &mut KeyFilter| {
         let mut buf = NoteBuffer::default();
         for n in input {

@@ -1106,7 +1106,7 @@ impl PluginProcessor for ClapProcessor {
             | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
             | if ctx.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 };
         transport.tempo = ctx.tempo;
-        transport.song_pos_beats = (ctx.beat * CLAP_BEATTIME_FACTOR as f64) as i64;
+        transport.song_pos_beats = (ctx.position * CLAP_BEATTIME_FACTOR as f64) as i64;
         transport.tsig_num = 4;
         transport.tsig_denom = 4;
         self.queue.push(EventSlot { transport });

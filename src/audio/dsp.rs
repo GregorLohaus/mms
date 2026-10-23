@@ -92,7 +92,12 @@ impl NoteBuffer {
 
 pub struct Context {
     pub sample_rate: f32,
+    /// The clock events are timed by: the song's beat while playing; stopped, a clock of its own
+    /// that keeps live notes' effects (an arpeggiator's steps) moving.
     pub beat: f64,
+    /// Where the song is: the same as `beat` while playing, the playhead while stopped. What
+    /// plugins are told as the song position.
+    pub position: f64,
     pub beats_per_sample: f64,
     pub len: usize,
     pub tempo: f64,
@@ -1286,7 +1291,7 @@ mod editor_dsp_tests {
     use super::*;
 
     fn ctx(len: usize) -> Context {
-        Context { sample_rate: 48000.0, beat: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: 0.0 }
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: 0.0 }
     }
 
     fn level_through(effect: &mut dyn Effect, params: &[f32], hz: f32, amplitude: f32) -> f32 {

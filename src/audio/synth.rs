@@ -657,7 +657,7 @@ mod tests {
         let rate = 48000.0;
         let (mut l, mut r) = (Vec::new(), Vec::new());
         for frame in 0..(seconds * rate / super::super::dsp::SLICE as f32) as u64 {
-            let ctx = Context { sample_rate: rate, beat: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
             let mut block = Block::default();
             synth.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);

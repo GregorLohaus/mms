@@ -47,6 +47,7 @@ struct Exchange {
     sample_rate: f32,
     len: u32,
     beat: f64,
+    position: f64,
     beats_per_sample: f64,
     tempo: f64,
     swing: f64,
@@ -298,6 +299,7 @@ fn serve_slices(segment: &Segment, processor: &Mutex<Option<Box<dyn PluginProces
             let ctx = Context {
                 sample_rate: x.sample_rate,
                 beat: x.beat,
+                position: x.position,
                 beats_per_sample: x.beats_per_sample,
                 len: (x.len as usize).min(SLICE),
                 tempo: x.tempo,
@@ -585,6 +587,7 @@ impl PluginProcessor for RemoteProcessor {
         x.sample_rate = ctx.sample_rate;
         x.len = ctx.len as u32;
         x.beat = ctx.beat;
+        x.position = ctx.position;
         x.beats_per_sample = ctx.beats_per_sample;
         x.tempo = ctx.tempo;
         x.swing = ctx.swing;

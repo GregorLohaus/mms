@@ -357,6 +357,15 @@ impl Form<'_> {
     }
 }
 
+/// Puts a slider in the rest of a form row: its bar filling the row but for a cell at the end for
+/// its value.
+pub fn fill_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
+    const VALUE_W: f32 = 72.0;
+    ui.spacing_mut().interact_size.x = VALUE_W;
+    ui.spacing_mut().slider_width = (ui.available_width() - VALUE_W + 1.0).max(40.0);
+    ui.add(slider)
+}
+
 /// Puts `widget` in the rest of a form row, filling it.
 pub fn fill(ui: &mut Ui, widget: impl egui::Widget) -> Response {
     let size = vec2(ui.available_width(), theme::ROW_H);

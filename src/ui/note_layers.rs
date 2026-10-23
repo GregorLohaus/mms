@@ -126,7 +126,7 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         let above = crate::model::note_ops::layers_above(track, k, range).len();
         let last = track.note_layers.len() - 1;
         let mut menu = |ui: &mut Ui| {
-            if let Some(action) = super::widgets::popup_body(ui, |ui| settings(ui, &mut track.note_layers[k], session, within, above, (k > 0, k < last))) {
+            if let Some(action) = settings(ui, &mut track.note_layers[k], session, within, above, (k > 0, k < last)) {
                 match action {
                     Request::Apply => apply = Some(k),
                     Request::Delete => remove = Some(k),
@@ -169,13 +169,13 @@ enum Request {
     Down,
 }
 
-fn grid_menu(ui: &mut Ui, label: &str, grid: &mut f64, session: &mut Session) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        egui::ComboBox::from_id_salt(label).selected_text(crate::session::Snap::Grid(*grid).label()).show_ui(ui, |ui| {
+/// A row choosing the layer's grid from the snap values.
+fn grid_row(form: &mut super::widgets::Form<'_>, label: &str, grid: &mut f64, session: &mut Session) {
+    form.row(label, |ui| {
+        egui::ComboBox::from_id_salt(label).width(ui.available_width()).selected_text(crate::session::Snap::Grid(*grid).label()).show_ui(ui, |ui| {
             for (snap, name) in crate::session::Snap::OPTIONS.iter().skip(1) {
                 if let crate::session::Snap::Grid(g) = snap
-                    && crate::ui::widgets::menu_choice(ui, (*grid - g).abs() < 1e-9, *name).clicked()
+                    && super::widgets::menu_choice(ui, (*grid - g).abs() < 1e-9, *name).clicked()
                 {
                     *grid = *g;
                     session.action_label = Some("Layer Settings".into());
@@ -185,82 +185,89 @@ fn grid_menu(ui: &mut Ui, label: &str, grid: &mut f64, session: &mut Session) {
     });
 }
 
-fn percent(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, session: &mut Session) {
-    let slider = egui::Slider::new(value, range).text(label).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0));
-    if ui.add(slider).changed() {
+/// A row with a slider over a fraction, shown in percent.
+fn percent_row(form: &mut super::widgets::Form<'_>, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, session: &mut Session) {
+    let slider = egui::Slider::new(value, range).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0));
+    if form.row(label, |ui| super::widgets::fill_slider(ui, slider)).changed() {
         session.action_label = Some("Layer Settings".into());
     }
 }
 
-/// A layer's settings, the ones its kind uses, and the actions on it.
+/// A switch row, On or Off.
+fn switch_row(form: &mut super::widgets::Form<'_>, label: &str, on: &mut bool) -> bool {
+    form.row(label, |ui| {
+        let clicked = super::widgets::segment(ui, *on, if *on { "On" } else { "Off" }).clicked();
+        if clicked {
+            *on = !*on;
+        }
+        clicked
+    })
+}
+
+/// A layer's settings, the ones its kind uses, as a form, and the actions on it as rows.
 fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
     use crate::model::note_ops::{Direction, beats};
-    ui.set_min_width(220.0);
-    ui.label(egui::RichText::new(format!("{} Layer", layer.kind.label())).strong().color(color(layer.kind)));
-    if ui.checkbox(&mut layer.enabled, "On").changed() {
-        session.action_label = Some("Toggle Layer".into());
-    }
-    let s = &mut layer.settings;
-    match layer.kind {
-        LayerKind::Quantize => {
-            grid_menu(ui, "Grid", &mut layer.grid, session);
-            percent(ui, "Strength", &mut s.strength, 0.0..=1.0, session);
-            percent(ui, "Swing", &mut s.swing, 0.0..=1.0, session);
-            if ui.checkbox(&mut s.ends, "Quantize note ends").changed() {
-                session.action_label = Some("Layer Settings".into());
-            }
+    use super::widgets::{form, menu_heading, menu_item};
+    ui.set_width(400.0);
+    menu_heading(ui, &format!("{} layer", layer.kind.label()));
+    let changed = |session: &mut Session| session.action_label = Some("Layer Settings".into());
+    form(ui, |form| {
+        if switch_row(form, "On", &mut layer.enabled) {
+            session.action_label = Some("Toggle Layer".into());
         }
-        LayerKind::Arpeggiate => {
-            grid_menu(ui, "Rate", &mut layer.grid, session);
-            super::widgets::segments(ui, |ui| {
-                for d in Direction::ALL {
-                    if super::widgets::segment(ui, s.direction == d, d.label()).clicked() && s.direction != d {
-                        s.direction = d;
-                        session.action_label = Some("Layer Settings".into());
-                    }
+        let s = &mut layer.settings;
+        match layer.kind {
+            LayerKind::Quantize => {
+                grid_row(form, "Grid", &mut layer.grid, session);
+                percent_row(form, "Strength", &mut s.strength, 0.0..=1.0, session);
+                percent_row(form, "Swing", &mut s.swing, 0.0..=1.0, session);
+                if switch_row(form, "Note ends", &mut s.ends) {
+                    changed(session);
                 }
-            });
-            if ui.add(egui::Slider::new(&mut s.octaves, 1..=4).text("Octaves")).changed() {
-                session.action_label = Some("Layer Settings".into());
             }
-            percent(ui, "Gate", &mut s.gate, 0.05..=1.0, session);
-        }
-        LayerKind::Legato => {
-            let slider = egui::Slider::new(&mut s.gap, -0.25..=0.25).step_by(1.0 / 64.0).text("Gap").custom_formatter(|v, _| match v {
-                v if v > 1e-9 => format!("{} gap", beats(v)),
-                v if v < -1e-9 => format!("{} overlap", beats(-v)),
-                _ => "none".into(),
-            });
-            if ui.add(slider).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
-                session.action_label = Some("Layer Settings".into());
+            LayerKind::Arpeggiate => {
+                grid_row(form, "Rate", &mut layer.grid, session);
+                form.row("Direction", |ui| {
+                    for d in Direction::ALL {
+                        if super::widgets::segment(ui, s.direction == d, d.label()).clicked() && s.direction != d {
+                            s.direction = d;
+                            changed(session);
+                        }
+                    }
+                });
+                if form.row("Octaves", |ui| super::widgets::fill_slider(ui, egui::Slider::new(&mut s.octaves, 1..=4))).changed() {
+                    changed(session);
+                }
+                percent_row(form, "Gate", &mut s.gate, 0.05..=1.0, session);
+            }
+            LayerKind::Legato => {
+                let slider = egui::Slider::new(&mut s.gap, -0.25..=0.25).step_by(1.0 / 64.0).custom_formatter(|v, _| match v {
+                    v if v > 1e-9 => format!("{} gap", beats(v)),
+                    v if v < -1e-9 => format!("{} overlap", beats(-v)),
+                    _ => "none".into(),
+                });
+                if form.row("Gap", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
+                    changed(session);
+                }
             }
         }
-    }
-    ui.separator();
-    let inside = within;
-    let label = if inside.is_some() { "Apply to Notes in Time Selection" } else { "Apply to Notes" };
-    let mut hint = if inside.is_some() { "Write the layer into the notes inside the selected time range; the rest of the layer stays" } else { "Write the layer into the notes and remove it" }.to_string();
+    });
+    let label = if within.is_some() { "Apply to Notes in Time Selection" } else { "Apply to Notes" };
+    let mut hint = if within.is_some() { "Write the layer into the notes inside the selected time range; the rest of the layer stays" } else { "Write the layer into the notes and remove it" }.to_string();
     if above > 0 {
         hint += &format!(". The {above} layer{} above it that {} under it {} written too, since this layer works on what they make", if above == 1 { "" } else { "s" }, if above == 1 { "lies" } else { "lie" }, if above == 1 { "is" } else { "are" });
     }
     let label = if above > 0 { format!("{label} (with {above} above)") } else { label.to_string() };
-    if ui.button(label).on_hover_text(hint).clicked() {
+    if menu_item(ui, label).on_hover_text(hint).clicked() {
         return Some(Request::Apply);
     }
-    let moved = ui.horizontal(|ui| {
-        if ui.add_enabled(up, egui::Button::new("Move Up")).on_hover_text("Apply this layer earlier").clicked() {
-            return Some(Request::Up);
-        }
-        if ui.add_enabled(down, egui::Button::new("Move Down")).on_hover_text("Apply this layer later, to what the layers above make").clicked() {
-            return Some(Request::Down);
-        }
-        None
-    })
-    .inner;
-    if moved.is_some() {
-        return moved;
+    if ui.add_enabled_ui(up, |ui| menu_item(ui, "Move Up").on_hover_text("Apply this layer earlier")).inner.clicked() {
+        return Some(Request::Up);
     }
-    if ui.button("Delete Layer").clicked() {
+    if ui.add_enabled_ui(down, |ui| menu_item(ui, "Move Down").on_hover_text("Apply this layer later, to what the layers above make")).inner.clicked() {
+        return Some(Request::Down);
+    }
+    if menu_item(ui, "Delete Layer").clicked() {
         return Some(Request::Delete);
     }
     None

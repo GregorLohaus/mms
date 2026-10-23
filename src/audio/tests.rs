@@ -276,7 +276,8 @@ fn track_effects_process_clip_audio_and_the_instrument_together() {
     track.clips.push(midi);
     track.devices.push(Device::create("Polysynth", synth).unwrap());
     let mut device = Device::create("EQ", eq).unwrap();
-    device.params[3].value = device.params[3].normalize(-24.0);
+    let output = crate::model::eq::OUTPUT;
+    device.params[output].value = device.params[output].normalize(-24.0);
     track.devices.push(device);
     rig.sync(&project, false);
     let out = capture(&mut rig, 3.0);

@@ -8,8 +8,8 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichTe
 use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{knob, panel, value};
 use super::theme;
-use crate::audio::dsp::{EQ_FREQS, compressor_curve, eq_curve};
-use crate::model::{ParamTarget, Track, Uid, multiband as mb};
+use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
+use crate::model::{ParamTarget, Track, Uid, eq, multiband as mb};
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
@@ -69,40 +69,144 @@ fn frequency_grid(painter: &egui::Painter, rect: Rect) {
     }
 }
 
+/// The colour of an EQ band slot.
+fn band_color(i: usize) -> Color32 {
+    [theme::accent(), theme::clip_loop(), theme::solo(), theme::violet(), theme::arm(), theme::live(), theme::wave_high(), theme::wave_low()][i % eq::BANDS]
+}
+
+/// How far up or down the EQ plot reaches, in dB.
+const EQ_RANGE: f32 = 24.0;
+
 fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let playhead = session.transport.playhead;
-    let color = theme::accent();
+    let params: Vec<f32> = (0..=eq::OUTPUT).map(|i| value(track, device, i, playhead)).collect();
+    let bands = EqBand::read(&params);
+    let selected_key = ui.id().with(("eq_selected", device));
+    let mut selected: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(selected_key)).flatten().filter(|i| bands[*i].is_some());
     panel(ui, WIDTH, |ui| {
-        title(ui, "EQ", "low shelf, bell and high shelf: drag the dots");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::hover());
+        title(ui, "EQ", "double-click to add a band, drag it, scroll on it for its width, right-click for its type");
+        let (rect, plot) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         frequency_grid(&painter, rect);
-        let db_y = |db: f32| rect.center().y - db / 20.0 * rect.height() * 0.5;
+        let db_y = |db: f32| rect.center().y - db / EQ_RANGE * rect.height() * 0.5;
+        let y_db = |y: f32| ((rect.center().y - y) / (rect.height() * 0.5) * EQ_RANGE).clamp(-EQ_RANGE, EQ_RANGE);
         for db in [-12.0, 0.0, 12.0] {
             painter.line_segment([pos2(rect.left(), db_y(db)), pos2(rect.right(), db_y(db))], Stroke::new(1.0_f32, if db == 0.0 { theme::grid_bar() } else { theme::grid_sub() }));
         }
-        spectrum::paint(ui, &painter, rect, device, session, [color; 3], [rect.right(); 2]);
-        let gains = [value(track, device, 0, playhead), value(track, device, 1, playhead), value(track, device, 2, playhead)];
+        spectrum::paint(ui, &painter, rect, device, session, [theme::accent(); 3], [rect.right(); 2]);
         let xs: Vec<f32> = (0..=rect.width() as usize).map(|i| rect.left() + i as f32).collect();
         let freqs: Vec<f32> = xs.iter().map(|x| x_hz(rect, *x)).collect();
-        let curve = eq_curve(gains, &freqs, 48000.0);
-        let points: Vec<Pos2> = xs.iter().zip(&curve).map(|(x, db)| pos2(*x, db_y(*db))).collect();
-        painter.add(Shape::line(points, Stroke::new(2.0_f32, color)));
-        for (band, (hz, label)) in EQ_FREQS.iter().zip(["Low", "Mid", "High"]).enumerate() {
-            let at = pos2(log_x(rect, *hz), db_y(gains[band]));
-            painter.text(at + vec2(0.0, -12.0), Align2::CENTER_BOTTOM, label, FontId::proportional(9.5), theme::text_dim());
-            if let Some(pos) = handle(ui, ui.id().with(("eq_band", device, band)), at, color, &painter) {
-                set(track, device, band, ((rect.center().y - pos.y) / (rect.height() * 0.5) * 20.0).clamp(-18.0, 18.0));
-                session.action_label = Some("EQ".into());
+        let line = |values: &[f32]| -> Vec<Pos2> { xs.iter().zip(values).map(|(x, db)| pos2(*x, db_y(db.clamp(-EQ_RANGE * 1.2, EQ_RANGE * 1.2)))).collect() };
+        let on: Vec<(usize, EqBand)> = bands.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).collect();
+        for (i, band) in &on {
+            let faint = if selected == Some(*i) { 0.8 } else { 0.35 };
+            painter.add(Shape::line(line(&band.curve(&freqs, 48000.0)), Stroke::new(1.0_f32, band_color(*i).gamma_multiply(faint))));
+        }
+        let all: Vec<EqBand> = on.iter().map(|(_, b)| *b).collect();
+        painter.add(Shape::line(line(&eq_curve(&all, &freqs, 48000.0)), Stroke::new(2.0_f32, theme::text())));
+
+        let field = |i: usize, f: usize| eq::band(i, f);
+        for (i, band) in &on {
+            let (i, band) = (*i, *band);
+            let color = band_color(i);
+            let at = pos2(log_x(rect, band.freq), db_y(if eq::has_gain(band.kind) { band.gain } else { 0.0 }));
+            let response = ui.interact(Rect::from_center_size(at, vec2(HIT * 2.0, HIT * 2.0)), ui.id().with(("eq_point", device, i)), Sense::click_and_drag());
+            if response.clicked() || response.drag_started() || response.secondary_clicked() {
+                selected = Some(i);
+            }
+            if response.dragged()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                set(track, device, field(i, eq::FREQ), x_hz(rect, pos.x).clamp(20.0, 20000.0));
+                if eq::has_gain(band.kind) {
+                    set(track, device, field(i, eq::GAIN), y_db(pos.y));
+                }
+                session.action_label = Some("EQ Band".into());
+            }
+            if response.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll != 0.0 {
+                    ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+                    set(track, device, field(i, eq::Q), (band.q * (scroll * 0.01).exp()).clamp(0.1, 18.0));
+                    session.action_label = Some("EQ Band Width".into());
+                }
+                ui.ctx().set_cursor_icon(if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+            }
+            let hot = response.hovered() || response.dragged() || selected == Some(i);
+            let radius = if hot { 7.0 } else { 5.5 };
+            painter.circle_filled(at, radius, color);
+            if selected == Some(i) {
+                painter.circle_stroke(at, radius + 2.0, Stroke::new(1.5_f32, theme::select()));
+            }
+            painter.text(at, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(8.5), theme::contrast_text(color));
+            let gain = if eq::has_gain(band.kind) { format!(" · {:+.1} dB", band.gain) } else { String::new() };
+            let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2}", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q));
+            response.context_menu(|ui| {
+                for (k, name) in eq::TYPES.iter().enumerate() {
+                    if ui.selectable_label(band.kind == k, *name).clicked() {
+                        set(track, device, field(i, eq::TYPE), k as f32);
+                        session.action_label = Some("EQ Band Type".into());
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Delete Band").clicked() {
+                    set(track, device, field(i, eq::ON), 0.0);
+                    session.action_label = Some("Delete EQ Band".into());
+                    ui.close();
+                }
+            });
+        }
+        if plot.clicked() {
+            selected = None;
+        }
+        if plot.double_clicked()
+            && let Some(pos) = plot.interact_pointer_pos()
+        {
+            match bands.iter().position(Option::is_none) {
+                Some(free) => {
+                    for (f, v) in [(eq::ON, 1.0), (eq::TYPE, eq::BELL as f32), (eq::FREQ, x_hz(rect, pos.x)), (eq::GAIN, y_db(pos.y)), (eq::Q, 0.7)] {
+                        set(track, device, field(free, f), v);
+                    }
+                    selected = Some(free);
+                    session.action_label = Some("Add EQ Band".into());
+                }
+                None => session.status = Some((format!("All {} EQ bands are in use", eq::BANDS), std::time::Instant::now())),
             }
         }
         if let Some(p) = latest(session, device) {
             let db = |v: f32| 20.0 * v.max(1e-5).log10();
             painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("in {:.1} dB  out {:.1} dB", db(p.input), db(p.output)), FontId::monospace(10.0), theme::text_dim());
         }
-        knobs(ui, track, device, session, &[(0, "Low"), (1, "Mid"), (2, "High"), (3, "Output")], color);
+        ui.horizontal(|ui| {
+            match selected {
+                Some(i) => {
+                    let color = band_color(i);
+                    ui.label(RichText::new(format!("BAND {}", i + 1)).strong().size(12.0).color(color));
+                    if super::synth_editor::choice(ui, track, device, field(i, eq::TYPE), &eq::TYPES, color) {
+                        session.action_label = Some("EQ Band Type".into());
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Click a band to edit it").size(10.5).color(theme::text_dim()));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if let Some(i) = selected {
+                let color = band_color(i);
+                knob(ui, track, device, field(i, eq::FREQ), "Freq", color, session);
+                if bands[i].is_some_and(|b| eq::has_gain(b.kind)) {
+                    knob(ui, track, device, field(i, eq::GAIN), "Gain", color, session);
+                }
+                knob(ui, track, device, field(i, eq::Q), "Q", color, session);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| knob(ui, track, device, eq::OUTPUT, "Output", theme::text_dim(), session));
+        });
     });
+    ui.data_mut(|d| d.insert_temp(selected_key, selected));
 }
 
 fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {

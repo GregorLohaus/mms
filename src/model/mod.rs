@@ -8,7 +8,7 @@ mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, segment as automation_segment};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, bend_at, fade_curve, fresh_note_id, parse_slide, slide_text, split_note, warp_beat, warp_source};
-pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, kick, multiband, poly, quantize_grid};
+pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, eq, kick, multiband, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
@@ -942,7 +942,7 @@ impl Project {
             mix(&mut p, track, color, volume, pan);
         }
         device(&mut p, drums, "Compressor", &[(0, -14.0), (1, 3.0), (4, 2.0)]);
-        device(&mut p, synths, "EQ", &[(0, -2.0), (2, 1.5)]);
+        device(&mut p, synths, "EQ", &[(eq::band(0, eq::GAIN), -2.0), (eq::band(2, eq::GAIN), 1.5)]);
         let pump = device(&mut p, synths, "Ducker", &[(duck::AMOUNT, 45.0), (duck::LENGTH, 210.0), (duck::CURVE, 30.0), (duck::THRESHOLD, -24.0)]);
         if let Some(d) = p.track_mut(synths).and_then(|t| t.devices.iter_mut().find(|d| d.id == pump)) {
             d.sidechain = Some(kick);
@@ -1064,7 +1064,7 @@ impl Project {
         automate(&mut p, keys, ParamTarget::Device { device: chord_verb, param: 3 }, &[(96.0, 0.22, Curve, 0.0), (112.0, 0.5, Curve, 0.3), (128.0, 0.22, Hold, 0.0)]);
         p.track_mut(keys).unwrap().automation_open = true;
 
-        device(&mut p, pad, "EQ", &[(0, -6.0), (2, 2.0)]);
+        device(&mut p, pad, "EQ", &[(eq::band(0, eq::GAIN), -6.0), (eq::band(2, eq::GAIN), 2.0)]);
         device(&mut p, pad, "Reverb", &[(0, 80.0), (1, 5.0), (3, 30.0)]);
         let parts = [
             clip(&mut p, ClipKind::Audio, "Pad", 0.0, 32.0, 16.0, &[]),
@@ -1098,7 +1098,7 @@ impl Project {
         automate(&mut p, lead, ParamTarget::Pan, &[(160.0, 0.35, Curve, 0.0), (192.0, 0.65, Sine, 0.0)]);
 
         let vox_delay = {
-            device(&mut p, vox, "EQ", &[(0, -4.0), (1, 1.5), (2, 3.0)]);
+            device(&mut p, vox, "EQ", &[(eq::band(0, eq::GAIN), -4.0), (eq::band(1, eq::GAIN), 1.5), (eq::band(2, eq::GAIN), 3.0)]);
             device(&mut p, vox, "Compressor", &[(0, -20.0), (1, 3.0), (4, 4.0)]);
             device(&mut p, vox, "Delay", &[(1, 40.0), (2, 15.0)])
         };

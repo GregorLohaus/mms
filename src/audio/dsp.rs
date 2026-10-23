@@ -1,5 +1,7 @@
 use std::f32::consts::TAU;
 
+use crate::model::eq;
+
 pub const SLICE: usize = 64;
 
 #[derive(Clone)]
@@ -704,11 +706,11 @@ impl Biquad {
         self.a2 = a2 / a0;
     }
 
-    fn low_shelf(&mut self, freq: f32, gain_db: f32, sr: f32) {
+    fn low_shelf(&mut self, freq: f32, gain_db: f32, q: f32, sr: f32) {
         let a = 10f32.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
         let (sin, cos) = w.sin_cos();
-        let alpha = sin / 2.0 * 2f32.sqrt();
+        let alpha = sin / (2.0 * q);
         let sa = 2.0 * a.sqrt() * alpha;
         self.set(
             a * ((a + 1.0) - (a - 1.0) * cos + sa),
@@ -720,11 +722,11 @@ impl Biquad {
         );
     }
 
-    fn high_shelf(&mut self, freq: f32, gain_db: f32, sr: f32) {
+    fn high_shelf(&mut self, freq: f32, gain_db: f32, q: f32, sr: f32) {
         let a = 10f32.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
         let (sin, cos) = w.sin_cos();
-        let alpha = sin / 2.0 * 2f32.sqrt();
+        let alpha = sin / (2.0 * q);
         let sa = 2.0 * a.sqrt() * alpha;
         self.set(
             a * ((a + 1.0) + (a - 1.0) * cos + sa),
@@ -752,17 +754,46 @@ impl Biquad {
     }
 
     fn lowpass(&mut self, freq: f32, sr: f32) {
-        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
-        let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
-        self.set((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+        self.lowpass_q(freq, std::f32::consts::FRAC_1_SQRT_2, sr);
     }
 
     fn highpass(&mut self, freq: f32, sr: f32) {
+        self.highpass_q(freq, std::f32::consts::FRAC_1_SQRT_2, sr);
+    }
+
+    fn lowpass_q(&mut self, freq: f32, q: f32, sr: f32) {
         let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
         let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let alpha = sin / (2.0 * q);
+        self.set((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    fn highpass_q(&mut self, freq: f32, q: f32, sr: f32) {
+        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * q);
         self.set((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    fn notch(&mut self, freq: f32, q: f32, sr: f32) {
+        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * q);
+        self.set(1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    /// Sets the coefficients for an EQ band, keeping the filter's state.
+    fn eq_band(&mut self, band: &EqBand, sr: f32) {
+        let freq = band.freq.clamp(10.0, sr * 0.45);
+        let q = band.q.max(0.05);
+        match band.kind {
+            eq::LOW_SHELF => self.low_shelf(freq, band.gain, q, sr),
+            eq::HIGH_SHELF => self.high_shelf(freq, band.gain, q, sr),
+            eq::LOW_CUT => self.highpass_q(freq, q, sr),
+            eq::HIGH_CUT => self.lowpass_q(freq, q, sr),
+            eq::NOTCH => self.notch(freq, q, sr),
+            _ => self.peak(freq, band.gain, q, sr),
+        }
     }
 
     /// Gain in dB at a frequency.
@@ -782,21 +813,48 @@ impl Biquad {
     }
 }
 
-pub struct Eq {
-    sample_rate: f32,
-    bands: [Biquad; 3],
-    gains: [f32; 3],
-    last: Option<super::Probe>,
+/// One EQ band's settings, as the effect and its editor read them from the parameters.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EqBand {
+    pub kind: usize,
+    pub freq: f32,
+    pub gain: f32,
+    pub q: f32,
 }
 
-/// Where the EQ's three bands sit: a low shelf, a bell and a high shelf.
-pub const EQ_FREQS: [f32; 3] = [150.0, 1000.0, 6000.0];
+impl EqBand {
+    /// Each slot's band, when it is switched on, from an EQ's parameter values.
+    pub fn read(params: &[f32]) -> [Option<EqBand>; eq::BANDS] {
+        std::array::from_fn(|i| {
+            let p = |field: usize, fallback: f32| param(params, eq::band(i, field), fallback);
+            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7) })
+        })
+    }
+
+    /// This band's response in dB at each frequency.
+    pub fn curve(&self, freqs: &[f32], sample_rate: f32) -> Vec<f32> {
+        let mut filter = Biquad::default();
+        filter.eq_band(self, sample_rate);
+        freqs.iter().map(|f| filter.response(*f, sample_rate)).collect()
+    }
+}
 
 /// The EQ's combined response in dB at each frequency, as the editor draws it.
-pub fn eq_curve(gains: [f32; 3], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
-    let mut eq = Eq::new(sample_rate);
-    eq.update(gains);
-    freqs.iter().map(|f| eq.bands.iter().map(|b| b.response(*f, sample_rate)).sum()).collect()
+pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
+    let mut total = vec![0.0; freqs.len()];
+    for band in bands {
+        for (t, db) in total.iter_mut().zip(band.curve(freqs, sample_rate)) {
+            *t += db;
+        }
+    }
+    total
+}
+
+pub struct Eq {
+    sample_rate: f32,
+    filters: [Biquad; eq::BANDS],
+    bands: [Option<EqBand>; eq::BANDS],
+    last: Option<super::Probe>,
 }
 
 /// Peak level of a block, for probes.
@@ -806,25 +864,19 @@ fn peak(buf: &Block, len: usize) -> f32 {
 
 impl Eq {
     fn new(sample_rate: f32) -> Self {
-        let mut eq = Self {
-            sample_rate,
-            bands: [Biquad::default(); 3],
-            gains: [f32::NAN; 3],
-            last: None,
-        };
-        eq.update([0.0; 3]);
-        eq
+        Self { sample_rate, filters: [Biquad::default(); eq::BANDS], bands: [None; eq::BANDS], last: None }
     }
 
-    fn update(&mut self, gains: [f32; 3]) {
-        if gains == self.gains {
-            return;
+    fn update(&mut self, params: &[f32]) {
+        let bands = EqBand::read(params);
+        for (i, band) in bands.iter().enumerate() {
+            if *band != self.bands[i]
+                && let Some(band) = band
+            {
+                self.filters[i].eq_band(band, self.sample_rate);
+            }
         }
-        self.gains = gains;
-        let sr = self.sample_rate;
-        self.bands[0].low_shelf(EQ_FREQS[0], gains[0], sr);
-        self.bands[1].peak(EQ_FREQS[1], gains[1], 0.7, sr);
-        self.bands[2].high_shelf(EQ_FREQS[2], gains[2], sr);
+        self.bands = bands;
     }
 }
 
@@ -834,25 +886,19 @@ impl Effect for Eq {
     }
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        self.update([param(params, 0, 0.0), param(params, 1, 0.0), param(params, 2, 0.0)]);
+        self.update(params);
         let input = peak(buf, ctx.len);
-        self.process_bands(ctx, params, buf);
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
-    }
-}
-
-impl Eq {
-    fn process_bands(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        let out = db_to_gain(param(params, 3, 0.0));
+        let out = db_to_gain(param(params, eq::OUTPUT, 0.0));
         for i in 0..ctx.len {
             let (mut l, mut r) = (buf.l[i], buf.r[i]);
-            for band in &mut self.bands {
-                l = band.run(l, 0);
-                r = band.run(r, 1);
+            for (filter, _) in self.filters.iter_mut().zip(&self.bands).filter(|(_, b)| b.is_some()) {
+                l = filter.run(l, 0);
+                r = filter.run(r, 1);
             }
             buf.l[i] = l * out;
             buf.r[i] = r * out;
         }
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }
 }
 
@@ -1279,8 +1325,14 @@ mod editor_dsp_tests {
 
     #[test]
     fn eq_and_compressor_curves_match_their_settings() {
-        let curve = eq_curve([6.0, 0.0, -6.0], &[40.0, 1000.0, 15000.0], 48000.0);
+        let band = |kind, freq, gain| EqBand { kind, freq, gain, q: 0.7 };
+        let shelves = [band(eq::LOW_SHELF, 150.0, 6.0), band(eq::HIGH_SHELF, 6000.0, -6.0)];
+        let curve = eq_curve(&shelves, &[40.0, 1000.0, 15000.0], 48000.0);
         assert!((curve[0] - 6.0).abs() < 0.7 && curve[1].abs() < 1.0 && (curve[2] + 6.0).abs() < 0.7, "{curve:?}");
+        let bell = eq_curve(&[EqBand { q: 4.0, ..band(eq::BELL, 1000.0, 9.0) }], &[1000.0, 600.0], 48000.0);
+        assert!((bell[0] - 9.0).abs() < 0.1 && bell[1] < 2.0, "a narrow bell boosts its frequency and little beside it: {bell:?}");
+        let cut = eq_curve(&[band(eq::LOW_CUT, 200.0, 0.0), EqBand { q: 4.0, ..band(eq::NOTCH, 3000.0, 0.0) }], &[50.0, 1000.0, 3000.0], 48000.0);
+        assert!(cut[0] < -18.0 && cut[1].abs() < 1.0 && cut[2] < -30.0, "a low cut and a notch take out their frequencies: {cut:?}");
         assert_eq!(compressor_curve(-30.0, -12.0, 4.0, 0.0), -30.0);
         assert_eq!(compressor_curve(0.0, -12.0, 4.0, 2.0), -12.0 + 3.0 + 2.0);
     }

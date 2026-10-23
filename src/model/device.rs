@@ -284,6 +284,35 @@ pub mod kick {
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
 }
 
+/// The EQ: `BANDS` band slots, each switched on or off, then the output level. Adding a band in
+/// the editor switches on a free slot.
+pub mod eq {
+    pub const BANDS: usize = 8;
+    pub const ON: usize = 0;
+    pub const TYPE: usize = 1;
+    pub const FREQ: usize = 2;
+    pub const GAIN: usize = 3;
+    pub const Q: usize = 4;
+    pub const BAND_PARAMS: usize = 5;
+    pub const OUTPUT: usize = BANDS * BAND_PARAMS;
+    pub const TYPES: [&str; 6] = ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch"];
+    pub const BELL: usize = 0;
+    pub const LOW_SHELF: usize = 1;
+    pub const HIGH_SHELF: usize = 2;
+    pub const LOW_CUT: usize = 3;
+    pub const HIGH_CUT: usize = 4;
+    pub const NOTCH: usize = 5;
+
+    pub fn band(index: usize, field: usize) -> usize {
+        index * BAND_PARAMS + field
+    }
+
+    /// Whether a type of band has a gain: cuts and notches don't.
+    pub fn has_gain(kind: usize) -> bool {
+        matches!(kind, BELL | LOW_SHELF | HIGH_SHELF)
+    }
+}
+
 pub mod multiband {
     pub const LOW_CROSS: usize = 0;
     pub const HIGH_CROSS: usize = 1;
@@ -395,15 +424,7 @@ impl Device {
                 DeviceKind::NoteFx,
                 vec![Param::new("Semitones", -24.0, 24.0, 0.0, "st")],
             ),
-            "EQ" => (
-                DeviceKind::AudioFx,
-                vec![
-                    Param::new("Low", -18.0, 18.0, 0.0, "dB"),
-                    Param::new("Mid", -18.0, 18.0, 0.0, "dB"),
-                    Param::new("High", -18.0, 18.0, 0.0, "dB"),
-                    Param::new("Output", -24.0, 24.0, 0.0, "dB"),
-                ],
-            ),
+            "EQ" => (DeviceKind::AudioFx, eq_params()),
             "Compressor" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -514,6 +535,22 @@ fn kick_params() -> Vec<Param> {
         Param::new("Velocity", 0.0, 100.0, 60.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
     ]
+}
+
+/// Three bands on to start, a low shelf, a bell and a high shelf, and five more off.
+fn eq_params() -> Vec<Param> {
+    let mut params = Vec::new();
+    let starts = [(true, eq::LOW_SHELF, 150.0), (true, eq::BELL, 1000.0), (true, eq::HIGH_SHELF, 6000.0), (false, eq::BELL, 80.0), (false, eq::BELL, 300.0), (false, eq::BELL, 2500.0), (false, eq::BELL, 4000.0), (false, eq::BELL, 12000.0)];
+    for (i, (on, kind, freq)) in starts.into_iter().enumerate() {
+        let n = |s: &str| format!("Band {} {s}", i + 1);
+        params.push(Param::choice(&n("On"), &["Off", "On"], on as usize));
+        params.push(Param::choice(&n("Type"), &eq::TYPES, kind));
+        params.push(Param::with_curve(&n("Freq"), 20.0, 20000.0, freq, "Hz", Curve::Log));
+        params.push(Param::new(&n("Gain"), -24.0, 24.0, 0.0, "dB"));
+        params.push(Param::with_curve(&n("Q"), 0.1, 18.0, 0.7, "", Curve::Log));
+    }
+    params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
+    params
 }
 
 fn multiband_params() -> Vec<Param> {

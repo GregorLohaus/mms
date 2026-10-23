@@ -52,10 +52,9 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
                 (FileAction::SaveAs, "Save As…", Action::SaveAs),
                 (FileAction::Quit, "Quit", Action::Quit),
             ] {
-                if action == FileAction::Quit {
-                    if crate::ui::widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
-                        session.show_render = true;
-                    }
+                // Render sits just above Quit.
+                if action == FileAction::Quit && crate::ui::widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
+                    session.show_render = true;
                 }
                 if crate::ui::widgets::menu_item_shortcut(ui, label, &keymap::text(shortcut)).clicked() {
                     session.file_request = Some(action);

@@ -50,6 +50,8 @@ fn main() -> eframe::Result {
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0]),
         renderer: platform::RENDERER,
+        // One frame queued at most, so what moves under the mouse keeps up with it.
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration { desired_maximum_frame_latency: Some(1), ..Default::default() },
         ..Default::default()
     };
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);

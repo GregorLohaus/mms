@@ -67,16 +67,6 @@ impl View {
         matches!(self, View::Editor | View::Devices | View::Automation)
     }
 
-    /// The button in the transport bar that shows and hides it; the arranger and mixer always show.
-    pub fn toggle(self) -> Option<Toggle> {
-        match self {
-            View::Arranger | View::Mixer => None,
-            View::Inspector => Some(Toggle::Inspector),
-            View::Editor | View::Devices | View::Automation => Some(Toggle::Detail),
-            View::Preview | View::Browser | View::History => Some(Toggle::Utilities),
-        }
-    }
-
     fn home(self) -> Dock {
         match self {
             View::Arranger | View::Mixer => Dock::Center,
@@ -92,34 +82,6 @@ impl View {
             View::Browser => 0.4,
             View::History => 0.28,
             _ => 1.0,
-        }
-    }
-}
-
-/// The Inspector, Detail and Utilities buttons, which show and hide the panels of their views.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Toggle {
-    Inspector,
-    Detail,
-    Utilities,
-}
-
-impl Toggle {
-    pub const ALL: [Toggle; 3] = [Toggle::Inspector, Toggle::Detail, Toggle::Utilities];
-
-    pub fn on(self, session: &Session) -> bool {
-        match self {
-            Toggle::Inspector => session.show_inspector,
-            Toggle::Detail => session.show_detail,
-            Toggle::Utilities => session.show_utilities,
-        }
-    }
-
-    pub fn set(self, session: &mut Session, on: bool) {
-        match self {
-            Toggle::Inspector => session.show_inspector = on,
-            Toggle::Detail => session.show_detail = on,
-            Toggle::Utilities => session.show_utilities = on,
         }
     }
 }
@@ -240,14 +202,9 @@ impl Panel {
         }
     }
 
-    /// The button that shows and hides it: its first view's.
-    pub fn toggle(&self, tabbed: &[TabbedPanel]) -> Option<Toggle> {
-        self.views(tabbed).first().and_then(|v| v.toggle())
-    }
-
-    pub fn shown(&self, session: &Session) -> bool {
-        let views = self.views(&session.tabbed_panels);
-        !views.is_empty() && self.toggle(&session.tabbed_panels).is_none_or(|t| t.on(session))
+    /// Whether it has anything to show: a tabbed panel without tabs doesn't.
+    pub fn shown(&self, tabbed: &[TabbedPanel]) -> bool {
+        !self.views(tabbed).is_empty()
     }
 
     pub fn home(&self, tabbed: &[TabbedPanel]) -> Dock {
@@ -579,25 +536,16 @@ impl Layouts {
         self.current = (self.current + 1) % self.list.len();
     }
 
-    /// Brings back panels for a visibility button that is on when the layout has none of its
-    /// panels, so "show the detail editor" always shows something: the first tabbed panel the
-    /// button shows, or else its views on their own.
-    pub fn ensure_shown(&mut self, session_on: &dyn Fn(Toggle) -> bool, tabbed: &[TabbedPanel]) {
+    /// Makes sure the current layout shows `view`: when none of its panels has it, places the first
+    /// tabbed panel that does, or else the view on its own, where it usually goes.
+    pub fn reveal(&mut self, view: View, tabbed: &[TabbedPanel]) {
         let layout = self.current_mut();
-        for toggle in Toggle::ALL {
-            let placed = Panel::all(tabbed).iter().any(|p| p.toggle(tabbed) == Some(toggle) && layout.place_of(p).is_some());
-            if !session_on(toggle) || placed {
-                continue;
-            }
-            let panels: Vec<Panel> = match tabbed.iter().find(|t| t.tabs.first().and_then(|v| v.toggle()) == Some(toggle)) {
-                Some(t) => vec![Panel::Tabs(t.name.clone())],
-                None => View::ALL.into_iter().filter(|v| v.toggle() == Some(toggle)).map(Panel::View).collect(),
-            };
-            for panel in panels {
-                let home = panel.home(tabbed);
-                layout.place(panel, home, pos2(120.0, 120.0));
-            }
+        if Panel::all(tabbed).iter().any(|p| p.views(tabbed).contains(&view) && layout.place_of(p).is_some()) {
+            return;
         }
+        let panel = tabbed.iter().find(|t| t.tabs.contains(&view)).map_or(Panel::View(view), |t| Panel::Tabs(t.name.clone()));
+        let home = panel.home(tabbed);
+        layout.place(panel, home, pos2(120.0, 120.0));
     }
 }
 
@@ -820,12 +768,19 @@ mod tests {
         assert_eq!(TabbedPanel::free_name(&tabbed, "Mixer", None), "Mixer 2", "and from the views'");
         assert_eq!(Panel::find("DETAIL", &tabbed), Some(Panel::Tabs("Detail".into())));
         assert_eq!(Panel::find("devices", &tabbed), Some(Panel::View(View::Devices)));
-        assert_eq!(Panel::Tabs("detail 2".into()).toggle(&tabbed), Some(Toggle::Utilities), "a tabbed panel shows with its first tab's button");
+        assert_eq!(Panel::Tabs("detail 2".into()).home(&tabbed), Dock::Right, "a tabbed panel goes where its first tab would");
 
         let mut layout = Layout::defaults().remove(0);
         assert_eq!(layout.place_of(&Panel::Tabs("Detail".into())), Some(Dock::Bottom), "Detail is the default tabbed panel");
         layout.rename("Detail", "Edit");
         assert_eq!(layout.place_of(&Panel::Tabs("Edit".into())), Some(Dock::Bottom));
+        tabbed[0].name = "Edit".into();
+        let mut layouts = Layouts { list: vec![layout.clone()], ..Layouts::default() };
+        layouts.reveal(View::Devices, &tabbed);
+        assert_eq!(layouts.current(), &layout, "the devices are already there, in Edit");
+        layouts.current_mut().remove(&Panel::View(View::History));
+        layouts.reveal(View::History, &tabbed);
+        assert_eq!(layouts.current().place_of(&Panel::Tabs("detail 2".into())), Some(Dock::Right), "the history comes in its tabbed panel");
         let text = toml::to_string(&layout).unwrap();
         assert!(text.contains("panel = \"Edit\"") && text.contains("panel = \"inspector\""), "{text}");
         assert_eq!(toml::from_str::<Layout>(&text).unwrap(), layout);

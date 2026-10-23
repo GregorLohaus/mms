@@ -959,12 +959,9 @@ impl eframe::App for App {
         crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
 
-        use crate::ui::layout::{self, Panel, Toggle};
-        let on: Vec<Toggle> = Toggle::ALL.into_iter().filter(|t| t.on(session)).collect();
+        use crate::ui::layout::{self, Panel};
         let tabbed = session.tabbed_panels.clone();
-        session.layouts.ensure_shown(&|t| on.contains(&t), &tabbed);
-        let shown: std::collections::HashSet<Panel> = Panel::all(&tabbed).into_iter().filter(|p| p.shown(session)).collect();
-        let shown = |p: &Panel| shown.contains(p);
+        let shown = |p: &Panel| p.shown(&tabbed);
         let index = session.layouts.current;
         let generation = session.layouts.generation;
         let mut layout = session.layouts.current().clone();

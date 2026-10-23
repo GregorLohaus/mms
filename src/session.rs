@@ -395,10 +395,7 @@ pub struct Session {
     pub tabs: HashMap<String, crate::ui::layout::View>,
     pub clip_view: ClipView,
     pub focus: Focus,
-    pub show_inspector: bool,
-    pub show_detail: bool,
     pub show_audio_settings: bool,
-    pub show_utilities: bool,
     pub file_request: Option<FileAction>,
     pub action_label: Option<String>,
     pub tool: Tool,
@@ -461,10 +458,7 @@ impl Default for Session {
             tabs: HashMap::new(),
             clip_view: ClipView::Clip,
             focus: Focus::Arranger,
-            show_inspector: true,
-            show_detail: true,
             show_audio_settings: false,
-            show_utilities: true,
             file_request: None,
             action_label: None,
             tool: Tool::Pointer,
@@ -520,14 +514,13 @@ impl Session {
         self.show_view(crate::ui::layout::View::Automation);
     }
 
-    /// Brings a view up: the tab of every tabbed panel that has it, and the button that shows it.
+    /// Brings a view up: the tab of every tabbed panel that has it, placing a panel with it when
+    /// the layout has none.
     pub fn show_view(&mut self, view: crate::ui::layout::View) {
         for panel in self.tabbed_panels.iter().filter(|t| t.tabs.contains(&view)) {
             self.tabs.insert(panel.name.clone(), view);
         }
-        if let Some(toggle) = view.toggle() {
-            toggle.set(self, true);
-        }
+        self.layouts.reveal(view, &self.tabbed_panels);
     }
 
     /// The tab open in a tabbed panel: the one last chosen, else its first.

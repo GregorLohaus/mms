@@ -45,7 +45,6 @@ state
 play | pause | stop | seek <beat> | tempo <bpm> | scale <root> <scale>|none | swing <percent> | time-signature <beats> | loop on|off [start end]
 view <layout name|index>
 layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|bottom|center|window|off [x y] | size left|right|bottom <px> | share <panel> <weight>]
-panel inspector|detail|preview on|off
 clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
@@ -1060,16 +1059,6 @@ impl App {
                 crate::ui::media::fit_length(&mut self.project, id, &mut self.video);
                 self.session.action_label = Some("Set Media".into());
                 ok(format!("length={}", self.project.clip(id).map_or(0.0, |c| c.length)))
-            }
-            "panel" => {
-                let on = args.get(2).map(String::as_str) != Some("off");
-                match args.get(1).map(String::as_str) {
-                    Some("inspector") => self.session.show_inspector = on,
-                    Some("detail") => self.session.show_detail = on,
-                    Some("preview" | "utilities") => self.session.show_utilities = on,
-                    _ => return Err("expected inspector|detail|preview".into()),
-                }
-                ok("")
             }
             "tool" => {
                 self.session.tool = args

@@ -6,7 +6,6 @@ use eframe::egui::{self, ViewportCommand};
 use super::App;
 use crate::control::split;
 use crate::model::{Device, PluginFormat, Uid};
-use crate::session::DetailTab;
 
 pub enum Reply {
     Now(String),
@@ -57,7 +56,8 @@ link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video <start> <length>
 set-media <clip> <path>
-tab clip|devices|automation|history
+tab editor|devices|automation|<any view>
+tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name> <new> | remove <name>]
 automation <track>
 show-automation on|off
 automation-lane <track> volume|pan|<device> <param index>
@@ -181,9 +181,9 @@ impl App {
         );
         let _ = writeln!(
             out,
-            "view {} tab {:?} detail-clip={} track={} midi-device={} file={}",
+            "view {} tabs {} detail-clip={} track={} midi-device={} file={}",
             self.session.layouts.current().name,
-            self.session.detail_tab,
+            self.session.tabbed_panels.iter().filter_map(|t| self.session.open_tab(t).map(|v| format!("{}={}", t.name, v.key()))).collect::<Vec<_>>().join(","),
             self.session.selection.detail_clip.map_or("-".into(), |c| c.0.to_string()),
             self.session
                 .selection
@@ -483,7 +483,7 @@ impl App {
                         layouts.current_mut().name = name;
                     }
                     Some("place") => {
-                        let panel = Panel::from_key(args.get(2).ok_or("missing panel")?).ok_or("expected arranger|mixer|inspector|detail|preview|browser|history")?;
+                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|preview|browser|history) or a tabbed panel's name")?;
                         let request = match args.get(3).map(String::as_str) {
                             Some("off") => Request::Hide(panel),
                             Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|bottom|center|window|off")?),
@@ -504,7 +504,7 @@ impl App {
                         layouts.generation += 1;
                     }
                     Some("share") => {
-                        let panel = Panel::from_key(args.get(2).ok_or("missing panel")?).ok_or("unknown panel")?;
+                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("unknown panel")?;
                         let share: f32 = arg(args, 3, "share")?;
                         let layout = layouts.current_mut();
                         for slot in [&mut layout.left, &mut layout.right, &mut layout.bottom, &mut layout.center].into_iter().flatten().filter(|s| s.panel == panel) {
@@ -516,13 +516,43 @@ impl App {
                 ok(self.session.layouts.current().describe())
             }
             "tab" => {
-                self.session.detail_tab = match args.get(1).map(String::as_str) {
-                    Some("clip" | "editor") => DetailTab::Clip,
-                    Some("devices") => DetailTab::Devices,
-                    Some("automation") => DetailTab::Automation,
-                    _ => return Err("expected clip|devices|automation".into()),
-                };
-                self.session.show_detail = true;
+                let key = args.get(1).map(String::as_str).unwrap_or("");
+                let view = crate::ui::layout::View::from_key(if key == "clip" { "editor" } else { key }).ok_or("expected a view: editor|devices|automation|history|…")?;
+                self.session.show_view(view);
+                ok("")
+            }
+            "tabbed-panel" => {
+                use crate::ui::layout::{TabbedPanel, View};
+                let views = |from: usize| -> Result<Vec<View>, String> { args[from.min(args.len())..].iter().map(|k| View::from_key(k).ok_or_else(|| format!("no view {k}"))).collect() };
+                let list = &mut self.session.tabbed_panels;
+                let index = |list: &[TabbedPanel], name: &str| list.iter().position(|t| t.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no tabbed panel {name}"));
+                match args.get(1).map(String::as_str) {
+                    None | Some("list") => {
+                        let lines: Vec<String> = list.iter().map(|t| format!("{}: {}", t.name, t.tabs.iter().map(|v| v.key()).collect::<Vec<_>>().join(" "))).collect();
+                        return Ok(ok(lines.join("\n")));
+                    }
+                    Some("add") => {
+                        let name = TabbedPanel::free_name(list, args.get(2).ok_or("missing name")?, None);
+                        list.push(TabbedPanel { name: name.clone(), tabs: views(3)? });
+                        TabbedPanel::save(list);
+                        return Ok(ok(name));
+                    }
+                    Some("tabs") => {
+                        let i = index(list, args.get(2).ok_or("missing name")?)?;
+                        list[i].tabs = views(3)?;
+                        TabbedPanel::save(list);
+                    }
+                    Some("rename") => {
+                        let i = index(list, args.get(2).ok_or("missing name")?)?;
+                        let name = crate::ui::layout::rename_tabbed(&mut self.session, i, args.get(3).ok_or("missing new name")?);
+                        return Ok(ok(name));
+                    }
+                    Some("remove") => {
+                        let i = index(list, args.get(2).ok_or("missing name")?)?;
+                        crate::ui::layout::remove_tabbed(&mut self.session, i);
+                    }
+                    _ => return Err("expected list|add|tabs|rename|remove".into()),
+                }
                 ok("")
             }
             "render" => {
@@ -990,8 +1020,7 @@ impl App {
                     Some("timeline") => crate::session::ClipView::Timeline,
                     _ => return Err("expected clip|timeline".into()),
                 };
-                self.session.detail_tab = crate::session::DetailTab::Clip;
-                self.session.show_detail = true;
+                self.session.show_view(crate::ui::layout::View::Editor);
                 ok("")
             }
             "add-clip" => {

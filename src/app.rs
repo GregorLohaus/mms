@@ -81,7 +81,7 @@ impl App {
             history: History::start(&project, &selection, "Demo Project"),
             saved: project.clone(),
             project,
-            session: Session { layouts: crate::ui::layout::Layouts::load(), ..Session::default() },
+            session: Session { layouts: crate::ui::layout::Layouts::load(), tabbed_panels: crate::ui::layout::TabbedPanel::load(), ..Session::default() },
             arranger: Arranger::default(),
             detail: Detail::default(),
             audio,
@@ -959,10 +959,12 @@ impl eframe::App for App {
         crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
 
-        use crate::ui::layout::{self, Panel};
-        let shown: std::collections::HashSet<Panel> = Panel::ALL.into_iter().filter(|p| p.shown(session)).collect();
-        let shown = |p: Panel| shown.contains(&p);
-        session.layouts.ensure_shown(&shown);
+        use crate::ui::layout::{self, Panel, Toggle};
+        let on: Vec<Toggle> = Toggle::ALL.into_iter().filter(|t| t.on(session)).collect();
+        let tabbed = session.tabbed_panels.clone();
+        session.layouts.ensure_shown(&|t| on.contains(&t), &tabbed);
+        let shown: std::collections::HashSet<Panel> = Panel::all(&tabbed).into_iter().filter(|p| p.shown(session)).collect();
+        let shown = |p: &Panel| shown.contains(p);
         let index = session.layouts.current;
         let generation = session.layouts.generation;
         let mut layout = session.layouts.current().clone();
@@ -977,9 +979,9 @@ impl eframe::App for App {
             browser: &mut *browser,
             browser_actions: &mut browser_actions,
         };
-        let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: Panel| panels.draw(ui, rect, panel);
+        let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: &Panel| panels.draw(ui, rect, panel);
         let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
-        let any = |slots: &[layout::Slot]| slots.iter().any(|s| shown(s.panel));
+        let any = |slots: &[layout::Slot]| slots.iter().any(|s| shown(&s.panel));
         let dock_frame = Frame::new().fill(theme::panel());
 
         if any(&layout.left) {
@@ -1036,11 +1038,11 @@ impl eframe::App for App {
             });
 
         let mut requests = Vec::new();
-        for floating in layout.windows.iter_mut().filter(|w| shown(w.panel)) {
-            let panel = floating.panel;
+        for floating in layout.windows.iter_mut().filter(|w| shown(&w.panel)) {
+            let panel = floating.panel.clone();
             let [x, y, w, h] = floating.rect;
             let response = egui::Window::new(panel.label())
-                .id(egui::Id::new(("panel_window", panel, index, generation)))
+                .id(egui::Id::new(("panel_window", &panel, index, generation)))
                 .title_bar(false)
                 .resizable(true)
                 .collapsible(false)
@@ -1048,13 +1050,13 @@ impl eframe::App for App {
                 .min_size(egui::vec2(200.0, 120.0))
                 .frame(Frame::window(&ctx.style()).inner_margin(Margin::ZERO).fill(theme::panel()))
                 .show(ctx, |ui| {
-                    if let Some(request) = layout::window_header(ui, panel) {
+                    if let Some(request) = layout::window_header(ui, &panel, panel.home(&tabbed)) {
                         requests.push(request);
                     }
                     let rect = ui.available_rect_before_wrap();
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-                    draw(&mut child, rect, panel);
+                    draw(&mut child, rect, &panel);
                     ui.allocate_rect(rect, egui::Sense::hover());
                 });
             if let Some(r) = response {
@@ -1158,22 +1160,60 @@ struct Panels<'a> {
 }
 
 impl Panels<'_> {
-    fn draw(&mut self, ui: &mut egui::Ui, rect: egui::Rect, panel: crate::ui::layout::Panel) {
-        use crate::ui::layout::Panel;
-        let margin = match panel {
-            Panel::Arranger | Panel::Mixer => Margin::ZERO,
-            Panel::Detail => Margin { left: 0, right: 0, top: 7, bottom: 4 },
+    /// Draws a panel: its view, or for a tabbed panel the open tab under a row of tabs. Detail
+    /// views put what they are editing in that row too.
+    fn draw(&mut self, ui: &mut egui::Ui, rect: egui::Rect, panel: &crate::ui::layout::Panel) {
+        use crate::ui::layout::{Panel, View};
+        let (view, tabs) = match panel {
+            Panel::View(view) => (*view, Vec::new()),
+            Panel::Tabs(name) => {
+                let Some(def) = self.session.tabbed_panels.iter().find(|t| t.name == *name) else { return };
+                let Some(open) = self.session.open_tab(def) else { return };
+                (open, def.tabs.clone())
+            }
+        };
+        let header = tabs.len() > 1 || view.is_detail();
+        let mut area = rect;
+        if header {
+            area = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, 7.0), rect.max);
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+            row.horizontal(|ui| {
+                if tabs.len() > 1 {
+                    for tab in &tabs {
+                        let selected = *tab == view;
+                        let text = RichText::new(tab.label().to_uppercase()).size(11.0).strong().color(if selected { theme::accent() } else { theme::text_dim() });
+                        if ui.selectable_label(selected, text).clicked()
+                            && let Panel::Tabs(name) = panel
+                        {
+                            self.session.tabs.insert(name.clone(), *tab);
+                        }
+                    }
+                    if view.is_detail() {
+                        ui.separator();
+                    }
+                }
+                if view.is_detail() {
+                    self.detail.header(ui, view, self.project, self.session);
+                }
+            });
+            let top = row.min_rect().bottom() + 3.0;
+            ui.painter().line_segment([egui::pos2(rect.left(), top), egui::pos2(rect.right(), top)], egui::Stroke::new(1.0_f32, theme::separator()));
+            area = egui::Rect::from_min_max(egui::pos2(rect.left(), top + 2.0), rect.max);
+        }
+        let margin = match view {
+            View::Arranger | View::Mixer => Margin::ZERO,
+            v if v.is_detail() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
             _ => Margin::same(10),
         };
-        let inner = egui::Rect::from_min_max(rect.min + egui::vec2(margin.left as f32, margin.top as f32), rect.max - egui::vec2(margin.right as f32, margin.bottom as f32));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        let inner = egui::Rect::from_min_max(area.min + egui::vec2(margin.left as f32, margin.top as f32), area.max - egui::vec2(margin.right as f32, margin.bottom as f32));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(view));
         let ui = &mut ui;
-        match panel {
-            Panel::Arranger | Panel::Mixer => {
-                let scope = if panel == Panel::Arranger { Scope::Arranger } else { Scope::Mixer };
+        match view {
+            View::Arranger | View::Mixer => {
+                let scope = if view == View::Arranger { Scope::Arranger } else { Scope::Mixer };
                 let (main, bar) = hints::split(ui, inner, scope);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));
-                if panel == Panel::Arranger {
+                if view == View::Arranger {
                     self.arranger.show(&mut child, self.project, self.session, self.video);
                 } else {
                     mixer::show(&mut child, self.project, self.session);
@@ -1182,14 +1222,14 @@ impl Panels<'_> {
                     hints::bar(ui, bar, scope);
                 }
             }
-            Panel::Inspector => inspector::show(ui, self.project, self.session),
-            Panel::Detail => self.detail.show(ui, self.project, self.session, self.arranger, &mut self.audio.plugins, self.video),
-            Panel::Preview => {
+            View::Inspector => inspector::show(ui, self.project, self.session),
+            View::Editor | View::Devices | View::Automation => self.detail.body(ui, view, self.project, self.session, self.arranger, &mut self.audio.plugins, self.video),
+            View::Preview => {
                 crate::ui::widgets::section_label(ui, "Preview");
                 crate::ui::preview::panel(ui, self.project, self.session, self.video);
             }
-            Panel::Browser => self.browser_actions.extend(self.browser.show(ui, self.session)),
-            Panel::History => crate::ui::history_panel::show(ui, self.session, self.history),
+            View::Browser => self.browser_actions.extend(self.browser.show(ui, self.session)),
+            View::History => crate::ui::history_panel::show(ui, self.session, self.history),
         }
     }
 }

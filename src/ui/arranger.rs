@@ -1321,8 +1321,7 @@ impl Arranger {
                             session.selection.track = Some(track.id);
                         }
                         session.focus = Focus::Arranger;
-                        session.detail_tab = crate::session::DetailTab::Devices;
-                        session.show_detail = true;
+                        session.show_view(crate::ui::layout::View::Devices);
                     }
                     response.context_menu(|ui| {
                         if ui.button("Show Volume Automation").clicked() {

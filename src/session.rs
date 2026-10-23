@@ -107,13 +107,6 @@ pub enum FileAction {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DetailTab {
-    Clip,
-    Devices,
-    Automation,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClipView {
     Clip,
     Timeline,
@@ -396,7 +389,10 @@ pub struct Session {
     pub snap: Snap,
     /// The layout tabs: which panels are where.
     pub layouts: crate::ui::layout::Layouts,
-    pub detail_tab: DetailTab,
+    /// The panels of several views as tabs, from the configuration.
+    pub tabbed_panels: Vec<crate::ui::layout::TabbedPanel>,
+    /// The tab open in each tabbed panel, by its name.
+    pub tabs: HashMap<String, crate::ui::layout::View>,
     pub clip_view: ClipView,
     pub focus: Focus,
     pub show_inspector: bool,
@@ -461,7 +457,8 @@ impl Default for Session {
             transport: Transport::default(),
             snap: Snap::Grid(1.0),
             layouts: crate::ui::layout::Layouts::default(),
-            detail_tab: DetailTab::Clip,
+            tabbed_panels: crate::ui::layout::TabbedPanel::defaults(),
+            tabs: HashMap::new(),
             clip_view: ClipView::Clip,
             focus: Focus::Arranger,
             show_inspector: true,
@@ -514,15 +511,28 @@ impl Session {
     pub fn open_clip(&mut self, project: &Project, id: Uid) {
         self.selection.detail_clip = Some(id);
         self.selection.track = project.clip_track(id).map(|t| t.id);
-        self.detail_tab = DetailTab::Clip;
-        self.show_detail = true;
+        self.show_view(crate::ui::layout::View::Editor);
     }
 
     pub fn open_lane(&mut self, track: Uid, lane: usize) {
         self.selection.track = Some(track);
         self.selection.lane = Some((track, lane));
-        self.detail_tab = DetailTab::Automation;
-        self.show_detail = true;
+        self.show_view(crate::ui::layout::View::Automation);
+    }
+
+    /// Brings a view up: the tab of every tabbed panel that has it, and the button that shows it.
+    pub fn show_view(&mut self, view: crate::ui::layout::View) {
+        for panel in self.tabbed_panels.iter().filter(|t| t.tabs.contains(&view)) {
+            self.tabs.insert(panel.name.clone(), view);
+        }
+        if let Some(toggle) = view.toggle() {
+            toggle.set(self, true);
+        }
+    }
+
+    /// The tab open in a tabbed panel: the one last chosen, else its first.
+    pub fn open_tab(&self, panel: &crate::ui::layout::TabbedPanel) -> Option<crate::ui::layout::View> {
+        self.tabs.get(&panel.name).copied().filter(|v| panel.tabs.contains(v)).or(panel.tabs.first().copied())
     }
 }
 

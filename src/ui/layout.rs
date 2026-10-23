@@ -11,77 +11,251 @@ use serde::{Deserialize, Serialize};
 use super::theme;
 use crate::session::Session;
 
+/// What a panel shows: one of the app's views. A panel is one view on its own, or several as tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Panel {
+pub enum View {
     Arranger,
     Mixer,
     Inspector,
-    Detail,
+    Editor,
+    Devices,
+    Automation,
     Preview,
     Browser,
     History,
 }
 
-impl Panel {
-    pub const ALL: [Panel; 7] = [Panel::Arranger, Panel::Mixer, Panel::Inspector, Panel::Detail, Panel::Preview, Panel::Browser, Panel::History];
+impl View {
+    pub const ALL: [View; 9] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Preview, View::Browser, View::History];
 
     pub fn label(self) -> &'static str {
         match self {
-            Panel::Arranger => "Arranger",
-            Panel::Mixer => "Mixer",
-            Panel::Inspector => "Inspector",
-            Panel::Detail => "Detail",
-            Panel::Preview => "Preview",
-            Panel::Browser => "Browser",
-            Panel::History => "History",
+            View::Arranger => "Arranger",
+            View::Mixer => "Mixer",
+            View::Inspector => "Inspector",
+            View::Editor => "Editor",
+            View::Devices => "Devices",
+            View::Automation => "Automation",
+            View::Preview => "Preview",
+            View::Browser => "Browser",
+            View::History => "History",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
-            Panel::Arranger => "arranger",
-            Panel::Mixer => "mixer",
-            Panel::Inspector => "inspector",
-            Panel::Detail => "detail",
-            Panel::Preview => "preview",
-            Panel::Browser => "browser",
-            Panel::History => "history",
+            View::Arranger => "arranger",
+            View::Mixer => "mixer",
+            View::Inspector => "inspector",
+            View::Editor => "editor",
+            View::Devices => "devices",
+            View::Automation => "automation",
+            View::Preview => "preview",
+            View::Browser => "browser",
+            View::History => "history",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.key() == key)
+        Self::ALL.into_iter().find(|v| v.key() == key)
     }
 
-    /// Where the panel goes when it is brought back.
-    pub fn home(self) -> Dock {
+    /// The editor, devices and automation views: they edit the selected clip or track, with a
+    /// header saying which.
+    pub fn is_detail(self) -> bool {
+        matches!(self, View::Editor | View::Devices | View::Automation)
+    }
+
+    /// The button in the transport bar that shows and hides it; the arranger and mixer always show.
+    pub fn toggle(self) -> Option<Toggle> {
         match self {
-            Panel::Arranger | Panel::Mixer => Dock::Center,
-            Panel::Inspector => Dock::Left,
-            Panel::Detail => Dock::Bottom,
-            Panel::Preview | Panel::Browser | Panel::History => Dock::Right,
+            View::Arranger | View::Mixer => None,
+            View::Inspector => Some(Toggle::Inspector),
+            View::Editor | View::Devices | View::Automation => Some(Toggle::Detail),
+            View::Preview | View::Browser | View::History => Some(Toggle::Utilities),
         }
     }
 
-    /// The Inspector, Detail and Utilities buttons show and hide panels; the arranger and mixer
-    /// always show where they are placed.
-    pub fn shown(self, session: &Session) -> bool {
+    fn home(self) -> Dock {
         match self {
-            Panel::Arranger | Panel::Mixer => true,
-            Panel::Inspector => session.show_inspector,
-            Panel::Detail => session.show_detail,
-            Panel::Preview | Panel::Browser | Panel::History => session.show_utilities,
+            View::Arranger | View::Mixer => Dock::Center,
+            View::Inspector => Dock::Left,
+            View::Editor | View::Devices | View::Automation => Dock::Bottom,
+            View::Preview | View::Browser | View::History => Dock::Right,
         }
     }
 
     fn share(self) -> f32 {
         match self {
-            Panel::Preview => 0.32,
-            Panel::Browser => 0.4,
-            Panel::History => 0.28,
+            View::Preview => 0.32,
+            View::Browser => 0.4,
+            View::History => 0.28,
             _ => 1.0,
         }
+    }
+}
+
+/// The Inspector, Detail and Utilities buttons, which show and hide the panels of their views.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Toggle {
+    Inspector,
+    Detail,
+    Utilities,
+}
+
+impl Toggle {
+    pub const ALL: [Toggle; 3] = [Toggle::Inspector, Toggle::Detail, Toggle::Utilities];
+
+    pub fn on(self, session: &Session) -> bool {
+        match self {
+            Toggle::Inspector => session.show_inspector,
+            Toggle::Detail => session.show_detail,
+            Toggle::Utilities => session.show_utilities,
+        }
+    }
+
+    pub fn set(self, session: &mut Session, on: bool) {
+        match self {
+            Toggle::Inspector => session.show_inspector = on,
+            Toggle::Detail => session.show_detail = on,
+            Toggle::Utilities => session.show_utilities = on,
+        }
+    }
+}
+
+/// Several views as tabs in one panel, which layouts place like any other. `config.toml` lists
+/// them as `[[tabbed_panels]]`, each a `name` and its `tabs`; without any, there is the Detail panel.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct TabbedPanel {
+    pub name: String,
+    pub tabs: Vec<View>,
+}
+
+impl TabbedPanel {
+    pub fn defaults() -> Vec<TabbedPanel> {
+        vec![TabbedPanel { name: "Detail".into(), tabs: vec![View::Editor, View::Devices, View::Automation] }]
+    }
+
+    pub fn load() -> Vec<TabbedPanel> {
+        crate::config::read().get("tabbed_panels").cloned().and_then(|v| v.try_into().ok()).unwrap_or_else(Self::defaults)
+    }
+
+    pub fn save(list: &[TabbedPanel]) {
+        if let Ok(value) = toml::Value::try_from(list) {
+            crate::config::write(|config| {
+                config.insert("tabbed_panels".into(), value);
+            });
+        }
+    }
+
+    /// A name from `base` unlike every view's and every other tabbed panel's (`except` is the one
+    /// being renamed).
+    pub fn free_name(list: &[TabbedPanel], base: &str, except: Option<usize>) -> String {
+        let taken = |name: &str| View::from_key(&name.to_lowercase()).is_some() || list.iter().enumerate().any(|(k, t)| Some(k) != except && t.name.eq_ignore_ascii_case(name));
+        let mut name = base.trim().to_string();
+        let mut n = 2;
+        while name.is_empty() || taken(&name) {
+            name = format!("{} {n}", base.trim());
+            n += 1;
+        }
+        name
+    }
+}
+
+/// Renames tabbed panel `index` to a free name from `to`, wherever the layouts place it, and
+/// saves the panels. Returns the name it got.
+pub fn rename_tabbed(session: &mut Session, index: usize, to: &str) -> String {
+    let name = TabbedPanel::free_name(&session.tabbed_panels, to, Some(index));
+    let old = std::mem::replace(&mut session.tabbed_panels[index].name, name.clone());
+    for layout in &mut session.layouts.list {
+        layout.rename(&old, &name);
+    }
+    if let Some(tab) = session.tabs.remove(&old) {
+        session.tabs.insert(name.clone(), tab);
+    }
+    TabbedPanel::save(&session.tabbed_panels);
+    name
+}
+
+/// Removes tabbed panel `index` and takes it out of every layout, and saves the panels.
+pub fn remove_tabbed(session: &mut Session, index: usize) {
+    let gone = Panel::Tabs(session.tabbed_panels.remove(index).name);
+    for layout in &mut session.layouts.list {
+        layout.remove(&gone);
+    }
+    TabbedPanel::save(&session.tabbed_panels);
+}
+
+/// What a layout places: one view, or a tabbed panel by its name.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Panel {
+    View(View),
+    Tabs(String),
+}
+
+impl From<String> for Panel {
+    fn from(key: String) -> Self {
+        View::from_key(&key).map_or(Panel::Tabs(key), Panel::View)
+    }
+}
+
+impl From<Panel> for String {
+    fn from(panel: Panel) -> String {
+        panel.key()
+    }
+}
+
+impl Panel {
+    pub fn key(&self) -> String {
+        match self {
+            Panel::View(v) => v.key().into(),
+            Panel::Tabs(name) => name.clone(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Panel::View(v) => v.label().into(),
+            Panel::Tabs(name) => name.clone(),
+        }
+    }
+
+    /// The panel a key names: a view's key, or a tabbed panel's name in any case.
+    pub fn find(key: &str, tabbed: &[TabbedPanel]) -> Option<Panel> {
+        View::from_key(&key.to_lowercase()).map(Panel::View).or_else(|| tabbed.iter().find(|t| t.name.eq_ignore_ascii_case(key)).map(|t| Panel::Tabs(t.name.clone())))
+    }
+
+    /// Every panel a layout can place: each view on its own, then each tabbed panel.
+    pub fn all(tabbed: &[TabbedPanel]) -> Vec<Panel> {
+        View::ALL.into_iter().map(Panel::View).chain(tabbed.iter().map(|t| Panel::Tabs(t.name.clone()))).collect()
+    }
+
+    /// The views it shows, in tab order.
+    pub fn views(&self, tabbed: &[TabbedPanel]) -> Vec<View> {
+        match self {
+            Panel::View(v) => vec![*v],
+            Panel::Tabs(name) => tabbed.iter().find(|t| t.name == *name).map_or_else(Vec::new, |t| t.tabs.clone()),
+        }
+    }
+
+    /// The button that shows and hides it: its first view's.
+    pub fn toggle(&self, tabbed: &[TabbedPanel]) -> Option<Toggle> {
+        self.views(tabbed).first().and_then(|v| v.toggle())
+    }
+
+    pub fn shown(&self, session: &Session) -> bool {
+        let views = self.views(&session.tabbed_panels);
+        !views.is_empty() && self.toggle(&session.tabbed_panels).is_none_or(|t| t.on(session))
+    }
+
+    pub fn home(&self, tabbed: &[TabbedPanel]) -> Dock {
+        self.views(tabbed).first().map_or(Dock::Bottom, |v| v.home())
+    }
+
+    fn big(&self) -> bool {
+        matches!(self, Panel::View(View::Arranger | View::Mixer) | Panel::Tabs(_))
     }
 }
 
@@ -156,13 +330,13 @@ pub struct Layout {
 }
 
 impl Layout {
-    fn standard(name: &str, main: Panel) -> Self {
-        let slots = |panels: &[Panel]| panels.iter().map(|p| Slot { panel: *p, share: p.share() }).collect();
+    fn standard(name: &str, main: View) -> Self {
+        let slots = |views: &[View]| views.iter().map(|v| Slot { panel: Panel::View(*v), share: v.share() }).collect();
         Self {
             name: name.into(),
-            left: slots(&[Panel::Inspector]),
-            right: slots(&[Panel::Preview, Panel::Browser, Panel::History]),
-            bottom: slots(&[Panel::Detail]),
+            left: slots(&[View::Inspector]),
+            right: slots(&[View::Preview, View::Browser, View::History]),
+            bottom: vec![Slot { panel: Panel::Tabs("Detail".into()), share: 1.0 }],
             center: slots(&[main]),
             windows: Vec::new(),
             left_width: 230.0,
@@ -172,7 +346,7 @@ impl Layout {
     }
 
     pub fn defaults() -> Vec<Layout> {
-        vec![Layout::standard("Arrange", Panel::Arranger), Layout::standard("Mix", Panel::Mixer)]
+        vec![Layout::standard("Arrange", View::Arranger), Layout::standard("Mix", View::Mixer)]
     }
 
     pub fn dock(&self, dock: Dock) -> &[Slot] {
@@ -196,38 +370,49 @@ impl Layout {
     }
 
     /// Where a panel is, or `None` when the layout leaves it out.
-    pub fn place_of(&self, panel: Panel) -> Option<Dock> {
-        if self.windows.iter().any(|w| w.panel == panel) {
+    pub fn place_of(&self, panel: &Panel) -> Option<Dock> {
+        if self.windows.iter().any(|w| w.panel == *panel) {
             return Some(Dock::Window);
         }
-        [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center].into_iter().find(|d| self.dock(*d).iter().any(|s| s.panel == panel))
+        [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center].into_iter().find(|d| self.dock(*d).iter().any(|s| s.panel == *panel))
     }
 
-    pub fn remove(&mut self, panel: Panel) {
-        for dock in [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center] {
-            if let Some(slots) = self.dock_mut(dock) {
-                slots.retain(|s| s.panel != panel);
+    /// Every placed panel, docked or in a window, mutably.
+    fn panels_mut(&mut self) -> impl Iterator<Item = &mut Panel> {
+        [&mut self.left, &mut self.right, &mut self.bottom, &mut self.center].into_iter().flatten().map(|s| &mut s.panel).chain(self.windows.iter_mut().map(|w| &mut w.panel))
+    }
+
+    /// Gives a tabbed panel a new name wherever this layout places it.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        for panel in self.panels_mut() {
+            if *panel == Panel::Tabs(from.into()) {
+                *panel = Panel::Tabs(to.into());
             }
         }
-        self.windows.retain(|w| w.panel != panel);
+    }
+
+    pub fn remove(&mut self, panel: &Panel) {
+        for dock in [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center] {
+            if let Some(slots) = self.dock_mut(dock) {
+                slots.retain(|s| s.panel != *panel);
+            }
+        }
+        self.windows.retain(|w| w.panel != *panel);
     }
 
     /// Moves a panel to a dock (to the end of its stack), or into a window near `at`.
     pub fn place(&mut self, panel: Panel, dock: Dock, at: egui::Pos2) {
-        if self.place_of(panel) == Some(dock) {
+        if self.place_of(&panel) == Some(dock) {
             return;
         }
-        self.remove(panel);
+        self.remove(&panel);
         match self.dock_mut(dock) {
             Some(slots) => {
                 let share = if slots.is_empty() { 1.0 } else { slots.iter().map(|s| s.share).sum::<f32>() / slots.len() as f32 };
                 slots.push(Slot { panel, share });
             }
             None => {
-                let size = match panel {
-                    Panel::Arranger | Panel::Mixer | Panel::Detail => vec2(820.0, 420.0),
-                    _ => vec2(360.0, 420.0),
-                };
+                let size = if panel.big() { vec2(820.0, 420.0) } else { vec2(360.0, 420.0) };
                 self.windows.push(Floating { panel, rect: [at.x, at.y, size.x, size.y] });
             }
         }
@@ -394,16 +579,23 @@ impl Layouts {
         self.current = (self.current + 1) % self.list.len();
     }
 
-    /// Brings back the panels a visibility button asks for when the layout has none of them, so
-    /// "show the detail editor" always shows something.
-    pub fn ensure_shown(&mut self, shown: &dyn Fn(Panel) -> bool) {
-        let groups: [&[Panel]; 3] = [&[Panel::Inspector], &[Panel::Detail], &[Panel::Preview, Panel::Browser, Panel::History]];
+    /// Brings back panels for a visibility button that is on when the layout has none of its
+    /// panels, so "show the detail editor" always shows something: the first tabbed panel the
+    /// button shows, or else its views on their own.
+    pub fn ensure_shown(&mut self, session_on: &dyn Fn(Toggle) -> bool, tabbed: &[TabbedPanel]) {
         let layout = self.current_mut();
-        for group in groups {
-            if shown(group[0]) && group.iter().all(|p| layout.place_of(*p).is_none()) {
-                for p in group {
-                    layout.place(*p, p.home(), pos2(120.0, 120.0));
-                }
+        for toggle in Toggle::ALL {
+            let placed = Panel::all(tabbed).iter().any(|p| p.toggle(tabbed) == Some(toggle) && layout.place_of(p).is_some());
+            if !session_on(toggle) || placed {
+                continue;
+            }
+            let panels: Vec<Panel> = match tabbed.iter().find(|t| t.tabs.first().and_then(|v| v.toggle()) == Some(toggle)) {
+                Some(t) => vec![Panel::Tabs(t.name.clone())],
+                None => View::ALL.into_iter().filter(|v| v.toggle() == Some(toggle)).map(Panel::View).collect(),
+            };
+            for panel in panels {
+                let home = panel.home(tabbed);
+                layout.place(panel, home, pos2(120.0, 120.0));
             }
         }
     }
@@ -414,8 +606,8 @@ const MIN_SHARE: f32 = 0.06;
 
 /// Lays a dock's shown panels out along `rect`, one after another, with draggable splitters between
 /// them that trade size between neighbours.
-pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool, shown: &dyn Fn(Panel) -> bool, draw: &mut dyn FnMut(&mut Ui, Rect, Panel)) {
-    let visible: Vec<usize> = (0..slots.len()).filter(|i| shown(slots[*i].panel)).collect();
+pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool, shown: &dyn Fn(&Panel) -> bool, draw: &mut dyn FnMut(&mut Ui, Rect, &Panel)) {
+    let visible: Vec<usize> = (0..slots.len()).filter(|i| shown(&slots[*i].panel)).collect();
     if visible.is_empty() {
         return;
     }
@@ -432,9 +624,9 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
     }
     for (k, &i) in visible.iter().enumerate() {
         let r = rects[k];
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("slot", slots[i].panel)));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("slot", &slots[i].panel)));
         child.set_clip_rect(r.intersect(ui.clip_rect()));
-        draw(&mut child, r, slots[i].panel);
+        draw(&mut child, r, &slots[i].panel);
     }
     for k in 0..visible.len().saturating_sub(1) {
         let (a, b) = (visible[k], visible[k + 1]);
@@ -470,7 +662,7 @@ pub enum Request {
 }
 
 /// The layout menu: every panel against every place it can go.
-pub fn menu(ui: &mut Ui, layout: &Layout) -> Option<Request> {
+pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Request> {
     let mut request = None;
     egui::Grid::new("layout_grid").spacing(vec2(6.0, 4.0)).show(ui, |ui| {
         ui.label("");
@@ -479,16 +671,17 @@ pub fn menu(ui: &mut Ui, layout: &Layout) -> Option<Request> {
         }
         ui.label(egui::RichText::new("Off").size(10.5).color(theme::text_dim()));
         ui.end_row();
-        for panel in Panel::ALL {
-            ui.label(panel.label());
-            let place = layout.place_of(panel);
+        for panel in Panel::all(tabbed) {
+            let label = egui::RichText::new(panel.label());
+            ui.label(if matches!(panel, Panel::Tabs(_)) { label.italics() } else { label });
+            let place = layout.place_of(&panel);
             for dock in Dock::ALL {
                 if ui.radio(place == Some(dock), "").clicked() {
-                    request = Some(Request::Place(panel, dock));
+                    request = Some(Request::Place(panel.clone(), dock));
                 }
             }
             if ui.radio(place.is_none(), "").clicked() {
-                request = Some(Request::Hide(panel));
+                request = Some(Request::Hide(panel.clone()));
             }
             ui.end_row();
         }
@@ -497,22 +690,105 @@ pub fn menu(ui: &mut Ui, layout: &Layout) -> Option<Request> {
     request
 }
 
+/// The tabbed panels, under the layout menu: each one's name and tabs to change, and a button for
+/// a new one. Right-click a tab to move or remove it.
+pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
+    ui.separator();
+    super::widgets::section_label(ui, "Tabbed panels");
+    let (mut changed, mut rename, mut remove) = (false, None, None);
+    for i in 0..session.tabbed_panels.len() {
+        ui.horizontal(|ui| {
+            let key = Id::new(("tabbed_panel_name", i));
+            let panel = &mut session.tabbed_panels[i];
+            let mut text: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| panel.name.clone());
+            let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(96.0).font(egui::FontId::proportional(11.5)));
+            if edit.changed() {
+                ui.data_mut(|d| d.insert_temp(key, text.clone()));
+            }
+            if edit.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(key));
+                if text.trim() != panel.name {
+                    rename = Some((i, text));
+                }
+            }
+            let mut moved = None;
+            for (k, view) in panel.tabs.iter().enumerate() {
+                let chip = ui.add(egui::Button::new(egui::RichText::new(view.label()).size(11.0)).small()).on_hover_text("Right-click to move or remove");
+                chip.context_menu(|ui| {
+                    if ui.add_enabled(k > 0, egui::Button::new("Move Left")).clicked() {
+                        moved = Some((k, k - 1));
+                        ui.close();
+                    }
+                    if ui.add_enabled(k + 1 < panel.tabs.len(), egui::Button::new("Move Right")).clicked() {
+                        moved = Some((k, k + 1));
+                        ui.close();
+                    }
+                    if ui.button("Remove").clicked() {
+                        moved = Some((k, usize::MAX));
+                        ui.close();
+                    }
+                });
+            }
+            match moved {
+                Some((k, usize::MAX)) => {
+                    panel.tabs.remove(k);
+                    changed = true;
+                }
+                Some((a, b)) => {
+                    panel.tabs.swap(a, b);
+                    changed = true;
+                }
+                None => {}
+            }
+            let missing: Vec<View> = View::ALL.into_iter().filter(|v| !panel.tabs.contains(v)).collect();
+            ui.menu_button("+", |ui| {
+                for view in missing {
+                    if ui.button(view.label()).clicked() {
+                        panel.tabs.push(view);
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Add a tab");
+            if super::widgets::close_button(ui).on_hover_text("Delete this panel").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if ui.button("+ New Tabbed Panel").clicked() {
+        let name = TabbedPanel::free_name(&session.tabbed_panels, "Panel", None);
+        session.tabbed_panels.push(TabbedPanel { name, tabs: Vec::new() });
+        changed = true;
+    }
+    ui.label(egui::RichText::new("A new panel shows in the grid above once it has a tab.").size(10.5).color(theme::text_dim()));
+    if let Some((i, name)) = rename {
+        rename_tabbed(session, i, &name);
+    }
+    if let Some(i) = remove {
+        remove_tabbed(session, i);
+    } else if changed {
+        TabbedPanel::save(&session.tabbed_panels);
+    }
+}
+
 /// The header of an undocked panel's window: its name, a button to dock it back and the cross.
 /// Returns what was asked for.
-pub fn window_header(ui: &mut Ui, panel: Panel) -> Option<Request> {
+pub fn window_header(ui: &mut Ui, panel: &Panel, home: Dock) -> Option<Request> {
     let mut request = None;
     let frame = egui::Frame::new().inner_margin(ui.style().spacing.window_margin);
     let close = frame
         .show(ui, |ui| {
-            super::window::header(ui, panel.label(), None, |ui| {
+            super::window::header(ui, &panel.label(), None, |ui| {
                 if super::window::header_button(ui, "Dock").on_hover_text("Put it back in its dock").clicked() {
-                    request = Some(Request::Place(panel, panel.home()));
+                    request = Some(Request::Place(panel.clone(), home));
                 }
             })
         })
         .inner;
     if close {
-        request = Some(Request::Hide(panel));
+        request = Some(Request::Hide(panel.clone()));
     }
     request
 }
@@ -523,16 +799,36 @@ mod tests {
 
     #[test]
     fn placing_moves_a_panel_and_keeps_it_unique() {
+        let browser = Panel::View(View::Browser);
         let mut layout = Layout::defaults().remove(0);
-        layout.place(Panel::Browser, Dock::Left, pos2(0.0, 0.0));
-        assert_eq!(layout.place_of(Panel::Browser), Some(Dock::Left));
-        assert!(layout.right.iter().all(|s| s.panel != Panel::Browser));
-        layout.place(Panel::Browser, Dock::Window, pos2(50.0, 60.0));
-        assert_eq!(layout.place_of(Panel::Browser), Some(Dock::Window));
+        layout.place(browser.clone(), Dock::Left, pos2(0.0, 0.0));
+        assert_eq!(layout.place_of(&browser), Some(Dock::Left));
+        assert!(layout.right.iter().all(|s| s.panel != browser));
+        layout.place(browser.clone(), Dock::Window, pos2(50.0, 60.0));
+        assert_eq!(layout.place_of(&browser), Some(Dock::Window));
         assert_eq!(layout.windows[0].rect[..2], [50.0, 60.0]);
-        assert!(layout.left.iter().all(|s| s.panel != Panel::Browser));
-        layout.remove(Panel::Browser);
-        assert_eq!(layout.place_of(Panel::Browser), None);
+        assert!(layout.left.iter().all(|s| s.panel != browser));
+        layout.remove(&browser);
+        assert_eq!(layout.place_of(&browser), None);
+    }
+
+    #[test]
+    fn tabbed_panels_are_placed_by_name_and_follow_renames() {
+        let mut tabbed = TabbedPanel::defaults();
+        tabbed.push(TabbedPanel { name: TabbedPanel::free_name(&tabbed, "detail", None), tabs: vec![View::Browser, View::History] });
+        assert_eq!(tabbed[1].name, "detail 2", "names stay apart from each other's");
+        assert_eq!(TabbedPanel::free_name(&tabbed, "Mixer", None), "Mixer 2", "and from the views'");
+        assert_eq!(Panel::find("DETAIL", &tabbed), Some(Panel::Tabs("Detail".into())));
+        assert_eq!(Panel::find("devices", &tabbed), Some(Panel::View(View::Devices)));
+        assert_eq!(Panel::Tabs("detail 2".into()).toggle(&tabbed), Some(Toggle::Utilities), "a tabbed panel shows with its first tab's button");
+
+        let mut layout = Layout::defaults().remove(0);
+        assert_eq!(layout.place_of(&Panel::Tabs("Detail".into())), Some(Dock::Bottom), "Detail is the default tabbed panel");
+        layout.rename("Detail", "Edit");
+        assert_eq!(layout.place_of(&Panel::Tabs("Edit".into())), Some(Dock::Bottom));
+        let text = toml::to_string(&layout).unwrap();
+        assert!(text.contains("panel = \"Edit\"") && text.contains("panel = \"inspector\""), "{text}");
+        assert_eq!(toml::from_str::<Layout>(&text).unwrap(), layout);
     }
 
     #[test]
@@ -541,7 +837,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut layouts = Layouts::default();
         layouts.duplicate(Some("Video".into()));
-        layouts.current_mut().place(Panel::Mixer, Dock::Bottom, pos2(0.0, 0.0));
+        layouts.current_mut().place(Panel::View(View::Mixer), Dock::Bottom, pos2(0.0, 0.0));
         let mut config = toml::Table::new();
         write_files(&dir, &layouts.list, layouts.current, &mut config);
         assert_eq!(config["layout"].as_str(), Some(layouts.list[2].name.as_str()));

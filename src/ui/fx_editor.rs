@@ -84,7 +84,7 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let selected_key = ui.id().with(("eq_selected", device));
     let mut selected: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(selected_key)).flatten().filter(|i| bands[*i].is_some());
     panel(ui, WIDTH, |ui| {
-        title(ui, "EQ", "double-click to add a band, drag it, scroll on it for its width, right-click for its type");
+        title(ui, "EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type");
         let (rect, plot) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
@@ -112,6 +112,12 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             let color = band_color(i);
             let at = pos2(log_x(rect, band.freq), db_y(if eq::has_gain(band.kind) { band.gain } else { 0.0 }));
             let response = ui.interact(Rect::from_center_size(at, vec2(HIT * 2.0, HIT * 2.0)), ui.id().with(("eq_point", device, i)), Sense::click_and_drag());
+            if response.double_clicked() {
+                set(track, device, field(i, eq::ON), 0.0);
+                session.action_label = Some("Delete EQ Band".into());
+                selected = None;
+                continue;
+            }
             if response.clicked() || response.drag_started() || response.secondary_clicked() {
                 selected = Some(i);
             }

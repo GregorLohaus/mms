@@ -4,11 +4,12 @@ use super::arranger::Arranger;
 use super::automation::lane_editor;
 use super::axis;
 use super::clip_editor::{self, ClipEditor};
+use super::layout::View;
 use super::{devices, hints, theme};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
 use crate::media_cache::MediaCache;
-use crate::session::{ClipView, DetailTab, Focus, Session};
+use crate::session::{ClipView, Focus, Session};
 use crate::keymap::Scope;
 
 const LIST_W: f32 = 210.0;
@@ -20,90 +21,66 @@ pub struct Detail {
 }
 
 impl Detail {
-    #[allow(clippy::too_many_arguments)]
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        project: &mut Project,
-        session: &mut Session,
-        arranger: &mut Arranger,
-        plugins: &mut PluginHost,
-        video: &mut MediaCache,
-    ) {
-        ui.horizontal(|ui| {
-            for (tab, label) in [
-                (DetailTab::Clip, "EDITOR"),
-                (DetailTab::Devices, "DEVICES"),
-                (DetailTab::Automation, "AUTOMATION"),
-            ] {
-                let selected = session.detail_tab == tab;
-                let text = RichText::new(label).size(11.0).strong().color(if selected { theme::accent() } else { theme::text_dim() });
-                if ui.selectable_label(selected, text).clicked() {
-                    session.detail_tab = tab;
+    /// What a detail view is editing, for the header row after its panel's tabs: the clip or
+    /// track, and for the editor the switch between one clip and the timeline.
+    pub fn header(&mut self, ui: &mut Ui, view: View, project: &Project, session: &mut Session) {
+        let whole_track = clip_editor::nothing_selected(session);
+        let timeline = view == View::Editor && (session.clip_view == ClipView::Timeline || whole_track);
+        let context = match view {
+            View::Editor if timeline => {
+                let n = match self.timeline.count() {
+                    0 => clip_editor::selected_clips(project, session).len(),
+                    n => n,
+                };
+                let clips = format!("{n} clip{}", if n == 1 { "" } else { "s" });
+                match session.selection.track.and_then(|id| project.track(id)).filter(|_| whole_track) {
+                    Some(track) => Some(format!("Timeline · {} · {clips}", track.name)),
+                    None => Some(format!("Timeline · {clips}")),
                 }
             }
-            ui.separator();
-            let whole_track = clip_editor::nothing_selected(session);
-            let timeline = session.detail_tab == DetailTab::Clip && (session.clip_view == ClipView::Timeline || whole_track);
-            let context = match session.detail_tab {
-                DetailTab::Clip if timeline => {
-                    let n = match self.timeline.count() {
-                        0 => clip_editor::selected_clips(project, session).len(),
-                        n => n,
-                    };
-                    let clips = format!("{n} clip{}", if n == 1 { "" } else { "s" });
-                    match session.selection.track.and_then(|id| project.track(id)).filter(|_| whole_track) {
-                        Some(track) => Some(format!("Timeline · {} · {clips}", track.name)),
-                        None => Some(format!("Timeline · {clips}")),
+            View::Editor => session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| format!("{} · {}", c.kind().label(), c.name)),
+            _ => session.selection.track.and_then(|id| project.track(id)).map(|t| t.name.clone()),
+        };
+        if let Some(text) = context {
+            ui.label(RichText::new(text).color(theme::text()));
+        }
+        if view == View::Editor {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                for (mode, label, tip) in [
+                    (ClipView::Timeline, "Timeline", "Edit every selected clip at its place in the song"),
+                    (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
+                ] {
+                    let on = if whole_track { mode == ClipView::Timeline } else { session.clip_view == mode };
+                    let text = RichText::new(label).size(11.0).color(if on { theme::accent() } else { theme::text_dim() });
+                    let enabled = !(whole_track && mode == ClipView::Clip);
+                    let tip = if enabled { tip } else { "Select a clip to edit it on its own" };
+                    if ui.add_enabled(enabled, egui::Button::selectable(on, text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() && !on {
+                        session.clip_view = mode;
+                        session.selection.notes.clear();
                     }
                 }
-                DetailTab::Clip => session
-                    .selection
-                    .detail_clip
-                    .and_then(|id| project.clip(id))
-                    .map(|c| format!("{} · {}", c.kind().label(), c.name)),
-                _ => session.selection.track.and_then(|id| project.track(id)).map(|t| t.name.clone()),
-            };
-            if let Some(text) = context {
-                ui.label(RichText::new(text).color(theme::text()));
-            }
-            if session.detail_tab == DetailTab::Clip {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    for (view, label, tip) in [
-                        (ClipView::Timeline, "Timeline", "Edit every selected clip at its place in the song"),
-                        (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
-                    ] {
-                        let on = if whole_track { view == ClipView::Timeline } else { session.clip_view == view };
-                        let text = RichText::new(label).size(11.0).color(if on { theme::accent() } else { theme::text_dim() });
-                        let enabled = !(whole_track && view == ClipView::Clip);
-                        let tip = if enabled { tip } else { "Select a clip to edit it on its own" };
-                        if ui.add_enabled(enabled, egui::Button::selectable(on, text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() && !on {
-                            session.clip_view = view;
-                            session.selection.notes.clear();
-                        }
-                    }
-                });
-            }
-        });
-        let rect = ui.available_rect_before_wrap();
-        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
-        ui.add_space(2.0);
+            });
+        }
+    }
 
+    /// A detail view's contents, with its shortcut hints.
+    #[allow(clippy::too_many_arguments)]
+    pub fn body(&mut self, ui: &mut Ui, view: View, project: &mut Project, session: &mut Session, arranger: &mut Arranger, plugins: &mut PluginHost, video: &mut MediaCache) {
         let hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap());
         if hovered && ui.input(|i| i.pointer.any_pressed()) {
             session.focus = Focus::Detail;
         }
-
-        let scope = match session.detail_tab {
-            DetailTab::Clip if session.clip_view == ClipView::Timeline || clip_editor::nothing_selected(session) => Some(Scope::NoteEditor),
-            DetailTab::Clip => match session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| c.kind()) {
+        let scope = match view {
+            View::Editor if session.clip_view == ClipView::Timeline || clip_editor::nothing_selected(session) => Some(Scope::NoteEditor),
+            View::Editor => match session.selection.detail_clip.and_then(|id| project.clip(id)).map(|c| c.kind()) {
                 Some(ClipKind::Midi) => Some(Scope::NoteEditor),
                 Some(_) => Some(Scope::AudioEditor),
                 None => None,
             },
-            DetailTab::Devices => Some(Scope::Devices),
-            DetailTab::Automation => Some(Scope::Automation),
+            View::Devices => Some(Scope::Devices),
+            View::Automation => Some(Scope::Automation),
+            _ => None,
         };
         let area = ui.available_rect_before_wrap();
         let (main, bar) = match scope {
@@ -111,10 +88,11 @@ impl Detail {
             None => (area, None),
         };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(*ui.layout()));
-        match session.detail_tab {
-            DetailTab::Clip => self.clip_tab(&mut child, project, session, video),
-            DetailTab::Devices => devices::show(&mut child, project, session, plugins),
-            DetailTab::Automation => automation_tab(&mut child, project, session, arranger),
+        match view {
+            View::Editor => self.clip_tab(&mut child, project, session, video),
+            View::Devices => devices::show(&mut child, project, session, plugins),
+            View::Automation => automation_tab(&mut child, project, session, arranger),
+            _ => {}
         }
         if let (Some(bar), Some(scope)) = (bar, scope) {
             hints::bar(ui, bar, scope);

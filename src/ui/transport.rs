@@ -256,7 +256,8 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
     }
     let mut request = None;
     ui.menu_button(RichText::new("Panels").size(11.0), |ui| {
-        request = layout::menu(ui, session.layouts.current());
+        request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
+        layout::tabbed_editor(ui, session);
     })
     .response
     .on_hover_text("Choose where each panel goes");
@@ -270,30 +271,22 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
 /// panel shows it, and taking out the last panel of a button's group switches the button off.
 pub fn apply_layout_request(session: &mut Session, request: crate::ui::layout::Request, at: egui::Pos2) {
     use crate::ui::layout::{Panel, Request};
-    let set = |session: &mut Session, panel: Panel, on: bool| match panel {
-        Panel::Inspector => session.show_inspector = on,
-        Panel::Detail => session.show_detail = on,
-        Panel::Preview | Panel::Browser | Panel::History => session.show_utilities = on,
-        Panel::Arranger | Panel::Mixer => {}
-    };
+    let tabbed = session.tabbed_panels.clone();
     match request {
         Request::Place(panel, dock) => {
+            let toggle = panel.toggle(&tabbed);
             session.layouts.current_mut().place(panel, dock, at);
-            set(session, panel, true);
+            if let Some(toggle) = toggle {
+                toggle.set(session, true);
+            }
         }
         Request::Hide(panel) => {
+            let toggle = panel.toggle(&tabbed);
             let layout = session.layouts.current_mut();
-            layout.remove(panel);
-            let group: &[Panel] = match panel {
-                Panel::Preview | Panel::Browser | Panel::History => &[Panel::Preview, Panel::Browser, Panel::History],
-                other => std::slice::from_ref(match other {
-                    Panel::Inspector => &Panel::Inspector,
-                    Panel::Detail => &Panel::Detail,
-                    _ => return,
-                }),
-            };
-            if group.iter().all(|p| layout.place_of(*p).is_none()) {
-                set(session, panel, false);
+            layout.remove(&panel);
+            let left = Panel::all(&tabbed).iter().any(|p| p.toggle(&tabbed) == toggle && layout.place_of(p).is_some());
+            if let Some(toggle) = toggle.filter(|_| !left) {
+                toggle.set(session, false);
             }
         }
     }

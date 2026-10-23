@@ -452,10 +452,10 @@ fn panels_menu(ui: &mut Ui, session: &mut Session) {
     // A popup that only a click outside closes, so it stays open while panels are placed and edited.
     let button = icon(ui, false, "Panels").on_hover_text("Choose where each panel goes, and make tabbed panels");
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        super::widgets::popup_body(ui, |ui| {
-            request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
-            layout::tabbed_editor(ui, session);
-        });
+        ui.set_width(480.0);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
+        layout::tabbed_editor(ui, session);
     });
     if let Some(request) = request {
         let at = ui.ctx().content_rect().center() - egui::vec2(300.0, 200.0);

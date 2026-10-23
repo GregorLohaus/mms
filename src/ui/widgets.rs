@@ -182,9 +182,9 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
 
 /// A flat button `height` tall: square, a thin line on its right dividing it from the next, tinted
 /// when hovered, and when selected tinted with a line of `accent` along its foot.
-fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, height: f32, accent: Color32) -> Response {
+fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, height: f32, accent: Color32) -> Response {
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
-    let size = vec2(galley.size().x + 20.0, height.max(galley.size().y + 4.0));
+    let size = vec2((galley.size().x + 20.0).max(width), height.max(galley.size().y + 4.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
     if selected {
@@ -207,7 +207,7 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, height: f32,
 /// in `bar`.
 pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
     let height = ui.available_height();
-    flat_button(ui, selected, text.into(), height, theme::accent())
+    flat_button(ui, selected, text.into(), 0.0, height, theme::accent())
 }
 
 /// Runs `add` with no space between its widgets, for a run of bar buttons, after a full-height line
@@ -258,12 +258,25 @@ pub fn bar_cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// One of a row of choices, or a switch on its own: a bar button at a row's height.
 pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
-    flat_button(ui, selected, text.into(), theme::ROW_H, theme::accent())
+    flat_button(ui, selected, text.into(), 0.0, theme::ROW_H, theme::accent())
 }
 
 /// A `segment` whose selection is marked in `accent`, for editors with colours of their own.
 pub fn segment_in(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>, accent: Color32) -> Response {
-    flat_button(ui, selected, text.into(), theme::ROW_H, accent)
+    flat_button(ui, selected, text.into(), 0.0, theme::ROW_H, accent)
+}
+
+/// A `segment` at least `width` wide, for the columns of a table.
+pub fn column_segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>, width: f32) -> Response {
+    flat_button(ui, selected, text.into(), width, theme::ROW_H, theme::accent())
+}
+
+/// A cell of dim text `width` wide, centred, like a table's column heading.
+pub fn column_heading(ui: &mut Ui, text: &str, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
+    let painter = ui.painter();
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, egui::TextStyle::Small.resolve(ui.style()), theme::text_dim());
+    painter.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
 }
 
 /// Lays out a row of segments with no space between, wrapping when it runs out of width, in a thin

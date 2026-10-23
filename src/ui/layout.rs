@@ -616,106 +616,126 @@ pub enum Request {
 
 /// The layout menu: every panel against every place it can go.
 pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Request> {
+    use super::widgets;
     let mut request = None;
-    egui::Grid::new("layout_grid").spacing(vec2(6.0, 4.0)).show(ui, |ui| {
-        ui.label("");
-        for dock in Dock::ALL {
-            ui.label(egui::RichText::new(dock.label()).size(10.5).color(theme::text_dim()));
-        }
-        ui.label(egui::RichText::new("Off").size(10.5).color(theme::text_dim()));
-        ui.end_row();
+    // Every place a panel can go, and Off, as equal columns.
+    let columns: Vec<(Option<Dock>, &str)> = Dock::ALL.into_iter().map(|d| (Some(d), d.label())).chain([(None, "Off")]).collect();
+    let n = columns.len();
+    // Cells overlap by a point so their lines are shared; the last one takes what rounding leaves.
+    let width = |ui: &Ui, k: usize| if k + 1 == n { ui.available_width() } else { ((ui.available_width() + n as f32 - 1.0) / n as f32).floor() };
+    widgets::form(ui, |form| {
+        form.heading("Panels");
+        form.row("", |ui| {
+            let w = width(ui, 0);
+            for (k, (_, label)) in columns.iter().enumerate() {
+                widgets::column_heading(ui, label, if k + 1 == n { width(ui, k) } else { w });
+            }
+        });
         for panel in Panel::all(tabbed) {
-            let label = egui::RichText::new(panel.label());
-            ui.label(if matches!(panel, Panel::Tabs(_)) { label.italics() } else { label });
             let place = layout.place_of(&panel);
-            for dock in Dock::ALL {
-                if ui.radio(place == Some(dock), "").clicked() {
-                    request = Some(Request::Place(panel.clone(), dock));
+            form.row(&panel.label(), |ui| {
+                let w = width(ui, 0);
+                for (k, &(dock, label)) in columns.iter().enumerate() {
+                    let here = place == dock;
+                    let cell = widgets::column_segment(ui, here, "", if k + 1 == n { width(ui, k) } else { w });
+                    if here {
+                        ui.painter().circle_filled(cell.rect.center() - vec2(0.0, 1.0), 3.0, theme::accent());
+                    }
+                    if cell.on_hover_text(label).clicked() && !here {
+                        request = Some(match dock {
+                            Some(dock) => Request::Place(panel.clone(), dock),
+                            None => Request::Hide(panel.clone()),
+                        });
+                    }
                 }
-            }
-            if ui.radio(place.is_none(), "").clicked() {
-                request = Some(Request::Hide(panel.clone()));
-            }
-            ui.end_row();
+            });
         }
+        form.line(|ui| widgets::text_cell(ui, egui::RichText::new("Drag the lines between panels to resize them.").size(11.0).color(theme::text_dim()), 0.0));
     });
-    ui.label(egui::RichText::new("Drag the lines between panels to resize them.").size(10.5).color(theme::text_dim()));
     request
 }
 
-/// The tabbed panels, under the layout menu: each one's name and tabs to change, and a button for
-/// a new one. Right-click a tab to move or remove it.
+/// The tabbed panels, under the layout menu: a line for each with its name to edit, its tabs, a +
+/// to add a tab and a cross to delete it, then a line to make a new one. Right-click a tab to move
+/// or remove it.
 pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
-    ui.separator();
-    super::widgets::section_label(ui, "Tabbed panels");
+    use super::widgets;
     let (mut changed, mut rename, mut remove) = (false, None, None);
-    for i in 0..session.tabbed_panels.len() {
-        ui.horizontal(|ui| {
-            let key = Id::new(("tabbed_panel_name", i));
-            let panel = &mut session.tabbed_panels[i];
-            let mut text: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| panel.name.clone());
-            let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(96.0).font(egui::FontId::proportional(11.5)));
-            if edit.changed() {
-                ui.data_mut(|d| d.insert_temp(key, text.clone()));
-            }
-            if edit.lost_focus() {
-                ui.data_mut(|d| d.remove::<String>(key));
-                if text.trim() != panel.name {
-                    rename = Some((i, text));
-                }
-            }
-            let mut moved = None;
-            for (k, view) in panel.tabs.iter().enumerate() {
-                let chip = ui.add(egui::Button::new(egui::RichText::new(view.label()).size(11.0)).small()).on_hover_text("Right-click to move or remove");
-                chip.context_menu(|ui| {
-                    if ui.add_enabled_ui(k > 0, |ui| crate::ui::widgets::menu_item(ui, "Move Left")).inner.clicked() {
-                        moved = Some((k, k - 1));
-                        ui.close();
+    widgets::form(ui, |form| {
+        form.heading("Tabbed panels");
+        for i in 0..session.tabbed_panels.len() {
+            form.line(|ui| {
+                let panel = &mut session.tabbed_panels[i];
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::segment(ui, false, "×").on_hover_text("Delete this panel").clicked() {
+                        remove = Some(i);
                     }
-                    if ui.add_enabled_ui(k + 1 < panel.tabs.len(), |ui| crate::ui::widgets::menu_item(ui, "Move Right")).inner.clicked() {
-                        moved = Some((k, k + 1));
-                        ui.close();
-                    }
-                    if crate::ui::widgets::menu_item(ui, "Remove").clicked() {
-                        moved = Some((k, usize::MAX));
-                        ui.close();
-                    }
+                    let missing: Vec<View> = View::ALL.into_iter().filter(|v| !panel.tabs.contains(v)).collect();
+                    let add = ui.add_enabled_ui(!missing.is_empty(), |ui| widgets::segment(ui, false, "+")).inner.on_hover_text("Add a tab");
+                    // A submenu, not a popup of its own, so that the Panels menu stays open.
+                    egui::containers::menu::SubMenu::new().show(ui, &add, |ui| {
+                        for view in missing {
+                            if widgets::menu_item(ui, view.label()).clicked() {
+                                panel.tabs.push(view);
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let key = Id::new(("tabbed_panel_name", i));
+                        let mut text: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| panel.name.clone());
+                        let edit = ui.add_sized(vec2(120.0, theme::ROW_H), egui::TextEdit::singleline(&mut text).vertical_align(egui::Align::Center).margin(vec2(8.0, 0.0)));
+                        if edit.changed() {
+                            ui.data_mut(|d| d.insert_temp(key, text.clone()));
+                        }
+                        if edit.lost_focus() {
+                            ui.data_mut(|d| d.remove::<String>(key));
+                            if text.trim() != panel.name {
+                                rename = Some((i, text));
+                            }
+                        }
+                        let mut moved = None;
+                        let count = panel.tabs.len();
+                        for (k, view) in panel.tabs.iter().enumerate() {
+                            widgets::segment(ui, false, view.label()).on_hover_text("Right-click to move or remove").context_menu(|ui| {
+                                if ui.add_enabled_ui(k > 0, |ui| widgets::menu_item(ui, "Move Left")).inner.clicked() {
+                                    moved = Some((k, k - 1));
+                                }
+                                if ui.add_enabled_ui(k + 1 < count, |ui| widgets::menu_item(ui, "Move Right")).inner.clicked() {
+                                    moved = Some((k, k + 1));
+                                }
+                                if widgets::menu_item(ui, "Remove").clicked() {
+                                    moved = Some((k, usize::MAX));
+                                }
+                            });
+                        }
+                        if count == 0 {
+                            widgets::text_cell(ui, egui::RichText::new("No tabs yet").color(theme::text_dim()), 0.0);
+                        }
+                        match moved {
+                            Some((k, usize::MAX)) => {
+                                panel.tabs.remove(k);
+                                changed = true;
+                            }
+                            Some((a, b)) => {
+                                panel.tabs.swap(a, b);
+                                changed = true;
+                            }
+                            None => {}
+                        }
+                    });
                 });
-            }
-            match moved {
-                Some((k, usize::MAX)) => {
-                    panel.tabs.remove(k);
-                    changed = true;
-                }
-                Some((a, b)) => {
-                    panel.tabs.swap(a, b);
-                    changed = true;
-                }
-                None => {}
-            }
-            let missing: Vec<View> = View::ALL.into_iter().filter(|v| !panel.tabs.contains(v)).collect();
-            ui.menu_button("+", |ui| {
-                for view in missing {
-                    if crate::ui::widgets::menu_item(ui, view.label()).clicked() {
-                        panel.tabs.push(view);
-                        changed = true;
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_hover_text("Add a tab");
-            if super::widgets::close_button(ui).on_hover_text("Delete this panel").clicked() {
-                remove = Some(i);
+            });
+        }
+        form.line(|ui| {
+            if widgets::segment(ui, false, "+ New Tabbed Panel").clicked() {
+                let name = TabbedPanel::free_name(&session.tabbed_panels, "Panel", None);
+                session.tabbed_panels.push(TabbedPanel { name, tabs: Vec::new() });
+                changed = true;
             }
         });
-    }
-    if ui.button("+ New Tabbed Panel").clicked() {
-        let name = TabbedPanel::free_name(&session.tabbed_panels, "Panel", None);
-        session.tabbed_panels.push(TabbedPanel { name, tabs: Vec::new() });
-        changed = true;
-    }
-    ui.label(egui::RichText::new("A new panel shows in the grid above once it has a tab.").size(10.5).color(theme::text_dim()));
+        form.line(|ui| widgets::text_cell(ui, egui::RichText::new("A new panel shows in the table above once it has a tab.").size(11.0).color(theme::text_dim()), 0.0));
+    });
     if let Some((i, name)) = rename {
         rename_tabbed(session, i, &name);
     }

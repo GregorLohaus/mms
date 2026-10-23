@@ -226,7 +226,9 @@ pub struct AudioEngine {
     stream_error: Arc<Mutex<Option<String>>>,
     known: HashSet<Uid>,
     regions: HashSet<snapshot::RegionKey>,
-    synced: Option<(Project, bool, u64, snapshot::Silent)>,
+    /// What the snapshot playing was built from: the project, looping, the media generation, the
+    /// silenced tracks and which plugins run in their own process.
+    synced: Option<(Project, bool, u64, snapshot::Silent, Vec<String>)>,
     seq: u64,
     live: LiveSender,
     target: Option<Uid>,
@@ -625,16 +627,23 @@ impl AudioEngine {
         }
         media.set_rate(running.sample_rate as u32);
         let generation = media.generation();
+        let isolated = crate::config::settings().isolated_plugins;
+        for id in self.plugins.take_reloads() {
+            self.known.remove(&id);
+            self.synced = None;
+        }
         if self
             .synced
             .as_ref()
-            .is_some_and(|(p, l, g, s)| p == project && *l == looping && *g == generation && *s == self.silent)
+            .is_some_and(|(p, l, g, s, i)| p == project && *l == looping && *g == generation && *s == self.silent && *i == isolated)
         {
             return;
         }
         let mut known = self.known.clone();
         let mut regions = self.regions.clone();
-        self.plugins.retain(project);
+        for id in self.plugins.retain(project, &isolated) {
+            known.remove(&id);
+        }
         let snapshot = snapshot::build(
             project,
             looping,
@@ -648,7 +657,7 @@ impl AudioEngine {
         if running.commands.push(Command::Snapshot(snapshot)).is_ok() {
             self.known = known;
             self.regions = regions;
-            self.synced = Some((project.clone(), looping, media.generation(), self.silent.clone()));
+            self.synced = Some((project.clone(), looping, media.generation(), self.silent.clone(), isolated));
         }
     }
 

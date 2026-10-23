@@ -61,6 +61,8 @@ pub struct Track {
     pub collapsed: bool,
     /// Non-destructive note edits applied when the track plays.
     pub note_layers: Vec<note_ops::NoteLayer>,
+    /// Its plugins run together in a process of their own rather than in mms.
+    pub own_process: bool,
 }
 
 impl Track {
@@ -101,6 +103,7 @@ impl Track {
             arm: false,
             height: 64.0,
             automation_open: false,
+            own_process: false,
             group: false,
             parent: None,
             collapsed: false,

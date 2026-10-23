@@ -39,6 +39,10 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some(ofx::remote::SUBCOMMAND) {
         std::process::exit(ofx::remote::run_host());
     }
+    #[cfg(unix)]
+    if args.get(1).map(String::as_str) == Some(plugin::remote::SUBCOMMAND) {
+        std::process::exit(plugin::remote::run_host());
+    }
     if args.get(1).map(String::as_str) == Some(ofx::probe::SUBCOMMAND) {
         std::process::exit(ofx::probe::run(&args[2..]));
     }

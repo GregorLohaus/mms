@@ -750,6 +750,11 @@ pub struct Loader {
 }
 
 impl Loader {
+    /// Lets go of the libraries no instance uses any more, so they are shut down and unloaded.
+    pub fn release_unused(&mut self) {
+        self.modules.retain(|_, m| Arc::strong_count(m) > 1);
+    }
+
     pub fn instantiate(&mut self, path: &Path, id: &str, waker: Waker) -> Result<Box<dyn Instance>, String> {
         let module = match self.modules.get(path) {
             Some(m) => m.clone(),

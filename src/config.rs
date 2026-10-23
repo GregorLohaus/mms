@@ -47,6 +47,8 @@ pub struct Settings {
     pub shortcut_hints: bool,
     /// The parts of the top bar left out, by key (see `ui::transport::BarItem`).
     pub hidden_bar_items: Vec<String>,
+    /// The plugins that run in a process of their own, by format and id ("clap:com.example.synth").
+    pub isolated_plugins: Vec<String>,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             plugin_folders: Vec::new(),
             shortcut_hints: true,
             hidden_bar_items: Vec::new(),
+            isolated_plugins: Vec::new(),
         }
     }
 }

@@ -74,6 +74,7 @@ add-device <track> <builtin name>
 remove-device <device>
 device-enable <device> on|off
 ofx-hosts | ofx-restart <device>
+track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
 params <device> [filter]
 set-param <device> <param index> <0..1>
@@ -215,7 +216,7 @@ impl App {
             let level = self.session.meters.get(&track.id).map_or(0.0, |m| m[0].max(m[1]));
             let _ = writeln!(
                 out,
-                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}",
+                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}",
                 track.id.0,
                 track.name,
                 track.mute,
@@ -223,7 +224,8 @@ impl App {
                 track.clips.len(),
                 level,
                 if track.group { if track.collapsed { " group collapsed" } else { " group" } } else { "" },
-                track.parent.map_or(String::new(), |p| format!(" parent={}", p.0))
+                track.parent.map_or(String::new(), |p| format!(" parent={}", p.0)),
+                if track.own_process { " own-process" } else { "" }
             );
             for d in &track.devices {
                 let kind = d.plugin.as_ref().map_or("builtin", |p| p.format.key());
@@ -236,7 +238,7 @@ impl App {
                     .map_or(String::new(), |e| format!(" error=\"{e}\""));
                 let _ = writeln!(
                     out,
-                    "  device id={} \"{}\" {} {} params={}{}{}{}{}",
+                    "  device id={} \"{}\" {} {} params={}{}{}{}{}{}",
                     d.id.0,
                     d.name,
                     d.kind.key(),
@@ -248,6 +250,11 @@ impl App {
                     match self.audio.plugins.latency(d.id) {
                         0 => String::new(),
                         n => format!(" latency={n}"),
+                    },
+                    match self.audio.plugins.process(d.id) {
+                        crate::plugin::Process::Shared => "",
+                        crate::plugin::Process::Own(_) => " process=own",
+                        crate::plugin::Process::Track(_) => " process=track",
                     }
                 );
             }
@@ -1550,6 +1557,30 @@ impl App {
                     let _ = writeln!(out, "{} \"{name}\" {status:?}", id.0);
                 }
                 ok(out.trim_end().to_string())
+            }
+            "track-process" => {
+                let t = self.track_index(args, 1)?;
+                self.project.tracks[t].own_process = match args.get(2).map(String::as_str) {
+                    Some("own") => true,
+                    Some("shared") => false,
+                    _ => return Err("expected own|shared".into()),
+                };
+                ok("")
+            }
+            "plugin-process" => {
+                let plugin = self.device(args, 1)?.1.plugin.clone().ok_or("not a plugin")?;
+                let own = match args.get(2).map(String::as_str) {
+                    Some("own") => true,
+                    Some("shared") => false,
+                    _ => return Err("expected own|shared".into()),
+                };
+                crate::plugin::set_isolated(&plugin, own);
+                ok("")
+            }
+            "plugin-reload" => {
+                let id = self.device(args, 1)?.1.id;
+                self.audio.plugins.reload(id);
+                ok("")
             }
             "ofx-restart" => {
                 let id = self.device(args, 1)?.1.id;

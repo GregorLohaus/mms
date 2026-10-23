@@ -139,7 +139,7 @@ fn odin2_teardown_like_app() {
             p.stop();
             p
         });
-        host.retain(&Project::empty());
+        host.retain(&Project::empty(), &[]);
         go.send(()).unwrap();
         let processor = audio.join().unwrap();
         drop(processor);
@@ -147,7 +147,7 @@ fn odin2_teardown_like_app() {
         let again = host.create_device(Uid(31), &info).expect("reinstantiate");
         let p = host.processor(&again, SR).expect("reactivate");
         drop(p);
-        host.retain(&Project::empty());
+        host.retain(&Project::empty(), &[]);
         eprintln!("{format:?} recreated and torn down");
     }
 }
@@ -182,7 +182,7 @@ fn odin2_both_formats_alive_then_torn_down() {
         project.tracks[0].devices.push(b.clone());
         host.with_states(&project)
     };
-    host.retain(&Project::empty());
+    host.retain(&Project::empty(), &[]);
     eprintln!("instances removed");
     drop(pa);
     eprintln!("clap processor dropped");
@@ -220,7 +220,7 @@ fn odin2_state_survives_remove_and_undo() {
         device.params[index].value = target;
         let mut project = Project::empty();
         project.add_track("t");
-        host.retain(&project);
+        host.retain(&project, &[]);
         go.send(()).unwrap();
         drop(audio.join().unwrap());
         let restored = host.processor(&device, SR).expect("reinstantiate from graveyard");
@@ -282,4 +282,35 @@ fn live_notes(format: PluginFormat) {
 fn odin2_plays_live_notes_until_note_off() {
     live_notes(PluginFormat::Clap);
     live_notes(PluginFormat::Vst3);
+}
+
+#[test]
+fn plugins_run_where_their_track_and_settings_put_them() {
+    use super::{Process, places};
+    use crate::model::{Device, DeviceKind, PluginRef};
+    let plugin = |id: u64, plugin_id: &str| Device {
+        samples: Vec::new(),
+        sidechain: None,
+        inputs: Vec::new(),
+        extras: Vec::new(),
+        id: Uid(id),
+        name: plugin_id.into(),
+        kind: DeviceKind::Instrument,
+        enabled: true,
+        params: Vec::new(),
+        plugin: Some(PluginRef { format: PluginFormat::Clap, id: plugin_id.into(), path: "/x".into(), state: None }),
+    };
+    let mut project = Project::empty();
+    let a = project.add_track("A");
+    let b = project.add_track("B");
+    project.track_mut(a).unwrap().devices = vec![plugin(100, "synth"), plugin(101, "crashy")];
+    project.track_mut(b).unwrap().devices = vec![plugin(102, "synth")];
+    project.track_mut(b).unwrap().own_process = true;
+
+    let shared = places(&project, &[]);
+    assert_eq!(shared[&Uid(100)], Process::Shared, "plugins run in mms unless told otherwise");
+    let placed = places(&project, &["clap:crashy".to_string()]);
+    assert_eq!(placed[&Uid(101)], Process::Own(Uid(101)), "an isolated plugin gets a process of its own");
+    assert_eq!(placed[&Uid(100)], Process::Shared);
+    assert_eq!(placed[&Uid(102)], Process::Track(b), "a track in its own process takes all its plugins there");
 }

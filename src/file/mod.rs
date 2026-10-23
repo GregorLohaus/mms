@@ -311,6 +311,7 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .attr("arm", track.arm)
         .attr("height", track.height)
         .attr("automationOpen", track.automation_open)
+        .attr("ownProcess", track.own_process)
         .attr_opt("group", track.group.then_some(true))
         .attr_opt("parent", track.parent.map(|p| p.0))
         .attr_opt("collapsed", track.collapsed.then_some(true))
@@ -550,6 +551,7 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     track.arm = el.parse_or("arm", false)?;
     track.height = el.parse_or("height", 64.0)?;
     track.automation_open = el.parse_or("automationOpen", false)?;
+    track.own_process = el.parse_or("ownProcess", false)?;
     track.group = el.parse_or("group", false)?;
     track.parent = el.get("parent").and_then(|p| p.parse().ok()).map(Uid);
     track.collapsed = el.parse_or("collapsed", false)?;

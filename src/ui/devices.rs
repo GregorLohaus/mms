@@ -361,6 +361,7 @@ enum Action {
     Add(&'static str, usize),
     AddPlugin(PluginInfo, usize),
     Editor(Uid, bool),
+    Reload(Uid),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -602,6 +603,21 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             if plugins.has_editor(id) && widgets::segment(ui, open, "Editor").clicked() {
                                                 action = Some(Action::Editor(id, !open));
                                             }
+                                            if let Some(plugin) = track.devices[index].plugin.as_ref().filter(|p| cfg!(unix) && p.format != crate::model::PluginFormat::Ofx) {
+                                                if track.own_process {
+                                                    ui.add_enabled_ui(false, |ui| widgets::segment(ui, true, "Track's process"))
+                                                        .response
+                                                        .on_disabled_hover_text("This track runs its plugins in a process of their own (Inspector → Plugins)");
+                                                } else {
+                                                    let own = crate::plugin::isolated(plugin);
+                                                    if widgets::segment(ui, own, "Own process")
+                                                        .on_hover_text(format!("Run every {} in a process of its own: if it crashes, only it stops", track.devices[index].name))
+                                                        .clicked()
+                                                    {
+                                                        crate::plugin::set_isolated(plugin, !own);
+                                                    }
+                                                }
+                                            }
                                         });
                                     });
                                     ui.horizontal(|ui| {
@@ -629,7 +645,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 .size(11.0),
                                         );
                                     } else if let Some(error) = plugins.errors.get(&id) {
-                                        ui.label(RichText::new(error).color(theme::arm()).size(11.0));
+                                        ui.horizontal(|ui| {
+                                            if plugins.crashed(id) && widgets::segment(ui, false, "Reload").on_hover_text("Start it again, in the state it was last saved in").clicked() {
+                                                action = Some(Action::Reload(id));
+                                            }
+                                            ui.label(RichText::new(error).color(theme::arm()).size(11.0));
+                                        });
                                     } else if track.devices[index].plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx) && track.devices[index].enabled {
                                         ofx_status(&mut ui, id);
                                     } else if plugins.latency(id) > 0 {
@@ -721,6 +742,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 Err(e) => session.plugin_error = Some(format!("Could not load {}: {e}", info.name)),
             }
         }
+        Some(Action::Reload(id)) => plugins.reload(id),
         Some(Action::Editor(id, open)) => {
             if open {
                 let title = project

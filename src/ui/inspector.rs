@@ -89,6 +89,16 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                         }
                     }
                 });
+                if cfg!(unix) {
+                    form.row("Plugins", |ui| {
+                        for (own, label) in [(false, "In mms"), (true, "Own")] {
+                            let hint = if own { "Run this track's plugins together in a process of their own: if one crashes, only this track stops" } else { "Run this track's plugins in mms itself" };
+                            if widgets::segment(ui, track.own_process == own, label).on_hover_text(hint).clicked() {
+                                track.own_process = own;
+                            }
+                        }
+                    });
+                }
                 form.text("Clips", track.clips.len().to_string());
                 form.text("Devices", track.devices.len().to_string());
                 form.text("Lanes", track.automation.len().to_string());

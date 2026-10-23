@@ -1,7 +1,7 @@
 mod host;
 pub mod probe;
 pub mod remote;
-mod shm;
+pub(crate) mod shm;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_int, c_void};

@@ -1,4 +1,6 @@
 mod clap_host;
+#[cfg(unix)]
+pub mod remote;
 pub mod scan;
 mod vst3_host;
 mod window;
@@ -54,6 +56,9 @@ pub enum PluginEvent {
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// How the error of a plugin whose process crashed begins.
+pub const CRASHED: &str = "Crashed";
+
 fn known() -> &'static std::sync::Mutex<Vec<PluginInfo>> {
     static KNOWN: std::sync::OnceLock<std::sync::Mutex<Vec<PluginInfo>>> = std::sync::OnceLock::new();
     KNOWN.get_or_init(Default::default)
@@ -95,6 +100,63 @@ pub trait Instance {
     fn latency(&mut self) -> u32 {
         0
     }
+    /// Whether the process it runs in has crashed or hung (never, for one running in mms).
+    fn crashed(&mut self) -> bool {
+        false
+    }
+}
+
+/// Where a plugin instance runs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Process {
+    /// In mms itself.
+    #[default]
+    Shared,
+    /// In a process of its own (the device's id).
+    Own(Uid),
+    /// In its track's process, with the track's other plugins.
+    Track(Uid),
+}
+
+/// The key a plugin goes by in the settings: its format and id.
+pub fn plugin_key(plugin: &PluginRef) -> String {
+    format!("{}:{}", plugin.format.key(), plugin.id)
+}
+
+/// Whether every instance of `plugin` runs in a process of its own; saved in the settings.
+pub fn isolated(plugin: &PluginRef) -> bool {
+    crate::config::settings().isolated_plugins.contains(&plugin_key(plugin))
+}
+
+pub fn set_isolated(plugin: &PluginRef, own: bool) {
+    let key = plugin_key(plugin);
+    let mut settings = crate::config::settings();
+    settings.isolated_plugins.retain(|k| *k != key);
+    if own {
+        settings.isolated_plugins.push(key);
+    }
+    crate::config::set_settings(settings);
+}
+
+/// Where each plugin device of `project` should run, by its settings and its track's.
+pub fn places(project: &Project, isolated: &[String]) -> HashMap<Uid, Process> {
+    let mut places = HashMap::new();
+    for track in project.tracks.iter().chain(std::iter::once(&project.master)) {
+        for device in &track.devices {
+            let Some(plugin) = device.plugin.as_ref().filter(|p| p.format != PluginFormat::Ofx) else { continue };
+            let process = if cfg!(not(unix)) {
+                Process::Shared
+            } else if track.own_process {
+                Process::Track(track.id)
+            } else if isolated.contains(&plugin_key(plugin)) {
+                Process::Own(device.id)
+            } else {
+                Process::Shared
+            };
+            places.insert(device.id, process);
+        }
+    }
+    places
 }
 
 pub struct NoteTracker {
@@ -280,6 +342,7 @@ pub fn device_params(infos: &[ParamInfo]) -> Vec<Param> {
 }
 
 struct Slot {
+    process: Process,
     instance: Box<dyn Instance>,
     editor: Option<Editor>,
     next_idle: Instant,
@@ -296,6 +359,13 @@ pub struct PluginHost {
     graveyard: HashMap<Uid, Arc<[u8]>>,
     offline: Option<Vec<Box<dyn Instance>>>,
     latencies: HashMap<Uid, u32>,
+    /// Where each plugin device should run, as of the last `retain`.
+    places: HashMap<Uid, Process>,
+    /// Plugins unloaded to load afresh, which the engine has yet to give new processors.
+    reloads: Vec<Uid>,
+    /// The plugin processes running, by what they are for.
+    #[cfg(unix)]
+    hosts: HashMap<Process, std::sync::Weak<remote::Host>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -331,11 +401,59 @@ impl PluginHost {
             graveyard: HashMap::new(),
             offline: None,
             latencies: HashMap::new(),
+            places: HashMap::new(),
+            reloads: Vec::new(),
+            #[cfg(unix)]
+            hosts: HashMap::new(),
         }
     }
 
-    fn instantiate(&mut self, format: PluginFormat, path: &std::path::Path, id: &str) -> Result<Box<dyn Instance>, String> {
+    /// Where a plugin device runs.
+    pub fn process(&self, id: Uid) -> Process {
+        self.places.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Whether a device's plugin process has crashed or hung.
+    pub fn crashed(&self, id: Uid) -> bool {
+        self.errors.get(&id).is_some_and(|e| e.starts_with(CRASHED))
+    }
+
+    /// Unloads a plugin (one that crashed, say) so it loads afresh, in the state it was last in.
+    pub fn reload(&mut self, id: Uid) {
+        self.unload(id);
+        self.errors.remove(&id);
+        self.reloads.push(id);
+    }
+
+    pub fn take_reloads(&mut self) -> Vec<Uid> {
+        std::mem::take(&mut self.reloads)
+    }
+
+    fn unload(&mut self, id: Uid) {
+        self.close_editor(id);
+        if let Some(mut slot) = self.slots.remove(&id)
+            && let Some(state) = slot.instance.save_state()
+        {
+            self.graveyard.insert(id, state.into());
+        }
+    }
+
+    fn instantiate(&mut self, format: PluginFormat, path: &std::path::Path, id: &str, process: Process) -> Result<Box<dyn Instance>, String> {
         let path = &locate(format, id, path).ok_or_else(|| missing(format, id))?;
+        #[cfg(unix)]
+        if process != Process::Shared && format != PluginFormat::Ofx {
+            let host = match self.hosts.get(&process).and_then(|h| h.upgrade()).filter(|h| !h.dead()) {
+                Some(host) => host,
+                None => {
+                    let host = remote::Host::spawn()?;
+                    self.hosts.insert(process, Arc::downgrade(&host));
+                    host
+                }
+            };
+            self.hosts.retain(|_, h| h.strong_count() > 0);
+            return host.instantiate(format, path, id);
+        }
+        let _ = process;
         match format {
             PluginFormat::Clap => self.clap.instantiate(path, id, self.waker.clone()),
             PluginFormat::Vst3 => self.vst3.instantiate(path, id, self.waker.clone()),
@@ -343,10 +461,11 @@ impl PluginHost {
         }
     }
 
-    fn insert(&mut self, id: Uid, instance: Box<dyn Instance>) {
+    fn insert(&mut self, id: Uid, process: Process, instance: Box<dyn Instance>) {
         self.slots.insert(
             id,
             Slot {
+                process,
                 instance,
                 editor: None,
                 next_idle: Instant::now(),
@@ -359,9 +478,9 @@ impl PluginHost {
         if info.format == PluginFormat::Ofx {
             return crate::ofx::create_device(id, info);
         }
-        let mut instance = self.instantiate(info.format, &info.path, &info.id)?;
+        let mut instance = self.instantiate(info.format, &info.path, &info.id, Process::Shared)?;
         let params = device_params(&instance.params());
-        self.insert(id, instance);
+        self.insert(id, Process::Shared, instance);
         Ok(Device {
             samples: Vec::new(),
             sidechain: None,
@@ -391,7 +510,7 @@ impl PluginHost {
 
     fn offline_processor(&mut self, device: &Device, sample_rate: f32) -> Option<Box<dyn PluginProcessor>> {
         let plugin = device.plugin.as_ref()?;
-        let mut instance = self.instantiate(plugin.format, &plugin.path, &plugin.id).ok()?;
+        let mut instance = self.instantiate(plugin.format, &plugin.path, &plugin.id, Process::Shared).ok()?;
         let state = self.slots.get_mut(&device.id).and_then(|s| s.instance.save_state()).map(Arc::from).or_else(|| plugin.state.clone());
         let send_initial = match state {
             Some(state) => !instance.load_state(&state),
@@ -417,8 +536,12 @@ impl PluginHost {
         }
         let plugin = device.plugin.as_ref()?;
         let mut send_initial = false;
+        if self.errors.get(&device.id).is_some_and(|e| e.starts_with(CRASHED)) {
+            return None;
+        }
         if !self.slots.contains_key(&device.id) {
-            match self.instantiate(plugin.format, &plugin.path, &plugin.id) {
+            let process = self.process(device.id);
+            match self.instantiate(plugin.format, &plugin.path, &plugin.id, process) {
                 Ok(mut instance) => {
                     let state = self.graveyard.remove(&device.id).or_else(|| plugin.state.clone());
                     match state {
@@ -428,7 +551,7 @@ impl PluginHost {
                         None => send_initial = true,
                     }
                     self.errors.remove(&device.id);
-                    self.insert(device.id, instance);
+                    self.insert(device.id, process, instance);
                 }
                 Err(e) => {
                     self.errors.insert(device.id, e);
@@ -463,7 +586,14 @@ impl PluginHost {
         self.latencies.get(&id).copied().unwrap_or(0)
     }
 
-    pub fn retain(&mut self, project: &Project) {
+    /// Unloads the plugins no longer in `project`, and the ones whose place changed so they load
+    /// again there. Says which moved: they need new processors.
+    pub fn retain(&mut self, project: &Project, isolated: &[String]) -> Vec<Uid> {
+        self.places = places(project, isolated);
+        let moved: Vec<Uid> = self.slots.iter().filter(|(id, s)| self.places.get(id).is_some_and(|p| *p != s.process)).map(|(id, _)| *id).collect();
+        for id in &moved {
+            self.unload(*id);
+        }
         let live: std::collections::HashSet<Uid> = project
             .tracks
             .iter()
@@ -482,6 +612,13 @@ impl PluginHost {
             }
         }
         self.errors.retain(|id, _| live.contains(id));
+        self.release_libraries();
+        moved
+    }
+
+    fn release_libraries(&mut self) {
+        self.clap.release_unused();
+        self.vst3.release_unused();
     }
 
     pub fn editor_open(&self, id: Uid) -> bool {
@@ -551,6 +688,13 @@ impl PluginHost {
         let mut next: Option<Duration> = None;
         let mut events = Vec::new();
         for (id, slot) in &mut self.slots {
+            if slot.instance.crashed() {
+                if !self.errors.get(id).is_some_and(|e| e.starts_with(CRASHED)) {
+                    let place = if matches!(slot.process, Process::Track(_)) { "its track's plugin process" } else { "its process" };
+                    self.errors.insert(*id, format!("{CRASHED}: {place} stopped. Reload to start it again."));
+                }
+                continue;
+            }
             if let (Some(desktop), Some(editor)) = (&self.desktop, &slot.editor)
                 && let Some((w, h)) = slot.instance.take_resize()
             {
@@ -620,6 +764,7 @@ impl PluginHost {
         }
         self.errors.clear();
         self.latencies.clear();
+        self.release_libraries();
         std::mem::take(&mut self.graveyard)
     }
 

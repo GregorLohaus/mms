@@ -281,6 +281,7 @@ pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
         ("track", "color") | ("clip", "color") => "Change Color".into(),
         ("track", "height") => "Track Height".into(),
         ("track", "automationOpen") => "Toggle Automation".into(),
+        ("track", "ownProcess") => "Plugin Process".into(),
         ("device", "enabled") => "Toggle Device".into(),
         ("point", _) => "Edit Automation".into(),
         ("project", "tempo") => "Tempo".into(),

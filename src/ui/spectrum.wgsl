@@ -1,7 +1,7 @@
 // An effect's spectrum before and after it, one fragment per pixel of the plot. Row 0 of `levels`
 // is the input, row 1 the output: one height (0 bottom, 1 top) per column, evenly spaced across
-// the plot and interpolated between. The input is a faint fill; the output a fill in its band's
-// colour with a glowing line along its top. Both fade toward the bottom.
+// the plot, with a smooth curve through them. The input is a faint fill; the output a fill in its
+// band's colour with a glowing line along its top. Both fade toward the bottom.
 
 struct Spectrum {
     // premultiplied, in the framebuffer's encoding
@@ -32,13 +32,22 @@ fn vs_spectrum(@builtin(vertex_index) i: u32) -> Varying {
     return out;
 }
 
-// The height of `row` at `x` (0..1 across the plot).
+fn column(row: i32, i: i32) -> f32 {
+    return textureLoad(levels, vec2<i32>(clamp(i, 0, i32(spectrum.bands.z) - 1), row), 0).x;
+}
+
+// The height of `row` at `x` (0..1 across the plot): a Catmull-Rom curve through the columns, so
+// peaks come out round rather than as corners.
 fn level(row: i32, x: f32) -> f32 {
-    let columns = spectrum.bands.z;
-    let at = clamp(x, 0.0, 1.0) * (columns - 1.0);
-    let a = i32(floor(at));
-    let b = min(a + 1, i32(columns) - 1);
-    return mix(textureLoad(levels, vec2<i32>(a, row), 0).x, textureLoad(levels, vec2<i32>(b, row), 0).x, at - f32(a));
+    let at = clamp(x, 0.0, 1.0) * (spectrum.bands.z - 1.0);
+    let i = i32(floor(at));
+    let t = at - f32(i);
+    let p0 = column(row, i - 1);
+    let p1 = column(row, i);
+    let p2 = column(row, i + 1);
+    let p3 = column(row, i + 2);
+    let curve = 0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t * t * t);
+    return clamp(curve, 0.0, 1.0);
 }
 
 fn band(x: f32) -> vec4<f32> {

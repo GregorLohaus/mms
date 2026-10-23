@@ -45,8 +45,10 @@ fn fft() -> &'static Arc<dyn Fft<f32>> {
     PLAN.get_or_init(|| FftPlanner::new().plan_fft_forward(SIZE))
 }
 
-/// The tilted level in dB of the last `SIZE` samples at each of `freqs`: the loudest bin between
-/// one frequency and the next, or the bin under it where they are closer than a bin.
+/// The tilted level in dB of the last `SIZE` samples at each of `freqs`, smoothed across a twelfth
+/// of an octave: an average of the bins around each frequency where they lie that close together,
+/// and between the two nearest bins where they lie further apart (in the bass), so the curve rounds
+/// off instead of stepping from bin to bin.
 fn levels(samples: &std::collections::VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
     if samples.len() < SIZE {
         return None;
@@ -54,19 +56,32 @@ fn levels(samples: &std::collections::VecDeque<f32>, rate: f32, freqs: &[f32]) -
     let window = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / SIZE as f32).cos();
     let mut buffer: Vec<Complex<f32>> = samples.iter().skip(samples.len() - SIZE).enumerate().map(|(i, s)| Complex::new(s * window(i), 0.0)).collect();
     fft().process(&mut buffer);
-    // A full-scale sine reads 0 dB: the Hann window keeps half the amplitude, the FFT splits it in two.
+    // A full-scale sine's bin reads 0 dB: the Hann window keeps half the amplitude, the FFT splits it in two.
     let scale = 4.0 / SIZE as f32;
-    let magnitude = |bin: usize| buffer.get(bin.min(SIZE / 2)).map_or(0.0, |c| c.norm() * scale);
+    let power: Vec<f32> = buffer[..=SIZE / 2].iter().map(|c| (c.norm() * scale).powi(2)).collect();
+    let at = |bin: f32| {
+        let i = (bin.max(0.0) as usize).min(power.len() - 2);
+        let t = (bin - i as f32).clamp(0.0, 1.0);
+        power[i] + (power[i + 1] - power[i]) * t
+    };
     let per_hz = SIZE as f32 / rate;
+    let half = 2f32.powf(1.0 / 24.0);
     Some(
         freqs
             .iter()
-            .enumerate()
-            .map(|(k, hz)| {
-                let next = freqs.get(k + 1).copied().unwrap_or(*hz);
-                let (a, b) = ((hz * per_hz) as usize, (next * per_hz) as usize);
-                let peak = (a..=b.max(a)).map(magnitude).fold(0.0, f32::max);
-                20.0 * peak.max(1e-9).log10() + TILT * (hz / 1000.0).log2()
+            .map(|hz| {
+                let (lo, hi) = (hz / half * per_hz, hz * half * per_hz);
+                let mean = if hi - lo < 2.0 {
+                    at(hz * per_hz)
+                } else {
+                    // Weighted toward the middle, so neighbouring points overlap smoothly.
+                    let (from, to) = (lo.ceil() as usize, (hi.floor() as usize).min(power.len() - 1));
+                    let centre = hz * per_hz;
+                    let weight = |k: usize| 1.0 - (k as f32 - centre).abs() / (hi - centre).max(1.0);
+                    let (sum, total) = (from..=to).fold((0.0, 0.0), |(s, w), k| (s + power[k] * weight(k).max(0.0), w + weight(k).max(0.0)));
+                    if total > 0.0 { sum / total } else { at(centre) }
+                };
+                10.0 * mean.max(1e-18).log10() + TILT * (hz / 1000.0).log2()
             })
             .collect(),
     )
@@ -237,10 +252,9 @@ mod tests {
     fn a_sine_peaks_at_its_frequency_at_full_scale() {
         let rate = 48000.0;
         let samples: std::collections::VecDeque<f32> = (0..SIZE).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / rate).sin()).collect();
-        // Each frequency reads the loudest bin up to the next one, so these come in close pairs.
-        let freqs = [250.0, 252.0, 995.0, 1005.0, 4000.0, 4010.0];
+        let freqs = [250.0, 1000.0, 4000.0];
         let db = levels(&samples, rate, &freqs).unwrap();
-        assert!(db[2].abs() < 1.5, "a full-scale 1 kHz sine reads about 0 dB there: {db:?}");
-        assert!(db[0] < -40.0 && db[4] < -40.0, "and little elsewhere: {db:?}");
+        assert!(db[1] > -8.0 && db[1] < 0.5, "a full-scale 1 kHz sine reads near 0 dB there, a little less for the smoothing: {db:?}");
+        assert!(db[0] < -40.0 && db[2] < -40.0, "and little elsewhere: {db:?}");
     }
 }

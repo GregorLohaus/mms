@@ -77,13 +77,17 @@ pub fn save_extra_paths(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// Plugins and apps are bundles: folders that are one thing, whose insides are not searched.
+const BUNDLES: [&str; 6] = ["clap", "vst3", "bundle", "component", "app", "aaxplugin"];
+
 fn collect(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == ext) {
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        if extension == ext {
             out.push(path);
-        } else if path.is_dir() && depth > 0 {
+        } else if path.is_dir() && depth > 0 && !BUNDLES.contains(&extension) {
             collect(&path, ext, depth - 1, out);
         }
     }

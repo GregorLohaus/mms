@@ -160,6 +160,8 @@ struct Timer {
 struct HostData {
     main_thread: ThreadId,
     callback: AtomicBool,
+    /// The plugin asked to be restarted (its latency changed, say).
+    restart: AtomicBool,
     rescan: AtomicBool,
     flush: AtomicBool,
     resize: Mutex<Option<(u32, u32)>>,
@@ -199,12 +201,24 @@ unsafe extern "C" fn get_extension(_host: *const clap_host, id: *const c_char) -
         &HOST_AUDIO_PORTS as *const _ as *const c_void
     } else if id == CLAP_EXT_NOTE_PORTS {
         &HOST_NOTE_PORTS as *const _ as *const c_void
+    } else if id == CLAP_EXT_LATENCY {
+        &HOST_LATENCY as *const _ as *const c_void
     } else {
         ptr::null()
     }
 }
 
-unsafe extern "C" fn request_restart(_host: *const clap_host) {}
+unsafe extern "C" fn request_restart(host: *const clap_host) {
+    let data = unsafe { host_data(host) };
+    data.restart.store(true, Ordering::Release);
+    (data.waker)();
+}
+
+/// Plugins call this while being activated, after which mms reads their latency anyway; a change
+/// while active comes as `request_restart`.
+unsafe extern "C" fn latency_changed(_host: *const clap_host) {}
+
+static HOST_LATENCY: clap_host_latency = clap_host_latency { changed: Some(latency_changed) };
 
 unsafe extern "C" fn request_process(_host: *const clap_host) {}
 
@@ -441,6 +455,7 @@ impl Loader {
             data: HostData {
                 main_thread: std::thread::current().id(),
                 callback: AtomicBool::new(false),
+                restart: AtomicBool::new(false),
                 rescan: AtomicBool::new(false),
                 flush: AtomicBool::new(false),
                 resize: Mutex::new(None),
@@ -772,6 +787,9 @@ impl Instance for ClapInstance {
         }
         if data.rescan.swap(false, Ordering::AcqRel) {
             events.push(PluginEvent::Rescan);
+        }
+        if data.restart.swap(false, Ordering::AcqRel) {
+            events.push(PluginEvent::Restart);
         }
         if data.flush.swap(false, Ordering::AcqRel) && !self.inner.active.load(Ordering::Acquire) {
             self.flush(events);

@@ -9,14 +9,14 @@ const STRIP_W: f32 = 100.0;
 const MASTER_W: f32 = 210.0;
 const NEST_H: f32 = 4.0;
 
-fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>) -> f32 {
-    let (name, color, group, collapsed, members, devices) = {
+fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>, session: &Session) -> f32 {
+    let (id, name, color, group, collapsed, members, devices) = {
         let t = match index {
             Some(i) => &project.tracks[i],
             None => &project.master,
         };
         let members = index.map_or(0, |i| project.block_end(i) - i - 1);
-        (t.name.clone(), t.color, t.group, t.collapsed, members, t.devices.len())
+        (t.id, t.name.clone(), t.color, t.group, t.collapsed, members, t.devices.len())
     };
     let painter = ui.painter_at(rect);
     painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 4.0)), 0.0, color);
@@ -38,14 +38,26 @@ fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>) 
     }
     let clip = painter.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 4.0, rect.top() + 44.0)));
     clip.text(pos2(x, rect.top() + 18.0), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme::text());
-    let subtitle = if group {
+    let mut subtitle = if group {
         format!("Group · {members} tracks")
     } else if index.is_none() {
         format!("Output · {devices} fx")
     } else {
         format!("{devices} devices")
     };
+    // The master shows how late the whole mix is; a track, what its own plugins add.
+    let (latency, hint) = match index {
+        None => (session.mix_latency, (session.mix_latency > 0).then(|| format!("The mix comes out {} late; the playhead, metronome and video are held back to match", session.latency_text(session.mix_latency)))),
+        Some(_) => (session.latency.get(&id).map_or(0, |l| l.0), session.latency_hint(id)),
+    };
+    if latency > 0 {
+        subtitle = format!("{subtitle} · {}", session.latency_text(latency));
+    }
     clip.text(pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), if group { theme::accent() } else { theme::text_dim() });
+    if let Some(hint) = hint {
+        let line = Rect::from_min_max(pos2(x, rect.top() + 27.0), pos2(rect.right() - 4.0, rect.top() + 41.0));
+        ui.interact(line, ui.id().with(("latency", id)), Sense::hover()).on_hover_text(hint);
+    }
     rect.top() + 46.0
 }
 
@@ -136,7 +148,7 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
         let y = rect.bottom() - (level + 1) as f32 * NEST_H;
         ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + NEST_H - 1.0)), 0.0, color.gamma_multiply(0.8));
     }
-    let top = header(ui, rect, project, Some(index));
+    let top = header(ui, rect, project, Some(index), session);
     controls(ui, rect, project, Some(index), session, top, reserve);
 }
 
@@ -150,7 +162,7 @@ fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session,
     }
     ui.painter().rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel() });
     ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0_f32, theme::separator()));
-    let top = header(ui, rect, project, None);
+    let top = header(ui, rect, project, None, session);
     let size = (rect.width() - 16.0).min((rect.height() - 250.0).max(80.0));
     let scope = Rect::from_min_size(pos2(rect.center().x - size * 0.5, top), vec2(size, size));
     widgets::stereo_scope(ui, scope, &session.scope);

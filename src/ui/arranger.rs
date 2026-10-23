@@ -1407,7 +1407,7 @@ impl Arranger {
                         FontId::proportional(12.5),
                         if selected { theme::text() } else { theme::text().gamma_multiply(0.85) },
                     );
-                    let subtitle = if track.group {
+                    let mut subtitle = if track.group {
                         format!("Group · {members} track{}{}", if members == 1 { "" } else { "s" }, if track.collapsed { " · collapsed" } else { "" })
                     } else {
                         ClipKind::ALL
@@ -1417,8 +1417,16 @@ impl Arranger {
                             .collect::<Vec<_>>()
                             .join(" · ")
                     };
+                    let latency = session.latency.get(&track.id).map_or(0, |l| l.0);
+                    if latency > 0 {
+                        let text = format!("{} latency", session.latency_text(latency));
+                        subtitle = if subtitle.is_empty() { text } else { format!("{subtitle} · {text}") };
+                    }
                     if !subtitle.is_empty() && rect.height() > 34.0 {
-                        p.text(pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::text_dim());
+                        let line = p.text(pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::text_dim());
+                        if let Some(hint) = session.latency_hint(track.id).filter(|_| latency > 0) {
+                            ui.interact(line.intersect(visible), ui.id().with(("track_latency", track.id)), Sense::hover()).on_hover_text(hint);
+                        }
                     }
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();

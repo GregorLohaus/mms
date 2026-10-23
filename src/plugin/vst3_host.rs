@@ -19,7 +19,7 @@ use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::{
     kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid,
 };
 use vst3::Steinberg::Vst::ProcessModes_::kRealtime;
-use vst3::Steinberg::Vst::RestartFlags_::{kParamValuesChanged, kReloadComponent};
+use vst3::Steinberg::Vst::RestartFlags_::{kIoChanged, kLatencyChanged, kParamValuesChanged, kReloadComponent};
 use vst3::Steinberg::Vst::SymbolicSampleSizes_::kSample32;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -433,6 +433,10 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
         if flags & (kParamValuesChanged | kReloadComponent) as int32 != 0 {
             self.events.lock().unwrap().push(PluginEvent::Rescan);
+            (self.waker)();
+        }
+        if flags & (kLatencyChanged | kIoChanged) as int32 != 0 {
+            self.events.lock().unwrap().push(PluginEvent::Restart);
             (self.waker)();
         }
         kResultOk

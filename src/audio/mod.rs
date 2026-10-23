@@ -229,6 +229,11 @@ pub struct AudioEngine {
     /// What the snapshot playing was built from: the project, looping, the media generation, the
     /// silenced tracks and which plugins run in their own process.
     synced: Option<(Project, bool, u64, snapshot::Silent, Vec<String>)>,
+    /// Each track's latency as of the last snapshot: its own plugins', and how long it is held
+    /// back to line up with slower tracks; in samples.
+    pub latency: HashMap<Uid, (u32, u32)>,
+    /// How late the whole mix is, in samples.
+    pub mix_latency: u32,
     seq: u64,
     live: LiveSender,
     target: Option<Uid>,
@@ -266,6 +271,8 @@ impl AudioEngine {
             known: HashSet::new(),
             regions: HashSet::new(),
             synced: None,
+            latency: HashMap::new(),
+            mix_latency: 0,
             seq: 0,
             live: LiveSender::default(),
             target: None,
@@ -654,7 +661,11 @@ impl AudioEngine {
             Some(media),
             &mut regions,
         );
+        let latency: HashMap<Uid, (u32, u32)> = snapshot.tracks.iter().chain(std::iter::once(&snapshot.master)).map(|t| (t.id, (t.latency, t.delay.len() as u32))).collect();
+        let mix_latency = snapshot.latency;
         if running.commands.push(Command::Snapshot(snapshot)).is_ok() {
+            self.latency = latency;
+            self.mix_latency = mix_latency;
             self.known = known;
             self.regions = regions;
             self.synced = Some((project.clone(), looping, media.generation(), self.silent.clone(), isolated));

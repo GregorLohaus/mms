@@ -713,6 +713,7 @@ impl App {
                         }
                     }
                 }
+                PluginEvent::Restart => {}
                 PluginEvent::Rescan => {
                     if let Some(infos) = self.audio.plugins.rescan_params(device_id) {
                         for info in infos {
@@ -853,6 +854,10 @@ impl App {
         self.session.taps.retain(|id, _| spectral.contains(id));
         self.audio.take_taps(&mut self.session.taps, crate::ui::spectrum::SIZE);
         self.session.tap_rate = self.audio.running_rate().unwrap_or(self.session.tap_rate);
+        if self.session.latency != self.audio.latency {
+            self.session.latency.clone_from(&self.audio.latency);
+        }
+        self.session.mix_latency = self.audio.mix_latency;
         if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
             ctx.request_repaint();
         }

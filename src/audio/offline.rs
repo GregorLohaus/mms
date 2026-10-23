@@ -13,6 +13,8 @@ pub struct Offline {
     _commands: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Box<Snapshot>>,
     meters: rtrb::Consumer<Meter>,
+    /// Frames still to throw away: the mix comes out this late, so the render starts after them.
+    skip: usize,
 }
 
 impl Offline {
@@ -22,10 +24,11 @@ impl Offline {
         let (garbage_tx, garbage) = rtrb::RingBuffer::new(8);
         let (meters_tx, meters) = rtrb::RingBuffer::new(64);
         let renderer = Renderer::new(sample_rate, 2, commands_rx, garbage_tx, meters_tx, shared);
+        let skip = snapshot.latency as usize;
         let _ = commands.push(Command::Snapshot(snapshot));
         let _ = commands.push(Command::Seek { beat: start, seq: 1 });
         let _ = commands.push(Command::Play { count_in: 0.0 });
-        Self { renderer, _commands: commands, garbage, meters }
+        Self { renderer, _commands: commands, garbage, meters, skip }
     }
 
     pub fn connect_probes(&mut self, probes: rtrb::Producer<(crate::model::Uid, super::Probe)>) {
@@ -33,6 +36,10 @@ impl Offline {
     }
 
     pub fn render(&mut self, out: &mut [f32]) {
+        if self.skip > 0 {
+            let mut early = vec![0.0; std::mem::take(&mut self.skip) * 2];
+            self.renderer.process(&mut early);
+        }
         self.renderer.process(out);
         while self.garbage.pop().is_ok() {}
         while self.meters.pop().is_ok() {}

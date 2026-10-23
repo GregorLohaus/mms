@@ -46,6 +46,14 @@ impl Rig {
         assert!(self.commands.push(Command::Snapshot(snapshot)).is_ok());
     }
 
+    /// Like `sync`, with the mix made `latency` samples late as a plugin would make it.
+    fn sync_late(&mut self, project: &Project, latency: u32) {
+        let mut snapshot = snapshot::build(project, false, None, SR, &mut self.known, None, self.media.as_mut(), &mut self.regions);
+        snapshot.latency = latency;
+        snapshot.click = snapshot::DelayLine::new(latency as usize);
+        assert!(self.commands.push(Command::Snapshot(snapshot)).is_ok());
+    }
+
     fn run(&mut self, seconds: f32) -> (f32, f64) {
         let mut buf = vec![0f32; BLOCK * 2];
         let mut peak = 0f32;
@@ -906,4 +914,45 @@ fn mpe_bend_moves_only_the_note_on_its_channel() {
     assert!(none.is_empty());
     assert_eq!(bends, vec![12.0], "a quarter of the 48-semitone MPE range, reported for recording");
     assert!((bent / unbent - 2.0).abs() < 0.15, "{unbent} Hz then {bent} Hz");
+}
+
+#[test]
+fn a_late_mix_holds_back_the_playhead_and_metronome() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    project.settings.metronome = true;
+    let mut rig = Rig::new();
+    let latency = 2400; // 50 ms
+    rig.sync_late(&project, latency);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut buf = vec![0f32; BLOCK * 2];
+    let mut first = None;
+    for block in 0..(1.0 * SR / BLOCK as f32) as usize {
+        rig.renderer.process(&mut buf);
+        if first.is_none()
+            && let Some(i) = buf.iter().step_by(2).position(|x| x.abs() > 0.05)
+        {
+            first = Some((block * BLOCK + i) as f32 / SR);
+        }
+    }
+    let first = first.expect("a click");
+    assert!((first - 0.05).abs() < 0.002, "the first click comes with the late mix, at {first}");
+    let played = (1.0 * SR / BLOCK as f32).floor() * BLOCK as f32 / SR;
+    let heard = (played - 0.05) as f64 * 2.0;
+    assert!((rig.playhead() - heard).abs() < 0.01, "the playhead shows what is heard: {} vs {heard}", rig.playhead());
+}
+
+#[test]
+fn offline_renders_start_where_a_late_mix_is_heard() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    project.settings.metronome = true;
+    let mut snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    snapshot.latency = 2400;
+    snapshot.click = snapshot::DelayLine::new(2400);
+    let mut offline = super::offline::Offline::new(snapshot, SR, 0.0);
+    let mut buf = vec![0f32; 4800 * 2];
+    offline.render(&mut buf);
+    let first = buf.iter().step_by(2).position(|x| x.abs() > 0.05).expect("a click");
+    assert!(first < 48, "the first beat's click opens the render, at sample {first}");
 }

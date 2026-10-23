@@ -79,6 +79,7 @@ enum Request {
     SetParam(u64, u32, f64),
     Activate { slot: u64, sample_rate: f32, params: Vec<u32>, send_initial: bool },
     Idle(u64),
+    Latency(u64),
     Destroy(u64),
 }
 
@@ -99,7 +100,10 @@ enum Reply {
     State(Option<Vec<u8>>),
     Done(bool),
     Activated(Result<u32, String>),
-    Events(Vec<(u32, f64)>, bool),
+    Latency(u32),
+    /// Parameter changes, and whether it asked for its parameters to be read again and to be
+    /// restarted.
+    Events(Vec<(u32, f64)>, bool, bool),
 }
 
 fn write_frame<T: Serialize>(out: &mut impl Write, value: &T) -> std::io::Result<()> {
@@ -197,8 +201,9 @@ pub fn run_host() -> i32 {
                     h.instance.idle(&mut events);
                 }
                 let values = events.iter().filter_map(|e| if let PluginEvent::Value { id, plain } = e { Some((*id, *plain)) } else { None }).collect();
-                Reply::Events(values, events.iter().any(|e| matches!(e, PluginEvent::Rescan)))
+                Reply::Events(values, events.iter().any(|e| matches!(e, PluginEvent::Rescan)), events.iter().any(|e| matches!(e, PluginEvent::Restart)))
             }
+            Request::Latency(slot) => Reply::Latency(slots.get_mut(&slot).map_or(0, |h| h.instance.latency())),
             Request::Destroy(slot) => {
                 slots.remove(&slot);
                 clap.release_unused();
@@ -518,10 +523,13 @@ impl Instance for RemoteInstance {
     }
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
-        if let Ok(Reply::Events(values, rescan)) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
+        if let Ok(Reply::Events(values, rescan, restart)) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
             events.extend(values.into_iter().map(|(id, plain)| PluginEvent::Value { id, plain }));
             if rescan {
                 events.push(PluginEvent::Rescan);
+            }
+            if restart {
+                events.push(PluginEvent::Restart);
             }
         }
         Some(Duration::from_millis(100))
@@ -532,6 +540,9 @@ impl Instance for RemoteInstance {
     }
 
     fn latency(&mut self) -> u32 {
+        if let Ok(Reply::Latency(latency)) = self.host.call(&Request::Latency(self.slot), CALL_TIMEOUT) {
+            self.latency = latency;
+        }
         self.latency
     }
 

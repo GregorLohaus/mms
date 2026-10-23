@@ -460,6 +460,10 @@ pub struct Session {
     pub taps: HashMap<Uid, crate::audio::Tap>,
     /// The sample rate the taps were recorded at.
     pub tap_rate: f32,
+    /// Each track's plugin latency and how long it is held back for slower ones, and how late the
+    /// whole mix is; in samples at `tap_rate`.
+    pub latency: HashMap<Uid, (u32, u32)>,
+    pub mix_latency: u32,
     /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
     pub duplicate_tracks: Vec<Uid>,
     /// The grid to come back to when snapping is switched on again.
@@ -486,6 +490,24 @@ pub struct Session {
 }
 
 impl Session {
+    /// A latency in samples as milliseconds, for showing.
+    pub fn latency_text(&self, samples: u32) -> String {
+        format!("{:.1} ms", samples as f32 / self.tap_rate.max(1.0) * 1000.0)
+    }
+
+    /// What a track's latency means, for its hover text.
+    pub fn latency_hint(&self, track: Uid) -> Option<String> {
+        let (own, wait) = self.latency.get(&track).copied()?;
+        let mut lines = Vec::new();
+        if own > 0 {
+            lines.push(format!("Its plugins delay it {} ({own} samples)", self.latency_text(own)));
+        }
+        if wait > 0 {
+            lines.push(format!("Held back {} to line up with slower tracks", self.latency_text(wait)));
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// Takes out what belongs to the project in front, for it to go into the background, and
     /// forgets what the engine reported about it.
     pub fn park(&mut self) -> ProjectView {
@@ -568,6 +590,8 @@ impl Default for Session {
             probes_seen: HashMap::new(),
             taps: HashMap::new(),
             tap_rate: 48000.0,
+            latency: HashMap::new(),
+            mix_latency: 0,
             duplicate_tracks: Vec::new(),
             last_grid: 1.0,
             show_automation: true,

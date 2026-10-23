@@ -65,7 +65,26 @@ pub struct Renderer {
     taps: Option<Producer<(Uid, f32, f32)>>,
     tap_input: Block,
     click: Click,
+    /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
+    clicks: Block,
+    /// Where each recent slice started: its frame, the beat read there, how fast the beat moved
+    /// (0 when stopped) and the loop lap. The mix comes out `latency` samples later than it is read,
+    /// so what is heard now was read that long ago.
+    history: Vec<Heard>,
+    history_next: usize,
+    history_len: usize,
 }
+
+#[derive(Clone, Copy, Default)]
+struct Heard {
+    frame: u64,
+    beat: f64,
+    beats_per_sample: f64,
+    lap: u32,
+}
+
+/// Enough slices for a mix two seconds late at 192 kHz.
+const HISTORY: usize = 8192;
 
 fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor> {
     old.tracks
@@ -105,6 +124,11 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     for slot in &mut new.devices {
         if slot.processor.is_none() {
             slot.processor = take_processor(old, slot.id);
+        }
+        if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id)
+            && previous.key_delay.len() == slot.key_delay.len()
+        {
+            std::mem::swap(&mut slot.key_delay, &mut previous.key_delay);
         }
     }
     let state = if old.master.id == new.id {
@@ -255,7 +279,35 @@ impl Renderer {
             taps: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
+            clicks: Block::default(),
+            history: vec![Heard::default(); HISTORY],
+            history_next: 0,
+            history_len: 0,
         }
+    }
+
+    fn remember(&mut self, heard: Heard) {
+        self.history[self.history_next] = heard;
+        self.history_next = (self.history_next + 1) % HISTORY;
+        self.history_len = (self.history_len + 1).min(HISTORY);
+    }
+
+    /// The beat and lap heard at `frame`: what was read the mix's latency earlier.
+    fn heard(&self, frame: u64) -> (f64, u32) {
+        let latency = self.snapshot.latency as u64;
+        if latency == 0 || self.history_len == 0 {
+            return (self.beat, self.lap);
+        }
+        let target = frame.saturating_sub(latency);
+        let mut oldest = None;
+        for k in 1..=self.history_len {
+            let h = self.history[(self.history_next + HISTORY - k) % HISTORY];
+            if h.frame <= target {
+                return (h.beat + (target - h.frame) as f64 * h.beats_per_sample, h.lap);
+            }
+            oldest = Some(h);
+        }
+        oldest.map_or((self.beat, self.lap), |h| (h.beat, h.lap))
     }
 
     pub fn connect_scope(&mut self, scope: Producer<[f32; 2]>) {
@@ -311,8 +363,8 @@ impl Renderer {
     fn gather_live(&mut self) {
         use dsp::{Expression, ExpressionKind};
         let playing = self.playing;
-        let beat = self.beat;
-        let lap = self.lap;
+        // What is played now is heard with the mix, so it goes down where the mix is heard.
+        let (beat, lap) = self.heard(self.frame);
         let Some(live) = &mut self.live else { return };
         live.notes.clear();
         live.expressions.clear();
@@ -413,7 +465,7 @@ impl Renderer {
             next = from.round();
         }
         let sr = self.sample_rate;
-        let block = &mut self.snapshot.master.state.block;
+        let block = &mut self.clicks;
         let at = |beat: f64| (((beat - from) / bps) as usize).min(len.saturating_sub(1));
         let mut trigger = if next < to && bps > 0.0 { Some((at(next), next)) } else { None };
         for i in 0..len {
@@ -479,6 +531,7 @@ impl Renderer {
                 }
                 Command::Seek { beat, seq } => {
                     self.beat = beat.max(0.0);
+                    self.history_len = 0;
                     self.reset_all(false);
                     self.shared.seq.store(seq, Ordering::Release);
                     self.chase = true;
@@ -488,6 +541,9 @@ impl Renderer {
                         migrate_track(track, &mut self.snapshot);
                     }
                     migrate_track(&mut new.master, &mut self.snapshot);
+                    if new.click.len() == self.snapshot.click.len() {
+                        std::mem::swap(&mut new.click, &mut self.snapshot.click);
+                    }
                     stop_plugins(&mut self.snapshot);
                     let old = std::mem::replace(&mut self.snapshot, new);
                     if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
@@ -519,6 +575,8 @@ impl Renderer {
             scale: meter.1,
             swing: meter.2,
         };
+        let advancing = self.playing && self.count_in.is_none();
+        self.remember(Heard { frame: self.frame, beat: self.beat, beats_per_sample: if advancing { beats_per_sample } else { 0.0 }, lap: self.lap });
         self.frame += len as u64;
         let end = self.beat + len as f64 * beats_per_sample;
         self.master.clear();
@@ -535,7 +593,9 @@ impl Renderer {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
                 if let Some(src) = self.snapshot.tracks[ti].devices[j].sidechain {
                     let key = self.snapshot.tracks.get(src).map(|t| t.state.out.clone()).unwrap_or_default();
-                    self.snapshot.tracks[ti].devices[j].key = key;
+                    let slot = &mut self.snapshot.tracks[ti].devices[j];
+                    slot.key = key;
+                    slot.key_delay.process(&mut slot.key, len);
                 }
             }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
@@ -748,6 +808,13 @@ impl Renderer {
         } else if self.click.active {
             self.metronome(0.5, 0.5, len, None);
         }
+        self.snapshot.click.process(&mut self.clicks, len);
+        let master = &mut self.snapshot.master.state.block;
+        for i in 0..len {
+            master.l[i] += self.clicks.l[i];
+            master.r[i] += self.clicks.r[i];
+        }
+        self.clicks.clear();
 
         if self.playing && self.count_in.is_none() && playing {
             let (loop_start, loop_end) = self.snapshot.loop_range;
@@ -758,7 +825,6 @@ impl Renderer {
                 self.wrap_from = Some(loop_start);
                 self.chase = true;
                 self.lap += 1;
-                self.shared.lap.store(self.lap, Ordering::Release);
                 self.release_clips();
             }
         }
@@ -846,7 +912,9 @@ impl Renderer {
             done += len;
         }
         self.publish_meters();
-        self.shared.playhead.store(self.beat.to_bits(), Ordering::Relaxed);
+        let (beat, lap) = self.heard(self.frame);
+        self.shared.playhead.store(beat.to_bits(), Ordering::Relaxed);
+        self.shared.lap.store(lap, Ordering::Release);
         let budget = frames as f32 / self.sample_rate;
         if budget > 0.0 {
             let load = started.elapsed().as_secs_f32() / budget;

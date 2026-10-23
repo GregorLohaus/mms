@@ -52,6 +52,8 @@ pub struct ParamInfo {
 pub enum PluginEvent {
     Value { id: u32, plain: f64 },
     Rescan,
+    /// The plugin asked to be restarted, as it must be when its latency changes.
+    Restart,
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -363,6 +365,9 @@ pub struct PluginHost {
     places: HashMap<Uid, Process>,
     /// Plugins unloaded to load afresh, which the engine has yet to give new processors.
     reloads: Vec<Uid>,
+    /// When each plugin was last restarted for a latency change, so one that keeps asking can't
+    /// restart over and over.
+    restarted: HashMap<Uid, Instant>,
     /// The plugin processes running, by what they are for.
     #[cfg(unix)]
     hosts: HashMap<Process, std::sync::Weak<remote::Host>>,
@@ -403,6 +408,7 @@ impl PluginHost {
             latencies: HashMap::new(),
             places: HashMap::new(),
             reloads: Vec::new(),
+            restarted: HashMap::new(),
             #[cfg(unix)]
             hosts: HashMap::new(),
         }
@@ -687,6 +693,7 @@ impl PluginHost {
         let now = Instant::now();
         let mut next: Option<Duration> = None;
         let mut events = Vec::new();
+        let mut restarts = Vec::new();
         for (id, slot) in &mut self.slots {
             if slot.instance.crashed() {
                 if !self.errors.get(id).is_some_and(|e| e.starts_with(CRASHED)) {
@@ -704,8 +711,18 @@ impl PluginHost {
                 events.clear();
                 let wait = slot.instance.idle(&mut events);
                 for event in &events {
-                    if let PluginEvent::Value { id: pid, plain } = event {
-                        slot.pushed.insert(*pid, *plain);
+                    match event {
+                        PluginEvent::Value { id: pid, plain } => {
+                            slot.pushed.insert(*pid, *plain);
+                        }
+                        PluginEvent::Restart => {
+                            let changed = self.latencies.get(id).is_some_and(|l| *l != slot.instance.latency());
+                            let recent = self.restarted.get(id).is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                            if changed && !recent {
+                                restarts.push(*id);
+                            }
+                        }
+                        PluginEvent::Rescan => {}
                     }
                     out.push((*id, *event));
                 }
@@ -714,6 +731,12 @@ impl PluginHost {
             }
             let wait = slot.next_idle.saturating_duration_since(now);
             next = Some(next.map_or(wait, |n| n.min(wait)));
+        }
+        // Restarting in place would race the audio thread, which may still be using the plugin; a
+        // fresh instance in the same state comes up with its new latency, and compensation follows.
+        for id in restarts {
+            self.restarted.insert(id, Instant::now());
+            self.reload(id);
         }
         (out, next)
     }

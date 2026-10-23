@@ -1,4 +1,4 @@
-//! The app's own mouse cursors: a few plain white shapes around the hot spot, without outlines.
+//! The app's own mouse cursors: a few plain shapes in one colour around the hot spot, without outlines.
 //! On macOS they are drawn once into images that the system moves with the mouse, so they never
 //! trail behind it; elsewhere they are painted on top of every frame, over the hidden system cursor.
 
@@ -6,8 +6,11 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use eframe::egui::{self, Color32, CursorIcon, Rect, Vec2, pos2, vec2};
 
-/// Every cursor is plain white shapes, with no outline.
-const WHITE: Color32 = Color32::WHITE;
+/// Every cursor is plain shapes in one colour, with no outline: white, or the text colour on a
+/// light theme, where white would vanish.
+fn ink() -> Color32 {
+    if super::theme::is_dark() { Color32::WHITE } else { super::theme::text() }
+}
 /// How wide the cursors' lines are, in points.
 const LINE: f32 = 1.6;
 
@@ -40,11 +43,11 @@ enum Part {
 type Parts = Vec<Part>;
 
 fn fill(parts: &mut Parts, points: &[Vec2]) {
-    parts.push(Part::Fill(points.to_vec(), WHITE));
+    parts.push(Part::Fill(points.to_vec(), ink()));
 }
 
 fn line(parts: &mut Parts, points: &[Vec2]) {
-    parts.push(Part::Line(points.to_vec(), false, LINE, WHITE));
+    parts.push(Part::Line(points.to_vec(), false, LINE, ink()));
 }
 
 fn bracket(parts: &mut Parts, shape: Trim) {
@@ -63,7 +66,7 @@ fn bracket(parts: &mut Parts, shape: Trim) {
         let end = *arc.last().unwrap();
         let tangent = (end - arc[arc.len() - 2]).normalized();
         let normal = vec2(-tangent.y, tangent.x);
-        parts.push(Part::Line(arc, false, 1.3, WHITE));
+        parts.push(Part::Line(arc, false, 1.3, ink()));
         fill(parts, &[end + tangent * 2.8, end - normal * 2.4, end + normal * 2.4]);
     }
 }
@@ -147,7 +150,7 @@ fn knife(parts: &mut Parts) {
 }
 
 fn not_allowed(parts: &mut Parts) {
-    parts.push(Part::Ring(Vec2::ZERO, 6.5, LINE, WHITE));
+    parts.push(Part::Ring(Vec2::ZERO, 6.5, LINE, ink()));
     line(parts, &[vec2(-4.6, -4.6), vec2(4.6, 4.6)]);
 }
 

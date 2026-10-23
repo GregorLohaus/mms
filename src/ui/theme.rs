@@ -1,11 +1,12 @@
-//! Colours come from the active theme. Themes are TOML files: a `name` and a `[colors]` table of
-//! `key = "#rrggbb"` (or `"#rrggbbaa"`) entries, where any key left out keeps the built-in dark value.
-//! Built-in themes ship with the app; more can be dropped into the `themes` folder of the config
-//! directory. The chosen theme and waveform colouring are remembered in `config.toml` there
+//! Colours come from the active theme. Themes are TOML files: a `name`, `dark = false` for a light
+//! theme, and a `[colors]` table of `key = "#rrggbb"` (or `"#rrggbbaa"`) entries, where any key
+//! left out keeps the built-in dark value. Built-in themes are the files in the repository's
+//! `themes` folder; more can be dropped into the `themes` folder of the config directory. The chosen theme and waveform colouring are remembered in `config.toml` there
 //! (`theme` and `waveforms`).
 
 use std::path::PathBuf;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 
@@ -75,10 +76,23 @@ palette! {
     wave_loud = (190, 240, 225), "Waveforms: loud parts";
 }
 
+/// A theme's colours, and whether they are dark: light themes get light widgets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    pub palette: Palette,
+    pub dark: bool,
+}
+
 static CURRENT: RwLock<Palette> = RwLock::new(Palette::DARK);
+static DARK: AtomicBool = AtomicBool::new(true);
 
 pub fn current() -> Palette {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the current theme is a dark one.
+pub fn is_dark() -> bool {
+    DARK.load(Ordering::Relaxed)
 }
 
 /// How waveforms are coloured.
@@ -125,7 +139,7 @@ pub fn name() -> String {
     if name.is_empty() { "Dark".into() } else { name }
 }
 
-const BUILT_IN: [&str; 3] = [include_str!("../../themes/dark.toml"), include_str!("../../themes/midnight.toml"), include_str!("../../themes/ember.toml")];
+const BUILT_IN: &[&str] = include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 fn folder() -> Option<PathBuf> {
     Some(crate::config::dir()?.join("themes"))
@@ -142,9 +156,10 @@ fn hex(text: &str) -> Option<Color32> {
 }
 
 /// Reads a theme file. Unknown keys and unreadable colours are reported but don't stop the theme loading.
-pub fn parse(text: &str) -> Result<(String, Palette, Vec<String>), String> {
+pub fn parse(text: &str) -> Result<(String, Theme, Vec<String>), String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_string())?;
     let name = table.get("name").and_then(|v| v.as_str()).ok_or("a theme needs a name")?.to_string();
+    let dark = table.get("dark").map_or(Ok(true), |v| v.as_bool().ok_or("dark is true or false"))?;
     let mut palette = Palette::DARK;
     let mut problems = Vec::new();
     if let Some(colors) = table.get("colors").and_then(|v| v.as_table()) {
@@ -156,12 +171,12 @@ pub fn parse(text: &str) -> Result<(String, Palette, Vec<String>), String> {
             }
         }
     }
-    Ok((name, palette, problems))
+    Ok((name, Theme { palette, dark }, problems))
 }
 
 /// Writes a palette as a theme file, listing every key so it doubles as a template.
 pub fn to_toml(name: &str, palette: &Palette) -> String {
-    let mut out = format!("name = \"{name}\"\n\n[colors]\n");
+    let mut out = format!("name = \"{name}\"\ndark = true\n\n[colors]\n");
     for (key, c, doc) in palette.entries() {
         let hex = if c.a() == 255 { format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()) } else { format!("#{:02x}{:02x}{:02x}{:02x}", c.r(), c.g(), c.b(), c.a()) };
         out.push_str(&format!("{key} = \"{hex}\" # {doc}\n"));
@@ -169,15 +184,17 @@ pub fn to_toml(name: &str, palette: &Palette) -> String {
     out
 }
 
-/// Every theme: built-ins first, then files from the themes folder (which can replace a built-in by name).
-pub fn themes() -> Vec<(String, Result<Palette, String>)> {
-    let mut out: Vec<(String, Result<Palette, String>)> = BUILT_IN.iter().filter_map(|t| parse(t).ok()).map(|(n, p, _)| (n, Ok(p))).collect();
+/// Every theme: built-ins first (Dark, then by name), then files from the themes folder (which can
+/// replace a built-in by name).
+pub fn themes() -> Vec<(String, Result<Theme, String>)> {
+    let mut out: Vec<(String, Result<Theme, String>)> = BUILT_IN.iter().filter_map(|t| parse(t).ok()).map(|(n, t, _)| (n, Ok(t))).collect();
+    out.sort_by_key(|(name, _)| (name != "Dark", name.to_lowercase()));
     let mut files: Vec<PathBuf> = folder().and_then(|f| std::fs::read_dir(f).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml")).collect();
     files.sort();
     for path in files {
         let stem = path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
         let (name, theme) = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse(&t)) {
-            Ok((name, palette, _)) => (name, Ok(palette)),
+            Ok((name, theme, _)) => (name, Ok(theme)),
             Err(e) => (stem, Err(e)),
         };
         out.retain(|t| t.0 != name);
@@ -188,8 +205,9 @@ pub fn themes() -> Vec<(String, Result<Palette, String>)> {
 
 /// Switches to a theme by name and remembers the choice.
 pub fn switch(ctx: &egui::Context, name: &str) -> Result<(), String> {
-    let palette = themes().into_iter().find(|t| t.0 == name).ok_or_else(|| format!("no theme {name}"))?.1?;
-    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = palette;
+    let theme = themes().into_iter().find(|t| t.0 == name).ok_or_else(|| format!("no theme {name}"))?.1?;
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = theme.palette;
+    DARK.store(theme.dark, Ordering::Relaxed);
     *NAME.write().unwrap_or_else(|e| e.into_inner()) = name.to_string();
     apply(ctx);
     save();
@@ -229,7 +247,7 @@ pub fn load(ctx: &egui::Context) {
 
 pub fn apply(ctx: &egui::Context) {
     let p = current();
-    let mut visuals = egui::Visuals::dark();
+    let mut visuals = if is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
     visuals.panel_fill = p.panel;
     visuals.window_fill = p.panel;
     visuals.extreme_bg_color = p.panel_dark;
@@ -293,19 +311,25 @@ mod tests {
 
     #[test]
     fn built_in_themes_parse_and_the_template_round_trips() {
+        let mut names = std::collections::BTreeSet::new();
         for text in BUILT_IN {
             let (name, _, problems) = parse(text).unwrap();
             assert!(problems.is_empty(), "{name}: {problems:?}");
+            assert!(names.insert(name.clone()), "two built-in themes are called {name}");
         }
-        let (_, dark, _) = parse(BUILT_IN[0]).unwrap();
-        assert_eq!(dark, Palette::DARK, "dark.toml matches the built-in defaults");
+        assert!(BUILT_IN.len() > 100, "the slerm themes are in");
+        let all = themes();
+        let (first, dark) = &all[0];
+        assert_eq!((first.as_str(), dark.as_ref().unwrap().palette), ("Dark", Palette::DARK), "Dark comes first and matches the built-in defaults");
+        assert!(all.iter().any(|(_, t)| t.as_ref().is_ok_and(|t| !t.dark)), "there are light themes");
         let (name, back, problems) = parse(&to_toml("Copy", &Palette::DARK)).unwrap();
-        assert_eq!((name.as_str(), back, problems.len()), ("Copy", Palette::DARK, 0));
+        assert_eq!((name.as_str(), back, problems.len()), ("Copy", Theme { palette: Palette::DARK, dark: true }, 0));
     }
 
     #[test]
     fn partial_themes_keep_the_defaults_and_report_mistakes() {
-        let (_, p, problems) = parse("name = \"Mine\"\n[colors]\naccent = \"#ff0080\"\nnope = \"#000000\"\ntext = \"blue\"\n").unwrap();
+        let (_, theme, problems) = parse("name = \"Mine\"\n[colors]\naccent = \"#ff0080\"\nnope = \"#000000\"\ntext = \"blue\"\n").unwrap();
+        let p = theme.palette;
         assert_eq!(p.accent, Color32::from_rgb(255, 0, 128));
         assert_eq!(p.bg, Palette::DARK.bg);
         assert_eq!(problems.len(), 2);

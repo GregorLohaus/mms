@@ -13,18 +13,17 @@ fn appearance(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Theme").color(theme::text_dim()));
         let mut pick = None;
-        egui::ComboBox::from_id_salt("theme").selected_text(&current).show_ui(ui, |ui| {
-            for (name, loaded) in &themes {
-                match loaded {
-                    Ok(_) => {
-                        if ui.selectable_label(*name == current, name).clicked() {
-                            pick = Some(name.clone());
-                        }
-                    }
-                    Err(e) => {
-                        ui.label(RichText::new(format!("{name}: {e}")).color(theme::arm()));
+        egui::ComboBox::from_id_salt("theme").selected_text(&current).height(420.0).show_ui(ui, |ui| {
+            for (heading, dark) in [("Dark", true), ("Light", false)] {
+                ui.label(RichText::new(heading).size(11.0).strong().color(theme::text_dim()));
+                for (name, _) in themes.iter().filter(|(_, t)| t.as_ref().is_ok_and(|t| t.dark == dark)) {
+                    if ui.selectable_label(*name == current, name).clicked() {
+                        pick = Some(name.clone());
                     }
                 }
+            }
+            for (name, e) in themes.iter().filter_map(|(n, t)| t.as_ref().err().map(|e| (n, e))) {
+                ui.label(RichText::new(format!("{name}: {e}")).color(theme::arm()));
             }
         });
         if let Some(name) = pick {

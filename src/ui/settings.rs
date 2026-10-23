@@ -10,8 +10,7 @@ fn appearance(ui: &mut egui::Ui) {
     widgets::section_label(ui, "Appearance");
     let themes = theme::themes();
     let current = theme::name();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Theme").color(theme::text_dim()));
+    widgets::field(ui, "Theme", |ui| {
         let mut pick = None;
         egui::ComboBox::from_id_salt("theme").selected_text(&current).height(420.0).show_ui(ui, |ui| {
             for (heading, dark) in [("Dark", true), ("Light", false)] {
@@ -29,18 +28,17 @@ fn appearance(ui: &mut egui::Ui) {
         if let Some(name) = pick {
             let _ = theme::switch(ui.ctx(), &name);
         }
-        if ui.small_button("Reload").on_hover_text("Read the theme files again").clicked() {
+        if ui.button("Reload").on_hover_text("Read the theme files again").clicked() {
             let _ = theme::switch(ui.ctx(), &current);
         }
-        if ui.small_button("Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
+        if ui.button("Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
             && let Some(dir) = crate::platform::config_dir().map(|d| d.join("themes"))
         {
             let _ = std::fs::create_dir_all(&dir);
             crate::platform::open_path(&dir);
         }
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Waveforms").color(theme::text_dim()));
+    widgets::field(ui, "Waveforms", |ui| {
         let now = theme::wave_colors();
         widgets::segments(ui, |ui| {
             for colors in theme::WaveColors::ALL {
@@ -108,8 +106,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             ui.add_space(8.0);
             widgets::section_label(ui, "Preview");
             ui.checkbox(&mut settings.preview_autoplay, "Play files when selected in the browser");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Preview volume").color(theme::text_dim()));
+            widgets::field(ui, "Preview volume", |ui| {
                 ui.add(egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1));
             });
             ui.add_space(8.0);
@@ -117,8 +114,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             ui.checkbox(&mut settings.auto_warp, "Detect tempo and warp audio to the grid when importing");
             ui.add_space(8.0);
             widgets::section_label(ui, "Export");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Audio clips as").color(theme::text_dim()));
+            widgets::field(ui, "Audio clips as", |ui| {
                 widgets::segments(ui, |ui| {
                     for format in AudioExport::ALL {
                         if widgets::segment(ui, settings.audio_export == format, format.key().to_uppercase()).clicked() {
@@ -127,10 +123,8 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     }
                 });
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Video quality (CRF)").color(theme::text_dim()));
-                ui.add(egui::Slider::new(&mut settings.video_quality, 14..=35))
-                    .on_hover_text("Lower is better quality and larger files");
+            widgets::field(ui, "Video quality (CRF)", |ui| {
+                ui.add(egui::Slider::new(&mut settings.video_quality, 14..=35)).on_hover_text("Lower is better quality and larger files");
             });
             if config != before {
                 crate::config::set_settings(config);

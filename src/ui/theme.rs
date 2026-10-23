@@ -245,6 +245,9 @@ pub fn load(ctx: &egui::Context) {
     }
 }
 
+/// How tall a row of controls is: buttons, pickers, fields, sliders and segments alike.
+pub const ROW_H: f32 = 22.0;
+
 pub fn apply(ctx: &egui::Context) {
     let p = current();
     let mut visuals = if is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
@@ -283,11 +286,18 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text);
     // Every window gets the device editors' frame: square corners and slim margins (see `ui::window`).
     visuals.window_corner_radius = CornerRadius::ZERO;
+    // Controls read as cells of a table: outlined, and all of a row's height. Sliders are a bar
+    // filled up to their value, without a knob.
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.separator);
+    visuals.slider_trailing_fill = true;
+    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.0 };
     ctx.set_visuals(visuals);
     ctx.style_mut(|s| {
         s.spacing.window_margin = egui::Margin::symmetric(8, 6);
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        s.spacing.button_padding = egui::vec2(6.0, 2.0);
+        s.spacing.button_padding = egui::vec2(8.0, 2.0);
+        s.spacing.interact_size.y = ROW_H;
+        s.spacing.slider_rail_height = ROW_H;
     });
 }
 

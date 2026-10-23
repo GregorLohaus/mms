@@ -180,9 +180,6 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
     response
 }
 
-/// How tall a row of `segment`s is.
-const SEGMENT_H: f32 = 20.0;
-
 /// A flat button `height` tall: square, a thin line on its right dividing it from the next, tinted
 /// when hovered, and when selected tinted with a line of `accent` along its foot.
 fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, height: f32, accent: Color32) -> Response {
@@ -227,12 +224,12 @@ pub fn bar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// One of a row of choices, or a switch on its own: a bar button at a row's height.
 pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
-    flat_button(ui, selected, text.into(), SEGMENT_H, theme::accent())
+    flat_button(ui, selected, text.into(), theme::ROW_H, theme::accent())
 }
 
 /// A `segment` whose selection is marked in `accent`, for editors with colours of their own.
 pub fn segment_in(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>, accent: Color32) -> Response {
-    flat_button(ui, selected, text.into(), SEGMENT_H, accent)
+    flat_button(ui, selected, text.into(), theme::ROW_H, accent)
 }
 
 /// Lays out a row of segments with no space between, wrapping when it runs out of width, in a thin
@@ -244,6 +241,22 @@ pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     });
     ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
     row.inner
+}
+
+/// How wide the column of labels in a form is.
+const LABEL_W: f32 = 140.0;
+
+/// A row of a form, like Settings: `label` in a column of its own, so a form's controls line up,
+/// then the controls `add` puts beside it.
+pub fn field<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(LABEL_W, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(LABEL_W);
+            ui.label(egui::RichText::new(label).color(theme::text_dim()));
+        });
+        add(ui)
+    })
+    .inner
 }
 
 /// A small cross that closes or removes something: two thin strokes, no frame, brighter when hovered.

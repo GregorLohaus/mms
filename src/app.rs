@@ -1034,7 +1034,7 @@ impl eframe::App for App {
                 .collapsible(false)
                 .default_rect(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)))
                 .min_size(egui::vec2(200.0, 120.0))
-                .frame(Frame::window(&ctx.style()).corner_radius(0.0).inner_margin(Margin::ZERO).fill(theme::panel()))
+                .frame(Frame::window(&ctx.style()).inner_margin(Margin::ZERO).fill(theme::panel()))
                 .show(ctx, |ui| {
                     if let Some(request) = layout::window_header(ui, panel) {
                         requests.push(request);

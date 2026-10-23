@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align2, CursorIcon, FontId, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, CursorIcon, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::theme;
@@ -497,30 +497,22 @@ pub fn menu(ui: &mut Ui, layout: &Layout) -> Option<Request> {
     request
 }
 
-/// The header of an undocked panel's window: its name, a button to dock it back and one to close it.
+/// The header of an undocked panel's window: its name, a button to dock it back and the cross.
 /// Returns what was asked for.
 pub fn window_header(ui: &mut Ui, panel: Panel) -> Option<Request> {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::header());
-    ui.painter().text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, panel.label().to_uppercase(), FontId::proportional(10.5), theme::text_dim());
     let mut request = None;
-    let button = |offset: f32, width: f32, label: Option<&str>, tip: &str| {
-        let r = Rect::from_center_size(pos2(rect.right() - offset, rect.center().y), vec2(width, 16.0));
-        let response = ui.interact(r, ui.id().with(("layout_btn", panel, tip.to_string())), Sense::click()).on_hover_text(tip);
-        let color = if response.hovered() { theme::text() } else { theme::text_dim() };
-        match label {
-            Some(label) => {
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), color);
-            }
-            None => super::widgets::paint_cross(ui.painter(), r.center(), color),
-        }
-        response.clicked()
-    };
-    if button(12.0, 18.0, None, "Close") {
+    let frame = egui::Frame::new().inner_margin(ui.style().spacing.window_margin);
+    let close = frame
+        .show(ui, |ui| {
+            super::window::header(ui, panel.label(), None, |ui| {
+                if super::window::header_button(ui, "Dock").on_hover_text("Put it back in its dock").clicked() {
+                    request = Some(Request::Place(panel, panel.home()));
+                }
+            })
+        })
+        .inner;
+    if close {
         request = Some(Request::Hide(panel));
-    }
-    if button(44.0, 34.0, Some("Dock"), "Put it back in its dock") {
-        request = Some(Request::Place(panel, panel.home()));
     }
     request
 }

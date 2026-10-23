@@ -279,8 +279,11 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text);
+    // Every window gets the device editors' frame: square corners and slim margins (see `ui::window`).
+    visuals.window_corner_radius = CornerRadius::ZERO;
     ctx.set_visuals(visuals);
     ctx.style_mut(|s| {
+        s.spacing.window_margin = egui::Margin::symmetric(8, 6);
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
     });

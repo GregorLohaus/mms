@@ -32,3 +32,4 @@ pub mod transport;
 pub mod waveform;
 pub mod wavetable;
 pub mod widgets;
+pub mod window;

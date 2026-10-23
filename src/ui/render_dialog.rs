@@ -23,7 +23,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
         .collapsible(false)
         .default_width(360.0)
         .show(ctx, |ui| {
-            if super::widgets::window_title(ui, "Render") {
+            if super::window::header(ui, "Render", None, |_| {}) {
                 open = false;
             }
             let s = &mut project.settings;

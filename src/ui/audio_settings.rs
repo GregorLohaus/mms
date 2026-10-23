@@ -22,7 +22,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         .collapsible(false)
         .default_width(380.0)
         .show(ctx, |ui| {
-            if super::widgets::window_title(ui, "Audio") {
+            if super::window::header(ui, "Audio", None, |_| {}) {
                 open = false;
             }
             let hosts = audio::available_hosts();

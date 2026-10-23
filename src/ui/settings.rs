@@ -61,7 +61,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         .collapsible(false)
         .default_width(460.0)
         .show(ctx, |ui| {
-            if super::widgets::window_title(ui, "Settings") {
+            if super::window::header(ui, "Settings", None, |_| {}) {
                 open = false;
             }
             let place = crate::config::dir().map_or("config.toml".to_string(), |d| d.join("config.toml").display().to_string());

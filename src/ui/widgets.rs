@@ -187,20 +187,7 @@ pub fn close_button(ui: &mut Ui) -> Response {
     response
 }
 
-/// The title row of a dialog window, in place of egui's title bar: its name and a cross. Says
-/// whether the cross was clicked.
-pub fn window_title(ui: &mut Ui, title: &str) -> bool {
-    let closed = ui
-        .horizontal(|ui| {
-            ui.label(egui::RichText::new(title).size(13.0).strong().color(theme::text()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close_button(ui).on_hover_text("Close").clicked()).inner
-        })
-        .inner;
-    ui.separator();
-    closed
-}
-
-pub fn paint_cross(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+fn paint_cross(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let (r, stroke) = (3.5, egui::Stroke::new(1.4_f32, color));
     painter.line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
     painter.line_segment([center + vec2(-r, r), center + vec2(r, -r)], stroke);

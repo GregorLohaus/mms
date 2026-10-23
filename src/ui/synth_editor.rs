@@ -347,29 +347,6 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
     });
 }
 
-/// A slim header for device windows: fold arrow, title and close button. The window moves by
-/// dragging anywhere that isn't a control. Returns true when closed.
-pub(super) fn window_header(ui: &mut Ui, title: &str, collapsed: &mut bool, midi: bool) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let arrow = if *collapsed { "⏵" } else { "⏷" };
-        if ui.add(egui::Button::new(RichText::new(arrow).size(10.0).color(theme::text_dim())).frame(false)).on_hover_text(if *collapsed { "Expand" } else { "Collapse" }).clicked() {
-            *collapsed = !*collapsed;
-        }
-        ui.label(RichText::new(title).size(11.5).strong().color(theme::text()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = super::widgets::close_button(ui).on_hover_text("Close").clicked();
-            let (color, tip) = if midi { (theme::accent(), "Live MIDI plays this device") } else { (theme::text_dim().gamma_multiply(0.5), "Click the window to play this device from MIDI") };
-            ui.label(RichText::new("MIDI").size(9.5).strong().color(color)).on_hover_text(tip);
-        });
-    });
-    if !*collapsed {
-        ui.add_space(2.0);
-    }
-    close
-}
-
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
     let open: Vec<Uid> = session.synth_editors.iter().copied().collect();
     for device in open {
@@ -381,18 +358,24 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         let mut keep = true;
         let title = format!("{name} · {}", project.tracks[index].name);
         let sources: Vec<(Uid, String)> = project.tracks.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, t)| (t.id, t.name.clone())).collect();
-        let frame = Frame::window(&ctx.style()).corner_radius(0.0).inner_margin(Margin::symmetric(8, 6));
+        let midi = session.midi_device == Some(device);
         egui::Window::new(&title)
             .id(egui::Id::new(("synth_editor", device)))
             .title_bar(false)
             .resizable(false)
-            .frame(frame)
             .default_pos(ctx.content_rect().center() - vec2(470.0, 260.0))
             .show(ctx, |ui| {
                 let folded = egui::Id::new(("synth_editor_folded", device));
                 let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
-                if window_header(ui, &title, &mut collapsed, session.midi_device == Some(device)) {
+                let close = super::window::header(ui, &title, Some(&mut collapsed), |ui| {
+                    let (color, tip) = if midi { (theme::accent(), "Live MIDI plays this device") } else { (theme::text_dim().gamma_multiply(0.5), "Click the window to play this device from MIDI") };
+                    ui.label(RichText::new("MIDI").size(9.5).strong().color(color)).on_hover_text(tip);
+                });
+                if close {
                     keep = false;
+                }
+                if !collapsed {
+                    ui.add_space(2.0);
                 }
                 if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
                     session.editor_focus = Some(device);

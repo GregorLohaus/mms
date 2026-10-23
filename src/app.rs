@@ -975,6 +975,7 @@ impl eframe::App for App {
             video: &mut *video,
             browser: &mut *browser,
             browser_actions: &mut browser_actions,
+            drawn: Vec::new(),
         };
         let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: &Panel| panels.draw(ui, rect, panel);
         let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
@@ -1154,6 +1155,9 @@ struct Panels<'a> {
     video: &'a mut crate::media_cache::MediaCache,
     browser: &'a mut crate::ui::browser::Browser,
     browser_actions: &'a mut Vec<crate::ui::browser::Action>,
+    /// The views drawn so far this frame, each with the panel it is in: a view shows in one panel
+    /// at a time, since its widgets and state are one of each.
+    drawn: Vec<(crate::ui::layout::View, String)>,
 }
 
 impl Panels<'_> {
@@ -1202,6 +1206,12 @@ impl Panels<'_> {
             v if v.is_detail() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
             _ => Margin::same(10),
         };
+        if let Some((_, there)) = self.drawn.iter().find(|(v, _)| *v == view) {
+            let text = format!("{} is showing in {there}", view.label());
+            ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), theme::text_dim());
+            return;
+        }
+        self.drawn.push((view, panel.label()));
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(margin.left as f32, margin.top as f32), area.max - egui::vec2(margin.right as f32, margin.bottom as f32));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(view));
         let ui = &mut ui;

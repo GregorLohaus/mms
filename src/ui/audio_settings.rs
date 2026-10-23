@@ -17,11 +17,14 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
     let cache_id = egui::Id::new("audio_device_cache");
     let mut open = true;
     egui::Window::new("Audio")
-        .open(&mut open)
+        .title_bar(false)
         .resizable(false)
         .collapsible(false)
         .default_width(380.0)
         .show(ctx, |ui| {
+            if super::widgets::window_title(ui, "Audio") {
+                open = false;
+            }
             let hosts = audio::available_hosts();
             let mut settings = engine.settings.clone();
             let current_host = settings

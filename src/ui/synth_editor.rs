@@ -359,7 +359,7 @@ pub(super) fn window_header(ui: &mut Ui, title: &str, collapsed: &mut bool, midi
         }
         ui.label(RichText::new(title).size(11.5).strong().color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui.add(egui::Button::new(RichText::new("×").size(13.0).color(theme::text_dim())).frame(false)).on_hover_text("Close").clicked();
+            close = super::widgets::close_button(ui).on_hover_text("Close").clicked();
             let (color, tip) = if midi { (theme::accent(), "Live MIDI plays this device") } else { (theme::text_dim().gamma_multiply(0.5), "Click the window to play this device from MIDI") };
             ui.label(RichText::new("MIDI").size(9.5).strong().color(color)).on_hover_text(tip);
         });

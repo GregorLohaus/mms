@@ -576,7 +576,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 widgets::chip(ui, &mut enabled, "I", accent).on_hover_text("Enable");
                                 track.devices[index].enabled = enabled;
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("🗙").on_hover_text("Remove").clicked() {
+                                    if widgets::close_button(ui).on_hover_text("Remove").clicked() {
                                         action = Some(Action::Remove(id));
                                     }
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

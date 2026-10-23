@@ -252,7 +252,7 @@ impl AudioEditor {
                 widgets::section_label(ui, if video { "Video clip" } else { "Audio clip" });
                 if closable {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui.small_button("×").on_hover_text("Close the clip settings").clicked();
+                        close = widgets::close_button(ui).on_hover_text("Close the clip settings").clicked();
                     });
                 }
             });

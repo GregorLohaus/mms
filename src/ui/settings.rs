@@ -56,11 +56,14 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
     }
     let mut open = true;
     egui::Window::new("Settings")
-        .open(&mut open)
+        .title_bar(false)
         .resizable(false)
         .collapsible(false)
         .default_width(460.0)
         .show(ctx, |ui| {
+            if super::widgets::window_title(ui, "Settings") {
+                open = false;
+            }
             let place = crate::config::dir().map_or("config.toml".to_string(), |d| d.join("config.toml").display().to_string());
             ui.label(RichText::new("Shared by every project").color(theme::text_dim()).size(11.0)).on_hover_text(format!("Kept in {place}"));
             ui.add_space(4.0);
@@ -81,7 +84,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     if ui.add_enabled(i + 1 < count, egui::Button::new("⏷").small()).clicked() {
                         swap = Some((i, i + 1));
                     }
-                    if ui.small_button("🗙").on_hover_text("Remove").clicked() {
+                    if widgets::close_button(ui).on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
                     let color = if root.is_dir() { theme::text() } else { theme::arm() };
@@ -132,7 +135,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             let mut remove = None;
             for (i, dir) in session.plugin_paths.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("🗙").on_hover_text("Remove").clicked() {
+                    if widgets::close_button(ui).on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
                     let color = if dir.is_dir() { theme::text() } else { theme::arm() };

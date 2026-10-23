@@ -504,16 +504,22 @@ pub fn window_header(ui: &mut Ui, panel: Panel) -> Option<Request> {
     ui.painter().rect_filled(rect, 0.0, theme::header());
     ui.painter().text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, panel.label().to_uppercase(), FontId::proportional(10.5), theme::text_dim());
     let mut request = None;
-    let button = |offset: f32, label: &str, tip: &str| {
-        let r = Rect::from_center_size(pos2(rect.right() - offset, rect.center().y), vec2(if label.len() > 2 { 34.0 } else { 18.0 }, 16.0));
-        let response = ui.interact(r, ui.id().with(("layout_btn", panel, label.to_string())), Sense::click()).on_hover_text(tip);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if response.hovered() { theme::text() } else { theme::text_dim() });
+    let button = |offset: f32, width: f32, label: Option<&str>, tip: &str| {
+        let r = Rect::from_center_size(pos2(rect.right() - offset, rect.center().y), vec2(width, 16.0));
+        let response = ui.interact(r, ui.id().with(("layout_btn", panel, tip.to_string())), Sense::click()).on_hover_text(tip);
+        let color = if response.hovered() { theme::text() } else { theme::text_dim() };
+        match label {
+            Some(label) => {
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), color);
+            }
+            None => super::widgets::paint_cross(ui.painter(), r.center(), color),
+        }
         response.clicked()
     };
-    if button(12.0, "×", "Close") {
+    if button(12.0, 18.0, None, "Close") {
         request = Some(Request::Hide(panel));
     }
-    if button(44.0, "Dock", "Put it back in its dock") {
+    if button(44.0, 34.0, Some("Dock"), "Put it back in its dock") {
         request = Some(Request::Place(panel, panel.home()));
     }
     request

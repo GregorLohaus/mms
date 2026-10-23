@@ -18,11 +18,14 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
     let end = project.end_beat();
     let spb = 60.0 / project.tempo;
     egui::Window::new("Render")
-        .open(&mut open)
+        .title_bar(false)
         .resizable(false)
         .collapsible(false)
         .default_width(360.0)
         .show(ctx, |ui| {
+            if super::widgets::window_title(ui, "Render") {
+                open = false;
+            }
             let s = &mut project.settings;
             let mut format = Format::from_key(&s.render_format).unwrap_or(Format::Mp4);
             egui::Grid::new("render_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {

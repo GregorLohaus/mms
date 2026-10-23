@@ -230,7 +230,6 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                         form.heading(scope.label());
                         for spec in specs {
                             form.row(spec.label, |ui| {
-                                ui.add_space(8.0);
                                 hints::keycap(ui, spec.action);
                             });
                         }

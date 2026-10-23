@@ -38,10 +38,21 @@ impl Peaks {
     }
 }
 
-const PEAK_RATE: u32 = 100;
-const PEAK_SAMPLE_RATE: u32 = 8000;
+/// Peaks per second at least; a short file gets more, so its picture has as much detail as a long one.
+const PEAK_RATE: f64 = 100.0;
+/// Peaks across a whole file at least.
+const PEAK_COUNT: f64 = 4096.0;
+/// Read at the usual rate, so a transient's peak is its own and not one smoothed away.
+const PEAK_SAMPLE_RATE: u32 = 48000;
 
-fn extract_peaks(path: &Path) -> Option<Peaks> {
+/// How many samples go into each peak for a file `duration` seconds long.
+fn peak_bucket(duration: f64) -> usize {
+    // A file whose length isn't known could be long: the plain rate.
+    let rate = if duration > 0.0 { (PEAK_COUNT / duration).max(PEAK_RATE) } else { PEAK_RATE };
+    ((PEAK_SAMPLE_RATE as f64 / rate).round() as usize).clamp(8, (PEAK_SAMPLE_RATE as f64 / PEAK_RATE) as usize)
+}
+
+fn extract_peaks(path: &Path, duration: f64) -> Option<Peaks> {
     let mut child = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
@@ -52,7 +63,7 @@ fn extract_peaks(path: &Path) -> Option<Peaks> {
         .spawn()
         .ok()?;
     let mut out = child.stdout.take()?;
-    let bucket = (PEAK_SAMPLE_RATE / PEAK_RATE) as usize;
+    let bucket = peak_bucket(duration);
     let mut data = Vec::new();
     let mut buf = vec![0u8; bucket * 4];
     loop {
@@ -79,7 +90,7 @@ fn extract_peaks(path: &Path) -> Option<Peaks> {
     }
     let _ = child.wait();
     (!data.is_empty()).then_some(Peaks {
-        rate: PEAK_RATE as f64,
+        rate: PEAK_SAMPLE_RATE as f64 / bucket as f64,
         data,
     })
 }
@@ -798,8 +809,9 @@ impl MediaCache {
         if source.peaks.is_none() && source.peaks_rx.is_none() {
             let (tx, rx) = channel();
             let p = path.to_path_buf();
+            let duration = info.duration;
             std::thread::spawn(move || {
-                let _ = tx.send(extract_peaks(&p));
+                let _ = tx.send(extract_peaks(&p, duration));
                 waker();
             });
             source.peaks_rx = Some(rx);
@@ -989,6 +1001,14 @@ impl MediaCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_files_get_finer_peaks() {
+        assert_eq!(peak_bucket(300.0), 480, "a song: 100 peaks a second");
+        assert_eq!(peak_bucket(2.0), 23, "a one-shot: about 2000 a second, 4096 across it");
+        assert_eq!(peak_bucket(0.05), 8, "never finer than 8 samples a peak");
+        assert_eq!(peak_bucket(0.0), 480, "an unknown length gets the plain rate");
+    }
 
     fn clip(dir: &Path, name: &str, fps: u32, seconds: f32) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();

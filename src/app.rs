@@ -16,7 +16,7 @@ use crate::plugin::scan::Scanner;
 use crate::session::{FileAction, Session, TransportCommand};
 use crate::ui::arranger::Arranger;
 use crate::ui::detail::Detail;
-use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport};
+use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport, widgets};
 
 pub struct App {
     /// What linked clips shared last frame, to spot which clone was edited.
@@ -258,22 +258,25 @@ impl App {
         if let Some(action) = self.pending {
             let name = self.display_name();
             let mut choice = None;
-            egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
-                ui.set_width(340.0);
-                ui.label(RichText::new(format!("Save changes to \"{name}\"?")).strong().size(14.0));
-                ui.label(RichText::new("Your changes will be lost if you don't save them.").color(theme::text_dim()));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        choice = Some(true);
-                    }
-                    if ui.button("Don't Save").clicked() {
-                        choice = Some(false);
-                    }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.pending = None;
+            egui::Modal::new(egui::Id::new("unsaved")).frame(modal_frame(ctx)).show(ctx, |ui| {
+                ui.set_width(360.0);
+                widgets::form(ui, |form| {
+                    form.heading("Unsaved changes");
+                    form.paragraph(RichText::new(format!("Save changes to \"{name}\"?")).strong());
+                    form.paragraph(RichText::new("Your changes will be lost if you don't save them.").color(theme::text_dim()));
+                    match form.buttons(&["Save", "Don't Save", "Cancel"]) {
+                        Some(0) => choice = Some(true),
+                        Some(1) => choice = Some(false),
+                        Some(_) => self.pending = None,
+                        None => {}
                     }
                 });
+                if ui.input(|i| i.key_pressed(Key::Enter)) {
+                    choice = Some(true);
+                }
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.pending = None;
+                }
             });
             if let Some(save) = choice {
                 self.pending = None;
@@ -286,11 +289,16 @@ impl App {
             self.file_error = Some(error);
         }
         if let Some(error) = self.file_error.clone() {
-            egui::Modal::new(egui::Id::new("file_error")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::new("file_error")).frame(modal_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new(error).color(theme::arm()));
-                ui.add_space(8.0);
-                if ui.button("OK").clicked() {
+                widgets::form(ui, |form| {
+                    form.heading("Error");
+                    form.paragraph(RichText::new(error).color(theme::arm()));
+                    if form.buttons(&["OK"]).is_some() {
+                        self.file_error = None;
+                    }
+                });
+                if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape)) {
                     self.file_error = None;
                 }
             });
@@ -1246,4 +1254,9 @@ impl Panels<'_> {
             View::History => crate::ui::history_panel::show(ui, self.session, self.history),
         }
     }
+}
+
+/// A dialog's frame: a window's, with its table reaching the edges.
+fn modal_frame(ctx: &egui::Context) -> Frame {
+    Frame::window(&ctx.style()).inner_margin(0)
 }

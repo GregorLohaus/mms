@@ -415,6 +415,33 @@ impl Form<'_> {
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
     }
 
+    /// A row of text across the whole form that wraps onto as many lines as it needs.
+    pub fn paragraph(&mut self, text: impl Into<egui::WidgetText>) {
+        let width = self.ui.available_width();
+        let block = egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 5)).show(self.ui, |ui| {
+            ui.set_width(width - 18.0);
+            ui.add(egui::Label::new(text).wrap());
+        });
+        self.ui.painter().rect_stroke(block.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    }
+
+    /// A line of buttons sharing its width equally. Says which was clicked; the first is marked
+    /// as the one Enter picks.
+    pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
+        self.line(|ui| {
+            let n = labels.len() as f32;
+            let w = ((ui.available_width() + n - 1.0) / n).floor();
+            let mut clicked = None;
+            for (i, label) in labels.iter().enumerate() {
+                let width = if i + 1 == labels.len() { ui.available_width() } else { w };
+                if column_segment(ui, i == 0, *label, width).clicked() {
+                    clicked = Some(i);
+                }
+            }
+            clicked
+        })
+    }
+
     /// A row showing `value` as text.
     pub fn text(&mut self, label: &str, value: impl Into<egui::WidgetText>) -> Response {
         self.row(label, |ui| {

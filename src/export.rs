@@ -85,7 +85,7 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
             let video = matches!(clip.content, ClipContent::Video(_));
             let start = project.beats_to_seconds(clip.offset.max(0.0));
             let length = project.beats_to_seconds(clip.length);
-            let settings = &project.settings;
+            let settings = crate::config::settings();
             let ext = if video { "mp4" } else { settings.audio_export.key() };
             let path = unique_path(dir, &clip.name, ext);
             let pieces = clip.pieces();

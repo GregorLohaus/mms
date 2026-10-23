@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AudioExport {
     Wav,
     Flac,
@@ -21,14 +22,10 @@ impl AudioExport {
     }
 }
 
+/// Settings that belong to a project and are part of its history. The app's own settings, shared
+/// by every project, are in `crate::config`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
-    pub browser_roots: Vec<PathBuf>,
-    pub preview_autoplay: bool,
-    pub preview_volume: f32,
-    pub audio_export: AudioExport,
-    pub video_quality: u32,
-    pub auto_warp: bool,
     pub metronome: bool,
     pub comping: bool,
     pub count_in: u32,
@@ -43,12 +40,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            browser_roots: Vec::new(),
-            preview_autoplay: true,
-            preview_volume: -6.0,
-            audio_export: AudioExport::Wav,
-            video_quality: 20,
-            auto_warp: true,
             metronome: false,
             comping: true,
             count_in: 0,

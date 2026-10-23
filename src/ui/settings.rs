@@ -2,7 +2,7 @@ use eframe::egui::{self, RichText};
 
 use super::{hints, theme, widgets};
 use crate::keymap::{self, Action, Scope};
-use crate::model::{AudioExport, Project};
+use crate::model::AudioExport;
 use crate::session::Session;
 
 /// Theme and waveform colouring. These belong to the user, not the project, so they live outside it.
@@ -51,7 +51,7 @@ fn appearance(ui: &mut egui::Ui) {
     });
 }
 
-pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
+pub fn show(ctx: &egui::Context, session: &mut Session) {
     if !session.show_settings {
         return;
     }
@@ -62,14 +62,19 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
         .collapsible(false)
         .default_width(460.0)
         .show(ctx, |ui| {
+            let place = crate::config::dir().map_or("config.toml".to_string(), |d| d.join("config.toml").display().to_string());
+            ui.label(RichText::new("Shared by every project").color(theme::text_dim()).size(11.0)).on_hover_text(format!("Kept in {place}"));
+            ui.add_space(4.0);
             appearance(ui);
             ui.add_space(8.0);
-            let settings = &mut project.settings;
+            let mut config = crate::config::settings();
+            let before = config.clone();
+            let settings = &mut config;
             widgets::section_label(ui, "Browser folders");
             let mut remove = None;
             let mut swap = None;
-            let count = settings.browser_roots.len();
-            for (i, root) in settings.browser_roots.iter().enumerate() {
+            let count = settings.browser_folders.len();
+            for (i, root) in settings.browser_folders.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if ui.add_enabled(i > 0, egui::Button::new("⏶").small()).clicked() {
                         swap = Some((i, i - 1));
@@ -85,16 +90,16 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                 });
             }
             if let Some(i) = remove {
-                settings.browser_roots.remove(i);
+                settings.browser_folders.remove(i);
             }
             if let Some((a, b)) = swap {
-                settings.browser_roots.swap(a, b);
+                settings.browser_folders.swap(a, b);
             }
             if ui.button("+ Add Folder…").clicked()
                 && let Some(dir) = rfd::FileDialog::new().set_title("Add browser folder").pick_folder()
-                && !settings.browser_roots.contains(&dir)
+                && !settings.browser_folders.contains(&dir)
             {
-                settings.browser_roots.push(dir);
+                settings.browser_folders.push(dir);
             }
             ui.add_space(8.0);
             widgets::section_label(ui, "Preview");
@@ -119,10 +124,11 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                 ui.add(egui::Slider::new(&mut settings.video_quality, 14..=35))
                     .on_hover_text("Lower is better quality and larger files");
             });
-            ui.add_space(4.0);
-            ui.label(RichText::new("Settings above are saved in the project and are part of its history.").color(theme::text_dim()).size(11.0));
+            if config != before {
+                crate::config::set_settings(config);
+            }
             ui.add_space(8.0);
-            widgets::section_label(ui, "Plugin folders (all projects)");
+            widgets::section_label(ui, "Plugin folders");
             let mut changed = false;
             let mut remove = None;
             for (i, dir) in session.plugin_paths.iter().enumerate() {
@@ -164,7 +170,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session) {
                 }
             });
             ui.add_space(8.0);
-            widgets::section_label(ui, "Shortcuts (all projects)");
+            widgets::section_label(ui, "Shortcuts");
             ui.horizontal(|ui| {
                 let mut on = keymap::hints();
                 if ui.checkbox(&mut on, format!("Show hint bars ({})", keymap::text(Action::Hints))).changed() {

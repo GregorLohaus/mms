@@ -81,7 +81,7 @@ undo | redo
 settings | show-settings [off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
-settings-set autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-warp|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -1085,42 +1085,49 @@ impl App {
                 ok(label)
             }
             "settings" => {
+                let c = crate::config::settings();
                 let s = &self.project.settings;
                 let mut out = format!(
-                    "autoplay={} volume={} audio-export={} video-quality={} metronome={} comping={} count-in={} input-quantize={}\n",
-                    s.preview_autoplay,
-                    s.preview_volume,
-                    s.audio_export.key(),
-                    s.video_quality,
+                    "autoplay={} volume={} audio-export={} video-quality={} auto-warp={} metronome={} comping={} count-in={} input-quantize={}\n",
+                    c.preview_autoplay,
+                    c.preview_volume,
+                    c.audio_export.key(),
+                    c.video_quality,
+                    c.auto_warp,
                     s.metronome,
                     s.comping,
                     s.count_in,
                     s.input_quantize
                 );
-                for r in &s.browser_roots {
+                for r in &c.browser_folders {
                     let _ = writeln!(out, "root {}", r.display());
                 }
                 ok(out.trim_end().to_string())
             }
             "settings-root" => {
                 let path = PathBuf::from(args.get(2).ok_or("missing path")?);
-                let roots = &mut self.project.settings.browser_roots;
+                let mut c = crate::config::settings();
+                let roots = &mut c.browser_folders;
                 match args.get(1).map(String::as_str) {
                     Some("add") if !roots.contains(&path) => roots.push(path),
                     Some("add") => {}
                     Some("remove") => roots.retain(|r| *r != path),
                     _ => return Err("expected add|remove".into()),
                 }
+                crate::config::set_settings(c);
                 ok("")
             }
             "settings-set" => {
                 let value = args.get(2).ok_or("missing value")?;
                 let s = &mut self.project.settings;
+                let mut c = crate::config::settings();
+                let on = value == "true" || value == "on";
                 match args.get(1).map(String::as_str) {
-                    Some("autoplay") => s.preview_autoplay = value == "true" || value == "on",
-                    Some("volume") => s.preview_volume = value.parse().map_err(|_| "invalid volume")?,
-                    Some("audio-export") => s.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
-                    Some("video-quality") => s.video_quality = value.parse().map_err(|_| "invalid quality")?,
+                    Some("autoplay") => c.preview_autoplay = on,
+                    Some("volume") => c.preview_volume = value.parse().map_err(|_| "invalid volume")?,
+                    Some("audio-export") => c.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
+                    Some("video-quality") => c.video_quality = value.parse().map_err(|_| "invalid quality")?,
+                    Some("auto-warp") => c.auto_warp = on,
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
@@ -1129,8 +1136,9 @@ impl App {
                     Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
                     Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-warp|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
+                crate::config::set_settings(c);
                 ok("")
             }
             "hints" => {
@@ -1191,7 +1199,7 @@ impl App {
                 let mut out = String::new();
                 match args.get(1) {
                     None => {
-                        for r in &self.project.settings.browser_roots {
+                        for r in &crate::config::settings().browser_folders {
                             let _ = writeln!(out, "dir {}", r.display());
                         }
                     }
@@ -1209,7 +1217,7 @@ impl App {
             "preview-file" => {
                 let path = PathBuf::from(args.get(1).ok_or("missing path")?);
                 let mut preview = crate::session::FilePreview::new(path.clone());
-                if self.project.settings.preview_autoplay {
+                if crate::config::settings().preview_autoplay {
                     self.session.preview_command = Some(preview.play());
                 }
                 self.session.preview_file = Some(preview);

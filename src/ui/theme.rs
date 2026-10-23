@@ -1,7 +1,8 @@
 //! Colours come from the active theme. Themes are TOML files: a `name` and a `[colors]` table of
 //! `key = "#rrggbb"` (or `"#rrggbbaa"`) entries, where any key left out keeps the built-in dark value.
 //! Built-in themes ship with the app; more can be dropped into the `themes` folder of the config
-//! directory. The chosen theme and waveform colouring are remembered in `appearance.toml` there.
+//! directory. The chosen theme and waveform colouring are remembered in `config.toml` there
+//! (`theme` and `waveforms`).
 
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -127,11 +128,7 @@ pub fn name() -> String {
 const BUILT_IN: [&str; 3] = [include_str!("../../themes/dark.toml"), include_str!("../../themes/midnight.toml"), include_str!("../../themes/ember.toml")];
 
 fn folder() -> Option<PathBuf> {
-    Some(crate::platform::config_dir()?.join("themes"))
-}
-
-fn preferences() -> Option<PathBuf> {
-    Some(crate::platform::config_dir()?.join("appearance.toml"))
+    Some(crate::config::dir()?.join("themes"))
 }
 
 fn hex(text: &str) -> Option<Color32> {
@@ -205,12 +202,11 @@ pub fn set_wave_colors(colors: WaveColors) {
 }
 
 fn save() {
-    let Some(path) = preferences() else { return };
-    let text = format!("theme = \"{}\"\nwaveforms = \"{}\"\n", name(), wave_colors().key());
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path, text);
+    let (theme, waves) = (name(), wave_colors().key());
+    crate::config::write(|config| {
+        config.insert("theme".into(), toml::Value::String(theme));
+        config.insert("waveforms".into(), toml::Value::String(waves.into()));
+    });
 }
 
 /// Loads the remembered theme, and leaves a template of the default theme in the themes folder.
@@ -221,7 +217,7 @@ pub fn load(ctx: &egui::Context) {
     {
         let _ = std::fs::write(dir.join("template.toml.example"), to_toml("My Theme", &Palette::DARK));
     }
-    let prefs: Option<toml::Table> = preferences().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| t.parse().ok());
+    let prefs = Some(crate::config::read());
     if let Some(waves) = prefs.as_ref().and_then(|p| p.get("waveforms")).and_then(|v| v.as_str()).and_then(|k| WaveColors::ALL.into_iter().find(|w| w.key() == k)) {
         *WAVES.write().unwrap_or_else(|e| e.into_inner()) = waves;
     }

@@ -1,10 +1,8 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use eframe::egui::{self, Event, InputState, Key, Modifiers};
 
-use crate::file::xml::Element;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Scope {
@@ -270,38 +268,34 @@ fn state() -> MutexGuard<'static, Keymap> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn config_path() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    Some(crate::platform::config_dir()?.join("keys.xml"))
-}
-
+/// Reads the shortcuts changed from the defaults (`[keys]` in the configuration: an action's id
+/// and its key combinations) and whether hint bars show.
 pub fn load() {
-    let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
-    let Ok(root) = Element::from_xml(&text) else { return };
+    let config = crate::config::read();
     let mut s = state();
-    s.hints = root.get("hints") != Some("false");
-    for bind in root.all("bind") {
-        let Some(spec) = bind.get("action").and_then(|id| specs().iter().find(|s| s.id == id)) else { continue };
-        let list: Vec<Binding> = bind.all("key").filter_map(|k| k.get("combo")).filter_map(Binding::decode).collect();
+    s.hints = crate::config::settings().shortcut_hints;
+    let Some(keys) = config.get("keys").and_then(|v| v.as_table()) else { return };
+    for (id, combos) in keys {
+        let Some(spec) = specs().iter().find(|s| s.id == id) else { continue };
+        let list: Vec<Binding> = combos.as_array().into_iter().flatten().filter_map(|c| c.as_str()).filter_map(Binding::decode).collect();
         s.bindings.insert(spec.action, list);
     }
 }
 
 fn save(s: &Keymap) {
-    let Some(path) = config_path() else { return };
-    let changed = specs().iter().filter_map(|spec| s.bindings.get(&spec.action).filter(|b| **b != spec.defaults).map(|b| (spec, b)));
-    let root = Element::new("keys").attr("hints", s.hints).children(changed.map(|(spec, list)| {
-        Element::new("bind").attr("action", spec.id).children(list.iter().map(|b| Element::new("key").attr("combo", b.encode())))
-    }));
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("xml.tmp");
-    if std::fs::write(&tmp, root.to_xml()).is_ok() {
-        let _ = std::fs::rename(tmp, path);
-    }
+    let changed: toml::Table = specs()
+        .iter()
+        .filter_map(|spec| s.bindings.get(&spec.action).filter(|b| **b != spec.defaults).map(|b| (spec, b)))
+        .map(|(spec, list)| (spec.id.to_string(), toml::Value::Array(list.iter().map(|b| toml::Value::String(b.encode())).collect())))
+        .collect();
+    crate::config::write(|config| {
+        match changed.is_empty() {
+            true => config.remove("keys"),
+            false => config.insert("keys".into(), toml::Value::Table(changed)),
+        };
+    });
+    let hints = s.hints;
+    crate::config::edit_settings(|c| c.shortcut_hints = hints);
 }
 
 fn current(s: &Keymap, action: Action) -> Vec<Binding> {

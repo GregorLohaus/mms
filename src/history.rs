@@ -678,12 +678,12 @@ mod tests {
             })),
             ("tempo", Box::new(|p, _| p.tempo = 97.5)),
             ("settings", Box::new(|p, _| {
-                p.settings.browser_roots.push("/tmp/a folder".into());
-                p.settings.browser_roots.push("/tmp/b".into());
-                p.settings.preview_volume = -12.0;
+                p.settings.render_format = "mp3".into();
+                p.settings.render_height = 720;
+                p.settings.metronome = true;
             })),
-            ("remove root", Box::new(|p, _| {
-                p.settings.browser_roots.remove(0);
+            ("count in", Box::new(|p, _| {
+                p.settings.count_in = 2;
             })),
         ]
     }

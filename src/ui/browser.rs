@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use super::theme;
-use crate::model::{ClipKind, Project};
+use crate::model::ClipKind;
 use crate::session::{ClipDrag, FileDrag, FilePreview, Session};
 
 const ROW_H: f32 = 20.0;
@@ -197,7 +197,7 @@ impl Browser {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, project: &Project, session: &mut Session) -> Vec<Action> {
+    pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> Vec<Action> {
         let mut actions = Vec::new();
         ui.horizontal(|ui| {
             super::widgets::section_label(ui, "Browser");
@@ -217,10 +217,11 @@ impl Browser {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                if project.settings.browser_roots.is_empty() {
+                let folders = crate::config::settings().browser_folders;
+                if folders.is_empty() {
                     ui.label(RichText::new("No folders yet. Add some in Settings.").color(theme::text_dim()));
                 }
-                for root in &project.settings.browser_roots {
+                for root in &folders {
                     let entry = Entry {
                         path: root.clone(),
                         name: root.file_name().map_or(root.display().to_string(), |n| n.to_string_lossy().into_owned()),

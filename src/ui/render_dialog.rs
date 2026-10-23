@@ -67,9 +67,9 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                     ui.end_row();
 
                     ui.label(RichText::new("Quality").color(theme::text_dim()));
-                    let mut quality = 51 - s.video_quality.min(51);
+                    let mut quality = 51 - crate::config::settings().video_quality.min(51);
                     if ui.add(egui::Slider::new(&mut quality, 19..=37).show_value(false)).on_hover_text("Higher quality means larger files").changed() {
-                        s.video_quality = 51 - quality;
+                        crate::config::edit_settings(|c| c.video_quality = 51 - quality);
                     }
                     ui.end_row();
                 }

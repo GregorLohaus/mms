@@ -55,7 +55,6 @@ pub struct App {
 
 fn new_project() -> Project {
     let mut project = Project::empty();
-    project.settings.browser_roots = crate::model::default_roots();
     project.add_track("Track 1");
     project.add_track("Track 2");
     project
@@ -371,7 +370,7 @@ impl App {
             width: ((height as f64 * 16.0 / 9.0).round() as u32) & !1,
             height,
             fps: s.render_fps.clamp(1, 120),
-            crf: s.video_quality.clamp(0, 51),
+            crf: crate::config::settings().video_quality.clamp(0, 51),
         })
     }
 
@@ -503,7 +502,7 @@ impl App {
                         width: w.max(2) & !1,
                         height: h.max(2) & !1,
                         fps: fps.round().clamp(1.0, 120.0) as u32,
-                        crf: self.project.settings.video_quality,
+                        crf: crate::config::settings().video_quality,
                     };
                     let name = spec.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.session.status = Some((format!("Rendering {name} with effects…"), std::time::Instant::now()));
@@ -622,7 +621,7 @@ impl App {
                 let has_audio = self.video.info_blocking(&path).is_some_and(|i| i.has_audio);
                 self.audio.preview_stop();
                 if has_audio {
-                    self.audio.preview_play(&path, at, self.project.settings.preview_volume);
+                    self.audio.preview_play(&path, at, crate::config::settings().preview_volume);
                 }
             }
             Some(crate::session::PreviewCommand::Stop) => self.audio.preview_stop(),
@@ -943,7 +942,7 @@ impl eframe::App for App {
 
         audio_settings::show(ctx, session, audio, midi);
 
-        crate::ui::settings::show(ctx, project, session);
+        crate::ui::settings::show(ctx, session);
         crate::ui::synth_editor::show(ctx, project, session, video);
         crate::ui::render_dialog::show(ctx, project, session, &name);
         let mut browser_actions = Vec::new();
@@ -1069,7 +1068,7 @@ impl eframe::App for App {
                         session.preview_command = Some(crate::session::PreviewCommand::Stop);
                     }
                     let mut preview = crate::session::FilePreview::new(path);
-                    if project.settings.preview_autoplay && !session.transport.playing {
+                    if crate::config::settings().preview_autoplay && !session.transport.playing {
                         session.preview_command = Some(preview.play());
                     }
                     session.preview_file = Some(preview);
@@ -1177,7 +1176,7 @@ impl Panels<'_> {
                 crate::ui::widgets::section_label(ui, "Preview");
                 crate::ui::preview::panel(ui, self.project, self.session, self.video);
             }
-            Panel::Browser => self.browser_actions.extend(self.browser.show(ui, self.project, self.session)),
+            Panel::Browser => self.browser_actions.extend(self.browser.show(ui, self.session)),
             Panel::History => crate::ui::history_panel::show(ui, self.session, self.history),
         }
     }

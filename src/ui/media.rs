@@ -72,7 +72,7 @@ pub fn fit_length(project: &mut Project, clip_id: Uid, video: &mut MediaCache) {
 }
 
 pub fn queue_auto_warp(project: &Project, session: &mut crate::session::Session, id: Uid) {
-    if project.settings.auto_warp && project.clip(id).is_some_and(|c| c.kind() == ClipKind::Audio) {
+    if crate::config::settings().auto_warp && project.clip(id).is_some_and(|c| c.kind() == ClipKind::Audio) {
         session.auto_warp.push(id);
     }
 }

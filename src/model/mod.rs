@@ -901,7 +901,6 @@ impl Project {
 
         let mut p = Self::empty();
         p.tempo = 124.0;
-        p.settings.browser_roots = default_roots();
         p.scale = Some(Scale { root: 0, kind: ScaleKind::Minor });
         p.loop_range = (128.0, 160.0);
         p.sections = [(32.0, 0.2), (96.0, 0.0), (128.0, 0.2), (192.0, 0.0)]

@@ -67,23 +67,14 @@ fn system_paths(format: PluginFormat, dir: &str) -> Vec<PathBuf> {
     paths
 }
 
-fn config_path() -> Option<PathBuf> {
-    Some(crate::platform::config_dir()?.join("config.xml"))
-}
-
+/// The plugin folders added in the settings, searched besides the system ones.
 pub fn extra_paths() -> Vec<PathBuf> {
-    let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
-    let Ok(root) = Element::from_xml(&text) else { return Vec::new() };
-    root.all("pluginFolder").filter_map(|e| e.get("path")).map(PathBuf::from).collect()
+    crate::config::settings().plugin_folders
 }
 
 pub fn save_extra_paths(paths: &[PathBuf]) -> Result<(), String> {
-    let path = config_path().ok_or("no config folder")?;
-    let root = Element::new("config").children(paths.iter().map(|p| Element::new("pluginFolder").attr("path", p.display())));
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, root.to_xml()).map_err(|e| format!("{}: {e}", path.display()))
+    crate::config::edit_settings(|c| c.plugin_folders = paths.to_vec());
+    Ok(())
 }
 
 fn collect(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {

@@ -1,8 +1,9 @@
 //! Window layouts: which panels sit in which dock (or float in their own windows) and how big they
-//! are. Layouts are tabs at the top of the window; they are saved with the app's preferences, not
-//! with projects.
+//! are. Layouts are tabs at the top of the window. They belong to the app, not to projects: each is
+//! a file in the `layouts` folder of the config directory, and `config.toml` names the one in use
+//! (`layout`) and their order (`layouts`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align2, CursorIcon, FontId, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
@@ -252,8 +253,9 @@ impl Layout {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct File {
+/// What `layouts.toml` held before layouts got a file each.
+#[derive(Deserialize)]
+struct OldFile {
     current: usize,
     layouts: Vec<Layout>,
 }
@@ -263,7 +265,8 @@ pub struct Layouts {
     pub current: usize,
     /// Bumped whenever a dock size is set from outside a drag, so the docks forget their dragged size.
     pub generation: u32,
-    saved: Option<String>,
+    /// The layouts and the current one as last written, to write only when they change.
+    saved: Option<(Vec<Layout>, usize)>,
 }
 
 impl Default for Layouts {
@@ -272,41 +275,95 @@ impl Default for Layouts {
     }
 }
 
-fn config_path() -> Option<PathBuf> {
-    if cfg!(test) {
+fn folder() -> Option<PathBuf> {
+    Some(crate::config::dir()?.join("layouts"))
+}
+
+/// The file a layout is kept in: its name in lower case, with anything but letters and digits as dashes.
+pub fn file_name(name: &str) -> String {
+    let slug: String = name.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let slug = slug.trim_matches('-');
+    format!("{}.toml", if slug.is_empty() { "layout" } else { slug })
+}
+
+/// Writes each layout to its own file in `dir`, removing the files of layouts no longer there, and
+/// names the current one and their order in `config`.
+fn write_files(dir: &Path, list: &[Layout], current: usize, config: &mut toml::Table) {
+    let _ = std::fs::create_dir_all(dir);
+    let mut kept = Vec::new();
+    for layout in list {
+        let mut name = file_name(&layout.name);
+        let mut n = 2;
+        while kept.contains(&name) {
+            name = file_name(&format!("{} {n}", layout.name));
+            n += 1;
+        }
+        if let Ok(text) = toml::to_string(layout)
+            && std::fs::read_to_string(dir.join(&name)).ok().as_deref() != Some(text.as_str())
+        {
+            let _ = std::fs::write(dir.join(&name), text);
+        }
+        kept.push(name);
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "toml") && !kept.iter().any(|k| path.file_name().is_some_and(|f| f == k.as_str())) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    config.insert("layout".into(), toml::Value::String(list[current.min(list.len() - 1)].name.clone()));
+    config.insert("layouts".into(), toml::Value::Array(list.iter().map(|l| toml::Value::String(l.name.clone())).collect()));
+}
+
+/// Moves the layouts of an old `layouts.toml` into their own files under `dir`.
+pub fn migrate(text: &str, dir: &Path, config: &mut toml::Table) {
+    if let Ok(old) = toml::from_str::<OldFile>(text)
+        && !old.layouts.is_empty()
+    {
+        write_files(&dir.join("layouts"), &old.layouts, old.current, config);
+    }
+}
+
+/// The layouts in `dir`, in the order `config` names them, and which of them it says is in use.
+fn read_files(dir: &Path, config: &toml::Table) -> Option<(Vec<Layout>, usize)> {
+    let mut found: Vec<Layout> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .filter_map(|p| toml::from_str::<Layout>(&std::fs::read_to_string(p).ok()?).ok())
+        .collect();
+    if found.is_empty() {
         return None;
     }
-    Some(crate::platform::config_dir()?.join("layouts.toml"))
+    let order: Vec<&str> = config.get("layouts").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+    found.sort_by_key(|l| (order.iter().position(|n| *n == l.name).unwrap_or(usize::MAX), l.name.clone()));
+    let current = config.get("layout").and_then(|v| v.as_str());
+    let current = found.iter().position(|l| Some(l.name.as_str()) == current).unwrap_or(0);
+    Some((found, current))
 }
 
 impl Layouts {
     pub fn load() -> Self {
         let mut layouts = Self::default();
-        if let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok())
-            && let Ok(file) = toml::from_str::<File>(&text)
-            && !file.layouts.is_empty()
-        {
-            layouts.current = file.current.min(file.layouts.len() - 1);
-            layouts.list = file.layouts;
-            layouts.saved = Some(text);
+        let Some(dir) = folder() else { return layouts };
+        if let Some((list, current)) = read_files(&dir, &crate::config::read()) {
+            layouts.list = list;
+            layouts.current = current;
+            layouts.saved = Some((layouts.list.clone(), layouts.current));
         }
         layouts
     }
 
     /// Writes the layouts out when they changed (and nothing is being dragged).
     pub fn save_if_changed(&mut self) {
-        let Some(path) = config_path() else { return };
-        let Ok(text) = toml::to_string(&File { current: self.current, layouts: self.list.clone() }) else { return };
-        if self.saved.as_ref() == Some(&text) {
+        let Some(dir) = folder() else { return };
+        if self.saved.as_ref().is_some_and(|(list, current)| *list == self.list && *current == self.current) {
             return;
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("toml.tmp");
-        if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(tmp, path).is_ok() {
-            self.saved = Some(text);
-        }
+        crate::config::write(|config| write_files(&dir, &self.list, self.current, config));
+        self.saved = Some((self.list.clone(), self.current));
     }
 
     pub fn current(&self) -> &Layout {
@@ -497,14 +554,24 @@ mod tests {
     }
 
     #[test]
-    fn layouts_round_trip_through_toml() {
+    fn layouts_round_trip_through_their_files() {
+        let dir = std::env::temp_dir().join(format!("mms-layouts-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let mut layouts = Layouts::default();
         layouts.duplicate(Some("Video".into()));
         layouts.current_mut().place(Panel::Mixer, Dock::Bottom, pos2(0.0, 0.0));
-        let text = toml::to_string(&File { current: layouts.current, layouts: layouts.list.clone() }).unwrap();
-        let back: File = toml::from_str(&text).unwrap();
-        assert_eq!(back.layouts, layouts.list);
-        assert_eq!(back.current, 2);
+        let mut config = toml::Table::new();
+        write_files(&dir, &layouts.list, layouts.current, &mut config);
+        assert_eq!(config["layout"].as_str(), Some(layouts.list[2].name.as_str()));
+        let (list, current) = read_files(&dir, &config).unwrap();
+        assert_eq!(list, layouts.list, "in the order config.toml gives");
+        assert_eq!(current, 2);
+
+        let fewer = &layouts.list[..2];
+        write_files(&dir, fewer, 0, &mut config);
+        assert_eq!(read_files(&dir, &config).unwrap().0, fewer, "a removed layout's file goes too");
+        assert_eq!(file_name("My Layout #2"), "my-layout--2.toml");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

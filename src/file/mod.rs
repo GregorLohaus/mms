@@ -8,7 +8,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::model::{
-    AudioExport, AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Device, DeviceKind, Note,
+    AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Device, DeviceKind, Note,
     Param, ParamTarget, PluginFormat, PluginRef, Project, Settings, Track, Uid,
 };
 use crate::history::{self, History};
@@ -399,11 +399,6 @@ fn read_selection(el: Option<&Element>) -> Result<Selection, String> {
 
 fn settings_element(s: &Settings) -> Element {
     Element::new("settings")
-        .attr("previewAutoplay", s.preview_autoplay)
-        .attr("previewVolume", s.preview_volume)
-        .attr("audioExport", s.audio_export.key())
-        .attr("videoQuality", s.video_quality)
-        .attr("autoWarp", s.auto_warp)
         .attr("metronome", s.metronome)
         .attr("comping", s.comping)
         .attr("countIn", s.count_in)
@@ -413,7 +408,6 @@ fn settings_element(s: &Settings) -> Element {
         .attr("renderFps", s.render_fps)
         .attr("renderLoop", s.render_loop)
         .attr("renderTail", s.render_tail)
-        .children(s.browser_roots.iter().map(|r| Element::new("root").attr("path", r.display())))
 }
 
 fn read_scale(el: &Element) -> Result<Option<crate::model::Scale>, String> {
@@ -424,12 +418,9 @@ fn read_scale(el: &Element) -> Result<Option<crate::model::Scale>, String> {
 
 fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     let mut s = Settings::default();
+    // Projects saved before the app's own settings moved to its configuration also hold browser
+    // folders, preview, import and export settings here; those are left unread.
     let Some(el) = el else { return Ok(s) };
-    s.preview_autoplay = el.parse_or("previewAutoplay", s.preview_autoplay)?;
-    s.preview_volume = el.parse_or("previewVolume", s.preview_volume)?;
-    s.audio_export = el.get("audioExport").and_then(AudioExport::from_key).unwrap_or(s.audio_export);
-    s.video_quality = el.parse_or("videoQuality", s.video_quality)?;
-    s.auto_warp = el.parse_or("autoWarp", s.auto_warp)?;
     s.metronome = el.parse_or("metronome", s.metronome)?;
     s.comping = el.parse_or("comping", s.comping)?;
     s.count_in = el.parse_or("countIn", s.count_in)?;
@@ -439,7 +430,6 @@ fn read_settings(el: Option<&Element>) -> Result<Settings, String> {
     s.render_fps = el.parse_or("renderFps", s.render_fps)?;
     s.render_loop = el.parse_or("renderLoop", s.render_loop)?;
     s.render_tail = el.parse_or("renderTail", s.render_tail)?;
-    s.browser_roots = el.all("root").filter_map(|r| r.get("path")).map(PathBuf::from).collect();
     Ok(s)
 }
 

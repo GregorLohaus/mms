@@ -507,7 +507,8 @@ pub enum Backdrop {
 
 /// The Paint panel's brush: the tool, its colour (straight RGBA), its width in pixels of a
 /// 1080-line frame, how much it steadies a shaky hand and how much its strokes thin toward their
-/// ends (0 to 1 each), and what shows behind the frame.
+/// ends (0 to 1 each), and what shows behind the frame: the song as strong as `song_opacity`
+/// (0 to 1) over the paper.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Brush {
     pub tool: PaintTool,
@@ -516,11 +517,12 @@ pub struct Brush {
     pub smoothing: f32,
     pub taper: f32,
     pub backdrop: Backdrop,
+    pub song_opacity: f32,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { tool: PaintTool::Brush, color: [20, 20, 24, 255], size: 8.0, smoothing: 0.4, taper: 0.6, backdrop: Backdrop::Paper }
+        Self { tool: PaintTool::Brush, color: [20, 20, 24, 255], size: 8.0, smoothing: 0.4, taper: 0.6, backdrop: Backdrop::Paper, song_opacity: 0.6 }
     }
 }
 

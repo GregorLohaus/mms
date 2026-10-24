@@ -117,6 +117,7 @@ pub enum Action {
     PaintBrush,
     PaintEraser,
     PaintLine,
+    PaintSong,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -214,6 +215,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::PaintBrush, "paint.brush", "Brush", paint, &[(none, Key::B)]),
             key(Action::PaintEraser, "paint.eraser", "Eraser", paint, &[(none, Key::E)]),
             key(Action::PaintLine, "paint.line", "Line", paint, &[(none, Key::L)]),
+            key(Action::PaintSong, "paint.song", "Show Song", paint, &[(none, Key::S)]),
             key(Action::Play, "play", "Play", global, &[(none, Key::Space)]),
             key(Action::Record, "record", "Record", global, &[(none, Key::R)]),
             key(Action::Undo, "undo", "Undo", global, &[(ctrl, Key::Z)]),

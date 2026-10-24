@@ -98,6 +98,9 @@ fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, beat: f64,
             session.brush.tool = tool;
         }
     }
+    if pressed(Action::PaintSong) {
+        session.brush.backdrop = if session.brush.backdrop == Backdrop::Song { Backdrop::Paper } else { Backdrop::Song };
+    }
 }
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -143,7 +146,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
                     edit = Some(Edit::Tween(!tweens));
                 }
                 let song = session.brush.backdrop == Backdrop::Song;
-                if widgets::segment(ui, song, "Song").on_hover_text("Paint over the rest of the song's picture instead of paper").clicked() {
+                if song {
+                    let mut opacity = session.brush.song_opacity * 100.0;
+                    ui.add(egui::DragValue::new(&mut opacity).range(0.0..=100.0).speed(0.5).suffix(" %"))
+                        .on_hover_text("How strongly the song shows through the paper");
+                    session.brush.song_opacity = opacity / 100.0;
+                    ui.add_space(6.0);
+                }
+                let hint = format!("Paint over the rest of the song's picture, as strong as the setting beside it. {}", keymap::hint(Action::PaintSong));
+                if widgets::segment(ui, song, "Song").on_hover_text(hint).clicked() {
                     session.brush.backdrop = if song { Backdrop::Paper } else { Backdrop::Song };
                 }
             });
@@ -227,9 +238,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let ppp = ui.ctx().pixels_per_point();
     let size = [((frame.width() * ppp).round() as u32).max(1), ((frame.height() * ppp).round() as u32).max(1)];
     let drawn = |slot: u64, strokes: Arc<Vec<Stroke>>, effects: Vec<Effect>| Layer { image: Image { slot, pixels: Pixels::Drawn(strokes), size }, blend: None, aspect: FRAME_ASPECT, effects, opacity: 1.0 };
+    // The song faded by laying the paper over it, so it fades as one picture.
+    let paper = |opacity: f32| Layer { image: Image::raw(1, paper(), [1, 1]), blend: None, aspect: FRAME_ASPECT, effects: Vec::new(), opacity };
     let mut layers = match (brush.backdrop, track) {
-        (Backdrop::Song, Some(track)) => crate::ui::preview::backdrop(ui, project, session.transport.playhead, track, media, size),
-        _ => vec![Layer { image: Image::raw(1, paper(), [1, 1]), blend: None, aspect: FRAME_ASPECT, effects: Vec::new(), opacity: 1.0 }],
+        (Backdrop::Song, Some(track)) => {
+            let mut song = crate::ui::preview::backdrop(ui, project, session.transport.playhead, track, media, size);
+            song.push(paper(1.0 - brush.song_opacity));
+            song
+        }
+        _ => vec![paper(1.0)],
     };
     // Slots of their own, apart from the song's tracks' (which are their ids times four and up).
     let slot = |k: u64| u64::MAX - k;

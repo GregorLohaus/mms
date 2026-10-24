@@ -1083,24 +1083,34 @@ impl Clip {
     /// from the file as it plays now (`seconds_per_beat`); a warped one keeps its warp, scaled.
     pub fn stretch_to(&mut self, length: f64, seconds_per_beat: f64) {
         let k = length / self.length.max(1e-9);
-        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return };
         if !(k.is_finite() && k > 0.0) || (k - 1.0).abs() < 1e-12 {
             return;
         }
-        if m.stretch == StretchMode::Off {
-            m.stretch = StretchMode::Tonal;
-        }
-        if m.warped() {
-            for w in &mut m.markers {
-                w.beat *= k;
+        match &mut self.content {
+            ClipContent::Audio(m) | ClipContent::Video(m) => {
+                if m.stretch == StretchMode::Off {
+                    m.stretch = StretchMode::Tonal;
+                }
+                if m.warped() {
+                    for w in &mut m.markers {
+                        w.beat *= k;
+                    }
+                } else {
+                    let tempo = m.tempo.filter(|_| m.stretched()).unwrap_or(60.0 / seconds_per_beat);
+                    m.tempo = Some(tempo * k);
+                }
+                for s in &mut m.slices {
+                    s.at *= k;
+                    s.base *= k;
+                }
             }
-        } else {
-            let tempo = m.tempo.filter(|_| m.stretched()).unwrap_or(60.0 / seconds_per_beat);
-            m.tempo = Some(tempo * k);
-        }
-        for s in &mut m.slices {
-            s.at *= k;
-            s.base *= k;
+            // A drawing's frames come further apart or closer together.
+            ClipContent::Animation(d) => {
+                for f in &mut d.frames {
+                    f.beat *= k;
+                }
+            }
+            ClipContent::Midi(_) => return,
         }
         self.offset *= k;
         self.length = length;

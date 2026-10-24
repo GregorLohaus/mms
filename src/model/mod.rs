@@ -1407,6 +1407,28 @@ mod warp_tests {
     }
 
     #[test]
+    fn stretching_an_animation_spreads_its_frames() {
+        let mut clip = Clip::new(Uid(1), "Drawn".into(), ClipKind::Animation, 4.0, 4.0);
+        clip.offset = 1.0;
+        clip.fade_in = 0.5;
+        let ClipContent::Animation(d) = &mut clip.content else { unreachable!() };
+        for beat in [1.0, 2.0, 4.0] {
+            d.add_stroke(beat, Stroke::plain([0, 0, 0, 255], 4.0, vec![[0.5, 0.5]]));
+        }
+        let shown = |c: &Clip, t: f64| match &c.content {
+            ClipContent::Animation(d) => d.strokes_at(c.content_at(t)).map(|s| std::sync::Arc::as_ptr(&s)),
+            _ => unreachable!(),
+        };
+        let before: Vec<_> = (0..8).map(|i| shown(&clip, i as f64 * 0.5)).collect();
+        clip.stretch_to(8.0, 0.5);
+        let ClipContent::Animation(d) = &clip.content else { unreachable!() };
+        assert_eq!(d.frames.iter().map(|f| f.beat).collect::<Vec<_>>(), vec![2.0, 4.0, 8.0]);
+        assert_eq!((clip.offset, clip.fade_in, clip.length), (2.0, 1.0, 8.0));
+        let after: Vec<_> = (0..8).map(|i| shown(&clip, i as f64)).collect();
+        assert_eq!(before, after, "the same frames, each held twice as long");
+    }
+
+    #[test]
     fn tempos_are_read_from_sample_names() {
         use std::path::Path;
         assert_eq!(named_tempo(Path::new("/s/Kick_Loop_128_BPM.wav")), Some((128.0, true)));

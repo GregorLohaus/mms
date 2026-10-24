@@ -56,7 +56,7 @@ link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
 paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
-brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song]   (the Paint panel's brush)
+brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song | song-opacity <0..1>]   (the Paint panel's brush)
 set-media <clip> <path>
 tab editor|devices|automation|<any view>
 tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name> <new> | remove <name>]
@@ -107,7 +107,7 @@ import-file <track|new> <beat> <path>
 export-clip <clip> <dir> | exports | status
 stretch <clip> off|repitch|beats|stretch|tonal
 clip-tempo <clip> <bpm>|song|off   (stretch the whole file from that tempo, from the one found in it, or not at all)
-stretch-clip <clip> <length>   (stretch the clip from its start to a length in beats)
+stretch-clip <clip> <length>   (stretch an audio, video or animation clip from its start to a length in beats)
 picture <clip> hold|blend|flow | flow <clip>
 transients <clip> | markers <clip>
 beatgrid <clip> | warp-grid <clip>
@@ -1456,8 +1456,8 @@ impl App {
                 }
                 let spb = 60.0 / self.project.tempo;
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
-                if !matches!(clip.content, crate::model::ClipContent::Audio(_) | crate::model::ClipContent::Video(_)) {
-                    return Err("not an audio or video clip".into());
+                if matches!(clip.content, crate::model::ClipContent::Midi(_)) {
+                    return Err("a MIDI clip has nothing to stretch".into());
                 }
                 clip.stretch_to(length, spb);
                 self.session.action_label = Some("Stretch Clip".into());
@@ -1916,6 +1916,7 @@ impl App {
                     Some("size") => brush.size = arg::<f32>(args, 2, "size")?.clamp(0.5, 300.0),
                     Some("smoothing") => brush.smoothing = arg::<f32>(args, 2, "smoothing")?.clamp(0.0, 1.0),
                     Some("taper") => brush.taper = arg::<f32>(args, 2, "taper")?.clamp(0.0, 1.0),
+                    Some("song-opacity") => brush.song_opacity = arg::<f32>(args, 2, "opacity")?.clamp(0.0, 1.0),
                     Some("tool") => {
                         let name = args.get(2).map(String::as_str).unwrap_or_default();
                         brush.tool = crate::session::PaintTool::ALL.into_iter().find(|t| t.key() == name).ok_or("expected brush|eraser|line")?;
@@ -1928,16 +1929,17 @@ impl App {
                         }
                     }
                     None => {}
-                    _ => return Err("expected tool|color|size|smoothing|taper|backdrop".into()),
+                    _ => return Err("expected tool|color|size|smoothing|taper|backdrop|song-opacity".into()),
                 }
                 let [r, g, b, a] = brush.color;
                 ok(format!(
-                    "tool={} color=#{r:02x}{g:02x}{b:02x}{a:02x} size={} smoothing={} taper={} backdrop={}",
+                    "tool={} color=#{r:02x}{g:02x}{b:02x}{a:02x} size={} smoothing={} taper={} backdrop={} song-opacity={}",
                     brush.tool.key(),
                     brush.size,
                     brush.smoothing,
                     brush.taper,
-                    if brush.backdrop == crate::session::Backdrop::Song { "song" } else { "paper" }
+                    if brush.backdrop == crate::session::Backdrop::Song { "song" } else { "paper" },
+                    brush.song_opacity
                 ))
             }
             "key-pick" => {

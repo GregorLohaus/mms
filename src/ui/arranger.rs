@@ -507,7 +507,7 @@ impl Arranger {
         }) else {
             return Grip::Trim;
         };
-        let media = project.clip(id).is_some_and(|c| matches!(c.content, ClipContent::Audio(_) | ClipContent::Video(_)));
+        let media = project.clip(id).is_some_and(|c| matches!(c.content, ClipContent::Audio(_) | ClipContent::Video(_) | ClipContent::Animation(_)));
         let y = (pos.y - row.top()) / row.height().max(1.0);
         match (edge, media) {
             (Edge::Right, true) if y < 1.0 / 3.0 => Grip::Loop,

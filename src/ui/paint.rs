@@ -42,17 +42,22 @@ pub fn target(project: &Project, session: &Session) -> Option<Uid> {
     track.clips.iter().find(|c| c.kind() == ClipKind::Animation && at >= c.start && at < c.end()).map(|c| c.id)
 }
 
-/// The frame painted at the playhead: its beat in the clip's content, on the grid when snapping.
+/// The frame painted at the playhead, as a beat of the drawing: the grid step the playhead is in
+/// when snapping, or a frame starting in that step before the playhead (one a warp moved off the
+/// grid), through the clip's warp.
 pub fn frame_beat(project: &Project, clip: Uid, playhead: f64, snap: Snap) -> Option<f64> {
     let clip = project.clip(clip)?;
+    let ClipContent::Animation(drawing) = &clip.content else { return None };
     if playhead < clip.start || playhead >= clip.end() {
         return None;
     }
     let content = clip.content_at(playhead - clip.start).max(0.0);
-    Some(match snap {
+    let step = match snap {
         Snap::Grid(grid) if grid > 0.0 => ((content + 1e-6) / grid).floor() * grid,
         _ => content,
-    })
+    };
+    let drawn = drawing.frames.iter().rev().map(|f| f.beat).find(|&t| (step - 1e-6..=content + 1e-6).contains(&drawing.beat_of(t)));
+    Some(drawn.unwrap_or_else(|| drawing.time(step)))
 }
 
 /// Moves the playhead to the frame at `content` of the clip, as far from where it is as that frame
@@ -70,6 +75,7 @@ fn paper() -> Arc<Vec<u8>> {
 }
 
 /// The arrow keys step through frames, and letters pick tools, while the panel has the keyboard.
+/// `beat` is the painted frame's, of the drawing; the steps are in the clip's beats.
 fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, beat: f64, drawing: &Drawing) {
     if session.focus != Focus::Paint || ui.ctx().wants_keyboard_input() {
         return;
@@ -79,14 +85,15 @@ fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, beat: f64,
         _ => STEP,
     };
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
+    let at = drawing.beat_of(beat);
     let target = if pressed(Action::FramePrevious) {
-        Some((beat - step).max(0.0))
+        Some((at - step).max(0.0))
     } else if pressed(Action::FrameNext) {
-        Some(beat + step)
+        Some(at + step)
     } else if pressed(Action::DrawnPrevious) {
-        drawing.before(beat).map(|f| f.beat)
+        drawing.before(beat).map(|f| drawing.beat_of(f.beat))
     } else if pressed(Action::DrawnNext) {
-        drawing.after(beat).map(|f| f.beat)
+        drawing.after(beat).map(|f| drawing.beat_of(f.beat))
     } else {
         None
     };

@@ -223,44 +223,43 @@ fn timing_label(painter: &Painter, content: Rect, media: &crate::model::MediaRef
     }
 }
 
-/// An animation clip's frames where each starts: a mark, and its strokes drawn small in the room
-/// the frame has before the next.
-fn paint_frames(painter: &egui::Painter, content: Rect, clip: &crate::model::Clip, drawing: &crate::model::Drawing, axis: &TimeAxis, ink: Color32) {
+/// An animation clip's frames where each starts, from `from` to `to` of its content (`x_of` placing
+/// a beat of the content): a mark, and its strokes drawn small in the room the frame has before the
+/// next. A warped drawing's frames show where the warp puts them.
+pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &crate::model::Drawing, (from, to): (f64, f64), x_of: &dyn Fn(f64) -> f32, ink: Color32) {
     let visible = painter.clip_rect();
     let box_h = content.height() - 4.0;
     let box_w = box_h * crate::model::FRAME_ASPECT;
-    for piece in clip.pieces() {
-        let span = piece.end - piece.start;
-        for (i, frame) in drawing.frames.iter().enumerate() {
-            let at = frame.beat - piece.content;
-            if at < -1e-9 || at >= span {
-                continue;
-            }
-            let x = axis.x(piece.start + at);
-            let next = drawing.frames.get(i + 1).map_or(span, |f| (f.beat - piece.content).min(span));
-            if frame.tween && i + 1 < drawing.frames.len() {
-                // A tween: an arrow along the bottom to the next frame.
-                let (y, end) = (content.bottom() - 3.0, axis.x(piece.start + next) - 2.0);
-                painter.line_segment([pos2(x + 2.0, y), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
-                painter.line_segment([pos2(end - 4.0, y - 3.0), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
-            }
-            let room = (axis.x(piece.start + next) - x - 2.0).min(box_w);
-            if x > visible.right() || x + room < visible.left() {
-                continue;
-            }
-            painter.vline(x, content.y_range(), Stroke::new(1.0_f32, ink.gamma_multiply(0.6)));
-            if room < 6.0 {
-                continue;
-            }
-            let frame_box = Rect::from_min_size(pos2(x + 2.0, content.top() + 2.0), vec2(box_w, box_h));
-            let shown = painter.with_clip_rect(Rect::from_min_size(frame_box.min, vec2(room, box_h)).intersect(visible));
-            // Eraser strokes take away only on the GPU; small, they are left out.
-            for stroke in frame.strokes.iter().filter(|s| !s.erase) {
-                let color = Color32::from_rgba_unmultiplied(stroke.color[0], stroke.color[1], stroke.color[2], stroke.color[3]);
-                let width = (stroke.size / 1080.0 * box_h).max(1.0);
-                let points: Vec<egui::Pos2> = stroke.points.iter().map(|p| frame_box.min + vec2(p[0] * box_w, p[1] * box_h)).collect();
-                shown.add(egui::Shape::line(points, Stroke::new(width, color)));
-            }
+    let starts: Vec<f64> = drawing.frames.iter().map(|f| drawing.beat_of(f.beat)).collect();
+    for (i, frame) in drawing.frames.iter().enumerate() {
+        let at = starts[i];
+        if at < from - 1e-9 || at >= to {
+            continue;
+        }
+        let x = x_of(at);
+        let next = x_of(starts.get(i + 1).map_or(to, |b| b.min(to)));
+        if frame.tween && i + 1 < drawing.frames.len() {
+            // A tween: an arrow along the bottom to the next frame.
+            let (y, end) = (content.bottom() - 3.0, next - 2.0);
+            painter.line_segment([pos2(x + 2.0, y), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
+            painter.line_segment([pos2(end - 4.0, y - 3.0), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
+        }
+        let room = (next - x - 2.0).min(box_w);
+        if x > visible.right() || x + room < visible.left() {
+            continue;
+        }
+        painter.vline(x, content.y_range(), Stroke::new(1.0_f32, ink.gamma_multiply(0.6)));
+        if room < 6.0 {
+            continue;
+        }
+        let frame_box = Rect::from_min_size(pos2(x + 2.0, content.top() + 2.0), vec2(box_w, box_h));
+        let shown = painter.with_clip_rect(Rect::from_min_size(frame_box.min, vec2(room, box_h)).intersect(visible));
+        // Eraser strokes take away only on the GPU; small, they are left out.
+        for stroke in frame.strokes.iter().filter(|s| !s.erase) {
+            let color = Color32::from_rgba_unmultiplied(stroke.color[0], stroke.color[1], stroke.color[2], stroke.color[3]);
+            let width = (stroke.size / 1080.0 * box_h).max(1.0);
+            let points: Vec<egui::Pos2> = stroke.points.iter().map(|p| frame_box.min + vec2(p[0] * box_w, p[1] * box_h)).collect();
+            shown.add(egui::Shape::line(points, Stroke::new(width, color)));
         }
     }
 }
@@ -376,7 +375,15 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                 media_label(&painter, content, media.path.as_deref(), ink);
                 timing_label(&painter, content, media, ink);
             }
-            ClipContent::Animation(drawing) => paint_frames(&painter, content, clip, drawing, axis, ink),
+            ClipContent::Animation(drawing) => {
+                for piece in clip.pieces() {
+                    let span = (piece.content, piece.content + piece.end - piece.start);
+                    paint_frames(&painter, content, drawing, span, &|c| axis.x(piece.start + c - piece.content), ink);
+                }
+                if drawing.warped() {
+                    painter.text(pos2(content.right() - 4.0, content.top() + 2.0), Align2::RIGHT_TOP, "Warped", FontId::proportional(9.5), ink);
+                }
+            }
         }
         if let ClipContent::Audio(media) | ClipContent::Video(media) = &clip.content {
             for piece in clip.pieces() {

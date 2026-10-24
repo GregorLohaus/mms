@@ -109,7 +109,7 @@ stretch <clip> off|repitch|beats|stretch|tonal
 clip-tempo <clip> <bpm>|song|off   (stretch the whole file from that tempo, from the one found in it, or not at all)
 stretch-clip <clip> <length>   (stretch an audio, video or animation clip from its start to a length in beats)
 picture <clip> hold|blend|flow | flow <clip>
-transients <clip> | markers <clip>
+transients <clip> | markers <clip>   (an animation's markers go from beats of the clip to beats of its drawing)
 beatgrid <clip> | warp-grid <clip>
 record [on|off] | midi-inputs | midi-input <name> on|off
 midi-send on <pitch> [vel 1-127] | off <pitch> | cc <n> <value> | bend <0-16383> | raw <hex bytes>
@@ -118,7 +118,7 @@ takes <clip> | comp <clip> <take> <start> <end>
 sections | section-add <beat> | section-remove <start> | section-move <from> <to> | section-set <beat> scale|swing|time-signature <value>
 clip-loop <clip> [<start> <end> | off]
 quantize <clip> [strength 0..1]
-marker-move <clip> <marker> <beat>
+marker-add <clip> <beat> | marker-move <clip> <marker> <beat> | marker-remove <clip> <marker>   (audio, video and animation clips)
 snap Off|1 Bar|1/2|1/4|1/8|1/16|1/32
 history [entry]
 history-jump <n>
@@ -1541,26 +1541,43 @@ impl App {
             }
             "markers" => {
                 let id = Uid(arg(args, 1, "clip id")?);
-                let Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = self.project.clip(id).map(|c| &c.content) else {
-                    return Err("not an audio or video clip".into());
+                let (mut out, markers) = match self.project.clip(id).map(|c| &c.content) {
+                    Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) => {
+                        let tempo = m.tempo.map_or("none".to_string(), crate::model::format_tempo);
+                        (format!("mode={} picture={} warped={} stretched={} tempo={tempo}\n", m.stretch.key(), m.picture.key(), m.warped(), m.stretched()), &m.markers)
+                    }
+                    Some(crate::model::ClipContent::Animation(d)) => (format!("warped={}\n", d.warped()), &d.markers),
+                    _ => return Err("not an audio, video or animation clip".into()),
                 };
-                let tempo = m.tempo.map_or("none".to_string(), crate::model::format_tempo);
-                let mut out = format!("mode={} picture={} warped={} stretched={} tempo={tempo}\n", m.stretch.key(), m.picture.key(), m.warped(), m.stretched());
-                for w in &m.markers {
+                for w in markers {
                     let _ = writeln!(out, "{} beat={:.4} source={:.4}", w.id, w.beat, w.source);
                 }
                 ok(out.trim_end().to_string())
             }
-            "marker-move" => {
+            "marker-add" | "marker-move" | "marker-remove" => {
                 let id = Uid(arg(args, 1, "clip id")?);
-                let marker: u32 = arg(args, 2, "marker id")?;
-                let beat: f64 = arg(args, 3, "beat")?;
-                let Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = self.project.clip_mut(id).map(|c| &mut c.content) else {
-                    return Err("not an audio or video clip".into());
-                };
-                m.move_marker(marker, beat);
-                self.session.action_label = Some("Warp".into());
-                ok("")
+                let spb = 60.0 / self.project.tempo;
+                let clip = self.project.clip_mut(id).filter(|c| matches!(c.kind(), crate::model::ClipKind::Audio | crate::model::ClipKind::Video | crate::model::ClipKind::Animation)).ok_or("not an audio, video or animation clip")?;
+                let end = clip.offset + clip.length;
+                match args[0].as_str() {
+                    "marker-add" => {
+                        let marker = clip.content.add_warp_marker(arg(args, 2, "beat")?, end, spb).ok_or("no marker added")?;
+                        self.session.action_label = Some("Add Stretch Marker".into());
+                        ok(marker.to_string())
+                    }
+                    "marker-move" => {
+                        clip.content.move_warp_marker(arg(args, 2, "marker id")?, arg(args, 3, "beat")?);
+                        self.session.action_label = Some("Warp".into());
+                        ok("")
+                    }
+                    _ => {
+                        if !clip.content.remove_warp_marker(arg(args, 2, "marker id")?) {
+                            return Err("no such marker, or only the two a warp needs".into());
+                        }
+                        self.session.action_label = Some("Remove Stretch Marker".into());
+                        ok("")
+                    }
+                }
             }
             "snap" => {
                 let label = args.get(1).ok_or("missing grid")?;

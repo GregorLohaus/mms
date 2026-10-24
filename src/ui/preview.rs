@@ -29,7 +29,7 @@ type SourceFrame = (Arc<Vec<u8>>, [usize; 2], f64, f64, Option<std::path::PathBu
 /// An animation clip's frame at `beat` of the song: the strokes of the frame showing then.
 pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Stroke>>> {
     let ClipContent::Animation(drawing) = &clip.content else { return None };
-    drawing.strokes_at(clip.content_at(beat - clip.start))
+    drawing.shown(clip.content_at(beat - clip.start))
 }
 
 /// An animation clip's frame as pixels, for plugins: drawn at the generators' size and frame rate.

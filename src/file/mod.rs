@@ -249,6 +249,14 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }))
 }
 
+fn warp_element(m: &crate::model::WarpMarker) -> Element {
+    Element::new("warp").attr("id", m.id).attr("beat", m.beat).attr("source", m.source)
+}
+
+fn read_warp(el: &Element) -> Result<Vec<crate::model::WarpMarker>, String> {
+    el.all("warp").map(|w| Ok(crate::model::WarpMarker { id: w.parse("id")?, beat: w.parse("beat")?, source: w.parse("source")? })).collect()
+}
+
 fn note_element(n: &Note) -> Element {
     let mut el = Element::new("note").attr("id", n.id).attr("pitch", n.pitch).attr("start", n.start).attr("length", n.length).attr("velocity", n.velocity);
     for kind in crate::model::ExpressionKind::ALL {
@@ -311,7 +319,8 @@ fn clip_element(clip: &Clip) -> Element {
                     .attr_opt("erase", s.erase.then_some(true))
                     .attr("points", s.points.iter().map(|p| format!("{:.5},{:.5}", p[0], p[1])).collect::<Vec<_>>().join(" "))
             }))
-        })),
+        }))
+        .children(drawing.markers.iter().map(warp_element)),
         ClipContent::Audio(media) | ClipContent::Video(media) => el
             .attr_opt("media", media.id.clone().or_else(|| media.path.as_deref().map(crate::media_store::id_for)))
             .attr_opt("file", media_name(media))
@@ -319,9 +328,7 @@ fn clip_element(clip: &Clip) -> Element {
             .attr("stretch", media.stretch.key())
             .attr_opt("tempo", media.tempo)
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
-            .children(media.markers.iter().map(|m| {
-                Element::new("warp").attr("id", m.id).attr("beat", m.beat).attr("source", m.source)
-            }))
+            .children(media.markers.iter().map(warp_element))
             .children(media.slices.iter().map(|s| {
                 Element::new("slice")
                     .attr("at", s.at)
@@ -584,6 +591,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                 }
                 drawing.frames.push(crate::model::Frame { beat: f.parse("beat")?, strokes: std::sync::Arc::new(strokes), tween: f.parse_or("tween", false)? });
             }
+            drawing.markers = read_warp(el)?;
             drawing.sort();
         }
         ClipContent::Audio(media) | ClipContent::Video(media) => {
@@ -599,13 +607,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             media.stretch = el.get("stretch").and_then(crate::model::StretchMode::from_key).unwrap_or(crate::model::StretchMode::Off);
             media.tempo = el.get("tempo").map(|_| el.parse("tempo")).transpose()?;
             media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
-            for w in el.all("warp") {
-                media.markers.push(crate::model::WarpMarker {
-                    id: w.parse("id")?,
-                    beat: w.parse("beat")?,
-                    source: w.parse("source")?,
-                });
-            }
+            media.markers = read_warp(el)?;
             for c in el.all("slice") {
                 media.slices.push(crate::model::Slice {
                     at: c.parse("at")?,
@@ -968,6 +970,8 @@ mod tests {
         drawing.add_stroke(0.0, crate::model::Stroke { color: [250, 0, 0, 128], size: 40.0, points: vec![[0.5, 0.5]], taper: 0.0, erase: true });
         drawing.add_stroke(1.5, crate::model::Stroke::plain([0, 0, 255, 255], 2.0, vec![[0.03125, 0.0625], [0.0625, 0.125], [0.125, 0.25]]));
         drawing.set_tween(0.0, true);
+        drawing.enable_warp(8.0);
+        drawing.add_marker(3.0);
         project.tracks[2].clips.push(clip);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);

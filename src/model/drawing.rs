@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use super::clip::{WarpMarker, add_warp_marker, warp_beat, warp_source};
+
 /// A brush stroke. Points are fractions of the frame, across (0 left, 1 right) and down (0 top,
 /// 1 bottom), the frame being 16:9; the size is the brush's width in pixels of a 1080-line frame
 /// at its fullest. `taper` (0 to 1) is how far from each end it thins toward a point, as a share
@@ -48,7 +50,7 @@ impl Stroke {
     }
 }
 
-/// A drawn frame, from `beat` of the clip's content on. Its strokes are shared, so copies of the
+/// A drawn frame, from `beat` of the drawing on: of the clip's content too, unless it is warped. Its strokes are shared, so copies of the
 /// project share them and a frame drawn once is known again by them. A `tween` frame turns into
 /// the next one on its way there rather than holding until it.
 #[derive(Clone, PartialEq, Debug)]
@@ -65,12 +67,48 @@ pub const FRAME_ASPECT: f32 = 16.0 / 9.0;
 pub struct Drawing {
     /// In order of their beats, at most one at a beat.
     pub frames: Vec<Frame>,
+    /// Warp markers, from beats of the clip's content (`beat`) to beats of the drawing (`source`):
+    /// with two or more the frames come sooner or later, as a warped file's moments do.
+    pub markers: Vec<WarpMarker>,
 }
 
 const SAME: f64 = 1e-6;
 
 impl Drawing {
-    /// What shows at `beat` of the content: the frame there, or on the way from a tweened frame to
+    pub fn warped(&self) -> bool {
+        self.markers.len() >= 2
+    }
+
+    /// The beat of the drawing that shows at `beat` of the clip's content.
+    pub fn time(&self, beat: f64) -> f64 {
+        if self.warped() { warp_source(&self.markers, beat, 1.0) } else { beat }
+    }
+
+    /// The beat of the clip's content where `time` of the drawing shows.
+    pub fn beat_of(&self, time: f64) -> f64 {
+        if self.warped() { warp_beat(&self.markers, time, 1.0) } else { time }
+    }
+
+    /// What shows at `beat` of the clip's content.
+    pub fn shown(&self, beat: f64) -> Option<Arc<Vec<Stroke>>> {
+        self.strokes_at(self.time(beat))
+    }
+
+    /// Starts warping the clip, as it plays now, from its start to `end`.
+    pub fn enable_warp(&mut self, end: f64) {
+        if !self.warped() {
+            let end = end.max(1e-3);
+            self.markers = vec![WarpMarker { id: 1, beat: 0.0, source: 0.0 }, WarpMarker { id: 2, beat: end, source: end }];
+        }
+    }
+
+    /// A marker at `beat` of the content, holding the moment of the drawing there.
+    pub fn add_marker(&mut self, beat: f64) -> Option<u32> {
+        let source = self.time(beat);
+        add_warp_marker(&mut self.markers, beat, source)
+    }
+
+    /// What shows at `beat` of the drawing (see `shown` for a beat of the content): the frame there,    /// or on the way from a tweened frame to
     /// the next, its strokes turning into the next's (paired in the order they were drawn, any
     /// without a partner fading out or in).
     pub fn strokes_at(&self, beat: f64) -> Option<Arc<Vec<Stroke>>> {
@@ -133,8 +171,10 @@ impl Drawing {
         self.frames.retain(|f| (f.beat - beat).abs() >= SAME);
     }
 
-    /// Plays the stretch from `a` to `b` backwards: each frame in it starts where its last moment was.
+    /// Plays the stretch from `a` to `b` of the content backwards: each frame in it starts where its
+    /// last moment was.
     pub fn reverse(&mut self, a: f64, b: f64) {
+        let (a, b) = (self.time(a), self.time(b));
         let inside: Vec<usize> = (0..self.frames.len()).filter(|&i| self.frames[i].beat >= a - SAME && self.frames[i].beat < b - SAME).collect();
         let ends: Vec<f64> = inside.iter().map(|&i| self.frames.get(i + 1).map_or(b, |f| f.beat.min(b))).collect();
         for (&i, end) in inside.iter().zip(ends) {
@@ -266,6 +306,29 @@ mod tests {
         assert!(d.after(2.0).is_none());
         d.remove_frame(0.0);
         assert!(d.strokes_at(1.0).is_none(), "with the first frame gone, nothing shows before the second");
+    }
+
+    #[test]
+    fn a_warp_moves_the_frames_and_their_tweens_with_it() {
+        let mut d = Drawing::default();
+        for beat in [0.0, 1.0, 2.0, 3.0] {
+            d.add_stroke(beat, stroke(&[[beat as f32 / 4.0, 0.0], [1.0, 1.0]]));
+        }
+        d.set_tween(2.0, true);
+        d.enable_warp(4.0);
+        let shown = |d: &Drawing, beat: f64| d.shown(beat).unwrap();
+        assert!(Arc::ptr_eq(&shown(&d, 1.0), &d.frames[1].strokes), "warped as it is, nothing moves");
+        // The second frame comes at beat 0.5 instead of 1, those after it in the room left.
+        let id = d.add_marker(1.0).unwrap();
+        crate::model::clip::move_warp_marker(&mut d.markers, id, 0.5);
+        assert!(Arc::ptr_eq(&shown(&d, 0.5), &d.frames[1].strokes));
+        assert!(Arc::ptr_eq(&shown(&d, 0.45), &d.frames[0].strokes));
+        assert!((d.beat_of(2.0) - 5.0 / 3.0).abs() < 1e-9, "{}", d.beat_of(2.0));
+        assert!((d.time(5.0 / 3.0) - 2.0).abs() < 1e-9, "and back");
+        // Half way through the tween's warped stretch is half way through the tween.
+        let half = shown(&d, (5.0 / 3.0 + 17.0 / 6.0) / 2.0);
+        assert!((half[0].points[0][0] - 0.625).abs() < 1e-4, "{:?}", half[0].points[0]);
+        assert!(Arc::ptr_eq(&shown(&d, 4.0), &d.frames[3].strokes), "the end stays where it was");
     }
 
     #[test]

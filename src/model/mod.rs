@@ -1416,7 +1416,7 @@ mod warp_tests {
             d.add_stroke(beat, Stroke::plain([0, 0, 0, 255], 4.0, vec![[0.5, 0.5]]));
         }
         let shown = |c: &Clip, t: f64| match &c.content {
-            ClipContent::Animation(d) => d.strokes_at(c.content_at(t)).map(|s| std::sync::Arc::as_ptr(&s)),
+            ClipContent::Animation(d) => d.shown(c.content_at(t)).map(|s| std::sync::Arc::as_ptr(&s)),
             _ => unreachable!(),
         };
         let before: Vec<_> = (0..8).map(|i| shown(&clip, i as f64 * 0.5)).collect();
@@ -1426,6 +1426,15 @@ mod warp_tests {
         assert_eq!((clip.offset, clip.fade_in, clip.length), (2.0, 1.0, 8.0));
         let after: Vec<_> = (0..8).map(|i| shown(&clip, i as f64)).collect();
         assert_eq!(before, after, "the same frames, each held twice as long");
+        // A warped one keeps its frames and stretches its warp.
+        let ClipContent::Animation(d) = &mut clip.content else { unreachable!() };
+        d.enable_warp(10.0);
+        clip.stretch_to(16.0, 0.5);
+        let ClipContent::Animation(d) = &clip.content else { unreachable!() };
+        assert_eq!(d.frames.iter().map(|f| f.beat).collect::<Vec<_>>(), vec![2.0, 4.0, 8.0]);
+        assert_eq!(d.markers.iter().map(|m| (m.beat, m.source)).collect::<Vec<_>>(), vec![(0.0, 0.0), (20.0, 10.0)]);
+        let stretched: Vec<_> = (0..8).map(|i| shown(&clip, i as f64 * 2.0)).collect();
+        assert_eq!(before, stretched);
     }
 
     #[test]

@@ -619,6 +619,30 @@ pub fn warp_beat(markers: &[WarpMarker], source: f64, seconds_per_beat: f64) -> 
     b0 + (source - s0) / slope.max(1e-12)
 }
 
+/// A fresh id for a marker among `markers`.
+pub fn next_marker_id(markers: &[WarpMarker]) -> u32 {
+    markers.iter().map(|m| m.id).max().map_or(1, |m| m + 1)
+}
+
+/// Puts a marker at `beat` holding `source` there, in order; None when one is there already.
+pub fn add_warp_marker(markers: &mut Vec<WarpMarker>, beat: f64, source: f64) -> Option<u32> {
+    if markers.iter().any(|m| (m.beat - beat).abs() < 1e-6) {
+        return None;
+    }
+    let id = next_marker_id(markers);
+    let at = markers.partition_point(|m| m.beat < beat);
+    markers.insert(at, WarpMarker { id, beat, source });
+    Some(id)
+}
+
+/// Moves marker `id` to `beat`, no further than its neighbours.
+pub fn move_warp_marker(markers: &mut [WarpMarker], id: u32, beat: f64) {
+    let Some(i) = markers.iter().position(|m| m.id == id) else { return };
+    let lo = if i > 0 { markers[i - 1].beat + 1e-3 } else { f64::MIN };
+    let hi = markers.get(i + 1).map_or(f64::MAX, |m| m.beat - 1e-3);
+    markers[i].beat = beat.clamp(lo, hi.max(lo));
+}
+
 impl MediaRef {
     pub fn set_path(&mut self, path: PathBuf) {
         self.id = Some(crate::media_store::id_for(&path));
@@ -804,10 +828,6 @@ impl MediaRef {
         self.tidy();
     }
 
-    pub fn next_marker_id(&self) -> u32 {
-        self.markers.iter().map(|m| m.id).max().map_or(1, |m| m + 1)
-    }
-
     pub fn ensure_markers(&mut self, length: f64, seconds_per_beat: f64) {
         if self.markers.len() >= 2 {
             return;
@@ -822,14 +842,8 @@ impl MediaRef {
     }
 
     pub fn add_marker(&mut self, beat: f64, seconds_per_beat: f64) -> Option<u32> {
-        if self.markers.iter().any(|m| (m.beat - beat).abs() < 1e-6) {
-            return None;
-        }
         let source = self.source_at(beat, seconds_per_beat);
-        let id = self.next_marker_id();
-        let at = self.markers.partition_point(|m| m.beat < beat);
-        self.markers.insert(at, WarpMarker { id, beat, source });
-        Some(id)
+        add_warp_marker(&mut self.markers, beat, source)
     }
 
     pub fn enable_warp(&mut self, length: f64, seconds_per_beat: f64) {
@@ -863,7 +877,7 @@ impl MediaRef {
         }
         placed.push(last);
         let count = placed.len() - 2;
-        let mut next = self.next_marker_id();
+        let mut next = next_marker_id(&self.markers);
         for m in placed.iter_mut().filter(|m| m.id == 0) {
             m.id = next;
             next += 1;
@@ -898,10 +912,7 @@ impl MediaRef {
     }
 
     pub fn move_marker(&mut self, id: u32, beat: f64) {
-        let Some(i) = self.markers.iter().position(|m| m.id == id) else { return };
-        let lo = if i > 0 { self.markers[i - 1].beat + 1e-3 } else { f64::MIN };
-        let hi = self.markers.get(i + 1).map_or(f64::MAX, |m| m.beat - 1e-3);
-        self.markers[i].beat = beat.clamp(lo, hi.max(lo));
+        move_warp_marker(&mut self.markers, id, beat);
     }
 }
 
@@ -911,6 +922,60 @@ pub enum ClipContent {
     Audio(MediaRef),
     Video(MediaRef),
     Animation(super::Drawing),
+}
+
+/// Warping, alike for every clip played from a source of its own: an audio or video file, or a
+/// drawing's frames.
+impl ClipContent {
+    /// The markers of a warped clip.
+    pub fn warp_markers(&self) -> Option<&[WarpMarker]> {
+        match self {
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.warped().then_some(&m.markers[..]),
+            ClipContent::Animation(d) => d.warped().then_some(&d.markers[..]),
+            ClipContent::Midi(_) => None,
+        }
+    }
+
+    /// Puts a marker at `beat`, warping the clip first (from 0 to `end`) when it isn't yet; the
+    /// marker there when there is one already.
+    pub fn add_warp_marker(&mut self, beat: f64, end: f64, seconds_per_beat: f64) -> Option<u32> {
+        let markers = match self {
+            ClipContent::Audio(m) | ClipContent::Video(m) => {
+                m.enable_warp(end, seconds_per_beat);
+                m.add_marker(beat, seconds_per_beat);
+                &m.markers
+            }
+            ClipContent::Animation(d) => {
+                d.enable_warp(end);
+                d.add_marker(beat);
+                &d.markers
+            }
+            ClipContent::Midi(_) => return None,
+        };
+        markers.iter().find(|w| (w.beat - beat).abs() < 1e-6).map(|w| w.id)
+    }
+
+    pub fn move_warp_marker(&mut self, id: u32, beat: f64) {
+        match self {
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.move_marker(id, beat),
+            ClipContent::Animation(d) => move_warp_marker(&mut d.markers, id, beat),
+            ClipContent::Midi(_) => {}
+        }
+    }
+
+    /// Takes marker `id` away, keeping the two a warp needs.
+    pub fn remove_warp_marker(&mut self, id: u32) -> bool {
+        let markers = match self {
+            ClipContent::Audio(m) | ClipContent::Video(m) => &mut m.markers,
+            ClipContent::Animation(d) => &mut d.markers,
+            ClipContent::Midi(_) => return false,
+        };
+        let before = markers.len();
+        if before > 2 {
+            markers.retain(|w| w.id != id);
+        }
+        markers.len() < before
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1104,7 +1169,12 @@ impl Clip {
                     s.base *= k;
                 }
             }
-            // A drawing's frames come further apart or closer together.
+            // A drawing's frames come further apart or closer together, or its warp does.
+            ClipContent::Animation(d) if d.warped() => {
+                for w in &mut d.markers {
+                    w.beat *= k;
+                }
+            }
             ClipContent::Animation(d) => {
                 for f in &mut d.frames {
                     f.beat *= k;

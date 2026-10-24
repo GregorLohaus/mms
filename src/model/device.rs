@@ -348,7 +348,13 @@ pub mod poly {
     pub const KEY_TRACK: usize = 13;
     pub const VELOCITY: usize = 14;
     pub const GLIDE: usize = 15;
-    pub const OSC_BASE: usize = 16;
+    /// How much MPE pressure and timbre (CC 74) move the sound, per note.
+    pub const PRESSURE_VOLUME: usize = 16;
+    pub const PRESSURE_CUTOFF: usize = 17;
+    pub const TIMBRE_CUTOFF: usize = 18;
+    pub const TIMBRE_POSITION: usize = 19;
+    pub const TIMBRE_WARP: usize = 20;
+    pub const OSC_BASE: usize = 21;
     pub const OSC_COUNT: usize = 3;
     pub const ON: usize = 0;
     pub const MODE: usize = 1;
@@ -364,8 +370,25 @@ pub mod poly {
     pub const DETUNE: usize = 11;
     pub const ROOT: usize = 12;
     pub const LOOP: usize = 13;
-    pub const OSC_PARAMS: usize = 14;
-    pub const MODES: [&str; 3] = ["Classic", "Wavetable", "Sample"];
+    /// How a Classic or Wavetable oscillator's wave is transformed (`WARPS`), how much, and which
+    /// oscillator drives FM and Sync.
+    pub const WARP: usize = 14;
+    pub const WARP_AMOUNT: usize = 15;
+    pub const WARP_SOURCE: usize = 16;
+    /// The grains of a Granular oscillator: their length, how many start each second, how far
+    /// their start strays from the position, how fast the position moves, and their pitch's
+    /// random spread.
+    pub const GRAIN_SIZE: usize = 17;
+    pub const GRAIN_DENSITY: usize = 18;
+    pub const GRAIN_SPRAY: usize = 19;
+    pub const GRAIN_SCAN: usize = 20;
+    pub const GRAIN_JITTER: usize = 21;
+    pub const OSC_PARAMS: usize = 22;
+    pub const MODES: [&str; 4] = ["Classic", "Wavetable", "Sample", "Granular"];
+    pub const SAMPLE: usize = 2;
+    pub const GRANULAR: usize = 3;
+    pub const WARPS: [&str; 6] = ["Off", "FM", "Sync", "Fold", "Bend", "Crush"];
+    pub const SOURCES: [&str; 3] = ["Osc 1", "Osc 2", "Osc 3"];
     pub const WAVES: [&str; 6] = ["Sine", "Triangle", "Saw", "Square", "Pulse", "Noise"];
     pub const TABLES: [&str; 7] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM", "Sample"];
     /// The wavetable built from the oscillator's sample; the ones before it are built in.
@@ -378,6 +401,25 @@ pub mod poly {
 }
 
 impl Device {
+    /// Gives a Polysynth oscillator a sample and turns it on. It plays the sample as a sample,
+    /// unless it builds a wavetable from it or plays it as grains already.
+    pub fn load_oscillator_sample(&mut self, osc: usize, path: std::path::PathBuf) {
+        if self.samples.len() < poly::OSC_COUNT {
+            self.samples.resize(poly::OSC_COUNT, None);
+        }
+        let mut media = super::MediaRef::default();
+        media.set_path(path);
+        self.samples[osc] = Some(media);
+        let read = |d: &Device, field: usize| d.params.get(poly::osc(osc, field)).map_or(0, |p| p.denormalize(p.value).round() as usize);
+        let (mode, table) = (read(self, poly::MODE), read(self, poly::TABLE));
+        let keeps = (mode == 1 && table == poly::SAMPLE_TABLE) || mode == poly::GRANULAR;
+        for (field, value) in [(poly::MODE, if keeps { mode } else { poly::SAMPLE }), (poly::ON, 1)] {
+            if let Some(p) = self.params.get_mut(poly::osc(osc, field)) {
+                p.value = p.normalize(value as f32);
+            }
+        }
+    }
+
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
@@ -587,6 +629,11 @@ fn polysynth_params() -> Vec<Param> {
         Param::new("Key Track", 0.0, 100.0, 50.0, "%"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::with_curve("Glide", 0.0, 1000.0, 0.0, "ms", Curve::Square),
+        Param::new("Pressure → Volume", 0.0, 100.0, 0.0, "%"),
+        Param::new("Pressure → Cutoff", 0.0, 100.0, 50.0, "%"),
+        Param::new("Timbre → Cutoff", -100.0, 100.0, 100.0, "%"),
+        Param::new("Timbre → Position", -100.0, 100.0, 0.0, "%"),
+        Param::new("Timbre → Warp", -100.0, 100.0, 0.0, "%"),
     ];
     let defaults = [(true, 0, 2, 0.0, 80.0), (false, 0, 3, 0.0, 60.0), (false, 1, 0, -1.0, 50.0)];
     for (i, (on, mode, wave, octave, level)) in defaults.into_iter().enumerate() {
@@ -605,6 +652,14 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::new(&n("Detune"), 0.0, 100.0, 15.0, "ct"));
         params.push(Param::with_curve(&n("Root"), 24.0, 96.0, 60.0, "", Curve::Steps));
         params.push(Param::choice(&n("Loop"), &["Off", "On"], 0));
+        params.push(Param::choice(&n("Warp"), &poly::WARPS, 0));
+        params.push(Param::new(&n("Warp Amount"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::choice(&n("Warp Source"), &poly::SOURCES, (i + 1) % poly::OSC_COUNT));
+        params.push(Param::with_curve(&n("Grain Size"), 5.0, 500.0, 80.0, "ms", Curve::Square));
+        params.push(Param::with_curve(&n("Density"), 1.0, 200.0, 30.0, "/s", Curve::Square));
+        params.push(Param::new(&n("Spray"), 0.0, 100.0, 10.0, "%"));
+        params.push(Param::new(&n("Scan"), -200.0, 200.0, 0.0, "%"));
+        params.push(Param::new(&n("Jitter"), 0.0, 100.0, 0.0, "ct"));
     }
     params
 }

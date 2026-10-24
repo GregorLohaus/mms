@@ -13,6 +13,8 @@ const FRAMES: usize = 16;
 const MIPS: usize = 10;
 const UNISON: usize = 5;
 const VOICES: usize = 16;
+/// Grains sounding at once per oscillator of a voice; a new one takes the place of the oldest.
+const GRAINS: usize = 24;
 
 pub struct Table {
     frames: usize,
@@ -350,6 +352,145 @@ struct Voice {
     /// pressure, and timbre relative to centre.
     channel: u8,
     expression: [f32; 3],
+    /// Each oscillator's latest sample and whether its cycle just began again, for the
+    /// oscillators that FM or sync to it.
+    outputs: [f32; poly::OSC_COUNT],
+    wrapped: [bool; poly::OSC_COUNT],
+    grains: [Granulator; poly::OSC_COUNT],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Grain {
+    /// Where in the sample it is, in frames, and how far it moves each output sample.
+    at: f64,
+    step: f64,
+    /// Output samples played and to play.
+    age: u32,
+    length: u32,
+    left: f32,
+    right: f32,
+}
+
+/// The grains of one oscillator of a voice, and where in the sample they are taken from.
+#[derive(Clone, Copy)]
+struct Granulator {
+    grains: [Grain; GRAINS],
+    /// Where the next grain starts, as a fraction of the sample; moved by Scan.
+    scan: f64,
+    started: bool,
+    /// Output samples until the next grain.
+    wait: f32,
+    next: usize,
+}
+
+impl Default for Granulator {
+    fn default() -> Self {
+        Self { grains: [Grain::default(); GRAINS], scan: 0.0, started: false, wait: 0.0, next: 0 }
+    }
+}
+
+/// The settings a Granular oscillator plays with, read once per block.
+#[derive(Clone, Copy)]
+struct GrainSettings {
+    size: f32,
+    density: f32,
+    spray: f32,
+    scan: f32,
+    jitter: f32,
+}
+
+/// A random number from 0 to 1, moving `seed` on.
+fn random(seed: &mut u32) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed as f32 / u32::MAX as f32
+}
+
+impl Granulator {
+    /// One output sample of the grains of a sample `buffer`. `ratio` is the pitch as a playback
+    /// rate of the sample, `position` where grains come from (0 to 1), `spread` how many unison
+    /// voices to spread them over, with `detune` semitones and `width` of pan between them.
+    #[allow(clippy::too_many_arguments)]
+    fn next(&mut self, buffer: &AudioBuffer, settings: GrainSettings, ratio: f64, position: f32, spread: usize, detune: f32, sr: f32, seed: &mut u32) -> (f32, f32) {
+        let frames = buffer.left.len();
+        if frames < 2 {
+            return (0.0, 0.0);
+        }
+        if !self.started {
+            self.started = true;
+            self.scan = position as f64;
+        }
+        let seconds = frames as f64 / buffer.rate as f64;
+        self.scan = (self.scan + settings.scan as f64 / seconds / sr as f64).rem_euclid(1.0);
+        self.wait -= 1.0;
+        if self.wait <= 0.0 {
+            self.wait += sr / settings.density.max(0.1);
+            let length = (settings.size / 1000.0 * sr).max(16.0) as u32;
+            let start = (self.scan + (random(seed) as f64 * 2.0 - 1.0) * settings.spray as f64).rem_euclid(1.0);
+            let unison = if spread > 1 { (random(seed) * spread as f32) as usize % spread } else { 0 };
+            let place = if spread > 1 { unison as f32 / (spread - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
+            let cents = (random(seed) * 2.0 - 1.0) * settings.jitter + place * detune * 100.0;
+            let (left, right) = pan_gains(place * 0.7);
+            self.grains[self.next] = Grain {
+                at: start * (frames - 1) as f64,
+                step: ratio * 2f64.powf(cents as f64 / 1200.0) * buffer.rate as f64 / sr as f64,
+                age: 0,
+                length,
+                left,
+                right,
+            };
+            self.next = (self.next + 1) % GRAINS;
+        }
+        let (mut l, mut r) = (0f32, 0f32);
+        for g in self.grains.iter_mut().filter(|g| g.age < g.length) {
+            let i = g.at as usize;
+            if i + 1 >= frames {
+                g.age = g.length;
+                continue;
+            }
+            let frac = (g.at - i as f64) as f32;
+            // A raised-cosine window, so grains fade in and out without clicks.
+            let window = 0.5 - 0.5 * (TAU * g.age as f32 / g.length as f32).cos();
+            let sl = buffer.left[i] + (buffer.left[i + 1] - buffer.left[i]) * frac;
+            let sr2 = buffer.right[i] + (buffer.right[i + 1] - buffer.right[i]) * frac;
+            l += sl * window * g.left;
+            r += sr2 * window * g.right;
+            g.at += g.step;
+            g.age += 1;
+        }
+        // As many grains overlap as start in one grain's length; keep the level steady.
+        let overlap = (settings.density * settings.size / 1000.0).max(1.0);
+        let norm = 1.0 / overlap.sqrt();
+        (l * norm, r * norm)
+    }
+}
+
+/// How far MPE pressure and timbre move a note: its loudness, its cutoff, its wavetable or grain
+/// position, and its oscillators' warp.
+struct Mpe {
+    volume: f32,
+    cutoff_pressure: f32,
+    cutoff_timbre: f32,
+    position: f32,
+    warp: f32,
+}
+
+/// Folds a sample back on itself when driven past full scale: a triangle fold.
+fn fold(x: f32) -> f32 {
+    1.0 - ((x + 1.0).rem_euclid(4.0) - 2.0).abs()
+}
+
+/// Phase distortion: the first half of the cycle squeezed into less of it.
+fn phase_bend(phase: f32, amount: f32) -> f32 {
+    let knee = 0.5 - amount * 0.48;
+    if phase < knee { phase * 0.5 / knee } else { 0.5 + (phase - knee) * 0.5 / (1.0 - knee) }
+}
+
+/// Fewer levels the more `amount`: transparent at none, a handful by the top of the range.
+fn crush(x: f32, amount: f32) -> f32 {
+    let levels = 2f32.powf(16.0 * (1.0 - amount).powi(2) + 1.0);
+    (x * levels).round() / levels
 }
 
 fn expression_slot(kind: ExpressionKind) -> usize {
@@ -378,6 +519,10 @@ struct Osc {
     detune: f32,
     root: f32,
     looping: bool,
+    warp: usize,
+    warp_amount: f32,
+    source: usize,
+    grain: GrainSettings,
 }
 
 pub struct Polysynth {
@@ -410,6 +555,16 @@ fn read_osc(params: &[f32], i: usize) -> Osc {
         detune: p(poly::DETUNE, 15.0) / 100.0,
         root: p(poly::ROOT, 60.0).round(),
         looping: p(poly::LOOP, 0.0) >= 0.5,
+        warp: p(poly::WARP, 0.0).round() as usize,
+        warp_amount: p(poly::WARP_AMOUNT, 0.0) / 100.0,
+        source: (p(poly::WARP_SOURCE, ((i + 1) % poly::OSC_COUNT) as f32).round() as usize).min(poly::OSC_COUNT - 1),
+        grain: GrainSettings {
+            size: p(poly::GRAIN_SIZE, 80.0),
+            density: p(poly::GRAIN_DENSITY, 30.0),
+            spray: p(poly::GRAIN_SPRAY, 10.0) / 100.0,
+            scan: p(poly::GRAIN_SCAN, 0.0) / 100.0,
+            jitter: p(poly::GRAIN_JITTER, 0.0),
+        },
     }
 }
 
@@ -508,6 +663,13 @@ impl Instrument for Polysynth {
             (-6.9 / ms(param(params, poly::F_RELEASE, 300.0), sr)).exp(),
         );
         let glide = (-6.9 / ms(param(params, poly::GLIDE, 0.0), sr)).exp();
+        let mpe = Mpe {
+            volume: param(params, poly::PRESSURE_VOLUME, 0.0) / 100.0,
+            cutoff_pressure: param(params, poly::PRESSURE_CUTOFF, 50.0) / 100.0,
+            cutoff_timbre: param(params, poly::TIMBRE_CUTOFF, 100.0) / 100.0,
+            position: param(params, poly::TIMBRE_POSITION, 0.0) / 100.0,
+            warp: param(params, poly::TIMBRE_WARP, 0.0) / 100.0,
+        };
         let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|i| read_osc(params, i));
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
         let tables = self.tables;
@@ -531,17 +693,27 @@ impl Instrument for Polysynth {
                 let env_level = v.env.level;
                 let global = self.channels[0];
                 let bend = v.expression[0] + global[0];
-                let brightness = (v.expression[1] + global[1]) * 2.0 + (v.expression[2] + global[2]) * 4.0;
+                // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
+                let pressure = (v.expression[1] + global[1]).clamp(0.0, 1.0);
+                let timbre = (v.expression[2] + global[2]).clamp(-0.5, 0.5);
+                let brightness = pressure * mpe.cutoff_pressure * 4.0 + timbre * mpe.cutoff_timbre * 4.0;
+                let loudness = 1.0 - mpe.volume + mpe.volume * pressure;
+                let reach = timbre * mpe.position;
+                let push = timbre * mpe.warp;
                 let hz = cutoff * 2f32.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
                 let g = (PI * hz.clamp(20.0, sr * 0.45) / sr).tan();
                 let mut plans = [[(0f32, 0f32, 0f32, 0usize); UNISON]; poly::OSC_COUNT];
+                let mut centers = [0f32; poly::OSC_COUNT];
                 for (o, osc) in oscs.iter().enumerate() {
                     if !osc.on {
                         continue;
                     }
+                    centers[o] = midi_hz(v.pitch + bend + osc.transpose);
+                    // Sync raises the synced oscillator's own pitch: the classic sweep.
+                    let raise = if osc.warp == 2 { 1.0 + (osc.warp_amount + push).clamp(0.0, 1.0) * 7.0 } else { 1.0 };
                     for u in 0..osc.unison {
                         let spread = if osc.unison > 1 { u as f32 / (osc.unison - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
-                        let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune);
+                        let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune) * raise;
                         let (l, r) = pan_gains(osc.pan + spread * 0.7);
                         let level = osc.level / (osc.unison as f32).sqrt();
                         plans[o][u] = (freq, l * level, r * level, mip_for(freq, sr));
@@ -555,15 +727,16 @@ impl Instrument for Polysynth {
                         if !osc.on {
                             continue;
                         }
-                        for u in 0..osc.unison {
-                            let (freq, gl, gr, mip) = plans[o][u];
-                            match osc.mode {
-                                2 => {
-                                    let Some(Some(buffer)) = samples.get(o) else { continue };
-                                    let len = buffer.left.len();
-                                    if len < 2 {
-                                        continue;
-                                    }
+                        let position = (osc.position + reach).clamp(0.0, 1.0);
+                        match osc.mode {
+                            poly::SAMPLE => {
+                                let Some(Some(buffer)) = samples.get(o) else { continue };
+                                let len = buffer.left.len();
+                                if len < 2 {
+                                    continue;
+                                }
+                                for u in 0..osc.unison {
+                                    let (freq, gl, gr, _) = plans[o][u];
                                     let start = osc.position.clamp(0.0, 0.99) as f64 * len as f64;
                                     let pos = &mut v.positions[o][u];
                                     if *pos < start {
@@ -584,36 +757,65 @@ impl Instrument for Polysynth {
                                     l += sl * gl;
                                     r += sr2 * gr;
                                 }
-                                _ => {
+                            }
+                            poly::GRANULAR => {
+                                let Some(Some(buffer)) = samples.get(o) else { continue };
+                                let ratio = (centers[o] / midi_hz(osc.root)) as f64;
+                                let (gl, gr) = pan_gains(osc.pan);
+                                let (sl, sr2) = v.grains[o].next(buffer, osc.grain, ratio, position, osc.unison, osc.detune, sr, &mut v.noise);
+                                l += sl * gl * osc.level;
+                                r += sr2 * gr * osc.level;
+                            }
+                            _ => {
+                                let amount = (osc.warp_amount + push).clamp(0.0, 1.0);
+                                let (fm, synced) = (v.outputs[osc.source], v.wrapped[osc.source] && osc.source != o);
+                                let mut first = 0f32;
+                                let mut wrapped = false;
+                                for u in 0..osc.unison {
+                                    let (freq, gl, gr, mip) = plans[o][u];
                                     let phase = &mut v.phases[o][u];
-                                    let s = match (osc.mode, osc.wave) {
+                                    let read = match osc.warp {
+                                        1 => (*phase + fm * amount * 2.0).rem_euclid(1.0),
+                                        4 => phase_bend(*phase, amount),
+                                        _ => *phase,
+                                    };
+                                    let mut s = match (osc.mode, osc.wave) {
                                         (1, _) => match &sampled[o] {
-                                            Some(table) => table.sample(osc.position, mip, *phase),
-                                            None => tables.tables.get(osc.table).map_or(0.0, |t| t.sample(osc.position, mip, *phase)),
+                                            Some(table) => table.sample(position, mip, read),
+                                            None => tables.tables.get(osc.table).map_or(0.0, |t| t.sample(position, mip, read)),
                                         },
-                                        (_, 5) => {
-                                            v.noise ^= v.noise << 13;
-                                            v.noise ^= v.noise >> 17;
-                                            v.noise ^= v.noise << 5;
-                                            v.noise as f32 / u32::MAX as f32 * 2.0 - 1.0
-                                        }
-                                        (_, 4) => tables.tables[1].sample(osc.position, mip, *phase),
-                                        (_, w) => tables.classic[w.min(3)].sample(0.0, mip, *phase),
+                                        (_, 5) => random(&mut v.noise) * 2.0 - 1.0,
+                                        (_, 4) => tables.tables[1].sample(position, mip, read),
+                                        (_, w) => tables.classic[w.min(3)].sample(0.0, mip, read),
+                                    };
+                                    s = match osc.warp {
+                                        3 => fold(s * (1.0 + amount * 8.0)),
+                                        5 => crush(s, amount),
+                                        _ => s,
                                     };
                                     *phase += freq / sr;
                                     if *phase >= 1.0 {
                                         *phase -= phase.floor();
+                                        wrapped |= u == 0;
+                                    }
+                                    if osc.warp == 2 && synced {
+                                        *phase = 0.0;
+                                    }
+                                    if u == 0 {
+                                        first = s;
                                     }
                                     l += s * gl;
                                     r += s * gr;
                                 }
+                                v.outputs[o] = first;
+                                v.wrapped[o] = wrapped;
                             }
                         }
                     }
                     let fl = v.filters[0].run(l, g, k, mode);
                     let fr = v.filters[1].run(r, g, k, mode);
-                    out.l[j] += fl * a * gain;
-                    out.r[j] += fr * a * gain;
+                    out.l[j] += fl * a * gain * loudness;
+                    out.r[j] += fr * a * gain * loudness;
                 }
                 i += n;
             }
@@ -624,16 +826,26 @@ impl Instrument for Polysynth {
     }
 }
 
-pub fn preview(mode: usize, wave: usize, table: usize, position: f32, points: usize) -> Vec<f32> {
+/// One cycle of an oscillator's wave for its picture, with the warps that shape it on their own
+/// (Fold, Bend, Crush); FM and Sync depend on another oscillator, so the plain wave stands for them.
+pub fn preview(mode: usize, wave: usize, table: usize, position: f32, (warp, amount): (usize, f32), points: usize) -> Vec<f32> {
     let tables = tables();
     (0..points)
         .map(|i| {
-            let phase = i as f32 / points as f32;
-            match (mode, wave) {
+            let mut phase = i as f32 / points as f32;
+            if warp == 4 {
+                phase = phase_bend(phase, amount);
+            }
+            let s = match (mode, wave) {
                 (1, _) => tables.tables.get(table).map_or(0.0, |t| t.sample(position, 2, phase)),
                 (_, 5) => ((i as f32 * 12.9898).sin() * 43758.545).fract() * 2.0 - 1.0,
                 (_, 4) => tables.tables[1].sample(position, 2, phase),
                 (_, w) => tables.classic[w.min(3)].sample(0.0, 2, phase),
+            };
+            match warp {
+                3 => fold(s * (1.0 + amount * 8.0)),
+                5 => crush(s, amount),
+                _ => s,
             }
         })
         .collect()
@@ -740,5 +952,68 @@ mod tests {
         assert!(above < 1e-2, "{above}");
         assert_eq!(mip_for(20.0, 48000.0), 0);
         assert_eq!(mip_for(12000.0, 48000.0), MIPS - 1);
+    }
+
+    #[test]
+    fn warps_reshape_the_wave_and_stay_bounded() {
+        // Osc 1 a saw, warped by osc 2 (an octave up, silent) where a warp needs a source.
+        let base = [(poly::osc(0, poly::WAVE), 2.0), (poly::osc(1, poly::ON), 1.0), (poly::osc(1, poly::WAVE), 0.0), (poly::osc(1, poly::OCTAVE), 1.0), (poly::osc(1, poly::LEVEL), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)];
+        let plain = play(&values(&base), &[], 57, 0.3).0;
+        for (warp, name) in poly::WARPS.iter().enumerate().skip(1) {
+            let mut edits = base.to_vec();
+            edits.extend([(poly::osc(0, poly::WARP), warp as f32), (poly::osc(0, poly::WARP_AMOUNT), 60.0), (poly::osc(0, poly::WARP_SOURCE), 1.0)]);
+            let warped = play(&values(&edits), &[], 57, 0.3).0;
+            assert!(warped.iter().all(|x| x.is_finite() && x.abs() < 4.0), "{name} stays bounded");
+            assert!(rms(&warped) > 0.01, "{name} still sounds");
+            let change = warped.iter().zip(&plain).map(|(a, b)| (a - b).abs()).sum::<f32>() / plain.len() as f32;
+            assert!(change / rms(&plain) > 0.02, "{name} changes the wave ({change} against {})", rms(&plain));
+        }
+        let mut none = base.to_vec();
+        none.extend([(poly::osc(0, poly::WARP), 1.0), (poly::osc(0, poly::WARP_AMOUNT), 0.0)]);
+        assert_eq!(play(&values(&none), &[], 57, 0.3).0, plain, "FM at no amount leaves the wave alone");
+        assert_eq!((fold(0.5), fold(1.0), fold(1.5), fold(-2.5)), (0.5, 1.0, 0.5, 0.5), "folding past full scale turns back");
+    }
+
+    #[test]
+    fn granular_plays_grains_of_the_sample_at_the_note_pitch() {
+        let n = 96000;
+        let tone: Vec<f32> = (0..n).map(|i| (TAU * 220.0 * i as f32 / 48000.0).sin() * 0.8).collect();
+        let buffer = Some(Arc::new(AudioBuffer::new(48000, tone.clone(), tone)));
+        let grains = values(&[
+            (poly::osc(0, poly::MODE), poly::GRANULAR as f32),
+            (poly::osc(0, poly::ROOT), 57.0),
+            (poly::osc(0, poly::POSITION), 30.0),
+            (poly::osc(0, poly::GRAIN_SIZE), 120.0),
+            (poly::osc(0, poly::GRAIN_DENSITY), 20.0),
+            (poly::osc(0, poly::GRAIN_SPRAY), 0.0),
+            (poly::CUTOFF, 20000.0),
+            (poly::RESONANCE, 0.0),
+        ]);
+        let (l, r) = play(&grains, &[buffer.clone(), None, None], 69, 0.6);
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+        assert!(rms(&l) > 0.02, "grains sound: {}", rms(&l));
+        assert!((pitch_of(&l) - 440.0).abs() < 25.0, "an octave above the sample's root: {}", pitch_of(&l));
+        assert!(rms(&play(&grains, &[None, None, None], 69, 0.2).0) < 1e-6, "no sample, no grains");
+    }
+
+    #[test]
+    fn mpe_pressure_can_carry_a_notes_loudness() {
+        let params = values(&[(poly::PRESSURE_VOLUME, 100.0), (poly::CUTOFF, 20000.0)]);
+        let level = |pressure: f32| {
+            let mut synth = Polysynth::new();
+            synth.note_on(NoteOn::held(60, 0.9).on_channel(2), &params);
+            synth.expression(Expression { channel: 2, kind: ExpressionKind::Pressure, value: pressure });
+            let mut out = Vec::new();
+            for frame in 0..400u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            rms(&out)
+        };
+        assert!(level(0.0) < 1e-4, "no pressure, no sound: {}", level(0.0));
+        assert!(level(1.0) > 0.02, "full pressure, full sound: {}", level(1.0));
+        assert!((level(0.5) / level(1.0) - 0.5).abs() < 0.1, "and in between");
     }
 }

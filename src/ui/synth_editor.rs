@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Frame, Margin, Pos2, Rect, Ric
 use super::devices::param_knob_labeled;
 use super::theme;
 use crate::media_cache::MediaCache;
-use crate::model::{MediaRef, ParamTarget, Project, Track, Uid, poly};
+use crate::model::{ParamTarget, Project, Track, Uid, poly};
 use crate::session::{FileDrag, Session};
 
 const OSC_W: f32 = 300.0;
@@ -59,9 +59,10 @@ fn line(painter: &egui::Painter, rect: Rect, values: &[f32], stroke: Stroke) {
     painter.add(Shape::line(points, stroke));
 }
 
-fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, table: usize, position: f32, color: Color32) {
+#[allow(clippy::too_many_arguments)]
+fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, table: usize, position: f32, warp: (usize, f32), color: Color32) {
     painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::grid_beat()));
-    line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, 160), Stroke::new(1.8_f32, color));
+    line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, warp, 160), Stroke::new(1.8_f32, color));
 }
 
 fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
@@ -150,23 +151,8 @@ pub(super) fn row_panel(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce
 }
 
 fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf) {
-    let Some(d) = track.devices.iter_mut().find(|d| d.id == device) else { return };
-    if d.samples.len() < poly::OSC_COUNT {
-        d.samples.resize(poly::OSC_COUNT, None);
-    }
-    let mut media = MediaRef::default();
-    media.set_path(path);
-    d.samples[osc] = Some(media);
-    let mode = poly::osc(osc, poly::MODE);
-    let from_sample = d.params.get(poly::osc(osc, poly::TABLE)).is_some_and(|p| p.denormalize(p.value).round() as usize == poly::SAMPLE_TABLE);
-    let wavetable = d.params.get(mode).is_some_and(|p| p.denormalize(p.value).round() == 1.0);
-    if let Some(p) = d.params.get_mut(mode)
-        && !(wavetable && from_sample)
-    {
-        p.value = p.normalize(2.0);
-    }
-    if let Some(p) = d.params.get_mut(poly::osc(osc, poly::ON)) {
-        p.value = 1.0;
+    if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
+        d.load_oscillator_sample(osc, path);
     }
 }
 
@@ -179,9 +165,8 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         ui.horizontal(|ui| {
             toggle(ui, track, device, poly::osc(osc, poly::ON), "I", color);
             ui.label(RichText::new(format!("OSC {}", osc + 1)).strong().size(12.0).color(theme::text()));
-            ui.add_space(ui.available_width() - 178.0);
-            choice(ui, track, device, poly::osc(osc, poly::MODE), &poly::MODES, color);
         });
+        choice(ui, track, device, poly::osc(osc, poly::MODE), &poly::MODES, color);
         let on = v(track, poly::ON) >= 0.5;
         let mode = v(track, poly::MODE).round() as usize;
         let height = if mode == 1 { TABLE_H } else { PREVIEW_H };
@@ -193,7 +178,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
         let from_sample = v(track, poly::TABLE).round() as usize == poly::SAMPLE_TABLE;
         match mode {
-            2 => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade),
+            poly::SAMPLE | poly::GRANULAR => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade),
             1 => {
                 let frames = match buffer.as_ref().filter(|_| from_sample) {
                     Some(b) => {
@@ -208,7 +193,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
                     super::wavetable::paint(&painter, rect.shrink(2.0), frames, v(track, poly::POSITION) / 100.0, shade);
                 }
             }
-            _ => wave_preview(&painter, rect, mode, v(track, poly::WAVE).round() as usize, v(track, poly::TABLE).round() as usize, v(track, poly::POSITION) / 100.0, shade),
+            _ => wave_preview(&painter, rect, mode, v(track, poly::WAVE).round() as usize, v(track, poly::TABLE).round() as usize, v(track, poly::POSITION) / 100.0, (v(track, poly::WARP).round() as usize, v(track, poly::WARP_AMOUNT) / 100.0), shade),
         }
         ui.add_space(4.0);
         match mode {
@@ -248,8 +233,8 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let position = match mode {
             0 if wave == 4 => Some("Width"),
             0 => None,
-            1 => Some("Position"),
-            _ => Some("Start"),
+            poly::SAMPLE => Some("Start"),
+            _ => Some("Position"),
         };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
@@ -259,11 +244,38 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
             for (field, label) in [(poly::OCTAVE, "Octave"), (poly::SEMI, "Semi"), (poly::FINE, "Fine"), (poly::LEVEL, "Level"), (poly::PAN, "Pan"), (poly::UNISON, "Unison"), (poly::DETUNE, "Detune")] {
                 knob(ui, track, device, poly::osc(osc, field), label, color, session);
             }
-            if mode == 2 {
+            if mode == poly::SAMPLE || mode == poly::GRANULAR {
                 knob(ui, track, device, poly::osc(osc, poly::ROOT), "Root", color, session);
             }
         });
-        if mode == 2 {
+        if mode == poly::GRANULAR {
+            ui.label(RichText::new("GRAINS").size(10.0).color(theme::text_dim()));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                for (field, label) in [(poly::GRAIN_SIZE, "Size"), (poly::GRAIN_DENSITY, "Density"), (poly::GRAIN_SPRAY, "Spray"), (poly::GRAIN_SCAN, "Scan"), (poly::GRAIN_JITTER, "Jitter")] {
+                    knob(ui, track, device, poly::osc(osc, field), label, color, session);
+                }
+            });
+        }
+        if mode < poly::SAMPLE {
+            // Warps reshape a Classic or Wavetable wave; FM and Sync take another oscillator.
+            ui.label(RichText::new("WARP").size(10.0).color(theme::text_dim()));
+            choice(ui, track, device, poly::osc(osc, poly::WARP), &poly::WARPS, color);
+            let warp = v(track, poly::WARP).round() as usize;
+            if warp > 0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                    knob(ui, track, device, poly::osc(osc, poly::WARP_AMOUNT), "Amount", color, session);
+                    if warp == 1 || warp == 2 {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(if warp == 1 { "Modulated by" } else { "Synced to" }).size(10.0).color(theme::text_dim()));
+                            choice(ui, track, device, poly::osc(osc, poly::WARP_SOURCE), &poly::SOURCES, color);
+                        });
+                    }
+                });
+            }
+        }
+        if mode == poly::SAMPLE {
             ui.horizontal(|ui| {
                 toggle(ui, track, device, poly::osc(osc, poly::LOOP), "⟲", color);
                 ui.label(RichText::new("Loop").size(10.5).color(theme::text_dim()));
@@ -339,6 +351,21 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                     knob(ui, track, device, i, label, out, session);
                 }
             });
+            ui.label(RichText::new("MPE").strong().size(12.0).color(theme::text()))
+                .on_hover_text("How much each note's pressure and timbre (CC 74) move it, from an MPE controller or the note editor's expression lanes");
+            for (source, knobs) in [
+                ("Pressure", &[(poly::PRESSURE_VOLUME, "Volume"), (poly::PRESSURE_CUTOFF, "Cutoff")][..]),
+                ("Timbre", &[(poly::TIMBRE_CUTOFF, "Cutoff"), (poly::TIMBRE_POSITION, "Position"), (poly::TIMBRE_WARP, "Warp")][..]),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                    // As tall as a knob's dial, so the name sits level with it.
+                    ui.add_sized(vec2(58.0, 46.0), egui::Label::new(RichText::new(source).size(10.5).color(theme::text_dim())));
+                    for (i, label) in knobs {
+                        knob(ui, track, device, *i, label, out, session);
+                    }
+                });
+            }
             ui.label(RichText::new("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.").size(10.5).color(theme::text_dim()));
         });
     });

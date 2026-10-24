@@ -1017,17 +1017,10 @@ impl App {
                 let osc: usize = arg(args, 2, "oscillator")?;
                 let path = PathBuf::from(args.get(3).ok_or("missing path")?);
                 let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
-                let slot = device.samples.get_mut(osc).ok_or("oscillator is 0, 1 or 2")?;
-                let mut media = crate::model::MediaRef::default();
-                media.set_path(path);
-                *slot = Some(media);
-                let mode = crate::model::poly::osc(osc, crate::model::poly::MODE);
-                let table = &device.params[crate::model::poly::osc(osc, crate::model::poly::TABLE)];
-                let wavetable = device.params[mode].denormalize(device.params[mode].value).round() == 1.0 && table.denormalize(table.value).round() as usize == crate::model::poly::SAMPLE_TABLE;
-                for (param, v) in [(mode, if wavetable { 1.0 } else { 2.0 }), (crate::model::poly::osc(osc, crate::model::poly::ON), 1.0)] {
-                    let p = &mut device.params[param];
-                    p.value = p.normalize(v);
+                if osc >= crate::model::poly::OSC_COUNT {
+                    return Err("oscillator is 0, 1 or 2".into());
                 }
+                device.load_oscillator_sample(osc, path);
                 ok("")
             }
             "probes-offline" => {

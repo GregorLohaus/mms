@@ -1,11 +1,11 @@
-use eframe::egui::{self, Rect, RichText, Sense, Stroke, Ui, pos2};
+use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use super::arranger::Arranger;
 use super::automation::lane_editor;
 use super::axis;
 use super::clip_editor::{self, ClipEditor};
 use super::layout::View;
-use super::{devices, hints, theme};
+use super::{devices, hints, theme, widgets};
 use crate::model::{ClipKind, ParamTarget, Project};
 use crate::plugin::PluginHost;
 use crate::media_cache::MediaCache;
@@ -140,35 +140,64 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
     let ruler = Rect::from_min_max(pos2(list.right(), full.top()), pos2(full.right(), full.top() + 20.0));
     let editor = Rect::from_min_max(pos2(list.right(), ruler.bottom()), full.max);
 
-    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)));
+    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list));
     list_ui.set_clip_rect(list);
     let selected_lane = match session.selection.lane {
         Some((t, l)) if t == track_id && l < track.automation.len() => Some(l),
         _ => None,
     };
+    let shown = selected_lane.or(if track.automation.is_empty() { None } else { Some(0) });
     let mut select = None;
     let mut add = None;
-    egui::ScrollArea::vertical().id_salt("lanes").show(&mut list_ui, |ui| {
+    widgets::form(&mut list_ui, |form| {
+        form.line(|ui| {
+            let title = RichText::new(format!("LANES · {}", track.automation.len())).size(10.5).color(theme::text_dim());
+            widgets::line_with_buttons(ui, title, |ui| {
+                let response = widgets::segment(ui, false, "+ Lane").on_hover_text("Automate another parameter");
+                egui::Popup::menu(&response).id(response.id.with("lanes")).show(|ui| {
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
+                        for d in &track.devices {
+                            for p in 0..d.params.len() {
+                                targets.push(ParamTarget::Device { device: d.id, param: p });
+                            }
+                        }
+                        for target in targets {
+                            if track.lane_index(target).is_none() && widgets::menu_item(ui, track.param_label(target)).clicked() {
+                                add = Some(target);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
+        });
+    });
+    list_ui.add_space(-1.0);
+    egui::ScrollArea::vertical().id_salt("lanes").auto_shrink([false, false]).show(&mut list_ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
         for (i, lane) in track.automation.iter().enumerate() {
-            let label = format!("{}  ({} pts)", track.param_label(lane.target), lane.points.len());
-            if ui.selectable_label(selected_lane == Some(i), label).clicked() {
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click());
+            let painter = ui.painter_at(rect);
+            let selected = shown == Some(i);
+            if selected {
+                painter.rect_filled(rect, 0.0, theme::selection());
+                painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, theme::accent());
+            } else if response.hovered() {
+                painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+            }
+            painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+            let count = format!("{} pts", lane.points.len());
+            let count_w = 44.0;
+            let color = if selected || response.hovered() { theme::text() } else { theme::text_dim() };
+            painter
+                .with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - count_w, rect.bottom())))
+                .text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, track.param_label(lane.target), FontId::proportional(12.0), color);
+            painter.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, count, FontId::proportional(10.0), theme::text_dim());
+            if response.clicked() {
                 select = Some(i);
             }
         }
-        ui.menu_button("+ Lane", |ui| {
-            let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
-            for d in &track.devices {
-                for p in 0..d.params.len() {
-                    targets.push(ParamTarget::Device { device: d.id, param: p });
-                }
-            }
-            for target in targets {
-                if track.lane_index(target).is_none() && crate::ui::widgets::menu_item(ui, track.param_label(target)).clicked() {
-                    add = Some(target);
-                    ui.close();
-                }
-            }
-        });
     });
     if let Some(target) = add {
         let lane = track.ensure_lane(target);
@@ -177,7 +206,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
     } else if let Some(i) = select {
         session.open_lane(track_id, i);
     }
-    let selected_lane = selected_lane.or(select).or(if track.automation.is_empty() { None } else { Some(0) });
+    let selected_lane = select.or(shown);
 
     let mut view = arranger.axis;
     view.left = editor.left();

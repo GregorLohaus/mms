@@ -656,12 +656,6 @@ impl App {
     }
 
     fn sync_preview(&mut self) {
-        if self.session.transport.playing
-            && let Some(preview) = &mut self.session.preview_file
-            && preview.playing()
-        {
-            self.session.preview_command = Some(preview.pause());
-        }
         match self.session.preview_command.take() {
             Some(crate::session::PreviewCommand::Play(path, at)) => {
                 let has_audio = self.video.info_blocking(&path).is_some_and(|i| i.has_audio);
@@ -1148,7 +1142,7 @@ impl eframe::App for App {
                         session.preview_command = Some(crate::session::PreviewCommand::Stop);
                     }
                     let mut preview = crate::session::FilePreview::new(path);
-                    if crate::config::settings().preview_autoplay && !session.transport.playing {
+                    if crate::config::settings().preview_autoplay {
                         session.preview_command = Some(preview.play());
                     }
                     session.preview_file = Some(preview);

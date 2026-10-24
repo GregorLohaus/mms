@@ -3,7 +3,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
-use super::theme;
+use super::{theme, widgets};
 use crate::compositor::{self, look};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::{Flow, MediaCache, Peaks};
@@ -406,17 +406,21 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let path = preview.path.clone();
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let mut close = false;
-    ui.horizontal(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(&name).strong().color(theme::text())).truncate())
-            .on_hover_text(path.display().to_string());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Timeline").on_hover_text("Back to the timeline preview").clicked() {
-                close = true;
-            }
+    widgets::form(ui, |form| {
+        form.line(|ui| {
+            let (response, _) = widgets::line_with_buttons(ui, egui::RichText::new(&name).strong().color(theme::text()), |ui| {
+                if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
+                    close = true;
+                }
+            });
+            response.on_hover_text(path.display().to_string());
         });
     });
+    ui.add_space(-1.0);
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    // Leaves room under the picture for the row of controls.
+    let height = (width * 9.0 / 16.0).min(ui.available_height() - theme::ROW_H + 1.0).max(40.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let canvas = canvas(rect);
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
@@ -461,36 +465,44 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
         }
     }
     painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let label = if preview.playing() { "⏸" } else { "▶" };
-        if ui.button(label).clicked() {
-            command = Some(if preview.playing() {
-                preview.pause()
-            } else {
-                if duration > 0.0 && now >= duration - 0.01 {
-                    preview.position = 0.0;
-                }
-                preview.play()
-            });
-        }
-        ui.label(egui::RichText::new(format!("{} / {}", format(now), format(duration))).monospace().size(11.0).color(theme::text_dim()));
-    });
-    let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::click_and_drag());
-    let painter = ui.painter_at(bar);
-    painter.rect_filled(bar, 0.0, theme::panel_dark());
-    if duration > 0.0 {
-        let frac = (now / duration).clamp(0.0, 1.0) as f32;
-        painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, theme::accent().gamma_multiply(0.6));
-        if (response.clicked() || response.dragged())
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * duration;
-            if let Some(c) = preview.seek(t) {
-                command = Some(c);
+    ui.add_space(-1.0);
+    widgets::form(ui, |form| {
+        form.line(|ui| {
+            let label = if preview.playing() { "⏸" } else { "▶" };
+            if widgets::column_segment(ui, preview.playing(), label, 36.0).on_hover_text(if preview.playing() { "Pause" } else { "Play" }).clicked() {
+                command = Some(if preview.playing() {
+                    preview.pause()
+                } else {
+                    if duration > 0.0 && now >= duration - 0.01 {
+                        preview.position = 0.0;
+                    }
+                    preview.play()
+                });
             }
-        }
-    }
+            // The time, in a cell of its own.
+            let time = ui.painter().layout_no_wrap(format!("{} / {}", format(now), format(duration)), FontId::monospace(11.0), theme::text_dim());
+            let (cell, _) = ui.allocate_exact_size(vec2(time.size().x + 20.0, theme::ROW_H), Sense::hover());
+            ui.painter().galley(cell.center() - time.size() / 2.0, time, theme::text_dim());
+            ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+            // The rest of the row is the position, to click or drag.
+            let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
+            if duration > 0.0 {
+                let frac = (now / duration).clamp(0.0, 1.0) as f32;
+                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 0.0, theme::accent().gamma_multiply(0.35));
+                if (response.clicked() || response.dragged())
+                    && let Some(p) = response.interact_pointer_pos()
+                {
+                    let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * duration;
+                    if let Some(c) = preview.seek(t) {
+                        command = Some(c);
+                    }
+                }
+                if response.hovered() || response.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        });
+    });
     if preview.playing() {
         ui.ctx().request_repaint();
     }

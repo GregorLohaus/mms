@@ -1,7 +1,7 @@
 //! GPU video compositor shared by the preview and the export, so both always show the same picture.
 //!
-//! The scene is plain data: layers with a full 3D transform, a grade and an opacity, seen through a
-//! perspective camera. wgpu picks the platform API (Metal, Vulkan, DX12, GL) at runtime, so nothing
+//! The scene is plain data: layers, each a picture with the built-in effects of its track's
+//! device chain in their order and an opacity, seen through a perspective camera. wgpu picks the platform API (Metal, Vulkan, DX12, GL) at runtime, so nothing
 //! here is platform specific. The preview renders on egui's device into a texture egui draws; the
 //! export renders on its own headless device and reads the frames back for the encoder.
 
@@ -35,19 +35,18 @@ impl Default for Transform {
     }
 }
 
-/// The Color and Blur devices. Blur is a radius in pixels of a 1080-line image.
+/// The Color device.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grade {
     pub brightness: f32,
     pub contrast: f32,
     pub saturation: f32,
     pub hue: f32,
-    pub blur: f32,
 }
 
 impl Default for Grade {
     fn default() -> Self {
-        Self { brightness: 0.0, contrast: 0.0, saturation: 1.0, hue: 0.0, blur: 0.0 }
+        Self { brightness: 0.0, contrast: 0.0, saturation: 1.0, hue: 0.0 }
     }
 }
 
@@ -55,10 +54,21 @@ impl Grade {
     pub fn graded(&self) -> bool {
         self.brightness.abs() > 1e-3 || self.contrast.abs() > 1e-3 || (self.saturation - 1.0).abs() > 1e-3 || self.hue.abs() > 0.05
     }
+}
 
-    fn blur_radius(&self, height: u32) -> u32 {
-        if self.blur <= 0.05 { 0 } else { (self.blur * height as f32 / 1080.0).round() as u32 }
-    }
+/// One built-in video effect, as a track's device chain has it at a moment. Blur is a radius in
+/// pixels of a 1080-line picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    Transform(Transform),
+    Grade(Grade),
+    Blur(f32),
+    Key(Key),
+}
+
+/// A blur radius in pixels of a picture `height` lines high.
+fn blur_radius(blur: f32, height: u32) -> u32 {
+    if blur <= 0.05 { 0 } else { (blur * height as f32 / 1080.0).round() as u32 }
 }
 
 /// The Chroma Key device: a screen colour taken out of a layer's picture. Colours are 0..1 in
@@ -125,10 +135,17 @@ pub struct Layer {
     pub blend: Option<(Image, f32)>,
     /// Width over height of the picture; the layer is fitted inside the canvas with this aspect.
     pub aspect: f32,
-    pub transform: Transform,
-    pub grade: Grade,
-    pub key: Option<Key>,
+    /// In the order the track's devices have them. Transforms in a row nest, each moving the
+    /// last; an effect after a Transform works on the moved picture, drawn into a frame of its own.
+    pub effects: Vec<Effect>,
     pub opacity: f32,
+}
+
+impl Layer {
+    /// Where its Transforms put it, for drawing over it.
+    pub fn transforms(&self) -> Vec<Transform> {
+        self.effects.iter().filter_map(|e| if let Effect::Transform(t) = e { Some(*t) } else { None }).collect()
+    }
 }
 
 /// Layers are drawn back to front in the order given.
@@ -179,21 +196,25 @@ fn perspective(fx: f32, fy: f32, near: f32, far: f32) -> Mat4 {
     [[fx, 0.0, 0.0, 0.0], [0.0, fy, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]]
 }
 
-/// Maps the unit quad (-1..1) of a layer to clip space. With the camera at rest and a layer at z = 0
-/// without tilt, this is the flat fit-scale-offset-roll placement the 2D compositor always used.
-fn layer_matrix(size: [u32; 2], camera: &Camera, aspect: f32, t: &Transform) -> Mat4 {
+/// Maps the unit quad (-1..1) of a layer to clip space, fitted to the canvas and then moved by
+/// each transform in turn. With the camera at rest and one layer at z = 0 without tilt, this is
+/// the flat fit-scale-offset-roll placement the 2D compositor always used.
+fn layer_matrix(size: [u32; 2], camera: &Camera, aspect: f32, transforms: &[Transform]) -> Mat4 {
     let (w, h) = (size[0] as f32, size[1] as f32);
     let (half_w, half_h) = if aspect >= w / h { (w / 2.0, w / 2.0 / aspect) } else { (h / 2.0 * aspect, h / 2.0) };
     let unit = [w / 2.0, h / 2.0, w / 2.0];
-    let model = [
-        translate(t.position[0] * unit[0], t.position[1] * unit[1], t.position[2] * unit[2]),
-        rotate_x(t.rotation[0]),
-        rotate_y(t.rotation[1]),
-        rotate_z(-t.rotation[2]),
-        scale(half_w * t.scale, half_h * t.scale),
-    ]
-    .iter()
-    .fold(translate(0.0, 0.0, 0.0), |m, x| mul(&m, x));
+    let model = transforms.iter().rev().fold(translate(0.0, 0.0, 0.0), |m, t| {
+        [
+            translate(t.position[0] * unit[0], t.position[1] * unit[1], t.position[2] * unit[2]),
+            rotate_x(t.rotation[0]),
+            rotate_y(t.rotation[1]),
+            rotate_z(-t.rotation[2]),
+            scale(t.scale, t.scale),
+        ]
+        .iter()
+        .fold(m, |m, x| mul(&m, x))
+    });
+    let model = mul(&model, &scale(half_w, half_h));
     let distance = DISTANCE * h;
     let view = [
         rotate_z(camera.rotation[2]),
@@ -210,8 +231,8 @@ fn layer_matrix(size: [u32; 2], camera: &Camera, aspect: f32, t: &Transform) -> 
 
 /// Where a layer's corners (top-left, top-right, bottom-right, bottom-left) land on the canvas in
 /// pixels, for drawing overlays; None when part of it is behind the camera.
-pub fn corners(size: [u32; 2], camera: &Camera, aspect: f32, transform: &Transform) -> Option<[[f32; 2]; 4]> {
-    let m = layer_matrix(size, camera, aspect, transform);
+pub fn corners(size: [u32; 2], camera: &Camera, aspect: f32, transforms: &[Transform]) -> Option<[[f32; 2]; 4]> {
+    let m = layer_matrix(size, camera, aspect, transforms);
     let mut out = [[0.0; 2]; 4];
     for (i, (x, y)) in [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].into_iter().enumerate() {
         let clip: Vec<f32> = (0..4).map(|r| m[0][r] * x + m[1][r] * y + m[3][r]).collect();
@@ -227,22 +248,44 @@ fn bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
-/// `premultiplied`: the layer's image is a keyed one, its colours multiplied by its alpha.
-fn layer_uniform(scene: &Scene, layer: &Layer, premultiplied: bool) -> Vec<u8> {
-    let m = layer_matrix(scene.size, &scene.camera, layer.aspect, &layer.transform);
-    let g = &layer.grade;
+/// Placing a picture: `mix` toward its second image, `premultiplied` when an effect made it.
+fn layer_uniform(size: [u32; 2], camera: &Camera, picture: &Picture, transforms: &[Transform], opacity: f32) -> Vec<u8> {
+    let m = layer_matrix(size, camera, picture.aspect, transforms);
+    let mut values: Vec<f32> = m.iter().flatten().copied().collect();
+    values.extend([picture.mix, if picture.premultiplied { 1.0 } else { 0.0 }, opacity.clamp(0.0, 1.0), 0.0]);
+    bytes(&values)
+}
+
+fn grade_uniform(g: &Grade, picture: &Picture) -> Vec<f32> {
     let (s, c) = g.hue.to_radians().sin_cos();
     let hue = [
         [0.213 + 0.787 * c - 0.213 * s, 0.715 - 0.715 * c - 0.715 * s, 0.072 - 0.072 * c + 0.928 * s, 0.0],
         [0.213 - 0.213 * c + 0.143 * s, 0.715 + 0.285 * c + 0.140 * s, 0.072 - 0.072 * c - 0.283 * s, 0.0],
         [0.213 - 0.213 * c - 0.787 * s, 0.715 - 0.715 * c + 0.715 * s, 0.072 + 0.928 * c + 0.072 * s, 0.0],
     ];
-    let mix = layer.blend.as_ref().map_or(0.0, |b| b.1.clamp(0.0, 1.0));
-    let mut values: Vec<f32> = m.iter().flatten().copied().collect();
-    values.extend(hue.iter().flatten());
-    values.extend([g.saturation.max(0.0), 1.0 + g.contrast.clamp(-1.0, 1.0), g.brightness.clamp(-1.0, 1.0), layer.opacity.clamp(0.0, 1.0)]);
-    values.extend([mix, if g.hue.abs() > 0.05 { 1.0 } else { 0.0 }, if g.graded() { 1.0 } else { 0.0 }, if premultiplied { 1.0 } else { 0.0 }]);
-    bytes(&values)
+    let mut values: Vec<f32> = hue.iter().flatten().copied().collect();
+    values.extend([g.saturation.max(0.0), 1.0 + g.contrast.clamp(-1.0, 1.0), g.brightness.clamp(-1.0, 1.0), if picture.premultiplied { 1.0 } else { 0.0 }]);
+    values.extend([picture.mix, if g.hue.abs() > 0.05 { 1.0 } else { 0.0 }, 0.0, 0.0]);
+    values
+}
+
+/// A layer's picture on its way through its effects: its image (cross-fading to a second one at
+/// first), its size and aspect, and whether an effect has premultiplied it.
+#[derive(Clone)]
+struct Picture {
+    a: wgpu::TextureView,
+    b: wgpu::TextureView,
+    mix: f32,
+    size: [u32; 2],
+    aspect: f32,
+    premultiplied: bool,
+}
+
+impl Picture {
+    /// What an effect made: one premultiplied image.
+    fn made(&self, view: wgpu::TextureView) -> Self {
+        Self { a: view.clone(), b: view, mix: 0.0, premultiplied: true, ..self.clone() }
+    }
 }
 
 /// A wgpu device and queue: egui's own in the app, or a headless one for exports and tests.
@@ -290,6 +333,9 @@ struct Target {
 pub struct Compositor {
     gpu: Gpu,
     layer_pipeline: wgpu::RenderPipeline,
+    /// Draws a moved layer into a clear frame of its own, keeping its alpha.
+    raster_pipeline: wgpu::RenderPipeline,
+    grade_pipeline: wgpu::RenderPipeline,
     layer_layout: wgpu::BindGroupLayout,
     blur_pipeline: wgpu::RenderPipeline,
     blur_layout: wgpu::BindGroupLayout,
@@ -351,8 +397,11 @@ impl Compositor {
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
         let layer_pipeline = pipeline("layer", &layer_layout, "vs_layer", "fs_layer", wgpu::PrimitiveTopology::TriangleStrip, Some(over));
+        let premultiplied = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        let raster_pipeline = pipeline("raster", &layer_layout, "vs_layer", "fs_layer", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }));
         let blur_pipeline = pipeline("blur", &blur_layout, "vs_full", "fs_blur", wgpu::PrimitiveTopology::TriangleList, None);
         let key_pipeline = pipeline("key", &blur_layout, "vs_full", "fs_key", wgpu::PrimitiveTopology::TriangleList, None);
+        let grade_pipeline = pipeline("grade", &blur_layout, "vs_full", "fs_grade", wgpu::PrimitiveTopology::TriangleList, None);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("layer"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -361,7 +410,7 @@ impl Compositor {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { gpu, layer_pipeline, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
+        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages, view_formats: &[wgpu::TextureFormat]) -> (wgpu::Texture, wgpu::TextureView) {
@@ -433,28 +482,103 @@ impl Compositor {
         [self.texture(size, usage, &[]).1, self.texture(size, usage, &[]).1]
     }
 
-    /// Box-blurs a layer's (cross-faded) image twice in each direction, returning the result.
-    fn blur(&self, encoder: &mut wgpu::CommandEncoder, a: &wgpu::TextureView, b: &wgpu::TextureView, mix: f32, size: [u32; 2], radius: u32) -> wgpu::TextureView {
-        let scratch = self.scratch(size);
+    /// Box-blurs a picture twice in each direction. It stays premultiplied or not as it was.
+    fn blur(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, radius: u32) -> Picture {
+        let scratch = self.scratch(picture.size);
         let passes = [((1.0, 0.0), 0usize), ((0.0, 1.0), 1), ((1.0, 0.0), 0), ((0.0, 1.0), 1)];
         for (k, ((dx, dy), out)) in passes.into_iter().enumerate() {
-            let (source_a, source_b, m) = if k == 0 { (a, b, mix) } else { (&scratch[1 - out], &scratch[1 - out], 0.0) };
+            let (source_a, source_b, m) = if k == 0 { (&picture.a, &picture.b, picture.mix) } else { (&scratch[1 - out], &scratch[1 - out], 0.0) };
             self.pass(encoder, &self.blur_pipeline, &[dx, dy, radius as f32, m], source_a, source_b, &scratch[out]);
         }
-        scratch[1].clone()
+        Picture { premultiplied: picture.premultiplied, ..picture.made(scratch[1].clone()) }
+    }
+
+    fn grade(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, grade: &Grade) -> Picture {
+        let out = self.scratch(picture.size)[0].clone();
+        self.pass(encoder, &self.grade_pipeline, &grade_uniform(grade, picture), &picture.a, &picture.b, &out);
+        picture.made(out)
+    }
+
+    /// Draws a picture moved by `transforms` into a clear frame the size of `size`, which it
+    /// then fills, unmoved.
+    fn raster(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, transforms: &[Transform], size: [u32; 2], camera: &Camera) -> Picture {
+        let out = self.scratch(size)[0].clone();
+        self.draw(encoder, &self.raster_pipeline, &[(picture, transforms, 1.0)], size, camera, &out, wgpu::Color::TRANSPARENT);
+        Picture { size, aspect: size[0] as f32 / size[1].max(1) as f32, ..picture.made(out) }
+    }
+
+    /// Draws pictures, each moved and faded, into `out` over `clear` in a `size` frame.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, layers: &[(&Picture, &[Transform], f32)], size: [u32; 2], camera: &Camera, out: &wgpu::TextureView, clear: wgpu::Color) {
+        let groups: Vec<wgpu::BindGroup> = layers
+            .iter()
+            .map(|(picture, transforms, opacity)| {
+                let uniform = self.uniform(&layer_uniform(size, camera, picture, transforms, *opacity));
+                self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.layer_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&picture.a) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&picture.b) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                })
+            })
+            .collect();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("layers"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: out, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(pipeline);
+        for group in &groups {
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..4, 0..1);
+        }
+    }
+
+    /// Runs a picture through its effects in order, drawing it into a frame of its own where an
+    /// effect follows a move. Gives the picture and the moves still to make when it is placed.
+    fn apply(&self, encoder: &mut wgpu::CommandEncoder, mut picture: Picture, effects: &[Effect], size: [u32; 2], camera: &Camera) -> (Picture, Vec<Transform>) {
+        let mut moves = Vec::new();
+        for effect in effects {
+            if let Effect::Transform(t) = effect {
+                moves.push(*t);
+                continue;
+            }
+            if !moves.is_empty() {
+                picture = self.raster(encoder, &picture, &moves, size, camera);
+                moves.clear();
+            }
+            picture = match effect {
+                Effect::Grade(grade) if grade.graded() => self.grade(encoder, &picture, grade),
+                Effect::Blur(blur) => match blur_radius(*blur, picture.size[1]) {
+                    0 => picture,
+                    radius => self.blur(encoder, &picture, radius),
+                },
+                Effect::Key(key) => self.key(encoder, &picture, key),
+                _ => picture,
+            };
+        }
+        (picture, moves)
     }
 
     /// Keys a layer's (cross-faded) image: pulls the matte, chokes or spreads it and softens it,
     /// each a pass of its own, then takes the screen out of the colours. The result is premultiplied.
-    fn key(&self, encoder: &mut wgpu::CommandEncoder, a: &wgpu::TextureView, b: &wgpu::TextureView, mix: f32, size: [u32; 2], key: &Key) -> wgpu::TextureView {
-        let scratch = self.scratch(size);
-        let scale = size[1] as f32 / 1080.0;
+    fn key(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, key: &Key) -> Picture {
+        let scratch = self.scratch(picture.size);
+        let scale = picture.size[1] as f32 / 1080.0;
+        let (a, b, mix) = (&picture.a, &picture.b, picture.mix);
+        let premultiplied = if picture.premultiplied { 1.0 } else { 0.0 };
         let shrink = (key.shrink * scale).round();
         let soften = (key.soften * scale).round();
         let [r, g, bl] = key.color;
         let [left, right, top, bottom] = key.crop;
         let params = |stage: f32, dx: f32, dy: f32, radius: f32| {
-            [stage, dx, dy, radius, r, g, bl, key.strength, key.balance, key.clip_black, key.clip_white, key.despill, left, right, top, bottom, if key.matte { 1.0 } else { 0.0 }, mix, 0.0, 0.0]
+            [stage, dx, dy, radius, r, g, bl, key.strength, key.balance, key.clip_black, key.clip_white, key.despill, left, right, top, bottom, if key.matte { 1.0 } else { 0.0 }, mix, premultiplied, 0.0]
         };
         // Each pass reads the last one's output: the matte in alpha, the picture as it was in colour.
         let mut at = 0usize;
@@ -474,7 +598,7 @@ impl Compositor {
             }
         }
         step(3.0, 0.0, 0.0, 0.0, &mut at);
-        scratch[at].clone()
+        picture.made(scratch[at].clone())
     }
 
     /// Renders the scene into the output texture and returns it.
@@ -497,69 +621,73 @@ impl Compositor {
         self.textures.retain(|slot, _| used.contains(slot));
 
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("compose") });
-        let mut groups = Vec::new();
-        for layer in &layers {
-            let a = &self.textures[&layer.image.slot].view;
-            let (b, mix) = match &layer.blend {
-                Some((image, mix)) => (&self.textures[&image.slot].view, *mix),
-                None => (a, 0.0),
-            };
-            let keyed = layer.key.as_ref().map(|key| self.key(&mut encoder, a, b, mix, layer.image.size, key));
-            let (a, b, mix) = match &keyed {
-                Some(view) => (view, view, 0.0),
-                None => (a, b, mix),
-            };
-            let radius = layer.grade.blur_radius(layer.image.size[1]);
-            let blurred = (radius > 0).then(|| self.blur(&mut encoder, a, b, mix, layer.image.size, radius));
-            let (a, b) = match &blurred {
-                Some(view) => (view, view),
-                None => (a, b),
-            };
-            let mut flat = (*layer).clone();
-            if keyed.is_some() || blurred.is_some() {
-                flat.blend = None;
-            }
-            let uniform = self.uniform(&layer_uniform(scene, &flat, keyed.is_some()));
-            groups.push(self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.layer_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(a) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(b) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                ],
-            }));
-        }
+        let placed: Vec<(Picture, Vec<Transform>, f32)> = layers
+            .iter()
+            .map(|layer| {
+                let (picture, moves) = self.apply(&mut encoder, self.picture(layer), &layer.effects, size, &scene.camera);
+                (picture, moves, layer.opacity)
+            })
+            .collect();
         let target = self.target.as_ref().expect("target was just created");
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("layers"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target.view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.layer_pipeline);
-            for group in &groups {
-                pass.set_bind_group(0, group, &[]);
-                pass.draw(0..4, 0..1);
-            }
-        }
+        let list: Vec<(&Picture, &[Transform], f32)> = placed.iter().map(|(p, m, o)| (p, m.as_slice(), *o)).collect();
+        self.draw(&mut encoder, &self.layer_pipeline, &list, size, &scene.camera, &target.view, wgpu::Color::BLACK);
         self.gpu.queue.submit([encoder.finish()]);
         &target.texture
+    }
+
+    /// A layer's picture as uploaded, before its effects.
+    fn picture(&self, layer: &Layer) -> Picture {
+        let a = self.textures[&layer.image.slot].view.clone();
+        let (b, mix) = match &layer.blend {
+            Some((image, mix)) => (self.textures[&image.slot].view.clone(), mix.clamp(0.0, 1.0)),
+            None => (a.clone(), 0.0),
+        };
+        Picture { a, b, mix, size: layer.image.size, aspect: layer.aspect, premultiplied: false }
+    }
+
+    /// Runs a picture through built-in effects on its own, as a stage between plugins: the result
+    /// is a picture of the same size (unpremultiplied RGBA8), moves drawn into it.
+    pub fn process(&mut self, image: &Image, effects: &[Effect]) -> Result<Vec<u8>, String> {
+        if !image.valid() {
+            return Err("no picture".into());
+        }
+        self.upload(image);
+        let size = image.size;
+        let layer = Layer { image: image.clone(), blend: None, aspect: size[0] as f32 / size[1] as f32, effects: effects.to_vec(), opacity: 1.0 };
+        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
+        let camera = Camera::default();
+        let (picture, moves) = self.apply(&mut encoder, self.picture(&layer), effects, size, &camera);
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let (texture, view) = self.texture(size, usage, &[]);
+        self.draw(&mut encoder, &self.raster_pipeline, &[(&picture, &moves, 1.0)], size, &camera, &view, wgpu::Color::TRANSPARENT);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.textures.remove(&image.slot);
+        let mut pixels = self.read_texture(&texture)?;
+        for p in pixels.as_chunks_mut::<4>().0 {
+            if p[3] > 0 && p[3] < 255 {
+                let a = p[3] as f32 / 255.0;
+                for c in &mut p[..3] {
+                    *c = ((*c as f32 / a).round()).min(255.0) as u8;
+                }
+            }
+        }
+        Ok(pixels)
     }
 
     /// Renders the scene and reads it back as tightly packed RGBA8 rows.
     pub fn read(&mut self, scene: &Scene) -> Result<Vec<u8>, String> {
         let texture = self.render(scene).clone();
+        self.read_texture(&texture)
+    }
+
+    fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {
         let [w, h] = [texture.width(), texture.height()];
         let row = w * 4;
         let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: (padded * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );

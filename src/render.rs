@@ -12,7 +12,7 @@ use crate::media_cache::{Info, MediaCache};
 use crate::model::{ClipContent, ClipKind, PluginFormat, Project, Uid};
 use crate::plugin::{Instance, PluginHost, Waker};
 use crate::compositor::{self, Compositor, Look, look};
-use crate::ui::preview::ofx_stages;
+use crate::ui::preview::ofx_steps;
 
 pub const SAMPLE_RATE: f32 = 48000.0;
 
@@ -376,9 +376,7 @@ impl Layer {
             image: compositor::Image { slot: track.0, pixels: self.pixels.clone(), size },
             blend: None,
             aspect: size[0] as f32 / size[1].max(1) as f32,
-            transform: self.look.transform,
-            grade: self.look.grade,
-            key: self.look.key,
+            effects: self.look.effects.clone(),
             opacity: self.look.opacity,
         }
     }
@@ -419,10 +417,10 @@ fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {
 }
 
 fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], sources: &mut HashMap<PathBuf, Option<Source>>, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
-    let stages = ofx_stages(track, beat);
+    let stages = ofx_steps(track, beat);
     let images: Vec<crate::ofx::Image> = stages
         .iter()
-        .flat_map(|s| &s.inputs)
+        .flat_map(|s| s.inputs())
         .filter_map(|(_, id)| layers.get(id).map(|l| (*id, l.pixels.clone(), l.size)))
         .collect();
     let mut look = look(track, beat);

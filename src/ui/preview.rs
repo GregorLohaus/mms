@@ -35,7 +35,7 @@ fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
 }
 
 fn hidden_output(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<crate::ofx::Image> {
-    let stages = ofx_stages(track, beat);
+    let stages = ofx_steps(track, beat);
     let frame = source_frame(ui, project, track, beat, video);
     if stages.is_empty() {
         return frame.map(|(pixels, size, ..)| (track.id, pixels, size));
@@ -49,17 +49,17 @@ fn hidden_output(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &m
     video.ofx.image(track.id)
 }
 
-fn input_images(ui: &Ui, project: &Project, stages: &[crate::ofx::Stage], beat: f64, video: &mut MediaCache) -> Vec<crate::ofx::Image> {
+fn input_images(ui: &Ui, project: &Project, stages: &[crate::ofx::Step], beat: f64, video: &mut MediaCache) -> Vec<crate::ofx::Image> {
     let mut images: Vec<crate::ofx::Image> = Vec::new();
     let audible = project.audible();
-    for (_, source) in stages.iter().flat_map(|s| &s.inputs) {
+    for (_, source) in stages.iter().flat_map(|s| s.inputs()) {
         if images.iter().any(|i| i.0 == *source) {
             continue;
         }
         let Some(index) = project.tracks.iter().position(|t| t.id == *source) else { continue };
         let track = &project.tracks[index];
         let shown = audible[index] && (active_clip(track, beat).is_some() || generates(track));
-        let processed = !ofx_stages(track, beat).is_empty();
+        let processed = !ofx_steps(track, beat).is_empty();
         let image = match (shown, processed) {
             (true, true) => video.ofx.image(track.id).or_else(|| source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s))),
             (true, false) => source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s)),
@@ -108,7 +108,7 @@ fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: 
         return None;
     }
     let at = if video.live() { ahead(project, track, beat, video) } else { beat };
-    let stages = ofx_stages(track, at);
+    let stages = ofx_steps(track, at);
     let images = input_images(ui, project, &stages, at, video);
     let time = (project.beats_to_seconds(at) * GENERATOR_FPS).floor();
     let (texture, error) = video.ofx.process(
@@ -124,29 +124,26 @@ fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: 
     if busy {
         overlays.push(Overlay::Busy(top_left(size, aspect, &look)));
     }
-    Some(compositor::Layer { image: image(track.id, 0, pixels, image_size), blend: None, aspect, transform: look.transform, grade: look.grade, key: look.key, opacity: look.opacity })
+    Some(compositor::Layer { image: image(track.id, 0, pixels, image_size), blend: None, aspect, effects: look.effects, opacity: look.opacity })
 }
 
-pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
-    track
-        .devices
-        .iter()
-        .filter(|d| d.enabled)
-        .filter_map(|d| {
-            let plugin = d.plugin.as_ref().filter(|p| p.format == crate::model::PluginFormat::Ofx)?;
-            let values = d
-                .params
-                .iter()
-                .enumerate()
-                .map(|(index, p)| {
-                    let v = track.live_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
-                    (p.id, p.denormalize(v) as f64)
-                })
-                .collect();
-            let path = crate::plugin::locate(plugin.format, &plugin.id, &plugin.path).unwrap_or_else(|| plugin.path.clone());
-            Some(crate::ofx::Stage { device: d.id, path, id: plugin.id.clone(), values, state: plugin.state.clone(), inputs: crate::ofx::stage_inputs(d), main: d.main_input().map(String::from), extras: crate::ofx::stage_extras(d) })
-        })
-        .collect()
+/// The part of a track's video chain run before its picture is composited: its OFX plugins and
+/// the built-in effects up to the last of them. Empty when it has no plugins.
+pub fn ofx_steps(track: &Track, beat: f64) -> Vec<crate::ofx::Step> {
+    compositor::look::steps(track, beat, |d| {
+        let plugin = d.plugin.as_ref()?;
+        let values = d
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                let v = track.live_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
+                (p.id, p.denormalize(v) as f64)
+            })
+            .collect();
+        let path = crate::plugin::locate(plugin.format, &plugin.id, &plugin.path).unwrap_or_else(|| plugin.path.clone());
+        Some(crate::ofx::Stage { device: d.id, path, id: plugin.id.clone(), values, state: plugin.state.clone(), inputs: crate::ofx::stage_inputs(d), main: d.main_input().map(String::from), extras: crate::ofx::stage_extras(d) })
+    })
 }
 
 /// Text egui draws over the composited picture, at canvas pixel positions.
@@ -162,7 +159,7 @@ fn image(track: Uid, k: u64, pixels: Arc<Vec<u8>>, size: [usize; 2]) -> composit
 }
 
 fn top_left(size: [u32; 2], aspect: f32, look: &compositor::Look) -> [f32; 2] {
-    compositor::corners(size, &compositor::Camera::default(), aspect, &look.transform).map_or([8.0, 8.0], |c| [c[0][0] + 8.0, c[0][1] + 8.0])
+    compositor::corners(size, &compositor::Camera::default(), aspect, &look.transforms()).map_or([8.0, 8.0], |c| [c[0][0] + 8.0, c[0][1] + 8.0])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -175,7 +172,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     }
     // An OFX chain takes a while to render, so while playing its frames are asked for that far
     // ahead (within the clip) and come back about when their moment is heard.
-    let processed_track = !ofx_stages(track, beat).is_empty();
+    let processed_track = !ofx_steps(track, beat).is_empty();
     let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
     let content = clip.content_at(at - clip.start);
     let local = media.source_of(content, 60.0 / project.tempo).max(0.0);
@@ -200,15 +197,17 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
             None => "No media".to_string(),
             Some(p) => video.error(p).map_or("Loading…".into(), |e| e.lines().next().unwrap_or("Error").to_string()),
         };
-        if let Some(c) = compositor::corners(size, &compositor::Camera::default(), aspect, &look.transform) {
+        if let Some(c) = compositor::corners(size, &compositor::Camera::default(), aspect, &look.transforms()) {
             let at = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
             overlays.push(Overlay::Missing { at, title: clip.name.clone(), status });
         }
         let fill = clip.tint(track.color).gamma_multiply(0.8).to_srgba_unmultiplied();
-        return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, transform: look.transform, grade: compositor::Grade::default(), key: None, opacity: look.opacity });
+        // A placeholder takes the track's moves but none of its other effects.
+        let effects = look.transforms().into_iter().map(compositor::Effect::Transform).collect();
+        return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, effects, opacity: look.opacity });
     };
-    let stages = ofx_stages(track, at);
-    let images = if stages.iter().any(|s| !s.inputs.is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
+    let stages = ofx_steps(track, at);
+    let images = if stages.iter().any(|s| !s.inputs().is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
     let processed = (!stages.is_empty()).then(|| {
         video.ofx.process(
             ui.ctx(),
@@ -231,7 +230,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
             (image(track.id, 0, frame.older_pixels.clone(), frame.size), newer)
         }
     };
-    Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, transform: look.transform, grade: look.grade, key: look.key, opacity: look.opacity })
+    Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, effects: look.effects, opacity: look.opacity })
 }
 
 fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
@@ -337,7 +336,7 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
     let shown = layers
         .iter()
         .filter_map(|l| {
-            let corners = compositor::corners(size, &compositor::Camera::default(), l.aspect, &l.transform)?;
+            let corners = compositor::corners(size, &compositor::Camera::default(), l.aspect, &l.transforms())?;
             Some(Shown { track: Uid(l.image.slot / 4), image: l.image.clone(), corners: corners.map(at) })
         })
         .collect();

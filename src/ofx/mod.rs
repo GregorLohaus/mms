@@ -730,17 +730,43 @@ impl Worker {
     }
 }
 
-/// Converts the frame to float, passes it through each stage in turn and back to 8-bit RGBA.
+/// Converts the frame to float, passes it through each step in turn and back to 8-bit RGBA:
+/// plugins by `stage`, built-in effects on the GPU.
 fn run_chain(job: &RenderJob, mut stage: impl FnMut(&Stage, &mut [f32], &str, &mut [f32]) -> Result<String, String>) -> Result<Vec<u8>, String> {
     let (w, h) = (job.width as usize, job.height as usize);
     let (mut a, premult) = to_float(&job.pixels, [w, h], w, h, false);
     let mut premult = premult.to_string();
     let mut b = vec![0f32; w * h * 4];
-    for s in &job.chain {
-        b.iter_mut().for_each(|x| *x = 0.0);
-        premult = stage(s, &mut a, &premult, &mut b)?;
-        std::mem::swap(&mut a, &mut b);
+    for step in &job.chain {
+        match step {
+            Step::Plugin(s) => {
+                b.iter_mut().for_each(|x| *x = 0.0);
+                premult = stage(s, &mut a, &premult, &mut b)?;
+                std::mem::swap(&mut a, &mut b);
+            }
+            Step::Builtin(effects) => {
+                let pixels = to_bytes(&a, &premult, w, h);
+                let image = crate::compositor::Image { slot: 0, pixels: Arc::new(pixels), size: [w as u32, h as u32] };
+                let out = builtin(&image, effects)?;
+                let (frame, kind) = to_float(&out, [w, h], w, h, false);
+                a = frame;
+                premult = kind.to_string();
+            }
+        }
     }
+    Ok(to_bytes(&a, &premult, w, h))
+}
+
+/// Runs built-in effects between plugins, on a GPU of their own.
+fn builtin(image: &crate::compositor::Image, effects: &[crate::compositor::Effect]) -> Result<Vec<u8>, String> {
+    static COMPOSITOR: OnceLock<Result<Mutex<crate::compositor::Compositor>, String>> = OnceLock::new();
+    let compositor = COMPOSITOR.get_or_init(|| crate::compositor::Gpu::headless().map(|gpu| Mutex::new(crate::compositor::Compositor::new(gpu))));
+    let compositor = compositor.as_ref().map_err(|e| format!("built-in effects between plugins: {e}"))?;
+    compositor.lock().unwrap_or_else(|e| e.into_inner()).process(image, effects)
+}
+
+/// A float frame (rows from the bottom, as OFX has them) as 8-bit RGBA rows from the top.
+fn to_bytes(a: &[f32], premult: &str, w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h * 4];
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     for y in 0..h {
@@ -754,7 +780,25 @@ fn run_chain(job: &RenderJob, mut stage: impl FnMut(&Stage, &mut [f32], &str, &m
             d[3] = if premult == OPAQUE { 255 } else { byte(alpha) };
         }
     }
-    Ok(out)
+    out
+}
+
+/// A step of a track's video chain run before its picture is composited: a plugin, or built-in
+/// effects that come before one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Plugin(Stage),
+    Builtin(Vec<crate::compositor::Effect>),
+}
+
+impl Step {
+    /// The other tracks' pictures a plugin reads.
+    pub fn inputs(&self) -> &[(String, Uid)] {
+        match self {
+            Step::Plugin(s) => &s.inputs,
+            Step::Builtin(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -777,7 +821,7 @@ struct RenderJob {
     pixels: Arc<Vec<u8>>,
     time: f64,
     fps: f64,
-    chain: Vec<Stage>,
+    chain: Vec<Step>,
     images: Vec<Image>,
     source: Option<PathBuf>,
     reply: Sender<Done>,
@@ -877,9 +921,15 @@ fn spawn_worker() -> Sender<Job> {
 const EXPORT: u64 = 1 << 63;
 
 #[allow(clippy::too_many_arguments)]
-pub fn render_frame(pixels: Arc<Vec<u8>>, size: [usize; 2], time: f64, fps: f64, chain: &[Stage], images: Vec<Image>, source: Option<PathBuf>) -> Result<Vec<u8>, String> {
+pub fn render_frame(pixels: Arc<Vec<u8>>, size: [usize; 2], time: f64, fps: f64, chain: &[Step], images: Vec<Image>, source: Option<PathBuf>) -> Result<Vec<u8>, String> {
     let (tx, rx) = channel();
-    let chain = chain.iter().map(|s| Stage { device: Uid(s.device.0 | EXPORT), ..s.clone() }).collect();
+    let chain = chain
+        .iter()
+        .map(|step| match step {
+            Step::Plugin(s) => Step::Plugin(Stage { device: Uid(s.device.0 | EXPORT), ..s.clone() }),
+            builtin => builtin.clone(),
+        })
+        .collect();
     let job = RenderJob { track: Uid(EXPORT), key: 0, width: size[0] as u32, height: size[1] as u32, pixels, time, fps, chain, images, source, reply: tx };
     submit(job)?;
     let done = rx.recv_timeout(Duration::from_secs(600)).map_err(|_| "OFX render timed out".to_string())?;
@@ -1007,7 +1057,7 @@ pub struct Frame<'a> {
     pub size: [usize; 2],
     pub time: f64,
     pub fps: f64,
-    pub chain: &'a [Stage],
+    pub chain: &'a [Step],
     pub images: Vec<Image>,
     pub source: Option<PathBuf>,
 }
@@ -1069,7 +1119,14 @@ impl Rack {
                 (Arc::as_ptr(pixels) as usize).hash(&mut h);
                 size.hash(&mut h);
             }
-            for stage in frame.chain {
+            for step in frame.chain {
+                let stage = match step {
+                    Step::Plugin(stage) => stage,
+                    Step::Builtin(effects) => {
+                        format!("{effects:?}").hash(&mut h);
+                        continue;
+                    }
+                };
                 stage.device.hash(&mut h);
                 stage.id.hash(&mut h);
                 for (id, v) in &stage.values {
@@ -1250,6 +1307,24 @@ mod tests {
     }
 
     #[test]
+    fn built_in_effects_in_a_chain_run_on_its_frame() {
+        if crate::compositor::Gpu::headless().is_err() {
+            return;
+        }
+        // A frame red at the top, blue at the bottom, greyed by a Color device in the chain.
+        let (w, h) = (4usize, 2usize);
+        let pixels: Vec<u8> = (0..w * h).flat_map(|i| if i < w { [200, 40, 40, 255] } else { [40, 40, 200, 255] }).collect();
+        let grey = crate::compositor::Effect::Grade(crate::compositor::Grade { saturation: 0.0, ..Default::default() });
+        let (reply, _) = channel();
+        let job = RenderJob { track: Uid(1), key: 0, width: w as u32, height: h as u32, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Step::Builtin(vec![grey])], images: Vec::new(), source: None, reply };
+        let out = run_chain(&job, |_, _, _, _| unreachable!("no plugins in this chain")).unwrap();
+        let (top, bottom) = (&out[..4], &out[w * 4..w * 4 + 4]);
+        assert!(top[0].abs_diff(top[2]) <= 2 && bottom[0].abs_diff(bottom[2]) <= 2, "greyed: {top:?} {bottom:?}");
+        let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        assert!(top[0] as f32 > luma([200.0, 40.0, 40.0]) - 3.0 && (bottom[0] as f32) < luma([40.0, 40.0, 200.0]) + 3.0, "and the right way up: {top:?} {bottom:?}");
+    }
+
+    #[test]
     #[ignore]
     fn spektrafilm_describes_and_renders() {
         let Some(path) = bundle("spektrafilm") else { return };
@@ -1272,7 +1347,7 @@ mod tests {
             pixels: Arc::new(pixels.clone()),
             time: 0.0,
             fps: 25.0,
-            chain: vec![Stage { device: Uid(2), path: path.clone(), id: info.id.clone(), values: Vec::new(), state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() }],
+            chain: vec![Step::Plugin(Stage { device: Uid(2), path: path.clone(), id: info.id.clone(), values: Vec::new(), state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() })],
             images: Vec::new(),
             source: None,
             reply: tx,
@@ -1303,7 +1378,7 @@ mod parameters {
         let run = |values: &[(u32, f64)]| {
             let (tx, rx) = channel();
             let pixels: Vec<u8> = (0..160 * 90).flat_map(|_| [100u8, 120, 140, 255]).collect();
-            let job = RenderJob { track: Uid(5), key: 1, width: 160, height: 90, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Stage { device: Uid(500), path: path.clone(), id: d.id.clone(), values: values.to_vec(), state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() }], images: Vec::new(), source: None, reply: tx };
+            let job = RenderJob { track: Uid(5), key: 1, width: 160, height: 90, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Step::Plugin(Stage { device: Uid(500), path: path.clone(), id: d.id.clone(), values: values.to_vec(), state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() })], images: Vec::new(), source: None, reply: tx };
             worker().send(Job::Render(Box::new(job))).unwrap();
             let done = rx.recv_timeout(Duration::from_secs(120)).unwrap();
             (done.result.unwrap()[..3].to_vec(), done.feedback)

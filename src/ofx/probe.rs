@@ -35,7 +35,7 @@ fn difference(a: &[u8], b: &[u8]) -> f64 {
 fn render(path: &Path, id: &str, values: Vec<(u32, f64)>, input: &Arc<Vec<u8>>) -> Result<Vec<u8>, String> {
     let main = describe(path, id).ok().and_then(|d| d.inputs.into_iter().find(|i| i.main).map(|i| i.clip));
     let stage = Stage { device: Uid(77), path: path.to_path_buf(), id: id.to_string(), values, state: None, inputs: Vec::new(), main, extras: Vec::new() };
-    render_frame(input.clone(), SIZE, 10.0, 25.0, &[stage], Vec::new(), video())
+    render_frame(input.clone(), SIZE, 10.0, 25.0, &[super::Step::Plugin(stage)], Vec::new(), video())
 }
 
 fn video() -> Option<PathBuf> {
@@ -59,7 +59,7 @@ fn render_connected(path: &Path, id: &str, values: Vec<(u32, f64)>, input: &Arc<
     let images = inputs.iter().map(|(_, t)| (*t, picture.clone(), SIZE)).collect();
     let main = describe(path, id).ok().and_then(|d| d.inputs.into_iter().find(|i| i.main).map(|i| i.clip));
     let stage = Stage { device: Uid(78), path: path.to_path_buf(), id: id.to_string(), values, state: None, inputs, main, extras: Vec::new() };
-    render_frame(input.clone(), SIZE, 10.0, 25.0, &[stage], images, video())
+    render_frame(input.clone(), SIZE, 10.0, 25.0, &[super::Step::Plugin(stage)], images, video())
 }
 
 pub fn run(args: &[String]) -> i32 {

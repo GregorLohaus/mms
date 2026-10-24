@@ -1,15 +1,11 @@
-// Layers are unit quads placed in 3D by `mvp`. The grade mirrors the old CPU grade exactly
-// (hue rotation, saturation, contrast, brightness, all in gamma-encoded RGB) so exports match.
+// Layers are unit quads placed in 3D by `mvp`, drawn premultiplied. The built-in effects run
+// before, each a pass over the layer's picture: grade, blur and key. The grade is the old CPU
+// grade exactly (hue rotation, saturation, contrast, brightness, all in gamma-encoded RGB).
 
 struct Layer {
     mvp: mat4x4<f32>,
-    hue0: vec4<f32>,
-    hue1: vec4<f32>,
-    hue2: vec4<f32>,
-    // saturation, contrast (1 + c), brightness, opacity
-    grade: vec4<f32>,
-    // mix toward image_b, rotate hue, graded, unused
-    flags: vec4<f32>,
+    // mix toward image_b, premultiplied, opacity, unused
+    params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> layer: Layer;
@@ -33,29 +29,13 @@ fn vs_layer(@builtin(vertex_index) i: u32) -> Varying {
 
 @fragment
 fn fs_layer(in: Varying) -> @location(0) vec4<f32> {
-    let c = mix(textureSample(image_a, linear_sampler, in.uv), textureSample(image_b, linear_sampler, in.uv), layer.flags.x);
-    // A keyed image comes premultiplied, so its edges filter without the screen's colour.
-    var v = c.rgb;
-    if layer.flags.w > 0.5 {
-        v = v / max(c.a, 1e-4);
+    let c = mix(textureSample(image_a, linear_sampler, in.uv), textureSample(image_b, linear_sampler, in.uv), layer.params.x);
+    // A picture an effect made comes premultiplied, so its edges filter without what was taken out.
+    let a = c.a * layer.params.z;
+    if layer.params.y > 0.5 {
+        return c * layer.params.z;
     }
-    if layer.flags.z > 0.5 {
-        if layer.flags.y > 0.5 {
-            v = vec3<f32>(dot(layer.hue0.xyz, v), dot(layer.hue1.xyz, v), dot(layer.hue2.xyz, v));
-        }
-        let luma = dot(vec3<f32>(0.2126, 0.7152, 0.0722), v);
-        v = vec3<f32>(luma) + (v - vec3<f32>(luma)) * layer.grade.x;
-        v = (v - vec3<f32>(0.5)) * layer.grade.y + vec3<f32>(0.5);
-        let b = layer.grade.z;
-        if b < 0.0 {
-            v = v * (1.0 + b);
-        } else {
-            v = v + (vec3<f32>(1.0) - v) * b;
-        }
-        v = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    let a = c.a * layer.grade.w;
-    return vec4<f32>(v * a, a);
+    return vec4<f32>(c.rgb * a, a);
 }
 
 // One axis of a box blur with clamped edges, run H, V, H, V like the CPU version.
@@ -67,6 +47,43 @@ struct Blur {
 @group(0) @binding(0) var<uniform> blur: Blur;
 @group(0) @binding(1) var blur_a: texture_2d<f32>;
 @group(0) @binding(2) var blur_b: texture_2d<f32>;
+
+// The Color device, a pass over a picture: premultiplied or not as it comes, premultiplied as it goes.
+struct Grade {
+    hue0: vec4<f32>,
+    hue1: vec4<f32>,
+    hue2: vec4<f32>,
+    // saturation, contrast (1 + c), brightness, premultiplied
+    grade: vec4<f32>,
+    // mix toward image b, rotate hue, unused, unused
+    flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> grade: Grade;
+
+@fragment
+fn fs_grade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let here = vec2<i32>(at.xy);
+    let c = mix(textureLoad(blur_a, here, 0), textureLoad(blur_b, here, 0), grade.flags.x);
+    var v = c.rgb;
+    if grade.grade.w > 0.5 {
+        v = v / max(c.a, 1e-4);
+    }
+    if grade.flags.y > 0.5 {
+        v = vec3<f32>(dot(grade.hue0.xyz, v), dot(grade.hue1.xyz, v), dot(grade.hue2.xyz, v));
+    }
+    let luma = dot(vec3<f32>(0.2126, 0.7152, 0.0722), v);
+    v = vec3<f32>(luma) + (v - vec3<f32>(luma)) * grade.grade.x;
+    v = (v - vec3<f32>(0.5)) * grade.grade.y + vec3<f32>(0.5);
+    let b = grade.grade.z;
+    if b < 0.0 {
+        v = v * (1.0 + b);
+    } else {
+        v = v + (vec3<f32>(1.0) - v) * b;
+    }
+    v = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(v * c.a, c.a);
+}
 
 @vertex
 fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -100,7 +117,7 @@ struct Key {
     matte: vec4<f32>,
     // crop left, right, top, bottom
     crop: vec4<f32>,
-    // show the matte, mix toward image b, unused, unused
+    // show the matte, mix toward image b, comes premultiplied, unused
     view: vec4<f32>,
 };
 
@@ -140,20 +157,29 @@ fn crop_alpha(at: vec2<f32>, size: vec2<f32>) -> f32 {
     return select(0.0, 1.0, inside);
 }
 
+// The picture the key is pulled from, unpremultiplied.
+fn picture_at(q: vec2<i32>) -> vec4<f32> {
+    let c = mix(textureLoad(blur_a, q, 0), textureLoad(blur_b, q, 0), key.view.y);
+    if key.view.z > 0.5 {
+        return vec4<f32>(c.rgb / max(c.a, 1e-4), c.a);
+    }
+    return c;
+}
+
 @fragment
 fn fs_key(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(blur_a));
     let here = vec2<i32>(at.xy);
     let stage = i32(key.stage.x);
     if stage == 0 {
-        let c = mix(textureLoad(blur_a, here, 0), textureLoad(blur_b, here, 0), key.view.y);
+        let c = picture_at(here);
         // The matte is pulled from colour alone, which video keeps at half resolution and
         // noisily, so it is averaged over the pixels around: smoother edges, a cleaner screen.
         var around = vec2<f32>(0.0);
         for (var dy = -1; dy <= 1; dy++) {
             for (var dx = -1; dx <= 1; dx++) {
                 let q = clamp(here + vec2<i32>(dx, dy), vec2<i32>(0), size - vec2<i32>(1));
-                around += chroma(mix(textureLoad(blur_a, q, 0), textureLoad(blur_b, q, 0), key.view.y).rgb);
+                around += chroma(picture_at(q).rgb);
             }
         }
         let raw = 1.0 - key.screen.a * screen_in(around / 9.0);

@@ -16,7 +16,7 @@ fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
 
 fn layer(image: Image) -> Layer {
     let aspect = image.size[0] as f32 / image.size[1] as f32;
-    Layer { image, blend: None, aspect, transform: Transform::default(), grade: Grade::default(), key: None, opacity: 1.0 }
+    Layer { image, blend: None, aspect, effects: Vec::new(), opacity: 1.0 }
 }
 
 fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
@@ -38,7 +38,7 @@ fn layers_fit_scale_and_fade_like_the_2d_compositor() {
     assert!(c.read(&scene([8, 4], vec![clear])).unwrap().chunks(4).all(|p| p[..3] == [0, 0, 0]));
     let faded = c.read(&scene([8, 4], vec![Layer { opacity: 0.5, ..grey.clone() }])).unwrap();
     assert!(red(&faded, 8, 3, 1).abs_diff(100) <= 1);
-    let small = Layer { transform: Transform { scale: 0.5, ..Default::default() }, ..grey };
+    let small = Layer { effects: vec![Effect::Transform(Transform { scale: 0.5, ..Default::default() })], ..grey };
     let out = c.read(&scene([8, 4], vec![small])).unwrap();
     assert_eq!((red(&out, 8, 2, 0), red(&out, 8, 3, 1), red(&out, 8, 4, 2)), (0, 200, 200));
 }
@@ -46,7 +46,7 @@ fn layers_fit_scale_and_fade_like_the_2d_compositor() {
 #[test]
 fn grading_matches_the_color_and_blur_devices() {
     let Some(mut c) = compositor() else { return };
-    let graded = |c: &mut Compositor, grade: Grade| c.read(&scene([2, 2], vec![Layer { grade, ..layer(image(1, [220, 30, 30, 255], [2, 2])) }])).unwrap();
+    let graded = |c: &mut Compositor, grade: Grade| c.read(&scene([2, 2], vec![Layer { effects: vec![Effect::Grade(grade)], ..layer(image(1, [220, 30, 30, 255], [2, 2])) }])).unwrap();
     let neutral = graded(&mut c, Grade::default());
     assert_eq!(&neutral[..4], &[220, 30, 30, 255]);
     let turned = graded(&mut c, Grade { hue: 180.0, ..Default::default() });
@@ -64,7 +64,7 @@ fn grading_matches_the_color_and_blur_devices() {
         p[3] = 255;
     }
     dot[((540 * w + 10) * 4) as usize] = 255;
-    let soft = Layer { grade: Grade { blur: 2.0, ..Default::default() }, ..layer(Image { slot: 3, pixels: Arc::new(dot), size: [w, h] }) };
+    let soft = Layer { effects: vec![Effect::Blur(2.0)], ..layer(Image { slot: 3, pixels: Arc::new(dot), size: [w, h] }) };
     let out = c.read(&scene([w, h], vec![soft])).unwrap();
     let at = |x: u32, y: u32| red(&out, w, x, y);
     assert!(at(10, 540) < 255 && at(10, 540) > 0 && at(11, 540) > 0 && at(10, 541) > 0 && at(0, 0) == 0);
@@ -83,10 +83,10 @@ fn blend_frames_cross_fade() {
 fn the_resting_camera_shows_flat_layers_exactly_where_the_2d_compositor_did() {
     let size = [1920, 1080];
     let flat = Transform { position: [0.5, -0.25, 0.0], rotation: [0.0, 0.0, 0.0], scale: 0.5 };
-    let c = corners(size, &Camera::default(), 16.0 / 9.0, &flat).unwrap();
+    let c = corners(size, &Camera::default(), 16.0 / 9.0, &[flat]).unwrap();
     let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
     assert!(close(c[0], [1440.0 - 480.0, 675.0 - 270.0]) && close(c[2], [1440.0 + 480.0, 675.0 + 270.0]), "{c:?}");
-    let rolled = corners(size, &Camera::default(), 1.0, &Transform { rotation: [0.0, 0.0, 90f32.to_radians()], ..Default::default() }).unwrap();
+    let rolled = corners(size, &Camera::default(), 1.0, &[Transform { rotation: [0.0, 0.0, 90f32.to_radians()], ..Default::default() }]).unwrap();
     assert!(close(rolled[0], [1500.0, 0.0]), "a positive roll turns clockwise on screen: {rolled:?}");
 }
 
@@ -94,17 +94,17 @@ fn the_resting_camera_shows_flat_layers_exactly_where_the_2d_compositor_did() {
 fn depth_tilt_and_camera_move_layers_in_3d() {
     let size = [1920, 1080];
     let width = |c: [[f32; 2]; 4]| c[1][0] - c[0][0];
-    let at_rest = corners(size, &Camera::default(), 16.0 / 9.0, &Transform::default()).unwrap();
-    let far = corners(size, &Camera::default(), 16.0 / 9.0, &Transform { position: [0.0, 0.0, -1.0], ..Default::default() }).unwrap();
+    let at_rest = corners(size, &Camera::default(), 16.0 / 9.0, &[Transform::default()]).unwrap();
+    let far = corners(size, &Camera::default(), 16.0 / 9.0, &[Transform { position: [0.0, 0.0, -1.0], ..Default::default() }]).unwrap();
     assert!(width(far) < width(at_rest) * 0.7, "pushed back layers get smaller");
-    let turned = corners(size, &Camera::default(), 16.0 / 9.0, &Transform { rotation: [0.0, 45f32.to_radians(), 0.0], ..Default::default() }).unwrap();
+    let turned = corners(size, &Camera::default(), 16.0 / 9.0, &[Transform { rotation: [0.0, 45f32.to_radians(), 0.0], ..Default::default() }]).unwrap();
     let (left, right) = (turned[3][1] - turned[0][1], turned[2][1] - turned[1][1]);
     assert!(width(turned) < width(at_rest) && (left - right).abs() > 50.0, "turning about y foreshortens in perspective: {turned:?}");
-    let closer = corners(size, &Camera { position: [0.0, 0.0, -0.5], ..Default::default() }, 16.0 / 9.0, &Transform::default()).unwrap();
+    let closer = corners(size, &Camera { position: [0.0, 0.0, -0.5], ..Default::default() }, 16.0 / 9.0, &[Transform::default()]).unwrap();
     assert!(width(closer) > width(at_rest), "moving the camera in enlarges the picture");
-    let zoomed = corners(size, &Camera { zoom: 2.0, ..Default::default() }, 16.0 / 9.0, &Transform::default()).unwrap();
+    let zoomed = corners(size, &Camera { zoom: 2.0, ..Default::default() }, 16.0 / 9.0, &[Transform::default()]).unwrap();
     assert!((width(zoomed) - 2.0 * width(at_rest)).abs() < 0.5);
-    assert!(corners(size, &Camera::default(), 16.0 / 9.0, &Transform { position: [0.0, 0.0, 2.0], ..Default::default() }).is_none(), "behind the camera");
+    assert!(corners(size, &Camera::default(), 16.0 / 9.0, &[Transform { position: [0.0, 0.0, 2.0], ..Default::default() }]).is_none(), "behind the camera");
 }
 
 #[test]
@@ -112,8 +112,7 @@ fn a_tilted_layer_renders_as_a_trapezoid() {
     let Some(mut c) = compositor() else { return };
     let (w, h) = (160u32, 90u32);
     let mut l = layer(image(1, [255, 255, 255, 255], [16, 9]));
-    l.transform.scale = 0.5;
-    l.transform.rotation[1] = 50f32.to_radians();
+    l.effects = vec![Effect::Transform(Transform { scale: 0.5, rotation: [0.0, 50f32.to_radians(), 0.0], ..Default::default() })];
     let out = c.read(&scene([w, h], vec![l])).unwrap();
     let column = |x: u32| (0..h).filter(|y| red(&out, w, x, *y) > 128).count();
     let lit: Vec<u32> = (0..w).filter(|x| column(*x) > 0).collect();
@@ -126,7 +125,7 @@ fn a_tilted_layer_renders_as_a_trapezoid() {
 fn keyed(c: &mut Compositor, pixels: &[[u8; 3]], width: u32, key: Key) -> Vec<[u8; 3]> {
     let height = pixels.len() as u32 / width;
     let rgba: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-    let picture = Layer { key: Some(key), ..layer(Image { slot: 2, pixels: Arc::new(rgba), size: [width, height] }) };
+    let picture = Layer { effects: vec![Effect::Key(key)], ..layer(Image { slot: 2, pixels: Arc::new(rgba), size: [width, height] }) };
     let backdrop = layer(image(1, [255, 0, 0, 255], [width, height]));
     let out = c.read(&scene([width, height], vec![backdrop, picture])).unwrap();
     out.chunks(4).map(|p| [p[0], p[1], p[2]]).collect()
@@ -206,7 +205,7 @@ fn clip_black_cleans_up_a_shadowed_screen() {
     assert_eq!(out, [255, 0, 0], "and so does more strength");
     // Over grey, what is left of the shadow must not turn the opposite of green.
     let grey = layer(image(1, [128, 128, 128, 255], [1, 1]));
-    let picture = Layer { key: Some(Key::default()), ..layer(Image { slot: 2, pixels: Arc::new(vec![0, 110, 40, 255]), size: [1, 1] }) };
+    let picture = Layer { effects: vec![Effect::Key(Key::default())], ..layer(Image { slot: 2, pixels: Arc::new(vec![0, 110, 40, 255]), size: [1, 1] }) };
     let out = c.read(&scene([1, 1], vec![grey, picture])).unwrap();
     assert!(out[0] <= out[1] + 2 && out[2] <= out[1] + 2, "no pink fringe: {:?}", &out[..3]);
 }
@@ -216,7 +215,7 @@ fn the_device_starts_as_the_key_does() {
     let d = crate::model::Device::create("Chroma Key", crate::model::Uid(1)).unwrap();
     let mut track = crate::model::Track::new(crate::model::Uid(2), "Key", eframe::egui::Color32::WHITE);
     track.devices.push(d);
-    let key = look(&track, 0.0).key.unwrap();
+    let Some(Effect::Key(key)) = look(&track, 0.0).effects.first().copied() else { panic!("a Chroma Key keys") };
     let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
     let want = Key::default();
     assert!(key.color.iter().zip(want.color).all(|(a, b)| close(*a, b)) && close(key.strength, want.strength) && close(key.balance, want.balance));
@@ -259,4 +258,68 @@ fn a_noisy_screen_keys_clean_as_it_starts() {
     let out = keyed(&mut c, &pixels, w, Key::default());
     let left = out.iter().filter(|p| **p != [255, 0, 0]).count();
     assert_eq!(left, 0, "{left} pixels of the screen stay");
+}
+
+#[test]
+fn effects_run_in_the_order_of_the_chain() {
+    let Some(mut c) = compositor() else { return };
+    let grey = Effect::Grade(Grade { saturation: 0.0, ..Default::default() });
+    let key = Effect::Key(Key::default());
+    let run = |c: &mut Compositor, effects: Vec<Effect>| {
+        let width = 10u32;
+        let pixels: Vec<u8> = (0..width * 5).flat_map(|i| { let p = if i % width < 5 { GREEN } else { SKIN }; [p[0], p[1], p[2], 255] }).collect();
+        let picture = Layer { effects, ..layer(Image { slot: 2, pixels: Arc::new(pixels), size: [width, 5] }) };
+        let out = c.read(&scene([width, 5], vec![layer(image(1, [255, 0, 0, 255], [width, 5])), picture])).unwrap();
+        ([out[(2 * 10 + 2) * 4], out[(2 * 10 + 2) * 4 + 1]], [out[(2 * 10 + 7) * 4], out[(2 * 10 + 7) * 4 + 1], out[(2 * 10 + 7) * 4 + 2]])
+    };
+    let (screen, person) = run(&mut c, vec![key, grey]);
+    assert_eq!(screen, [255, 0], "keyed first, the screen goes");
+    assert!(person[0].abs_diff(person[1]) <= 2 && person[1].abs_diff(person[2]) <= 2, "and what stays is greyed: {person:?}");
+    let (screen, _) = run(&mut c, vec![grey, key]);
+    assert!(screen[1] > 60, "greyed first, there is no green left to key: {screen:?}");
+}
+
+#[test]
+fn transforms_in_a_row_move_what_the_last_one_made() {
+    let size = [1920, 1080];
+    let half = Transform { scale: 0.5, ..Default::default() };
+    let right = Transform { position: [0.5, 0.0, 0.0], ..Default::default() };
+    let centre = |t: &[Transform]| {
+        let c = corners(size, &Camera::default(), 16.0 / 9.0, t).unwrap();
+        (c[0][0] + c[2][0]) / 2.0
+    };
+    assert!((centre(&[half, right]) - 1440.0).abs() < 0.5, "shrunk, then moved a quarter of the canvas");
+    assert!((centre(&[right, half]) - 1200.0).abs() < 0.5, "moved, then shrunk toward the middle with the move");
+}
+
+#[test]
+fn an_effect_after_a_move_works_on_the_moved_picture() {
+    let Some(mut c) = compositor() else { return };
+    // Moved right by half the canvas, then cropped of its left half: the crop is of the canvas, so
+    // the moved picture, in the right half, stays whole.
+    let (w, h) = (20u32, 10u32);
+    let right = Effect::Transform(Transform { position: [0.5, 0.0, 0.0], scale: 0.5, ..Default::default() });
+    let crop = Effect::Key(Key { color: [0.0, 0.0, 1.0], crop: [0.5, 0.0, 0.0, 0.0], ..Default::default() });
+    let lit = |c: &mut Compositor, effects: Vec<Effect>| {
+        let out = c.read(&scene([w, h], vec![Layer { effects, ..layer(image(1, [200, 200, 200, 255], [w, h])) }])).unwrap();
+        out.chunks(4).filter(|p| p[0] > 100).count()
+    };
+    let whole = lit(&mut c, vec![right]);
+    assert!(whole > 0);
+    assert_eq!(lit(&mut c, vec![right, crop]), whole, "cropped after the move: nothing of it lies in the left half");
+    assert!(lit(&mut c, vec![crop, right]) < whole, "cropped before the move: it lost its left half");
+}
+
+#[test]
+fn effects_between_plugins_run_on_a_picture_of_their_own() {
+    let Some(mut c) = compositor() else { return };
+    // Green on the left half, the person on the right.
+    let pixels: Vec<u8> = (0..16).flat_map(|i| { let p = if i % 4 < 2 { GREEN } else { SKIN }; [p[0], p[1], p[2], 255] }).collect();
+    let picture = Image { slot: 9, pixels: Arc::new(pixels), size: [4, 4] };
+    let keyed = c.process(&picture, &[Effect::Key(Key::default())]).unwrap();
+    assert_eq!(keyed.len(), 4 * 4 * 4);
+    assert_eq!((keyed[3], keyed[3 * 4 + 3]), (0, 255), "the key's alpha comes back");
+    assert!(keyed[3 * 4..3 * 4 + 3].iter().zip(SKIN).all(|(a, b)| a.abs_diff(b) <= 3), "with what stays as it was: {:?}", &keyed[12..15]);
+    let shrunk = c.process(&Image { pixels: Arc::new([200u8, 200, 200, 255].repeat(64)), size: [8, 8], ..picture }, &[Effect::Transform(Transform { scale: 0.5, ..Default::default() })]).unwrap();
+    assert_eq!((shrunk[3], shrunk[(4 * 8 + 4) * 4 + 3]), (0, 255), "a move is drawn into the picture: clear at the corner, solid in the middle");
 }

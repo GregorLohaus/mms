@@ -352,7 +352,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                 }
             });
             ui.label(RichText::new("MPE").strong().size(12.0).color(theme::text()))
-                .on_hover_text("How much each note's pressure and timbre (CC 74) move it, from an MPE controller or the note editor's expression lanes");
+                .on_hover_text("How much each note's pressure and timbre (CC 74) move it, from an MPE controller or the curves drawn over the notes in the note editor");
             for (source, knobs) in [
                 ("Pressure", &[(poly::PRESSURE_VOLUME, "Volume"), (poly::PRESSURE_CUTOFF, "Cutoff")][..]),
                 ("Timbre", &[(poly::TIMBRE_CUTOFF, "Cutoff"), (poly::TIMBRE_POSITION, "Position"), (poly::TIMBRE_WARP, "Warp")][..]),

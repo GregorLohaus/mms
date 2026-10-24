@@ -48,8 +48,9 @@ layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|
 clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
-note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pitch|pressure|timbre]
-note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | show-slides on|off
+note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
+note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
+note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off
 note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap <value>] | show-layers on|off
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
@@ -800,6 +801,9 @@ impl App {
                 for n in &m.notes {
                     let sel = if self.session.selection.notes.contains(&n.id) { "*" } else { " " };
                     let _ = write!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}", n.id, n.pitch, n.start, n.length, n.velocity);
+                    if n.pan != 0.0 {
+                        let _ = write!(out, " pan={:.2}", n.pan);
+                    }
                     for kind in crate::model::ExpressionKind::ALL.into_iter().filter(|k| !n.curve(*k).is_empty()) {
                         let _ = write!(out, " {}={}", kind.key(), crate::model::curve_text(n.curve(kind), kind).replace(' ', ","));
                     }
@@ -841,12 +845,30 @@ impl App {
             "note-lane" => {
                 use crate::session::NoteLane;
                 if let Some(key) = args.get(1) {
-                    self.session.note_lane = NoteLane::from_key(key).ok_or("expected velocity|pitch|pressure|timbre")?;
+                    self.session.note_lane = NoteLane::from_key(key).ok_or("expected velocity|pan")?;
                 }
                 ok(self.session.note_lane.key())
             }
-            "show-slides" => {
-                self.session.show_slides = args.get(1).map(String::as_str) != Some("off");
+            "note-curve" => {
+                if let Some(key) = args.get(1) {
+                    self.session.expression = crate::model::ExpressionKind::from_key(key).ok_or("expected pitch|pressure|timbre")?;
+                    self.session.show_expression = true;
+                }
+                ok(self.session.expression.key())
+            }
+            "show-expression" => {
+                self.session.show_expression = args.get(1).map(String::as_str) != Some("off");
+                ok("")
+            }
+            "note-pan" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let note: u32 = arg(args, 2, "note id")?;
+                let pan: f32 = arg(args, 3, "pan -1..1")?;
+                let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let crate::model::ClipContent::Midi(m) = &mut clip.content else { return Err("not a MIDI clip".into()) };
+                let n = m.notes.iter_mut().find(|n| n.id == note).ok_or("no such note")?;
+                n.pan = pan.clamp(-1.0, 1.0);
+                self.session.action_label = Some("Note Pan".into());
                 ok("")
             }
             "show-layers" => {

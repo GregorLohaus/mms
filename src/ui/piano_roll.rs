@@ -40,11 +40,6 @@ enum Drag {
         base: BTreeSet<usize>,
     },
     Erase,
-    /// Dragging a slide handle: the knee moves where the glide starts, the end sets where it lands.
-    Slide {
-        index: usize,
-        knee: bool,
-    },
 }
 
 const HANDLE_R: f32 = 3.5;
@@ -61,12 +56,10 @@ pub struct PianoRoll {
     slice_hint: Option<(f64, Option<usize>)>,
     /// A note layer the user asked for (Q, A, L): its kind, span, grid and the notes it was made from.
     pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
-    /// Whether slides are drawn and editable (mirrors `Session::show_slides`).
-    pub(super) slides: bool,
     /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
     pub(super) time: Option<(f64, f64)>,
     hover: Option<Pos2>,
-    /// The note whose curve the expression lane edits: the one under the pointer when it went down.
+    /// The note whose expression curve is being edited: the one nearest the pointer when it went down.
     curve_note: Option<u32>,
 }
 
@@ -83,20 +76,10 @@ impl Default for PianoRoll {
             swipe: None,
             slice_hint: None,
             layer_request: None,
-            slides: true,
             time: None,
             hover: None,
             curve_note: None,
         }
-    }
-}
-
-/// The values the expression lane shows, bottom to top. Pitch shows an octave either way; a slide
-/// that goes further runs off the lane.
-fn lane_range(kind: ExpressionKind) -> (f32, f32) {
-    match kind {
-        ExpressionKind::Pitch => (-12.0, 12.0),
-        _ => kind.range(),
     }
 }
 
@@ -130,59 +113,6 @@ impl PianoRoll {
     /// The y of the middle of a (possibly fractional) pitch's row.
     fn pitch_cy(&self, grid: Rect, pitch: f32) -> f32 {
         grid.top() - self.scroll_y + (127.0 - pitch) * self.note_h + self.note_h / 2.0 + 0.5
-    }
-
-    /// Where a point of a note's slide shows: `at` a fraction of the note, `semitones` from its pitch.
-    fn slide_pos(&self, grid: Rect, note: &Note, at: f32, semitones: f32) -> Pos2 {
-        pos2(self.axis.x(note.start + at as f64 * note.length), self.pitch_cy(grid, note.pitch as f32 + semitones))
-    }
-
-    /// The slide drawn through a note, from its start to its end, shaped as it plays.
-    fn slide_line(&self, grid: Rect, note: &Note) -> Vec<Pos2> {
-        let width = self.axis.width(note.length).abs();
-        let n = ((width / 3.0) as usize).clamp(2, 96);
-        (0..=n).map(|k| k as f32 / n as f32).map(|f| self.slide_pos(grid, note, f, note.expression(ExpressionKind::Pitch, f))).collect()
-    }
-
-    /// The knee and end handles of a note's slide, shown while the note is hovered or selected. A
-    /// note without a slide shows only a faint end handle inside its right end, for pulling one out.
-    fn slide_handles(&self, grid: Rect, note: &Note, active: bool) -> Option<(Option<Pos2>, Pos2)> {
-        if !self.slides || !active {
-            return None;
-        }
-        if note.slide.is_empty() {
-            let r = self.note_rect(grid, note);
-            let zone = (r.width() / 3.0).min(6.0);
-            return (r.width() > 20.0).then(|| (None, pos2(r.right() - zone - HANDLE_R - 2.0, r.center().y)));
-        }
-        let pitch = ExpressionKind::Pitch;
-        let (first, last) = (note.slide[0], note.slide[note.slide.len() - 1]);
-        let knee = self.slide_pos(grid, note, first.beat as f32, pitch.value(first.value));
-        let end = self.slide_pos(grid, note, last.beat as f32, pitch.value(last.value));
-        Some(((note.slide.len() > 1).then_some(knee), end))
-    }
-
-    /// Whether the pointer is over a note or along its slide, which shows the slide's handles.
-    fn slide_active(&self, grid: Rect, notes: &[Note], i: usize, pos: Option<Pos2>) -> bool {
-        if self.selected.contains(&i) {
-            return true;
-        }
-        let Some(pos) = pos else { return false };
-        let note = &notes[i];
-        if self.note_rect(grid, note).expand(2.0).contains(pos) {
-            return self.hit(grid, notes, pos).is_none_or(|h| h.0 == i);
-        }
-        !note.slide.is_empty() && self.slide_line(grid, note).windows(2).any(|w| egui::emath::Rect::from_two_pos(w[0], w[1]).expand(HANDLE_R + 3.0).contains(pos) && distance_to_segment(pos, w[0], w[1]) <= HANDLE_R + 3.0)
-    }
-
-    fn slide_hit(&self, grid: Rect, notes: &[Note], pos: Pos2) -> Option<(usize, bool)> {
-        notes.iter().enumerate().rev().find_map(|(i, n)| {
-            let (knee, end) = self.slide_handles(grid, n, self.slide_active(grid, notes, i, Some(pos)))?;
-            if end.distance(pos) <= HANDLE_R + 3.0 {
-                return Some((i, false));
-            }
-            knee.filter(|k| k.distance(pos) <= HANDLE_R + 3.0).map(|_| (i, true))
-        })
     }
 
     pub(super) fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
@@ -291,14 +221,6 @@ impl PianoRoll {
 
         self.hover = response.hover_pos();
         if tool == Tool::Pointer
-            && response.drag_started_by(egui::PointerButton::Primary)
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            && let Some((index, knee)) = self.slide_hit(grid, notes, origin)
-        {
-            self.selected = BTreeSet::from([index]);
-            self.drag = Drag::Slide { index, knee };
-        }
-        if tool == Tool::Pointer
             && matches!(self.drag, Drag::None)
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -371,29 +293,6 @@ impl PianoRoll {
                     self.last_length = new_len;
                     super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);
                 }
-                Drag::Slide { index, knee } => {
-                    let note = &mut notes[*index];
-                    if *knee {
-                        let beat = snap.apply(self.axis.beat(pos.x), bypass);
-                        let last = note.slide.last().map_or(1.0, |p| p.beat);
-                        let at = ((beat - note.start) / note.length).clamp(0.0, (last - 0.02).max(0.0));
-                        if let Some(first) = note.slide.first_mut() {
-                            first.beat = at;
-                        }
-                    } else {
-                        let pitch = 127.0 - (pos.y - grid.top() + self.scroll_y - self.note_h / 2.0) / self.note_h;
-                        let semitones = pitch - note.pitch as f32;
-                        let semitones = if bypass { (semitones * 100.0).round() / 100.0 } else { semitones.round() };
-                        let semitones = semitones.clamp(-48.0, 48.0);
-                        if note.slide.is_empty() {
-                            note.set_slide(0.5, semitones);
-                        } else if let Some(last) = note.slide.last_mut() {
-                            last.value = ExpressionKind::Pitch.normalize(semitones);
-                        }
-                    }
-                    session.action_label = Some("Slide Note".into());
-                    ui.ctx().set_cursor_icon(if *knee { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
-                }
                 Drag::Erase => {
                     if let Some((i, _)) = self.hit(grid, notes, pos) {
                         notes.remove(i);
@@ -444,12 +343,6 @@ impl PianoRoll {
             && let Some(pos) = pointer
         {
             match self.hit(grid, notes, pos) {
-                _ if let Some((i, _)) = self.slide_hit(grid, notes, pos)
-                    && !notes[i].slide.is_empty() =>
-                {
-                    notes[i].slide.clear();
-                    session.action_label = Some("Remove Slide".into());
-                }
                 Some((i, _)) => {
                     notes.remove(i);
                     self.selected.clear();
@@ -470,9 +363,7 @@ impl PianoRoll {
         {
             match tool {
                 Tool::Pointer => {
-                    if let Some((_, knee)) = self.slide_hit(grid, notes, pos) {
-                        ui.ctx().set_cursor_icon(if knee { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
-                    } else if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
+                    if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
                         super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);
                     }
                 }
@@ -556,31 +447,6 @@ impl PianoRoll {
                     FontId::proportional(9.0),
                     theme::contrast_text(fill),
                 );
-            }
-        }
-        if !self.slides {
-            return;
-        }
-        let hover = self.hover.filter(|p| grid.contains(*p));
-        for (i, note) in notes.iter().enumerate() {
-            let r = self.note_rect(grid, note);
-            if r.left() > grid.right() || r.right() < grid.left() {
-                continue;
-            }
-            let color = light(color_of(i));
-            if !note.slide.is_empty() {
-                let line = self.slide_line(grid, note);
-                painter.add(egui::Shape::line(line.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(120))));
-                painter.add(egui::Shape::line(line.clone(), Stroke::new(1.5_f32, color)));
-                let target = line[line.len() - 1];
-                let ghost = Rect::from_min_max(pos2(target.x - (r.width() * 0.25).min(18.0), target.y - self.note_h / 2.0 + 1.0), pos2(target.x, target.y + self.note_h / 2.0 - 1.0));
-                painter.rect_stroke(ghost, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
-            }
-            if let Some((knee, end)) = self.slide_handles(grid, note, self.slide_active(grid, notes, i, hover)) {
-                let faint = note.slide.is_empty();
-                for p in knee.into_iter().chain(std::iter::once(end)) {
-                    painter.circle(p, HANDLE_R, if faint { color.gamma_multiply(0.35) } else { color }, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
-                }
             }
         }
     }
@@ -785,98 +651,184 @@ impl PianoRoll {
         }
     }
 
-    /// The lane under the notes for one kind of expression: each note's curve across its length,
-    /// its points edited as automation's are (click or drag to add and move one, alt-click deletes,
-    /// alt-drag bends a segment, right-click shapes it). The note edited is the one under the pointer
-    /// whose curve passes nearest it, of the selected ones when some are; right-clicking away from its
-    /// points clears its curve. Returns what was done.
-    pub(super) fn expression_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], kind: ExpressionKind, snap: crate::session::Snap, color_of: &dyn Fn(usize) -> Color32) -> Option<String> {
-        let (lo, hi) = lane_range(kind);
-        let span = (kind.normalize(lo), kind.normalize(hi));
-        // As the lane editor lays values out.
-        let y_of = |v: f32| rect.bottom() - 4.0 - (kind.normalize(v) - span.0) / (span.1 - span.0) * (rect.height() - 8.0);
-        let span_x = |n: &Note| (self.axis.x(n.start), self.axis.x(n.end()));
-        let editable = |i: usize| self.selected.is_empty() || self.selected.contains(&i);
-        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
-        if !ui.input(|i| i.pointer.any_down()) {
-            // The note nearest the pointer: by its points, else by its curve under it.
-            let nearest = pointer.and_then(|p| {
-                notes
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, n)| editable(*i) && (span_x(n).0 - 4.0..=span_x(n).1 + 4.0).contains(&p.x))
-                    .map(|(i, n)| {
-                        let (x0, x1) = span_x(n);
-                        let at = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-                        let line = (y_of(n.expression(kind, at)) - p.y).abs();
-                        let point = n.curve(kind).iter().map(|q| pos2(x0 + q.beat as f32 * (x1 - x0), y_of(kind.value(q.value))).distance(p)).fold(f32::MAX, f32::min);
-                        (i, line.min(point))
-                    })
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(i, _)| i)
-            });
-            self.curve_note = nearest.map(|i| notes[i].id);
+    /// The lane of each note's pan, a bar up or down from the middle at its start, set by clicking
+    /// or dragging across the starts (only the selected notes' when some are).
+    pub(super) fn pan_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32) -> Option<&'static str> {
+        let response = ui.interact(rect, ui.id().with("pan"), Sense::click_and_drag());
+        let mid = rect.center().y;
+        let reach = rect.height() / 2.0 - 3.0;
+        let mut changed = false;
+        if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let value = ((mid - pos.y) / reach).clamp(-1.0, 1.0);
+            // Close to the middle is the middle.
+            let value = if value.abs() < 0.04 { 0.0 } else { value };
+            let restrict = !self.selected.is_empty();
+            for (i, n) in notes.iter_mut().enumerate() {
+                if (!restrict || self.selected.contains(&i)) && (self.axis.x(n.start) - pos.x).abs() <= 4.0 && n.pan != value {
+                    n.pan = value;
+                    changed = true;
+                }
+            }
         }
-        let active = self.curve_note.and_then(|id| notes.iter().position(|n| n.id == id));
-
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
         painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
-        let rest_y = y_of(kind.rest());
-        if kind.rest() > lo {
-            painter.hline(rect.x_range(), rest_y, Stroke::new(1.0_f32, theme::separator()));
-        }
+        painter.hline(rect.x_range(), mid, Stroke::new(1.0_f32, theme::separator()));
         for (i, n) in notes.iter().enumerate() {
-            let (x0, x1) = span_x(n);
-            if x1 < rect.left() || x0 > rect.right() {
+            let x = self.axis.x(n.start);
+            if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
                 continue;
             }
+            let tip = mid - n.pan * reach;
             let c = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
-            painter.vline(x0, rect.shrink2(vec2(0.0, 4.0)).y_range(), Stroke::new(1.0_f32, c.gamma_multiply(0.5)));
-            if Some(i) == active {
+            painter.line_segment([pos2(x + 1.5, mid), pos2(x + 1.5, tip)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
+            painter.circle_filled(pos2(x + 1.5, tip), 3.0, c);
+        }
+        if let Some(pos) = response.hover_pos()
+            && let Some(n) = notes.iter().find(|n| (self.axis.x(n.start) - pos.x).abs() <= 4.0)
+        {
+            let text = match n.pan {
+                p if p.abs() < 1e-4 => "Centre".to_string(),
+                p if p < 0.0 => format!("{:.0}% left", -p * 100.0),
+                p => format!("{:.0}% right", p * 100.0),
+            };
+            painter.text(pos2(pos.x + 8.0, rect.top() + 3.0), Align2::LEFT_TOP, text, FontId::proportional(10.0), theme::text());
+        }
+        changed.then_some("Note Pan")
+    }
+
+    /// Where a note's curve of `kind` goes: the rect the lane editor lays it out in, and the part of
+    /// its values that rect shows. Pitch follows the rows, so a slide goes through the notes it
+    /// passes; pressure and timbre rise from the note's foot over a few rows.
+    fn curve_area(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> (Rect, (f32, f32)) {
+        use super::automation::PAD;
+        let r = self.note_rect(grid, note);
+        let (x0, x1) = (r.left(), r.right().max(r.left() + 1.0));
+        match kind {
+            ExpressionKind::Pitch => {
+                let (lo, hi) = kind.range();
+                let (top, bottom) = (self.pitch_cy(grid, note.pitch as f32 + hi), self.pitch_cy(grid, note.pitch as f32 + lo));
+                (Rect::from_x_y_ranges(x0..=x1, top - PAD..=bottom + PAD), (0.0, 1.0))
+            }
+            _ => {
+                let height = (self.note_h * 3.0).max(36.0);
+                (Rect::from_x_y_ranges(x0..=x1, r.bottom() - height - PAD..=r.bottom() + PAD), (0.0, 1.0))
+            }
+        }
+    }
+
+    /// Where a note's curve of `kind` passes at `at`, a fraction of the note.
+    fn curve_pos(&self, grid: Rect, note: &Note, kind: ExpressionKind, at: f32, normalized: f32) -> Pos2 {
+        use super::automation::PAD;
+        let (rect, (lo, hi)) = self.curve_area(grid, note, kind);
+        let y = rect.bottom() - PAD - (normalized - lo) / (hi - lo) * (rect.height() - PAD * 2.0);
+        pos2(rect.left() + at * rect.width(), y)
+    }
+
+    /// A note's curve of `kind` as a line across it.
+    fn curve_line(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> Vec<Pos2> {
+        let n = ((self.axis.width(note.length).abs() / 3.0) as usize).clamp(2, 96);
+        (0..=n).map(|k| k as f32 / n as f32).map(|f| self.curve_pos(grid, note, kind, f, kind.normalize(note.expression(kind, f)))).collect()
+    }
+
+    /// The handle a note without a curve shows while it is hovered or selected, inside its right
+    /// end at rest, for pulling a curve out of it.
+    fn curve_handle(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> Option<Pos2> {
+        let r = self.note_rect(grid, note);
+        let zone = (r.width() / 3.0).min(6.0);
+        let rest = self.curve_pos(grid, note, kind, 1.0, kind.normalize(kind.rest()));
+        (r.width() > 20.0).then(|| pos2(r.right() - zone - HANDLE_R - 2.0, rest.y.min(r.bottom() - HANDLE_R)))
+    }
+
+    /// How near `pos` is to note `i`'s curve of `kind`: its points or its line, or for a note
+    /// without one that is hovered or selected, its handle.
+    fn curve_distance(&self, grid: Rect, notes: &[Note], i: usize, kind: ExpressionKind, pos: Pos2) -> f32 {
+        let note = &notes[i];
+        let curve = note.curve(kind);
+        if curve.is_empty() {
+            let active = self.selected.contains(&i) || self.note_rect(grid, note).contains(pos) && self.hit(grid, notes, pos).is_none_or(|h| h.0 == i);
+            return self.curve_handle(grid, note, kind).filter(|_| active).map_or(f32::MAX, |h| h.distance(pos));
+        }
+        let points = curve.iter().map(|p| self.curve_pos(grid, note, kind, p.beat as f32, p.value).distance(pos)).fold(f32::MAX, f32::min);
+        let line = self.curve_line(grid, note, kind).windows(2).map(|w| distance_to_segment(pos, w[0], w[1])).fold(f32::MAX, f32::min);
+        points.min(line + 2.0)
+    }
+
+    /// The chosen expression's curve over every note, the one nearest the pointer edited as
+    /// automation is: drag a point to move it, click or drag the line to add one, alt-click one to
+    /// delete it, alt-drag a segment to bend it, right-click one for its shape. A note without a
+    /// curve pulls one out of the handle at its end; right-clicking the line clears it. Returns what
+    /// was done. Only drawn, not edited, unless `editable`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn curves(&mut self, ui: &mut Ui, grid: Rect, notes: &mut [Note], kind: ExpressionKind, snap: crate::session::Snap, editable: bool, color_of: &dyn Fn(usize) -> Color32) -> Option<String> {
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| grid.contains(*p));
+        if !editable {
+            self.curve_note = None;
+        } else if !ui.input(|i| i.pointer.any_down()) {
+            self.curve_note = pointer
+                .and_then(|p| {
+                    (0..notes.len())
+                        .filter(|&i| {
+                            let r = self.note_rect(grid, &notes[i]);
+                            p.x >= r.left() - 6.0 && p.x <= r.right() + 6.0
+                        })
+                        .map(|i| (i, self.curve_distance(grid, notes, i, kind, p)))
+                        .filter(|(_, d)| *d <= HANDLE_R + 4.0)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                })
+                .map(|(i, _)| notes[i].id);
+        }
+        let active = self.curve_note.and_then(|id| notes.iter().position(|n| n.id == id));
+
+        let painter = ui.painter_at(grid);
+        let hover = pointer;
+        for (i, note) in notes.iter().enumerate() {
+            let r = self.note_rect(grid, note);
+            if r.left() > grid.right() || r.right() < grid.left() || Some(i) == active {
                 continue;
             }
-            if n.curve(kind).is_empty() {
-                painter.line_segment([pos2(x0, rest_y), pos2(x1, rest_y)], Stroke::new(1.5_f32, c.gamma_multiply(0.35)));
-                continue;
-            }
-            let steps = (((x1 - x0) / 3.0) as usize).clamp(2, 96);
-            let line: Vec<Pos2> = (0..=steps).map(|k| k as f32 / steps as f32).map(|f| pos2(x0 + f * (x1 - x0), y_of(n.expression(kind, f)))).collect();
-            let mut fill = egui::Mesh::default();
-            let shade = c.gamma_multiply(0.22);
-            for w in line.windows(2) {
-                let k = fill.vertices.len() as u32;
-                for p in [w[0], w[1], pos2(w[1].x, rest_y), pos2(w[0].x, rest_y)] {
-                    fill.colored_vertex(p, shade);
+            let color = light(color_of(i));
+            if note.curve(kind).is_empty() {
+                let shown = self.selected.contains(&i) || hover.is_some_and(|p| r.contains(p));
+                if let Some(h) = self.curve_handle(grid, note, kind).filter(|_| shown) {
+                    painter.circle(h, HANDLE_R, color.gamma_multiply(0.35), Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
                 }
-                fill.add_triangle(k, k + 1, k + 2);
-                fill.add_triangle(k, k + 2, k + 3);
+                continue;
             }
-            painter.add(fill);
-            painter.line(line, Stroke::new(1.5_f32, c));
-            for q in n.curve(kind) {
-                painter.circle_filled(pos2(x0 + q.beat as f32 * (x1 - x0), y_of(kind.value(q.value))), 2.0, c.gamma_multiply(0.8));
+            let line = self.curve_line(grid, note, kind);
+            painter.add(egui::Shape::line(line.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(120))));
+            painter.add(egui::Shape::line(line, Stroke::new(1.5_f32, color)));
+            for p in note.curve(kind) {
+                painter.circle(self.curve_pos(grid, note, kind, p.beat as f32, p.value), 2.5, color, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
             }
         }
 
         let i = active?;
+        let (rect, span) = self.curve_area(grid, &notes[i], kind);
         let note = &mut notes[i];
-        let (x0, x1) = span_x(note);
-        let area = Rect::from_x_y_ranges(x0..=x1.max(x0 + 1.0), rect.y_range());
-        let axis = TimeAxis { left: x0, scroll: 0.0, px_per_beat: (x1 - x0).max(1.0) };
+        let rest = kind.normalize(kind.rest());
+        // Pulling a curve out of a note without one starts it at rest.
+        if note.curve(kind).is_empty() && ui.input(|i| i.pointer.primary_pressed()) {
+            note.curve_mut(kind).push(crate::model::AutomationPoint::new(0.0, rest));
+        }
+        let axis = TimeAxis { left: rect.left(), scroll: 0.0, px_per_beat: rect.width() };
         // The song's grid, in fractions of the note.
         let snap = match snap {
             crate::session::Snap::Grid(g) => crate::session::Snap::Grid(g / note.length.max(1e-9)),
             off => off,
         };
         let step = (kind == ExpressionKind::Pitch).then(|| kind.normalize(1.0) - kind.normalize(0.0));
-        let lane = super::automation::Lane { span, bars: None, step, beats: (0.0, 1.0) };
-        let color = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
-        let id = ui.id().with("expression_curve");
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let response = super::automation::edit_points(&mut child, area, id, note.curve_mut(kind), &kind.param(), &axis, snap, color, &lane, true);
-        let on_point = |n: &Note, p: Pos2| n.curve(kind).iter().any(|q| pos2(axis.x(q.beat), y_of(kind.value(q.value))).distance(p) <= 6.0);
+        let lane = super::automation::Lane { span, bars: None, step, beats: (0.0, 1.0), fill: false };
+        let color = light(color_of(i));
+        let id = ui.id().with("note_curve");
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(grid));
+        child.set_clip_rect(grid.intersect(ui.clip_rect()));
+        let mut param = kind.param();
+        param.value = rest;
+        let response = super::automation::edit_points(&mut child, rect, id, note.curve_mut(kind), &param, &axis, snap, color, &lane, true);
+        let on_point = |n: &Note, p: Pos2| n.curve(kind).iter().any(|q| self.curve_pos(grid, n, kind, q.beat as f32, q.value).distance(p) <= 6.0);
         let clear_key = id.with("clear");
         if response.secondary_clicked() {
             let away = response.interact_pointer_pos().is_some_and(|p| !on_point(note, p));
@@ -891,6 +843,12 @@ impl PianoRoll {
                     ui.close();
                 }
             });
+        }
+        if note.curve(kind).is_empty()
+            && let Some(h) = self.curve_handle(grid, note, kind)
+        {
+            ui.painter_at(grid).circle(h, HANDLE_R + 1.0, color, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         if cleared {
             Some(format!("Clear {}", kind.label()))

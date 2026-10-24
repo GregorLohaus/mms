@@ -923,8 +923,8 @@ impl App {
         if pressed(Action::ToggleLayers) {
             self.session.show_layers = !self.session.show_layers;
         }
-        if pressed(Action::ToggleSlides) {
-            self.session.show_slides = !self.session.show_slides;
+        if pressed(Action::ToggleExpression) {
+            self.session.show_expression = !self.session.show_expression;
         }
         if pressed(Action::ToggleAutomation) {
             self.session.show_automation = !self.session.show_automation;

@@ -12,7 +12,7 @@ use vst3::Steinberg::Linux::{
 };
 use vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
 use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteExpressionValueEvent, kNoteOffEvent, kNoteOnEvent, kPolyPressureEvent};
-use vst3::Steinberg::Vst::NoteExpressionTypeIDs_::{kBrightnessTypeID, kTuningTypeID};
+use vst3::Steinberg::Vst::NoteExpressionTypeIDs_::{kBrightnessTypeID, kPanTypeID, kTuningTypeID};
 use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
 use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsHidden, kIsReadOnly};
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::{
@@ -1272,6 +1272,7 @@ impl PluginProcessor for Vst3Processor {
                     e.r#type = kNoteExpressionValueEvent as uint16;
                     let (type_id, value) = match kind {
                         ExpressionKind::Pitch => (kTuningTypeID, (0.5 + x.value as f64 / 240.0).clamp(0.0, 1.0)),
+                        ExpressionKind::Pan => (kPanTypeID, ((x.value as f64 + 1.0) * 0.5).clamp(0.0, 1.0)),
                         _ => (kBrightnessTypeID, x.value.clamp(0.0, 1.0) as f64),
                     };
                     e.__field0.noteExpressionValue = NoteExpressionValueEvent { typeId: type_id, noteId: id, value };

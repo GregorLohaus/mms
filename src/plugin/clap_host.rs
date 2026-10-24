@@ -1141,6 +1141,7 @@ impl PluginProcessor for ClapProcessor {
                 ExpressionKind::Pitch => (CLAP_NOTE_EXPRESSION_TUNING, e.value as f64),
                 ExpressionKind::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, e.value as f64),
                 ExpressionKind::Timbre => (CLAP_NOTE_EXPRESSION_BRIGHTNESS, e.value as f64),
+                ExpressionKind::Pan => (CLAP_NOTE_EXPRESSION_PAN, (e.value as f64 + 1.0) * 0.5),
             };
             self.queue.push(EventSlot {
                 expression: clap_event_note_expression {

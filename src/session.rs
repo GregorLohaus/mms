@@ -605,8 +605,10 @@ pub struct Session {
     pub midi_device: Option<Uid>,
     /// Note layers are drawn (and can be edited) in the arranger.
     pub show_layers: bool,
-    /// Note slides are drawn (and can be edited) in the note editor.
-    pub show_slides: bool,
+    /// Notes' expression curves are drawn (and can be edited) over them in the note editor.
+    pub show_expression: bool,
+    /// Which expression curve the note editor draws over the notes.
+    pub expression: crate::model::ExpressionKind,
     /// What the lane under the note editor shows and edits.
     pub note_lane: NoteLane,
     pub midi_activity: (u64, Option<Instant>),
@@ -733,7 +735,8 @@ impl Default for Session {
             editors_seen: BTreeSet::new(),
             midi_device: None,
             show_layers: true,
-            show_slides: true,
+            show_expression: true,
+            expression: crate::model::ExpressionKind::Pitch,
             note_lane: NoteLane::Velocity,
             midi_activity: (0, None),
             keys: Default::default(),
@@ -846,33 +849,27 @@ mod panel_tests {
     }
 }
 
-/// The lane under the note editor: each note's velocity, or one of its expression curves.
+/// The lane under the note editor: each note's velocity or its pan.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoteLane {
     Velocity,
-    Expression(crate::model::ExpressionKind),
+    Pan,
 }
 
 impl NoteLane {
-    pub const ALL: [NoteLane; 4] = [
-        NoteLane::Velocity,
-        NoteLane::Expression(crate::model::ExpressionKind::Pitch),
-        NoteLane::Expression(crate::model::ExpressionKind::Pressure),
-        NoteLane::Expression(crate::model::ExpressionKind::Timbre),
-    ];
+    pub const ALL: [NoteLane; 2] = [NoteLane::Velocity, NoteLane::Pan];
 
     pub fn label(self) -> &'static str {
         match self {
             NoteLane::Velocity => "Velocity",
-            NoteLane::Expression(kind) => kind.label(),
+            NoteLane::Pan => "Pan",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
             NoteLane::Velocity => "velocity",
-            NoteLane::Expression(crate::model::ExpressionKind::Pitch) => "pitch",
-            NoteLane::Expression(kind) => kind.key(),
+            NoteLane::Pan => "pan",
         }
     }
 

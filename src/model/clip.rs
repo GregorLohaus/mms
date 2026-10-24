@@ -64,7 +64,8 @@ impl ClipKind {
 /// shaped between them as automation is.
 pub type Curve = Vec<AutomationPoint>;
 
-/// What a note can change while it sounds, each carried per note as MPE does.
+/// What a note can change while it sounds, each carried per note as MPE does: pitch, pressure
+/// and timbre as curves through the note, pan as one value the note keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ExpressionKind {
     /// Semitones away from the note's pitch: its slide.
@@ -73,9 +74,12 @@ pub enum ExpressionKind {
     Pressure,
     /// 0 to 1, centred on 0.5 (MPE's CC 74).
     Timbre,
+    /// -1 (left) to 1 (right), set once per note.
+    Pan,
 }
 
 impl ExpressionKind {
+    /// The ones a note carries as curves.
     pub const ALL: [ExpressionKind; 3] = [ExpressionKind::Pitch, ExpressionKind::Pressure, ExpressionKind::Timbre];
 
     /// Its name in files and on the control socket.
@@ -84,6 +88,7 @@ impl ExpressionKind {
             ExpressionKind::Pitch => "slide",
             ExpressionKind::Pressure => "pressure",
             ExpressionKind::Timbre => "timbre",
+            ExpressionKind::Pan => "pan",
         }
     }
 
@@ -99,6 +104,7 @@ impl ExpressionKind {
             ExpressionKind::Pitch => "Pitch",
             ExpressionKind::Pressure => "Pressure",
             ExpressionKind::Timbre => "Timbre",
+            ExpressionKind::Pan => "Pan",
         }
     }
 
@@ -107,6 +113,7 @@ impl ExpressionKind {
         match self {
             ExpressionKind::Pitch => (-48.0, 48.0),
             ExpressionKind::Pressure | ExpressionKind::Timbre => (0.0, 1.0),
+            ExpressionKind::Pan => (-1.0, 1.0),
         }
     }
 
@@ -114,7 +121,7 @@ impl ExpressionKind {
     pub fn step(self) -> f32 {
         match self {
             ExpressionKind::Pitch => 0.05,
-            ExpressionKind::Pressure | ExpressionKind::Timbre => 1.0 / 127.0,
+            ExpressionKind::Pressure | ExpressionKind::Timbre | ExpressionKind::Pan => 1.0 / 127.0,
         }
     }
 
@@ -122,7 +129,7 @@ impl ExpressionKind {
     pub fn rest(self) -> f32 {
         match self {
             ExpressionKind::Timbre => 0.5,
-            ExpressionKind::Pitch | ExpressionKind::Pressure => 0.0,
+            ExpressionKind::Pitch | ExpressionKind::Pressure | ExpressionKind::Pan => 0.0,
         }
     }
 
@@ -144,6 +151,7 @@ impl ExpressionKind {
             ExpressionKind::Pitch => Param::new("Pitch", -48.0, 48.0, 0.0, "st"),
             ExpressionKind::Pressure => Param::new("Pressure", 0.0, 100.0, 0.0, "%"),
             ExpressionKind::Timbre => Param::new("Timbre", 0.0, 100.0, 50.0, "%"),
+            ExpressionKind::Pan => Param::new("Pan", -100.0, 100.0, 0.0, "%"),
         }
     }
 
@@ -166,6 +174,8 @@ pub struct Note {
     pub start: f64,
     pub length: f64,
     pub velocity: f32,
+    /// Where it sits, -1 (left) to 1 (right), as velocity is set: once for the whole note.
+    pub pan: f32,
     /// A pitch slide through the note, in semitones from its pitch. Played back as per-note pitch
     /// bend (MPE), like the pressure and timbre curves.
     pub slide: Curve,
@@ -181,6 +191,7 @@ impl Note {
             start,
             length,
             velocity,
+            pan: 0.0,
             slide: Vec::new(),
             pressure: Vec::new(),
             timbre: Vec::new(),
@@ -190,11 +201,13 @@ impl Note {
         self.start + self.length
     }
 
+    /// Its curve of `kind`, one of `ExpressionKind::ALL`: pan is no curve.
     pub fn curve(&self, kind: ExpressionKind) -> &Curve {
         match kind {
             ExpressionKind::Pitch => &self.slide,
             ExpressionKind::Pressure => &self.pressure,
             ExpressionKind::Timbre => &self.timbre,
+            ExpressionKind::Pan => unreachable!("a note's pan is one value, not a curve"),
         }
     }
 
@@ -203,15 +216,17 @@ impl Note {
             ExpressionKind::Pitch => &mut self.slide,
             ExpressionKind::Pressure => &mut self.pressure,
             ExpressionKind::Timbre => &mut self.timbre,
+            ExpressionKind::Pan => unreachable!("a note's pan is one value, not a curve"),
         }
     }
 
-    /// Whether it changes anything while it sounds, and so needs a channel of its own.
+    /// Whether it plays anything of its own beyond pitch and velocity, and so needs a channel of
+    /// its own.
     pub fn expressive(&self) -> bool {
-        ExpressionKind::ALL.into_iter().any(|k| !self.curve(k).is_empty())
+        self.pan.abs() > 1e-4 || ExpressionKind::ALL.into_iter().any(|k| !self.curve(k).is_empty())
     }
 
-    /// The simple two-point slide the note editor draws: hold, then glide from `knee` (a fraction of
+    /// A simple two-point slide (Slide to Next Note makes them): hold, then glide from `knee` (a fraction of
     /// the note) to `semitones` at its end.
     pub fn set_slide(&mut self, knee: f32, semitones: f32) {
         self.slide = ExpressionKind::Pitch.curve(&[(knee.clamp(0.0, 0.98), 0.0), (1.0, semitones)]);

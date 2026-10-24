@@ -214,6 +214,11 @@ fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<ExpressionS
                         expressions.push(ExpressionSnapshot { start: n.start, end: n.end(), channel, kind, points });
                     }
                 }
+                // Pan holds through the note, a curve of one point.
+                if n.pan.abs() > 1e-4 {
+                    let pan = crate::model::ExpressionKind::Pan;
+                    expressions.push(ExpressionSnapshot { start: n.start, end: n.end(), channel, kind: pan, points: pan.curve(&[(0.0, n.pan)]) });
+                }
                 channel
             } else {
                 0

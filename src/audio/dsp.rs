@@ -132,6 +132,7 @@ impl Expression {
             }
             ExpressionKind::Pressure => [0xD0 | ch, (self.value.clamp(0.0, 1.0) * 127.0).round() as u8, 0],
             ExpressionKind::Timbre => [0xB0 | ch, 74, (self.value.clamp(0.0, 1.0) * 127.0).round() as u8],
+            ExpressionKind::Pan => [0xB0 | ch, 10, ((self.value.clamp(-1.0, 1.0) + 1.0) * 63.5).round() as u8],
         }
     }
 }

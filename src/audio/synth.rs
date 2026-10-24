@@ -351,7 +351,7 @@ struct Voice {
     /// The member channel the note came on (0 for none) and its expression: semitones of bend,
     /// pressure, and timbre relative to centre.
     channel: u8,
-    expression: [f32; 3],
+    expression: [f32; 4],
     /// Each oscillator's latest sample and whether its cycle just began again, for the
     /// oscillators that FM or sync to it.
     outputs: [f32; poly::OSC_COUNT],
@@ -498,6 +498,7 @@ fn expression_slot(kind: ExpressionKind) -> usize {
         ExpressionKind::Pitch => 0,
         ExpressionKind::Pressure => 1,
         ExpressionKind::Timbre => 2,
+        ExpressionKind::Pan => 3,
     }
 }
 
@@ -531,12 +532,12 @@ pub struct Polysynth {
     last: Option<f32>,
     tables: &'static Tables,
     /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
-    channels: [[f32; 3]; 16],
+    channels: [[f32; 4]; 16],
 }
 
 impl Polysynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables(), channels: [[0.0; 3]; 16] }
+        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16] }
     }
 }
 
@@ -600,7 +601,7 @@ impl Instrument for Polysynth {
             age: self.counter,
             noise: 0x9E37_79B9 ^ (self.counter as u32).wrapping_mul(2_654_435_761),
             channel: note.channel,
-            expression: if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 3] },
+            expression: if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 4] },
             ..Voice::default()
         };
         for o in 0..poly::OSC_COUNT {
@@ -702,6 +703,8 @@ impl Instrument for Polysynth {
                 let loudness = 1.0 - mpe.volume + mpe.volume * pressure;
                 let reach = timbre * mpe.position;
                 let push = timbre * mpe.warp;
+                // Pan places the whole voice, oscillators and their unison spread together.
+                let (pan_l, pan_r) = pan_gains(v.expression[3] + global[3]);
                 let hz = cutoff * 2f32.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
                 let g = (PI * hz.clamp(20.0, sr * 0.45) / sr).tan();
                 let mut plans = [[(0f32, 0f32, 0f32, 0usize); UNISON]; poly::OSC_COUNT];
@@ -825,8 +828,8 @@ impl Instrument for Polysynth {
                     }
                     let fl = v.filters[0].run(l, g, k, mode);
                     let fr = v.filters[1].run(r, g, k, mode);
-                    out.l[j] += fl * a * gain * loudness;
-                    out.r[j] += fr * a * gain * loudness;
+                    out.l[j] += fl * a * gain * loudness * pan_l;
+                    out.r[j] += fr * a * gain * loudness * pan_r;
                 }
                 i += n;
             }
@@ -1046,5 +1049,30 @@ mod tests {
         assert!(level(0.0) < 1e-4, "no pressure, no sound: {}", level(0.0));
         assert!(level(1.0) > 0.02, "full pressure, full sound: {}", level(1.0));
         assert!((level(0.5) / level(1.0) - 0.5).abs() < 0.1, "and in between");
+    }
+
+    #[test]
+    fn a_notes_pan_places_its_voice() {
+        let params = values(&[(poly::CUTOFF, 20000.0)]);
+        let sides = |pan: f32| {
+            let mut synth = Polysynth::new();
+            synth.note_on(NoteOn::held(60, 0.9).on_channel(3), &params);
+            synth.expression(Expression { channel: 3, kind: ExpressionKind::Pan, value: pan });
+            let (mut l, mut r) = (Vec::new(), Vec::new());
+            for frame in 0..200u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                l.extend_from_slice(&block.l);
+                r.extend_from_slice(&block.r);
+            }
+            (rms(&l), rms(&r))
+        };
+        let (l, r) = sides(0.0);
+        assert!(l > 0.01 && (l - r).abs() < l * 0.05, "centred: {l} {r}");
+        let (l, r) = sides(-1.0);
+        assert!(r < 1e-4 && l > 0.01, "hard left: {l} {r}");
+        let (l, r) = sides(0.5);
+        assert!(r > l * 1.5, "right of centre: {l} {r}");
     }
 }

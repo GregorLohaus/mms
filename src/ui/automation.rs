@@ -14,7 +14,8 @@ use crate::model::automation_segment as segment;
 use crate::session::{Focus, Session, Snap};
 use crate::keymap::{self, Action};
 
-const PAD: f32 = 4.0;
+/// Room above and below a lane's values.
+pub const PAD: f32 = 4.0;
 const HIT: f32 = 6.0;
 
 /// Where a lane's values go: its rect, and the part of 0 to 1 shown bottom to top.
@@ -116,6 +117,8 @@ pub struct Lane<'a> {
     pub step: Option<f32>,
     /// Where points can go.
     pub beats: (f64, f64),
+    /// Whether the area under the line is filled.
+    pub fill: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -131,7 +134,7 @@ pub fn lane_editor(
     bars: &crate::model::Bars,
     editable: bool,
 ) -> Response {
-    let lane = Lane { span: (0.0, 1.0), bars: Some(bars), step: None, beats: (0.0, f64::MAX) };
+    let lane = Lane { span: (0.0, 1.0), bars: Some(bars), step: None, beats: (0.0, f64::MAX), fill: true };
     edit_points(ui, rect, id, points, param, axis, snap, color, &lane, editable)
 }
 
@@ -153,7 +156,11 @@ pub fn edit_points(
 ) -> Response {
     let area = &Area { rect, span: lane.span };
     let mut response = ui.interact(rect, id, if editable { Sense::click_and_drag() } else { Sense::click() });
-    let painter = ui.painter_at(rect);
+    // Drawn over something else, points at its ends show whole.
+    let painter = match lane.bars {
+        Some(_) => ui.painter_at(rect),
+        None => ui.painter().with_clip_rect(rect.expand2(vec2(HIT, 0.0)).intersect(ui.clip_rect())),
+    };
     let alt = keymap::active(ui, Action::Tension);
     let bypass = keymap::active(ui, Action::SnapBypass);
     let (first_beat, last_beat) = lane.beats;
@@ -329,7 +336,7 @@ pub fn edit_points(
         let mut mesh = egui::Mesh::default();
         for pair in pts.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            if b.x <= a.x {
+            if b.x <= a.x || !lane.fill {
                 continue;
             }
             let base = mesh.vertices.len() as u32;

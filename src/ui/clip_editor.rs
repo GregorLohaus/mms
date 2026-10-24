@@ -669,7 +669,6 @@ impl ClipEditor {
             None => b,
         });
         let before = combined.clone();
-        self.roll.slides = session.show_slides;
         self.roll.time = note_layers::time_range(session, target);
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
         if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
@@ -710,6 +709,11 @@ impl ClipEditor {
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
         self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
+        if session.show_expression
+            && let Some(done) = self.roll.curves(ui, grid, &mut combined, session.expression, session.snap, session.tool == crate::session::Tool::Pointer, &|i| colors.get(i).copied().unwrap_or(theme::accent()))
+        {
+            session.action_label = Some(done);
+        }
         if session.show_layers {
             for (track, _) in &layered {
                 let Some(t) = project.track(*track) else { continue };
@@ -762,14 +766,14 @@ impl ClipEditor {
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
         match session.note_lane {
             NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of),
-            NoteLane::Expression(kind) => {
-                if let Some(done) = self.roll.expression_lane(ui, velocity, &mut combined, kind, session.snap, &color_of) {
-                    session.action_label = Some(done);
+            NoteLane::Pan => {
+                if let Some(done) = self.roll.pan_lane(ui, velocity, &mut combined, &color_of) {
+                    session.action_label = Some(done.into());
                 }
             }
         }
         let vcorner = Rect::from_min_max(pos2(area.left(), velocity.top()), pos2(velocity.left(), area.bottom()));
-        lane_picker(ui, vcorner, &mut session.note_lane);
+        lane_picker(ui, vcorner, session);
 
         let selected: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
         let renames = if combined != before { scatter(project, ids, &sources, &owner, &combined, Some(target), single) } else { HashMap::new() };
@@ -936,24 +940,52 @@ mod tests {
     }
 }
 
-/// The corner beside the lane under the notes: which of the notes' values the lane shows, as a
-/// cell that opens the list of them.
-fn lane_picker(ui: &mut Ui, corner: Rect, lane: &mut NoteLane) {
+/// One cell of the corner beside the lane under the notes, opening a list.
+fn picker_cell(ui: &mut Ui, cell: Rect, id: &str, label: &str, dim: bool, tip: &str, menu: impl FnOnce(&mut Ui)) {
+    let painter = ui.painter();
+    let response = ui.interact(cell, ui.id().with(id), Sense::click()).on_hover_text(tip);
+    if response.hovered() {
+        painter.rect_filled(cell, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+    let color = if response.hovered() { theme::text() } else if dim { theme::text_dim().gamma_multiply(0.6) } else { theme::text_dim() };
+    painter.text(pos2(cell.left() + 5.0, cell.center().y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), color);
+    painter.text(pos2(cell.right() - 3.0, cell.center().y), Align2::RIGHT_CENTER, "⏷", FontId::proportional(8.0), color);
+    painter.hline(cell.x_range(), cell.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+    egui::Popup::menu(&response).show(menu);
+}
+
+/// The corner beside the lane under the notes: which of the notes' values the lane shows, and which
+/// expression curve is drawn over the notes (or none), each a cell opening the list of them.
+fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
     let painter = ui.painter();
     painter.rect_filled(corner, 0.0, theme::panel());
     painter.hline(corner.x_range(), corner.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
     let cell = Rect::from_min_size(corner.min, vec2(corner.width(), theme::ROW_H));
-    let response = ui.interact(cell, ui.id().with("note_lane"), Sense::click()).on_hover_text("What the lane shows: velocity, or an MPE expression");
-    if response.hovered() {
-        painter.rect_filled(cell, 0.0, theme::hover().gamma_multiply(0.6));
-    }
-    let color = if response.hovered() { theme::text() } else { theme::text_dim() };
-    painter.text(pos2(cell.left() + 5.0, cell.center().y), Align2::LEFT_CENTER, lane.label(), FontId::proportional(10.0), color);
-    painter.text(pos2(cell.right() - 3.0, cell.center().y), Align2::RIGHT_CENTER, "⏷", FontId::proportional(8.0), color);
-    painter.hline(cell.x_range(), cell.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
-    egui::Popup::menu(&response).show(|ui| {
+    let lane = &mut session.note_lane;
+    picker_cell(ui, cell, "note_lane", lane.label(), false, "What the lane shows: each note's velocity, or its pan", |ui| {
         for choice in NoteLane::ALL {
             super::widgets::menu_value(ui, lane, choice, choice.label());
+        }
+    });
+    let cell = cell.translate(vec2(0.0, theme::ROW_H));
+    if cell.bottom() > corner.bottom() + 1.0 {
+        return;
+    }
+    let shown = session.show_expression;
+    let label = if shown { session.expression.label() } else { "No curves" };
+    let tip = format!("The expression curve drawn over the notes, its points edited there. {}", keymap::hint(Action::ToggleExpression));
+    picker_cell(ui, cell, "curve_picker", label, !shown, &tip, |ui| {
+        for kind in crate::model::ExpressionKind::ALL {
+            if super::widgets::menu_choice(ui, shown && session.expression == kind, kind.label()).clicked() {
+                session.expression = kind;
+                session.show_expression = true;
+                ui.close();
+            }
+        }
+        ui.separator();
+        if super::widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
+            session.show_expression = !shown;
+            ui.close();
         }
     });
 }

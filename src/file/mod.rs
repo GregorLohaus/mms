@@ -258,7 +258,7 @@ fn read_warp(el: &Element) -> Result<Vec<crate::model::WarpMarker>, String> {
 }
 
 fn note_element(n: &Note) -> Element {
-    let el = Element::new("note").attr("id", n.id).attr("pitch", n.pitch).attr("start", n.start).attr("length", n.length).attr("velocity", n.velocity);
+    let el = Element::new("note").attr("id", n.id).attr("pitch", n.pitch).attr("start", n.start).attr("length", n.length).attr("velocity", n.velocity).attr_opt("pan", (n.pan != 0.0).then_some(n.pan));
     // Each expression's points, as automation's are.
     el.children(crate::model::ExpressionKind::ALL.into_iter().filter(|k| !n.curve(*k).is_empty()).map(|k| Element::new(k.key()).children(n.curve(k).iter().map(point_element))))
 }
@@ -267,6 +267,7 @@ fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
     let mut notes = Vec::new();
     for n in el.all("note") {
         let mut note = Note::new(n.parse("pitch")?, n.parse("start")?, n.parse("length")?, n.parse_or("velocity", 0.8)?);
+        note.pan = n.parse_or("pan", 0.0f32)?.clamp(-1.0, 1.0);
         note.id = match n.get("id") {
             Some(_) => n.parse("id")?,
             None => crate::model::fresh_note_id(&notes),
@@ -1025,6 +1026,7 @@ mod tests {
         midi.notes[1].slide[2].shape = AutomationShape::Sine;
         midi.notes[1].pressure = crate::model::ExpressionKind::Pressure.curve(&[(0.0, 0.25), (1.0, 0.75)]);
         midi.notes[2].timbre = crate::model::ExpressionKind::Timbre.curve(&[(0.5, 0.875)]);
+        midi.notes[2].pan = -0.375;
         midi.comp = vec![
             crate::model::CompSegment { start: 0.0, end: 2.0, take: 1 },
             crate::model::CompSegment { start: 2.0, end: 4.0, take: 2 },

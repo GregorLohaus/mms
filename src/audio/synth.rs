@@ -672,10 +672,12 @@ impl Instrument for Polysynth {
         };
         let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|i| read_osc(params, i));
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
+        // Oscillators that sound, and those that FM or sync one that does, heard or not.
+        let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2) && osc.source == o));
         let tables = self.tables;
         let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
             let osc = &oscs[o];
-            (osc.on && osc.mode == 1 && osc.table == poly::SAMPLE_TABLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
+            (runs[o] && osc.mode == 1 && osc.table == poly::SAMPLE_TABLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
         });
         for v in self.voices.iter_mut().filter(|v| v.active) {
             if ctx.beat >= v.end {
@@ -705,7 +707,7 @@ impl Instrument for Polysynth {
                 let mut plans = [[(0f32, 0f32, 0f32, 0usize); UNISON]; poly::OSC_COUNT];
                 let mut centers = [0f32; poly::OSC_COUNT];
                 for (o, osc) in oscs.iter().enumerate() {
-                    if !osc.on {
+                    if !runs[o] {
                         continue;
                     }
                     centers[o] = midi_hz(v.pitch + bend + osc.transpose);
@@ -715,7 +717,8 @@ impl Instrument for Polysynth {
                         let spread = if osc.unison > 1 { u as f32 / (osc.unison - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
                         let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune) * raise;
                         let (l, r) = pan_gains(osc.pan + spread * 0.7);
-                        let level = osc.level / (osc.unison as f32).sqrt();
+                        // One switched off runs unheard, for the oscillators it modulates.
+                        let level = if osc.on { osc.level / (osc.unison as f32).sqrt() } else { 0.0 };
                         plans[o][u] = (freq, l * level, r * level, mip_for(freq, sr));
                     }
                 }
@@ -724,7 +727,7 @@ impl Instrument for Polysynth {
                     v.env.next(fenv.0, fenv.1, fenv.2, fenv.3);
                     let (mut l, mut r) = (0f32, 0f32);
                     for (o, osc) in oscs.iter().enumerate() {
-                        if !osc.on {
+                        if !runs[o] {
                             continue;
                         }
                         let position = (osc.position + reach).clamp(0.0, 1.0);
@@ -735,6 +738,8 @@ impl Instrument for Polysynth {
                                 if len < 2 {
                                     continue;
                                 }
+                                v.outputs[o] = 0.0;
+                                v.wrapped[o] = false;
                                 for u in 0..osc.unison {
                                     let (freq, gl, gr, _) = plans[o][u];
                                     let start = osc.position.clamp(0.0, 0.99) as f64 * len as f64;
@@ -745,6 +750,7 @@ impl Instrument for Polysynth {
                                     if *pos >= (len - 1) as f64 {
                                         if osc.looping {
                                             *pos = start + (*pos - start) % ((len - 1) as f64 - start).max(1.0);
+                                            v.wrapped[o] |= u == 0;
                                         } else {
                                             continue;
                                         }
@@ -754,6 +760,9 @@ impl Instrument for Polysynth {
                                     let sl = buffer.left[idx] + (buffer.left[idx + 1] - buffer.left[idx]) * frac;
                                     let sr2 = buffer.right[idx] + (buffer.right[idx + 1] - buffer.right[idx]) * frac;
                                     *pos += (freq / midi_hz(osc.root)) as f64 * buffer.rate as f64 / sr as f64;
+                                    if u == 0 {
+                                        v.outputs[o] = (sl + sr2) * 0.5;
+                                    }
                                     l += sl * gl;
                                     r += sr2 * gr;
                                 }
@@ -763,8 +772,10 @@ impl Instrument for Polysynth {
                                 let ratio = (centers[o] / midi_hz(osc.root)) as f64;
                                 let (gl, gr) = pan_gains(osc.pan);
                                 let (sl, sr2) = v.grains[o].next(buffer, osc.grain, ratio, position, osc.unison, osc.detune, sr, &mut v.noise);
-                                l += sl * gl * osc.level;
-                                r += sr2 * gr * osc.level;
+                                v.outputs[o] = (sl + sr2) * 0.5;
+                                let level = if osc.on { osc.level } else { 0.0 };
+                                l += sl * gl * level;
+                                r += sr2 * gr * level;
                             }
                             _ => {
                                 let amount = (osc.warp_amount + push).clamp(0.0, 1.0);
@@ -972,6 +983,26 @@ mod tests {
         none.extend([(poly::osc(0, poly::WARP), 1.0), (poly::osc(0, poly::WARP_AMOUNT), 0.0)]);
         assert_eq!(play(&values(&none), &[], 57, 0.3).0, plain, "FM at no amount leaves the wave alone");
         assert_eq!((fold(0.5), fold(1.0), fold(1.5), fold(-2.5)), (0.5, 1.0, 0.5, 0.5), "folding past full scale turns back");
+    }
+
+    #[test]
+    fn any_oscillator_can_modulate_another_even_switched_off() {
+        let fm = |source: usize, on: bool| {
+            let mut edits = vec![(poly::osc(source, poly::ON), if on { 1.0 } else { 0.0 }), (poly::osc(source, poly::LEVEL), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)];
+            edits.extend([(poly::osc(0, poly::WARP), 1.0), (poly::osc(0, poly::WARP_AMOUNT), 60.0), (poly::osc(0, poly::WARP_SOURCE), source as f32)]);
+            play(&values(&edits), &[], 57, 0.3).0
+        };
+        let plain = play(&values(&[(poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]), &[], 57, 0.3).0;
+        for source in [1, 2] {
+            for on in [true, false] {
+                let warped = fm(source, on);
+                let change = warped.iter().zip(&plain).map(|(a, b)| (a - b).abs()).sum::<f32>() / plain.len() as f32;
+                assert!(change / rms(&plain) > 0.1, "FM from osc {} ({}) changes the wave: {change}", source + 1, if on { "on" } else { "off" });
+            }
+        }
+        assert_eq!(fm(2, false).len(), plain.len());
+        let silent = values(&[(poly::osc(0, poly::ON), 0.0), (poly::osc(1, poly::WARP), 1.0), (poly::osc(1, poly::WARP_SOURCE), 0.0)]);
+        assert!(rms(&play(&silent, &[], 57, 0.2).0) < 1e-6, "an oscillator that is off modulates nothing and is not heard");
     }
 
     #[test]

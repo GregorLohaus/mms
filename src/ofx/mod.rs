@@ -963,6 +963,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         sidechain: None,
         inputs: description.inputs.clone(),
         extras: description.extras.clone(),
+        modulators: Vec::new(),
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,

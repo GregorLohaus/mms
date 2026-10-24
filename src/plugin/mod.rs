@@ -497,6 +497,7 @@ impl PluginHost {
             sidechain: None,
             inputs: Vec::new(),
             extras: Vec::new(),
+            modulators: Vec::new(),
             id,
             name: info.name.clone(),
             kind: info.kind(),
@@ -768,7 +769,7 @@ impl PluginHost {
                 let Some(slot) = self.slots.get_mut(&device.id) else { continue };
                 for (index, param) in device.params.iter().enumerate() {
                     let target = crate::model::ParamTarget::Device { device: device.id, param: index };
-                    let normalized = track.automated_value(target, playhead).unwrap_or(param.value);
+                    let normalized = track.live_value(target, playhead).unwrap_or(param.value);
                     let plain = param.denormalize(normalized) as f64;
                     let previous = slot.pushed.insert(param.id, plain);
                     if previous.is_some_and(|p| (p - plain).abs() > 1e-9) {

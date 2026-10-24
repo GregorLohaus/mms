@@ -39,11 +39,14 @@ fn drag_value(ui: &Ui, response: &Response, value: &mut f32, default: f32, pixel
     changed
 }
 
-pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color32, name: &str) -> Response {
+/// A knob for `param`, showing `automated` (where automation and modulators have it) when given,
+/// and each modulator's reach from its value as an arc outside it in the modulator's colour. It
+/// leaves the value alone when not `editable`, for clicks and drags that go elsewhere.
+pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color32, name: &str, mods: &[(f32, Color32)], editable: bool) -> Response {
     let size = 34.0;
     let (rect, mut response) =
         ui.allocate_exact_size(vec2(size + 22.0, size + 30.0), Sense::click_and_drag());
-    if drag_value(ui, &response, &mut param.value, param.default, 180.0) {
+    if editable && drag_value(ui, &response, &mut param.value, param.default, 180.0) {
         response.mark_changed();
     }
     let painter = ui.painter_at(rect.expand(2.0));
@@ -66,6 +69,13 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
             arc_points(center, radius, angle(a), angle(b)),
             Stroke::new(3.0_f32, color),
         ));
+    }
+    for (ring, (amount, tint)) in mods.iter().enumerate() {
+        let to = (param.value + amount).clamp(0.0, 1.0);
+        let (a, b) = if to >= param.value { (param.value, to) } else { (to, param.value) };
+        if b - a > 0.001 {
+            painter.add(Shape::line(arc_points(center, radius + 3.5 + ring as f32 * 2.5, angle(a), angle(b)), Stroke::new(1.5_f32, *tint)));
+        }
     }
     let tip = center + (radius - 6.0) * vec2(angle(shown).cos(), angle(shown).sin());
     painter.line_segment([center, tip], Stroke::new(2.0_f32, theme::text()));

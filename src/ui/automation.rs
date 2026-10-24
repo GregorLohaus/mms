@@ -5,7 +5,7 @@ use eframe::egui::{
 
 use super::axis::TimeAxis;
 use super::theme;
-use crate::model::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, Param};
+use crate::model::{AutomationPoint, AutomationShape, DEFAULT_HANDLES, Param, insert_point, sort_points};
 use crate::model::automation_segment as segment;
 use crate::session::Snap;
 use crate::keymap::{self, Action};
@@ -25,8 +25,8 @@ fn point_pos(rect: Rect, axis: &TimeAxis, p: &AutomationPoint) -> Pos2 {
     pos2(axis.x(p.beat), value_y(rect, p.value))
 }
 
-fn hit(rect: Rect, axis: &TimeAxis, lane: &AutomationLane, pos: Pos2) -> Option<usize> {
-    lane.points
+fn hit(rect: Rect, axis: &TimeAxis, points: &[AutomationPoint], pos: Pos2) -> Option<usize> {
+    points
         .iter()
         .enumerate()
         .map(|(i, p)| (i, point_pos(rect, axis, p).distance(pos)))
@@ -36,21 +36,21 @@ fn hit(rect: Rect, axis: &TimeAxis, lane: &AutomationLane, pos: Pos2) -> Option<
 }
 
 /// Where a Bezier segment's handle sits: `which` 0 hangs off the previous point, 1 off this one.
-fn handle_pos(rect: Rect, axis: &TimeAxis, lane: &AutomationLane, index: usize, which: usize) -> Pos2 {
-    let (a, b) = (lane.points[index - 1], lane.points[index]);
+fn handle_pos(rect: Rect, axis: &TimeAxis, points: &[AutomationPoint], index: usize, which: usize) -> Pos2 {
+    let (a, b) = (points[index - 1], points[index]);
     let [t, dv] = b.handles[which];
     let anchor = if which == 0 { a.value } else { b.value };
     pos2(axis.x(a.beat + t as f64 * (b.beat - a.beat)), value_y(rect, (anchor + dv).clamp(0.0, 1.0)))
 }
 
-fn bezier_segments(lane: &AutomationLane) -> impl Iterator<Item = usize> + '_ {
-    (1..lane.points.len()).filter(|i| lane.points[*i].shape == AutomationShape::Bezier)
+fn bezier_segments(points: &[AutomationPoint]) -> impl Iterator<Item = usize> + '_ {
+    (1..points.len()).filter(|i| points[*i].shape == AutomationShape::Bezier)
 }
 
-fn hit_handle(rect: Rect, axis: &TimeAxis, lane: &AutomationLane, pos: Pos2) -> Option<(usize, usize)> {
-    bezier_segments(lane)
+fn hit_handle(rect: Rect, axis: &TimeAxis, points: &[AutomationPoint], pos: Pos2) -> Option<(usize, usize)> {
+    bezier_segments(points)
         .flat_map(|i| [(i, 0), (i, 1)])
-        .map(|(i, w)| ((i, w), handle_pos(rect, axis, lane, i, w).distance(pos)))
+        .map(|(i, w)| ((i, w), handle_pos(rect, axis, points, i, w).distance(pos)))
         .filter(|(_, d)| *d <= HIT)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(h, _)| h)
@@ -63,13 +63,13 @@ enum LaneDrag {
     Tension { index: usize, start: f32, origin_y: f32, sign: f32 },
 }
 
-fn segment_at(lane: &AutomationLane, beat: f64) -> Option<usize> {
-    let i = lane.points.partition_point(|p| p.beat <= beat);
-    (i > 0 && i < lane.points.len()).then_some(i)
+fn segment_at(points: &[AutomationPoint], beat: f64) -> Option<usize> {
+    let i = points.partition_point(|p| p.beat <= beat);
+    (i > 0 && i < points.len()).then_some(i)
 }
 
-fn sample(rect: Rect, axis: &TimeAxis, lane: &AutomationLane, index: usize, out: &mut Vec<Pos2>) {
-    let (a, b) = (lane.points[index - 1], lane.points[index]);
+fn sample(rect: Rect, axis: &TimeAxis, points: &[AutomationPoint], index: usize, out: &mut Vec<Pos2>) {
+    let (a, b) = (points[index - 1], points[index]);
     let (xa, xb) = (axis.x(a.beat), axis.x(b.beat));
     let from = xa.max(rect.left() - 2.0);
     let to = xb.min(rect.right() + 2.0);
@@ -95,7 +95,7 @@ pub fn lane_editor(
     ui: &mut Ui,
     rect: Rect,
     id: egui::Id,
-    lane: &mut AutomationLane,
+    points: &mut Vec<AutomationPoint>,
     param: &Param,
     axis: &TimeAxis,
     snap: Snap,
@@ -115,17 +115,17 @@ pub fn lane_editor(
         && response.drag_started_by(egui::PointerButton::Primary)
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
     {
-        let handle = hit_handle(rect, axis, lane, origin);
-        let drag = match (hit(rect, axis, lane, origin), segment_at(lane, axis.beat(origin.x))) {
+        let handle = hit_handle(rect, axis, points, origin);
+        let drag = match (hit(rect, axis, points, origin), segment_at(points, axis.beat(origin.x))) {
             (Some(i), _) => Some(LaneDrag::Point(i)),
             (None, _) if let Some((index, which)) = handle => Some(LaneDrag::Handle { index, which }),
             // Bezier segments bend with their handles, not with tension.
-            (None, Some(index)) if alt && lane.points[index].shape == AutomationShape::Bezier => None,
+            (None, Some(index)) if alt && points[index].shape == AutomationShape::Bezier => None,
             (None, Some(index)) if alt => {
-                let (a, b) = (lane.points[index - 1].value, lane.points[index].value);
-                Some(LaneDrag::Tension { index, start: lane.points[index].tension, origin_y: origin.y, sign: if b < a { -1.0 } else { 1.0 } })
+                let (a, b) = (points[index - 1].value, points[index].value);
+                Some(LaneDrag::Tension { index, start: points[index].tension, origin_y: origin.y, sign: if b < a { -1.0 } else { 1.0 } })
             }
-            _ => Some(LaneDrag::Point(lane.insert(AutomationPoint::new(
+            _ => Some(LaneDrag::Point(insert_point(points, AutomationPoint::new(
                 snap.apply(axis.beat(origin.x), bypass).max(0.0),
                 y_value(rect, origin.y),
             )))),
@@ -141,12 +141,12 @@ pub fn lane_editor(
         && let Some(pos) = pointer
     {
         match drag {
-            Some(LaneDrag::Point(index)) if index < lane.points.len() => {
-                let lo = if index > 0 { lane.points[index - 1].beat } else { 0.0 };
-                let hi = lane.points.get(index + 1).map_or(f64::MAX, |p| p.beat);
+            Some(LaneDrag::Point(index)) if index < points.len() => {
+                let lo = if index > 0 { points[index - 1].beat } else { 0.0 };
+                let hi = points.get(index + 1).map_or(f64::MAX, |p| p.beat);
                 let beat = snap.apply(axis.beat(pos.x), bypass).clamp(lo, hi);
                 let value = y_value(rect, pos.y);
-                let point = &mut lane.points[index];
+                let point = &mut points[index];
                 if point.beat != beat || point.value != value {
                     point.beat = beat;
                     point.value = value;
@@ -154,19 +154,19 @@ pub fn lane_editor(
                 }
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
-            Some(LaneDrag::Handle { index, which }) if index > 0 && index < lane.points.len() => {
-                let (a, b) = (lane.points[index - 1], lane.points[index]);
+            Some(LaneDrag::Handle { index, which }) if index > 0 && index < points.len() => {
+                let (a, b) = (points[index - 1], points[index]);
                 let t = ((axis.beat(pos.x) - a.beat) / (b.beat - a.beat).max(1e-9)).clamp(0.0, 1.0) as f32;
                 let anchor = if which == 0 { a.value } else { b.value };
                 let handle = [t, y_value(rect, pos.y) - anchor];
-                if lane.points[index].handles[which] != handle {
-                    lane.points[index].handles[which] = handle;
+                if points[index].handles[which] != handle {
+                    points[index].handles[which] = handle;
                     response.mark_changed();
                 }
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
-            Some(LaneDrag::Tension { index, start, origin_y, sign }) if index < lane.points.len() => {
-                let point = &mut lane.points[index];
+            Some(LaneDrag::Tension { index, start, origin_y, sign }) if index < points.len() => {
+                let point = &mut points[index];
                 let dy = pos.y - origin_y;
                 let tension = if point.shape.periodic() { start - dy / 150.0 } else { start + dy / 100.0 * sign };
                 let tension = tension.clamp(-1.0, 1.0);
@@ -182,21 +182,21 @@ pub fn lane_editor(
 
     if response.drag_stopped() {
         ui.data_mut(|d| d.remove::<LaneDrag>(drag_key));
-        lane.sort();
+        sort_points(points);
     }
 
     if editable
         && response.clicked()
         && let Some(pos) = pointer
     {
-        match hit(rect, axis, lane, pos) {
+        match hit(rect, axis, points, pos) {
             Some(i) if alt => {
-                lane.points.remove(i);
+                points.remove(i);
             }
             Some(_) => {}
-            None if hit_handle(rect, axis, lane, pos).is_some() => {}
+            None if hit_handle(rect, axis, points, pos).is_some() => {}
             None => {
-                lane.insert(AutomationPoint::new(
+                insert_point(points, AutomationPoint::new(
                     snap.apply(axis.beat(pos.x), bypass).max(0.0),
                     y_value(rect, pos.y),
                 ));
@@ -206,35 +206,35 @@ pub fn lane_editor(
     }
 
     if editable && response.secondary_clicked() {
-        let index = pointer.and_then(|p| hit(rect, axis, lane, p));
+        let index = pointer.and_then(|p| hit(rect, axis, points, p));
         ui.data_mut(|d| match index {
             Some(i) => d.insert_temp(menu_key, i),
             None => d.remove::<usize>(menu_key),
         });
     }
     let mut changed = false;
-    if let Some(index) = ui.data(|d| d.get_temp::<usize>(menu_key)).filter(|i| *i < lane.points.len()) {
+    if let Some(index) = ui.data(|d| d.get_temp::<usize>(menu_key)).filter(|i| *i < points.len()) {
         egui::Popup::context_menu(&response).show(|ui| {
             if index > 0 {
                 crate::ui::widgets::menu_heading(ui, "From previous point");
                 for shape in AutomationShape::ALL {
-                    if crate::ui::widgets::menu_choice(ui, lane.points[index].shape == shape, shape.label()).clicked() {
-                        lane.points[index].shape = shape;
+                    if crate::ui::widgets::menu_choice(ui, points[index].shape == shape, shape.label()).clicked() {
+                        points[index].shape = shape;
                         changed = true;
                         ui.close();
                     }
                 }
-                let point = lane.points[index];
+                let point = points[index];
                 let shaped = if point.shape == AutomationShape::Bezier { point.handles != DEFAULT_HANDLES } else { point.tension != 0.0 };
                 if shaped && crate::ui::widgets::menu_item(ui, "Reset Curve").clicked() {
-                    lane.points[index].tension = 0.0;
-                    lane.points[index].handles = DEFAULT_HANDLES;
+                    points[index].tension = 0.0;
+                    points[index].handles = DEFAULT_HANDLES;
                     changed = true;
                     ui.close();
                 }
             }
             if crate::ui::widgets::menu_item(ui, "Delete Point").clicked() {
-                lane.points.remove(index);
+                points.remove(index);
                 changed = true;
                 ui.close();
             }
@@ -253,7 +253,7 @@ pub fn lane_editor(
     );
 
     let line_color = color.gamma_multiply(0.9);
-    if lane.points.is_empty() {
+    if points.is_empty() {
         let y = value_y(rect, param.value);
         painter.line_segment(
             [pos2(rect.left(), y), pos2(rect.right(), y)],
@@ -262,17 +262,17 @@ pub fn lane_editor(
     } else {
         let active = match drag {
             Some(LaneDrag::Tension { index, .. }) => Some(index),
-            _ if alt => pointer.filter(|p| hit(rect, axis, lane, *p).is_none()).and_then(|p| segment_at(lane, axis.beat(p.x))).filter(|i| lane.points[*i].shape != AutomationShape::Bezier),
+            _ if alt => pointer.filter(|p| hit(rect, axis, points, *p).is_none()).and_then(|p| segment_at(points, axis.beat(p.x))).filter(|i| points[*i].shape != AutomationShape::Bezier),
             _ => None,
         };
-        let mut pts: Vec<Pos2> = Vec::with_capacity(rect.width() as usize + lane.points.len() * 2);
-        let first = point_pos(rect, axis, &lane.points[0]);
+        let mut pts: Vec<Pos2> = Vec::with_capacity(rect.width() as usize + points.len() * 2);
+        let first = point_pos(rect, axis, &points[0]);
         pts.push(pos2(rect.left().min(first.x), first.y));
         pts.push(first);
-        for index in 1..lane.points.len() {
-            sample(rect, axis, lane, index, &mut pts);
+        for index in 1..points.len() {
+            sample(rect, axis, points, index, &mut pts);
         }
-        let last = point_pos(rect, axis, lane.points.last().unwrap());
+        let last = point_pos(rect, axis, points.last().unwrap());
         pts.push(last);
         pts.push(pos2(rect.right().max(last.x), last.y));
 
@@ -295,10 +295,10 @@ pub fn lane_editor(
         painter.add(Shape::line(pts, Stroke::new(1.5_f32, line_color)));
         if let Some(index) = active {
             let mut seg = Vec::new();
-            sample(rect, axis, lane, index, &mut seg);
+            sample(rect, axis, points, index, &mut seg);
             painter.add(Shape::line(seg, Stroke::new(2.0_f32, theme::text())));
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
-            let p = lane.points[index];
+            let p = points[index];
             if p.shape.periodic()
                 && let Some(pos) = pointer
             {
@@ -309,13 +309,13 @@ pub fn lane_editor(
 
         let hot_handle = match drag {
             Some(LaneDrag::Handle { index, which }) => Some((index, which)),
-            _ => pointer.filter(|p| hit(rect, axis, lane, *p).is_none()).and_then(|p| hit_handle(rect, axis, lane, p)),
+            _ => pointer.filter(|p| hit(rect, axis, points, *p).is_none()).and_then(|p| hit_handle(rect, axis, points, p)),
         };
         if editable {
-            for index in bezier_segments(lane) {
+            for index in bezier_segments(points) {
                 for which in 0..2 {
-                    let anchor = point_pos(rect, axis, &lane.points[index - 1 + which]);
-                    let at = handle_pos(rect, axis, lane, index, which);
+                    let anchor = point_pos(rect, axis, &points[index - 1 + which]);
+                    let at = handle_pos(rect, axis, points, index, which);
                     let hot = hot_handle == Some((index, which));
                     painter.line_segment([anchor, at], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.6)));
                     let size = if hot { 4.5 } else { 3.0 };
@@ -328,8 +328,8 @@ pub fn lane_editor(
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
 
-        let hovered = pointer.and_then(|p| hit(rect, axis, lane, p));
-        for (i, p) in lane.points.iter().enumerate() {
+        let hovered = pointer.and_then(|p| hit(rect, axis, points, p));
+        for (i, p) in points.iter().enumerate() {
             let pos = point_pos(rect, axis, p);
             if hovered == Some(i) {
                 painter.circle_filled(pos, 5.0, theme::text());

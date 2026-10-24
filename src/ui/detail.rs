@@ -225,7 +225,7 @@ fn automation_tab(ui: &mut Ui, project: &mut Project, session: &mut Session, arr
             let color = track.color;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
             child.set_clip_rect(editor);
-            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index], &param, &view, snap, color, &bars, session.tool != crate::session::Tool::Time);
+            let response = lane_editor(&mut child, editor, ui.id().with(("detail_lane", track_id, index)), &mut track.automation[index].points, &param, &view, snap, color, &bars, session.tool != crate::session::Tool::Time);
             if response.is_pointer_button_down_on() {
                 session.focus = Focus::Detail;
             }

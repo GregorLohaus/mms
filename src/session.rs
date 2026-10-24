@@ -492,6 +492,11 @@ pub struct Session {
     pub bounce_request: bool,
     pub clipboard: Option<crate::ops::Clipboard>,
     pub synth_editors: std::collections::BTreeSet<Uid>,
+    /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
+    /// unmaps it.
+    pub mapping: Option<(Uid, usize)>,
+    /// The modulator used last, whose amount Alt-dragging a parameter sets.
+    pub modulator: Option<(Uid, usize)>,
     pub render_cancel: bool,
     pub render_status: Option<(f32, String)>,
     pub export_requests: Vec<(Vec<Uid>, PathBuf)>,
@@ -627,6 +632,8 @@ impl Default for Session {
             bounce_request: false,
             clipboard: None,
             synth_editors: Default::default(),
+            mapping: None,
+            modulator: None,
             render_cancel: false,
             render_status: None,
             export_requests: Vec::new(),

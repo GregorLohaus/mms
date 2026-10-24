@@ -103,6 +103,7 @@ pub enum Action {
     SliceAll,
     SnapBypass,
     Tension,
+    Modulate,
     Zoom,
     VerticalZoom,
     Pan,
@@ -267,6 +268,7 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::VerticalZoom, "vertical-zoom", "Track Height", EDITORS, "Scroll", alt),
             gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor], "Middle-Drag", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
+            gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
         ]
     })
 }

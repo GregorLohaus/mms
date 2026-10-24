@@ -78,6 +78,9 @@ track-process <track> own|shared | plugin-process <device> own|shared (every ins
 editor <device> open|close
 params <device> [filter]
 set-param <device> <param index> <0..1>
+param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
+modulators <device>
+modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
 settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
@@ -133,6 +136,32 @@ scroll <x> <y> <dx> <dy> [shift|ctrl|alt]
 key <name> [shift|ctrl|alt]
 quit";
 
+/// Sets a point's `key=value` fields: beat, value, shape, tension and handles.
+fn edit_point(point: &mut crate::model::AutomationPoint, fields: &[String]) -> Result<(), String> {
+    for field in fields {
+        let (key, value) = field.split_once('=').ok_or_else(|| format!("expected key=value, got {field}"))?;
+        let number = |v: &str| v.parse::<f32>().map_err(|_| format!("invalid {key} {v}"));
+        match key {
+            "beat" => point.beat = (number(value)? as f64).max(0.0),
+            "value" => point.value = number(value)?.clamp(0.0, 1.0),
+            "tension" => point.tension = number(value)?.clamp(-1.0, 1.0),
+            "shape" => point.shape = crate::model::AutomationShape::from_key(value).ok_or_else(|| format!("unknown shape {value}"))?,
+            "handles" => {
+                let v: Vec<f32> = value.split(',').map(number).collect::<Result<_, _>>()?;
+                let [t1, v1, t2, v2] = v[..] else { return Err("handles needs t1,v1,t2,v2".into()) };
+                point.handles = [[t1.clamp(0.0, 1.0), v1], [t2.clamp(0.0, 1.0), v2]];
+            }
+            _ => return Err(format!("unknown field {key}")),
+        }
+    }
+    Ok(())
+}
+
+fn point_line(j: usize, p: &crate::model::AutomationPoint) -> String {
+    let handles = if p.shape == crate::model::AutomationShape::Bezier { format!(" handles={}", p.handles.iter().flatten().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(",")) } else { String::new() };
+    format!("  {j} beat={:.3} value={:.3} shape={} tension={:.2}{handles}", p.beat, p.value, p.shape.key(), p.tension)
+}
+
 fn ok(text: impl Into<String>) -> Reply {
     let text = text.into();
     Reply::Now(if text.is_empty() { "ok".into() } else { format!("ok\n{text}") })
@@ -167,6 +196,23 @@ impl App {
             .enumerate()
             .find_map(|(t, track)| track.devices.iter().find(|d| d.id == id).map(|d| (t, d)))
             .ok_or_else(|| format!("no device {}", id.0))
+    }
+
+    /// A parameter named from `args[i]` on: volume, pan, or a device and a parameter index. Says
+    /// how many arguments it took.
+    fn target(&self, args: &[String], i: usize) -> Result<(crate::model::ParamTarget, usize), String> {
+        Ok(match args.get(i).map(String::as_str) {
+            Some("volume") => (crate::model::ParamTarget::Volume, 1),
+            Some("pan") => (crate::model::ParamTarget::Pan, 1),
+            _ => {
+                let (_, d) = self.device(args, i)?;
+                let param: usize = arg(args, i + 1, "param index")?;
+                if param >= d.params.len() {
+                    return Err(format!("no param {param}"));
+                }
+                (crate::model::ParamTarget::Device { device: d.id, param }, 2)
+            }
+        })
     }
 
     fn state(&mut self) -> String {
@@ -600,8 +646,7 @@ impl App {
                 for (i, lane) in track.automation.iter().enumerate() {
                     let _ = writeln!(out, "lane {i} {}", track.param_label(lane.target));
                     for (j, p) in lane.points.iter().enumerate() {
-                        let handles = if p.shape == crate::model::AutomationShape::Bezier { format!(" handles={}", p.handles.iter().flatten().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(",")) } else { String::new() };
-                        let _ = writeln!(out, "  {j} beat={:.3} value={:.3} shape={} tension={:.2}{handles}", p.beat, p.value, p.shape.key(), p.tension);
+                        let _ = writeln!(out, "{}", point_line(j, p));
                     }
                 }
                 ok(out.trim_end().to_string())
@@ -640,18 +685,7 @@ impl App {
             }
             "automation-lane" => {
                 let t = self.track_index(args, 1)?;
-                let target = match args.get(2).map(String::as_str) {
-                    Some("volume") => crate::model::ParamTarget::Volume,
-                    Some("pan") => crate::model::ParamTarget::Pan,
-                    _ => {
-                        let (_, d) = self.device(args, 2)?;
-                        let param: usize = arg(args, 3, "param index")?;
-                        if param >= d.params.len() {
-                            return Err(format!("no param {param}"));
-                        }
-                        crate::model::ParamTarget::Device { device: d.id, param }
-                    }
-                };
+                let (target, _) = self.target(args, 2)?;
                 let track = &mut self.project.tracks[t];
                 let lane = track.ensure_lane(target);
                 track.automation_open = true;
@@ -677,22 +711,7 @@ impl App {
                     Some("set") => {
                         let i: usize = arg(args, 4, "index")?;
                         let mut point = *lane.points.get(i).ok_or_else(|| format!("no point {i}"))?;
-                        for field in &args[5..] {
-                            let (key, value) = field.split_once('=').ok_or_else(|| format!("expected key=value, got {field}"))?;
-                            let number = |v: &str| v.parse::<f32>().map_err(|_| format!("invalid {key} {v}"));
-                            match key {
-                                "beat" => point.beat = (number(value)? as f64).max(0.0),
-                                "value" => point.value = number(value)?.clamp(0.0, 1.0),
-                                "tension" => point.tension = number(value)?.clamp(-1.0, 1.0),
-                                "shape" => point.shape = crate::model::AutomationShape::from_key(value).ok_or_else(|| format!("unknown shape {value}"))?,
-                                "handles" => {
-                                    let v: Vec<f32> = value.split(',').map(number).collect::<Result<_, _>>()?;
-                                    let [t1, v1, t2, v2] = v[..] else { return Err("handles needs t1,v1,t2,v2".into()) };
-                                    point.handles = [[t1.clamp(0.0, 1.0), v1], [t2.clamp(0.0, 1.0), v2]];
-                                }
-                                _ => return Err(format!("unknown field {key}")),
-                            }
-                        }
+                        edit_point(&mut point, &args[5..])?;
                         lane.points[i] = point;
                         lane.sort();
                         ok("")
@@ -1729,6 +1748,124 @@ impl App {
                     let _ = writeln!(out, "{i} id={} \"{}\" {:.4} {}", p.id, p.name, p.value, p.format(p.value));
                 }
                 ok(out.trim_end().to_string())
+            }
+            "modulators" => {
+                let (t, d) = self.device(args, 1)?;
+                let track = &self.project.tracks[t];
+                let mut out = String::new();
+                for (i, m) in d.modulators.iter().enumerate() {
+                    let mapping = if self.session.mapping == Some((d.id, i)) { " mapping" } else { "" };
+                    let _ = writeln!(out, "mod {i} length={} ({}){mapping}", m.length, crate::model::mod_length_label(m.length, self.project.beats_per_bar));
+                    for (j, p) in m.points.iter().enumerate() {
+                        let _ = writeln!(out, "{}", point_line(j, p));
+                    }
+                    for target in &m.targets {
+                        let _ = writeln!(out, "  -> {} amount={:.3}", track.param_label(target.target), target.amount);
+                    }
+                }
+                ok(out.trim_end().to_string())
+            }
+            "modulator" => {
+                let (t, d) = self.device(args, 1)?;
+                let device = d.id;
+                let beats_per_bar = self.project.beats_per_bar;
+                let index = |args: &[String]| -> Result<usize, String> {
+                    let i: usize = arg(args, 2, "modulator index")?;
+                    if i < d.modulators.len() { Ok(i) } else { Err(format!("no modulator {i}")) }
+                };
+                if args.get(2).map(String::as_str) == Some("add") {
+                    let length = match args.get(3) {
+                        Some(text) => crate::model::parse_mod_length(text, beats_per_bar).ok_or_else(|| format!("invalid length {text}"))?,
+                        None => beats_per_bar as f64,
+                    };
+                    let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
+                    modulators.push(crate::model::Modulator::new(length));
+                    self.session.action_label = Some("Add Modulator".into());
+                    return Ok(ok((modulators.len() - 1).to_string()));
+                }
+                let i = index(args)?;
+                let target = match args.get(3).map(String::as_str) {
+                    Some("map" | "unmap") => Some(self.target(args, 4)?),
+                    _ => None,
+                };
+                let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
+                match args.get(3).map(String::as_str) {
+                    Some("remove") => {
+                        modulators.remove(i);
+                        self.session.mapping = None;
+                        self.session.action_label = Some("Remove Modulator".into());
+                        ok("")
+                    }
+                    Some("length") => {
+                        let text = args.get(4).ok_or("missing length")?;
+                        let length = crate::model::parse_mod_length(text, beats_per_bar).ok_or_else(|| format!("invalid length {text}"))?;
+                        modulators[i].set_length(length);
+                        self.session.action_label = Some("Modulator Length".into());
+                        ok("")
+                    }
+                    Some("map") => {
+                        let (target, used) = target.unwrap();
+                        let amount = match args.get(4 + used) {
+                            Some(_) => arg::<f32>(args, 4 + used, "amount")?,
+                            None => crate::model::MAP_AMOUNT,
+                        };
+                        modulators[i].set_amount(target, amount);
+                        self.session.action_label = Some("Map Modulator".into());
+                        ok("")
+                    }
+                    Some("unmap") => {
+                        modulators[i].unmap(target.unwrap().0);
+                        self.session.action_label = Some("Unmap Modulator".into());
+                        ok("")
+                    }
+                    Some("mapping") => {
+                        self.session.mapping = (args.get(4).map(String::as_str) != Some("off")).then_some((device, i));
+                        self.session.modulator = Some((device, i));
+                        ok("")
+                    }
+                    Some("point") => {
+                        let m = &mut modulators[i];
+                        let reply = match args.get(4).map(String::as_str) {
+                            Some("add") => {
+                                let point = crate::model::AutomationPoint::new(arg::<f64>(args, 5, "beat")?.clamp(0.0, m.length), arg::<f32>(args, 6, "value")?.clamp(0.0, 1.0));
+                                crate::model::insert_point(&mut m.points, point).to_string()
+                            }
+                            Some("remove") => {
+                                let j: usize = arg(args, 5, "index")?;
+                                if j >= m.points.len() {
+                                    return Err(format!("no point {j}"));
+                                }
+                                m.points.remove(j);
+                                String::new()
+                            }
+                            Some("set") => {
+                                let j: usize = arg(args, 5, "index")?;
+                                let mut point = *m.points.get(j).ok_or_else(|| format!("no point {j}"))?;
+                                edit_point(&mut point, &args[6..])?;
+                                point.beat = point.beat.min(m.length);
+                                m.points[j] = point;
+                                crate::model::sort_points(&mut m.points);
+                                String::new()
+                            }
+                            _ => return Err("expected point add|set|remove".into()),
+                        };
+                        self.session.action_label = Some("Edit Modulator".into());
+                        ok(reply)
+                    }
+                    _ => return Err("expected add|remove|length|map|unmap|mapping|point".into()),
+                }
+            }
+            "param-value" => {
+                let t = self.track_index(args, 1)?;
+                let (target, used) = self.target(args, 2)?;
+                let beat = match args.get(2 + used) {
+                    Some(_) => arg::<f64>(args, 2 + used, "beat")?,
+                    None => self.session.transport.playhead,
+                };
+                let track = &self.project.tracks[t];
+                let param = track.param(target).ok_or("no such parameter")?;
+                let value = track.live_value(target, beat).unwrap_or(param.value);
+                ok(format!("{value:.4} {}", param.format(value)))
             }
             "set-param" => {
                 let (t, d) = self.device(args, 1)?;

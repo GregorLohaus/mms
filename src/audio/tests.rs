@@ -1095,3 +1095,24 @@ fn preview_loops_are_stretched_to_the_song_and_a_whole_grid_long() {
         assert!((f - expected).abs() < 4.0, "{mode:?}: {f} Hz");
     }
 }
+
+#[test]
+fn modulators_move_parameters_in_time_with_the_song() {
+    use crate::model::{AutomationPoint, Modulator, ParamTarget};
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    // Up for the second half of every two beats, turning the track all the way down there.
+    let mut lfo = Modulator::new(2.0);
+    lfo.points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(1.0, 0.0), AutomationPoint::new(1.0, 1.0), AutomationPoint::new(2.0, 1.0)];
+    lfo.set_amount(ParamTarget::Volume, -1.0);
+    let id = project.new_id();
+    let track = &mut project.tracks[0];
+    let mut eq = Device::create("EQ", id).unwrap();
+    eq.modulators.push(lfo);
+    track.insert_device(eq);
+    rig.sync(&project, false);
+    let out = capture(&mut rig, 3.0);
+    let s = |t: f32| (t * SR) as usize;
+    let (loud, quiet) = (rms(&out[s(1.05)..s(1.45)]), rms(&out[s(1.55)..s(1.95)]));
+    assert!(loud > 0.3 && quiet < loud / 20.0, "{loud} {quiet}");
+    assert!(rms(&out[s(2.05)..s(2.45)]) > 0.3, "and up again the next cycle");
+}

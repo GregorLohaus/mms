@@ -29,9 +29,17 @@ pub fn param_knob(
 }
 
 pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
-    let automated = track.automated_value(target, session.transport.playhead);
+    let automated = track.live_value(target, session.transport.playhead);
+    let mods = super::modulators::ranges(track, target);
+    let modulating = super::modulators::takes_over(ui, track, session);
     let Some(param) = track.param_mut(target) else { return };
-    let response = widgets::knob_labeled(ui, param, automated, color, label).on_hover_text(param.name.clone());
+    let mut response = widgets::knob_labeled(ui, param, automated, color, label, &mods, !modulating);
+    if !modulating {
+        response = response.on_hover_text(param.name.clone());
+    }
+    if super::modulators::interact(ui, &response, track, target, session, 180.0) {
+        response.mark_changed();
+    }
     param_menu(response, track, target, session);
 }
 
@@ -204,14 +212,28 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
             }
             ui.close();
         }
+        for device in &mut track.devices {
+            let name = device.name.clone();
+            for (m, modulator) in device.modulators.iter_mut().enumerate() {
+                if let Some(amount) = modulator.amount(target)
+                    && crate::ui::widgets::menu_item(ui, format!("Unmap {name} Mod {} ({:+.0}%)", m + 1, amount * 100.0)).clicked()
+                {
+                    modulator.unmap(target);
+                    session.action_label = Some("Unmap Modulator".into());
+                    ui.close();
+                }
+            }
+        }
     });
 }
 
 fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session, width: f32) {
-    let automated = track.automated_value(target, session.transport.playhead);
+    let automated = track.live_value(target, session.transport.playhead);
+    let mods = super::modulators::ranges(track, target);
+    let modulating = super::modulators::takes_over(ui, track, session);
     let Some(param) = track.param_mut(target) else { return };
     let options = param.labels.len();
-    let sense = if options >= 2 { Sense::click() } else { Sense::click_and_drag() };
+    let sense = if options >= 2 && !modulating { Sense::click() } else { Sense::click_and_drag() };
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), sense);
     let shown = automated.unwrap_or(param.value);
     let painter = ui.painter_at(rect);
@@ -219,7 +241,7 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     match options {
         2 => {
             painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-            if response.clicked() {
+            if response.clicked() && !modulating {
                 param.value = if param.value >= 0.5 { 0.0 } else { 1.0 };
                 response.mark_changed();
             }
@@ -239,7 +261,9 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
             let current = param.denormalize(param.value).round() as usize;
             let labels = param.labels.clone();
             let mut picked = None;
-            egui::Popup::menu(&response).id(response.id.with("choices")).show(|ui| {
+            let choices = egui::Popup::menu(&response).id(response.id.with("choices"));
+            let choices = if modulating { choices.open_memory(Some(egui::SetOpenCommand::Bool(false))) } else { choices };
+            choices.show(|ui| {
                 egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                     for (i, label) in labels.iter().enumerate() {
                         if crate::ui::widgets::menu_choice(ui, current == i, label).clicked() {
@@ -259,7 +283,9 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
             }
         }
         _ => {
-            if response.double_clicked() {
+            if modulating {
+                // Clicks and drags map it or set how far modulators move it.
+            } else if response.double_clicked() {
                 param.value = param.default;
                 response.mark_changed();
             } else if response.dragged() {
@@ -278,6 +304,19 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
             painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
             painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::text_dim());
         }
+    }
+    // Each modulator's reach from the value, a thin line along the bottom in its colour.
+    let base = track.param(target).map_or(0.0, |p| p.value);
+    let x = |v: f32| rect.left() + rect.width() * v.clamp(0.0, 1.0);
+    for (k, (amount, tint)) in mods.iter().enumerate() {
+        let y = rect.bottom() - 1.5 - k as f32 * 2.5;
+        painter.line_segment([pos2(x(base), y), pos2(x(base + amount), y)], Stroke::new(2.0_f32, *tint));
+    }
+    if !mods.is_empty() {
+        painter.vline(x(base), rect.y_range(), Stroke::new(1.0_f32, theme::text_dim()));
+    }
+    if super::modulators::interact(ui, &response, track, target, session, width) {
+        response.mark_changed();
     }
     param_menu(response, track, target, session);
 }
@@ -432,7 +471,12 @@ fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Sessi
     }
 }
 
+/// A card's width: its own, and its modulators' column when it has any.
 fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
+    own_width(device, card_h, bars) + if device.modulators.is_empty() { 0.0 } else { super::modulators::COLUMN_W }
+}
+
+fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
     if device.name == "Ducker" && device.plugin.is_none() {
         return 310.0;
     }
@@ -513,6 +557,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     };
     let mut action = None;
     let sources: Vec<(Uid, String)> = project.tracks.iter().filter(|t| t.id != track_id).map(|t| (t.id, t.name.clone())).collect();
+    let (meter, beats_per_bar) = (project.bars(), project.beats_per_bar);
+    if session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        session.mapping = None;
+    }
     {
         let Some(track) = project.track_mut(track_id) else { return };
         let area = ui.available_rect_before_wrap();
@@ -587,6 +635,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             };
                             let accent = kind_color(kind);
                             card_frame(ui, rect, if dragging == Some(index) { theme::select() } else { accent });
+                            let rect = if track.devices[index].modulators.is_empty() {
+                                rect
+                            } else {
+                                let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top() + 3.0), rect.max - vec2(1.0, 1.0));
+                                super::modulators::column(ui, column, track, index, session, &meter, beats_per_bar);
+                                Rect::from_min_max(rect.min, pos2(column.left(), rect.bottom()))
+                            };
                             let mut ui = inner(ui, rect);
                             ui.horizontal(|ui| {
                                 let mut enabled = track.devices[index].enabled;
@@ -595,6 +650,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if widgets::close_button(ui).on_hover_text("Remove").clicked() {
                                         action = Some(Action::Remove(id));
+                                    }
+                                    if track.devices[index].modulators.is_empty()
+                                        && ui.add(egui::Button::new(RichText::new("+ Mod").size(10.5).color(theme::text_dim())).frame(false)).on_hover_text("Add a modulator: a shape repeating in time with the song that moves parameters").clicked()
+                                    {
+                                        super::modulators::add(track, index, session, beats_per_bar);
                                     }
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                         let color = if enabled { theme::text() } else { theme::text_dim() };

@@ -145,6 +145,37 @@ pub fn segment(from: f32, to: &AutomationPoint, t: f64) -> f32 {
     a + (b - a) * k
 }
 
+/// The value of a line through `points` (in order of their beats) at `beat`: held at the first
+/// point's value before it and at the last one's after it.
+pub fn value_at(points: &[AutomationPoint], beat: f64) -> Option<f32> {
+    let first = points.first()?;
+    if beat <= first.beat {
+        return Some(first.value);
+    }
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if beat <= b.beat {
+            let span = b.beat - a.beat;
+            if span <= f64::EPSILON {
+                return Some(b.value);
+            }
+            return Some(segment(a.value, &b, (beat - a.beat) / span));
+        }
+    }
+    points.last().map(|p| p.value)
+}
+
+/// Puts `point` in among `points`, after any at the same beat, and says where.
+pub fn insert(points: &mut Vec<AutomationPoint>, point: AutomationPoint) -> usize {
+    let index = points.partition_point(|p| p.beat <= point.beat);
+    points.insert(index, point);
+    index
+}
+
+pub fn sort(points: &mut [AutomationPoint]) {
+    points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct AutomationLane {
     pub target: ParamTarget,
@@ -160,31 +191,15 @@ impl AutomationLane {
     }
 
     pub fn value_at(&self, beat: f64) -> Option<f32> {
-        let first = self.points.first()?;
-        if beat <= first.beat {
-            return Some(first.value);
-        }
-        for pair in self.points.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if beat <= b.beat {
-                let span = b.beat - a.beat;
-                if span <= f64::EPSILON {
-                    return Some(b.value);
-                }
-                return Some(segment(a.value, &b, (beat - a.beat) / span));
-            }
-        }
-        self.points.last().map(|p| p.value)
+        value_at(&self.points, beat)
     }
 
     pub fn insert(&mut self, point: AutomationPoint) -> usize {
-        let index = self.points.partition_point(|p| p.beat <= point.beat);
-        self.points.insert(index, point);
-        index
+        insert(&mut self.points, point)
     }
 
     pub fn sort(&mut self) {
-        self.points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        sort(&mut self.points);
     }
 
     /// The value going on from `beat`: where the lane steps there, the value it steps to (where

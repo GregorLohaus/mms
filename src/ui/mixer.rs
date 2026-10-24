@@ -74,7 +74,7 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
     param_knob(ui, track, ParamTarget::Pan, theme::accent(), session);
     let chips_h = if index.is_some() { 26.0 } else { 0.0 };
     let height = (ui.available_height() - 40.0 - chips_h).max(60.0);
-    let automated = track.automated_value(ParamTarget::Volume, session.transport.playhead);
+    let automated = track.live_value(ParamTarget::Volume, session.transport.playhead);
     let peak = session.meters.get(&id).copied().unwrap_or_default();
     let mut peak_db = None;
     ui.horizontal(|ui| {

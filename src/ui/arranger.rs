@@ -1328,7 +1328,7 @@ impl Arranger {
             let lane_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(r));
             child.set_clip_rect(r);
-            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane], &param, &self.axis, snap, color, &bars, session.tool != Tool::Time);
+            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &bars, session.tool != Tool::Time);
             axis::click_locate(ui, &response, &self.axis, session, |b| b);
             let track_id = project.tracks[track].id;
             if response.clicked() || response.drag_started() {
@@ -1556,7 +1556,7 @@ impl Arranger {
                     p.rect_filled(Rect::from_min_size(pos2(left, rect.top()), vec2(4.0, rect.height())), 0.0, t.color.gamma_multiply(0.5));
                     p.text(pos2(left + 20.0, rect.top() + 14.0), Align2::LEFT_CENTER, t.param_label(target), FontId::proportional(11.0), theme::text());
                     if let Some(param) = t.param(target) {
-                        let v = t.automated_value(target, session.transport.playhead).unwrap_or(param.value);
+                        let v = t.live_value(target, session.transport.playhead).unwrap_or(param.value);
                         p.text(pos2(left + 20.0, rect.top() + 30.0), Align2::LEFT_CENTER, param.format(v), FontId::monospace(10.0), theme::text_dim());
                     }
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));

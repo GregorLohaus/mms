@@ -7,11 +7,13 @@ use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{AutomationLane, ClipContent, Param, ParamTarget, Project, Segment, StretchMode, Track, Uid, WarpMarker};
+use crate::model::{AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, Segment, StretchMode, Track, Uid, WarpMarker};
 
 pub struct ParamSource {
     param: Param,
     lane: Option<AutomationLane>,
+    /// The modulators moving the parameter (their own targets left behind), with their amounts.
+    mods: Vec<(Modulator, f32)>,
 }
 
 impl ParamSource {
@@ -22,15 +24,19 @@ impl ParamSource {
             .iter()
             .find(|l| l.target == target && !l.points.is_empty())
             .cloned();
-        Some(Self { param, lane })
+        let mods = track.modulations(target).map(|(m, amount)| (Modulator { targets: Vec::new(), ..m.clone() }, amount)).collect();
+        Some(Self { param, lane, mods })
     }
 
     pub fn at(&self, beat: f64) -> f32 {
-        let value = self
+        let mut value = self
             .lane
             .as_ref()
             .and_then(|l| l.value_at(beat))
             .unwrap_or(self.param.value);
+        if !self.mods.is_empty() {
+            value = (value + self.mods.iter().map(|(m, amount)| amount * m.value_at(beat)).sum::<f32>()).clamp(0.0, 1.0);
+        }
         self.param.denormalize(value)
     }
 }

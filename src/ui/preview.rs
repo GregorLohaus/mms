@@ -139,7 +139,7 @@ pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
                 .iter()
                 .enumerate()
                 .map(|(index, p)| {
-                    let v = track.automated_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
+                    let v = track.live_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
                     (p.id, p.denormalize(v) as f64)
                 })
                 .collect();

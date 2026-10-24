@@ -32,23 +32,68 @@ fn parse_color(s: &str) -> Result<Color32, String> {
     Ok(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-fn target_element(track: &Track, target: ParamTarget) -> Element {
+/// A parameter of the track's, as an element `name`: plugin parameters by their id, built-in
+/// ones by their name, so they are found again if parameters are added or reordered.
+fn target_element(name: &str, track: &Track, target: ParamTarget) -> Element {
     match target {
-        ParamTarget::Volume => Element::new("lane").attr("target", "volume"),
-        ParamTarget::Pan => Element::new("lane").attr("target", "pan"),
+        ParamTarget::Volume => Element::new(name).attr("target", "volume"),
+        ParamTarget::Pan => Element::new(name).attr("target", "pan"),
         ParamTarget::Device { device, param } => {
             let found = track
                 .devices
                 .iter()
                 .find(|d| d.id == device)
                 .and_then(|d| d.params.get(param).map(|p| (d.plugin.is_some(), p)));
-            Element::new("lane")
+            Element::new(name)
                 .attr("target", "device")
                 .attr("device", device.0)
                 .attr_opt("param", found.map(|(_, p)| p.name.clone()))
                 .attr_opt("paramId", found.filter(|(plugin, _)| *plugin).map(|(_, p)| p.id))
         }
     }
+}
+
+fn point_element(p: &AutomationPoint) -> Element {
+    Element::new("point")
+        .attr("beat", p.beat)
+        .attr("value", p.value)
+        .attr_opt("shape", (p.shape != AutomationShape::Curve).then_some(p.shape.key()))
+        .attr_opt("tension", (p.tension != 0.0).then_some(p.tension))
+        .attr_opt("handles", (p.shape == AutomationShape::Bezier).then(|| p.handles.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")))
+}
+
+fn read_point(p: &Element) -> Result<AutomationPoint, String> {
+    let mut point = AutomationPoint::new(p.parse("beat")?, p.parse("value")?);
+    if let Some(shape) = p.get("shape") {
+        point.shape = AutomationShape::from_key(shape).ok_or_else(|| format!("Unknown automation shape {shape}"))?;
+    }
+    point.tension = p.parse_or("tension", 0.0f32)?.clamp(-1.0, 1.0);
+    if let Some(handles) = p.get("handles") {
+        let v: Vec<f32> = handles.split_whitespace().map(|v| v.parse().map_err(|_| format!("Bad automation handles {handles}"))).collect::<Result<_, _>>()?;
+        let [t1, v1, t2, v2] = v[..] else { return Err(format!("Bad automation handles {handles}")) };
+        point.handles = [[t1.clamp(0.0, 1.0), v1], [t2.clamp(0.0, 1.0), v2]];
+    }
+    Ok(point)
+}
+
+/// The parameter a `target_element` names; None when its device or parameter is gone.
+fn read_target(l: &Element, track: &Track) -> Result<Option<ParamTarget>, String> {
+    Ok(match l.req("target")? {
+        "volume" => Some(ParamTarget::Volume),
+        "pan" => Some(ParamTarget::Pan),
+        "device" => {
+            let device = Uid(l.parse("device")?);
+            let param_id: Option<u32> = l.get("paramId").and_then(|v| v.parse().ok());
+            let name = l.get("param").unwrap_or_default();
+            track
+                .devices
+                .iter()
+                .find(|d| d.id == device)
+                .and_then(|d| d.params.iter().position(|p| param_id.map_or(p.name == name, |id| p.id == id)))
+                .map(|param| ParamTarget::Device { device, param })
+        }
+        other => return Err(format!("Unknown automation target {other}")),
+    })
 }
 
 fn state_entry(device: Uid) -> String {
@@ -190,6 +235,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         sidechain: d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid),
         inputs,
         extras,
+        modulators: Vec::new(),
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -319,17 +365,15 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .child(Element::new("volume").attr("value", track.volume.value))
         .child(Element::new("pan").attr("value", track.pan.value))
         .child(Element::new("clips").children(track.clips.iter().map(clip_element)))
-        .child(Element::new("devices").children(track.devices.iter().map(|d| device_element(d, with_state))))
-        .child(Element::new("automation").children(track.automation.iter().map(|lane| {
-            target_element(track, lane.target).children(lane.points.iter().map(|p| {
-                Element::new("point")
-                    .attr("beat", p.beat)
-                    .attr("value", p.value)
-                    .attr_opt("shape", (p.shape != AutomationShape::Curve).then_some(p.shape.key()))
-                    .attr_opt("tension", (p.tension != 0.0).then_some(p.tension))
-                    .attr_opt("handles", (p.shape == AutomationShape::Bezier).then(|| p.handles.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")))
+        .child(Element::new("devices").children(track.devices.iter().map(|d| {
+            device_element(d, with_state).children(d.modulators.iter().map(|m| {
+                Element::new("modulator")
+                    .attr("length", m.length)
+                    .children(m.points.iter().map(point_element))
+                    .children(m.targets.iter().map(|t| target_element("target", track, t.target).attr("amount", t.amount)))
             }))
         })))
+        .child(Element::new("automation").children(track.automation.iter().map(|lane| target_element("lane", track, lane.target).children(lane.points.iter().map(point_element)))))
         .child(Element::new("layers").children(track.note_layers.iter().map(|l| {
             let s = &l.settings;
             Element::new("layer")
@@ -571,39 +615,28 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             track.devices.push(device);
         }
     }
-    for l in el.nested("automation", "lane") {
-        let target = match l.req("target")? {
-            "volume" => ParamTarget::Volume,
-            "pan" => ParamTarget::Pan,
-            "device" => {
-                let device = Uid(l.parse("device")?);
-                let param_id: Option<u32> = l.get("paramId").and_then(|v| v.parse().ok());
-                let name = l.get("param").unwrap_or_default();
-                let Some(param) = track.devices.iter().find(|d| d.id == device).and_then(|d| {
-                    d.params
-                        .iter()
-                        .position(|p| param_id.map_or(p.name == name, |id| p.id == id))
-                }) else {
-                    continue;
-                };
-                ParamTarget::Device { device, param }
+    // Modulators can move parameters of any device on the track, so they are read once all are.
+    for d in el.nested("devices", "device") {
+        let id = Uid(d.parse("id")?);
+        let mut modulators = Vec::new();
+        for m in d.all("modulator") {
+            let mut modulator = crate::model::Modulator { length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, targets: Vec::new() };
+            crate::model::sort_points(&mut modulator.points);
+            for t in m.all("target") {
+                if let Some(target) = read_target(t, &track)? {
+                    modulator.targets.push(crate::model::Modulation { target, amount: t.parse::<f32>("amount")?.clamp(-1.0, 1.0) });
+                }
             }
-            other => return Err(format!("Unknown automation target {other}")),
-        };
-        let mut lane = AutomationLane::new(target);
-        for p in l.all("point") {
-            let mut point = AutomationPoint::new(p.parse("beat")?, p.parse("value")?);
-            if let Some(shape) = p.get("shape") {
-                point.shape = AutomationShape::from_key(shape).ok_or_else(|| format!("Unknown automation shape {shape}"))?;
-            }
-            point.tension = p.parse_or("tension", 0.0f32)?.clamp(-1.0, 1.0);
-            if let Some(handles) = p.get("handles") {
-                let v: Vec<f32> = handles.split_whitespace().map(|v| v.parse().map_err(|_| format!("Bad automation handles {handles}"))).collect::<Result<_, _>>()?;
-                let [t1, v1, t2, v2] = v[..] else { return Err(format!("Bad automation handles {handles}")) };
-                point.handles = [[t1.clamp(0.0, 1.0), v1], [t2.clamp(0.0, 1.0), v2]];
-            }
-            lane.points.push(point);
+            modulators.push(modulator);
         }
+        if let Some(device) = track.devices.iter_mut().find(|x| x.id == id) {
+            device.modulators = modulators;
+        }
+    }
+    for l in el.nested("automation", "lane") {
+        let Some(target) = read_target(l, &track)? else { continue };
+        let mut lane = AutomationLane::new(target);
+        lane.points = l.all("point").map(read_point).collect::<Result<_, _>>()?;
         lane.sort();
         track.automation.push(lane);
     }
@@ -978,6 +1011,7 @@ mod tests {
             sidechain: Some(source),
             inputs: Vec::new(),
             extras: Vec::new(),
+            modulators: Vec::new(),
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,
@@ -993,6 +1027,13 @@ mod tests {
         project.tracks[1].automation[lane].points.push(AutomationPoint::new(1.0, 0.5));
         project.tracks[1].automation[lane].points.push(AutomationPoint { shape: AutomationShape::Sine, tension: -0.375, ..AutomationPoint::new(3.0, 0.25) });
         project.tracks[1].automation[lane].points.push(AutomationPoint { shape: AutomationShape::Bezier, handles: [[0.25, 0.5], [0.875, -0.125]], ..AutomationPoint::new(6.0, 0.75) });
+        let synth = project.tracks[1].devices[0].id;
+        let mut lfo = crate::model::Modulator::new(2.0 / 3.0);
+        lfo.points[1].shape = AutomationShape::Sine;
+        lfo.set_amount(ParamTarget::Device { device: id, param: 1 }, -0.5);
+        lfo.set_amount(ParamTarget::Device { device: synth, param: 0 }, 0.25);
+        lfo.set_amount(ParamTarget::Pan, 1.0);
+        project.tracks[1].devices[0].modulators = vec![lfo, crate::model::Modulator::new(16.0)];
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

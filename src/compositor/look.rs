@@ -17,7 +17,7 @@ fn device_value(track: &Track, device: &str, param: &str, beat: f64, fallback: f
         return fallback;
     };
     let p = &d.params[index];
-    let v = track.automated_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
+    let v = track.live_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value);
     p.denormalize(v)
 }
 

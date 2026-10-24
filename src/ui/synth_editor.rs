@@ -18,7 +18,7 @@ fn osc_color(osc: usize) -> Color32 {
 pub(super) fn value(track: &Track, device: Uid, index: usize, playhead: f64) -> f32 {
     let target = ParamTarget::Device { device, param: index };
     let Some(p) = track.param(target) else { return 0.0 };
-    p.denormalize(track.automated_value(target, playhead).unwrap_or(p.value))
+    p.denormalize(track.live_value(target, playhead).unwrap_or(p.value))
 }
 
 pub(super) fn knob(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, label: &str, color: Color32, session: &mut Session) {

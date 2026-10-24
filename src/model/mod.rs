@@ -2,14 +2,16 @@ mod automation;
 mod clip;
 mod device;
 mod meter;
+mod modulator;
 pub mod note_ops;
 mod scale;
 mod settings;
 
-pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, segment as automation_segment};
+pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, split_note, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, eq, kick, multiband, poly, quantize_grid};
 pub use meter::{Bars, Section};
+pub use modulator::{LENGTHS as MOD_LENGTHS, MAP_AMOUNT, Modulation, Modulator, length_beats as mod_length_beats, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
 
@@ -172,6 +174,24 @@ impl Track {
             .and_then(|l| l.value_at(beat))
     }
 
+    /// The modulators on the track's devices that move `target`, with their amounts.
+    pub fn modulations(&self, target: ParamTarget) -> impl Iterator<Item = (&Modulator, f32)> {
+        self.devices.iter().flat_map(|d| &d.modulators).filter_map(move |m| Some((m, m.amount(target)?)))
+    }
+
+    /// Where `target` is at `beat` when automation or modulators move it, normalized; None when
+    /// it rests at its own value.
+    pub fn live_value(&self, target: ParamTarget, beat: f64) -> Option<f32> {
+        let automated = self.automated_value(target, beat);
+        let mut moved = automated.is_some();
+        let mut value = automated.or_else(|| self.param(target).map(|p| p.value))?;
+        for (m, amount) in self.modulations(target) {
+            value += amount * m.value_at(beat);
+            moved = true;
+        }
+        moved.then_some(value.clamp(0.0, 1.0))
+    }
+
     pub fn insert_device(&mut self, device: Device) {
         let rank = |k: DeviceKind| DeviceKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
         let new = rank(device.kind);
@@ -187,6 +207,9 @@ impl Track {
         self.devices.retain(|d| d.id != id);
         self.automation
             .retain(|l| !matches!(l.target, ParamTarget::Device { device, .. } if device == id));
+        for m in self.devices.iter_mut().flat_map(|d| &mut d.modulators) {
+            m.targets.retain(|t| !matches!(t.target, ParamTarget::Device { device, .. } if device == id));
+        }
     }
 }
 
@@ -380,10 +403,16 @@ impl Project {
                         input.source = input.source.map(follow);
                     }
                 }
-                for lane in &mut track.automation {
-                    if let ParamTarget::Device { device, param } = lane.target {
-                        lane.target = ParamTarget::Device { device: follow(device), param };
+                let retarget = |target: &mut ParamTarget| {
+                    if let ParamTarget::Device { device, param } = *target {
+                        *target = ParamTarget::Device { device: follow(device), param };
                     }
+                };
+                for lane in &mut track.automation {
+                    retarget(&mut lane.target);
+                }
+                for m in track.devices.iter_mut().flat_map(|d| &mut d.modulators) {
+                    m.targets.iter_mut().for_each(|t| retarget(&mut t.target));
                 }
             }
             copy[0].name = numbered(&copy[0].name);
@@ -1701,5 +1730,42 @@ mod slice_tests {
         let ClipContent::Audio(m) = &audio.content else { unreachable!() };
         assert!((m.play(2.0) - 6.0).abs() < 1e-9);
         assert!((audio.fade_gain(8.0)).abs() < 1e-6 && (audio.fade_gain(9.5) - 1.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod modulation_tests {
+    use super::*;
+
+    #[test]
+    fn modulators_move_parameters_from_where_automation_has_them() {
+        let mut p = Project::empty();
+        let t = p.add_track("Synth");
+        let (synth, eq) = (p.new_id(), p.new_id());
+        let track = p.track_mut(t).unwrap();
+        track.insert_device(Device::create("Polysynth", synth).unwrap());
+        track.insert_device(Device::create("EQ", eq).unwrap());
+        let resonance = ParamTarget::Device { device: synth, param: poly::RESONANCE };
+        assert_eq!(track.live_value(resonance, 0.0), None, "a parameter left alone rests at its value");
+        let mut lfo = Modulator::new(4.0);
+        lfo.set_amount(resonance, 0.5);
+        lfo.set_amount(ParamTarget::Pan, -1.0);
+        track.devices[1].modulators.push(lfo);
+        let base = track.param(resonance).unwrap().value;
+        assert!((track.live_value(resonance, 2.0).unwrap() - (base + 0.5)).abs() < 1e-6, "the top of the cycle moves it by the whole amount");
+        assert!((track.live_value(resonance, 4.0).unwrap() - base).abs() < 1e-6);
+        assert_eq!(track.live_value(ParamTarget::Pan, 2.0), Some(0.0), "and no further than the range");
+        let lane = track.ensure_lane(resonance);
+        track.automation[lane].points = vec![AutomationPoint::new(0.0, 0.25)];
+        assert!((track.live_value(resonance, 1.0).unwrap() - 0.5).abs() < 1e-6, "from the automated value");
+
+        let copy = p.duplicate_tracks(&[t])[0];
+        let copied = p.track(copy).unwrap();
+        let new_synth = copied.devices[0].id;
+        assert_eq!(copied.devices[1].modulators[0].targets[0].target, ParamTarget::Device { device: new_synth, param: poly::RESONANCE }, "a copied modulator moves the copied device");
+
+        let track = p.track_mut(t).unwrap();
+        track.remove_device(synth);
+        assert_eq!(track.devices[0].modulators[0].targets.len(), 1, "a removed device's parameters are unmapped");
     }
 }

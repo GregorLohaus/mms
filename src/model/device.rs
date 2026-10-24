@@ -200,6 +200,7 @@ pub struct Device {
     pub sidechain: Option<super::Uid>,
     pub inputs: Vec<VideoInput>,
     pub extras: Vec<Extra>,
+    pub modulators: Vec<super::Modulator>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -547,6 +548,7 @@ impl Device {
             sidechain: None,
             inputs: Vec::new(),
             extras: Vec::new(),
+            modulators: Vec::new(),
             params,
             plugin: None,
         })

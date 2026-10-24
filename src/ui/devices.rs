@@ -558,9 +558,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         _ => "Insert a device here",
                                     };
                                     let response = response.on_hover_text(hint);
+                                    // Beside the +, not under the pointer: a menu opening with its first item (a
+                                    // submenu) under the pointer opens that submenu at once, and the click that
+                                    // opened them counts as a click outside it, shutting both again.
                                     egui::Popup::menu(&response)
                                         .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
-                                        .at_pointer_fixed()
+                                        .at_position(rect.center() + vec2(10.0, 10.0))
                                         .show(|ui| insert_menu(ui, &track.devices, slot, session, &mut action));
                                 }
                             }

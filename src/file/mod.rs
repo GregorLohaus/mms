@@ -303,10 +303,12 @@ fn clip_element(clip: &Clip) -> Element {
             .children(midi.takes.iter().map(|t| Element::new("take").attr("id", t.id).children(t.notes.iter().map(note_element))))
             .children(midi.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
         ClipContent::Animation(drawing) => el.children(drawing.frames.iter().map(|f| {
-            Element::new("frame").attr("beat", f.beat).children(f.strokes.iter().map(|s| {
+            Element::new("frame").attr("beat", f.beat).attr_opt("tween", f.tween.then_some(true)).children(f.strokes.iter().map(|s| {
                 Element::new("stroke")
                     .attr("color", format!("#{:02x}{:02x}{:02x}{:02x}", s.color[0], s.color[1], s.color[2], s.color[3]))
                     .attr("size", s.size)
+                    .attr_opt("taper", (s.taper > 0.0).then_some(s.taper))
+                    .attr_opt("erase", s.erase.then_some(true))
                     .attr("points", s.points.iter().map(|p| format!("{:.5},{:.5}", p[0], p[1])).collect::<Vec<_>>().join(" "))
             }))
         })),
@@ -578,9 +580,9 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                             Ok([x.parse().map_err(|_| format!("Bad stroke point {p}"))?, y.parse().map_err(|_| format!("Bad stroke point {p}"))?])
                         })
                         .collect::<Result<Vec<[f32; 2]>, String>>()?;
-                    strokes.push(crate::model::Stroke { color: hex.to_be_bytes(), size: s.parse("size")?, points });
+                    strokes.push(crate::model::Stroke { color: hex.to_be_bytes(), size: s.parse("size")?, points, taper: s.parse_or("taper", 0.0f32)?.clamp(0.0, 1.0), erase: s.parse_or("erase", false)? });
                 }
-                drawing.frames.push(crate::model::Frame { beat: f.parse("beat")?, strokes: std::sync::Arc::new(strokes) });
+                drawing.frames.push(crate::model::Frame { beat: f.parse("beat")?, strokes: std::sync::Arc::new(strokes), tween: f.parse_or("tween", false)? });
             }
             drawing.sort();
         }
@@ -962,9 +964,10 @@ mod tests {
         let mut project = Project::demo();
         let mut clip = project.new_clip(ClipKind::Animation, 4.0, 8.0);
         let ClipContent::Animation(drawing) = &mut clip.content else { unreachable!() };
-        drawing.add_stroke(0.0, crate::model::Stroke { color: [20, 30, 40, 255], size: 8.5, points: vec![[0.125, 0.25], [0.5, 0.75]] });
-        drawing.add_stroke(0.0, crate::model::Stroke { color: [250, 0, 0, 128], size: 40.0, points: vec![[0.5, 0.5]] });
-        drawing.add_stroke(1.5, crate::model::Stroke { color: [0, 0, 255, 255], size: 2.0, points: vec![[0.03125, 0.0625], [0.0625, 0.125], [0.125, 0.25]] });
+        drawing.add_stroke(0.0, crate::model::Stroke { color: [20, 30, 40, 255], size: 8.5, points: vec![[0.125, 0.25], [0.5, 0.75]], taper: 0.625, erase: false });
+        drawing.add_stroke(0.0, crate::model::Stroke { color: [250, 0, 0, 128], size: 40.0, points: vec![[0.5, 0.5]], taper: 0.0, erase: true });
+        drawing.add_stroke(1.5, crate::model::Stroke::plain([0, 0, 255, 255], 2.0, vec![[0.03125, 0.0625], [0.0625, 0.125], [0.125, 0.25]]));
+        drawing.set_tween(0.0, true);
         project.tracks[2].clips.push(clip);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);

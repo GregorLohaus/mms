@@ -326,7 +326,7 @@ fn effects_between_plugins_run_on_a_picture_of_their_own() {
 
 fn line(color: [u8; 4], points: &[[f32; 2]]) -> crate::model::Stroke {
     // 108 pixels wide on a 1080-line frame: 10.8 wide on these 108-line pictures, a radius of 5.4.
-    crate::model::Stroke { color, size: 108.0, points: points.to_vec() }
+    crate::model::Stroke::plain(color, 108.0, points.to_vec())
 }
 
 fn drawn(c: &mut Compositor, strokes: Vec<crate::model::Stroke>) -> Vec<u8> {
@@ -376,4 +376,29 @@ fn onion_skins_tint_a_frame_keeping_its_shape() {
     assert_eq!(skin[at + 3], 128, "half see-through");
     assert!(skin[at].abs_diff(128) <= 1 && skin[at + 1].abs_diff(191) <= 1 && skin[at + 2] == 255, "in the tint: {:?}", &skin[at..at + 4]);
     assert_eq!(skin[(5 * 192 + 5) * 4 + 3], 0, "and clear where nothing is drawn");
+}
+
+#[test]
+fn tapered_strokes_thin_toward_their_ends_and_erasers_take_away() {
+    let Some(mut c) = compositor() else { return };
+    let w = 192;
+    let thick = |px: &[u8], x: usize| (0..108).filter(|y| px[(y * w + x) * 4 + 3] > 128).count();
+    let tapered = drawn(&mut c, vec![crate::model::Stroke { taper: 1.0, ..line([255, 255, 255, 255], &[[0.1, 0.5], [0.3, 0.5], [0.5, 0.5], [0.7, 0.5], [0.9, 0.5]]) }]);
+    let (middle, near_end) = (thick(&tapered, 96), thick(&tapered, 25));
+    assert!((10..=12).contains(&middle), "full in the middle: {middle}");
+    assert!(near_end > 0 && near_end < middle / 2, "thin near the end: {near_end}");
+    // An eraser across a line cuts it in two.
+    let cut = drawn(&mut c, vec![line([255, 0, 0, 255], &[[0.25, 0.5], [0.75, 0.5]]), crate::model::Stroke { erase: true, ..line([255, 255, 255, 255], &[[0.5, 0.2], [0.5, 0.8]]) }]);
+    assert_eq!(cut[(54 * w + 96) * 4 + 3], 0, "where the eraser went, nothing");
+    assert_eq!(cut[(54 * w + 60) * 4..(54 * w + 60) * 4 + 4], [255, 0, 0, 255], "beside it, the line");
+}
+
+#[test]
+fn a_scene_over_nothing_keeps_what_no_layer_covers_see_through() {
+    let Some(mut c) = compositor() else { return };
+    let half = Layer { opacity: 0.5, ..layer(image(1, [200, 100, 50, 255], [4, 4])) };
+    let out = c.read_clear(&scene([8, 4], vec![half])).unwrap();
+    assert_eq!(out[3], 0, "outside the picture, see-through");
+    let inside = &out[(8 + 4) * 4..(8 + 4) * 4 + 4];
+    assert!(inside[3].abs_diff(128) <= 1 && inside[0].abs_diff(200) <= 2 && inside[1].abs_diff(100) <= 2, "half see-through, its colour kept: {inside:?}");
 }

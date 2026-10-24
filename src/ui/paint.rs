@@ -1,7 +1,8 @@
 //! The Paint panel: draws the frame of an animation clip at the playhead's grid step, with the
 //! nearest frame before it in light blue and the nearest after it in light red, onion skins to
-//! draw against. One brush, of a colour, a size and some smoothing. The GPU draws the canvas, as
-//! it draws the clip in the preview and the export.
+//! draw against, on paper or over the rest of the song. A brush, an eraser and a line, of a
+//! colour, a size, some smoothing and some taper. The GPU draws the canvas, as it draws the clip
+//! in the preview and the export.
 
 use std::sync::{Arc, OnceLock};
 
@@ -9,13 +10,16 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, S
 
 use super::{theme, widgets};
 use crate::compositor::{self, Effect, Image, Layer, Pixels, Scene};
+use crate::keymap::{self, Action};
 use crate::media_cache::MediaCache;
-use crate::model::{ClipContent, ClipKind, FRAME_ASPECT, Project, Steady, Stroke, Uid};
-use crate::session::{Session, Snap};
+use crate::model::{ClipContent, ClipKind, Drawing, FRAME_ASPECT, Project, Steady, Stroke, Uid};
+use crate::session::{Backdrop, Focus, PaintTool, Session, Snap};
 
 const BEFORE: [f32; 4] = [0.35, 0.6, 1.0, 0.45];
 const AFTER: [f32; 4] = [1.0, 0.42, 0.42, 0.45];
 const PAPER: [u8; 4] = [236, 235, 231, 255];
+/// How far the arrow keys step when nothing snaps, in beats.
+const STEP: f64 = 0.25;
 
 /// A stroke being drawn: on which clip and frame, its points so far, and the steadied pen.
 #[derive(Clone)]
@@ -51,46 +55,113 @@ pub fn frame_beat(project: &Project, clip: Uid, playhead: f64, snap: Snap) -> Op
     })
 }
 
+/// Moves the playhead to the frame at `content` of the clip, as far from where it is as that frame
+/// is from the one painted, and no further than the clip.
+fn go_to(project: &Project, session: &mut Session, clip: Uid, content: f64) {
+    let Some(c) = project.clip(clip) else { return };
+    let playhead = session.transport.playhead;
+    let now = c.content_at(playhead - c.start);
+    session.transport.seek((playhead + content - now).clamp(c.start, c.end() - 1e-6));
+}
+
 fn paper() -> Arc<Vec<u8>> {
     static PAPER_PIXELS: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
     PAPER_PIXELS.get_or_init(|| Arc::new(PAPER.to_vec())).clone()
 }
 
+/// The arrow keys step through frames, and letters pick tools, while the panel has the keyboard.
+fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, beat: f64, drawing: &Drawing) {
+    if session.focus != Focus::Paint || ui.ctx().wants_keyboard_input() {
+        return;
+    }
+    let step = match session.snap {
+        Snap::Grid(grid) if grid > 0.0 => grid,
+        _ => STEP,
+    };
+    let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
+    let target = if pressed(Action::FramePrevious) {
+        Some((beat - step).max(0.0))
+    } else if pressed(Action::FrameNext) {
+        Some(beat + step)
+    } else if pressed(Action::DrawnPrevious) {
+        drawing.before(beat).map(|f| f.beat)
+    } else if pressed(Action::DrawnNext) {
+        drawing.after(beat).map(|f| f.beat)
+    } else {
+        None
+    };
+    if let Some(target) = target {
+        go_to(project, session, clip, target);
+    }
+    for (action, tool) in [(Action::PaintBrush, PaintTool::Brush), (Action::PaintEraser, PaintTool::Eraser), (Action::PaintLine, PaintTool::Line)] {
+        if pressed(action) {
+            session.brush.tool = tool;
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    let whole = ui.available_rect_before_wrap();
+    if ui.rect_contains_pointer(whole) && ui.input(|i| i.pointer.any_pressed()) {
+        session.focus = Focus::Paint;
+    }
     let Some(id) = target(project, session) else {
         message(ui, "Select an animation clip to paint it, or add one: right-click a track's lane → New Animation Clip");
         return;
     };
-    let name = project.clip(id).map(|c| c.name.clone()).unwrap_or_default();
+    let Some(clip) = project.clip(id) else { return };
+    let (name, track) = (clip.name.clone(), project.clip_track(id).map(|t| t.id));
     let beat = frame_beat(project, id, session.transport.playhead, session.snap);
-    let Some(ClipContent::Animation(drawing)) = project.clip(id).map(|c| &c.content) else { return };
-    let (frames, index) = (drawing.frames.len(), beat.and_then(|b| drawing.frames.iter().position(|f| (f.beat - b).abs() < 1e-6)));
+    let ClipContent::Animation(drawing) = &clip.content else { return };
+    let drawing = drawing.clone();
+    if let Some(beat) = beat {
+        keys(ui, project, session, id, beat, &drawing);
+    }
+    let index = beat.and_then(|b| drawing.frames.iter().position(|f| (f.beat - b).abs() < 1e-6));
     let (current, before, after) = match beat {
         Some(b) => (drawing.frame(b).map(|f| f.strokes.clone()), drawing.before(b).map(|f| f.strokes.clone()), drawing.after(b).map(|f| f.strokes.clone())),
         None => (None, None, None),
     };
-    let mut delete = false;
+    let tweens = index.is_some_and(|i| drawing.frames[i].tween);
+    let mut edit = None;
     widgets::form(ui, |form| {
         form.line(|ui| {
             let what = match (beat, index) {
                 (None, _) => "playhead outside the clip".to_string(),
-                (Some(_), Some(i)) => format!("frame {} of {frames}", i + 1),
+                (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
                 (Some(_), None) => "new frame".to_string(),
             };
             let title = RichText::new(format!("PAINT · {name} · {what}")).size(10.5).color(theme::text_dim());
             widgets::line_with_buttons(ui, title, |ui| {
                 if index.is_some() && widgets::segment(ui, false, "Delete Frame").on_hover_text("Take this frame away; the one before holds on").clicked() {
-                    delete = true;
+                    edit = Some(Edit::Delete);
                 }
-                brush_controls(ui, session);
+                let can_tween = index.is_some() && after.is_some();
+                let tween = ui.add_enabled_ui(can_tween, |ui| widgets::segment(ui, tweens, "Tween")).inner;
+                if tween.on_hover_text("Turn this frame into the next on the way there, its strokes paired in the order they were drawn").on_disabled_hover_text("Tween from a drawn frame that has one after it").clicked() {
+                    edit = Some(Edit::Tween(!tweens));
+                }
+                let song = session.brush.backdrop == Backdrop::Song;
+                if widgets::segment(ui, song, "Song").on_hover_text("Paint over the rest of the song's picture instead of paper").clicked() {
+                    session.brush.backdrop = if song { Backdrop::Paper } else { Backdrop::Song };
+                }
             });
         });
+        form.line(|ui| brush_controls(ui, session));
     });
     ui.add_space(-1.0);
-    if delete && let (Some(b), Some(ClipContent::Animation(drawing))) = (beat, project.clip_mut(id).map(|c| &mut c.content)) {
-        drawing.remove_frame(b);
-        session.action_label = Some("Delete Frame".into());
+    if let (Some(edit), Some(b), Some(ClipContent::Animation(drawing))) = (edit, beat, project.clip_mut(id).map(|c| &mut c.content)) {
+        match edit {
+            Edit::Delete => {
+                drawing.remove_frame(b);
+                session.action_label = Some("Delete Frame".into());
+            }
+            Edit::Tween(on) => {
+                drawing.set_tween(b, on);
+                session.action_label = Some(if on { "Tween Frame" } else { "Hold Frame" }.into());
+            }
+        }
         return;
     }
 
@@ -116,11 +187,18 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     }
     if let Some(stroke) = live.as_mut().filter(|l| l.clip == id && (l.beat - beat).abs() < 1e-9) {
         let moves: Vec<Pos2> = ui.input(|i| i.events.iter().filter_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).collect());
-        let min = 0.75 / frame.height();
-        for p in moves {
-            let at = stroke.steady.toward(to_frame(p));
-            if stroke.points.last().is_none_or(|q| (q[0] - at[0]).hypot((q[1] - at[1]) * FRAME_ASPECT.recip()) > min) {
-                stroke.points.push(at);
+        if brush.tool == PaintTool::Line {
+            if let Some(&p) = moves.last() {
+                stroke.points.truncate(1);
+                stroke.points.push(to_frame(p));
+            }
+        } else {
+            let min = 0.75 / frame.height();
+            for p in moves {
+                let at = stroke.steady.toward(to_frame(p));
+                if stroke.points.last().is_none_or(|q| (q[0] - at[0]).hypot((q[1] - at[1]) / FRAME_ASPECT) > min) {
+                    stroke.points.push(at);
+                }
             }
         }
     }
@@ -129,12 +207,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     {
         let mut points = stroke.points;
         // The steadied line catches up with where the pen was let go.
-        if let Some(end) = response.interact_pointer_pos().or(ui.input(|i| i.pointer.latest_pos())) {
+        if brush.tool != PaintTool::Line
+            && let Some(end) = response.interact_pointer_pos().or(ui.input(|i| i.pointer.latest_pos()))
+        {
             points.push(to_frame(end));
         }
         if let Some(ClipContent::Animation(drawing)) = project.clip_mut(stroke.clip).map(|c| &mut c.content) {
-            drawing.add_stroke(stroke.beat, Stroke { color: brush.color, size: brush.size, points });
-            session.action_label = Some("Paint Stroke".into());
+            drawing.add_stroke(stroke.beat, made(&brush, points));
+            session.action_label = Some(format!("Paint {}", brush.tool.label()));
         }
     }
     ui.data_mut(|d| match &live {
@@ -142,15 +222,24 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
         None => d.remove::<Live>(live_key),
     });
 
-    // The canvas, drawn by the GPU: paper, the frames around in their tints, this frame, the stroke.
+    // The canvas, drawn by the GPU: paper or the song, the frames around in their tints, and this
+    // frame with the stroke being drawn in it (so an eraser is seen taking away as it goes).
     let ppp = ui.ctx().pixels_per_point();
     let size = [((frame.width() * ppp).round() as u32).max(1), ((frame.height() * ppp).round() as u32).max(1)];
     let drawn = |slot: u64, strokes: Arc<Vec<Stroke>>, effects: Vec<Effect>| Layer { image: Image { slot, pixels: Pixels::Drawn(strokes), size }, blend: None, aspect: FRAME_ASPECT, effects, opacity: 1.0 };
-    let mut layers = vec![Layer { image: Image::raw(1, paper(), [1, 1]), blend: None, aspect: FRAME_ASPECT, effects: Vec::new(), opacity: 1.0 }];
-    layers.extend(before.map(|s| drawn(2, s, vec![Effect::Tint(BEFORE)])));
-    layers.extend(after.map(|s| drawn(3, s, vec![Effect::Tint(AFTER)])));
-    layers.extend(current.map(|s| drawn(4, s, Vec::new())));
-    layers.extend(live.as_ref().map(|l| drawn(5, Arc::new(vec![Stroke { color: brush.color, size: brush.size, points: l.points.clone() }]), Vec::new())));
+    let mut layers = match (brush.backdrop, track) {
+        (Backdrop::Song, Some(track)) => crate::ui::preview::backdrop(ui, project, session.transport.playhead, track, media, size),
+        _ => vec![Layer { image: Image::raw(1, paper(), [1, 1]), blend: None, aspect: FRAME_ASPECT, effects: Vec::new(), opacity: 1.0 }],
+    };
+    // Slots of their own, apart from the song's tracks' (which are their ids times four and up).
+    let slot = |k: u64| u64::MAX - k;
+    layers.extend(before.map(|s| drawn(slot(1), s, vec![Effect::Tint(BEFORE)])));
+    layers.extend(after.map(|s| drawn(slot(2), s, vec![Effect::Tint(AFTER)])));
+    let current = match &live {
+        Some(l) => Some(Arc::new(current.iter().flat_map(|s| s.iter().cloned()).chain([made(&brush, l.points.clone())]).collect())),
+        None => current,
+    };
+    layers.extend(current.map(|s| drawn(slot(3), s, Vec::new())));
     let scene = Scene { size, camera: compositor::Camera::default(), layers };
     let painter = ui.painter_at(area);
     match media.screen.as_mut() {
@@ -172,20 +261,55 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     }
 }
 
-/// The colour, size and smoothing of the brush, as cells of the header.
+enum Edit {
+    Delete,
+    Tween(bool),
+}
+
+/// The stroke the brush makes through `points`.
+fn made(brush: &crate::session::Brush, points: Vec<[f32; 2]>) -> Stroke {
+    match brush.tool {
+        PaintTool::Eraser => Stroke { color: [255, 255, 255, 255], size: brush.size, points, taper: 0.0, erase: true },
+        _ => Stroke { color: brush.color, size: brush.size, points, taper: brush.taper, erase: false },
+    }
+}
+
+/// The tools, then the colour, size, smoothing and taper of what they draw, as cells of a row.
 fn brush_controls(ui: &mut Ui, session: &mut Session) {
     let brush = &mut session.brush;
-    let mut smoothing = brush.smoothing * 100.0;
-    ui.add(egui::DragValue::new(&mut smoothing).range(0.0..=100.0).speed(0.5).suffix(" %").prefix("Smooth "))
-        .on_hover_text("How much the brush steadies a shaky hand: the line follows the pen with some lag");
-    brush.smoothing = smoothing / 100.0;
-    ui.add_space(6.0);
+    for tool in PaintTool::ALL {
+        let key = match tool {
+            PaintTool::Brush => Action::PaintBrush,
+            PaintTool::Eraser => Action::PaintEraser,
+            PaintTool::Line => Action::PaintLine,
+        };
+        if widgets::segment(ui, brush.tool == tool, tool.label()).on_hover_text(keymap::hint(key)).clicked() {
+            brush.tool = tool;
+        }
+    }
+    ui.add_space(9.0);
+    if brush.tool != PaintTool::Eraser {
+        let mut color = Color32::from_rgba_unmultiplied(brush.color[0], brush.color[1], brush.color[2], brush.color[3]);
+        if egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::OnlyBlend).changed() {
+            brush.color = color.to_srgba_unmultiplied();
+        }
+        ui.add_space(6.0);
+    }
     ui.add(egui::DragValue::new(&mut brush.size).range(0.5..=300.0).speed(0.2).suffix(" px").prefix("Size "))
-        .on_hover_text("The brush's width, in pixels of a 1080-line frame");
-    ui.add_space(6.0);
-    let mut color = Color32::from_rgba_unmultiplied(brush.color[0], brush.color[1], brush.color[2], brush.color[3]);
-    if egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::OnlyBlend).changed() {
-        brush.color = color.to_srgba_unmultiplied();
+        .on_hover_text("The width at its fullest, in pixels of a 1080-line frame");
+    if brush.tool != PaintTool::Eraser {
+        ui.add_space(6.0);
+        let mut taper = brush.taper * 100.0;
+        ui.add(egui::DragValue::new(&mut taper).range(0.0..=100.0).speed(0.5).suffix(" %").prefix("Taper "))
+            .on_hover_text("How far from each end a stroke thins toward a point, as a share of its half length");
+        brush.taper = taper / 100.0;
+    }
+    if brush.tool != PaintTool::Line {
+        ui.add_space(6.0);
+        let mut smoothing = brush.smoothing * 100.0;
+        ui.add(egui::DragValue::new(&mut smoothing).range(0.0..=100.0).speed(0.5).suffix(" %").prefix("Smooth "))
+            .on_hover_text("How much the brush steadies a shaky hand: the line follows the pen with some lag");
+        brush.smoothing = smoothing / 100.0;
     }
 }
 

@@ -238,6 +238,12 @@ fn paint_frames(painter: &egui::Painter, content: Rect, clip: &crate::model::Cli
             }
             let x = axis.x(piece.start + at);
             let next = drawing.frames.get(i + 1).map_or(span, |f| (f.beat - piece.content).min(span));
+            if frame.tween && i + 1 < drawing.frames.len() {
+                // A tween: an arrow along the bottom to the next frame.
+                let (y, end) = (content.bottom() - 3.0, axis.x(piece.start + next) - 2.0);
+                painter.line_segment([pos2(x + 2.0, y), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
+                painter.line_segment([pos2(end - 4.0, y - 3.0), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
+            }
             let room = (axis.x(piece.start + next) - x - 2.0).min(box_w);
             if x > visible.right() || x + room < visible.left() {
                 continue;
@@ -248,7 +254,8 @@ fn paint_frames(painter: &egui::Painter, content: Rect, clip: &crate::model::Cli
             }
             let frame_box = Rect::from_min_size(pos2(x + 2.0, content.top() + 2.0), vec2(box_w, box_h));
             let shown = painter.with_clip_rect(Rect::from_min_size(frame_box.min, vec2(room, box_h)).intersect(visible));
-            for stroke in frame.strokes.iter() {
+            // Eraser strokes take away only on the GPU; small, they are left out.
+            for stroke in frame.strokes.iter().filter(|s| !s.erase) {
                 let color = Color32::from_rgba_unmultiplied(stroke.color[0], stroke.color[1], stroke.color[2], stroke.color[3]);
                 let width = (stroke.size / 1080.0 * box_h).max(1.0);
                 let points: Vec<egui::Pos2> = stroke.points.iter().map(|p| frame_box.min + vec2(p[0] * box_w, p[1] * box_h)).collect();

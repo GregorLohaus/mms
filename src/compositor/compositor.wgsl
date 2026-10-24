@@ -274,13 +274,15 @@ struct Segment {
     @location(0) at: vec2<f32>,
     @location(1) a: vec2<f32>,
     @location(2) b: vec2<f32>,
+    @location(3) radii: vec2<f32>,
 };
 
+// A segment from `a` to `b`, the brush `radii.x` wide at `a` and `radii.y` at `b`.
 @vertex
-fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>) -> Segment {
+fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>, @location(1) radii: vec2<f32>) -> Segment {
     let a = ends.xy;
     let b = ends.zw;
-    let reach = stroke.size.z + 1.0;
+    let reach = max(radii.x, radii.y) + 1.0;
     let length_ab = length(b - a);
     let along = select(vec2<f32>(1.0, 0.0), (b - a) / max(length_ab, 1e-6), length_ab > 1e-4);
     let across = vec2<f32>(-along.y, along.x);
@@ -292,15 +294,42 @@ fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>) -> Se
     out.at = p;
     out.a = a;
     out.b = b;
+    out.radii = radii;
     return out;
+}
+
+// How far a point is outside a capsule whose ends are circles of two sizes, joined by the lines
+// touching both: a brush that grows or thins along the segment.
+fn uneven_capsule(p: vec2<f32>, r1: f32, r2: f32, h: f32) -> f32 {
+    let q = vec2<f32>(abs(p.x), p.y);
+    if h < 1e-4 {
+        return length(q) - max(r1, r2);
+    }
+    let b = (r1 - r2) / h;
+    if abs(b) >= 1.0 {
+        // One end's circle holds the other.
+        return min(length(q) - r1, length(q - vec2<f32>(0.0, h)) - r2);
+    }
+    let a = sqrt(1.0 - b * b);
+    let k = dot(q, vec2<f32>(-b, a));
+    if k < 0.0 {
+        return length(q) - r1;
+    }
+    if k > a * h {
+        return length(q - vec2<f32>(0.0, h)) - r2;
+    }
+    return dot(q, vec2<f32>(a, b)) - r1;
 }
 
 @fragment
 fn fs_segment(in: Segment) -> @location(0) vec4<f32> {
     let ab = in.b - in.a;
+    let h = length(ab);
+    let along = select(vec2<f32>(0.0, 1.0), ab / max(h, 1e-6), h > 1e-4);
     let ap = in.at - in.a;
-    let t = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
-    let cover = clamp(stroke.size.z + 0.5 - length(ap - ab * t), 0.0, 1.0);
+    // In the segment's own frame: up it, and across it.
+    let p = vec2<f32>(ap.x * along.y - ap.y * along.x, dot(ap, along));
+    let cover = clamp(0.5 - uneven_capsule(p, in.radii.x, in.radii.y, h), 0.0, 1.0);
     return vec4<f32>(cover);
 }
 

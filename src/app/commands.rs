@@ -55,8 +55,8 @@ select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
-paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> <x,y>... (0..1 of the frame) | delete <beat>]   (an animation clip's frames)
-brush [color <#rrggbbaa> | size <px> | smoothing <0..1>]   (the Paint panel's brush)
+paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
+brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song]   (the Paint panel's brush)
 set-media <clip> <path>
 tab editor|devices|automation|<any view>
 tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name> <new> | remove <name>]
@@ -65,7 +65,7 @@ show-automation on|off
 automation-lane <track> volume|pan|<device> <param index>
 automation-point <track> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
-render <path.mp4|wav|mp3|flac> [song|loop] | render-status | render-cancel
+render <path.mp4|mov|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
 duplicate-track <track>...
 add-track [name]
@@ -1873,14 +1873,21 @@ impl App {
                         let color = args.get(4).ok_or("missing colour")?;
                         let hex = color.strip_prefix('#').filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or("expected a colour as #rrggbbaa")?;
                         let size: f32 = arg(args, 5, "size")?;
-                        let points = args[6..]
-                            .iter()
-                            .map(|p| p.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?])).ok_or_else(|| format!("bad point {p}")))
-                            .collect::<Result<Vec<[f32; 2]>, String>>()?;
-                        if points.is_empty() {
+                        let mut stroke = crate::model::Stroke::plain(hex.to_be_bytes(), size, Vec::new());
+                        for word in &args[6..] {
+                            if word == "erase" {
+                                stroke.erase = true;
+                            } else if let Some(taper) = word.strip_prefix("taper=") {
+                                stroke.taper = taper.parse::<f32>().map_err(|_| format!("bad taper {taper}"))?.clamp(0.0, 1.0);
+                            } else {
+                                let point = word.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?])).ok_or_else(|| format!("bad point {word}"))?;
+                                stroke.points.push(point);
+                            }
+                        }
+                        if stroke.points.is_empty() {
                             return Err("a stroke needs a point".into());
                         }
-                        drawing.add_stroke(beat.max(0.0), crate::model::Stroke { color: hex.to_be_bytes(), size, points });
+                        drawing.add_stroke(beat.max(0.0), stroke);
                         self.session.action_label = Some("Paint Stroke".into());
                         ok("")
                     }
@@ -1889,7 +1896,13 @@ impl App {
                         self.session.action_label = Some("Delete Frame".into());
                         ok("")
                     }
-                    _ => return Err("expected stroke|delete".into()),
+                    Some("tween") => {
+                        let on = args.get(4).map(String::as_str) != Some("off");
+                        drawing.set_tween(arg(args, 3, "beat")?, on);
+                        self.session.action_label = Some(if on { "Tween Frame" } else { "Hold Frame" }.into());
+                        ok("")
+                    }
+                    _ => return Err("expected stroke|delete|tween".into()),
                 }
             }
             "brush" => {
@@ -1902,11 +1915,30 @@ impl App {
                     }
                     Some("size") => brush.size = arg::<f32>(args, 2, "size")?.clamp(0.5, 300.0),
                     Some("smoothing") => brush.smoothing = arg::<f32>(args, 2, "smoothing")?.clamp(0.0, 1.0),
+                    Some("taper") => brush.taper = arg::<f32>(args, 2, "taper")?.clamp(0.0, 1.0),
+                    Some("tool") => {
+                        let name = args.get(2).map(String::as_str).unwrap_or_default();
+                        brush.tool = crate::session::PaintTool::ALL.into_iter().find(|t| t.key() == name).ok_or("expected brush|eraser|line")?;
+                    }
+                    Some("backdrop") => {
+                        brush.backdrop = match args.get(2).map(String::as_str) {
+                            Some("paper") => crate::session::Backdrop::Paper,
+                            Some("song") => crate::session::Backdrop::Song,
+                            _ => return Err("expected paper|song".into()),
+                        }
+                    }
                     None => {}
-                    _ => return Err("expected color|size|smoothing".into()),
+                    _ => return Err("expected tool|color|size|smoothing|taper|backdrop".into()),
                 }
                 let [r, g, b, a] = brush.color;
-                ok(format!("color=#{r:02x}{g:02x}{b:02x}{a:02x} size={} smoothing={}", brush.size, brush.smoothing))
+                ok(format!(
+                    "tool={} color=#{r:02x}{g:02x}{b:02x}{a:02x} size={} smoothing={} taper={} backdrop={}",
+                    brush.tool.key(),
+                    brush.size,
+                    brush.smoothing,
+                    brush.taper,
+                    if brush.backdrop == crate::session::Backdrop::Song { "song" } else { "paper" }
+                ))
             }
             "key-pick" => {
                 let (_, d) = self.device(args, 1)?;

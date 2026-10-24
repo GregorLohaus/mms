@@ -192,6 +192,8 @@ pub enum ClipView {
 pub enum Focus {
     Arranger,
     Editor,
+    /// The Paint panel, whose keys step through frames and pick tools.
+    Paint,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -465,18 +467,60 @@ impl Transport {
     }
 }
 
-/// The Paint panel's brush: its colour (straight RGBA), its width in pixels of a 1080-line frame,
-/// and how much it steadies a shaky hand, 0 to 1.
+/// What the Paint panel draws with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaintTool {
+    Brush,
+    /// Strokes that take away what is under them.
+    Eraser,
+    /// Straight strokes from where the pen goes down to where it comes up.
+    Line,
+}
+
+impl PaintTool {
+    pub const ALL: [PaintTool; 3] = [PaintTool::Brush, PaintTool::Eraser, PaintTool::Line];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PaintTool::Brush => "Brush",
+            PaintTool::Eraser => "Eraser",
+            PaintTool::Line => "Line",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PaintTool::Brush => "brush",
+            PaintTool::Eraser => "eraser",
+            PaintTool::Line => "line",
+        }
+    }
+}
+
+/// What the Paint panel shows behind the frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backdrop {
+    Paper,
+    /// The rest of the song's picture at the playhead.
+    Song,
+}
+
+/// The Paint panel's brush: the tool, its colour (straight RGBA), its width in pixels of a
+/// 1080-line frame, how much it steadies a shaky hand and how much its strokes thin toward their
+/// ends (0 to 1 each), and what shows behind the frame.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Brush {
+    pub tool: PaintTool,
     pub color: [u8; 4],
     pub size: f32,
     pub smoothing: f32,
+    pub taper: f32,
+    pub backdrop: Backdrop,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { color: [20, 20, 24, 255], size: 8.0, smoothing: 0.4 }
+        Self { tool: PaintTool::Brush, color: [20, 20, 24, 255], size: 8.0, smoothing: 0.4, taper: 0.6, backdrop: Backdrop::Paper }
     }
 }
 

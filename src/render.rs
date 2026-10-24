@@ -19,17 +19,24 @@ pub const SAMPLE_RATE: f32 = 48000.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     Mp4,
+    /// ProRes 4444 with alpha: what no clip covers stays see-through.
+    Mov,
     Wav,
     Mp3,
     Flac,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Mp4, Format::Wav, Format::Mp3, Format::Flac];
+    pub const ALL: [Format; 5] = [Format::Mp4, Format::Mov, Format::Wav, Format::Mp3, Format::Flac];
+
+    pub fn video(self) -> bool {
+        matches!(self, Format::Mp4 | Format::Mov)
+    }
 
     pub fn ext(self) -> &'static str {
         match self {
             Format::Mp4 => "mp4",
+            Format::Mov => "mov",
             Format::Wav => "wav",
             Format::Mp3 => "mp3",
             Format::Flac => "flac",
@@ -39,6 +46,7 @@ impl Format {
     pub fn label(self) -> &'static str {
         match self {
             Format::Mp4 => "MP4 video",
+            Format::Mov => "MOV video with transparency",
             Format::Wav => "WAV audio",
             Format::Mp3 => "MP3 audio",
             Format::Flac => "FLAC audio",
@@ -56,6 +64,7 @@ impl Format {
     fn audio_codec(self) -> &'static [&'static str] {
         match self {
             Format::Mp4 => &["-c:a", "aac", "-b:a", "320k"],
+            Format::Mov => &["-c:a", "pcm_s24le"],
             Format::Wav => &["-c:a", "pcm_s24le"],
             Format::Mp3 => &["-c:a", "libmp3lame", "-b:a", "320k"],
             Format::Flac => &["-c:a", "flac"],
@@ -224,7 +233,7 @@ impl Worker {
     }
 
     fn run(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, audio: &Path) -> Result<PathBuf, String> {
-        let video = self.spec.format == Format::Mp4;
+        let video = self.spec.format.video();
         let share = if video { 0.15 } else { 0.9 };
         self.render_audio(project, snapshot, audio, share)?;
         if video {
@@ -279,8 +288,12 @@ impl Worker {
             .args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &spec.fps.to_string(), "-i", "-"])
             .args(["-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", "2", "-i"])
             .arg(audio)
-            .args(["-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "medium", "-crf", &spec.crf.to_string(), "-pix_fmt", "yuv420p"])
-            .args(Format::Mp4.audio_codec())
+            .args(["-map", "0:v", "-map", "1:a"])
+            .args(match spec.format {
+                Format::Mov => vec!["-c:v".to_string(), "prores_ks".into(), "-profile:v".into(), "4444".into(), "-pix_fmt".into(), "yuva444p10le".into()],
+                _ => vec!["-c:v".to_string(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), spec.crf.to_string(), "-pix_fmt".into(), "yuv420p".into()],
+            })
+            .args(spec.format.audio_codec())
             .args(["-shortest", "-movflags", "+faststart"])
             .arg(&spec.path)
             .stdin(Stdio::piped())
@@ -336,7 +349,7 @@ impl Worker {
                 camera: compositor::Camera::default(),
                 layers: project.tracks.iter().zip(&audible).rev().filter(|(_, audible)| **audible).filter_map(|(track, _)| layers.get(&track.id).map(|l| l.scene_layer(track.id))).collect(),
             };
-            let canvas = match compositor.read(&scene) {
+            let canvas = match if spec.format == Format::Mov { compositor.read_clear(&scene) } else { compositor.read(&scene) } {
                 Ok(canvas) => canvas,
                 Err(e) => {
                     failure = Some(e);

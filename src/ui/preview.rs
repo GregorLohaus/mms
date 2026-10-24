@@ -29,7 +29,7 @@ type SourceFrame = (Arc<Vec<u8>>, [usize; 2], f64, f64, Option<std::path::PathBu
 /// An animation clip's frame at `beat` of the song: the strokes of the frame showing then.
 pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Stroke>>> {
     let ClipContent::Animation(drawing) = &clip.content else { return None };
-    Some(drawing.frame_at(clip.content_at(beat - clip.start))?.strokes.clone())
+    drawing.strokes_at(clip.content_at(beat - clip.start))
 }
 
 /// An animation clip's frame as pixels, for plugins: drawn at the generators' size and frame rate.
@@ -334,10 +334,13 @@ fn picture_at(corners: [Pos2; 4], p: Pos2) -> Option<[f32; 2]> {
     ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some([u as f32, v as f32])
 }
 
-/// The average colour of a picture around a point (0..1 across and down), five pixels across; None
-/// for a drawn frame, which has no pixels here.
+/// The average colour of a picture around a point (0..1 across and down), five pixels across: a
+/// drawn frame drawn into pixels first.
 fn sample(image: &compositor::Image, at: [f32; 2]) -> Option<[u8; 3]> {
-    let compositor::Pixels::Raw(pixels) = &image.pixels else { return None };
+    let pixels = match &image.pixels {
+        compositor::Pixels::Raw(pixels) => pixels.clone(),
+        compositor::Pixels::Drawn(strokes) => compositor::rasterize(strokes, image.size).ok()?,
+    };
     let [w, h] = [image.size[0] as i64, image.size[1] as i64];
     let (cx, cy) = ((at[0] * w as f32) as i64, (at[1] * h as f32) as i64);
     let mut sum = [0u32; 3];
@@ -354,17 +357,14 @@ fn sample(image: &compositor::Image, at: [f32; 2]) -> Option<[u8; 3]> {
     Some(sum.map(|s| (s / n.max(1)) as u8))
 }
 
-pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Option<Uid>, video: &mut MediaCache) -> Vec<Shown> {
-    let canvas = canvas(rect);
-    let painter = ui.painter_at(canvas);
-    painter.rect_filled(canvas, 0.0, Color32::BLACK);
-    let ppp = ui.ctx().pixels_per_point();
-    let size = [((canvas.width() * ppp).round() as u32).max(1), ((canvas.height() * ppp).round() as u32).max(1)];
+/// The song's picture at `beat` as layers, back to front, for a canvas `size` pixels big: every
+/// audible track's but `except`, or `only` one clip's.
+#[allow(clippy::too_many_arguments)]
+fn song_layers(ui: &Ui, project: &Project, beat: f64, only: Option<Uid>, except: Option<Uid>, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Vec<compositor::Layer> {
     let mut layers = Vec::new();
-    let mut overlays = Vec::new();
     let audible = project.audible();
     for (track, audible) in project.tracks.iter().zip(audible).rev() {
-        if only.is_none() && !audible {
+        if (only.is_none() && !audible) || Some(track.id) == except {
             continue;
         }
         let mut drawn = false;
@@ -376,16 +376,32 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             if inside {
                 let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
                 layers.extend(match clip.kind() {
-                    crate::model::ClipKind::Animation => animation_layer(ui, project, track, clip, at, video, size, &mut overlays),
-                    _ => layer(ui, project, track, clip, at, video, size, &mut overlays),
+                    crate::model::ClipKind::Animation => animation_layer(ui, project, track, clip, at, video, size, overlays),
+                    _ => layer(ui, project, track, clip, at, video, size, overlays),
                 });
                 drawn = true;
             }
         }
         if !drawn && only.is_none() && generates(track) {
-            layers.extend(generator_layer(ui, project, track, beat, video, size, &mut overlays));
+            layers.extend(generator_layer(ui, project, track, beat, video, size, overlays));
         }
     }
+    layers
+}
+
+/// The song's picture behind a painted frame: every audible track's but `except`'s.
+pub fn backdrop(ui: &Ui, project: &Project, beat: f64, except: Uid, video: &mut MediaCache, size: [u32; 2]) -> Vec<compositor::Layer> {
+    song_layers(ui, project, beat, None, Some(except), video, size, &mut Vec::new())
+}
+
+pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Option<Uid>, video: &mut MediaCache) -> Vec<Shown> {
+    let canvas = canvas(rect);
+    let painter = ui.painter_at(canvas);
+    painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    let ppp = ui.ctx().pixels_per_point();
+    let size = [((canvas.width() * ppp).round() as u32).max(1), ((canvas.height() * ppp).round() as u32).max(1)];
+    let mut overlays = Vec::new();
+    let layers = song_layers(ui, project, beat, only, None, video, size, &mut overlays);
     let at = |p: [f32; 2]| canvas.min + vec2(p[0], p[1]) / ppp;
     let shown = layers
         .iter()

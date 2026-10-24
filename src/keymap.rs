@@ -13,12 +13,13 @@ pub enum Scope {
     Automation,
     Devices,
     Mixer,
+    Paint,
     /// While the computer keyboard plays notes, the only shortcuts that work.
     KeyboardMidi,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 8] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::KeyboardMidi];
+    pub const ALL: [Scope; 9] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::KeyboardMidi];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -29,6 +30,7 @@ impl Scope {
             Scope::Automation => "Automation",
             Scope::Devices => "Devices",
             Scope::Mixer => "Mixer",
+            Scope::Paint => "Paint",
             Scope::KeyboardMidi => "Keyboard MIDI",
         }
     }
@@ -108,6 +110,13 @@ pub enum Action {
     VerticalZoom,
     Pan,
     Fine,
+    FramePrevious,
+    FrameNext,
+    DrawnPrevious,
+    DrawnNext,
+    PaintBrush,
+    PaintEraser,
+    PaintLine,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,7 +205,15 @@ pub fn specs() -> &'static [Spec] {
         let notes: &'static [Scope] = &[Scope::NoteEditor];
         let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
         let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor];
+        let paint: &'static [Scope] = &[Scope::Paint];
         vec![
+            key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
+            key(Action::FrameNext, "paint.next", "Next Frame", paint, &[(none, Key::ArrowRight)]),
+            key(Action::DrawnPrevious, "paint.previous-drawn", "Previous Drawn Frame", paint, &[(shift, Key::ArrowLeft)]),
+            key(Action::DrawnNext, "paint.next-drawn", "Next Drawn Frame", paint, &[(shift, Key::ArrowRight)]),
+            key(Action::PaintBrush, "paint.brush", "Brush", paint, &[(none, Key::B)]),
+            key(Action::PaintEraser, "paint.eraser", "Eraser", paint, &[(none, Key::E)]),
+            key(Action::PaintLine, "paint.line", "Line", paint, &[(none, Key::L)]),
             key(Action::Play, "play", "Play", global, &[(none, Key::Space)]),
             key(Action::Record, "record", "Record", global, &[(none, Key::R)]),
             key(Action::Undo, "undo", "Undo", global, &[(ctrl, Key::Z)]),
@@ -459,6 +476,15 @@ fn key_text(key: Key) -> &'static str {
         Key::ArrowLeft => "←",
         Key::ArrowRight => "→",
         other => other.symbol_or_name(),
+    }
+}
+
+/// An action's name with its first shortcut, for hover text: "Brush (B)".
+pub fn hint(action: Action) -> String {
+    let spec = spec(action);
+    match bindings(action).first() {
+        Some(binding) => format!("{} ({})", spec.label, describe(binding, spec.gesture)),
+        None => spec.label.to_string(),
     }
 }
 

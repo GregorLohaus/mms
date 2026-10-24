@@ -54,7 +54,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
                         .on_hover_text("Extra time after the end so reverbs and releases ring out");
                 });
 
-                if format == Format::Mp4 {
+                if format.video() {
                     form.row("Resolution", |ui| {
                         let current = HEIGHTS.iter().find(|h| h.0 == s.render_height).map_or("Custom", |h| h.1);
                         egui::ComboBox::from_id_salt("render_size").selected_text(current).show_ui(ui, |ui| {
@@ -88,6 +88,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
             ui.label(
                 RichText::new(match format {
                     Format::Mp4 => "H.264 video with every video track, its effects and the mixed audio (AAC 320k)",
+                    Format::Mov => "ProRes 4444 video with transparency where nothing is drawn, to lay over other footage, and the mixed audio (24-bit)",
                     Format::Wav => "24-bit 48 kHz stereo mixdown",
                     Format::Mp3 => "320 kbps stereo mixdown",
                     Format::Flac => "Lossless 48 kHz stereo mixdown",

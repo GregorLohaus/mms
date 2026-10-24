@@ -320,6 +320,18 @@ impl Picture {
     }
 }
 
+/// Divides read-back pixels' colours by their alpha, as pictures are kept.
+fn unpremultiply(pixels: &mut [u8]) {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        if p[3] > 0 && p[3] < 255 {
+            let a = p[3] as f32 / 255.0;
+            for c in &mut p[..3] {
+                *c = ((*c as f32 / a).round()).min(255.0) as u8;
+            }
+        }
+    }
+}
+
 /// Runs `f` on a compositor of its own, on a headless GPU shared by whoever needs pictures made away
 /// from the screen: built-in effects between plugins, and drawn frames as pixels.
 pub fn offscreen<R>(f: impl FnOnce(&mut Compositor) -> Result<R, String>) -> Result<R, String> {
@@ -399,6 +411,7 @@ pub struct Compositor {
     segment_pipeline: wgpu::RenderPipeline,
     zero_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
+    erase_pipeline: wgpu::RenderPipeline,
     stroke_layout: wgpu::BindGroupLayout,
     fill_layout: wgpu::BindGroupLayout,
     layer_layout: wgpu::BindGroupLayout,
@@ -472,11 +485,14 @@ impl Compositor {
         // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
         let stroke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("stroke"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT)] });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fill"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), texture_entry(1)] });
-        let ends = [wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4] }];
+        let ends = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2] }];
         let most = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
         let segment_pipeline = pipeline_with("segment", &stroke_layout, "vs_segment", "fs_segment", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: most, alpha: most }), &ends);
         let zero_pipeline = pipeline("zero", &stroke_layout, "vs_rect", "fs_zero", wgpu::PrimitiveTopology::TriangleStrip, None);
         let fill_pipeline = pipeline("fill", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }));
+        // An eraser takes away as much of what is drawn as it covers.
+        let away = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        let erase_pipeline = pipeline("erase", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: away, alpha: away }));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("layer"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -485,7 +501,7 @@ impl Compositor {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, tint_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, stroke_layout, fill_layout, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
+        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, tint_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages, view_formats: &[wgpu::TextureFormat]) -> (wgpu::Texture, wgpu::TextureView) {
@@ -557,14 +573,15 @@ impl Compositor {
         let mut drawn = Vec::new();
         for stroke in strokes.iter().filter(|s| !s.points.is_empty() && s.color[3] > 0) {
             let points: Vec<[f32; 2]> = stroke.points.iter().map(|p| [p[0] * w, p[1] * h]).collect();
-            let first = ends.len() as u32 / 4;
+            let radii: Vec<f32> = stroke.widths(&points, scale).into_iter().map(|width| (width * 0.5).max(0.5)).collect();
+            let first = ends.len() as u32 / 6;
             if points.len() == 1 {
-                ends.extend([points[0][0], points[0][1], points[0][0], points[0][1]]);
+                ends.extend([points[0][0], points[0][1], points[0][0], points[0][1], radii[0], radii[0]]);
             }
-            for pair in points.windows(2) {
-                ends.extend([pair[0][0], pair[0][1], pair[1][0], pair[1][1]]);
+            for (pair, r) in points.windows(2).zip(radii.windows(2)) {
+                ends.extend([pair[0][0], pair[0][1], pair[1][0], pair[1][1], r[0], r[1]]);
             }
-            let radius = (stroke.size * scale * 0.5).max(0.5);
+            let radius = radii.iter().copied().fold(0.5, f32::max);
             let pad = radius + 2.0;
             let (x0, y0) = points.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p[0]), m.1.min(p[1])));
             let (x1, y1) = points.iter().fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p[0]), m.1.max(p[1])));
@@ -573,13 +590,13 @@ impl Compositor {
                 continue;
             }
             let color = stroke.color.map(|c| c as f32 / 255.0);
-            drawn.push((first..ends.len() as u32 / 4, [w, h, radius, 0.0, rect[0], rect[1], rect[2], rect[3], color[0], color[1], color[2], color[3]]));
+            drawn.push((first..ends.len() as u32 / 6, stroke.erase, [w, h, radius, 0.0, rect[0], rect[1], rect[2], rect[3], color[0], color[1], color[2], color[3]]));
         }
         if !drawn.is_empty() {
             let segments = bytes(&ends);
             let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("segments"), size: segments.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             self.gpu.queue.write_buffer(&buffer, 0, &segments);
-            for (segments, values) in &drawn {
+            for (segments, erase, values) in &drawn {
                 let uniform = self.uniform(&bytes(values));
                 let stroke_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.stroke_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
                 let fill_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -597,7 +614,7 @@ impl Compositor {
                     p.draw(0..4, segments.clone());
                 }
                 let mut p = pass(&mut encoder, &view, wgpu::LoadOp::Load);
-                p.set_pipeline(&self.fill_pipeline);
+                p.set_pipeline(if *erase { &self.erase_pipeline } else { &self.fill_pipeline });
                 p.set_bind_group(0, &fill_group, &[]);
                 p.draw(0..4, 0..1);
             }
@@ -767,6 +784,11 @@ impl Compositor {
 
     /// Renders the scene into the output texture and returns it.
     pub fn render(&mut self, scene: &Scene) -> &wgpu::Texture {
+        self.render_over(scene, false)
+    }
+
+    /// Renders the scene over black, or over nothing when `clear`, keeping where it is see-through.
+    fn render_over(&mut self, scene: &Scene, clear: bool) -> &wgpu::Texture {
         let size = [scene.size[0].max(1), scene.size[1].max(1)];
         if self.target.as_ref().is_none_or(|t| t.size != size) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
@@ -794,7 +816,8 @@ impl Compositor {
             .collect();
         let target = self.target.as_ref().expect("target was just created");
         let list: Vec<(&Picture, &[Transform], f32)> = placed.iter().map(|(p, m, o)| (p, m.as_slice(), *o)).collect();
-        self.draw(&mut encoder, &self.layer_pipeline, &list, size, &scene.camera, &target.view, wgpu::Color::BLACK);
+        let (pipeline, background) = if clear { (&self.raster_pipeline, wgpu::Color::TRANSPARENT) } else { (&self.layer_pipeline, wgpu::Color::BLACK) };
+        self.draw(&mut encoder, pipeline, &list, size, &scene.camera, &target.view, background);
         self.gpu.queue.submit([encoder.finish()]);
         &target.texture
     }
@@ -829,14 +852,7 @@ impl Compositor {
         self.gpu.queue.submit([encoder.finish()]);
         self.textures.remove(&image.slot);
         let mut pixels = self.read_texture(&texture)?;
-        for p in pixels.as_chunks_mut::<4>().0 {
-            if p[3] > 0 && p[3] < 255 {
-                let a = p[3] as f32 / 255.0;
-                for c in &mut p[..3] {
-                    *c = ((*c as f32 / a).round()).min(255.0) as u8;
-                }
-            }
-        }
+        unpremultiply(&mut pixels);
         Ok(pixels)
     }
 
@@ -844,6 +860,15 @@ impl Compositor {
     pub fn read(&mut self, scene: &Scene) -> Result<Vec<u8>, String> {
         let texture = self.render(scene).clone();
         self.read_texture(&texture)
+    }
+
+    /// Renders the scene over nothing and reads it back unpremultiplied, see-through where no
+    /// layer covers it.
+    pub fn read_clear(&mut self, scene: &Scene) -> Result<Vec<u8>, String> {
+        let texture = self.render_over(scene, true).clone();
+        let mut pixels = self.read_texture(&texture)?;
+        unpremultiply(&mut pixels);
+        Ok(pixels)
     }
 
     fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {

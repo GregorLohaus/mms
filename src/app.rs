@@ -536,6 +536,23 @@ impl App {
     fn run_exports(&mut self) {
         for (ids, dir) in std::mem::take(&mut self.session.export_requests) {
             for id in ids {
+                // An animation clip has no file of its own: it renders, keeping what it leaves see-through.
+                if let Some(clip) = self.project.clip(id).filter(|c| c.kind() == crate::model::ClipKind::Animation) {
+                    let spec = crate::render::Spec {
+                        path: crate::export::unique_path(&dir, &clip.name, "mov"),
+                        format: crate::render::Format::Mov,
+                        start: clip.start,
+                        end: clip.end(),
+                        tail: 0.0,
+                        width: 1920,
+                        height: 1080,
+                        fps: self.project.settings.render_fps.clamp(1, 120),
+                        crf: crate::config::settings().video_quality,
+                    };
+                    self.session.status = Some((format!("Rendering {}…", clip.name), std::time::Instant::now()));
+                    self.clip_renders.push(crate::render::ClipRender { pending: Some((spec, crate::render::clip_project(&self.project, id))), job: None, dir: dir.clone() });
+                    continue;
+                }
                 if crate::render::clip_has_effects(&self.project, id)
                     && let Some(clip) = self.project.clip(id)
                     && let crate::model::ClipContent::Video(media) = &clip.content
@@ -1301,7 +1318,8 @@ impl Panels<'_> {
             View::Editor => self.editor.scope(self.project, self.session),
             View::Devices => Some(Scope::Devices),
             View::Automation => Some(Scope::Automation),
-            View::Inspector | View::Preview | View::Browser | View::History | View::Paint => None,
+            View::Paint => Some(Scope::Paint),
+            View::Inspector | View::Preview | View::Browser | View::History => None,
         };
         let (main, bar) = match scope {
             Some(scope) => hints::split(ui, inner, scope),

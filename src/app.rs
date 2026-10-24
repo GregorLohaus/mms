@@ -1268,7 +1268,7 @@ impl Panels<'_> {
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + 2.0), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Preview => Margin::ZERO,
             v if v.is_detail() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
             _ => Margin::same(10),
         };
@@ -1296,10 +1296,7 @@ impl Panels<'_> {
             }
             View::Inspector => inspector::show(ui, self.project, self.session),
             View::Editor | View::Devices | View::Automation => self.detail.body(ui, view, self.project, self.session, self.arranger, &mut self.audio.plugins, self.video),
-            View::Preview => {
-                crate::ui::widgets::section_label(ui, "Preview");
-                crate::ui::preview::panel(ui, self.project, self.session, self.video);
-            }
+            View::Preview => crate::ui::preview::panel(ui, self.project, self.session, self.video),
             View::Browser => self.browser_actions.extend(self.browser.show(ui, self.session)),
             View::History => crate::ui::history_panel::show(ui, self.session, self.history),
         }

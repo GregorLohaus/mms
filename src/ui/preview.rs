@@ -403,7 +403,9 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let mut close = false;
     widgets::form(ui, |form| {
         form.line(|ui| {
-            let (response, _) = widgets::line_with_buttons(ui, egui::RichText::new(&name).strong().color(theme::text()), |ui| {
+            let mut title = heading("PREVIEW · ");
+            title.append(&name, 0.0, egui::TextFormat { font_id: FontId::proportional(12.0), color: theme::text(), valign: egui::Align::Center, ..Default::default() });
+            let (response, _) = widgets::line_with_buttons(ui, title, |ui| {
                 if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
                     close = true;
                 }
@@ -415,8 +417,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let width = ui.available_width();
     // Leaves room under the picture for the row of controls.
     let height = (width * 9.0 / 16.0).min(ui.available_height() - theme::ROW_H + 1.0).max(40.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let canvas = canvas(rect);
+    let (canvas, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
     let info = media.info(&path);
@@ -523,23 +524,38 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     }
 }
 
+/// The panel's heading, in the dim small capitals of a table's.
+fn heading(text: &str) -> egui::text::LayoutJob {
+    egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat { font_id: FontId::proportional(10.5), color: theme::text_dim(), valign: egui::Align::Center, ..Default::default() })
+}
+
+/// The picture of the song at the playhead, or of the file selected in the browser: a table, its
+/// rows meeting the picture and the panel's edges.
 pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut MediaCache) {
+    ui.spacing_mut().item_spacing.y = 0.0;
     if session.preview_file.is_some() {
         file_panel(ui, session, media);
         return;
     }
     let playhead = session.transport.playhead;
+    let seconds = project.beats_to_seconds(playhead);
+    widgets::form(ui, |form| {
+        form.line(|ui| {
+            widgets::line_with_buttons(ui, heading("PREVIEW"), |ui| {
+                ui.add_space(9.0);
+                ui.label(egui::RichText::new(super::axis::format_time(seconds)).monospace().size(11.0).color(theme::text_dim()));
+            });
+        });
+    });
+    ui.add_space(-1.0);
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    // Black to the panel's edges, the picture letterboxed in it.
+    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
     media.set_live(session.transport.playing);
     composite(ui, rect, project, playhead, None, media);
-    ui.add_space(4.0);
-    let seconds = project.beats_to_seconds(playhead);
-    ui.label(
-        egui::RichText::new(super::axis::format_time(seconds))
-            .monospace()
-            .color(theme::text_dim()),
-    );
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
+    ui.add_space(-1.0);
     let active: Vec<String> = project
         .tracks
         .iter()
@@ -547,8 +563,12 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
         .filter(|(_, c)| c.kind() == crate::model::ClipKind::Video && playhead >= c.start && playhead < c.end())
         .map(|(t, c)| format!("{} · {}", t.name, c.name))
         .collect();
-    for line in active {
-        ui.add(egui::Label::new(egui::RichText::new(line).size(11.0).color(theme::text_dim())).truncate());
+    if !active.is_empty() {
+        widgets::form(ui, |form| {
+            for line in active {
+                form.line(|ui| widgets::text_cell(ui, egui::RichText::new(line).size(11.0).color(theme::text_dim()), 0.0));
+            }
+        });
     }
 }
 

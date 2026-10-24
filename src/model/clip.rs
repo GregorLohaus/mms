@@ -362,9 +362,13 @@ pub struct MediaRef {
     pub path: Option<PathBuf>,
     pub id: Option<String>,
     pub gain: f32,
+    /// How the clip is played when warped or stretched; Off plays the file as it is.
     pub stretch: StretchMode,
     pub picture: PictureMode,
     pub markers: Vec<WarpMarker>,
+    /// The tempo the file is taken to be in when it is stretched: the whole file is played at the
+    /// song's tempo, sped up or slowed down evenly. Warp markers, when there are any, take over.
+    pub tempo: Option<f64>,
     pub slices: Vec<Slice>,
 }
 
@@ -402,9 +406,10 @@ impl Default for MediaRef {
             path: None,
             id: None,
             gain: 1.0,
-            stretch: StretchMode::Off,
+            stretch: StretchMode::Tonal,
             picture: PictureMode::Hold,
             markers: Vec::new(),
+            tempo: None,
             slices: Vec::new(),
         }
     }
@@ -484,6 +489,94 @@ impl StretchMode {
     }
 }
 
+/// A tempo as shown: whole when it is, else to a tenth.
+pub fn format_tempo(bpm: f64) -> String {
+    if (bpm - bpm.round()).abs() < 0.05 { format!("{:.0}", bpm.round()) } else { format!("{bpm:.1}") }
+}
+
+/// A tempo written in a file's name or its folder's, as sample packs do ("Loop_126_BPM.wav",
+/// "techno-120bpm/"), and whether it was marked as one: a number next to "bpm", or else a lone
+/// number from 60 to 200 in the file's own name ("loop126.wav").
+pub fn named_tempo(path: &std::path::Path) -> Option<(f64, bool)> {
+    let marked = |name: &str| -> Option<f64> {
+        let name = name.to_lowercase();
+        let bytes = name.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if !bytes[i].is_ascii_digit() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            let after = name[i..].trim_start_matches([' ', '_', '-']);
+            let before = name[..start].trim_end_matches([' ', '_', '-']);
+            if (after.starts_with("bpm") || before.ends_with("bpm"))
+                && let Ok(bpm) = name[start..i].trim_end_matches('.').parse::<f64>()
+                && (40.0..=300.0).contains(&bpm)
+            {
+                return Some(bpm);
+            }
+        }
+        None
+    };
+    let lone = |name: &str| -> Option<f64> {
+        let numbers: Vec<f64> = name.split(|c: char| !c.is_ascii_digit()).filter(|n| (2..=3).contains(&n.len())).filter_map(|n| n.parse().ok()).filter(|n| (60.0..=200.0).contains(n)).collect();
+        (numbers.len() == 1).then(|| numbers[0])
+    };
+    let stem = path.file_stem()?.to_string_lossy();
+    if let Some(bpm) = marked(&stem) {
+        return Some((bpm, true));
+    }
+    let folders = path.ancestors().skip(1).take(3).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    for folder in folders {
+        if let Some(bpm) = marked(&folder) {
+            return Some((bpm, true));
+        }
+    }
+    lone(&stem).map(|bpm| (bpm, false))
+}
+
+/// The tempo of a file from the one `detected` in its sound and the one in its name (see
+/// `named_tempo`): the name's when it is marked as a tempo, when it agrees with the detection
+/// (doubled or halved) or when nothing was detected; else the detected one.
+pub fn tempo_of(detected: Option<f64>, named: Option<(f64, bool)>) -> Option<f64> {
+    match (detected, named) {
+        (_, Some((bpm, true))) | (None, Some((bpm, false))) => Some(bpm),
+        (Some(found), Some((bpm, false))) => {
+            let agrees = (-2..=2).any(|k| (found / (bpm * 2f64.powi(k)) - 1.0).abs() < 0.04);
+            Some(if agrees { bpm } else { found })
+        }
+        (found, None) => found,
+    }
+}
+
+/// The tempo of a file `duration` seconds long found to be at about `bpm`: a loop whose length is
+/// a whole number of beats (a power of two) at about that tempo gets the tempo that makes it so,
+/// which the detection can only come close to.
+pub fn file_tempo(bpm: f64, duration: f64) -> f64 {
+    if duration <= 0.0 {
+        return bpm;
+    }
+    (0..8).map(|k| 60.0 * (1u32 << k) as f64 / duration).find(|t| (t / bpm - 1.0).abs() < 0.02).unwrap_or(bpm)
+}
+
+/// The tempo to stretch a file found to be at `bpm` (see `file_tempo`) to: doubled or halved
+/// toward `song`, so it is sped up or slowed down as little as can be (a 87 BPM loop in a 174 BPM
+/// song plays twice as many beats rather than twice as fast).
+pub fn fit_tempo(bpm: f64, duration: f64, song: f64) -> f64 {
+    let mut fitted = file_tempo(bpm, duration);
+    while fitted * std::f64::consts::SQRT_2 < song {
+        fitted *= 2.0;
+    }
+    while fitted / std::f64::consts::SQRT_2 > song {
+        fitted /= 2.0;
+    }
+    fitted
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WarpMarker {
     pub id: u32,
@@ -527,11 +620,30 @@ impl MediaRef {
         self.stretch != StretchMode::Off && self.markers.len() >= 2
     }
 
+    /// Played evenly at the song's tempo from the tempo it is in, and not warped.
+    pub fn stretched(&self) -> bool {
+        self.stretch != StretchMode::Off && !self.warped() && self.tempo.is_some()
+    }
+
+    /// The mode the clip is played in: its own when warped or stretched, else as the file is.
+    pub fn playback(&self) -> StretchMode {
+        if self.warped() || self.stretched() { self.stretch } else { StretchMode::Off }
+    }
+
+    /// Seconds of the file a beat plays when the clip isn't warped: the file's own beat when it is
+    /// stretched, else the song's (`seconds_per_beat`), which plays it as it is.
+    pub fn pace(&self, seconds_per_beat: f64) -> f64 {
+        match self.tempo {
+            Some(tempo) if self.stretched() => 60.0 / tempo.max(1e-3),
+            _ => seconds_per_beat,
+        }
+    }
+
     pub fn source_at(&self, beat: f64, seconds_per_beat: f64) -> f64 {
         if self.warped() {
             warp_source(&self.markers, beat, seconds_per_beat)
         } else {
-            beat * seconds_per_beat
+            beat * self.pace(seconds_per_beat)
         }
     }
 
@@ -539,7 +651,17 @@ impl MediaRef {
         if self.warped() {
             warp_beat(&self.markers, source, seconds_per_beat)
         } else {
-            source / seconds_per_beat
+            source / self.pace(seconds_per_beat)
+        }
+    }
+
+    /// What the clip shows of how it is timed: "Warped" or "Stretched" with the file's tempo, and
+    /// the mode; None when the file plays as it is.
+    pub fn timing_label(&self) -> Option<String> {
+        if self.warped() {
+            Some(format!("Warped · {}", self.stretch.label()))
+        } else {
+            self.tempo.filter(|_| self.stretched()).map(|t| format!("Stretched · {} BPM · {}", format_tempo(t), self.stretch.label()))
         }
     }
 
@@ -681,10 +803,12 @@ impl MediaRef {
         if self.markers.len() >= 2 {
             return;
         }
+        // Warping a stretched clip starts from its stretch.
         let end = length.max(1e-3);
+        let pace = self.pace(seconds_per_beat);
         self.markers = vec![
             WarpMarker { id: 1, beat: 0.0, source: 0.0 },
-            WarpMarker { id: 2, beat: end, source: end * seconds_per_beat },
+            WarpMarker { id: 2, beat: end, source: end * pace },
         ];
     }
 
@@ -701,7 +825,7 @@ impl MediaRef {
 
     pub fn enable_warp(&mut self, length: f64, seconds_per_beat: f64) {
         if self.stretch == StretchMode::Off {
-            self.stretch = StretchMode::Stretch;
+            self.stretch = StretchMode::Tonal;
         }
         self.ensure_markers(length, seconds_per_beat);
     }
@@ -760,7 +884,7 @@ impl MediaRef {
             .map(|(k, (&source, beat))| WarpMarker { id: k as u32 + 1, beat, source })
             .collect();
         if self.stretch == StretchMode::Off {
-            self.stretch = StretchMode::Stretch;
+            self.stretch = StretchMode::Tonal;
         }
     }
 
@@ -940,6 +1064,37 @@ impl Clip {
         self.offset = self.start - origin;
         self.length = (to - self.offset).max(1.0 / 32.0);
         self.loop_region = looped;
+    }
+
+    /// Stretches the clip to `length` from its start: its file plays evenly faster or slower, the
+    /// same part of it filling the new length. A clip that isn't stretched or warped yet starts
+    /// from the file as it plays now (`seconds_per_beat`); a warped one keeps its warp, scaled.
+    pub fn stretch_to(&mut self, length: f64, seconds_per_beat: f64) {
+        let k = length / self.length.max(1e-9);
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return };
+        if !(k.is_finite() && k > 0.0) || (k - 1.0).abs() < 1e-12 {
+            return;
+        }
+        if m.stretch == StretchMode::Off {
+            m.stretch = StretchMode::Tonal;
+        }
+        if m.warped() {
+            for w in &mut m.markers {
+                w.beat *= k;
+            }
+        } else {
+            let tempo = m.tempo.filter(|_| m.stretched()).unwrap_or(60.0 / seconds_per_beat);
+            m.tempo = Some(tempo * k);
+        }
+        for s in &mut m.slices {
+            s.at *= k;
+            s.base *= k;
+        }
+        self.offset *= k;
+        self.length = length;
+        self.loop_region = self.loop_region.map(|(a, b)| (a * k, b * k));
+        self.fade_in *= k;
+        self.fade_out *= k;
     }
 
     pub fn content_at(&self, t: f64) -> f64 {

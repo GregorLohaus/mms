@@ -11,53 +11,100 @@ pub struct ClipDrag(pub Vec<Uid>);
 pub struct TrackDrag(pub Vec<Uid>);
 
 pub enum PreviewCommand {
-    Play(PathBuf, f64),
+    /// Plays the file previewed from a point of its loop, in beats; None starts it on the song's
+    /// next beat.
+    Play(PathBuf, Option<f64>),
     Stop,
+}
+
+/// How a previewed file plays: stretched to the song's tempo and looped, at least a grid long.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PreviewTake {
+    /// The tempo found in the file, if any.
+    pub found: Option<f64>,
+    /// How many times as fast as it is the file plays.
+    pub speed: f64,
+    /// How long the loop is, in beats.
+    pub beats: f64,
+    /// The song's tempo it was made for.
+    pub tempo: f64,
+}
+
+impl PreviewTake {
+    /// A file `duration` seconds long, found to be at `found` BPM, in a song at `tempo` whose grid
+    /// is `snap`: stretched as little as can be to the song, its loop a whole number of grid steps.
+    pub fn new(found: Option<f64>, duration: f64, tempo: f64, snap: Snap) -> Self {
+        let speed = found.map_or(1.0, |bpm| tempo / crate::model::fit_tempo(bpm, duration, tempo));
+        let beats = duration / speed * tempo / 60.0;
+        let beats = match snap {
+            Snap::Grid(g) => (beats / g).round().max(1.0) * g,
+            Snap::Off => beats.max(1e-3),
+        };
+        Self { found: found.map(|bpm| crate::model::file_tempo(bpm, duration)), speed, beats, tempo }
+    }
+
+    /// The loop's length in frames at `rate`.
+    pub fn frames(&self, rate: u32) -> usize {
+        (self.beats * 60.0 / self.tempo * rate as f64).round().max(1.0) as usize
+    }
+
+    /// The beat of the loop at frame `frame` of it, at `rate`.
+    pub fn beat(&self, frame: u64, rate: u32) -> f64 {
+        frame as f64 / rate.max(1) as f64 * self.tempo / 60.0
+    }
+
+    /// The second of the file played on beat `beat` of the loop.
+    pub fn source(&self, beat: f64) -> f64 {
+        beat * 60.0 / self.tempo * self.speed
+    }
 }
 
 pub struct FilePreview {
     pub path: PathBuf,
+    pub playing: bool,
+    /// Where it was paused, in beats of its loop.
     pub position: f64,
-    pub anchor: Option<(Instant, f64)>,
+    /// How it plays, once its tempo is known.
+    pub take: Option<PreviewTake>,
+    /// Where it is now, in beats of its loop, while it plays.
+    pub at: Option<f64>,
 }
 
 impl FilePreview {
     pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            position: 0.0,
-            anchor: None,
-        }
+        Self { path, playing: false, position: 0.0, take: None, at: None }
     }
 
     pub fn playing(&self) -> bool {
-        self.anchor.is_some()
+        self.playing
     }
 
+    /// Where it is, in beats of its loop.
     pub fn now(&self) -> f64 {
-        match self.anchor {
-            Some((at, from)) => from + at.elapsed().as_secs_f64(),
-            None => self.position,
-        }
+        if self.playing { self.at.unwrap_or(0.0) } else { self.position }
     }
 
+    /// Starts it on the song's next beat, or where it was paused.
     pub fn play(&mut self) -> PreviewCommand {
-        let from = self.now();
-        self.anchor = Some((Instant::now(), from));
+        let from = (self.position > 1e-9).then_some(self.position);
+        self.playing = true;
+        self.at = None;
         PreviewCommand::Play(self.path.clone(), from)
     }
 
     pub fn pause(&mut self) -> PreviewCommand {
         self.position = self.now();
-        self.anchor = None;
+        self.playing = false;
+        self.at = None;
         PreviewCommand::Stop
     }
 
+    /// Moves to beat `position` of its loop.
     pub fn seek(&mut self, position: f64) -> Option<PreviewCommand> {
         self.position = position.max(0.0);
-        if self.playing() {
-            self.anchor = None;
-            Some(self.play())
+        if self.playing {
+            self.at = Some(self.position);
+            Some(PreviewCommand::Play(self.path.clone(), Some(self.position)))
         } else {
             None
         }
@@ -448,7 +495,7 @@ pub struct Session {
     pub render_cancel: bool,
     pub render_status: Option<(f32, String)>,
     pub export_requests: Vec<(Vec<Uid>, PathBuf)>,
-    pub auto_warp: Vec<Uid>,
+    pub auto_stretch: Vec<Uid>,
     pub status: Option<(String, Instant)>,
     pub plugin_list: Vec<crate::plugin::PluginInfo>,
     pub scanning_plugins: bool,
@@ -530,7 +577,7 @@ impl Session {
         self.taps.clear();
         self.plugin_disabled.clear();
         self.history_jump = None;
-        self.auto_warp.clear();
+        self.auto_stretch.clear();
         self.duplicate_tracks.clear();
         self.action_label = None;
         ProjectView {
@@ -583,7 +630,7 @@ impl Default for Session {
             render_cancel: false,
             render_status: None,
             export_requests: Vec::new(),
-            auto_warp: Vec::new(),
+            auto_stretch: Vec::new(),
             status: None,
             plugin_list: Vec::new(),
             scanning_plugins: false,

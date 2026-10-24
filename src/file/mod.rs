@@ -260,6 +260,7 @@ fn clip_element(clip: &Clip) -> Element {
             .attr_opt("file", media_name(media))
             .attr("gain", media.gain)
             .attr("stretch", media.stretch.key())
+            .attr_opt("tempo", media.tempo)
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
             .children(media.markers.iter().map(|m| {
                 Element::new("warp").attr("id", m.id).attr("beat", m.beat).attr("source", m.source)
@@ -520,6 +521,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             }
             media.gain = el.parse_or("gain", 1.0)?;
             media.stretch = el.get("stretch").and_then(crate::model::StretchMode::from_key).unwrap_or(crate::model::StretchMode::Off);
+            media.tempo = el.get("tempo").map(|_| el.parse("tempo")).transpose()?;
             media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
             for w in el.all("warp") {
                 media.markers.push(crate::model::WarpMarker {
@@ -853,6 +855,7 @@ mod tests {
             media.gain = 0.5;
             media.picture = crate::model::PictureMode::Flow;
             media.stretch = crate::model::StretchMode::Tonal;
+            media.tempo = Some(97.5);
             media.ensure_markers(8.0, 0.5);
             media.add_marker(3.0, 0.5);
             media.cut(2.0, false);

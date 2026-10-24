@@ -7,7 +7,7 @@ use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{AutomationLane, ClipContent, Param, ParamTarget, Project, Segment, StretchMode, Track, Uid, WarpMarker, warp_beat};
+use crate::model::{AutomationLane, ClipContent, Param, ParamTarget, Project, Segment, StretchMode, Track, Uid, WarpMarker};
 
 pub struct ParamSource {
     param: Param,
@@ -252,17 +252,26 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         };
         let Some(path) = m.path.as_deref() else { continue };
         let Some(buffer) = media.audio(path) else { continue };
-        let mode = m.stretch;
+        // A clip neither warped nor stretched plays the file as it is, whatever its mode.
+        let mode = m.playback();
         let warped = m.warped();
+        let pace = m.pace(spb);
         let duration = buffer.duration();
-        let markers = if warped { m.markers.clone() } else { Vec::new() };
+        let markers = if warped {
+            m.markers.clone()
+        } else if m.stretched() {
+            // The stretch as a warp: the file's beat to every beat of the song.
+            vec![WarpMarker { id: 1, beat: 0.0, source: 0.0 }, WarpMarker { id: 2, beat: 1.0, source: pace }]
+        } else {
+            Vec::new()
+        };
         let reversed_markers: Vec<WarpMarker> = if warped {
             m.markers.iter().rev().map(|w| WarpMarker { id: w.id, beat: -w.beat, source: duration - w.source }).collect()
         } else {
-            vec![WarpMarker { id: 1, beat: -duration / spb, source: 0.0 }, WarpMarker { id: 2, beat: 0.0, source: duration }]
+            vec![WarpMarker { id: 1, beat: -duration / pace, source: 0.0 }, WarpMarker { id: 2, beat: 0.0, source: duration }]
         };
         let rate = buffer.rate as f64;
-        let beat_of = |source: f64| if warped { warp_beat(&markers, source, spb) } else { source / spb };
+        let beat_of = |source: f64| m.beat_at(source, spb);
         let onsets: Vec<f64> = if mode == StretchMode::Beats {
             match media.transients(path) {
                 Some(t) if !t.is_empty() => t.as_ref().clone(),

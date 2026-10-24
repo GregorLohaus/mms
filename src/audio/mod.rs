@@ -105,7 +105,10 @@ pub enum Command {
     Seek { beat: f64, seq: u64 },
     Snapshot(Box<Snapshot>),
     Halt,
-    Preview(rtrb::Consumer<f32>, f32),
+    /// Plays a file being previewed, looping every `frames` frames (silent past the end of
+    /// `buffer`): from a frame of it, or from its start on the song's next beat when `sync` and
+    /// the song is playing.
+    PreviewLoop { buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, gain: f32, from: usize, sync: bool },
     PreviewStop,
 }
 
@@ -150,6 +153,8 @@ pub struct Shared {
     counting: std::sync::atomic::AtomicBool,
     /// How long the device takes to play what it is given, in samples, as its driver reports.
     output_delay: AtomicU64,
+    /// Where the preview loop is, in its frames; below 0 while it waits for the next beat.
+    preview_frame: std::sync::atomic::AtomicI64,
 }
 
 impl Shared {
@@ -474,49 +479,22 @@ impl AudioEngine {
         }
     }
 
-    pub fn preview_play(&mut self, path: &std::path::Path, start: f64, gain_db: f32) {
-        let Some(running) = &self.running else { return };
-        let rate = running.sample_rate as u32;
-        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
-        let child = crate::platform::command("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.4}"), "-i"])
-            .arg(path)
-            .args(["-vn", "-ac", "2", "-ar", &rate.to_string(), "-f", "f32le", "-"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let Ok(mut child) = child else { return };
-        let Some(mut out) = child.stdout.take() else { return };
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = [0u8; 4096];
-            let mut carry: Vec<u8> = Vec::new();
-            'outer: loop {
-                let n = match out.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                carry.extend_from_slice(&buf[..n]);
-                let whole = carry.len() - carry.len() % 4;
-                for chunk in carry[..whole].chunks_exact(4) {
-                    let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    loop {
-                        if tx.is_abandoned() {
-                            break 'outer;
-                        }
-                        if tx.push(v).is_ok() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                }
-                carry.drain(..whole);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        });
-        self.send(Command::Preview(rx, dsp::db_to_gain(gain_db)));
+    /// Plays `buffer` (at the output's rate) as the file preview, looping every `frames` frames:
+    /// from frame `from`, or from its start on the song's next beat when `sync` and the song is
+    /// playing.
+    pub fn preview_loop(&mut self, buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, gain_db: f32, from: usize, sync: bool) {
+        self.shared.preview_frame.store(-1, Ordering::Relaxed);
+        self.send(Command::PreviewLoop { buffer, frames: frames.max(1), gain: dsp::db_to_gain(gain_db), from, sync });
+    }
+
+    /// Where the preview loop is, in its frames; None while it waits for the next beat.
+    pub fn preview_frame(&self) -> Option<u64> {
+        u64::try_from(self.shared.preview_frame.load(Ordering::Relaxed)).ok()
+    }
+
+    /// The output's sample rate, which preview loops are made at.
+    pub fn output_rate(&self) -> Option<u32> {
+        self.running.as_ref().map(|r| r.sample_rate as u32)
     }
 
     pub fn preview_stop(&mut self) {

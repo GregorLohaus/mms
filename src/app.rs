@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Frame, Key, Margin, RichText, ViewportCommand};
 
 mod commands;
+mod preview;
 mod projects;
 
 use crate::audio::AudioEngine;
@@ -36,6 +37,7 @@ pub struct App {
     video: crate::media_cache::MediaCache,
     browser: crate::ui::browser::Browser,
     exports: Vec<crate::export::Job>,
+    previewer: preview::Previewer,
     render: Option<crate::render::Job>,
     bounce: Option<crate::bounce::Job>,
     render_pending: Option<crate::render::Spec>,
@@ -107,6 +109,7 @@ impl App {
             },
             browser: Default::default(),
             exports: Vec::new(),
+            previewer: Default::default(),
             render: None,
             bounce: None,
             render_pending: None,
@@ -627,45 +630,36 @@ impl App {
         }
     }
 
-    fn auto_warp(&mut self) {
-        let pending = std::mem::take(&mut self.session.auto_warp);
+    /// Stretches imported clips to the song's tempo once their own is found.
+    fn auto_stretch(&mut self) {
+        let pending = std::mem::take(&mut self.session.auto_stretch);
         for id in pending {
             let path = match self.project.clip(id).map(|c| &c.content) {
-                Some(crate::model::ClipContent::Audio(m)) if m.markers.is_empty() => m.path.clone(),
+                Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) if m.markers.is_empty() && m.tempo.is_none() => m.path.clone(),
                 _ => None,
             };
             let Some(path) = path else { continue };
-            let grid = match self.video.beat_grid(&path) {
-                None => {
-                    self.session.auto_warp.push(id);
-                    continue;
-                }
-                Some(None) => {
-                    self.session.status = Some(("No tempo found to warp to".into(), std::time::Instant::now()));
-                    continue;
-                }
-                Some(Some(g)) => g,
+            let Some(grid) = self.video.beat_grid(&path) else {
+                self.session.auto_stretch.push(id);
+                continue;
             };
-            let bpb = self.project.beats_per_bar;
-            let spb = 60.0 / self.project.tempo;
+            let Some(found) = crate::model::tempo_of(grid.map(|g| g.bpm), crate::model::named_tempo(&path)) else {
+                self.session.status = Some(("No tempo found to stretch to".into(), std::time::Instant::now()));
+                continue;
+            };
+            let duration = self.video.audio(&path).map_or(0.0, |b| b.duration());
+            let song = self.project.tempo;
+            let tempo = crate::model::fit_tempo(found, duration, song);
             let Some(clip) = self.project.clip_mut(id) else { continue };
-            clip.retime(spb, |m, origin| m.warp_to_beats(&grid.beats, Some(grid.downbeat(bpb as usize)), grid.bpm, bpb, origin));
-            self.session.action_label = Some(format!("Auto-warp ({:.1} BPM)", grid.bpm));
-            self.session.status = Some((format!("Warped {} from {:.1} BPM", clip.name, grid.bpm), std::time::Instant::now()));
-        }
-    }
-
-    fn sync_preview(&mut self) {
-        match self.session.preview_command.take() {
-            Some(crate::session::PreviewCommand::Play(path, at)) => {
-                let has_audio = self.video.info_blocking(&path).is_some_and(|i| i.has_audio);
-                self.audio.preview_stop();
-                if has_audio {
-                    self.audio.preview_play(&path, at, crate::config::settings().preview_volume);
+            clip.retime(60.0 / song, |m, _| {
+                m.tempo = Some(tempo);
+                if m.stretch == crate::model::StretchMode::Off {
+                    m.stretch = crate::model::StretchMode::Tonal;
                 }
-            }
-            Some(crate::session::PreviewCommand::Stop) => self.audio.preview_stop(),
-            None => {}
+            });
+            let shown = crate::model::format_tempo(tempo);
+            self.session.action_label = Some(format!("Stretch ({shown} BPM)"));
+            self.session.status = Some((format!("Stretched {} from {shown} BPM", clip.name), std::time::Instant::now()));
         }
     }
 
@@ -1151,7 +1145,7 @@ impl eframe::App for App {
                     let track = session.selection.track.and_then(|t| project.track_index(t));
                     match crate::ui::media::import_file(project, video, track, session.transport.playhead, &path) {
                         Ok(id) => {
-                            crate::ui::media::queue_auto_warp(project, session, id);
+                            crate::ui::media::queue_auto_stretch(project, session, id);
                             session.selection.select_clip(id, false);
                             session.selection.track = project.clip_track(id).map(|t| t.id);
                             let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -1197,7 +1191,7 @@ impl eframe::App for App {
             self.duplicate_tracks(&duplicate);
         }
         self.run_bounce();
-        self.auto_warp();
+        self.auto_stretch();
         self.sync_preview();
         self.sync_plugins(ctx);
         self.video.collect();

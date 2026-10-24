@@ -81,6 +81,10 @@ enum Groove {
 enum Apply {
     Warp(Vec<f64>, Option<usize>, f64),
     Quantize(Arc<Vec<f64>>, f64),
+    /// Stretches the whole file from this tempo to the song's, or stops stretching it.
+    Stretch(Option<f64>),
+    /// Takes the stretched file to be at this tempo, the clip growing or shrinking from its start.
+    Tempo(f64),
 }
 
 type HitsKey = (PathBuf, Band, u32, u32);
@@ -236,6 +240,7 @@ impl AudioEditor {
     /// The settings panel for the focused clip; returns true when the user closes it.
     pub fn controls(&mut self, ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, a: &Analysis, closable: bool) -> bool {
         let spb = 60.0 / project.tempo;
+        let project_tempo = project.tempo;
         let bpb = project.beats_per_bar;
         let clip_id = a.clip;
         let video = a.video;
@@ -290,13 +295,40 @@ impl AudioEditor {
                 for mode in StretchMode::ALL {
                     if widgets::segment(ui, m.stretch == mode, mode.label()).clicked() && m.stretch != mode {
                         m.stretch = mode;
-                        if mode != StretchMode::Off {
-                            m.ensure_markers(offset + length, spb);
-                        }
                         label = Some("Stretch Mode");
                     }
                 }
             });
+            if m.warped() {
+                ui.label(RichText::new("Warped: its markers time it. Reset them to go back to the stretch.").size(10.5).color(theme::text_dim()));
+            } else if let Some(mut tempo) = m.tempo.filter(|_| m.stretched()) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("File tempo").color(theme::text_dim()));
+                    if ui.add(egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from: the clip grows or shrinks from its start").changed() {
+                        apply = Some(Apply::Tempo(tempo));
+                        label = Some("Stretch Tempo");
+                    }
+                    if ui.button("Unstretch").on_hover_text("Play the file as it is").clicked() {
+                        apply = Some(Apply::Stretch(None));
+                        label = Some("Unstretch");
+                    }
+                });
+            } else {
+                let found = match &a.grid {
+                    Some(Some(g)) => Some(warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb).2),
+                    _ => None,
+                };
+                if ui
+                    .add_enabled(found.is_some() && m.stretch != StretchMode::Off, egui::Button::new("Stretch to Song"))
+                    .on_hover_text("Play the whole file at the song's tempo from the tempo found in it")
+                    .clicked()
+                    && let Some(bpm) = found
+                {
+                    let duration = a.buffer.as_ref().map_or(0.0, |b| b.duration());
+                    apply = Some(Apply::Stretch(Some(crate::model::fit_tempo(bpm, duration, project_tempo))));
+                    label = Some("Stretch to Song");
+                }
+            }
             if video {
                 ui.add_space(4.0);
                 widgets::section_label(ui, "Picture");
@@ -421,12 +453,9 @@ impl AudioEditor {
             }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.preview, "Preview");
-                if ui.add_enabled(!m.markers.is_empty(), egui::Button::new("Reset")).on_hover_text("Remove all stretch markers").clicked() {
+                if ui.add_enabled(!m.markers.is_empty(), egui::Button::new("Reset")).on_hover_text("Remove all warp markers").clicked() {
                     m.markers.clear();
-                    if m.stretch != StretchMode::Off {
-                        m.ensure_markers(offset + length, spb);
-                    }
-                    label = Some("Reset Stretch");
+                    label = Some("Reset Warp");
                 }
             });
             ui.label(RichText::new(format!("{} stretch markers", m.markers.len())).size(11.0).color(theme::text_dim()));
@@ -459,12 +488,24 @@ impl AudioEditor {
         {
             let end = clip.offset + clip.length;
             let strength = self.strength as f64;
-            clip.retime(spb, |m, origin| match apply {
-                Apply::Warp(beats, down, bpm) => m.warp_to_beats(&beats, down, bpm, bpb, origin),
-                Apply::Quantize(hits, grid) => {
-                    m.quantize(&hits, end, grid, strength, spb, origin);
+            if let Apply::Tempo(tempo) = apply {
+                let now = match &clip.content {
+                    ClipContent::Audio(m) | ClipContent::Video(m) => m.tempo,
+                    ClipContent::Midi(_) => None,
+                };
+                if let Some(now) = now {
+                    clip.stretch_to(clip.length * tempo / now, spb);
                 }
-            });
+            } else {
+                clip.retime(spb, |m, origin| match apply {
+                    Apply::Warp(beats, down, bpm) => m.warp_to_beats(&beats, down, bpm, bpb, origin),
+                    Apply::Quantize(hits, grid) => {
+                        m.quantize(&hits, end, grid, strength, spb, origin);
+                    }
+                    Apply::Stretch(tempo) => m.tempo = tempo,
+                    Apply::Tempo(_) => {}
+                });
+            }
         }
         if let Some(label) = label {
             session.action_label = Some(label.into());
@@ -937,7 +978,7 @@ impl AudioEditor {
                 painter.circle_stroke(p, r, Stroke::new(1.0_f32, theme::bg()));
             }
             if single {
-                painter.text(pos2(wave.left() + 6.0, wave.top() + 4.0), Align2::LEFT_TOP, if m.warped() { m.stretch.label() } else { "Unwarped" }, FontId::proportional(10.5), theme::text_dim());
+                painter.text(pos2(wave.left() + 6.0, wave.top() + 4.0), Align2::LEFT_TOP, m.timing_label().unwrap_or_else(|| "As recorded".into()), FontId::proportional(10.5), theme::text_dim());
             }
         }
         if session.selection.time_tracks.contains(&track_id) {

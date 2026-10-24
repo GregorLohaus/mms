@@ -396,11 +396,6 @@ pub fn paint_waveform(painter: &egui::Painter, rect: Rect, peaks: &Peaks, t0: f6
     super::waveform::paint(painter, rect, columns, color);
 }
 
-fn format(seconds: f64) -> String {
-    let s = seconds.max(0.0);
-    format!("{}:{:04.1}", (s / 60.0).floor() as u64, s % 60.0)
-}
-
 fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let Some(preview) = session.preview_file.as_mut() else { return };
     let path = preview.path.clone();
@@ -427,13 +422,10 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let info = media.info(&path);
     let mut command = None;
     let duration = info.map_or(0.0, |i| i.duration);
-    let mut now = preview.now();
-    if preview.playing() && duration > 0.0 && now >= duration {
-        preview.anchor = None;
-        preview.position = duration;
-        now = duration;
-        command = Some(PreviewCommand::Stop);
-    }
+    // Where the loop is, in its beats, and the second of the file playing there.
+    let take = preview.take;
+    let beat = preview.now();
+    let now = take.map_or(0.0, |t| t.source(beat)).min(duration);
     match info {
         Some(i) if i.has_video => {
             media.set_live(preview.playing());
@@ -451,9 +443,16 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
         Some(_) => match media.peaks(&path) {
             Some(peaks) => {
                 let wave = canvas.shrink2(vec2(8.0, canvas.height() * 0.15));
+                let x_at = |t: f64| wave.left() + wave.width() * (t / duration.max(1e-6)) as f32;
                 paint_waveform(&painter, wave, &peaks, 0.0, duration, ClipKind::Audio.default_color());
-                let x = wave.left() + wave.width() * (now / duration.max(1e-6)) as f32;
-                painter.line_segment([pos2(x, canvas.top()), pos2(x, canvas.bottom())], Stroke::new(1.0_f32, theme::playhead()));
+                // What the loop leaves out of the file is dimmed.
+                if let Some(t) = take {
+                    let end = t.source(t.beats);
+                    if end < duration {
+                        painter.rect_filled(Rect::from_min_max(pos2(x_at(end), canvas.top()), canvas.max), 0.0, Color32::from_black_alpha(150));
+                    }
+                }
+                painter.line_segment([pos2(x_at(now), canvas.top()), pos2(x_at(now), canvas.bottom())], Stroke::new(1.0_f32, theme::playhead()));
             }
             None => {
                 painter.text(canvas.center(), Align2::CENTER_CENTER, "Reading audio…", FontId::proportional(12.0), theme::text_dim());
@@ -469,31 +468,38 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     widgets::form(ui, |form| {
         form.line(|ui| {
             let label = if preview.playing() { "⏸" } else { "▶" };
-            if widgets::column_segment(ui, preview.playing(), label, 36.0).on_hover_text(if preview.playing() { "Pause" } else { "Play" }).clicked() {
-                command = Some(if preview.playing() {
-                    preview.pause()
-                } else {
-                    if duration > 0.0 && now >= duration - 0.01 {
-                        preview.position = 0.0;
-                    }
-                    preview.play()
-                });
+            if widgets::column_segment(ui, preview.playing(), label, 36.0).on_hover_text(if preview.playing() { "Pause" } else { "Play, from the song's next beat" }).clicked() {
+                command = Some(if preview.playing() { preview.pause() } else { preview.play() });
             }
-            // The time, in a cell of its own.
-            let time = ui.painter().layout_no_wrap(format!("{} / {}", format(now), format(duration)), FontId::monospace(11.0), theme::text_dim());
-            let (cell, _) = ui.allocate_exact_size(vec2(time.size().x + 20.0, theme::ROW_H), Sense::hover());
-            ui.painter().galley(cell.center() - time.size() / 2.0, time, theme::text_dim());
-            ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
-            // The rest of the row is the position, to click or drag.
+            // Text in a cell of its own, as wide as it needs.
+            let cell = |ui: &mut Ui, text: String, hint: String| {
+                let galley = ui.painter().layout_no_wrap(text, FontId::monospace(11.0), theme::text_dim());
+                let (cell, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, theme::ROW_H), Sense::hover());
+                ui.painter().galley(cell.center() - galley.size() / 2.0, galley, theme::text_dim());
+                ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+                response.on_hover_text(hint);
+            };
+            let (tempo, hint) = match take {
+                None => ("Finding tempo…".to_string(), "Looking for the file's tempo".to_string()),
+                Some(t) => match t.found {
+                    Some(bpm) if (t.speed - 1.0).abs() < 1e-4 => (format!("{} BPM", crate::model::format_tempo(bpm)), "Found in the file; it plays as it is".to_string()),
+                    Some(bpm) => (format!("{} BPM", crate::model::format_tempo(bpm)), format!("Found in the file; it plays {:.1}% {} to fit the song", (t.speed - 1.0).abs() * 100.0, if t.speed > 1.0 { "faster" } else { "slower" })),
+                    None => ("No tempo".to_string(), "No steady beat found; it plays as it is".to_string()),
+                },
+            };
+            cell(ui, tempo, hint);
+            let beats = take.map_or(0.0, |t| t.beats);
+            cell(ui, format!("{:.1} / {}", beat, crate::model::format_tempo(beats)), "Where it is in its loop, and how long the loop is, in beats".to_string());
+            // The rest of the row is the position in the loop, to click or drag.
             let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
-            if duration > 0.0 {
-                let frac = (now / duration).clamp(0.0, 1.0) as f32;
+            if beats > 0.0 {
+                let frac = (beat / beats).clamp(0.0, 1.0) as f32;
                 ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 0.0, theme::accent().gamma_multiply(0.35));
                 if (response.clicked() || response.dragged())
                     && let Some(p) = response.interact_pointer_pos()
                 {
-                    let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * duration;
-                    if let Some(c) = preview.seek(t) {
+                    let to = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * beats;
+                    if let Some(c) = preview.seek(to) {
                         command = Some(c);
                     }
                 }

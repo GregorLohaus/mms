@@ -35,8 +35,8 @@ pub struct Settings {
     pub preview_autoplay: bool,
     /// How loud the browser plays files, in dB.
     pub preview_volume: f32,
-    /// Detect tempo and warp audio to the grid when importing.
-    pub auto_warp: bool,
+    /// Find the tempo of audio and video files when importing and stretch them to the song's.
+    pub auto_stretch: bool,
     /// The format audio clips are exported in.
     pub audio_export: AudioExport,
     /// Video quality as an x264 CRF: lower is better and bigger.
@@ -92,7 +92,7 @@ impl Default for Settings {
             browser_folders: crate::model::default_roots(),
             preview_autoplay: true,
             preview_volume: -6.0,
-            auto_warp: true,
+            auto_stretch: true,
             audio_export: AudioExport::Wav,
             video_quality: 20,
             plugin_folders: Vec::new(),

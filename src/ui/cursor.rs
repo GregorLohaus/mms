@@ -14,19 +14,30 @@ fn ink() -> Color32 {
 /// How wide the cursors' lines are, in points.
 const LINE: f32 = 1.6;
 
+/// What dragging a clip's edge does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Grip {
+    /// Moves the edge over the clip's content.
+    Trim,
+    /// Repeats the clip's content.
+    Loop,
+    /// Plays the clip's file faster or slower to fill the new length.
+    Stretch,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Trim {
     pub right: bool,
-    pub looping: bool,
+    pub grip: Grip,
 }
 
 fn trim_id() -> egui::Id {
     egui::Id::new("mms_trim_cursor")
 }
 
-pub fn trim(ctx: &egui::Context, right: bool, looping: bool) {
+pub fn trim(ctx: &egui::Context, right: bool, grip: Grip) {
     ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
-    ctx.data_mut(|d| d.insert_temp(trim_id(), Some(Trim { right, looping })));
+    ctx.data_mut(|d| d.insert_temp(trim_id(), Some(Trim { right, grip })));
 }
 
 /// One shape of a cursor, in points around its hot spot.
@@ -54,7 +65,14 @@ fn bracket(parts: &mut Parts, shape: Trim) {
     let dir = if shape.right { -1.0 } else { 1.0 };
     let foot = 4.5 * dir;
     line(parts, &[vec2(foot, -9.0), vec2(0.0, -9.0), vec2(0.0, 9.0), vec2(foot, 9.0)]);
-    if shape.looping {
+    if shape.grip == Grip::Stretch {
+        // A double arrow outside the bracket: the clip gets longer or shorter.
+        let (near, far) = (-dir * 3.5, -dir * 13.0);
+        line(parts, &[vec2(near + -dir * 2.5, 0.0), vec2(far - -dir * 2.5, 0.0)]);
+        fill(parts, &[vec2(near, 0.0), vec2(near + -dir * 4.0, -3.5), vec2(near + -dir * 4.0, 3.5)]);
+        fill(parts, &[vec2(far, 0.0), vec2(far - -dir * 4.0, -3.5), vec2(far - -dir * 4.0, 3.5)]);
+    }
+    if shape.grip == Grip::Loop {
         let center = vec2(-dir * 8.5, -12.0);
         let r = 3.5;
         let arc: Vec<Vec2> = (0..=14)
@@ -403,7 +421,7 @@ mod tests {
 
     #[test]
     fn every_cursor_is_plain_white() {
-        let trims = [None, Some(Trim { right: true, looping: true }), Some(Trim { right: false, looping: false })];
+        let trims = [None, Some(Trim { right: true, grip: Grip::Loop }), Some(Trim { right: true, grip: Grip::Stretch }), Some(Trim { right: false, grip: Grip::Trim })];
         for icon in [CursorIcon::Default, CursorIcon::Grab, CursorIcon::Grabbing, CursorIcon::Text, CursorIcon::Crosshair, CursorIcon::Cell, CursorIcon::Alias, CursorIcon::NoDrop, CursorIcon::NotAllowed, CursorIcon::Move, CursorIcon::ResizeEast] {
             for trim in trims {
                 for part in shapes(icon, trim) {

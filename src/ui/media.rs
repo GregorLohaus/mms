@@ -71,8 +71,9 @@ pub fn fit_length(project: &mut Project, clip_id: Uid, video: &mut MediaCache) {
     }
 }
 
-pub fn queue_auto_warp(project: &Project, session: &mut crate::session::Session, id: Uid) {
-    if crate::config::settings().auto_warp && project.clip(id).is_some_and(|c| c.kind() == ClipKind::Audio) {
-        session.auto_warp.push(id);
+/// Has the tempo of an imported audio or video clip found, to stretch it to the song's.
+pub fn queue_auto_stretch(project: &Project, session: &mut crate::session::Session, id: Uid) {
+    if crate::config::settings().auto_stretch && project.clip(id).is_some_and(|c| matches!(c.kind(), ClipKind::Audio | ClipKind::Video)) {
+        session.auto_stretch.push(id);
     }
 }

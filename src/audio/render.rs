@@ -9,7 +9,18 @@ use rtrb::{Consumer, Producer};
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::snapshot::{Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared};
+use crate::audio_data::AudioBuffer;
 use crate::model::Uid;
+
+/// A file being previewed, looping, at the output's rate.
+struct PreviewLoop {
+    buffer: Arc<AudioBuffer>,
+    /// How long the loop is: silent past the end of the buffer.
+    frames: i64,
+    gain: f32,
+    /// The frame of it played next; below 0 while waiting for the song's next beat.
+    at: i64,
+}
 
 const MAX_CONTROLS: usize = 64;
 
@@ -52,7 +63,7 @@ pub struct Renderer {
     master: Block,
     frame: u64,
     halted: bool,
-    preview: Option<(Consumer<f32>, f32)>,
+    preview: Option<PreviewLoop>,
     scratch: Block,
     idle_beat: f64,
     count_in: Option<(f64, f64)>,
@@ -531,6 +542,11 @@ impl Renderer {
                         self.shared.counting.store(true, Ordering::Release);
                     } else {
                         self.playing = true;
+                        // A preview loop starts again with the song, in time with it.
+                        let wait = self.frames_to_next_beat();
+                        if let Some(p) = &mut self.preview {
+                            p.at = -wait;
+                        }
                     }
                     self.chase = true;
                 }
@@ -541,7 +557,10 @@ impl Renderer {
                     self.reset_all(false);
                 }
                 Command::LiveTarget(target) => self.set_target(target),
-                Command::Preview(samples, gain) => self.preview = Some((samples, gain)),
+                Command::PreviewLoop { buffer, frames, gain, from, sync } => {
+                    let at = if sync && self.playing && self.count_in.is_none() { -self.frames_to_next_beat() } else { (from % frames) as i64 };
+                    self.preview = Some(PreviewLoop { buffer, frames: frames as i64, gain, at });
+                }
                 Command::PreviewStop => self.preview = None,
                 Command::Halt => {
                     stop_plugins(&mut self.snapshot);
@@ -571,6 +590,15 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    /// How many frames from now the song's next beat is (none when it is on one).
+    fn frames_to_next_beat(&self) -> i64 {
+        let ahead = self.beat.ceil() - self.beat;
+        if ahead < 1e-6 {
+            return 0;
+        }
+        (ahead * 60.0 / self.snapshot.tempo * self.sample_rate as f64).round() as i64
     }
 
     fn render_slice(&mut self, len: usize) {
@@ -912,12 +940,15 @@ impl Renderer {
             let block = &self.snapshot.master.state.block;
             for i in 0..len {
                 let (mut l, mut r) = (block.l[i], block.r[i]);
-                if let Some((samples, gain)) = &mut self.preview
-                    && samples.slots() >= 2
-                    && let (Ok(a), Ok(b)) = (samples.pop(), samples.pop())
-                {
-                    l += a * *gain;
-                    r += b * *gain;
+                if let Some(p) = &mut self.preview {
+                    if p.at >= 0 && (p.at as usize) < p.buffer.len() {
+                        l += p.buffer.left[p.at as usize] * p.gain;
+                        r += p.buffer.right[p.at as usize] * p.gain;
+                    }
+                    p.at += 1;
+                    if p.at >= p.frames {
+                        p.at = 0;
+                    }
                 }
                 let l = l.clamp(-1.0, 1.0);
                 let r = r.clamp(-1.0, 1.0);
@@ -935,6 +966,7 @@ impl Renderer {
             done += len;
         }
         self.publish_meters();
+        self.shared.preview_frame.store(self.preview.as_ref().map_or(-1, |p| p.at), Ordering::Relaxed);
         let (beat, lap) = self.heard(self.sounding());
         self.shared.playhead.store(beat.to_bits(), Ordering::Relaxed);
         self.shared.lap.store(lap, Ordering::Release);

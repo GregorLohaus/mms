@@ -7,7 +7,7 @@ mod scale;
 mod settings;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, segment as automation_segment};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, Curve, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, split_note, warp_beat, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, split_note, warp_source};
 pub use device::{Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, eq, kick, multiband, poly, quantize_grid};
 pub use meter::{Bars, Section};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
@@ -1322,13 +1322,82 @@ mod warp_tests {
         let beats: Vec<f64> = (0..16).map(|k| 1.3 + k as f64 * spb).collect();
         let mut m = MediaRef::default();
         m.warp_to_beats(&beats, Some(2), bpm, 4, 0.0);
-        assert_eq!(m.stretch, StretchMode::Stretch);
+        assert_eq!(m.stretch, StretchMode::Tonal);
         let first = m.markers[0].beat;
         assert!((first - 1.3 * bpm / 60.0).abs() <= 2.0);
         assert_eq!((m.markers[2].beat as i64) % 4, 0);
         for (k, t) in beats.iter().enumerate() {
             assert!((m.beat_at(*t, 0.5) - (first + k as f64)).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn a_stretched_clip_plays_its_file_evenly_at_the_song_tempo() {
+        let spb = 0.5;
+        let mut m = MediaRef { tempo: Some(100.0), ..Default::default() };
+        assert!(m.stretched() && !m.warped());
+        assert!((m.source_at(4.0, spb) - 2.4).abs() < 1e-9);
+        assert!((m.beat_at(2.4, spb) - 4.0).abs() < 1e-9);
+        assert_eq!(m.timing_label().as_deref(), Some("Stretched · 100 BPM · Tonal"));
+        // Warping a stretched clip starts from the stretch, and then the warp counts.
+        m.ensure_markers(8.0, spb);
+        assert!(m.warped() && !m.stretched());
+        assert!((m.source_at(4.0, spb) - 2.4).abs() < 1e-9);
+        m.markers.clear();
+        m.stretch = StretchMode::Off;
+        assert_eq!(m.source_at(4.0, spb), 2.0);
+        assert_eq!(m.playback(), StretchMode::Off);
+    }
+
+    #[test]
+    fn stretching_a_clip_keeps_the_same_part_of_the_file() {
+        let spb = 0.5;
+        let mut clip = Clip::new(Uid(1), "Loop".into(), ClipKind::Audio, 8.0, 4.0);
+        clip.offset = 1.0;
+        let window = |c: &Clip| match &c.content {
+            ClipContent::Audio(m) => (m.source_at(c.offset, spb), m.source_at(c.offset + c.length, spb)),
+            _ => unreachable!(),
+        };
+        let before = window(&clip);
+        clip.stretch_to(8.0, spb);
+        let after = window(&clip);
+        assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9, "{before:?} {after:?}");
+        assert_eq!((clip.start, clip.length), (8.0, 8.0));
+        let ClipContent::Audio(m) = &clip.content else { unreachable!() };
+        assert!(m.stretched() && (m.tempo.unwrap() - 240.0).abs() < 1e-9);
+        // A warped clip keeps its warp, scaled.
+        let mut warped = Clip::new(Uid(2), "Warped".into(), ClipKind::Audio, 0.0, 4.0);
+        if let ClipContent::Audio(m) = &mut warped.content {
+            m.enable_warp(4.0, spb);
+        }
+        warped.stretch_to(2.0, spb);
+        let ClipContent::Audio(m) = &warped.content else { unreachable!() };
+        assert!(m.warped() && (m.source_at(2.0, spb) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tempos_are_read_from_sample_names() {
+        use std::path::Path;
+        assert_eq!(named_tempo(Path::new("/s/Kick_Loop_128_BPM.wav")), Some((128.0, true)));
+        assert_eq!(named_tempo(Path::new("/s/techno-120bpm/hats 03.wav")), Some((120.0, true)));
+        assert_eq!(named_tempo(Path::new("/s/loops/loop126.wav")), Some((126.0, false)));
+        assert_eq!(named_tempo(Path::new("/s/one shots/Kick 01.wav")), None);
+        assert_eq!(named_tempo(Path::new("/s/808 kick.wav")), None);
+        // The name wins when marked or agreeing, the sound when the name is only a number.
+        assert_eq!(tempo_of(Some(100.0), Some((126.0, true))), Some(126.0));
+        assert_eq!(tempo_of(Some(63.2), Some((126.0, false))), Some(126.0));
+        assert_eq!(tempo_of(Some(100.0), Some((126.0, false))), Some(100.0));
+        assert_eq!(tempo_of(None, Some((126.0, false))), Some(126.0));
+    }
+
+    #[test]
+    fn files_are_stretched_as_little_as_can_be() {
+        // Doubled or halved toward the song.
+        assert!((fit_tempo(87.0, 0.0, 174.0) - 174.0).abs() < 1e-9);
+        assert!((fit_tempo(170.0, 0.0, 120.0) - 85.0).abs() < 1e-9);
+        assert!((fit_tempo(124.0, 0.0, 128.0) - 124.0).abs() < 1e-9);
+        // A loop of whole beats gets the tempo that makes it so.
+        assert!((fit_tempo(125.7, 16.0 * 60.0 / 126.0, 126.0) - 126.0).abs() < 1e-9);
     }
 
     #[test]
@@ -1363,7 +1432,7 @@ mod warp_tests {
         let transients = [0.52, 0.98, 1.27, 2.01, 3.3];
         let n = m.quantize(&transients, 8.0, 1.0, 1.0, spb, 0.0);
         assert_eq!(n, 5);
-        assert_eq!(m.stretch, StretchMode::Stretch);
+        assert_eq!(m.stretch, StretchMode::Tonal);
         for t in [0.52, 0.98, 2.01] {
             let beat = m.beat_at(t, spb);
             assert!((beat - beat.round()).abs() < 1e-9, "{t} -> {beat}");

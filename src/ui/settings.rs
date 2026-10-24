@@ -148,7 +148,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     form.heading("Preview and import");
                     switch(form, "Play when selected", &mut settings.preview_autoplay);
                     form.row("Preview volume", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1)));
-                    switch(form, "Warp on import", &mut settings.auto_warp);
+                    switch(form, "Stretch on import", &mut settings.auto_stretch);
                 });
                 widgets::form(ui, |form| {
                     form.heading("Export");

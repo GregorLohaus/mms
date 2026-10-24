@@ -27,6 +27,35 @@ pub fn create(mode: StretchMode) -> Box<dyn Stretcher> {
     }
 }
 
+/// `frames` frames of `source` at `rate`, played `speed` times as fast as it is in `mode`, faded
+/// in and out over a few milliseconds so it loops without a click: a file previewed at the song's
+/// tempo.
+pub fn render_loop(source: &AudioBuffer, rate: u32, speed: f64, frames: usize, mode: StretchMode) -> AudioBuffer {
+    let mut stretcher = create(mode);
+    let step = speed * source.rate as f64 / rate as f64;
+    let map = |n: f64| n * step;
+    let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
+    let mut block = Block::default();
+    let mut n0 = 0;
+    while n0 < frames {
+        let len = SLICE.min(frames - n0);
+        block.clear();
+        stretcher.render(source, n0 as i64, len, &map, &[], 1.0, &mut block);
+        left[n0..n0 + len].copy_from_slice(&block.l[..len]);
+        right[n0..n0 + len].copy_from_slice(&block.r[..len]);
+        n0 += len;
+    }
+    let fade = (rate as usize / 300).min(frames / 2);
+    for i in 0..fade {
+        let g = i as f32 / fade as f32;
+        for v in [&mut left, &mut right] {
+            v[i] *= g;
+            v[frames - 1 - i] *= g;
+        }
+    }
+    AudioBuffer::new(rate, left, right)
+}
+
 fn read(buf: &AudioBuffer, ch: usize, i: i64) -> f32 {
     if i < 0 || i as usize >= buf.len() {
         return 0.0;

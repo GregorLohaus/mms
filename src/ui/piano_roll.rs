@@ -387,7 +387,7 @@ impl PianoRoll {
                         notes[*i].length = (len + delta).max(min);
                     }
                     self.last_length = new_len;
-                    super::cursor::trim(ui.ctx(), true, false);
+                    super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);
                 }
                 Drag::Slide { index, knee } => {
                     let note = &mut notes[*index];
@@ -491,7 +491,7 @@ impl PianoRoll {
                     if let Some((_, knee)) = self.slide_hit(grid, notes, pos) {
                         ui.ctx().set_cursor_icon(if knee { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
                     } else if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
-                        super::cursor::trim(ui.ctx(), true, false);
+                        super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);
                     }
                 }
                 Tool::Time => ui.ctx().set_cursor_icon(CursorIcon::Text),

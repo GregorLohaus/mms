@@ -1031,3 +1031,67 @@ fn stopped_live_playing_hears_automation_at_the_playhead() {
     let after = probe(&mut live);
     assert!(before > 0.05 && (after / before - 1.0).abs() < 0.1, "the note is as loud after waiting stopped: {before} then {after}");
 }
+
+#[test]
+fn stretched_clips_fill_their_length_and_keep_or_change_pitch_by_mode() {
+    use crate::model::{ClipContent, StretchMode};
+    for (mode, expected) in [(StretchMode::Tonal, 440.0), (StretchMode::Repitch, 880.0), (StretchMode::Off, 440.0)] {
+        let (mut project, mut rig) = audio_project(mode, None, crate::model::ClipKind::Audio);
+        // At 120 BPM, a file taken to be at 60 plays twice as fast.
+        if let ClipContent::Audio(m) = &mut project.tracks[0].clips[0].content {
+            m.tempo = Some(60.0);
+        }
+        rig.sync(&project, false);
+        let out = capture(&mut rig, 4.0);
+        let body = &out[(1.3 * SR) as usize..(2.7 * SR) as usize];
+        let f = crossings(body);
+        assert!((f - expected).abs() < 4.0, "{mode:?}: {f} Hz");
+        assert!(rms(body) > 0.2, "{mode:?}: rms {}", rms(body));
+    }
+}
+
+#[test]
+fn a_previewed_file_starts_on_the_songs_next_beat() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    for (playing, wait) in [(true, 12000usize), (false, 0)] {
+        let mut rig = Rig::new();
+        rig.sync(&project, false);
+        rig.commands.push(Command::Seek { beat: 0.5, seq: 1 }).ok();
+        if playing {
+            rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        }
+        let ones = vec![0.5f32; 4800];
+        let buffer = Arc::new(crate::audio_data::AudioBuffer::new(SR as u32, ones.clone(), ones));
+        rig.commands.push(Command::PreviewLoop { buffer, frames: 9600, gain: 1.0, from: 0, sync: true }).ok();
+        let out = capture(&mut rig, 1.0);
+        let first = out.iter().position(|x| x.abs() > 0.25).expect("the preview plays");
+        assert_eq!(first, wait, "playing {playing}");
+        // It loops every 9600 frames, silent where the buffer ends.
+        let at = |frame: usize| out[wait + frame];
+        assert!(at(100) > 0.25 && at(4900) == 0.0 && at(9700) > 0.25, "playing {playing}");
+    }
+}
+
+#[test]
+fn preview_loops_are_stretched_to_the_song_and_a_whole_grid_long() {
+    use crate::session::{PreviewTake, Snap};
+    // A 16 beat loop at 126 BPM in a 120 BPM song: slowed down, still 16 beats.
+    let take = PreviewTake::new(Some(125.7), 16.0 * 60.0 / 126.0, 120.0, Snap::Grid(1.0));
+    assert!((take.found.unwrap() - 126.0).abs() < 1e-9);
+    assert!((take.speed - 120.0 / 126.0).abs() < 1e-9 && (take.beats - 16.0).abs() < 1e-9, "{take:?}");
+    // A one-shot plays as it is, its loop rounded to the grid but never shorter than a step.
+    let shot = PreviewTake::new(None, 0.3, 120.0, Snap::Grid(0.25));
+    assert_eq!((shot.speed, shot.beats), (1.0, 0.5));
+    assert_eq!(PreviewTake::new(None, 0.3, 120.0, Snap::Grid(4.0)).beats, 4.0);
+    // Its sound keeps its pitch.
+    let n = (SR * 2.0) as usize;
+    let sine: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.5).collect();
+    let source = crate::audio_data::AudioBuffer::new(SR as u32, sine.clone(), sine);
+    for (mode, expected) in [(crate::model::StretchMode::Tonal, 440.0), (crate::model::StretchMode::Off, 550.0)] {
+        let out = super::stretch::render_loop(&source, SR as u32, 1.25, 48000, mode);
+        assert_eq!(out.len(), 48000);
+        let f = crossings(&out.left[4800..43200]);
+        assert!((f - expected).abs() < 4.0, "{mode:?}: {f} Hz");
+    }
+}

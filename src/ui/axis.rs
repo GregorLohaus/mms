@@ -346,8 +346,8 @@ pub fn loop_bar(
     }
     let active = grab.or_else(|| response.hover_pos().and_then(|p| edge_at(p.x, *region)));
     match active {
-        Some(LoopGrab::Start) => crate::ui::cursor::trim(ui.ctx(), false, true),
-        Some(LoopGrab::End) => crate::ui::cursor::trim(ui.ctx(), true, true),
+        Some(LoopGrab::Start) => crate::ui::cursor::trim(ui.ctx(), false, crate::ui::cursor::Grip::Loop),
+        Some(LoopGrab::End) => crate::ui::cursor::trim(ui.ctx(), true, crate::ui::cursor::Grip::Loop),
         Some(LoopGrab::Body(..)) if response.dragged() => ui.ctx().set_cursor_icon(CursorIcon::Grabbing),
         Some(LoopGrab::Body(..)) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
         _ => {}

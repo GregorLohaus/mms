@@ -84,7 +84,7 @@ settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
-settings-set autoplay|volume|audio-export|video-quality|auto-warp|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -96,10 +96,12 @@ synth-editor <track> [close]
 synth-sample <track> <osc> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
-preview-file <path> | preview-stop [close]
+preview-file <path> | preview-info | preview-stop [close]
 import-file <track|new> <beat> <path>
 export-clip <clip> <dir> | exports | status
 stretch <clip> off|repitch|beats|stretch|tonal
+clip-tempo <clip> <bpm>|song|off   (stretch the whole file from that tempo, from the one found in it, or not at all)
+stretch-clip <clip> <length>   (stretch the clip from its start to a length in beats)
 picture <clip> hold|blend|flow | flow <clip>
 transients <clip> | markers <clip>
 beatgrid <clip> | warp-grid <clip>
@@ -1187,12 +1189,12 @@ impl App {
                 let c = crate::config::settings();
                 let s = &self.project.settings;
                 let mut out = format!(
-                    "autoplay={} volume={} audio-export={} video-quality={} auto-warp={} metronome={} comping={} count-in={} input-quantize={}\n",
+                    "autoplay={} volume={} audio-export={} video-quality={} auto-stretch={} metronome={} comping={} count-in={} input-quantize={}\n",
                     c.preview_autoplay,
                     c.preview_volume,
                     c.audio_export.key(),
                     c.video_quality,
-                    c.auto_warp,
+                    c.auto_stretch,
                     s.metronome,
                     s.comping,
                     s.count_in,
@@ -1226,7 +1228,7 @@ impl App {
                     Some("volume") => c.preview_volume = value.parse().map_err(|_| "invalid volume")?,
                     Some("audio-export") => c.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
                     Some("video-quality") => c.video_quality = value.parse().map_err(|_| "invalid quality")?,
-                    Some("auto-warp") => c.auto_warp = on,
+                    Some("auto-stretch") => c.auto_stretch = on,
                     Some("device-params") => c.device_params = crate::config::DeviceParams::from_key(value).ok_or("expected bars|knobs")?,
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
@@ -1236,7 +1238,7 @@ impl App {
                     Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
                     Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-warp|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
                 crate::config::set_settings(c);
                 ok("")
@@ -1351,6 +1353,13 @@ impl App {
                 self.browser.selected = Some(path);
                 ok("")
             }
+            "preview-info" => {
+                let p = self.session.preview_file.as_ref().ok_or("no file previewed")?;
+                let take = p.take.map_or("finding".to_string(), |t| {
+                    format!("found={} speed={:.4} beats={}", t.found.map_or("none".to_string(), crate::model::format_tempo), t.speed, t.beats)
+                });
+                ok(format!("{} playing={} at={} {take}", p.path.display(), p.playing, p.at.map_or("waiting".to_string(), |a| format!("{a:.3}"))))
+            }
             "preview-stop" => {
                 if let Some(p) = &mut self.session.preview_file {
                     self.session.preview_command = Some(p.pause());
@@ -1368,7 +1377,7 @@ impl App {
                 let beat: f64 = arg(args, 2, "beat")?;
                 let path = PathBuf::from(args.get(3).ok_or("missing path")?);
                 let id = crate::ui::media::import_file(&mut self.project, &mut self.video, track, beat, &path)?;
-                crate::ui::media::queue_auto_warp(&self.project, &mut self.session, id);
+                crate::ui::media::queue_auto_stretch(&self.project, &mut self.session, id);
                 self.session.action_label = Some("Import File".into());
                 ok(format!("{}", id.0))
             }
@@ -1383,17 +1392,51 @@ impl App {
             "stretch" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let mode = args.get(2).and_then(|m| crate::model::StretchMode::from_key(m)).ok_or("expected off|repitch|beats|stretch|tonal")?;
-                let spb = 60.0 / self.project.tempo;
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
-                let end = clip.offset + clip.length;
                 let (crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = &mut clip.content else {
                     return Err("not an audio or video clip".into());
                 };
                 m.stretch = mode;
-                if mode != crate::model::StretchMode::Off {
-                    m.ensure_markers(end, spb);
-                }
                 self.session.action_label = Some("Stretch Mode".into());
+                ok("")
+            }
+            "clip-tempo" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let value = args.get(2).ok_or("expected a tempo, song or off")?.clone();
+                let song = self.project.tempo;
+                let path = match self.project.clip(id).map(|c| &c.content) {
+                    Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) => m.path.clone(),
+                    _ => return Err("not an audio or video clip".into()),
+                };
+                let tempo = match value.as_str() {
+                    "off" => None,
+                    "song" => {
+                        let path = path.ok_or("the clip has no file")?;
+                        let grid = self.video.beat_grid(&path).ok_or("still looking for its tempo; try again")?;
+                        let found = crate::model::tempo_of(grid.map(|g| g.bpm), crate::model::named_tempo(&path)).ok_or("no tempo found in the file")?;
+                        let duration = self.video.audio(&path).map_or(0.0, |b| b.duration());
+                        Some(crate::model::fit_tempo(found, duration, song))
+                    }
+                    bpm => Some(bpm.parse::<f64>().ok().filter(|t| *t > 1.0).ok_or("invalid tempo")?),
+                };
+                let clip = self.project.clip_mut(id).ok_or("no such clip")?;
+                clip.retime(60.0 / song, |m, _| m.tempo = tempo);
+                self.session.action_label = Some(if tempo.is_some() { "Stretch Clip" } else { "Unstretch" }.into());
+                ok(tempo.map(crate::model::format_tempo).unwrap_or_default())
+            }
+            "stretch-clip" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let length: f64 = arg(args, 2, "length")?;
+                if length.is_nan() || length <= 0.0 {
+                    return Err("invalid length".into());
+                }
+                let spb = 60.0 / self.project.tempo;
+                let clip = self.project.clip_mut(id).ok_or("no such clip")?;
+                if !matches!(clip.content, crate::model::ClipContent::Audio(_) | crate::model::ClipContent::Video(_)) {
+                    return Err("not an audio or video clip".into());
+                }
+                clip.stretch_to(length, spb);
+                self.session.action_label = Some("Stretch Clip".into());
                 ok("")
             }
             "picture" => {
@@ -1477,7 +1520,8 @@ impl App {
                 let Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) = self.project.clip(id).map(|c| &c.content) else {
                     return Err("not an audio or video clip".into());
                 };
-                let mut out = format!("mode={} picture={} warped={}\n", m.stretch.key(), m.picture.key(), m.warped());
+                let tempo = m.tempo.map_or("none".to_string(), crate::model::format_tempo);
+                let mut out = format!("mode={} picture={} warped={} stretched={} tempo={tempo}\n", m.stretch.key(), m.picture.key(), m.warped(), m.stretched());
                 for w in &m.markers {
                     let _ = writeln!(out, "{} beat={:.4} source={:.4}", w.id, w.beat, w.source);
                 }

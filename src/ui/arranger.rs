@@ -7,6 +7,7 @@ use eframe::egui::{
 
 use super::automation::lane_editor;
 use super::axis::{self, TimeAxis};
+use super::cursor::Grip;
 use super::note_layers;
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
@@ -50,6 +51,10 @@ enum Drag {
         offset: f64,
         looping: bool,
         region: Option<(f64, f64)>,
+    },
+    /// Stretching a clip from its end: the clip as it was, to stretch anew each frame.
+    Stretch {
+        base: Box<Clip>,
     },
     Marquee {
         origin: Pos2,
@@ -211,6 +216,13 @@ pub struct Waveform<'a> {
     pub seconds_per_beat: f64,
 }
 
+/// How a clip's file is timed, warped or stretched, in its top right corner.
+fn timing_label(painter: &Painter, content: Rect, media: &crate::model::MediaRef, ink: Color32) {
+    if let Some(label) = media.timing_label() {
+        painter.text(pos2(content.right() - 4.0, content.top() + 2.0), Align2::RIGHT_TOP, label, FontId::proportional(9.5), ink);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
@@ -278,15 +290,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     let rate = w.buffer.rate as f64;
                     let pos_at = |x: f32| media.source_of(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat) * rate;
                     super::preview::paint_samples(&painter, content, w.buffer, &pos_at, ink);
-                    if media.warped() {
-                        painter.text(
-                            pos2(content.right() - 4.0, content.top() + 2.0),
-                            Align2::RIGHT_TOP,
-                            media.stretch.label(),
-                            FontId::proportional(9.5),
-                            ink,
-                        );
-                    }
+                    timing_label(&painter, content, media, ink);
                 }
                 None => {
                     painter.line_segment(
@@ -328,6 +332,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     x += frame_w;
                 }
                 media_label(&painter, content, media.path.as_deref(), ink);
+                timing_label(&painter, content, media, ink);
             }
         }
         if let ClipContent::Audio(media) | ClipContent::Video(media) = &clip.content {
@@ -450,13 +455,23 @@ impl Arranger {
         }
     }
 
-    fn upper_half(&self, project: &Project, rows: &[Row], id: Uid, pos: Pos2) -> bool {
-        rows.iter()
-            .find_map(|r| match r {
-                Row::Track { index, rect } if project.tracks[*index].clips.iter().any(|c| c.id == id) => Some(rect.center().y),
-                _ => None,
-            })
-            .is_some_and(|center| pos.y < center)
+    /// What dragging an edge of clip `id` at `pos` does: the upper part loops; the end of an
+    /// audio or video clip stretches in its middle third; the rest trims.
+    fn grip(&self, project: &Project, rows: &[Row], id: Uid, edge: Edge, pos: Pos2) -> Grip {
+        let Some(row) = rows.iter().find_map(|r| match r {
+            Row::Track { index, rect } if project.tracks[*index].clips.iter().any(|c| c.id == id) => Some(*rect),
+            _ => None,
+        }) else {
+            return Grip::Trim;
+        };
+        let media = project.clip(id).is_some_and(|c| matches!(c.content, ClipContent::Audio(_) | ClipContent::Video(_)));
+        let y = (pos.y - row.top()) / row.height().max(1.0);
+        match (edge, media) {
+            (Edge::Right, true) if y < 1.0 / 3.0 => Grip::Loop,
+            (Edge::Right, true) if y < 2.0 / 3.0 => Grip::Stretch,
+            _ if y < 0.5 && !(edge == Edge::Right && media) => Grip::Loop,
+            _ => Grip::Trim,
+        }
     }
 
     fn hit_clip(&self, project: &Project, rows: &[Row], pos: Pos2) -> Option<(Uid, Edge)> {
@@ -717,8 +732,12 @@ impl Arranger {
                                 items,
                             }
                         }
+                        Edge::Right if self.grip(project, rows, id, Edge::Right, origin) == Grip::Stretch => {
+                            session.action_label = Some("Stretch Clip".into());
+                            Drag::Stretch { base: Box::new(project.clip(id).unwrap().clone()) }
+                        }
                         edge => {
-                            let looping = self.upper_half(project, rows, id, origin);
+                            let looping = self.grip(project, rows, id, edge, origin) == Grip::Loop;
                             let clip = project.clip(id).unwrap();
                             let region = match clip.active_loop() {
                                 Some(r) => Some(r),
@@ -789,7 +808,16 @@ impl Arranger {
                             Edge::Body => {}
                         }
                     }
-                    super::cursor::trim(ui.ctx(), *edge == Edge::Right, *looping);
+                    super::cursor::trim(ui.ctx(), *edge == Edge::Right, if *looping { Grip::Loop } else { Grip::Trim });
+                }
+                Drag::Stretch { base } => {
+                    let length = (snap.apply(self.axis.beat(pos.x), bypass) - base.start).max(snap.min_length());
+                    let spb = 60.0 / project.tempo;
+                    if let Some(c) = project.clip_mut(base.id) {
+                        *c = (**base).clone();
+                        c.stretch_to(length, spb);
+                    }
+                    super::cursor::trim(ui.ctx(), true, Grip::Stretch);
                 }
                 Drag::Marquee { origin, base } => {
                     let area = Rect::from_two_pos(*origin, pos);
@@ -893,7 +921,7 @@ impl Arranger {
             let track = Self::row_at(rows, pos.y).map(|r| r.track());
             match super::media::import_file(project, video, track, beat, &file.0) {
                 Ok(id) => {
-                    super::media::queue_auto_warp(project, session, id);
+                    super::media::queue_auto_stretch(project, session, id);
                     session.selection.select_clip(id, false);
                     session.selection.track = project.clip_track(id).map(|t| t.id);
                     let name = file.0.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -973,12 +1001,13 @@ impl Arranger {
             && let Some((id, edge)) = self.hit_clip(project, rows, pos)
             && edge != Edge::Body
         {
-            super::cursor::trim(ui.ctx(), edge == Edge::Right, self.upper_half(project, rows, id, pos));
+            super::cursor::trim(ui.ctx(), edge == Edge::Right, self.grip(project, rows, id, edge, pos));
         }
 
         let active: Vec<Uid> = match &self.drag {
             Drag::Move { items, .. } => items.iter().map(|i| i.0).collect(),
             Drag::Resize { clip, .. } => vec![*clip],
+            Drag::Stretch { base } => vec![base.id],
             _ => Vec::new(),
         };
         for pass in [false, true] {
@@ -1257,7 +1286,7 @@ impl Arranger {
                                 let id = clip.id;
                                 project.tracks[track].clips.push(clip);
                                 super::media::fit_length(project, id, video);
-                                super::media::queue_auto_warp(project, session, id);
+                                super::media::queue_auto_stretch(project, session, id);
                                 session.action_label = Some(format!("Import {}", kind.label()));
                                 session.selection.select_clip(id, false);
                                 session.open_clip(project, id);
@@ -1648,7 +1677,7 @@ impl Arranger {
         for path in dropped {
             match super::media::import_file(project, video, track, start, &path) {
                 Ok(id) => {
-                    super::media::queue_auto_warp(project, session, id);
+                    super::media::queue_auto_stretch(project, session, id);
                     session.selection.clips.insert(id);
                     track = project.clip_track(id).and_then(|t| project.track_index(t.id));
                     start = project.clip(id).map_or(start, |c| c.end());

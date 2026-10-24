@@ -143,9 +143,10 @@ const OPAQUE: &str = "OfxImageOpaque";
 const PREMULTIPLIED: &str = "OfxImageAlphaPremultiplied";
 const UNPREMULTIPLIED: &str = "OfxImageAlphaUnPremultiplied";
 
-fn clip_preferences(plugin: &Plugin, effect: &mut Effect) -> String {
+/// Asks the plugin how its output comes; what it leaves unsaid is as its input comes, as OFX has it.
+fn clip_preferences(plugin: &Plugin, effect: &mut Effect, input: &str) -> String {
     let mut out = PropSet::default();
-    out.strs("OfxImageEffectPropPreMultiplication", &[OPAQUE]);
+    out.strs("OfxImageEffectPropPreMultiplication", &[input]);
     for clip in &effect.clips {
         out.strs(&format!("OfxImageClipPropComponents_{}", clip.name), &[clip.components]);
         out.strs(&format!("OfxImageClipPropDepth_{}", clip.name), &[clip.depth]);
@@ -158,7 +159,7 @@ fn clip_preferences(plugin: &Plugin, effect: &mut Effect) -> String {
             clip.set_components(components);
         }
     }
-    out.get_str("OfxImageEffectPropPreMultiplication", 0).unwrap_or_else(|| OPAQUE.to_string())
+    out.get_str("OfxImageEffectPropPreMultiplication", 0).unwrap_or_else(|| input.to_string())
 }
 
 fn to_float(pixels: &[u8], size: [usize; 2], w: usize, h: usize, mask: bool) -> (Vec<f32>, &'static str) {
@@ -199,6 +200,8 @@ struct Instance {
     state: Vec<u8>,
     disabled: Vec<u32>,
     premultiplication: String,
+    /// How the input came when the plugin was last asked how its output comes.
+    asked_for: &'static str,
     connections: Vec<bool>,
     extras: HashMap<String, ExtraValue>,
 }
@@ -520,10 +523,10 @@ impl Worker {
             if !ok(status) {
                 return Err(format!("{id}: create instance failed ({status})"));
             }
-            let premultiplication = clip_preferences(plugin, &mut effect);
+            let premultiplication = clip_preferences(plugin, &mut effect, OPAQUE);
             let primed = state.is_some();
             let state = save_state(&effect);
-            self.instances.insert(device, Instance { plugin: key, effect, size: (width, height), host: pushed, echo: HashMap::new(), primed, state, disabled: Vec::new(), premultiplication, connections: Vec::new(), extras: HashMap::new() });
+            self.instances.insert(device, Instance { plugin: key, effect, size: (width, height), host: pushed, echo: HashMap::new(), primed, state, disabled: Vec::new(), premultiplication, asked_for: OPAQUE, connections: Vec::new(), extras: HashMap::new() });
         }
         Ok(self.instances.get_mut(&device).unwrap())
     }
@@ -639,9 +642,15 @@ impl Worker {
             plugin.call("OfxActionEndInstanceChanged", handle, Some(&mut begin));
         }
         let connections: Vec<bool> = stage.inputs.iter().map(|(_, track)| frame.images.iter().any(|i| i.0 == *track)).collect();
-        if !changed.is_empty() || instance.connections != connections {
+        let input = match input_premult {
+            PREMULTIPLIED => PREMULTIPLIED,
+            UNPREMULTIPLIED => UNPREMULTIPLIED,
+            _ => OPAQUE,
+        };
+        if !changed.is_empty() || instance.connections != connections || instance.asked_for != input {
             instance.connections = connections;
-            instance.premultiplication = clip_preferences(plugin, &mut instance.effect);
+            instance.asked_for = input;
+            instance.premultiplication = clip_preferences(plugin, &mut instance.effect, input);
         }
         let output_premult = instance.premultiplication.clone();
         let mut sequence = PropSet::default();
@@ -1359,6 +1368,26 @@ mod tests {
         let diff: u64 = out.iter().zip(&pixels).map(|(a, b)| (*a as i64 - *b as i64).unsigned_abs()).sum();
         eprintln!("mean change {}", diff as f64 / out.len() as f64);
         assert!(out.iter().any(|v| *v != 0));
+    }
+
+    /// With `MMS_OFX_TEST` a folder holding Natron's Misc.ofx.bundle (openfx-misc).
+    #[test]
+    #[ignore]
+    fn a_keyed_picture_keeps_its_transparency_through_a_plugin() {
+        let Some(path) = bundle("Misc") else { return };
+        // Green on the left half, a person on the right, keyed, then inverted (but not its alpha).
+        let (w, h) = (8usize, 4usize);
+        let pixels: Vec<u8> = (0..w * h).flat_map(|i| if i % w < w / 2 { [0, 177, 64, 255] } else { [224, 172, 140, 255] }).collect();
+        let key = crate::compositor::Effect::Key(crate::compositor::Key::default());
+        let invert = Stage { device: Uid(2), path, id: "net.sf.openfx.Invert".into(), values: vec![(16, 0.0)], state: None, inputs: Vec::new(), main: Some("Source".into()), extras: Vec::new() };
+        let (tx, rx) = channel();
+        let job = RenderJob { track: Uid(1), key: 1, width: w as u32, height: h as u32, pixels: Arc::new(pixels), time: 0.0, fps: 25.0, chain: vec![Step::Builtin(vec![key]), Step::Plugin(invert)], images: Vec::new(), source: None, reply: tx };
+        worker().send(Job::Render(Box::new(job))).unwrap();
+        let out = rx.recv_timeout(Duration::from_secs(120)).unwrap().result.unwrap();
+        let at = |x: usize| &out[(w + x) * 4..(w + x) * 4 + 4];
+        assert_eq!(at(0)[3], 0, "the screen stays see-through: {:?}", at(0));
+        assert_eq!(at(w - 1)[3], 255, "the person stays whole: {:?}", at(w - 1));
+        assert!(at(w - 1)[..3].iter().zip([224u8, 172, 140]).all(|(a, b)| a.abs_diff(255 - b) <= 3), "and inverted: {:?}", at(w - 1));
     }
 }
 

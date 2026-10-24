@@ -80,6 +80,7 @@ params <device> [filter]
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
+key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
 modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
@@ -1854,6 +1855,14 @@ impl App {
                     }
                     _ => return Err("expected add|remove|length|map|unmap|mapping|point".into()),
                 }
+            }
+            "key-pick" => {
+                let (_, d) = self.device(args, 1)?;
+                if d.name != "Chroma Key" {
+                    return Err(format!("device {} is no Chroma Key", d.id.0));
+                }
+                self.session.key_pick = (args.get(2).map(String::as_str) != Some("off")).then_some(d.id);
+                ok("")
             }
             "param-value" => {
                 let t = self.track_index(args, 1)?;

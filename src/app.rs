@@ -1170,6 +1170,12 @@ impl eframe::App for App {
             *placed = project.placement();
         }
         session.selection.prune(project);
+        if let Some((device, color)) = session.picked_key.take()
+            && let Some(d) = project.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == device)
+        {
+            d.set_key_color(color);
+            session.action_label = Some("Pick Key Colour".into());
+        }
         if video.ofx.apply(project) && session.action_label.is_none() {
             session.action_label = Some("Plugin Update".into());
         }

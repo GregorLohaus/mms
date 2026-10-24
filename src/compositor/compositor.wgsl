@@ -34,7 +34,11 @@ fn vs_layer(@builtin(vertex_index) i: u32) -> Varying {
 @fragment
 fn fs_layer(in: Varying) -> @location(0) vec4<f32> {
     let c = mix(textureSample(image_a, linear_sampler, in.uv), textureSample(image_b, linear_sampler, in.uv), layer.flags.x);
+    // A keyed image comes premultiplied, so its edges filter without the screen's colour.
     var v = c.rgb;
+    if layer.flags.w > 0.5 {
+        v = v / max(c.a, 1e-4);
+    }
     if layer.flags.z > 0.5 {
         if layer.flags.y > 0.5 {
             v = vec3<f32>(dot(layer.hue0.xyz, v), dot(layer.hue1.xyz, v), dot(layer.hue2.xyz, v));
@@ -50,7 +54,8 @@ fn fs_layer(in: Varying) -> @location(0) vec4<f32> {
         }
         v = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    return vec4<f32>(v, c.a * layer.grade.w);
+    let a = c.a * layer.grade.w;
+    return vec4<f32>(v * a, a);
 }
 
 // One axis of a box blur with clamped edges, run H, V, H, V like the CPU version.
@@ -81,4 +86,124 @@ fn fs_blur(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         sum += mix(textureLoad(blur_a, q, 0), textureLoad(blur_b, q, 0), blur.params.w);
     }
     return sum / f32(2 * radius + 1);
+}
+
+// The Chroma Key, in passes. 0 pulls the matte from the picture (keeping the picture's colours,
+// the matte in alpha); 1 chokes it (radius > 0) or spreads it (radius < 0) along one axis; 2
+// box-blurs it along one axis; 3 takes the screen out of the colours and premultiplies them.
+struct Key {
+    // stage, direction x, direction y, radius in pixels
+    stage: vec4<f32>,
+    // the screen's colour, strength
+    screen: vec4<f32>,
+    // balance, clip black, clip white, despill
+    matte: vec4<f32>,
+    // crop left, right, top, bottom
+    crop: vec4<f32>,
+    // show the matte, mix toward image b, unused, unused
+    view: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> key: Key;
+
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// Rec. 709 luma and colour differences, scaled so each runs -0.5..0.5.
+fn chroma(c: vec3<f32>) -> vec2<f32> {
+    let y = dot(LUMA, c);
+    return vec2<f32>((c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
+
+fn from_luma_chroma(y: f32, c: vec2<f32>) -> vec3<f32> {
+    let r = y + 1.5748 * c.y;
+    let b = y + 1.8556 * c.x;
+    return vec3<f32>(r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b);
+}
+
+// How much of the screen a chroma holds, along the screen's own hue, less what strays from that
+// hue (by the balance): 1 for the screen itself, 0 or below for anything that isn't it.
+fn screen_in(c: vec2<f32>) -> f32 {
+    let k = chroma(key.screen.rgb);
+    let size = length(k);
+    if size < 0.02 {
+        return 0.0;
+    }
+    let u = k / size;
+    let along = dot(c, u);
+    let across = abs(c.x * u.y - c.y * u.x);
+    return (along - key.matte.x * across) / size;
+}
+
+fn crop_alpha(at: vec2<f32>, size: vec2<f32>) -> f32 {
+    let uv = at / size;
+    let inside = uv.x >= key.crop.x && uv.x <= 1.0 - key.crop.y && uv.y >= key.crop.z && uv.y <= 1.0 - key.crop.w;
+    return select(0.0, 1.0, inside);
+}
+
+@fragment
+fn fs_key(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(blur_a));
+    let here = vec2<i32>(at.xy);
+    let stage = i32(key.stage.x);
+    if stage == 0 {
+        let c = mix(textureLoad(blur_a, here, 0), textureLoad(blur_b, here, 0), key.view.y);
+        // The matte is pulled from colour alone, which video keeps at half resolution and
+        // noisily, so it is averaged over the pixels around: smoother edges, a cleaner screen.
+        var around = vec2<f32>(0.0);
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let q = clamp(here + vec2<i32>(dx, dy), vec2<i32>(0), size - vec2<i32>(1));
+                around += chroma(mix(textureLoad(blur_a, q, 0), textureLoad(blur_b, q, 0), key.view.y).rgb);
+            }
+        }
+        let raw = 1.0 - key.screen.a * screen_in(around / 9.0);
+        let span = max(key.matte.z - key.matte.y, 1e-4);
+        let alpha = clamp((raw - key.matte.y) / span, 0.0, 1.0) * c.a;
+        return vec4<f32>(c.rgb, alpha);
+    }
+    let center = textureLoad(blur_a, here, 0);
+    let step = vec2<i32>(i32(key.stage.y), i32(key.stage.z));
+    if stage == 1 {
+        let radius = i32(abs(key.stage.w));
+        let choke = key.stage.w > 0.0;
+        var alpha = center.a;
+        for (var k = -radius; k <= radius; k++) {
+            let q = clamp(here + step * k, vec2<i32>(0), size - vec2<i32>(1));
+            let a = textureLoad(blur_a, q, 0).a;
+            alpha = select(max(alpha, a), min(alpha, a), choke);
+        }
+        return vec4<f32>(center.rgb, alpha);
+    }
+    if stage == 2 {
+        let radius = i32(key.stage.w);
+        var sum = 0.0;
+        for (var k = -radius; k <= radius; k++) {
+            let q = clamp(here + step * k, vec2<i32>(0), size - vec2<i32>(1));
+            sum += textureLoad(blur_a, q, 0).a;
+        }
+        return vec4<f32>(center.rgb, sum / f32(2 * radius + 1));
+    }
+    let alpha = center.a * crop_alpha(at.xy, vec2<f32>(size));
+    if key.view.x > 0.5 {
+        return vec4<f32>(vec3<f32>(alpha), 1.0);
+    }
+    // Where the picture is part screen, that part comes out: as much of the screen's colour as
+    // the matte measured in it, what is left of the picture scaled back up to full. A patch of
+    // screen darker than its picked colour comes out grey rather than the opposite hue. Then any
+    // of the screen's hue still in what stays (spill) is taken out of its hue alone.
+    let k = chroma(key.screen.rgb);
+    if length(k) < 0.02 {
+        return vec4<f32>(center.rgb * alpha, alpha);
+    }
+    let c = chroma(center.rgb);
+    let y = dot(LUMA, center.rgb);
+    let screen = clamp(key.screen.a * screen_in(c), 0.0, 1.0);
+    let rest = max(1.0 - screen, 1e-3);
+    let unmixed = clamp((c - screen * k) / rest, vec2<f32>(-0.5), vec2<f32>(0.5));
+    let unmixed_y = clamp((y - screen * dot(LUMA, key.screen.rgb)) / rest, 0.0, 1.0);
+    var foreground = mix(c, unmixed, key.matte.w);
+    let u = k / length(k);
+    foreground -= u * max(dot(foreground, u), 0.0) * key.matte.w;
+    let color = clamp(from_luma_chroma(mix(y, unmixed_y, key.matte.w), foreground), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(color * alpha, alpha);
 }

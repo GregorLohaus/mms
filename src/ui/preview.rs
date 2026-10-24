@@ -124,7 +124,7 @@ fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: 
     if busy {
         overlays.push(Overlay::Busy(top_left(size, aspect, &look)));
     }
-    Some(compositor::Layer { image: image(track.id, 0, pixels, image_size), blend: None, aspect, transform: look.transform, grade: look.grade, opacity: look.opacity })
+    Some(compositor::Layer { image: image(track.id, 0, pixels, image_size), blend: None, aspect, transform: look.transform, grade: look.grade, key: look.key, opacity: look.opacity })
 }
 
 pub fn ofx_stages(track: &Track, beat: f64) -> Vec<crate::ofx::Stage> {
@@ -205,7 +205,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
             overlays.push(Overlay::Missing { at, title: clip.name.clone(), status });
         }
         let fill = clip.tint(track.color).gamma_multiply(0.8).to_srgba_unmultiplied();
-        return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, transform: look.transform, grade: compositor::Grade::default(), opacity: look.opacity });
+        return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, transform: look.transform, grade: compositor::Grade::default(), key: None, opacity: look.opacity });
     };
     let stages = ofx_stages(track, at);
     let images = if stages.iter().any(|s| !s.inputs.is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
@@ -231,7 +231,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
             (image(track.id, 0, frame.older_pixels.clone(), frame.size), newer)
         }
     };
-    Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, transform: look.transform, grade: look.grade, opacity: look.opacity })
+    Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, transform: look.transform, grade: look.grade, key: look.key, opacity: look.opacity })
 }
 
 fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
@@ -252,7 +252,59 @@ pub fn canvas(rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), size)
 }
 
-pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Option<Uid>, video: &mut MediaCache) {
+/// A track's picture as the compositor got it, before its look, and where its corners landed
+/// on screen (top-left, top-right, bottom-right, bottom-left).
+pub struct Shown {
+    pub track: Uid,
+    pub image: compositor::Image,
+    pub corners: [Pos2; 4],
+}
+
+/// Where in a picture (0..1 across and down) a point on screen falls, the picture's corners
+/// being where they landed, in perspective; None outside it.
+fn picture_at(corners: [Pos2; 4], p: Pos2) -> Option<[f32; 2]> {
+    let [p0, p1, p2, p3] = corners.map(|c| [c.x as f64, c.y as f64]);
+    // The square-to-quad projection (Heckbert), then its inverse.
+    let (dx1, dx2, dx3) = (p1[0] - p2[0], p3[0] - p2[0], p0[0] - p1[0] + p2[0] - p3[0]);
+    let (dy1, dy2, dy3) = (p1[1] - p2[1], p3[1] - p2[1], p0[1] - p1[1] + p2[1] - p3[1]);
+    let det = dx1 * dy2 - dx2 * dy1;
+    let (g, h) = if det.abs() < 1e-12 { (0.0, 0.0) } else { ((dx3 * dy2 - dx2 * dy3) / det, (dx1 * dy3 - dx3 * dy1) / det) };
+    let m = [[p1[0] - p0[0] + g * p1[0], p3[0] - p0[0] + h * p3[0], p0[0]], [p1[1] - p0[1] + g * p1[1], p3[1] - p0[1] + h * p3[1], p0[1]], [g, h, 1.0]];
+    let cofactor = |r: usize, c: usize| {
+        let (r0, r1) = ((r + 1) % 3, (r + 2) % 3);
+        let (c0, c1) = ((c + 1) % 3, (c + 2) % 3);
+        m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+    };
+    let det = (0..3).map(|c| m[0][c] * cofactor(0, c)).sum::<f64>();
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let point = [p.x as f64, p.y as f64, 1.0];
+    // The inverse is the transposed cofactors over the determinant.
+    let [u, v, w] = std::array::from_fn(|r| (0..3).map(|c| cofactor(c, r) * point[c]).sum::<f64>() / det);
+    let (u, v) = (u / w, v / w);
+    ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some([u as f32, v as f32])
+}
+
+/// The average colour of a picture around a point (0..1 across and down), five pixels across.
+fn sample(image: &compositor::Image, at: [f32; 2]) -> [u8; 3] {
+    let [w, h] = [image.size[0] as i64, image.size[1] as i64];
+    let (cx, cy) = ((at[0] * w as f32) as i64, (at[1] * h as f32) as i64);
+    let mut sum = [0u32; 3];
+    let mut n = 0;
+    for y in (cy - 2).max(0)..=(cy + 2).min(h - 1) {
+        for x in (cx - 2).max(0)..=(cx + 2).min(w - 1) {
+            let i = ((y * w + x) * 4) as usize;
+            for (s, v) in sum.iter_mut().zip(&image.pixels[i..i + 3]) {
+                *s += *v as u32;
+            }
+            n += 1;
+        }
+    }
+    sum.map(|s| (s / n.max(1)) as u8)
+}
+
+pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Option<Uid>, video: &mut MediaCache) -> Vec<Shown> {
     let canvas = canvas(rect);
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
@@ -281,6 +333,14 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             layers.extend(generator_layer(ui, project, track, beat, video, size, &mut overlays));
         }
     }
+    let at = |p: [f32; 2]| canvas.min + vec2(p[0], p[1]) / ppp;
+    let shown = layers
+        .iter()
+        .filter_map(|l| {
+            let corners = compositor::corners(size, &compositor::Camera::default(), l.aspect, &l.transform)?;
+            Some(Shown { track: Uid(l.image.slot / 4), image: l.image.clone(), corners: corners.map(at) })
+        })
+        .collect();
     let scene = compositor::Scene { size, camera: compositor::Camera::default(), layers };
     match video.screen.as_mut() {
         Some(screen) => {
@@ -289,7 +349,6 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
         }
         None => overlays.push(Overlay::Notice("The video preview needs a GPU".into())),
     }
-    let at = |p: [f32; 2]| canvas.min + vec2(p[0], p[1]) / ppp;
     for overlay in overlays {
         match overlay {
             Overlay::Missing { at: p, title, status } => {
@@ -303,6 +362,7 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
         }
     }
     painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
+    shown
 }
 
 /// Bass and highs shares for spectrum colouring. Amplitudes rather than energies, with the upper bands
@@ -531,6 +591,40 @@ fn heading(text: &str) -> egui::text::LayoutJob {
 
 /// The picture of the song at the playhead, or of the file selected in the browser: a table, its
 /// rows meeting the picture and the panel's edges.
+/// Picking a Chroma Key's screen colour: a click on its track's picture takes the colour there,
+/// as the key sees it.
+fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, session: &mut Session, device: Uid, shown: &[Shown]) {
+    let Some(track) = project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device)) else {
+        session.key_pick = None;
+        return;
+    };
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        session.key_pick = None;
+        return;
+    }
+    let picture = shown.iter().rev().find(|s| s.track == track.id);
+    let text = match picture {
+        Some(_) => format!("Click the screen in {} to key its colour · Esc to stop", track.name),
+        None => format!("{} shows no picture here", track.name),
+    };
+    let painter = ui.painter_at(rect);
+    let galley = painter.layout(text, FontId::proportional(11.0), Color32::WHITE, rect.width() - 24.0);
+    let place = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), galley.size() + vec2(12.0, 8.0));
+    painter.rect_filled(place, 0.0, Color32::from_black_alpha(170));
+    painter.galley(place.min + vec2(6.0, 4.0), galley, Color32::WHITE);
+    let Some(pointer) = response.hover_pos() else { return };
+    let under = picture.and_then(|s| Some((s, picture_at(s.corners, pointer)?)));
+    if let Some((s, at)) = under {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        let color = sample(&s.image, at);
+        painter.circle(pointer + vec2(18.0, 18.0), 9.0, Color32::from_rgb(color[0], color[1], color[2]), Stroke::new(1.5_f32, Color32::WHITE));
+        if response.clicked() {
+            session.picked_key = Some((device, color));
+            session.key_pick = None;
+        }
+    }
+}
+
 pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut MediaCache) {
     ui.spacing_mut().item_spacing.y = 0.0;
     if session.preview_file.is_some() {
@@ -549,12 +643,15 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     });
     ui.add_space(-1.0);
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::click());
     // Black to the panel's edges, the picture letterboxed in it.
     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
     media.set_live(session.transport.playing);
-    composite(ui, rect, project, playhead, None, media);
+    let shown = composite(ui, rect, project, playhead, None, media);
     ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
+    if let Some(device) = session.key_pick {
+        pick_key(ui, &response, rect, project, session, device, &shown);
+    }
     ui.add_space(-1.0);
     let active: Vec<String> = project
         .tracks
@@ -575,6 +672,22 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_on_screen_find_their_place_in_a_picture_in_perspective() {
+        let flat = [pos2(10.0, 20.0), pos2(110.0, 20.0), pos2(110.0, 70.0), pos2(10.0, 70.0)];
+        let at = picture_at(flat, pos2(35.0, 45.0)).unwrap();
+        assert!((at[0] - 0.25).abs() < 1e-5 && (at[1] - 0.5).abs() < 1e-5, "{at:?}");
+        assert_eq!(picture_at(flat, pos2(5.0, 45.0)), None);
+        // A picture turned away on its right, its far edge shorter: its nearer half takes up more of the screen.
+        let turned = [pos2(0.0, 0.0), pos2(100.0, 20.0), pos2(100.0, 80.0), pos2(0.0, 100.0)];
+        assert!(picture_at(turned, pos2(50.0, 50.0)).unwrap()[0] < 0.5, "the near half looks bigger");
+        for corner in 0..4 {
+            let got = picture_at(turned, turned[corner] + (pos2(50.0, 50.0) - turned[corner]) * 1e-4).unwrap();
+            let want = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]][corner];
+            assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3, "corner {corner}: {got:?}");
+        }
+    }
 
     #[test]
     fn looped_waveforms_stay_cheap_when_the_view_spans_whole_loops() {

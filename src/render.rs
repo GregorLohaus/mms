@@ -378,6 +378,7 @@ impl Layer {
             aspect: size[0] as f32 / size[1].max(1) as f32,
             transform: self.look.transform,
             grade: self.look.grade,
+            key: self.look.key,
             opacity: self.look.opacity,
         }
     }

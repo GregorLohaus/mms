@@ -314,6 +314,29 @@ pub mod eq {
     }
 }
 
+/// The Chroma Key: the screen's colour, how its matte is pulled and refined, how its spill is
+/// taken out of what stays, a crop for what lies outside the screen, and what is shown.
+pub mod key {
+    pub const RED: usize = 0;
+    pub const GREEN: usize = 1;
+    pub const BLUE: usize = 2;
+    pub const STRENGTH: usize = 3;
+    pub const BALANCE: usize = 4;
+    pub const CLIP_BLACK: usize = 5;
+    pub const CLIP_WHITE: usize = 6;
+    pub const SHRINK: usize = 7;
+    pub const SOFTEN: usize = 8;
+    pub const DESPILL: usize = 9;
+    pub const CROP_LEFT: usize = 10;
+    pub const CROP_RIGHT: usize = 11;
+    pub const CROP_TOP: usize = 12;
+    pub const CROP_BOTTOM: usize = 13;
+    pub const VIEW: usize = 14;
+    pub const VIEWS: [&str; 2] = ["Result", "Matte"];
+    /// A green screen's green.
+    pub const GREEN_SCREEN: [f32; 3] = [0.0, 177.0, 64.0];
+}
+
 pub mod multiband {
     pub const LOW_CROSS: usize = 0;
     pub const HIGH_CROSS: usize = 1;
@@ -421,12 +444,26 @@ impl Device {
         }
     }
 
+    /// Gives a Chroma Key its screen's colour.
+    pub fn set_key_color(&mut self, color: [u8; 3]) {
+        for (index, v) in [key::RED, key::GREEN, key::BLUE].into_iter().zip(color) {
+            if let Some(p) = self.params.get_mut(index) {
+                p.value = p.normalize(v as f32);
+            }
+        }
+    }
+
+    /// A Chroma Key's screen colour.
+    pub fn key_color(&self) -> [u8; 3] {
+        [key::RED, key::GREEN, key::BLUE].map(|i| self.params.get(i).map_or(0, |p| p.denormalize(p.value).round() as u8))
+    }
+
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Delay", "Reverb"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
 
@@ -533,6 +570,7 @@ impl Device {
                 DeviceKind::VideoFx,
                 vec![Param::new("Radius", 0.0, 100.0, 0.0, "px")],
             ),
+            "Chroma Key" => (DeviceKind::VideoFx, key_params()),
             _ => return None,
         };
         Some(Self {
@@ -595,6 +633,28 @@ fn eq_params() -> Vec<Param> {
     }
     params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
     params
+}
+
+fn key_params() -> Vec<Param> {
+    let [r, g, b] = key::GREEN_SCREEN;
+    vec![
+        Param::with_curve("Key Red", 0.0, 255.0, r, "", Curve::Steps),
+        Param::with_curve("Key Green", 0.0, 255.0, g, "", Curve::Steps),
+        Param::with_curve("Key Blue", 0.0, 255.0, b, "", Curve::Steps),
+        Param::new("Strength", 0.0, 200.0, 100.0, "%"),
+        Param::new("Balance", 0.0, 100.0, 50.0, "%"),
+        // A little of each to start, for the noise in real footage.
+        Param::new("Clip Black", 0.0, 100.0, 10.0, "%"),
+        Param::new("Clip White", 0.0, 100.0, 90.0, "%"),
+        Param::new("Shrink", -20.0, 20.0, 0.0, "px"),
+        Param::new("Soften", 0.0, 20.0, 0.0, "px"),
+        Param::new("Despill", 0.0, 100.0, 100.0, "%"),
+        Param::new("Crop Left", 0.0, 50.0, 0.0, "%"),
+        Param::new("Crop Right", 0.0, 50.0, 0.0, "%"),
+        Param::new("Crop Top", 0.0, 50.0, 0.0, "%"),
+        Param::new("Crop Bottom", 0.0, 50.0, 0.0, "%"),
+        Param::choice("View", &key::VIEWS, 0),
+    ]
 }
 
 fn multiband_params() -> Vec<Param> {

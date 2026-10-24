@@ -500,6 +500,10 @@ pub struct Session {
     pub mapping: Option<(Uid, usize)>,
     /// The modulator used last, whose amount Alt-dragging a parameter sets.
     pub modulator: Option<(Uid, usize)>,
+    /// The Chroma Key whose screen colour the next click in the preview picks.
+    pub key_pick: Option<Uid>,
+    /// A screen colour picked in the preview, for the app to give its Chroma Key.
+    pub picked_key: Option<(Uid, [u8; 3])>,
     pub render_cancel: bool,
     pub render_status: Option<(f32, String)>,
     pub export_requests: Vec<(Vec<Uid>, PathBuf)>,
@@ -637,6 +641,8 @@ impl Default for Session {
             synth_editors: Default::default(),
             mapping: None,
             modulator: None,
+            key_pick: None,
+            picked_key: None,
             render_cancel: false,
             render_status: None,
             export_requests: Vec::new(),

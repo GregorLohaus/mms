@@ -321,6 +321,17 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     param_menu(response, track, target, session);
 }
 
+/// A Chroma Key's screen colour, and the button that picks it from the preview.
+fn key_picker(ui: &mut Ui, device: &Device, session: &mut Session) {
+    let picking = session.key_pick == Some(device.id);
+    if widgets::segment(ui, picking, "Pick").on_hover_text("Click the screen in the Preview to key its colour").clicked() {
+        session.key_pick = if picking { None } else { Some(device.id) };
+    }
+    let [r, g, b] = device.key_color();
+    let (swatch, _) = ui.allocate_exact_size(vec2(18.0, 14.0), Sense::hover());
+    ui.painter().rect(swatch, 0.0, Color32::from_rgb(r, g, b), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+}
+
 /// Each OFX device has its own process; says when it is not loaded or has crashed.
 fn ofx_status(ui: &mut Ui, id: Uid) {
     match crate::ofx::status(id) {
@@ -765,6 +776,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 None => {
                                     ui.horizontal(|ui| {
                                         widgets::section_label(ui, kind.label());
+                                        if name == "Chroma Key" {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| key_picker(ui, &track.devices[index], session));
+                                        }
                                         if super::synth_editor::has_editor(&track.devices[index]) {
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 let open = session.synth_editors.contains(&id);

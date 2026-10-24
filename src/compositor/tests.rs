@@ -16,7 +16,7 @@ fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
 
 fn layer(image: Image) -> Layer {
     let aspect = image.size[0] as f32 / image.size[1] as f32;
-    Layer { image, blend: None, aspect, transform: Transform::default(), grade: Grade::default(), opacity: 1.0 }
+    Layer { image, blend: None, aspect, transform: Transform::default(), grade: Grade::default(), key: None, opacity: 1.0 }
 }
 
 fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
@@ -120,4 +120,143 @@ fn a_tilted_layer_renders_as_a_trapezoid() {
     let (first, last) = (*lit.first().unwrap(), *lit.last().unwrap());
     assert!(first > 30 && last < w - 30 && last - first < 70, "the turned layer is narrower than its 80px: {first}..{last}");
     assert!(column(first + 2).abs_diff(column(last - 2)) > 8, "one edge is nearer the camera and taller: {} vs {}", column(first + 2), column(last - 2));
+}
+
+/// A picture of `pixels` (rows of RGB) keyed with `key` over a red layer, read back.
+fn keyed(c: &mut Compositor, pixels: &[[u8; 3]], width: u32, key: Key) -> Vec<[u8; 3]> {
+    let height = pixels.len() as u32 / width;
+    let rgba: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let picture = Layer { key: Some(key), ..layer(Image { slot: 2, pixels: Arc::new(rgba), size: [width, height] }) };
+    let backdrop = layer(image(1, [255, 0, 0, 255], [width, height]));
+    let out = c.read(&scene([width, height], vec![backdrop, picture])).unwrap();
+    out.chunks(4).map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+/// Each colour as a patch of 5 by 5 pixels side by side, keyed over red; the middle of each patch.
+fn patches(c: &mut Compositor, colors: &[[u8; 3]], key: Key) -> Vec<[u8; 3]> {
+    let width = colors.len() as u32 * 5;
+    let pixels: Vec<[u8; 3]> = (0..width * 5).map(|i| colors[(i % width / 5) as usize]).collect();
+    let out = keyed(c, &pixels, width, key);
+    (0..colors.len()).map(|i| out[(2 * width + i as u32 * 5 + 2) as usize]).collect()
+}
+
+const GREEN: [u8; 3] = [0, 177, 64];
+const SKIN: [u8; 3] = [224, 172, 140];
+
+#[test]
+fn a_green_screen_goes_and_the_person_in_front_of_it_stays() {
+    let Some(mut c) = compositor() else { return };
+    let hair = [70, 50, 35];
+    let blond = [220, 200, 120];
+    let white = [240, 240, 240];
+    let pixels = [GREEN, SKIN, hair, blond, white, [20, 20, 20]];
+    let out = patches(&mut c, &pixels, Key::default());
+    assert_eq!(out[0], [255, 0, 0], "the screen shows what is behind it");
+    let matte = patches(&mut c, &pixels, Key { matte: true, ..Default::default() });
+    // Yellows lean a little from green as any despill leans them; the rest keep their colour.
+    for (i, (kept, room)) in [(SKIN, 3), (hair, 3), (blond, 8), (white, 3), ([20, 20, 20], 3)].into_iter().enumerate() {
+        let got = out[i + 1];
+        assert_eq!(matte[i + 1], [255, 255, 255], "{kept:?} stays whole");
+        assert!(got.iter().zip(kept).all(|(a, b)| a.abs_diff(b) <= room), "{kept:?} keeps its colour: {got:?}");
+    }
+}
+
+#[test]
+fn a_blue_screen_keys_as_well() {
+    let Some(mut c) = compositor() else { return };
+    let blue = [20, 70, 190];
+    let key = Key { color: blue.map(|v| v as f32 / 255.0), ..Default::default() };
+    let out = patches(&mut c, &[blue, SKIN, [30, 160, 60]], key);
+    assert_eq!(out[0], [255, 0, 0]);
+    assert!(out[1].iter().zip(SKIN).all(|(a, b)| a.abs_diff(b) <= 3), "{:?}", out[1]);
+    assert!(out[2][1] > 120, "a green shirt survives a blue screen: {:?}", out[2]);
+}
+
+#[test]
+fn edges_half_over_the_screen_are_half_see_through_without_its_green() {
+    let Some(mut c) = compositor() else { return };
+    let half: [u8; 3] = std::array::from_fn(|i| ((SKIN[i] as u16 + GREEN[i] as u16) / 2) as u8);
+    let out = keyed(&mut c, &[half], 1, Key::default())[0];
+    // Over red, a half see-through pixel shows red through it.
+    assert!(out[0] > 150 && out[0] < 250, "about half see-through: {out:?}");
+    assert!(out[1] < out[0], "with no green fringe left: {out:?}");
+}
+
+#[test]
+fn spill_on_the_person_is_taken_out_keeping_its_brightness() {
+    let Some(mut c) = compositor() else { return };
+    let spilled = [200, 205, 140];
+    let out = keyed(&mut c, &[spilled], 1, Key::default())[0];
+    assert!(out[1] < spilled[1] && out[1] <= out[0], "less green: {out:?}");
+    let luma = |p: [u8; 3]| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+    assert!((luma(out) - luma(spilled)).abs() < 4.0, "as bright as before: {out:?}");
+    let untouched = keyed(&mut c, &[spilled], 1, Key { despill: 0.0, ..Default::default() })[0];
+    assert!(untouched.iter().zip(spilled).all(|(a, b)| a.abs_diff(b) <= 2), "no despill leaves it be: {untouched:?}");
+}
+
+#[test]
+fn clip_black_cleans_up_a_shadowed_screen() {
+    let Some(mut c) = compositor() else { return };
+    let shadow = [0, 110, 40];
+    let out = keyed(&mut c, &[shadow], 1, Key::default())[0];
+    assert!(out[0] < 230 && out[1] < 10, "a shadow on the screen is only partly keyed at first, a dark veil without its green: {out:?}");
+    let out = keyed(&mut c, &[shadow], 1, Key { clip_black: 0.5, ..Default::default() })[0];
+    assert_eq!(out, [255, 0, 0], "clip black takes it all the way");
+    let out = keyed(&mut c, &[shadow], 1, Key { strength: 1.7, ..Default::default() })[0];
+    assert_eq!(out, [255, 0, 0], "and so does more strength");
+    // Over grey, what is left of the shadow must not turn the opposite of green.
+    let grey = layer(image(1, [128, 128, 128, 255], [1, 1]));
+    let picture = Layer { key: Some(Key::default()), ..layer(Image { slot: 2, pixels: Arc::new(vec![0, 110, 40, 255]), size: [1, 1] }) };
+    let out = c.read(&scene([1, 1], vec![grey, picture])).unwrap();
+    assert!(out[0] <= out[1] + 2 && out[2] <= out[1] + 2, "no pink fringe: {:?}", &out[..3]);
+}
+
+#[test]
+fn the_device_starts_as_the_key_does() {
+    let d = crate::model::Device::create("Chroma Key", crate::model::Uid(1)).unwrap();
+    let mut track = crate::model::Track::new(crate::model::Uid(2), "Key", eframe::egui::Color32::WHITE);
+    track.devices.push(d);
+    let key = look(&track, 0.0).key.unwrap();
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let want = Key::default();
+    assert!(key.color.iter().zip(want.color).all(|(a, b)| close(*a, b)) && close(key.strength, want.strength) && close(key.balance, want.balance));
+    assert!(close(key.clip_black, want.clip_black) && close(key.clip_white, want.clip_white) && close(key.despill, want.despill) && !key.matte);
+}
+
+#[test]
+fn the_matte_can_be_viewed_cropped_shrunk_and_grown() {
+    let Some(mut c) = compositor() else { return };
+    // A 1080-line picture, so pixels of Shrink are pixels here: the person 20 pixels wide in the middle.
+    let (w, h) = (60u32, 1080u32);
+    let pixels: Vec<[u8; 3]> = (0..w * h).map(|i| if (20..40).contains(&(i % w)) { SKIN } else { GREEN }).collect();
+    let row = |out: &[[u8; 3]]| (0..w as usize).map(|x| out[540 * w as usize + x]).collect::<Vec<_>>();
+    let kept = |out: &[[u8; 3]]| row(out).iter().filter(|p| p[1] > 100).count();
+    let solid = |out: &[[u8; 3]]| row(out).iter().filter(|p| p[1] > 200).count();
+    let matte = keyed(&mut c, &pixels, w, Key { matte: true, ..Default::default() });
+    assert_eq!(row(&matte)[30], [255, 255, 255], "white where the picture stays");
+    assert_eq!(row(&matte)[5], [0, 0, 0], "black where it goes");
+    assert_eq!(kept(&keyed(&mut c, &pixels, w, Key::default())), 20);
+    assert_eq!(kept(&keyed(&mut c, &pixels, w, Key { shrink: 3.0, ..Default::default() })), 14, "shrinking chokes each side");
+    assert_eq!(solid(&keyed(&mut c, &pixels, w, Key { shrink: -3.0, matte: true, ..Default::default() })), 26, "growing spreads it");
+    let cropped = keyed(&mut c, &pixels, w, Key { crop: [0.5, 0.0, 0.0, 0.0], ..Default::default() });
+    assert_eq!(kept(&cropped), 10, "the crop takes the left half away");
+    let soft = keyed(&mut c, &pixels, w, Key { soften: 2.0, matte: true, ..Default::default() });
+    let edge = row(&soft)[20][0];
+    assert!(edge > 30 && edge < 230, "softening blurs the edge: {edge}");
+}
+
+#[test]
+fn a_noisy_screen_keys_clean_as_it_starts() {
+    let Some(mut c) = compositor() else { return };
+    // Camera noise: each channel of each pixel up to 14 off the screen's colour.
+    let mut seed = 7u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as i32 % 29 - 14
+    };
+    let (w, h) = (32u32, 32u32);
+    let pixels: Vec<[u8; 3]> = (0..w * h).map(|_| GREEN.map(|v| (v as i32 + noise()).clamp(0, 255) as u8)).collect();
+    let out = keyed(&mut c, &pixels, w, Key::default());
+    let left = out.iter().filter(|p| **p != [255, 0, 0]).count();
+    assert_eq!(left, 0, "{left} pixels of the screen stay");
 }

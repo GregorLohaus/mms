@@ -102,7 +102,7 @@ print(command("state"))
 | `<take>` / `<marker>` | ID printed by `takes` / `markers`, local to that clip's data. |
 | `<beat>` | Floating-point musical beats, starting at zero. At 4/4, beats `0`, `4`, `8` are bar starts. |
 | MIDI note `start` / comp range | Beats in the MIDI clip's content coordinates, including any clip offset; not absolute arrangement positions. |
-| Warp marker `beat` / `source` | Content beat position / source-media time in seconds. |
+| Warp marker `beat` / `source` | Content beat position / source-media time in seconds; for an animation clip, the beat of its drawing. |
 | `<x>`, `<y>` | egui logical coordinates in the app viewport, not global desktop coordinates. Screenshot pixels may differ when display scaling is not 1. |
 
 `select`, `select-clips`, `select-time`, and `open-clip` affect different selection fields. Selecting clips does not open their editor or clear a time selection. A remaining time selection takes priority for `split`. Inspect the UI when switching between selection-based operations; there is no dedicated `clear-time-selection` command.
@@ -305,8 +305,10 @@ All commands in this table use audio/video clips, except `picture` and `flow`, w
 | `beatgrid <clip>` | Requests/reads beat detection. Returns estimated BPM, steady flag, beat count, downbeat index and the first up to 16 source beat times in seconds. Can report `still analysing` or `no steady tempo found`. |
 | `warp-grid <clip>` | Uses detected beats to replace warp markers with a musical beat grid aligned to the detected downbeat. Enables Stretch if mode was Off and adjusts clip length for the mapped source duration. Returns detected BPM, not a project tempo change. May report `still analysing`, `no steady tempo found`, or `still decoding`. |
 | `quantize <clip> [strength]` | Quantizes detected audio transients to the current snap grid by replacing interior warp markers. Defaults to strength 1 if missing/unparsable; strength is clamped to 0–1 by the model. Snap Off falls back to 0.25 beats. Enables Stretch if mode was Off. Returns `<n> markers` (interior markers placed). **Not a MIDI-note quantizer.** |
-| `markers <clip>` | Returns `mode=... picture=... warped=...`, followed by marker ID, content beat and source seconds. |
+| `markers <clip>` | Returns `mode=... picture=... warped=...` (an animation clip: `warped=...`), followed by marker ID, content beat and source seconds (an animation clip: drawing beats). |
+| `marker-add <clip> <beat>` | Adds a marker at a content beat, holding the source moment there; warps the clip first (endpoint markers over offset + length) when it isn't. Works on audio, video and animation clips. Returns the marker ID. |
 | `marker-move <clip> <marker> <beat>` | Moves the marker's beat, preserving its source time; clamps between neighboring markers with a 0.001-beat margin. An unknown marker ID silently does nothing. |
+| `marker-remove <clip> <marker>` | Removes a marker; refuses when only the two a warp needs are left. |
 | `picture <clip> hold\|blend\|flow` | Sets the video clip's picture mode. |
 | `flow <clip>` | Starts/polls a cached optical-flow render for the source video. Payload is `ready <path>`, `rendering <percent>%`, or `failed <reason>`. A `failed` payload still follows `ok`. Does not itself change picture mode. |
 
@@ -419,7 +421,7 @@ The current dispatcher has no direct command for:
 - Renaming, removing or reordering tracks; setting track/master volume, pan, mute, solo or arm.
 - Creating or editing automation lanes/points, enabling/disabling/reordering devices, or addressing master-track devices.
 - Changing time signature, audio host/device/sample rate, or auto-warp settings.
-- Adding/deleting individual warp markers, clearing only the time selection, or querying all UI geometry/selection fields.
+- Clearing only the time selection, or querying all UI geometry/selection fields.
 - Text input, clipboard payloads, mouse-wheel scrolling, or operating-system mouse/keyboard events.
 - Full-arrangement audio mixdown, rendering a MIDI instrument to audio, or exporting a processed effect chain.
 - Scheduling commands at musical timestamps, transactions, structured JSON replies, or push notifications.

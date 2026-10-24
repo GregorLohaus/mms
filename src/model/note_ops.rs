@@ -490,34 +490,45 @@ mod tests {
     fn splitting_a_note_shares_out_its_curves() {
         use crate::model::{ExpressionKind, curve_at};
         let mut note = Note::new(60, 0.0, 4.0, 0.8);
-        note.pressure = vec![(0.0, 0.0), (1.0, 1.0)];
-        note.timbre = vec![(0.0, 0.5), (0.25, 0.5), (1.0, 0.9)];
+        note.pressure = ExpressionKind::Pressure.curve(&[(0.0, 0.0), (1.0, 1.0)]);
+        note.timbre = ExpressionKind::Timbre.curve(&[(0.0, 0.5), (0.25, 0.5), (1.0, 0.9)]);
         let (left, right) = note.split_at(1.0);
         assert_eq!((left.length, right.start, right.length), (1.0, 1.0, 3.0));
-        assert_eq!(curve_at(&left.pressure, 1.0, 0.0), 0.25, "the left half ends where the cut was");
-        assert_eq!(curve_at(&right.pressure, 0.0, 0.0), 0.25, "and the right half starts there");
+        let pressure = ExpressionKind::Pressure;
+        assert_eq!(curve_at(&left.pressure, 1.0, pressure), 0.25, "the left half ends where the cut was");
+        assert_eq!(curve_at(&right.pressure, 0.0, pressure), 0.25, "and the right half starts there");
         assert!(left.timbre.is_empty(), "a half that stays at rest has no curve");
-        assert!((curve_at(&right.timbre, 1.0, ExpressionKind::Timbre.rest()) - 0.9).abs() < 1e-6);
+        assert!((curve_at(&right.timbre, 1.0, ExpressionKind::Timbre) - 0.9).abs() < 1e-6);
     }
 
     #[test]
     fn simplifying_keeps_the_shape() {
-        let mut curve = vec![(0.0, 0.0), (0.25, 0.25), (0.5, 0.5), (0.75, 0.2), (1.0, 0.2)];
-        crate::model::simplify_curve(&mut curve, 0.01);
-        assert_eq!(curve, vec![(0.0, 0.0), (0.5, 0.5), (0.75, 0.2), (1.0, 0.2)]);
-        let mut flat = vec![(0.0, 0.3), (0.5, 0.3), (1.0, 0.3)];
-        crate::model::simplify_curve(&mut flat, 0.01);
-        assert_eq!(flat, vec![(0.0, 0.3)], "a level is one point");
+        use crate::model::{AutomationShape, ExpressionKind, simplify_curve};
+        let kind = ExpressionKind::Pressure;
+        let mut curve = kind.curve(&[(0.0, 0.0), (0.25, 0.25), (0.5, 0.5), (0.75, 0.2), (1.0, 0.2)]);
+        simplify_curve(&mut curve, kind);
+        assert_eq!(kind.pairs(&curve), vec![(0.0, 0.0), (0.5, 0.5), (0.75, 0.2), (1.0, 0.2)]);
+        let mut flat = kind.curve(&[(0.0, 0.3), (0.5, 0.3), (1.0, 0.3)]);
+        simplify_curve(&mut flat, kind);
+        assert_eq!(kind.pairs(&flat), vec![(0.0, 0.3)], "a level is one point");
+        let mut shaped = kind.curve(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]);
+        shaped[1].shape = AutomationShape::Sine;
+        simplify_curve(&mut shaped, kind);
+        assert_eq!(shaped.len(), 3, "a shaped segment keeps its points");
+        let mut resting = kind.curve(&[(0.0, 0.0), (1.0, 0.0)]);
+        simplify_curve(&mut resting, kind);
+        assert!(resting.is_empty(), "a curve at rest throughout is none");
     }
 
     #[test]
     fn slides_reach_the_next_note_and_toggle_off() {
         let mut n = notes(&[(60, 0.0, 1.0), (67, 1.0, 1.0), (64, 2.0, 1.0)]);
         slide_to_next(&mut n, &BTreeSet::new());
-        let slides: Vec<_> = n.iter().map(|x| x.slide.last().map(|p| p.1)).collect();
+        let pitch = crate::model::ExpressionKind::Pitch;
+        let slides: Vec<_> = n.iter().map(|x| pitch.pairs(&x.slide).last().map(|p| p.1)).collect();
         assert_eq!(slides, vec![Some(7.0), Some(-3.0), None], "the last note has nothing to slide into");
-        assert_eq!(crate::model::curve_at(&n[0].slide, 0.25, 0.0), 0.0);
-        assert_eq!(crate::model::curve_at(&n[0].slide, 0.75, 0.0), 3.5);
+        assert_eq!(n[0].expression(pitch, 0.25), 0.0);
+        assert!((n[0].expression(pitch, 0.75) - 3.5).abs() < 1e-4);
         slide_to_next(&mut n, &BTreeSet::from([2, 3]));
         assert!(!n[1].slide.is_empty(), "one chosen note without a slide means add, not remove");
         slide_to_next(&mut n, &BTreeSet::from([2]));
@@ -529,9 +540,10 @@ mod tests {
         let mut n = notes(&[(60, 0.0, 2.0)]);
         n[0].set_slide(0.5, 4.0);
         crate::model::split_note(&mut n, 0, 1.5).unwrap();
-        assert_eq!(n[0].slide, vec![(0.5 / 0.75, 0.0), (1.0, 2.0)]);
-        assert_eq!(n[1].slide.first(), Some(&(0.0, 2.0)));
-        assert_eq!(crate::model::curve_at(&n[1].slide, 1.0, 0.0), 4.0);
+        let pitch = crate::model::ExpressionKind::Pitch;
+        assert_eq!(pitch.pairs(&n[0].slide), vec![(0.6667, 0.0), (1.0, 2.0)]);
+        assert_eq!(pitch.pairs(&n[1].slide).first(), Some(&(0.0, 2.0)));
+        assert!((n[1].expression(pitch, 1.0) - 4.0).abs() < 1e-4);
     }
 
     #[test]

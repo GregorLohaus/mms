@@ -48,7 +48,7 @@ layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|
 clips
 notes <clip>
 notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
-note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value>...  | note-lane [velocity|pitch|pressure|timbre]
+note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pitch|pressure|timbre]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | show-slides on|off
 note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap <value>] | show-layers on|off
 select-clips <clip>...
@@ -801,7 +801,7 @@ impl App {
                     let sel = if self.session.selection.notes.contains(&n.id) { "*" } else { " " };
                     let _ = write!(out, "{sel}{} pitch={} start={} length={} velocity={:.2}", n.id, n.pitch, n.start, n.length, n.velocity);
                     for kind in crate::model::ExpressionKind::ALL.into_iter().filter(|k| !n.curve(*k).is_empty()) {
-                        let _ = write!(out, " {}={}", kind.key(), crate::model::curve_text(n.curve(kind)).replace(' ', ","));
+                        let _ = write!(out, " {}={}", kind.key(), crate::model::curve_text(n.curve(kind), kind).replace(' ', ","));
                     }
                     out.push('\n');
                 }
@@ -820,7 +820,7 @@ impl App {
                     None => return Err("expected off | <knee> <semitones> | <fraction:semitones>...".into()),
                 }
                 self.session.action_label = Some("Slide Note".into());
-                ok(crate::model::curve_text(&n.slide))
+                ok(crate::model::curve_text(&n.slide, crate::model::ExpressionKind::Pitch))
             }
             "note-expression" => {
                 use crate::model::ExpressionKind;
@@ -832,11 +832,11 @@ impl App {
                 let n = m.notes.iter_mut().find(|n| n.id == note).ok_or("no such note")?;
                 match args.get(4).map(String::as_str) {
                     Some("off") => n.curve_mut(kind).clear(),
-                    Some(_) => *n.curve_mut(kind) = crate::model::parse_curve(&args[4..].join(" "), kind).ok_or("expected fraction:value pairs")?,
-                    None => return Err("expected off | <fraction:value>...".into()),
+                    Some(_) => *n.curve_mut(kind) = crate::model::parse_curve(&args[4..].join(" "), kind).ok_or("expected fraction:value[:shape] pairs")?,
+                    None => return Err("expected off | <fraction:value[:shape]>...".into()),
                 }
                 self.session.action_label = Some(format!("Edit {}", kind.label()));
-                ok(crate::model::curve_text(n.curve(kind)))
+                ok(crate::model::curve_text(n.curve(kind), kind))
             }
             "note-lane" => {
                 use crate::session::NoteLane;

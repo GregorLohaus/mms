@@ -53,14 +53,18 @@ const MAX_HEARD: usize = 512;
 /// What one kind of expression did while a note was held: (beat, value).
 type Heard = [Vec<(f64, f32)>; 3];
 
-/// Turns expression heard during a note into its curve, as fractions of the note's length. A note
-/// held without it moving from rest gets none.
+/// Turns expression heard during a note into its curve, as fractions of the note's length, with
+/// only the points it needs to keep its shape, so it stays easy to edit. A note held without it
+/// moving from rest gets none.
 fn curve_from(heard: &[(f64, f32)], start: f64, end: f64, kind: ExpressionKind) -> Curve {
     if heard.iter().all(|h| (h.1 - kind.rest()).abs() < kind.step()) {
         return Vec::new();
     }
     let span = (end - start).max(1e-9);
-    heard.iter().map(|(beat, v)| (((beat - start) / span).clamp(0.0, 1.0) as f32, *v)).collect()
+    let pairs: Vec<(f32, f32)> = heard.iter().map(|(beat, v)| (((beat - start) / span).clamp(0.0, 1.0) as f32, *v)).collect();
+    let mut curve = kind.curve(&pairs);
+    crate::model::simplify_curve(&mut curve, kind);
+    curve
 }
 
 pub struct Recorder {
@@ -520,7 +524,7 @@ mod tests {
         rec.finish(&mut project, 7.0, None);
         let m = midi(&project, id);
         let slid = m.notes.iter().find(|n| n.pitch == 60).unwrap();
-        assert_eq!(slid.slide, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 2.0)]);
+        assert_eq!(ExpressionKind::Pitch.pairs(&slid.slide), vec![(0.0, 0.0), (1.0, 2.0)], "a steady bend needs only its ends");
         assert!(m.notes.iter().find(|n| n.pitch == 64).unwrap().slide.is_empty(), "a held note that barely bends gets no slide");
     }
 
@@ -541,7 +545,7 @@ mod tests {
         let id = rec.clip;
         rec.finish(&mut project, 7.0, None);
         let note = midi(&project, id).notes.iter().find(|n| n.pitch == 60).unwrap().clone();
-        assert_eq!(note.pressure, vec![(0.0, 0.0), (0.5, 1.0)]);
+        assert_eq!(ExpressionKind::Pressure.pairs(&note.pressure), vec![(0.0, 0.0), (0.5, 1.0)]);
         assert!(note.timbre.is_empty(), "timbre that stays at its centre is no curve");
         assert!(note.slide.is_empty());
     }

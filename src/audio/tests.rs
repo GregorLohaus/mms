@@ -885,7 +885,7 @@ fn slides_bend_the_note_they_belong_to() {
     let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 8.0);
     if let crate::model::ClipContent::Midi(m) = &mut clip.content {
         let mut note = crate::model::Note::new(48, 0.0, 4.0, 0.9);
-        note.slide = vec![(0.5, 0.0), (0.5, 12.0)];
+        note.slide = crate::model::ExpressionKind::Pitch.curve(&[(0.5, 0.0), (0.5, 12.0)]);
         m.add(note);
     }
     project.track_mut(keys).unwrap().clips.push(clip);

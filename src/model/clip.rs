@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui::Color32;
 
 use super::Uid;
+use super::automation::{AutomationPoint, AutomationShape, sort as automation_sort, value_at as automation_value};
+use super::device::Param;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ClipKind {
@@ -57,7 +59,10 @@ impl ClipKind {
 
 /// Points of (fraction of a note's length, value), joined by straight lines; the value holds
 /// before the first point and after the last. Empty for none, when the kind's rest value holds.
-pub type Curve = Vec<(f32, f32)>;
+/// A note's expression through it: automation points, their beats fractions of the note (0 at its
+/// start, 1 at its end) and their values 0 to 1 over the expression's range (see `ExpressionKind`),
+/// shaped between them as automation is.
+pub type Curve = Vec<AutomationPoint>;
 
 /// What a note can change while it sounds, each carried per note as MPE does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -120,6 +125,38 @@ impl ExpressionKind {
             ExpressionKind::Pitch | ExpressionKind::Pressure => 0.0,
         }
     }
+
+    /// A value of it as a curve keeps it: 0 to 1 over its range.
+    pub fn normalize(self, value: f32) -> f32 {
+        let (lo, hi) = self.range();
+        ((value - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    /// The value a curve's `normalized` one stands for.
+    pub fn value(self, normalized: f32) -> f32 {
+        let (lo, hi) = self.range();
+        lo + normalized.clamp(0.0, 1.0) * (hi - lo)
+    }
+
+    /// It as a parameter, for the editor's lane: shown and stepped in its own units.
+    pub fn param(self) -> Param {
+        match self {
+            ExpressionKind::Pitch => Param::new("Pitch", -48.0, 48.0, 0.0, "st"),
+            ExpressionKind::Pressure => Param::new("Pressure", 0.0, 100.0, 0.0, "%"),
+            ExpressionKind::Timbre => Param::new("Timbre", 0.0, 100.0, 50.0, "%"),
+        }
+    }
+
+    /// A curve straight through `pairs` of (fraction of the note, value).
+    pub fn curve(self, pairs: &[(f32, f32)]) -> Curve {
+        pairs.iter().map(|&(at, v)| AutomationPoint::new(at as f64, self.normalize(v))).collect()
+    }
+
+    /// A curve's points as (fraction of the note, value), rounded to a ten-thousandth.
+    pub fn pairs(self, curve: &[AutomationPoint]) -> Vec<(f32, f32)> {
+        let round = |v: f32| (v * 1e4).round() / 1e4;
+        curve.iter().map(|p| (round(p.beat as f32), round(self.value(p.value)))).collect()
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -177,7 +214,12 @@ impl Note {
     /// The simple two-point slide the note editor draws: hold, then glide from `knee` (a fraction of
     /// the note) to `semitones` at its end.
     pub fn set_slide(&mut self, knee: f32, semitones: f32) {
-        self.slide = vec![(knee.clamp(0.0, 0.98), 0.0), (1.0, semitones)];
+        self.slide = ExpressionKind::Pitch.curve(&[(knee.clamp(0.0, 0.98), 0.0), (1.0, semitones)]);
+    }
+
+    /// Its `kind` of expression at `at`, a fraction of its length.
+    pub fn expression(&self, kind: ExpressionKind, at: f32) -> f32 {
+        curve_at(self.curve(kind), at, kind)
     }
 
     /// The note cut at `beat` into the part before and the part after, each with its share of the
@@ -189,7 +231,7 @@ impl Note {
         right.start = beat;
         right.length = self.end() - beat;
         for kind in ExpressionKind::ALL {
-            let (a, b) = split_curve(self.curve(kind), at, kind.rest());
+            let (a, b) = split_curve(self.curve(kind), at, kind);
             *left.curve_mut(kind) = a;
             *right.curve_mut(kind) = b;
         }
@@ -197,66 +239,85 @@ impl Note {
     }
 }
 
-/// A curve's value at `at`, a fraction of the note's length; `rest` when it has no points.
-pub fn curve_at(curve: &[(f32, f32)], at: f32, rest: f32) -> f32 {
-    let Some(first) = curve.first() else { return rest };
-    if at <= first.0 {
-        return first.1;
-    }
-    for w in curve.windows(2) {
-        let ((a, va), (b, vb)) = (w[0], w[1]);
-        if at <= b {
-            return if b - a < 1e-6 { vb } else { va + (vb - va) * (at - a) / (b - a) };
-        }
-    }
-    curve.last().map_or(rest, |p| p.1)
+/// A curve's value at `at`, a fraction of the note's length; at rest when it has no points.
+pub fn curve_at(curve: &[AutomationPoint], at: f32, kind: ExpressionKind) -> f32 {
+    automation_value(curve, at as f64).map_or(kind.rest(), |v| kind.value(v))
 }
 
 /// Cuts a curve at `at` (a fraction of the note) into the curves of the two halves; a half that
-/// stays at `rest` throughout has none.
-pub fn split_curve(curve: &[(f32, f32)], at: f32, rest: f32) -> (Curve, Curve) {
+/// stays at rest throughout has none.
+pub fn split_curve(curve: &[AutomationPoint], at: f32, kind: ExpressionKind) -> (Curve, Curve) {
     if curve.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let mid = curve_at(curve, at, rest);
-    let mut left: Curve = curve.iter().filter(|p| p.0 < at).map(|(a, v)| (a / at, *v)).collect();
-    left.push((1.0, mid));
-    let mut right = vec![(0.0, mid)];
-    right.extend(curve.iter().filter(|p| p.0 > at).map(|(a, v)| ((a - at) / (1.0 - at), *v)));
-    let flat = |c: &[(f32, f32)]| c.iter().all(|p| (p.1 - rest).abs() < 1e-4);
+    let at = at as f64;
+    let mid = automation_value(curve, at).unwrap_or(kind.normalize(kind.rest()));
+    let mut left: Curve = curve.iter().filter(|p| p.beat < at).map(|p| AutomationPoint { beat: p.beat / at, ..*p }).collect();
+    left.push(AutomationPoint::new(1.0, mid));
+    let mut right = vec![AutomationPoint::new(0.0, mid)];
+    right.extend(curve.iter().filter(|p| p.beat > at).map(|p| AutomationPoint { beat: (p.beat - at) / (1.0 - at), ..*p }));
+    let rest = kind.normalize(kind.rest());
+    let flat = |c: &[AutomationPoint]| c.iter().all(|p| (p.value - rest).abs() < 1e-4);
     (if flat(&left) { Vec::new() } else { left }, if flat(&right) { Vec::new() } else { right })
 }
 
-/// Drops the points a straight line through their neighbours already gives to within `tolerance`.
-pub fn simplify_curve(curve: &mut Curve, tolerance: f32) {
+/// Drops the points a straight line through their neighbours already gives to within the smallest
+/// change worth keeping, where the line to them and on from them is straight; a curve that never
+/// leaves rest goes altogether.
+pub fn simplify_curve(curve: &mut Curve, kind: ExpressionKind) {
+    let tolerance = kind.step() / (kind.range().1 - kind.range().0);
+    let straight = |p: &AutomationPoint| p.shape == AutomationShape::Curve && p.tension == 0.0;
     let mut i = 1;
     while i + 1 < curve.len() {
         let (a, p, b) = (curve[i - 1], curve[i], curve[i + 1]);
-        let line = if b.0 - a.0 < 1e-6 { a.1 } else { a.1 + (b.1 - a.1) * (p.0 - a.0) / (b.0 - a.0) };
-        if (line - p.1).abs() <= tolerance {
+        let line = if b.beat - a.beat < 1e-6 { a.value } else { a.value + (b.value - a.value) * ((p.beat - a.beat) / (b.beat - a.beat)) as f32 };
+        if straight(&p) && straight(&b) && (line - p.value).abs() <= tolerance {
             curve.remove(i);
         } else {
             i += 1;
         }
     }
-    if curve.len() == 2 && (curve[0].1 - curve[1].1).abs() <= tolerance {
+    if curve.len() == 2 && straight(&curve[1]) && (curve[0].value - curve[1].value).abs() <= tolerance {
         curve.truncate(1);
+    }
+    let rest = kind.normalize(kind.rest());
+    if curve.iter().all(|p| (p.value - rest).abs() <= tolerance) {
+        curve.clear();
     }
 }
 
-/// Writes a curve as "fraction:value" pairs separated by spaces.
-pub fn curve_text(curve: &[(f32, f32)]) -> String {
-    curve.iter().map(|(a, v)| format!("{}:{}", a, v)).collect::<Vec<_>>().join(" ")
+/// Writes a curve as "fraction:value" pairs separated by spaces, in the expression's own units, a
+/// point shaped otherwise than straight with its shape after (":sine").
+pub fn curve_text(curve: &[AutomationPoint], kind: ExpressionKind) -> String {
+    let pairs = kind.pairs(curve);
+    curve
+        .iter()
+        .zip(pairs)
+        .map(|(p, (a, v))| match p.shape {
+            AutomationShape::Curve => format!("{a}:{v}"),
+            shape => format!("{a}:{v}:{}", shape.key()),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn parse_curve(text: &str, kind: ExpressionKind) -> Option<Curve> {
     let (lo, hi) = kind.range();
-    text.split_whitespace()
-        .map(|pair| {
-            let (a, v) = pair.split_once(':')?;
-            Some((a.parse::<f32>().ok()?.clamp(0.0, 1.0), v.parse::<f32>().ok()?.clamp(lo, hi)))
+    let mut curve: Curve = text
+        .split_whitespace()
+        .map(|word| {
+            let mut parts = word.split(':');
+            let at = parts.next()?.parse::<f64>().ok()?.clamp(0.0, 1.0);
+            let value = parts.next()?.parse::<f32>().ok()?.clamp(lo, hi);
+            let shape = match parts.next() {
+                Some(key) => AutomationShape::from_key(key)?,
+                None => AutomationShape::Curve,
+            };
+            Some(AutomationPoint { shape, ..AutomationPoint::new(at, kind.normalize(value)) })
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    automation_sort(&mut curve);
+    Some(curve)
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -190,7 +190,7 @@ pub struct ExpressionSnapshot {
 impl ExpressionSnapshot {
     pub fn value(&self, beat: f64) -> f32 {
         let at = ((beat - self.start) / (self.end - self.start).max(1e-9)) as f32;
-        crate::model::curve_at(&self.points, at, self.kind.rest())
+        crate::model::curve_at(&self.points, at, self.kind)
     }
 }
 

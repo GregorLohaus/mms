@@ -762,7 +762,11 @@ impl ClipEditor {
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
         match session.note_lane {
             NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of),
-            NoteLane::Expression(kind) => self.roll.expression_lane(ui, velocity, &mut combined, kind, &color_of),
+            NoteLane::Expression(kind) => {
+                if let Some(done) = self.roll.expression_lane(ui, velocity, &mut combined, kind, session.snap, &color_of) {
+                    session.action_label = Some(done);
+                }
+            }
         }
         let vcorner = Rect::from_min_max(pos2(area.left(), velocity.top()), pos2(velocity.left(), area.bottom()));
         lane_picker(ui, vcorner, &mut session.note_lane);

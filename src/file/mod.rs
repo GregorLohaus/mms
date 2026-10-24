@@ -258,12 +258,9 @@ fn read_warp(el: &Element) -> Result<Vec<crate::model::WarpMarker>, String> {
 }
 
 fn note_element(n: &Note) -> Element {
-    let mut el = Element::new("note").attr("id", n.id).attr("pitch", n.pitch).attr("start", n.start).attr("length", n.length).attr("velocity", n.velocity);
-    for kind in crate::model::ExpressionKind::ALL {
-        let curve = n.curve(kind);
-        el = el.attr_opt(kind.key(), (!curve.is_empty()).then(|| crate::model::curve_text(curve)));
-    }
-    el
+    let el = Element::new("note").attr("id", n.id).attr("pitch", n.pitch).attr("start", n.start).attr("length", n.length).attr("velocity", n.velocity);
+    // Each expression's points, as automation's are.
+    el.children(crate::model::ExpressionKind::ALL.into_iter().filter(|k| !n.curve(*k).is_empty()).map(|k| Element::new(k.key()).children(n.curve(k).iter().map(point_element))))
 }
 
 fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
@@ -275,8 +272,9 @@ fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
             None => crate::model::fresh_note_id(&notes),
         };
         for kind in crate::model::ExpressionKind::ALL {
-            if let Some(text) = n.get(kind.key()) {
-                *note.curve_mut(kind) = crate::model::parse_curve(text, kind).ok_or_else(|| format!("Bad note {} {text}", kind.key()))?;
+            if let Some(curve) = n.find(kind.key()) {
+                *note.curve_mut(kind) = curve.all("point").map(read_point).collect::<Result<_, _>>()?;
+                crate::model::sort_points(note.curve_mut(kind));
             }
         }
         notes.push(note);
@@ -1023,9 +1021,10 @@ mod tests {
             crate::model::Take { id: 2, notes: vec![Note::new(62, 0.5, 0.5, 0.9), Note::new(64, 2.0, 1.0, 0.4)] },
         ];
         midi.notes[0].set_slide(0.25, 7.0);
-        midi.notes[1].slide = vec![(0.0, -0.5), (0.5, 1.25), (1.0, 0.0)];
-        midi.notes[1].pressure = vec![(0.0, 0.25), (1.0, 0.75)];
-        midi.notes[2].timbre = vec![(0.5, 0.875)];
+        midi.notes[1].slide = crate::model::ExpressionKind::Pitch.curve(&[(0.0, -0.5), (0.5, 1.25), (1.0, 0.0)]);
+        midi.notes[1].slide[2].shape = AutomationShape::Sine;
+        midi.notes[1].pressure = crate::model::ExpressionKind::Pressure.curve(&[(0.0, 0.25), (1.0, 0.75)]);
+        midi.notes[2].timbre = crate::model::ExpressionKind::Timbre.curve(&[(0.5, 0.875)]);
         midi.comp = vec![
             crate::model::CompSegment { start: 0.0, end: 2.0, take: 1 },
             crate::model::CompSegment { start: 2.0, end: 4.0, take: 2 },

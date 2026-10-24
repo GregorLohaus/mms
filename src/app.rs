@@ -15,9 +15,9 @@ use crate::keymap::{Action, Scope};
 use crate::model::Project;
 use crate::plugin::PluginEvent;
 use crate::plugin::scan::Scanner;
-use crate::session::{FileAction, Session, TransportCommand};
+use crate::session::{FileAction, Focus, Session, TransportCommand};
 use crate::ui::arranger::Arranger;
-use crate::ui::detail::Detail;
+use crate::ui::editor::Editor;
 use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport, widgets};
 
 pub struct App {
@@ -27,7 +27,7 @@ pub struct App {
     session: Session,
     history: History,
     arranger: Arranger,
-    detail: Detail,
+    editor: Editor,
     audio: AudioEngine,
     midi: crate::midi_input::MidiInputs,
     recorder: Option<(crate::recorder::Recorder, crate::session::Selection)>,
@@ -90,7 +90,7 @@ impl App {
             project,
             session: Session { layouts: crate::ui::layout::Layouts::load(), tabbed_panels: crate::ui::layout::TabbedPanel::load(), ..Session::default() },
             arranger: Arranger::default(),
-            detail: Detail::default(),
+            editor: Editor::default(),
             audio,
             midi,
             recorder: None,
@@ -983,7 +983,7 @@ impl eframe::App for App {
             session,
             history,
             arranger,
-            detail,
+            editor,
             audio,
             video,
             browser,
@@ -1032,7 +1032,7 @@ impl eframe::App for App {
             session: &mut *session,
             history: &*history,
             arranger: &mut *arranger,
-            detail: &mut *detail,
+            editor: &mut *editor,
             audio: &mut *audio,
             video: &mut *video,
             browser: &mut *browser,
@@ -1206,7 +1206,7 @@ struct Panels<'a> {
     session: &'a mut Session,
     history: &'a crate::history::History,
     arranger: &'a mut crate::ui::arranger::Arranger,
-    detail: &'a mut crate::ui::detail::Detail,
+    editor: &'a mut Editor,
     audio: &'a mut crate::audio::AudioEngine,
     video: &'a mut crate::media_cache::MediaCache,
     browser: &'a mut crate::ui::browser::Browser,
@@ -1220,8 +1220,8 @@ struct Panels<'a> {
 const TAB_BAR_H: f32 = 26.0;
 
 impl Panels<'_> {
-    /// Draws a panel: its view, or for a tabbed panel the open tab under a row of tabs. Detail
-    /// views put what they are editing in that row too.
+    /// Draws a panel: its view, or for a tabbed panel the open tab under a row of tabs. Views
+    /// that edit the selection put what they are editing in that row too.
     fn draw(&mut self, ui: &mut egui::Ui, rect: egui::Rect, panel: &crate::ui::layout::Panel) {
         use crate::ui::layout::{Panel, View};
         let (view, tabs) = match panel {
@@ -1240,10 +1240,10 @@ impl Panels<'_> {
                 self.session.recent_tabbed = Some(name.clone());
             }
         }
-        let header = tabs.len() > 1 || view.is_detail();
+        let header = tabs.len() > 1 || view.edits_selection();
         let mut area = rect;
         if header {
-            // A bar across the top: the tabs as full-height buttons, then what a detail view edits.
+            // A bar across the top: the tabs as full-height buttons, then what the view edits.
             let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TAB_BAR_H));
             ui.painter().rect_filled(bar, 0.0, theme::panel_dark());
             let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1260,16 +1260,20 @@ impl Panels<'_> {
                     }
                 });
             }
-            if view.is_detail() {
+            if view.edits_selection() {
                 row.add_space(10.0);
-                self.detail.header(&mut row, view, self.project, self.session);
+                if view == View::Editor {
+                    self.editor.header(&mut row, self.project, self.session);
+                } else if let Some(track) = self.session.selection.track.and_then(|id| self.project.track(id)) {
+                    row.add(egui::Label::new(RichText::new(&track.name).color(theme::text())).truncate());
+                }
             }
             ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::separator()));
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + 2.0), rect.max);
         }
         let margin = match view {
             View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Preview => Margin::ZERO,
-            v if v.is_detail() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
+            v if v.edits_selection() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
             _ => Margin::same(10),
         };
         if let Some(there) = self.homes.get(&view).filter(|home| **home != key) {
@@ -1280,25 +1284,38 @@ impl Panels<'_> {
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(margin.left as f32, margin.top as f32), area.max - egui::vec2(margin.right as f32, margin.bottom as f32));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(view));
         let ui = &mut ui;
+        // Clicking the views that edit the selection takes the keyboard from the arranger.
+        if view.edits_selection() && ui.rect_contains_pointer(inner) && ui.input(|i| i.pointer.any_pressed()) {
+            self.session.focus = Focus::Editor;
+        }
+        // The views with shortcuts of their own list them in a bar along their bottom.
+        let scope = match view {
+            View::Arranger => Some(Scope::Arranger),
+            View::Mixer => Some(Scope::Mixer),
+            View::Editor => self.editor.scope(self.project, self.session),
+            View::Devices => Some(Scope::Devices),
+            View::Automation => Some(Scope::Automation),
+            View::Inspector | View::Preview | View::Browser | View::History => None,
+        };
+        let (main, bar) = match scope {
+            Some(scope) => hints::split(ui, inner, scope),
+            None => (inner, None),
+        };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(*ui.layout()));
+        let view_ui = &mut child;
         match view {
-            View::Arranger | View::Mixer => {
-                let scope = if view == View::Arranger { Scope::Arranger } else { Scope::Mixer };
-                let (main, bar) = hints::split(ui, inner, scope);
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));
-                if view == View::Arranger {
-                    self.arranger.show(&mut child, self.project, self.session, self.video);
-                } else {
-                    mixer::show(&mut child, self.project, self.session);
-                }
-                if let Some(bar) = bar {
-                    hints::bar(ui, bar, scope);
-                }
-            }
-            View::Inspector => inspector::show(ui, self.project, self.session),
-            View::Editor | View::Devices | View::Automation => self.detail.body(ui, view, self.project, self.session, self.arranger, &mut self.audio.plugins, self.video),
-            View::Preview => crate::ui::preview::panel(ui, self.project, self.session, self.video),
-            View::Browser => self.browser_actions.extend(self.browser.show(ui, self.session)),
-            View::History => crate::ui::history_panel::show(ui, self.session, self.history),
+            View::Arranger => self.arranger.show(view_ui, self.project, self.session, self.video),
+            View::Mixer => mixer::show(view_ui, self.project, self.session),
+            View::Inspector => inspector::show(view_ui, self.project, self.session),
+            View::Editor => self.editor.show(view_ui, self.project, self.session, self.video),
+            View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins),
+            View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
+            View::Preview => crate::ui::preview::panel(view_ui, self.project, self.session, self.video),
+            View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),
+            View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
+        }
+        if let (Some(bar), Some(scope)) = (bar, scope) {
+            hints::bar(ui, bar, scope);
         }
     }
 }

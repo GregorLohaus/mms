@@ -223,7 +223,7 @@ impl AudioEditor {
     /// Reverses the clicked slice; false when there is none or the shortcut wasn't pressed.
     pub fn reverse_segment(&mut self, ui: &Ui, project: &mut Project, session: &mut Session) -> bool {
         let Some((id, at)) = self.segment else { return false };
-        if session.focus != Focus::Detail || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
+        if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
             return false;
         }
         if let Some(c) = project.clip_mut(id)
@@ -619,7 +619,7 @@ impl AudioEditor {
 
         let response = ui.interact(canvas, ui.id().with(("media_lane", track_id)), Sense::click_and_drag());
         if response.is_pointer_button_down_on() || response.clicked() {
-            session.focus = Focus::Detail;
+            session.focus = Focus::Editor;
         }
         let mut label: Option<&'static str> = None;
         axis::click_locate(ui, &response, axis, session, |b| to_song(project, b));

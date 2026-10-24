@@ -403,7 +403,7 @@ fn selection_element(s: &Selection) -> Element {
         .attr_opt("track", s.track.map(|t| t.0))
         .attr_opt("tracks", ids_string(s.tracks.iter()))
         .attr_opt("clips", ids_string(s.clips.iter()))
-        .attr_opt("clip", s.detail_clip.map(|c| c.0))
+        .attr_opt("clip", s.editor_clip.map(|c| c.0))
         .attr_opt("lane", s.lane.map(|(t, l)| format!("{}:{l}", t.0)))
         .attr_opt(
             "notes",
@@ -427,7 +427,7 @@ fn read_selection(el: Option<&Element>) -> Result<Selection, String> {
         track: el.get("track").map(|v| v.parse().map(Uid)).transpose().map_err(|_| "invalid selection track")?,
         clips: parse_ids::<u64>(el.get("clips"))?.into_iter().map(Uid).collect(),
         tracks: parse_ids::<u64>(el.get("tracks"))?.into_iter().map(Uid).collect(),
-        detail_clip: el.get("clip").map(|v| v.parse().map(Uid)).transpose().map_err(|_| "invalid selection clip")?,
+        editor_clip: el.get("clip").map(|v| v.parse().map(Uid)).transpose().map_err(|_| "invalid selection clip")?,
         notes: parse_ids::<u32>(el.get("notes"))?.into_iter().collect(),
         time_tracks: parse_ids::<u64>(el.get("timeTracks"))?.into_iter().map(Uid).collect(),
         ..Selection::default()

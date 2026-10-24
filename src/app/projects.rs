@@ -10,7 +10,7 @@ use crate::history::History;
 use crate::model::{Project, Shared, Uid};
 use crate::session::{FileAction, ProjectRequest, ProjectTab, ProjectView};
 use crate::ui::arranger::Arranger;
-use crate::ui::detail::Detail;
+use crate::ui::editor::Editor;
 
 /// A project in a tab behind the one in front: everything it needs to come back as it was.
 pub(super) struct Parked {
@@ -20,7 +20,7 @@ pub(super) struct Parked {
     path: Option<PathBuf>,
     view: ProjectView,
     arranger: Arranger,
-    detail: Detail,
+    editor: Editor,
     links: HashMap<Uid, Shared>,
     placed: HashMap<Uid, (usize, f64, f64)>,
     seen_jumps: u64,
@@ -57,7 +57,7 @@ impl App {
             path: self.path.take(),
             view: self.session.park(),
             arranger: std::mem::take(&mut self.arranger),
-            detail: std::mem::take(&mut self.detail),
+            editor: std::mem::take(&mut self.editor),
             links: std::mem::take(&mut self.links),
             placed: std::mem::take(&mut self.placed),
             seen_jumps: self.seen_jumps,
@@ -73,7 +73,7 @@ impl App {
         self.path = parked.path;
         self.session.unpark(parked.view);
         self.arranger = parked.arranger;
-        self.detail = parked.detail;
+        self.editor = parked.editor;
         self.links = parked.links;
         self.placed = parked.placed;
         self.seen_jumps = parked.seen_jumps;

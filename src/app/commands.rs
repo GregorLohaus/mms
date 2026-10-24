@@ -234,10 +234,10 @@ impl App {
         );
         let _ = writeln!(
             out,
-            "view {} tabs {} detail-clip={} track={} midi-device={} file={}",
+            "view {} tabs {} editor-clip={} track={} midi-device={} file={}",
             self.session.layouts.current().name,
             self.session.tabbed_panels.iter().filter_map(|t| self.session.open_tab(t).map(|v| format!("{}={}", t.name, v.key()))).collect::<Vec<_>>().join(","),
-            self.session.selection.detail_clip.map_or("-".into(), |c| c.0.to_string()),
+            self.session.selection.editor_clip.map_or("-".into(), |c| c.0.to_string()),
             self.session
                 .selection
                 .track

@@ -186,10 +186,12 @@ pub enum ClipView {
     Timeline,
 }
 
+/// Where the keyboard's editing shortcuts go: the arranger, or the Editor (also taken by
+/// clicking the Devices or Automation view, so the arranger's shortcuts stay out of the way there).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Focus {
     Arranger,
-    Detail,
+    Editor,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -265,11 +267,12 @@ pub struct Selection {
     pub track: Option<Uid>,
     pub tracks: BTreeSet<Uid>,
     pub clips: BTreeSet<Uid>,
-    pub detail_clip: Option<Uid>,
+    /// The clip the Editor shows on its own.
+    pub editor_clip: Option<Uid>,
     pub lane: Option<(Uid, usize)>,
     pub notes: BTreeSet<u32>,
     /// The notes are the timeline editor's ids for notes from several clips, which it checks
-    /// against the clips itself, rather than ids in the detail clip.
+    /// against the clips itself, rather than ids in the editor clip.
     pub merged_notes: bool,
     pub time: Option<TimeSelection>,
     /// The tracks a time selection takes the clips of.
@@ -315,10 +318,10 @@ impl Selection {
     pub fn prune(&mut self, project: &Project) {
         self.clips.retain(|id| project.locate_clip(*id).is_some());
         self.tracks.retain(|id| project.track(*id).is_some());
-        if let Some(id) = self.detail_clip
+        if let Some(id) = self.editor_clip
             && project.locate_clip(id).is_none()
         {
-            self.detail_clip = None;
+            self.editor_clip = None;
         }
         if let Some(id) = self.track
             && project.track(id).is_none()
@@ -330,7 +333,7 @@ impl Selection {
         {
             self.lane = None;
         }
-        match self.detail_clip.and_then(|id| project.clip(id)).map(|c| &c.content) {
+        match self.editor_clip.and_then(|id| project.clip(id)).map(|c| &c.content) {
             _ if self.merged_notes => {}
             Some(crate::model::ClipContent::Midi(m)) => self.notes.retain(|n| m.notes.iter().any(|x| x.id == *n)),
             _ => self.notes.clear(),
@@ -673,7 +676,7 @@ impl Default for Session {
 
 impl Session {
     pub fn open_clip(&mut self, project: &Project, id: Uid) {
-        self.selection.detail_clip = Some(id);
+        self.selection.editor_clip = Some(id);
         self.selection.track = project.clip_track(id).map(|t| t.id);
         self.show_view(crate::ui::layout::View::Editor);
     }

@@ -66,7 +66,7 @@ pub fn paint_slice(painter: &Painter, x: f32, top: f32, bottom: f32) {
 }
 
 pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) -> Option<TimeOp> {
-    if session.focus != Focus::Detail || session.selection.time.is_none() || ui.ctx().wants_keyboard_input() {
+    if session.focus != Focus::Editor || session.selection.time.is_none() || ui.ctx().wants_keyboard_input() {
         return None;
     }
     [(delete, TimeOp::Delete), (duplicate, TimeOp::Duplicate), (Action::Split, TimeOp::Split), (Action::LoopSelection, TimeOp::Loop)]
@@ -76,7 +76,7 @@ pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) ->
 }
 
 pub fn reverse(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[Uid]) {
-    if session.focus != Focus::Detail || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
+    if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
         return;
     }
     if let Some(label) = crate::ops::reverse(project, &session.selection, clips) {

@@ -245,7 +245,7 @@ impl ClipEditor {
 
     pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
         let fresh = selected_clips(project, session);
-        let sticky = session.focus == Focus::Detail && !self.clips.is_empty();
+        let sticky = session.focus == Focus::Editor && !self.clips.is_empty();
         let clips = if sticky { ordered(project, self.clips.iter().copied().chain(fresh)) } else { fresh };
         if clips.is_empty() {
             let full = ui.available_rect_before_wrap();
@@ -454,7 +454,7 @@ impl ClipEditor {
                 let id = ui.id().with(("timeline_automation", track.id, l));
                 let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.snap, color, &bars, session.tool != crate::session::Tool::Time);
                 if response.is_pointer_button_down_on() {
-                    session.focus = Focus::Detail;
+                    session.focus = Focus::Editor;
                 }
                 axis::click_locate(ui, &response, &view, session, |b| b);
                 let painter = ui.painter_at(gutter);
@@ -659,7 +659,7 @@ impl ClipEditor {
 
         let response = ui.interact(grid, ui.id().with("timeline_grid"), Sense::click_and_drag());
         if response.is_pointer_button_down_on() || response.clicked() {
-            session.focus = Focus::Detail;
+            session.focus = Focus::Editor;
         }
         let bypass = keymap::active(ui, Action::SnapBypass);
         let playhead = session.transport.playhead;

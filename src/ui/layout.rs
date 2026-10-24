@@ -61,9 +61,8 @@ impl View {
         Self::ALL.into_iter().find(|v| v.key() == key)
     }
 
-    /// The editor, devices and automation views: they edit the selected clip or track, with a
-    /// header saying which.
-    pub fn is_detail(self) -> bool {
+    /// The views that edit the selected clip or track, with a header saying which.
+    pub fn edits_selection(self) -> bool {
         matches!(self, View::Editor | View::Devices | View::Automation)
     }
 

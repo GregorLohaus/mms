@@ -17,7 +17,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             .next()
             .copied()
             .filter(|_| session.selection.clips.len() == 1)
-            .or(session.selection.detail_clip);
+            .or(session.selection.editor_clip);
         let track_color = clip_id.and_then(|id| project.clip_track(id)).map_or(theme::accent(), |t| t.color);
         if session.selection.clips.len() > 1 {
             widgets::form(ui, |form| {

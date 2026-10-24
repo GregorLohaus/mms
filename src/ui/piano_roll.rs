@@ -501,7 +501,7 @@ impl PianoRoll {
             }
         }
 
-        if session.focus == Focus::Detail
+        if session.focus == Focus::Editor
             && !ui.ctx().wants_keyboard_input()
             && let Some(label) = self.keys(ui, notes, snap)
         {

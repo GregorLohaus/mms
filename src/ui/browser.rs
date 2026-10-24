@@ -29,6 +29,7 @@ impl Kind {
             ClipKind::Audio => Some(Kind::Audio),
             ClipKind::Video => Some(Kind::Video),
             ClipKind::Midi => Some(Kind::Midi),
+            ClipKind::Animation => None,
         }
     }
 

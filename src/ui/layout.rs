@@ -24,10 +24,11 @@ pub enum View {
     Preview,
     Browser,
     History,
+    Paint,
 }
 
 impl View {
-    pub const ALL: [View; 9] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Preview, View::Browser, View::History];
+    pub const ALL: [View; 10] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Paint, View::Preview, View::Browser, View::History];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,6 +41,7 @@ impl View {
             View::Preview => "Preview",
             View::Browser => "Browser",
             View::History => "History",
+            View::Paint => "Paint",
         }
     }
 
@@ -54,6 +56,7 @@ impl View {
             View::Preview => "preview",
             View::Browser => "browser",
             View::History => "history",
+            View::Paint => "paint",
         }
     }
 
@@ -70,7 +73,7 @@ impl View {
         match self {
             View::Arranger | View::Mixer => Dock::Center,
             View::Inspector => Dock::Left,
-            View::Editor | View::Devices | View::Automation => Dock::Bottom,
+            View::Editor | View::Devices | View::Automation | View::Paint => Dock::Bottom,
             View::Preview | View::Browser | View::History => Dock::Right,
         }
     }
@@ -95,7 +98,7 @@ pub struct TabbedPanel {
 
 impl TabbedPanel {
     pub fn defaults() -> Vec<TabbedPanel> {
-        vec![TabbedPanel { name: "Detail".into(), tabs: vec![View::Editor, View::Devices, View::Automation] }]
+        vec![TabbedPanel { name: "Detail".into(), tabs: vec![View::Editor, View::Devices, View::Automation, View::Paint] }]
     }
 
     pub fn load() -> Vec<TabbedPanel> {

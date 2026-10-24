@@ -69,6 +69,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                         let full = m.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                         form.text("Source", name).on_hover_text(full);
                     }
+                    ClipContent::Animation(d) => {
+                        form.text("Frames", d.frames.len().to_string());
+                    }
                 }
             });
             ui.add_space(10.0);

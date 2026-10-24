@@ -755,7 +755,7 @@ fn run_chain(job: &RenderJob, mut stage: impl FnMut(&Stage, &mut [f32], &str, &m
             }
             Step::Builtin(effects) => {
                 let pixels = to_bytes(&a, &premult, w, h);
-                let image = crate::compositor::Image { slot: 0, pixels: Arc::new(pixels), size: [w as u32, h as u32] };
+                let image = crate::compositor::Image::raw(0, Arc::new(pixels), [w as u32, h as u32]);
                 let out = builtin(&image, effects)?;
                 let (frame, kind) = to_float(&out, [w, h], w, h, false);
                 a = frame;
@@ -768,10 +768,7 @@ fn run_chain(job: &RenderJob, mut stage: impl FnMut(&Stage, &mut [f32], &str, &m
 
 /// Runs built-in effects between plugins, on a GPU of their own.
 fn builtin(image: &crate::compositor::Image, effects: &[crate::compositor::Effect]) -> Result<Vec<u8>, String> {
-    static COMPOSITOR: OnceLock<Result<Mutex<crate::compositor::Compositor>, String>> = OnceLock::new();
-    let compositor = COMPOSITOR.get_or_init(|| crate::compositor::Gpu::headless().map(|gpu| Mutex::new(crate::compositor::Compositor::new(gpu))));
-    let compositor = compositor.as_ref().map_err(|e| format!("built-in effects between plugins: {e}"))?;
-    compositor.lock().unwrap_or_else(|e| e.into_inner()).process(image, effects)
+    crate::compositor::offscreen(|c| c.process(image, effects)).map_err(|e| format!("built-in effects between plugins: {e}"))
 }
 
 /// A float frame (rows from the bottom, as OFX has them) as 8-bit RGBA rows from the top.
@@ -1284,7 +1281,7 @@ impl Rack {
         }
         let ahead = LOOKAHEAD * project.tempo / 60.0;
         let soon = |t: &crate::model::Track| {
-            crate::ui::preview::generates(t) || t.clips.iter().any(|c| !c.muted && c.kind() == crate::model::ClipKind::Video && c.end() > beat && c.start < beat + ahead)
+            crate::ui::preview::generates(t) || t.clips.iter().any(|c| !c.muted && c.kind().is_picture() && c.end() > beat && c.start < beat + ahead)
         };
         let devices = || project.tracks.iter().filter(|t| soon(t)).flat_map(|t| &t.devices).filter(|d| self.live.contains(&d.id));
         let wanted: HashSet<Uid> = devices().map(|d| d.id).collect();

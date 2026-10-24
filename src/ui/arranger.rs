@@ -223,6 +223,41 @@ fn timing_label(painter: &Painter, content: Rect, media: &crate::model::MediaRef
     }
 }
 
+/// An animation clip's frames where each starts: a mark, and its strokes drawn small in the room
+/// the frame has before the next.
+fn paint_frames(painter: &egui::Painter, content: Rect, clip: &crate::model::Clip, drawing: &crate::model::Drawing, axis: &TimeAxis, ink: Color32) {
+    let visible = painter.clip_rect();
+    let box_h = content.height() - 4.0;
+    let box_w = box_h * crate::model::FRAME_ASPECT;
+    for piece in clip.pieces() {
+        let span = piece.end - piece.start;
+        for (i, frame) in drawing.frames.iter().enumerate() {
+            let at = frame.beat - piece.content;
+            if at < -1e-9 || at >= span {
+                continue;
+            }
+            let x = axis.x(piece.start + at);
+            let next = drawing.frames.get(i + 1).map_or(span, |f| (f.beat - piece.content).min(span));
+            let room = (axis.x(piece.start + next) - x - 2.0).min(box_w);
+            if x > visible.right() || x + room < visible.left() {
+                continue;
+            }
+            painter.vline(x, content.y_range(), Stroke::new(1.0_f32, ink.gamma_multiply(0.6)));
+            if room < 6.0 {
+                continue;
+            }
+            let frame_box = Rect::from_min_size(pos2(x + 2.0, content.top() + 2.0), vec2(box_w, box_h));
+            let shown = painter.with_clip_rect(Rect::from_min_size(frame_box.min, vec2(room, box_h)).intersect(visible));
+            for stroke in frame.strokes.iter() {
+                let color = Color32::from_rgba_unmultiplied(stroke.color[0], stroke.color[1], stroke.color[2], stroke.color[3]);
+                let width = (stroke.size / 1080.0 * box_h).max(1.0);
+                let points: Vec<egui::Pos2> = stroke.points.iter().map(|p| frame_box.min + vec2(p[0] * box_w, p[1] * box_h)).collect();
+                shown.add(egui::Shape::line(points, Stroke::new(width, color)));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
@@ -334,6 +369,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                 media_label(&painter, content, media.path.as_deref(), ink);
                 timing_label(&painter, content, media, ink);
             }
+            ClipContent::Animation(drawing) => paint_frames(&painter, content, clip, drawing, axis, ink),
         }
         if let ClipContent::Audio(media) | ClipContent::Video(media) = &clip.content {
             for piece in clip.pieces() {

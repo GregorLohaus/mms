@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use eframe::egui_wgpu::wgpu;
 
+use crate::model::Stroke;
+
 pub use look::{Look, look};
 pub use screen::Screen;
 
@@ -64,6 +66,8 @@ pub enum Effect {
     Grade(Grade),
     Blur(f32),
     Key(Key),
+    /// The picture in one colour (straight RGBA), its shape kept: an onion skin.
+    Tint([f32; 4]),
 }
 
 /// A blur radius in pixels of a picture `height` lines high.
@@ -113,18 +117,46 @@ impl Default for Camera {
     }
 }
 
-/// RGBA8 pixels, unpremultiplied. `slot` names the layer the image belongs to, so its GPU texture is
-/// reused while the same pixels keep arriving.
+/// What a picture is made of: RGBA8 pixels (unpremultiplied), or an animation frame's brush
+/// strokes, drawn on the GPU.
+#[derive(Clone)]
+pub enum Pixels {
+    Raw(Arc<Vec<u8>>),
+    Drawn(Arc<Vec<Stroke>>),
+}
+
+impl Pixels {
+    /// The same pixels or strokes as last time: shared, not equal.
+    fn same(&self, other: &Pixels) -> bool {
+        match (self, other) {
+            (Pixels::Raw(a), Pixels::Raw(b)) => Arc::ptr_eq(a, b),
+            (Pixels::Drawn(a), Pixels::Drawn(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// A picture `size` pixels big. `slot` names the layer it belongs to, so its GPU texture is reused
+/// while the same pixels keep arriving.
 #[derive(Clone)]
 pub struct Image {
     pub slot: u64,
-    pub pixels: Arc<Vec<u8>>,
+    pub pixels: Pixels,
     pub size: [u32; 2],
 }
 
 impl Image {
+    pub fn raw(slot: u64, pixels: Arc<Vec<u8>>, size: [u32; 2]) -> Self {
+        Self { slot, pixels: Pixels::Raw(pixels), size }
+    }
+
     fn valid(&self) -> bool {
-        self.size[0] > 0 && self.size[1] > 0 && self.pixels.len() >= self.size[0] as usize * self.size[1] as usize * 4
+        self.size[0] > 0
+            && self.size[1] > 0
+            && match &self.pixels {
+                Pixels::Raw(pixels) => pixels.len() >= self.size[0] as usize * self.size[1] as usize * 4,
+                Pixels::Drawn(_) => true,
+            }
     }
 }
 
@@ -288,6 +320,33 @@ impl Picture {
     }
 }
 
+/// Runs `f` on a compositor of its own, on a headless GPU shared by whoever needs pictures made away
+/// from the screen: built-in effects between plugins, and drawn frames as pixels.
+pub fn offscreen<R>(f: impl FnOnce(&mut Compositor) -> Result<R, String>) -> Result<R, String> {
+    static COMPOSITOR: std::sync::OnceLock<Result<std::sync::Mutex<Compositor>, String>> = std::sync::OnceLock::new();
+    let compositor = COMPOSITOR.get_or_init(|| Gpu::headless().map(|gpu| std::sync::Mutex::new(Compositor::new(gpu))));
+    let compositor = compositor.as_ref().map_err(|e| e.clone())?;
+    f(&mut compositor.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// An animation frame as RGBA8 pixels (unpremultiplied, clear where nothing is drawn), for what
+/// needs pixels rather than a texture: plugins, and the export. The last few are kept, as a frame
+/// is held for many video frames.
+pub fn rasterize(strokes: &Arc<Vec<Stroke>>, size: [u32; 2]) -> Result<Arc<Vec<u8>>, String> {
+    type Made = (Arc<Vec<Stroke>>, [u32; 2], Arc<Vec<u8>>);
+    static MADE: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, _, pixels)) = MADE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(s, at, _)| Arc::ptr_eq(s, strokes) && *at == size) {
+        return Ok(pixels.clone());
+    }
+    let pixels = Arc::new(offscreen(|c| c.process(&Image { slot: u64::MAX, pixels: Pixels::Drawn(strokes.clone()), size }, &[]))?);
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if made.len() >= 8 {
+        made.remove(0);
+    }
+    made.push((strokes.clone(), size, pixels.clone()));
+    Ok(pixels)
+}
+
 /// A wgpu device and queue: egui's own in the app, or a headless one for exports and tests.
 #[derive(Clone)]
 pub struct Gpu {
@@ -318,7 +377,7 @@ impl Gpu {
 }
 
 struct Cached {
-    pixels: Arc<Vec<u8>>,
+    pixels: Pixels,
     size: [u32; 2],
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -336,6 +395,12 @@ pub struct Compositor {
     /// Draws a moved layer into a clear frame of its own, keeping its alpha.
     raster_pipeline: wgpu::RenderPipeline,
     grade_pipeline: wgpu::RenderPipeline,
+    tint_pipeline: wgpu::RenderPipeline,
+    segment_pipeline: wgpu::RenderPipeline,
+    zero_pipeline: wgpu::RenderPipeline,
+    fill_pipeline: wgpu::RenderPipeline,
+    stroke_layout: wgpu::BindGroupLayout,
+    fill_layout: wgpu::BindGroupLayout,
     layer_layout: wgpu::BindGroupLayout,
     blur_pipeline: wgpu::RenderPipeline,
     blur_layout: wgpu::BindGroupLayout,
@@ -377,12 +442,12 @@ impl Compositor {
             label: Some("blur"),
             entries: &[uniform_entry(wgpu::ShaderStages::FRAGMENT), texture_entry(1), texture_entry(2)],
         });
-        let pipeline = |label: &str, layout: &wgpu::BindGroupLayout, vs: &str, fs: &str, topology: wgpu::PrimitiveTopology, blend: Option<wgpu::BlendState>| {
+        let pipeline_with = |label: &str, layout: &wgpu::BindGroupLayout, vs: &str, fs: &str, topology: wgpu::PrimitiveTopology, blend: Option<wgpu::BlendState>, buffers: &[wgpu::VertexBufferLayout]| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[layout], push_constant_ranges: &[] });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers },
                 primitive: wgpu::PrimitiveState { topology, ..Default::default() },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
@@ -391,6 +456,7 @@ impl Compositor {
                 cache: None,
             })
         };
+        let pipeline = |label: &str, layout: &wgpu::BindGroupLayout, vs: &str, fs: &str, topology: wgpu::PrimitiveTopology, blend: Option<wgpu::BlendState>| pipeline_with(label, layout, vs, fs, topology, blend, &[]);
         // Layers come premultiplied and blend over the canvas by their alpha, leaving it opaque.
         let over = wgpu::BlendState {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
@@ -402,6 +468,15 @@ impl Compositor {
         let blur_pipeline = pipeline("blur", &blur_layout, "vs_full", "fs_blur", wgpu::PrimitiveTopology::TriangleList, None);
         let key_pipeline = pipeline("key", &blur_layout, "vs_full", "fs_key", wgpu::PrimitiveTopology::TriangleList, None);
         let grade_pipeline = pipeline("grade", &blur_layout, "vs_full", "fs_grade", wgpu::PrimitiveTopology::TriangleList, None);
+        let tint_pipeline = pipeline("tint", &blur_layout, "vs_full", "fs_tint", wgpu::PrimitiveTopology::TriangleList, None);
+        // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
+        let stroke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("stroke"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT)] });
+        let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fill"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), texture_entry(1)] });
+        let ends = [wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4] }];
+        let most = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
+        let segment_pipeline = pipeline_with("segment", &stroke_layout, "vs_segment", "fs_segment", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: most, alpha: most }), &ends);
+        let zero_pipeline = pipeline("zero", &stroke_layout, "vs_rect", "fs_zero", wgpu::PrimitiveTopology::TriangleStrip, None);
+        let fill_pipeline = pipeline("fill", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("layer"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -410,7 +485,7 @@ impl Compositor {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
+        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, tint_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, stroke_layout, fill_layout, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages, view_formats: &[wgpu::TextureFormat]) -> (wgpu::Texture, wgpu::TextureView) {
@@ -428,23 +503,107 @@ impl Compositor {
         (texture, view)
     }
 
-    /// Uploads an image unless the same pixels are already on the GPU for its slot.
+    /// Uploads an image, or draws it, unless the same is already on the GPU for its slot.
     fn upload(&mut self, image: &Image) {
-        if self.textures.get(&image.slot).is_some_and(|c| Arc::ptr_eq(&c.pixels, &image.pixels)) {
+        if self.textures.get(&image.slot).is_some_and(|c| c.pixels.same(&image.pixels) && c.size == image.size) {
             return;
         }
-        let reuse = self.textures.remove(&image.slot).filter(|c| c.size == image.size);
+        let pixels = match &image.pixels {
+            Pixels::Raw(pixels) => pixels,
+            Pixels::Drawn(strokes) => {
+                let (texture, view) = self.draw_strokes(strokes, image.size);
+                self.textures.insert(image.slot, Cached { pixels: image.pixels.clone(), size: image.size, texture, view });
+                return;
+            }
+        };
+        let reuse = self.textures.remove(&image.slot).filter(|c| c.size == image.size && matches!(c.pixels, Pixels::Raw(_)));
         let (texture, view) = match reuse {
             Some(c) => (c.texture, c.view),
             None => self.texture(image.size, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, &[]),
         };
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            &image.pixels[..image.size[0] as usize * image.size[1] as usize * 4],
+            &pixels[..image.size[0] as usize * image.size[1] as usize * 4],
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(image.size[0] * 4), rows_per_image: Some(image.size[1]) },
             wgpu::Extent3d { width: image.size[0], height: image.size[1], depth_or_array_layers: 1 },
         );
         self.textures.insert(image.slot, Cached { pixels: image.pixels.clone(), size: image.size, texture, view });
+    }
+
+    /// Draws brush strokes into a clear, premultiplied picture `size` big. Each stroke takes two
+    /// passes over the box around it: a mask of the most any of its segments covers each pixel
+    /// (so the line never doubles up where it crosses itself or its segments meet), then its colour
+    /// through that mask over what is drawn.
+    fn draw_strokes(&self, strokes: &[Stroke], size: [u32; 2]) -> (wgpu::Texture, wgpu::TextureView) {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let (texture, view) = self.texture(size, usage, &[]);
+        let (_, mask) = self.texture(size, usage, &[]);
+        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("strokes") });
+        fn pass<'a>(encoder: &'a mut wgpu::CommandEncoder, out: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'a> {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("strokes"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: out, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            })
+        }
+        drop(pass(&mut encoder, &view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+        drop(pass(&mut encoder, &mask, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+        let (w, h) = (size[0] as f32, size[1] as f32);
+        // Brush sizes are of a 1080-line frame, points fractions of the frame.
+        let scale = h / 1080.0;
+        let mut ends: Vec<f32> = Vec::new();
+        let mut drawn = Vec::new();
+        for stroke in strokes.iter().filter(|s| !s.points.is_empty() && s.color[3] > 0) {
+            let points: Vec<[f32; 2]> = stroke.points.iter().map(|p| [p[0] * w, p[1] * h]).collect();
+            let first = ends.len() as u32 / 4;
+            if points.len() == 1 {
+                ends.extend([points[0][0], points[0][1], points[0][0], points[0][1]]);
+            }
+            for pair in points.windows(2) {
+                ends.extend([pair[0][0], pair[0][1], pair[1][0], pair[1][1]]);
+            }
+            let radius = (stroke.size * scale * 0.5).max(0.5);
+            let pad = radius + 2.0;
+            let (x0, y0) = points.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p[0]), m.1.min(p[1])));
+            let (x1, y1) = points.iter().fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p[0]), m.1.max(p[1])));
+            let rect = [(x0 - pad).max(0.0).floor(), (y0 - pad).max(0.0).floor(), (x1 + pad).min(w).ceil(), (y1 + pad).min(h).ceil()];
+            if rect[0] >= rect[2] || rect[1] >= rect[3] {
+                continue;
+            }
+            let color = stroke.color.map(|c| c as f32 / 255.0);
+            drawn.push((first..ends.len() as u32 / 4, [w, h, radius, 0.0, rect[0], rect[1], rect[2], rect[3], color[0], color[1], color[2], color[3]]));
+        }
+        if !drawn.is_empty() {
+            let segments = bytes(&ends);
+            let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("segments"), size: segments.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            self.gpu.queue.write_buffer(&buffer, 0, &segments);
+            for (segments, values) in &drawn {
+                let uniform = self.uniform(&bytes(values));
+                let stroke_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.stroke_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
+                let fill_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.fill_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mask) }],
+                });
+                {
+                    let mut p = pass(&mut encoder, &mask, wgpu::LoadOp::Load);
+                    p.set_bind_group(0, &stroke_group, &[]);
+                    p.set_pipeline(&self.zero_pipeline);
+                    p.draw(0..4, 0..1);
+                    p.set_pipeline(&self.segment_pipeline);
+                    p.set_vertex_buffer(0, buffer.slice(..));
+                    p.draw(0..4, segments.clone());
+                }
+                let mut p = pass(&mut encoder, &view, wgpu::LoadOp::Load);
+                p.set_pipeline(&self.fill_pipeline);
+                p.set_bind_group(0, &fill_group, &[]);
+                p.draw(0..4, 0..1);
+            }
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        (texture, view)
     }
 
     fn uniform(&self, data: &[u8]) -> wgpu::Buffer {
@@ -560,6 +719,11 @@ impl Compositor {
                     radius => self.blur(encoder, &picture, radius),
                 },
                 Effect::Key(key) => self.key(encoder, &picture, key),
+                Effect::Tint(tint) => {
+                    let out = self.scratch(picture.size)[0].clone();
+                    self.pass(encoder, &self.tint_pipeline, &[tint[0], tint[1], tint[2], tint[3], picture.mix, 0.0, 0.0, 0.0], &picture.a, &picture.b, &out);
+                    picture.made(out)
+                }
                 _ => picture,
             };
         }
@@ -606,7 +770,7 @@ impl Compositor {
         let size = [scene.size[0].max(1), scene.size[1].max(1)];
         if self.target.as_ref().is_none_or(|t| t.size != size) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
-            let (texture, view) = self.texture(size, usage, &[wgpu::TextureFormat::Rgba8UnormSrgb]);
+            let (texture, view) = self.texture(size, usage, &[]);
             self.target = Some(Target { size, texture, view });
             self.generation += 1;
         }
@@ -642,7 +806,9 @@ impl Compositor {
             Some((image, mix)) => (self.textures[&image.slot].view.clone(), mix.clamp(0.0, 1.0)),
             None => (a.clone(), 0.0),
         };
-        Picture { a, b, mix, size: layer.image.size, aspect: layer.aspect, premultiplied: false }
+        // A drawn frame comes premultiplied, as the GPU drew it.
+        let premultiplied = matches!(layer.image.pixels, Pixels::Drawn(_));
+        Picture { a, b, mix, size: layer.image.size, aspect: layer.aspect, premultiplied }
     }
 
     /// Runs a picture through built-in effects on its own, as a stage between plugins: the result
@@ -709,10 +875,10 @@ impl Compositor {
         Ok(out)
     }
 
-    /// The output as an sRGB view, which is how egui expects colour textures.
+    /// The output for egui, which takes its textures as they are: gamma-encoded RGBA8, as the
+    /// compositor draws.
     pub fn output_view(&self) -> Option<wgpu::TextureView> {
-        let target = self.target.as_ref()?;
-        Some(target.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() }))
+        Some(self.target.as_ref()?.view.clone())
     }
 }
 

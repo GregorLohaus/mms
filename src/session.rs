@@ -465,6 +465,21 @@ impl Transport {
     }
 }
 
+/// The Paint panel's brush: its colour (straight RGBA), its width in pixels of a 1080-line frame,
+/// and how much it steadies a shaky hand, 0 to 1.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Brush {
+    pub color: [u8; 4],
+    pub size: f32,
+    pub smoothing: f32,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self { color: [20, 20, 24, 255], size: 8.0, smoothing: 0.4 }
+    }
+}
+
 pub struct Session {
     pub selection: Selection,
     pub transport: Transport,
@@ -500,6 +515,8 @@ pub struct Session {
     pub mapping: Option<(Uid, usize)>,
     /// The modulator used last, whose amount Alt-dragging a parameter sets.
     pub modulator: Option<(Uid, usize)>,
+    /// What the Paint panel draws with.
+    pub brush: Brush,
     /// The Chroma Key whose screen colour the next click in the preview picks.
     pub key_pick: Option<Uid>,
     /// A screen colour picked in the preview, for the app to give its Chroma Key.
@@ -642,6 +659,7 @@ impl Default for Session {
             mapping: None,
             modulator: None,
             key_pick: None,
+            brush: Brush::default(),
             picked_key: None,
             render_cancel: false,
             render_status: None,

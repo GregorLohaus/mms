@@ -233,3 +233,91 @@ fn fs_key(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let color = clamp(from_luma_chroma(mix(y, unmixed_y, key.matte.w), foreground), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(color * alpha, alpha);
 }
+
+// An onion skin: the picture in one colour, its shape kept.
+struct Tint {
+    // the colour, straight
+    color: vec4<f32>,
+    // mix toward image b, unused, unused, unused
+    flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> tint: Tint;
+
+@fragment
+fn fs_tint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let here = vec2<i32>(at.xy);
+    let a = mix(textureLoad(blur_a, here, 0), textureLoad(blur_b, here, 0), tint.flags.x).a * tint.color.a;
+    return vec4<f32>(tint.color.rgb * a, a);
+}
+
+// Brush strokes, in pixels of the picture they are drawn into. Each segment of a stroke is a quad
+// around it, shaded by the distance to it: a round brush, soft for a pixel at its edge.
+struct StrokeFrame {
+    // the picture's width and height, the brush's radius, unused
+    size: vec4<f32>,
+    // the box around the stroke: left, top, right, bottom
+    rect: vec4<f32>,
+    // its colour, straight
+    color: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> stroke: StrokeFrame;
+@group(0) @binding(1) var stroke_mask: texture_2d<f32>;
+
+fn stroke_clip(p: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(p.x / stroke.size.x * 2.0 - 1.0, 1.0 - p.y / stroke.size.y * 2.0, 0.0, 1.0);
+}
+
+struct Segment {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec2<f32>,
+    @location(1) a: vec2<f32>,
+    @location(2) b: vec2<f32>,
+};
+
+@vertex
+fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>) -> Segment {
+    let a = ends.xy;
+    let b = ends.zw;
+    let reach = stroke.size.z + 1.0;
+    let length_ab = length(b - a);
+    let along = select(vec2<f32>(1.0, 0.0), (b - a) / max(length_ab, 1e-6), length_ab > 1e-4);
+    let across = vec2<f32>(-along.y, along.x);
+    let forward = select(-reach, length_ab + reach, (i & 2u) != 0u);
+    let side = select(-reach, reach, (i & 1u) != 0u);
+    let p = a + along * forward + across * side;
+    var out: Segment;
+    out.position = stroke_clip(p);
+    out.at = p;
+    out.a = a;
+    out.b = b;
+    return out;
+}
+
+@fragment
+fn fs_segment(in: Segment) -> @location(0) vec4<f32> {
+    let ab = in.b - in.a;
+    let ap = in.at - in.a;
+    let t = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+    let cover = clamp(stroke.size.z + 0.5 - length(ap - ab * t), 0.0, 1.0);
+    return vec4<f32>(cover);
+}
+
+@vertex
+fn vs_rect(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = select(stroke.rect.x, stroke.rect.z, (i & 1u) != 0u);
+    let y = select(stroke.rect.y, stroke.rect.w, (i & 2u) != 0u);
+    return stroke_clip(vec2<f32>(x, y));
+}
+
+@fragment
+fn fs_zero() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+@fragment
+fn fs_fill(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let a = textureLoad(stroke_mask, vec2<i32>(at.xy), 0).r * stroke.color.a;
+    return vec4<f32>(stroke.color.rgb * a, a);
+}

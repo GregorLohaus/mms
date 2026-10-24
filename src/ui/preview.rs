@@ -21,13 +21,33 @@ fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4
 }
 
 fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
-    track.clips.iter().find(|c| !c.muted && c.kind() == crate::model::ClipKind::Video && beat >= c.start && beat < c.end())
+    track.clips.iter().find(|c| !c.muted && c.kind().is_picture() && beat >= c.start && beat < c.end())
 }
 
 type SourceFrame = (Arc<Vec<u8>>, [usize; 2], f64, f64, Option<std::path::PathBuf>);
 
+/// An animation clip's frame at `beat` of the song: the strokes of the frame showing then.
+pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Stroke>>> {
+    let ClipContent::Animation(drawing) = &clip.content else { return None };
+    Some(drawing.frame_at(clip.content_at(beat - clip.start))?.strokes.clone())
+}
+
+/// An animation clip's frame as pixels, for plugins: drawn at the generators' size and frame rate.
+pub fn drawn_pixels(project: &Project, clip: &Clip, beat: f64) -> Option<SourceFrame> {
+    let size = GENERATOR_SIZE;
+    let pixels = match drawn_frame(clip, beat) {
+        Some(strokes) => compositor::rasterize(&strokes, [size[0] as u32, size[1] as u32]).ok()?,
+        None => blank(size),
+    };
+    let time = (project.beats_to_seconds(clip.content_at(beat - clip.start).max(0.0)) * GENERATOR_FPS).floor();
+    Some((pixels, size, time, GENERATOR_FPS, None))
+}
+
 fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<SourceFrame> {
     let clip = active_clip(track, beat)?;
+    if clip.kind() == crate::model::ClipKind::Animation {
+        return drawn_pixels(project, clip, beat);
+    }
     let ClipContent::Video(media) = &clip.content else { return None };
     let local = media.source_of(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
     let frame = video.frame(ui.ctx(), media.path.as_deref()?, local)?;
@@ -155,7 +175,7 @@ enum Overlay {
 
 /// Each track owns a few compositor texture slots: its picture, the frame it cross-fades to, a placeholder.
 fn image(track: Uid, k: u64, pixels: Arc<Vec<u8>>, size: [usize; 2]) -> compositor::Image {
-    compositor::Image { slot: track.0 * 4 + k, pixels, size: [size[0] as u32, size[1] as u32] }
+    compositor::Image::raw(track.0 * 4 + k, pixels, [size[0] as u32, size[1] as u32])
 }
 
 fn top_left(size: [u32; 2], aspect: f32, look: &compositor::Look) -> [f32; 2] {
@@ -233,6 +253,35 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, effects: look.effects, opacity: look.opacity })
 }
 
+/// An animation clip's picture: its frame drawn on the GPU at the canvas's size, or, when the
+/// track has plugins, drawn as pixels and passed through them.
+#[allow(clippy::too_many_arguments)]
+fn animation_layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
+    let mut look = look(track, beat);
+    look.opacity *= clip.fade_gain(beat);
+    if look.opacity <= 0.001 {
+        return None;
+    }
+    let aspect = crate::model::FRAME_ASPECT;
+    let stages = ofx_steps(track, beat);
+    if stages.is_empty() {
+        let strokes = drawn_frame(clip, beat)?;
+        let image = compositor::Image { slot: track.id.0 * 4, pixels: compositor::Pixels::Drawn(strokes), size };
+        return Some(compositor::Layer { image, blend: None, aspect, effects: look.effects, opacity: look.opacity });
+    }
+    let (pixels, frame_size, time, fps, _) = drawn_pixels(project, clip, beat)?;
+    let images = if stages.iter().any(|s| !s.inputs().is_empty()) { input_images(ui, project, &stages, beat, video) } else { Vec::new() };
+    let (texture, error) = video.ofx.process(ui.ctx(), crate::ofx::Frame { track: track.id, pixels, size: frame_size, time, fps, chain: &stages, images, source: None });
+    if let Some(error) = error {
+        overlays.push(Overlay::Notice(error));
+    }
+    if video.ofx.busy(track.id) {
+        overlays.push(Overlay::Busy(top_left(size, aspect, &look)));
+    }
+    let (_, pixels, image_size) = texture.and_then(|_| video.ofx.image(track.id))?;
+    Some(compositor::Layer { image: image(track.id, 0, pixels, image_size), blend: None, aspect, effects: look.effects, opacity: look.opacity })
+}
+
 fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
     let galley = painter.layout(text.to_string(), FontId::proportional(11.0), theme::arm(), canvas.width() - 24.0);
     let size = galley.size();
@@ -285,8 +334,10 @@ fn picture_at(corners: [Pos2; 4], p: Pos2) -> Option<[f32; 2]> {
     ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some([u as f32, v as f32])
 }
 
-/// The average colour of a picture around a point (0..1 across and down), five pixels across.
-fn sample(image: &compositor::Image, at: [f32; 2]) -> [u8; 3] {
+/// The average colour of a picture around a point (0..1 across and down), five pixels across; None
+/// for a drawn frame, which has no pixels here.
+fn sample(image: &compositor::Image, at: [f32; 2]) -> Option<[u8; 3]> {
+    let compositor::Pixels::Raw(pixels) = &image.pixels else { return None };
     let [w, h] = [image.size[0] as i64, image.size[1] as i64];
     let (cx, cy) = ((at[0] * w as f32) as i64, (at[1] * h as f32) as i64);
     let mut sum = [0u32; 3];
@@ -294,13 +345,13 @@ fn sample(image: &compositor::Image, at: [f32; 2]) -> [u8; 3] {
     for y in (cy - 2).max(0)..=(cy + 2).min(h - 1) {
         for x in (cx - 2).max(0)..=(cx + 2).min(w - 1) {
             let i = ((y * w + x) * 4) as usize;
-            for (s, v) in sum.iter_mut().zip(&image.pixels[i..i + 3]) {
+            for (s, v) in sum.iter_mut().zip(&pixels[i..i + 3]) {
                 *s += *v as u32;
             }
             n += 1;
         }
     }
-    sum.map(|s| (s / n.max(1)) as u8)
+    Some(sum.map(|s| (s / n.max(1)) as u8))
 }
 
 pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Option<Uid>, video: &mut MediaCache) -> Vec<Shown> {
@@ -320,11 +371,14 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
         for clip in &track.clips {
             let inside = match only {
                 Some(id) => clip.id == id,
-                None => !clip.muted && clip.kind() == crate::model::ClipKind::Video && beat >= clip.start && beat < clip.end(),
+                None => !clip.muted && clip.kind().is_picture() && beat >= clip.start && beat < clip.end(),
             };
             if inside {
                 let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
-                layers.extend(layer(ui, project, track, clip, at, video, size, &mut overlays));
+                layers.extend(match clip.kind() {
+                    crate::model::ClipKind::Animation => animation_layer(ui, project, track, clip, at, video, size, &mut overlays),
+                    _ => layer(ui, project, track, clip, at, video, size, &mut overlays),
+                });
                 drawn = true;
             }
         }
@@ -613,9 +667,10 @@ fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, s
     painter.galley(place.min + vec2(6.0, 4.0), galley, Color32::WHITE);
     let Some(pointer) = response.hover_pos() else { return };
     let under = picture.and_then(|s| Some((s, picture_at(s.corners, pointer)?)));
-    if let Some((s, at)) = under {
+    if let Some((s, at)) = under
+        && let Some(color) = sample(&s.image, at)
+    {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        let color = sample(&s.image, at);
         painter.circle(pointer + vec2(18.0, 18.0), 9.0, Color32::from_rgb(color[0], color[1], color[2]), Stroke::new(1.5_f32, Color32::WHITE));
         if response.clicked() {
             session.picked_key = Some((device, color));
@@ -656,7 +711,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
         .tracks
         .iter()
         .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
-        .filter(|(_, c)| c.kind() == crate::model::ClipKind::Video && playhead >= c.start && playhead < c.end())
+        .filter(|(_, c)| c.kind().is_picture() && playhead >= c.start && playhead < c.end())
         .map(|(t, c)| format!("{} · {}", t.name, c.name))
         .collect();
     if !active.is_empty() {

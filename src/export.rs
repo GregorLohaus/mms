@@ -80,6 +80,7 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
             std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(Export::Done(path))
         }
+        ClipContent::Animation(_) => Err("an animation clip has no file of its own; render the song to take its picture out".into()),
         ClipContent::Audio(media) | ClipContent::Video(media) => {
             let source = media.path.clone().ok_or("clip has no media to export")?;
             let video = matches!(clip.content, ClipContent::Video(_));

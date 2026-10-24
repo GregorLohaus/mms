@@ -9,17 +9,24 @@ pub enum ClipKind {
     Midi,
     Audio,
     Video,
+    Animation,
 }
 
 impl ClipKind {
-    pub const ALL: [ClipKind; 3] = [ClipKind::Midi, ClipKind::Audio, ClipKind::Video];
+    pub const ALL: [ClipKind; 4] = [ClipKind::Midi, ClipKind::Audio, ClipKind::Video, ClipKind::Animation];
 
     pub fn label(self) -> &'static str {
         match self {
             ClipKind::Midi => "MIDI",
             ClipKind::Audio => "Audio",
             ClipKind::Video => "Video",
+            ClipKind::Animation => "Animation",
         }
+    }
+
+    /// Clips whose picture is composited: video and animation.
+    pub fn is_picture(self) -> bool {
+        matches!(self, ClipKind::Video | ClipKind::Animation)
     }
 
     pub fn extensions(self) -> &'static [&'static str] {
@@ -27,6 +34,7 @@ impl ClipKind {
             ClipKind::Midi => &["mid", "midi"],
             ClipKind::Audio => &["wav", "flac", "mp3", "ogg", "opus", "aif", "aiff", "m4a"],
             ClipKind::Video => &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg"],
+            ClipKind::Animation => &[],
         }
     }
 
@@ -42,6 +50,7 @@ impl ClipKind {
             ClipKind::Midi => Color32::from_rgb(222, 147, 95),
             ClipKind::Audio => Color32::from_rgb(129, 162, 190),
             ClipKind::Video => Color32::from_rgb(178, 148, 187),
+            ClipKind::Animation => Color32::from_rgb(138, 190, 183),
         }
     }
 }
@@ -901,6 +910,7 @@ pub enum ClipContent {
     Midi(MidiData),
     Audio(MediaRef),
     Video(MediaRef),
+    Animation(super::Drawing),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -933,6 +943,7 @@ impl Clip {
             ClipKind::Midi => ClipContent::Midi(MidiData::default()),
             ClipKind::Audio => ClipContent::Audio(MediaRef::default()),
             ClipKind::Video => ClipContent::Video(MediaRef::default()),
+            ClipKind::Animation => ClipContent::Animation(super::Drawing::default()),
         };
         Self {
             id,
@@ -1037,6 +1048,7 @@ impl Clip {
                 }
                 m.notes.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.pitch.cmp(&y.pitch)));
             }
+            ClipContent::Animation(d) => d.reverse(a, b),
         }
     }
 
@@ -1145,6 +1157,7 @@ impl Clip {
             ClipContent::Midi(_) => ClipKind::Midi,
             ClipContent::Audio(_) => ClipKind::Audio,
             ClipContent::Video(_) => ClipKind::Video,
+            ClipContent::Animation(_) => ClipKind::Animation,
         }
     }
 

@@ -491,7 +491,7 @@ impl AudioEditor {
             if let Apply::Tempo(tempo) = apply {
                 let now = match &clip.content {
                     ClipContent::Audio(m) | ClipContent::Video(m) => m.tempo,
-                    ClipContent::Midi(_) => None,
+                    ClipContent::Midi(_) | ClipContent::Animation(_) => None,
                 };
                 if let Some(now) = now {
                     clip.stretch_to(clip.length * tempo / now, spb);

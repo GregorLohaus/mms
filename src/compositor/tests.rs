@@ -11,7 +11,7 @@ fn compositor() -> Option<Compositor> {
 }
 
 fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
-    Image { slot, pixels: Arc::new(pixel.repeat((size[0] * size[1]) as usize)), size }
+    Image::raw(slot, Arc::new(pixel.repeat((size[0] * size[1]) as usize)), size)
 }
 
 fn layer(image: Image) -> Layer {
@@ -64,7 +64,7 @@ fn grading_matches_the_color_and_blur_devices() {
         p[3] = 255;
     }
     dot[((540 * w + 10) * 4) as usize] = 255;
-    let soft = Layer { effects: vec![Effect::Blur(2.0)], ..layer(Image { slot: 3, pixels: Arc::new(dot), size: [w, h] }) };
+    let soft = Layer { effects: vec![Effect::Blur(2.0)], ..layer(Image::raw(3, Arc::new(dot), [w, h])) };
     let out = c.read(&scene([w, h], vec![soft])).unwrap();
     let at = |x: u32, y: u32| red(&out, w, x, y);
     assert!(at(10, 540) < 255 && at(10, 540) > 0 && at(11, 540) > 0 && at(10, 541) > 0 && at(0, 0) == 0);
@@ -125,7 +125,7 @@ fn a_tilted_layer_renders_as_a_trapezoid() {
 fn keyed(c: &mut Compositor, pixels: &[[u8; 3]], width: u32, key: Key) -> Vec<[u8; 3]> {
     let height = pixels.len() as u32 / width;
     let rgba: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-    let picture = Layer { effects: vec![Effect::Key(key)], ..layer(Image { slot: 2, pixels: Arc::new(rgba), size: [width, height] }) };
+    let picture = Layer { effects: vec![Effect::Key(key)], ..layer(Image::raw(2, Arc::new(rgba), [width, height])) };
     let backdrop = layer(image(1, [255, 0, 0, 255], [width, height]));
     let out = c.read(&scene([width, height], vec![backdrop, picture])).unwrap();
     out.chunks(4).map(|p| [p[0], p[1], p[2]]).collect()
@@ -205,7 +205,7 @@ fn clip_black_cleans_up_a_shadowed_screen() {
     assert_eq!(out, [255, 0, 0], "and so does more strength");
     // Over grey, what is left of the shadow must not turn the opposite of green.
     let grey = layer(image(1, [128, 128, 128, 255], [1, 1]));
-    let picture = Layer { effects: vec![Effect::Key(Key::default())], ..layer(Image { slot: 2, pixels: Arc::new(vec![0, 110, 40, 255]), size: [1, 1] }) };
+    let picture = Layer { effects: vec![Effect::Key(Key::default())], ..layer(Image::raw(2, Arc::new(vec![0, 110, 40, 255]), [1, 1])) };
     let out = c.read(&scene([1, 1], vec![grey, picture])).unwrap();
     assert!(out[0] <= out[1] + 2 && out[2] <= out[1] + 2, "no pink fringe: {:?}", &out[..3]);
 }
@@ -268,7 +268,7 @@ fn effects_run_in_the_order_of_the_chain() {
     let run = |c: &mut Compositor, effects: Vec<Effect>| {
         let width = 10u32;
         let pixels: Vec<u8> = (0..width * 5).flat_map(|i| { let p = if i % width < 5 { GREEN } else { SKIN }; [p[0], p[1], p[2], 255] }).collect();
-        let picture = Layer { effects, ..layer(Image { slot: 2, pixels: Arc::new(pixels), size: [width, 5] }) };
+        let picture = Layer { effects, ..layer(Image::raw(2, Arc::new(pixels), [width, 5])) };
         let out = c.read(&scene([width, 5], vec![layer(image(1, [255, 0, 0, 255], [width, 5])), picture])).unwrap();
         ([out[(2 * 10 + 2) * 4], out[(2 * 10 + 2) * 4 + 1]], [out[(2 * 10 + 7) * 4], out[(2 * 10 + 7) * 4 + 1], out[(2 * 10 + 7) * 4 + 2]])
     };
@@ -315,11 +315,65 @@ fn effects_between_plugins_run_on_a_picture_of_their_own() {
     let Some(mut c) = compositor() else { return };
     // Green on the left half, the person on the right.
     let pixels: Vec<u8> = (0..16).flat_map(|i| { let p = if i % 4 < 2 { GREEN } else { SKIN }; [p[0], p[1], p[2], 255] }).collect();
-    let picture = Image { slot: 9, pixels: Arc::new(pixels), size: [4, 4] };
+    let picture = Image::raw(9, Arc::new(pixels), [4, 4]);
     let keyed = c.process(&picture, &[Effect::Key(Key::default())]).unwrap();
     assert_eq!(keyed.len(), 4 * 4 * 4);
     assert_eq!((keyed[3], keyed[3 * 4 + 3]), (0, 255), "the key's alpha comes back");
     assert!(keyed[3 * 4..3 * 4 + 3].iter().zip(SKIN).all(|(a, b)| a.abs_diff(b) <= 3), "with what stays as it was: {:?}", &keyed[12..15]);
-    let shrunk = c.process(&Image { pixels: Arc::new([200u8, 200, 200, 255].repeat(64)), size: [8, 8], ..picture }, &[Effect::Transform(Transform { scale: 0.5, ..Default::default() })]).unwrap();
+    let shrunk = c.process(&Image::raw(9, Arc::new([200u8, 200, 200, 255].repeat(64)), [8, 8]), &[Effect::Transform(Transform { scale: 0.5, ..Default::default() })]).unwrap();
     assert_eq!((shrunk[3], shrunk[(4 * 8 + 4) * 4 + 3]), (0, 255), "a move is drawn into the picture: clear at the corner, solid in the middle");
+}
+
+fn line(color: [u8; 4], points: &[[f32; 2]]) -> crate::model::Stroke {
+    // 108 pixels wide on a 1080-line frame: 10.8 wide on these 108-line pictures, a radius of 5.4.
+    crate::model::Stroke { color, size: 108.0, points: points.to_vec() }
+}
+
+fn drawn(c: &mut Compositor, strokes: Vec<crate::model::Stroke>) -> Vec<u8> {
+    c.process(&Image { slot: 11, pixels: Pixels::Drawn(Arc::new(strokes)), size: [192, 108] }, &[]).unwrap()
+}
+
+#[test]
+fn strokes_draw_round_soft_lines_on_a_clear_picture() {
+    let Some(mut c) = compositor() else { return };
+    let w = 192;
+    let px = drawn(&mut c, vec![line([255, 0, 0, 255], &[[0.25, 0.5], [0.75, 0.5]])]);
+    let at = |x: usize, y: usize| px[(y * w + x) * 4..(y * w + x) * 4 + 4].to_vec();
+    assert_eq!(at(96, 54), [255, 0, 0, 255], "solid on the line");
+    assert_eq!(at(96, 54 + 8)[3], 0, "clear beyond it");
+    assert_eq!(at(10, 54)[3], 0, "and before it");
+    assert!(at(47, 54)[3] > 0 && at(41, 54)[3] == 0, "with a round end");
+    assert!((1..255).contains(&at(96, 54 + 5)[3]) || (1..255).contains(&at(96, 54 - 6)[3]), "and a soft edge");
+    let dot = drawn(&mut c, vec![line([0, 0, 255, 255], &[[0.5, 0.5]])]);
+    assert_eq!(dot[(54 * w + 96) * 4..(54 * w + 96) * 4 + 4], [0, 0, 255, 255], "a single point is a dot");
+}
+
+#[test]
+fn a_line_never_doubles_up_on_itself() {
+    let Some(mut c) = compositor() else { return };
+    let w = 192;
+    let crossing = drawn(&mut c, vec![line([255, 255, 255, 128], &[[0.25, 0.5], [0.75, 0.5], [0.25, 0.5]])]);
+    assert!(crossing[(54 * w + 96) * 4 + 3].abs_diff(128) <= 1, "a see-through line back over itself stays as see-through");
+    // A hand-drawn line is many short segments; its soft edge stays as soft as one segment's.
+    let one = drawn(&mut c, vec![line([255, 255, 255, 255], &[[0.25, 0.5], [0.75, 0.5]])]);
+    let many: Vec<[f32; 2]> = (0..=100).map(|i| [0.25 + 0.5 * i as f32 / 100.0, 0.5]).collect();
+    let many = drawn(&mut c, vec![line([255, 255, 255, 255], &many)]);
+    for y in 46..62 {
+        let (a, b) = (one[(y * w + 96) * 4 + 3], many[(y * w + 96) * 4 + 3]);
+        assert!(a.abs_diff(b) <= 1, "row {y}: {a} against {b}");
+    }
+    // Strokes lie over each other in the order they were drawn.
+    let over = drawn(&mut c, vec![line([255, 0, 0, 255], &[[0.25, 0.5], [0.75, 0.5]]), line([0, 0, 255, 255], &[[0.5, 0.2], [0.5, 0.8]])]);
+    assert_eq!(over[(54 * w + 96) * 4..(54 * w + 96) * 4 + 4], [0, 0, 255, 255]);
+}
+
+#[test]
+fn onion_skins_tint_a_frame_keeping_its_shape() {
+    let Some(mut c) = compositor() else { return };
+    let strokes = Arc::new(vec![line([255, 0, 0, 255], &[[0.25, 0.5], [0.75, 0.5]])]);
+    let skin = c.process(&Image { slot: 12, pixels: Pixels::Drawn(strokes), size: [192, 108] }, &[Effect::Tint([0.5, 0.75, 1.0, 0.5])]).unwrap();
+    let at = (54 * 192 + 96) * 4;
+    assert_eq!(skin[at + 3], 128, "half see-through");
+    assert!(skin[at].abs_diff(128) <= 1 && skin[at + 1].abs_diff(191) <= 1 && skin[at + 2] == 255, "in the tint: {:?}", &skin[at..at + 4]);
+    assert_eq!(skin[(5 * 192 + 5) * 4 + 3], 0, "and clear where nothing is drawn");
 }

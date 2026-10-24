@@ -130,7 +130,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
         .filter(|c| !c.muted)
         .filter_map(|c| match &c.content {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
-            ClipContent::Midi(_) => None,
+            ClipContent::Midi(_) | ClipContent::Animation(_) => None,
         })
         .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.enabled).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
         .collect();
@@ -373,7 +373,7 @@ impl Layer {
     fn scene_layer(&self, track: Uid) -> compositor::Layer {
         let size = [self.size[0] as u32, self.size[1] as u32];
         compositor::Layer {
-            image: compositor::Image { slot: track.0, pixels: self.pixels.clone(), size },
+            image: compositor::Image::raw(track.0, self.pixels.clone(), size),
             blend: None,
             aspect: size[0] as f32 / size[1].max(1) as f32,
             effects: self.look.effects.clone(),
@@ -424,7 +424,7 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
         .filter_map(|(_, id)| layers.get(id).map(|l| (*id, l.pixels.clone(), l.size)))
         .collect();
     let mut look = look(track, beat);
-    let clip = track.clips.iter().find(|c| !c.muted && c.kind() == ClipKind::Video && beat >= c.start && beat < c.end());
+    let clip = track.clips.iter().find(|c| !c.muted && c.kind().is_picture() && beat >= c.start && beat < c.end());
     let Some(clip) = clip else {
         if !crate::ui::preview::generates(track) {
             return Ok(None);
@@ -434,6 +434,20 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
         let pixels = crate::ofx::render_frame(Arc::new(vec![0u8; canvas[0] * canvas[1] * 4]), canvas, time, fps, &stages, images, None)?;
         return Ok(Some(Layer { pixels: Arc::new(pixels), size: canvas, look }));
     };
+    if clip.kind() == ClipKind::Animation {
+        // A drawn frame, at the canvas's size, through the track's plugins if it has any.
+        let Some(strokes) = crate::ui::preview::drawn_frame(clip, beat) else { return Ok(None) };
+        let pixels = crate::compositor::rasterize(&strokes, [canvas[0] as u32, canvas[1] as u32])?;
+        let pixels = if stages.is_empty() {
+            pixels
+        } else {
+            let fps = crate::ui::preview::GENERATOR_FPS;
+            let time = (project.beats_to_seconds(clip.content_at(beat - clip.start).max(0.0)) * fps).floor();
+            Arc::new(crate::ofx::render_frame(pixels, canvas, time, fps, &stages, images, None)?)
+        };
+        look.opacity *= clip.fade_gain(beat);
+        return Ok(Some(Layer { pixels, size: canvas, look }));
+    }
     let ClipContent::Video(media) = &clip.content else { return Ok(None) };
     let Some(path) = media.path.clone() else { return Ok(None) };
     let (w, h) = (canvas[0], canvas[1]);

@@ -18,6 +18,7 @@ pub mod kick_editor;
 pub mod media;
 pub mod mixer;
 pub mod modulators;
+pub mod paint;
 pub mod note_layers;
 pub mod piano_roll;
 pub mod preview;

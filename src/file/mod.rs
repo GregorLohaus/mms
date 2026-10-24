@@ -281,6 +281,7 @@ fn clip_element(clip: &Clip) -> Element {
         ClipKind::Midi => "midi",
         ClipKind::Audio => "audio",
         ClipKind::Video => "video",
+        ClipKind::Animation => "animation",
     };
     let el = Element::new("clip")
         .attr("id", clip.id.0)
@@ -301,6 +302,14 @@ fn clip_element(clip: &Clip) -> Element {
             .children(midi.notes.iter().map(note_element))
             .children(midi.takes.iter().map(|t| Element::new("take").attr("id", t.id).children(t.notes.iter().map(note_element))))
             .children(midi.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
+        ClipContent::Animation(drawing) => el.children(drawing.frames.iter().map(|f| {
+            Element::new("frame").attr("beat", f.beat).children(f.strokes.iter().map(|s| {
+                Element::new("stroke")
+                    .attr("color", format!("#{:02x}{:02x}{:02x}{:02x}", s.color[0], s.color[1], s.color[2], s.color[3]))
+                    .attr("size", s.size)
+                    .attr("points", s.points.iter().map(|p| format!("{:.5},{:.5}", p[0], p[1])).collect::<Vec<_>>().join(" "))
+            }))
+        })),
         ClipContent::Audio(media) | ClipContent::Video(media) => el
             .attr_opt("media", media.id.clone().or_else(|| media.path.as_deref().map(crate::media_store::id_for)))
             .attr_opt("file", media_name(media))
@@ -522,6 +531,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
         "midi" => ClipKind::Midi,
         "audio" => ClipKind::Audio,
         "video" => ClipKind::Video,
+        "animation" => ClipKind::Animation,
         other => return Err(format!("Unknown clip kind {other}")),
     };
     let mut clip = Clip::new(
@@ -553,6 +563,26 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             for c in el.all("comp") {
                 midi.comp.push(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? });
             }
+        }
+        ClipContent::Animation(drawing) => {
+            for f in el.all("frame") {
+                let mut strokes = Vec::new();
+                for s in f.all("stroke") {
+                    let color = s.req("color")?;
+                    let hex = color.strip_prefix('#').filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or_else(|| format!("Bad stroke colour {color}"))?;
+                    let points = s
+                        .req("points")?
+                        .split_whitespace()
+                        .map(|p| {
+                            let (x, y) = p.split_once(',').ok_or_else(|| format!("Bad stroke point {p}"))?;
+                            Ok([x.parse().map_err(|_| format!("Bad stroke point {p}"))?, y.parse().map_err(|_| format!("Bad stroke point {p}"))?])
+                        })
+                        .collect::<Result<Vec<[f32; 2]>, String>>()?;
+                    strokes.push(crate::model::Stroke { color: hex.to_be_bytes(), size: s.parse("size")?, points });
+                }
+                drawing.frames.push(crate::model::Frame { beat: f.parse("beat")?, strokes: std::sync::Arc::new(strokes) });
+            }
+            drawing.sort();
         }
         ClipContent::Audio(media) | ClipContent::Video(media) => {
             match (el.get("media"), el.get("path")) {
@@ -925,6 +955,19 @@ mod tests {
         let mut expected = project.clone();
         expected.reserve_ids(link.0 + 1);
         assert_eq!(loaded, expected, "everything round-trips, and fresh ids start past the saved link");
+    }
+
+    #[test]
+    fn animation_clips_keep_their_frames() {
+        let mut project = Project::demo();
+        let mut clip = project.new_clip(ClipKind::Animation, 4.0, 8.0);
+        let ClipContent::Animation(drawing) = &mut clip.content else { unreachable!() };
+        drawing.add_stroke(0.0, crate::model::Stroke { color: [20, 30, 40, 255], size: 8.5, points: vec![[0.125, 0.25], [0.5, 0.75]] });
+        drawing.add_stroke(0.0, crate::model::Stroke { color: [250, 0, 0, 128], size: 40.0, points: vec![[0.5, 0.5]] });
+        drawing.add_stroke(1.5, crate::model::Stroke { color: [0, 0, 255, 255], size: 2.0, points: vec![[0.03125, 0.0625], [0.0625, 0.125], [0.125, 0.25]] });
+        project.tracks[2].clips.push(clip);
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        assert_eq!(loaded, project);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use eframe::egui::{self, ViewportCommand};
 
 use super::App;
 use crate::control::split;
-use crate::model::{Device, PluginFormat, Uid};
+use crate::model::{ClipContent, Device, PluginFormat, Uid};
 
 pub enum Reply {
     Now(String),
@@ -54,7 +54,9 @@ note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
-add-clip <track> midi|audio|video <start> <length>
+add-clip <track> midi|audio|video|animation <start> <length>
+paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> <x,y>... (0..1 of the frame) | delete <beat>]   (an animation clip's frames)
+brush [color <#rrggbbaa> | size <px> | smoothing <0..1>]   (the Paint panel's brush)
 set-media <clip> <path>
 tab editor|devices|automation|<any view>
 tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name> <new> | remove <name>]
@@ -772,6 +774,7 @@ impl App {
                                     if c.fade_in > 0.0 || c.fade_out > 0.0 { format!(" fades={}/{}", c.fade_in, c.fade_out) } else { String::new() }
                                 )
                             }
+                            crate::model::ClipContent::Animation(d) => format!("frames={}", d.frames.len()),
                         };
                         let _ = writeln!(
                             out,
@@ -1087,7 +1090,8 @@ impl App {
                     Some("midi") => crate::model::ClipKind::Midi,
                     Some("audio") => crate::model::ClipKind::Audio,
                     Some("video") => crate::model::ClipKind::Video,
-                    _ => return Err("expected midi|audio|video".into()),
+                    Some("animation") => crate::model::ClipKind::Animation,
+                    _ => return Err("expected midi|audio|video|animation".into()),
                 };
                 let start: f64 = arg(args, 3, "start")?;
                 let length: f64 = arg(args, 4, "length")?;
@@ -1855,6 +1859,54 @@ impl App {
                     }
                     _ => return Err("expected add|remove|length|map|unmap|mapping|point".into()),
                 }
+            }
+            "paint" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let Some(ClipContent::Animation(drawing)) = self.project.clip_mut(id).map(|c| &mut c.content) else { return Err(format!("no animation clip {}", id.0)) };
+                match args.get(2).map(String::as_str) {
+                    None => {
+                        let lines: Vec<String> = drawing.frames.iter().enumerate().map(|(i, f)| format!("frame {i} beat={} strokes={}", f.beat, f.strokes.len())).collect();
+                        ok(lines.join("\n"))
+                    }
+                    Some("stroke") => {
+                        let beat: f64 = arg(args, 3, "beat")?;
+                        let color = args.get(4).ok_or("missing colour")?;
+                        let hex = color.strip_prefix('#').filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or("expected a colour as #rrggbbaa")?;
+                        let size: f32 = arg(args, 5, "size")?;
+                        let points = args[6..]
+                            .iter()
+                            .map(|p| p.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?])).ok_or_else(|| format!("bad point {p}")))
+                            .collect::<Result<Vec<[f32; 2]>, String>>()?;
+                        if points.is_empty() {
+                            return Err("a stroke needs a point".into());
+                        }
+                        drawing.add_stroke(beat.max(0.0), crate::model::Stroke { color: hex.to_be_bytes(), size, points });
+                        self.session.action_label = Some("Paint Stroke".into());
+                        ok("")
+                    }
+                    Some("delete") => {
+                        drawing.remove_frame(arg(args, 3, "beat")?);
+                        self.session.action_label = Some("Delete Frame".into());
+                        ok("")
+                    }
+                    _ => return Err("expected stroke|delete".into()),
+                }
+            }
+            "brush" => {
+                let brush = &mut self.session.brush;
+                match args.get(1).map(String::as_str) {
+                    Some("color") => {
+                        let color = args.get(2).ok_or("missing colour")?;
+                        let hex = color.strip_prefix('#').filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or("expected a colour as #rrggbbaa")?;
+                        brush.color = hex.to_be_bytes();
+                    }
+                    Some("size") => brush.size = arg::<f32>(args, 2, "size")?.clamp(0.5, 300.0),
+                    Some("smoothing") => brush.smoothing = arg::<f32>(args, 2, "smoothing")?.clamp(0.0, 1.0),
+                    None => {}
+                    _ => return Err("expected color|size|smoothing".into()),
+                }
+                let [r, g, b, a] = brush.color;
+                ok(format!("color=#{r:02x}{g:02x}{b:02x}{a:02x} size={} smoothing={}", brush.size, brush.smoothing))
             }
             "key-pick" => {
                 let (_, d) = self.device(args, 1)?;

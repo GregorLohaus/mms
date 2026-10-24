@@ -254,7 +254,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
     for clip in track.clips.iter().filter(|c| !c.muted) {
         let m = match &clip.content {
             ClipContent::Audio(m) | ClipContent::Video(m) => m,
-            ClipContent::Midi(_) => continue,
+            ClipContent::Midi(_) | ClipContent::Animation(_) => continue,
         };
         let Some(path) = m.path.as_deref() else { continue };
         let Some(buffer) = media.audio(path) else { continue };

@@ -84,7 +84,7 @@ settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
-settings-set autoplay|volume|audio-export|video-quality|auto-warp|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-warp|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -1227,6 +1227,7 @@ impl App {
                     Some("audio-export") => c.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
                     Some("video-quality") => c.video_quality = value.parse().map_err(|_| "invalid quality")?,
                     Some("auto-warp") => c.auto_warp = on,
+                    Some("device-params") => c.device_params = crate::config::DeviceParams::from_key(value).ok_or("expected bars|knobs")?,
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
@@ -1235,7 +1236,7 @@ impl App {
                     Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
                     Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-warp|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-warp|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
                 crate::config::set_settings(c);
                 ok("")

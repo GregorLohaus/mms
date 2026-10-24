@@ -49,6 +49,41 @@ pub struct Settings {
     pub hidden_bar_items: Vec<String>,
     /// The plugins that run in a process of their own, by format and id ("clap:com.example.synth").
     pub isolated_plugins: Vec<String>,
+    /// How the device panel shows built-in devices' parameters.
+    pub device_params: DeviceParams,
+}
+
+/// How the device panel shows built-in devices' parameters. Plugins always get bars.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceParams {
+    /// A scrollable list of bars, as plugins have.
+    #[default]
+    Bars,
+    /// Knobs, scrolling when they don't fit.
+    Knobs,
+}
+
+impl DeviceParams {
+    pub const ALL: [Self; 2] = [Self::Bars, Self::Knobs];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Bars => "bars",
+            Self::Knobs => "knobs",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bars => "Bars",
+            Self::Knobs => "Knobs",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
 }
 
 impl Default for Settings {
@@ -64,6 +99,7 @@ impl Default for Settings {
             shortcut_hints: true,
             hidden_bar_items: Vec::new(),
             isolated_plugins: Vec::new(),
+            device_params: DeviceParams::Bars,
         }
     }
 }

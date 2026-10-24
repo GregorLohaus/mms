@@ -58,6 +58,18 @@ fn appearance(ui: &mut egui::Ui) {
                 }
             }
         });
+        form.row("Device parameters", |ui| {
+            let now = crate::config::settings().device_params;
+            for params in crate::config::DeviceParams::ALL {
+                let hint = match params {
+                    crate::config::DeviceParams::Bars => "Built-in devices list their parameters as bars, like plugins",
+                    crate::config::DeviceParams::Knobs => "Built-in devices show their parameters as knobs",
+                };
+                if widgets::segment(ui, now == params, params.label()).on_hover_text(hint).clicked() && now != params {
+                    crate::config::edit_settings(|c| c.device_params = params);
+                }
+            }
+        });
     });
 }
 

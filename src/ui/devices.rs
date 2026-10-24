@@ -299,23 +299,26 @@ fn ofx_status(ui: &mut Ui, id: Uid) {
     }
 }
 
-fn plugin_body(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, session: &mut Session) {
+/// A device's parameters as a scrollable list of bars, with a search field when there are many.
+fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, session: &mut Session) {
     let id = track.devices[index].id;
     let search_id = egui::Id::new(("plugin_search", id));
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
     let disabled = session.plugin_disabled.get(&id).cloned().unwrap_or_default();
     let inactive_id = egui::Id::new(("plugin_inactive", id));
     let mut show_inactive: bool = ui.data(|d| d.get_temp(inactive_id)).unwrap_or(false);
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search parameters").desired_width(ui.available_width() - if disabled.is_empty() { 0.0 } else { 70.0 }));
-        if !disabled.is_empty()
-            && widgets::segment(ui, show_inactive, RichText::new("Inactive").size(10.5))
-                .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()))
-                .clicked()
-        {
-            show_inactive = !show_inactive;
-        }
-    });
+    if track.devices[index].params.len() > SEARCH_FROM || !disabled.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search parameters").desired_width(ui.available_width() - if disabled.is_empty() { 0.0 } else { 70.0 }));
+            if !disabled.is_empty()
+                && widgets::segment(ui, show_inactive, RichText::new("Inactive").size(10.5))
+                    .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()))
+                    .clicked()
+            {
+                show_inactive = !show_inactive;
+            }
+        });
+    }
     ui.data_mut(|d| {
         d.insert_temp(search_id, search.clone());
         d.insert_temp(inactive_id, show_inactive);
@@ -351,6 +354,12 @@ const KNOB_W: f32 = 62.0;
 const KNOB_H: f32 = 66.0;
 const HEAD_H: f32 = 52.0;
 const TRACK_W: f32 = 150.0;
+/// The most knobs side by side on a card; more scroll.
+const KNOB_COLS: usize = 5;
+/// A card with a list of bars, as a plugin's.
+const LIST_W: f32 = 280.0;
+/// Parameter lists longer than this get a search field.
+const SEARCH_FROM: usize = 8;
 
 #[derive(Clone, Copy)]
 struct DeviceDrag(usize);
@@ -423,30 +432,31 @@ fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Sessi
     }
 }
 
-fn card_width(device: &Device, card_h: f32) -> f32 {
-    if device.plugin.is_some() {
-        return 280.0;
-    }
-    if device.name == "Ducker" {
+fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
+    if device.name == "Ducker" && device.plugin.is_none() {
         return 310.0;
     }
+    if device.plugin.is_some() || bars {
+        return LIST_W;
+    }
     let rows = ((card_h - HEAD_H) / KNOB_H).floor().max(1.0) as usize;
-    let cols = card_params(device).len().div_ceil(rows).max(1);
+    let cols = card_params(device).len().div_ceil(rows).clamp(1, KNOB_COLS);
     (cols as f32 * KNOB_W + 18.0).max(150.0)
 }
 
-fn layout(devices: &[Device], width: f32, height: f32) -> (f32, Vec<Vec<(Item, f32)>>, bool) {
-    let cap = if devices.iter().any(|d| d.plugin.is_some()) {
+/// `bars`: built-in devices list their parameters as bars rather than knobs.
+fn layout(devices: &[Device], width: f32, height: f32, bars: bool) -> (f32, Vec<Vec<(Item, f32)>>, bool) {
+    let cap = if bars || devices.iter().any(|d| d.plugin.is_some()) {
         f32::MAX
     } else {
-        devices.iter().map(|d| HEAD_H + card_params(d).len().div_ceil(2) as f32 * KNOB_H + 8.0).fold(CARD_MIN_H, f32::max)
+        devices.iter().map(|d| HEAD_H + card_params(d).len().div_ceil(KNOB_COLS) as f32 * KNOB_H + 8.0).fold(CARD_MIN_H, f32::max)
     };
     let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
     let items = |card_h: f32| -> Vec<(Item, f32)> {
         let mut out = vec![(Item::Track, TRACK_W)];
         for (i, d) in devices.iter().enumerate() {
             out.push((Item::Gap(Some(i)), SLOT_W));
-            out.push((Item::Device(i), card_width(d, card_h)));
+            out.push((Item::Device(i), card_width(d, card_h, bars)));
         }
         out.push((Item::Gap(Some(devices.len())), SLOT_W));
         out
@@ -506,7 +516,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     {
         let Some(track) = project.track_mut(track_id) else { return };
         let area = ui.available_rect_before_wrap();
-        let (card_h, rows, scrolls) = layout(&track.devices, area.width() - 4.0, area.height() - if area.height() > CARD_MIN_H * 2.0 { 2.0 } else { 14.0 });
+        let bars = crate::config::settings().device_params == crate::config::DeviceParams::Bars;
+        let (card_h, rows, scrolls) = layout(&track.devices, area.width() - 4.0, area.height() - if area.height() > CARD_MIN_H * 2.0 { 2.0 } else { 14.0 }, bars);
         let content_w = rows.iter().map(|r| r.iter().map(|i| i.1).sum::<f32>()).fold(0.0, f32::max);
         let content_h = rows.len() as f32 * card_h + (rows.len().saturating_sub(1)) as f32 * ROW_GAP;
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
@@ -661,7 +672,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         ui.label(RichText::new(format!("Latency {samples} samples, compensated")).color(theme::text_dim()).size(10.5))
                                             .on_hover_text("The plugin's output arrives late; other tracks are delayed by the same amount so everything stays in time");
                                     }
-                                    plugin_body(&mut ui, track, index, accent, session);
+                                    param_list(&mut ui, track, index, accent, session);
                                 }
                                 None if name == "Ducker" => {
                                     ui.horizontal(|ui| {
@@ -680,12 +691,16 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     });
                                     let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
                                     duck_graph(&mut ui, track, id, accent, live, 48.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                                        for param in params {
-                                            param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
-                                        }
-                                    });
+                                    if bars {
+                                        param_list(&mut ui, track, index, accent, session);
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                                            for param in params {
+                                                param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
+                                            }
+                                        });
+                                    }
                                 }
                                 None => {
                                     ui.horizontal(|ui| {
@@ -703,12 +718,18 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             });
                                         }
                                     });
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-                                        for param in params {
-                                            param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
-                                        }
-                                    });
+                                    if bars {
+                                        param_list(&mut ui, track, index, accent, session);
+                                    } else {
+                                        ScrollArea::vertical().id_salt(("device_knobs", id)).auto_shrink([false, false]).show(&mut ui, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+                                                for param in params {
+                                                    param_knob(ui, track, ParamTarget::Device { device: id, param }, accent, session);
+                                                }
+                                            });
+                                        });
+                                    }
                                 }
                             }
                         }

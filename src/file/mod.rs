@@ -1093,6 +1093,11 @@ mod tests {
         lfo.set_amount(ParamTarget::Device { device: synth, param: 0 }, 0.25);
         lfo.set_amount(ParamTarget::Pan, 1.0);
         project.tracks[1].devices[0].modulators = vec![lfo, crate::model::Modulator::new(16.0)];
+        let mut time = Device::create("Time", project.new_id()).unwrap();
+        let cycle = time.cycle.as_mut().unwrap();
+        cycle.set_length(2.0);
+        cycle.points = crate::model::time::preset("Tape Stop", 2.0);
+        project.tracks[1].devices.push(time);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

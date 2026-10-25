@@ -302,7 +302,7 @@ pub fn edit_points(
 
     if let Some(bars) = lane.bars {
         painter.rect_filled(rect, 0.0, theme::lane());
-        super::axis::draw_grid(&painter, rect, axis, bars);
+        super::axis::draw_grid(&painter, rect, axis, bars, snap);
         let mid = area.y(param.default);
         painter.line_segment([pos2(rect.left(), mid), pos2(rect.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
     }

@@ -692,7 +692,7 @@ impl Arranger {
                 painter.rect_filled(*r, 0.0, fill);
             }
         }
-        axis::draw_grid(&painter, rect, &self.axis, &project.bars());
+        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.snap);
         for row in rows {
             let Row::Track { index, rect: r } = *row else { continue };
             if !project.tracks[index].group || !r.intersects(rect) {

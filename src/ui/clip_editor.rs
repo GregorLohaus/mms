@@ -686,7 +686,7 @@ impl ClipEditor {
         let bars = project.bars();
         let painter = ui.painter_at(grid);
         self.roll.paint_rows(&painter, grid, &meters, 0.0);
-        axis::draw_grid(&painter, grid, &self.roll.axis, &bars);
+        axis::draw_grid(&painter, grid, &self.roll.axis, &bars, session.snap);
         shade_outside(&painter, grid, &self.roll.axis, covered, Color32::from_black_alpha(90));
         if !single {
             for s in &sources {

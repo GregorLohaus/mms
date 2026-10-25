@@ -96,9 +96,14 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars:
     let y = |value: f32| rect.bottom() - PAD - value * (rect.height() - PAD * 2.0);
     let at = |beat: f64, value: f32| pos2(axis.x(beat), y(value));
 
+    // A grid finer than the cycle, so a short one still takes a shape.
+    let snap = match session.snap {
+        Snap::Off => Snap::Off,
+        Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
+    };
     let painter = ui.painter_at(whole);
     painter.rect_filled(rect, 0.0, theme::lane());
-    super::axis::draw_grid(&painter, rect, &axis, bars);
+    super::axis::draw_grid(&painter, rect, &axis, bars, snap);
     // Above the rising line is input not heard yet.
     let ahead = vec![at(0.0, 0.5), at(0.0, 1.0), at(length, 1.0)];
     painter.add(Shape::convex_polygon(ahead, Color32::from_black_alpha(70), Stroke::NONE));
@@ -111,11 +116,6 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars:
         painter.text(pos2(gutter.left() + 6.0, y(value)), anchor, label, FontId::proportional(10.0), theme::text_dim());
     }
 
-    // A grid finer than the cycle, so a short one still takes a shape.
-    let snap = match session.snap {
-        Snap::Off => Snap::Off,
-        Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
-    };
     let lane = Lane { span: (0.0, 1.0), bars: None, step: None, beats: (0.0, length), fill: true };
     let position = Param::new("Played", -100.0, 100.0, 0.0, "% of a cycle");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));

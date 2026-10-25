@@ -913,7 +913,7 @@ impl AudioEditor {
         painter.rect_filled(canvas, 0.0, theme::bg());
         if !collapsed {
             painter.rect_filled(Rect::from_min_max(header.min, handles.max), 0.0, theme::panel_dark());
-            axis::draw_grid(&painter, wave, axis, &bars);
+            axis::draw_grid(&painter, wave, axis, &bars, session.snap);
             let covered = items
                 .iter()
                 .filter_map(|it| match single {

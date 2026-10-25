@@ -82,10 +82,21 @@ fn bar_every(axis: &TimeAxis, bpb: f64, min_px: f32) -> i64 {
     n
 }
 
-fn lines(axis: &TimeAxis, rect: Rect, bars: &Bars, min_px: f32) -> Vec<(f64, u8, i64)> {
+/// The lines across `rect`: (beat, 0 bar / 1 beat / 2 between, bar). With a `grid` they fall on
+/// it, every other one dropped (and so on) while they would come closer than `min_px`; without, as
+/// fine as `min_px` allows.
+fn lines(axis: &TimeAxis, rect: Rect, bars: &Bars, min_px: f32, grid: Option<f64>) -> Vec<(f64, u8, i64)> {
     let (start, end) = axis.visible(rect);
     let bpb = bars.beats_per_bar(start);
-    let step = axis.grid_step(bpb, min_px);
+    let step = match grid.filter(|g| *g > 1e-9) {
+        Some(mut g) => {
+            while axis.width(g) < min_px {
+                g *= 2.0;
+            }
+            g
+        }
+        None => axis.grid_step(bpb, min_px),
+    };
     let mut out = Vec::new();
     if step >= bpb {
         let every = bar_every(axis, bpb, min_px);
@@ -109,13 +120,24 @@ fn lines(axis: &TimeAxis, rect: Rect, bars: &Bars, min_px: f32) -> Vec<(f64, u8,
     out
 }
 
-pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars) {
-    for (beat, level, _) in lines(axis, rect, bars, 10.0) {
+/// The bar, beat and grid lines behind a lane: on the snap grid when there is one, so its size shows.
+pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, snap: crate::session::Snap) {
+    let grid = match snap {
+        crate::session::Snap::Grid(g) => Some(g),
+        crate::session::Snap::Off => None,
+    };
+    // Lines on the snap grid between beats stand out a little more than the theme's faintest, so
+    // the grid's size can be told at a glance.
+    let sub = match grid {
+        Some(_) => theme::grid_sub().lerp_to_gamma(theme::grid_beat(), 0.5),
+        None => theme::grid_sub(),
+    };
+    for (beat, level, _) in lines(axis, rect, bars, 4.0, grid) {
         let x = axis.x(beat).round() + 0.5;
         let color = match level {
             0 => theme::grid_bar(),
             1 => theme::grid_beat(),
-            _ => theme::grid_sub(),
+            _ => sub,
         };
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
     }
@@ -142,7 +164,7 @@ pub fn draw_ruler(
     }
     let (start, _) = axis.visible(rect);
     let label_every = bar_every(axis, bars.beats_per_bar(start), 48.0);
-    for (beat, level, bar) in lines(axis, rect, bars, 8.0) {
+    for (beat, level, bar) in lines(axis, rect, bars, 8.0, None) {
         let x = axis.x(beat).round() + 0.5;
         let is_label = level == 0 && bar.rem_euclid(label_every) == 0;
         let h = if is_label {

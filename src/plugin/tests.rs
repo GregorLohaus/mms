@@ -295,6 +295,7 @@ fn plugins_run_where_their_track_and_settings_put_them() {
         inputs: Vec::new(),
         extras: Vec::new(),
         modulators: Vec::new(),
+        cycle: None,
         id: Uid(id),
         name: plugin_id.into(),
         kind: DeviceKind::Instrument,

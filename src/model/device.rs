@@ -201,6 +201,84 @@ pub struct Device {
     pub inputs: Vec<VideoInput>,
     pub extras: Vec<Extra>,
     pub modulators: Vec<super::Modulator>,
+    /// A built-in device's own shape over a cycle repeating with the song: the Time device's map
+    /// from the cycle to the moment of its input it plays.
+    pub cycle: Option<Cycle>,
+}
+
+/// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
+/// song's start. For the Time device each point's value is the moment of the input played then:
+/// 0 the start of the cycle before, 0.5 the start of this one, 1 its end. A line rising across
+/// the cycle from 0.5 to 1 plays the input as it comes, a flat one holds still, and one going
+/// down plays backwards; above the rising line is input not heard yet, which holds at now.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Cycle {
+    pub length: f64,
+    pub points: Vec<super::AutomationPoint>,
+}
+
+impl Cycle {
+    /// Plays the input as it comes, over `length` beats.
+    pub fn straight(length: f64) -> Self {
+        Self { length, points: time::preset("Normal", length) }
+    }
+
+    /// Makes the cycle `length` beats long, the shape stretched along with it.
+    pub fn set_length(&mut self, length: f64) {
+        if length <= 0.0 || !length.is_finite() {
+            return;
+        }
+        let k = length / self.length.max(1e-9);
+        for p in &mut self.points {
+            p.beat = (p.beat * k).min(length);
+        }
+        self.length = length;
+    }
+}
+
+/// The Time device: its parameters, and the shapes it offers to start from.
+pub mod time {
+    use super::super::AutomationPoint;
+
+    pub const SMOOTH: usize = 0;
+    pub const MIX: usize = 1;
+
+    /// How far back, in beats, the input a cycle of `length` beats shaped by `points` plays at
+    /// `beat` of the song is; never ahead of now.
+    pub fn delay_at(length: f64, points: &[AutomationPoint], beat: f64) -> f64 {
+        let length = length.max(1e-6);
+        let start = (beat / length).floor() * length;
+        let value = super::super::automation_value(points, beat - start).unwrap_or(1.0) as f64;
+        (beat - (start + (value * 2.0 - 1.0) * length)).max(0.0)
+    }
+
+    pub const PRESETS: [&str; 6] = ["Normal", "Reverse", "Half Speed", "Tape Stop", "Stutter", "Freeze"];
+
+    /// The points of a preset over a cycle of `length` beats.
+    pub fn preset(name: &str, length: f64) -> Vec<AutomationPoint> {
+        let p = |at: f64, value: f32| AutomationPoint::new(at * length, value);
+        match name {
+            // The cycle before, from its end back to its start.
+            "Reverse" => vec![p(0.0, 0.5), p(1.0, 0.0)],
+            // From the start of the cycle, at half the pace: it ends half way through.
+            "Half Speed" => vec![p(0.0, 0.5), p(1.0, 0.75)],
+            // Plays on, then slows evenly to a stop through the second half.
+            "Tape Stop" => {
+                let mut stop = p(1.0, 0.875);
+                stop.shape = super::super::AutomationShape::Bezier;
+                stop.handles = [[1.0 / 3.0, 0.25 / 3.0], [2.0 / 3.0, 0.0]];
+                vec![p(0.0, 0.5), p(0.5, 0.75), stop]
+            }
+            // The first quarter of the cycle, four times.
+            "Stutter" => (0..4).flat_map(|k| {
+                let a = k as f64 / 4.0;
+                [p(a, 0.5), p(a + 0.25 - 1e-4, 0.625)]
+            }).collect(),
+            // The start of the cycle, held.
+            "Freeze" => vec![p(0.0, 0.5), p(1.0, 0.5)],
+            _ => vec![p(0.0, 0.5), p(1.0, 1.0)],
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -462,7 +540,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Delay", "Reverb"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -534,6 +612,13 @@ impl Device {
                     Param::new("Mix", 0.0, 100.0, 25.0, "%"),
                 ],
             ),
+            "Time" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::with_curve("Smooth", 0.0, 50.0, 6.0, "ms", Curve::Square),
+                    Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+                ],
+            ),
             "Reverb" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -587,6 +672,7 @@ impl Device {
             inputs: Vec::new(),
             extras: Vec::new(),
             modulators: Vec::new(),
+            cycle: (name == "Time").then(|| Cycle::straight(4.0)),
             params,
             plugin: None,
         })

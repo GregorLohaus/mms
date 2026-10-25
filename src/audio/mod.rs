@@ -4,6 +4,7 @@ pub mod offline;
 mod render;
 mod snapshot;
 pub mod synth;
+mod time;
 pub use snapshot::Snapshot;
 pub mod stretch;
 #[cfg(test)]

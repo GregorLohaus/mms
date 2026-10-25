@@ -8,6 +8,7 @@ pub mod cursor;
 pub mod curve_editor;
 pub mod devices;
 pub mod duck_editor;
+pub mod time_editor;
 pub mod editor;
 pub mod fx_editor;
 pub mod hints;

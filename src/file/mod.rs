@@ -128,7 +128,8 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                         .attr("colour", format!("{} {} {}", c.colour[0], c.colour[1], c.colour[2]))
                         .attr("points", c.points.iter().map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(" "))
                 }))
-        }));
+        }))
+        .children(d.cycle.iter().map(|c| Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))));
     match &d.plugin {
         None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
             d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
@@ -203,6 +204,11 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         device.sidechain = d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid);
         device.inputs = inputs;
         device.extras = extras;
+        if let (Some(cycle), Some(c)) = (device.cycle.as_mut(), d.find("cycle")) {
+            cycle.length = c.parse::<f64>("length")?.max(1e-3);
+            cycle.points = c.all("point").map(read_point).collect::<Result<_, _>>()?;
+            crate::model::sort_points(&mut cycle.points);
+        }
         for p in d.all("param") {
             let name = p.req("name")?;
             if let Some(param) = device.params.iter_mut().find(|x| x.name == name) {
@@ -236,6 +242,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         inputs,
         extras,
         modulators: Vec::new(),
+        cycle: None,
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -1063,6 +1070,7 @@ mod tests {
             inputs: Vec::new(),
             extras: Vec::new(),
             modulators: Vec::new(),
+            cycle: None,
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,

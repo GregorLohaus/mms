@@ -250,7 +250,12 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context) {
     let TrackSnapshot { devices, state, .. } = track;
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         match &mut slot.processor {
-            Some(Processor::Effect(fx)) => fx.process(ctx, &slot.values, &mut state.block),
+            Some(Processor::Effect(fx)) => {
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
+                fx.process(ctx, &slot.values, &mut state.block);
+            }
             Some(Processor::Plugin(plugin)) => plugin.process(ctx, &[], &slot.values, &mut state.block, None),
             _ => {}
         }
@@ -776,6 +781,9 @@ impl Renderer {
                         if tapped {
                             self.tap_input.l[..len].copy_from_slice(&state.block.l[..len]);
                             self.tap_input.r[..len].copy_from_slice(&state.block.r[..len]);
+                        }
+                        if let Some(cycle) = &slot.cycle {
+                            fx.follow(cycle);
                         }
                         fx.process_keyed(&ctx, &slot.values, &mut state.block, slot.sidechain.map(|_| &slot.key));
                         if tapped && let Some(tx) = self.taps.as_mut() {

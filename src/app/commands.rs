@@ -83,6 +83,7 @@ params <device> [filter]
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
+cycle <device> [length <1/4|1 bar|...> | preset normal|reverse|half speed|tape stop|stutter|freeze | point add <beat> <value 0..1> | point remove <i>]   (the Time device's map: 0.5 is the cycle's start, 1 its end, 0 the cycle before's start)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
 modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
@@ -1808,6 +1809,50 @@ impl App {
                     }
                 }
                 ok(out.trim_end().to_string())
+            }
+            "cycle" => {
+                let (t, d) = self.device(args, 1)?;
+                let device = d.id;
+                let beats_per_bar = self.project.beats_per_bar;
+                let Some(cycle) = self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).and_then(|d| d.cycle.as_mut()) else {
+                    return Err("the device has no cycle (only Time does)".into());
+                };
+                match args.get(2).map(String::as_str) {
+                    None => {
+                        let mut out = format!("length={}", crate::model::mod_length_label(cycle.length, beats_per_bar));
+                        for p in &cycle.points {
+                            let _ = write!(out, "\n{} {} {}", p.beat, p.value, p.shape.key());
+                        }
+                        return Ok(ok(out));
+                    }
+                    Some("length") => {
+                        let text = args.get(3).ok_or("missing length")?;
+                        cycle.set_length(crate::model::parse_mod_length(text, beats_per_bar).ok_or_else(|| format!("invalid length {text}"))?);
+                        self.session.action_label = Some("Time Length".into());
+                    }
+                    Some("preset") => {
+                        let name = args[3..].join(" ");
+                        let name = crate::model::time::PRESETS.iter().find(|p| p.eq_ignore_ascii_case(&name)).ok_or_else(|| format!("expected {}", crate::model::time::PRESETS.join("|")))?;
+                        cycle.points = crate::model::time::preset(name, cycle.length);
+                        self.session.action_label = Some(format!("Time {name}"));
+                    }
+                    Some("point") if args.get(3).map(String::as_str) == Some("add") => {
+                        let point = crate::model::AutomationPoint::new(arg::<f64>(args, 4, "beat")?.clamp(0.0, cycle.length), arg::<f32>(args, 5, "value 0..1")?.clamp(0.0, 1.0));
+                        let at = crate::model::insert_point(&mut cycle.points, point);
+                        self.session.action_label = Some("Edit Time".into());
+                        return Ok(ok(at.to_string()));
+                    }
+                    Some("point") if args.get(3).map(String::as_str) == Some("remove") => {
+                        let j: usize = arg(args, 4, "index")?;
+                        if j >= cycle.points.len() {
+                            return Err(format!("no point {j}"));
+                        }
+                        cycle.points.remove(j);
+                        self.session.action_label = Some("Edit Time".into());
+                    }
+                    _ => return Err("expected length <len> | preset <name> | point add <beat> <value> | point remove <i>".into()),
+                }
+                ok("")
             }
             "modulator" => {
                 let (t, d) = self.device(args, 1)?;

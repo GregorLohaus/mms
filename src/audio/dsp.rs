@@ -182,6 +182,8 @@ pub trait Instrument: Send {
 
 pub trait Effect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block);
+    /// The device's cycle, for an effect shaped by one; given before each block.
+    fn follow(&mut self, _cycle: &crate::model::Cycle) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
     }
@@ -236,6 +238,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
+        "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate))),
         "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate))),
         _ => return None,
     })
@@ -855,7 +858,7 @@ pub struct Eq {
 }
 
 /// Peak level of a block, for probes.
-fn peak(buf: &Block, len: usize) -> f32 {
+pub(super) fn peak(buf: &Block, len: usize) -> f32 {
     buf.l[..len].iter().chain(&buf.r[..len]).fold(0f32, |m, v| m.max(v.abs()))
 }
 

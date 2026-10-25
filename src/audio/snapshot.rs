@@ -50,6 +50,7 @@ pub struct DeviceSlot {
     /// Holds the sidechain back so it lines up with the signal reaching this device.
     pub key_delay: DelayLine,
     pub samples: Vec<Option<std::sync::Arc<crate::audio_data::AudioBuffer>>>,
+    pub cycle: Option<crate::model::Cycle>,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
     pub processor: Option<Processor>,
@@ -402,6 +403,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                     samples
                 },
                 values: vec![0.0; params.len()],
+                cycle: d.cycle.clone(),
                 params,
                 processor,
             })

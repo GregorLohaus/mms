@@ -226,7 +226,7 @@ impl Note {
         self.pan.abs() > 1e-4 || ExpressionKind::ALL.into_iter().any(|k| !self.curve(k).is_empty())
     }
 
-    /// A simple two-point slide (Slide to Next Note makes them): hold, then glide from `knee` (a fraction of
+    /// A simple two-point slide (the Slide layer makes them): hold, then glide from `knee` (a fraction of
     /// the note) to `semitones` at its end.
     pub fn set_slide(&mut self, knee: f32, semitones: f32) {
         self.slide = ExpressionKind::Pitch.curve(&[(knee.clamp(0.0, 0.98), 0.0), (1.0, semitones)]);

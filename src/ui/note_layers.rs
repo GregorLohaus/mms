@@ -23,6 +23,9 @@ pub fn color(kind: LayerKind) -> Color32 {
         LayerKind::Quantize => theme::solo(),
         LayerKind::Arpeggiate => theme::violet(),
         LayerKind::Legato => theme::live(),
+        LayerKind::Slide => theme::accent(),
+        LayerKind::Strum => theme::clip_loop(),
+        LayerKind::Humanize => theme::arm(),
     }
 }
 
@@ -111,10 +114,7 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         painter.rect_filled(r, 0.0, color.gamma_multiply(0.75 * shade));
         painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(shade)), StrokeKind::Inside);
         let grid = crate::session::Snap::Grid(layer.grid).label();
-        let mut text = match layer.kind {
-            LayerKind::Legato => "Legato".to_string(),
-            kind => format!("{} {grid}", kind.label()),
-        };
+        let mut text = if layer.kind.gridded() { format!("{} {grid}", layer.kind.label()) } else { layer.kind.label().to_string() };
         let summary = layer.settings.summary(layer.kind);
         if !summary.is_empty() {
             text = format!("{text} · {summary}");
@@ -252,6 +252,33 @@ fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session:
                     changed(session);
                 }
             }
+            LayerKind::Slide => {
+                percent_row(form, "Glide", &mut s.glide, 0.05..=1.0, session);
+            }
+            LayerKind::Strum => {
+                let slider = egui::Slider::new(&mut s.spread, 0.0..=0.25).step_by(1.0 / 96.0).custom_formatter(|v, _| if v > 1e-9 { beats(v) } else { "none".into() });
+                if form.row("Spread", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Time from one note of a chord to the next").changed() {
+                    changed(session);
+                }
+                form.row("Direction", |ui| {
+                    for d in Direction::ALL {
+                        if super::widgets::segment(ui, s.direction == d, d.strum_label()).clicked() && s.direction != d {
+                            s.direction = d;
+                            changed(session);
+                        }
+                    }
+                });
+            }
+            LayerKind::Humanize => {
+                percent_row(form, "Velocity", &mut s.velocity, 0.0..=0.5, session);
+                percent_row(form, "Pan", &mut s.pan, 0.0..=0.5, session);
+                percent_row(form, "Pressure", &mut s.pressure, 0.0..=0.5, session);
+                percent_row(form, "Timbre", &mut s.timbre, 0.0..=0.5, session);
+                if form.row("Variation", |ui| super::widgets::segment(ui, false, format!("{} · Another", s.seed + 1))).on_hover_text("Vary the notes another way").clicked() {
+                    s.seed = s.seed.wrapping_add(1);
+                    changed(session);
+                }
+            }
         }
     });
     let label = if within.is_some() { "Apply to Notes in Time Selection" } else { "Apply to Notes" };
@@ -275,8 +302,8 @@ fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session:
     None
 }
 
-/// Paints what a track's layers make of its notes: the notes they move, lengthen or add, faintly,
-/// as they will play once every layer has had its turn.
+/// Paints what a track's layers make of its notes: the notes they move, lengthen, add or slide,
+/// faintly, as they will play once every layer has had its turn.
 pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_roll::PianoRoll, notes: &[(Note, Color32)]) {
     for (note, color) in notes {
         let r = roll.note_rect(grid, note);
@@ -285,5 +312,9 @@ pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_ro
         }
         painter.rect_filled(r, 0.0, color.gamma_multiply(0.45));
         painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
+        if !note.slide.is_empty() {
+            let line = roll.curve_line(grid, note, crate::model::ExpressionKind::Pitch);
+            painter.add(egui::Shape::dashed_line(&line, Stroke::new(1.5_f32, *color), 4.0, 3.0));
+        }
     }
 }

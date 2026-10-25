@@ -98,6 +98,14 @@ impl Direction {
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|d| d.key() == key)
     }
+
+    /// Its name for a strum, where up and down takes turns chord by chord.
+    pub fn strum_label(self) -> &'static str {
+        match self {
+            Direction::UpDown => "Alternate",
+            d => d.label(),
+        }
+    }
 }
 
 /// Arpeggiates chords in the settings' direction over its number of octaves, each step sounding for
@@ -162,27 +170,112 @@ pub fn arpeggiate_with(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f6
     keep
 }
 
-/// Makes each chosen note slide, over its second half, into the pitch of the next chosen note, the
-/// way a 303 slide ties a line together. When every chosen note already slides, the slides go instead.
-pub fn slide_to_next(notes: &mut [Note], selected: &BTreeSet<u32>) -> BTreeSet<u32> {
+/// Makes each chosen note slide into the pitch of the note after it (the nearest in pitch when a
+/// chord follows) over the last `glide` of its length, the way a 303 slide ties a line together. A
+/// note with a pitch curve of its own keeps it.
+pub fn slide_with(notes: &mut [Note], selected: &BTreeSet<u32>, glide: f64) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
-    if picked.iter().all(|i| !notes[*i].slide.is_empty()) {
-        for &i in &picked {
-            notes[i].slide.clear();
-        }
-        return ids(notes, &picked);
-    }
-    let mut order = picked.clone();
-    order.sort_by(|a, b| notes[*a].start.total_cmp(&notes[*b].start));
-    for (k, &i) in order.iter().enumerate() {
-        let start = notes[i].start;
-        let Some(&next) = order[k + 1..].iter().find(|j| notes[**j].start > start + 1e-6) else { continue };
-        let interval = notes[next].pitch as f32 - notes[i].pitch as f32;
-        if interval != 0.0 {
-            notes[i].set_slide(0.5, interval);
+    for &i in &picked {
+        let (start, pitch) = (notes[i].start, notes[i].pitch);
+        let Some(next) = notes.iter().filter(|n| n.start > start + 1e-6).map(|n| n.start).min_by(f64::total_cmp) else { continue };
+        let Some(to) = notes.iter().filter(|n| (n.start - next).abs() < 1e-6).min_by_key(|n| n.pitch.abs_diff(pitch)).map(|n| n.pitch) else { continue };
+        if notes[i].slide.is_empty() && to != pitch {
+            notes[i].set_slide((1.0 - glide.clamp(0.02, 1.0)) as f32, to as f32 - pitch as f32);
         }
     }
     ids(notes, &picked)
+}
+
+/// Spreads every chord (two or more notes starting together) out like a strum, each note `spread`
+/// beats after the one before it in the settings' direction (Up & Down alternates chord by chord).
+/// The notes still end where they did.
+pub fn strum_with(notes: &mut [Note], selected: &BTreeSet<u32>, settings: &LayerSettings) -> BTreeSet<u32> {
+    let picked = chosen(notes, selected);
+    let mut chords: Vec<Vec<usize>> = Vec::new();
+    for &i in &picked {
+        match chords.iter_mut().find(|c| (notes[c[0]].start - notes[i].start).abs() < 1e-6) {
+            Some(chord) => chord.push(i),
+            None => chords.push(vec![i]),
+        }
+    }
+    chords.retain(|c| c.len() > 1);
+    chords.sort_by(|a, b| notes[a[0]].start.total_cmp(&notes[b[0]].start));
+    for (k, mut chord) in chords.into_iter().enumerate() {
+        chord.sort_by_key(|i| notes[*i].pitch);
+        match settings.direction {
+            Direction::Up => {}
+            Direction::Down => chord.reverse(),
+            Direction::UpDown => {
+                if k % 2 == 1 {
+                    chord.reverse();
+                }
+            }
+            Direction::Random => {
+                let mut seed = Seed::new(notes[chord[0]].start, 0, 0);
+                for j in (1..chord.len()).rev() {
+                    chord.swap(j, (seed.next() * (j + 1) as f64) as usize % (j + 1));
+                }
+            }
+        }
+        for (step, &i) in chord.iter().enumerate() {
+            let delay = step as f64 * settings.spread;
+            let n = &mut notes[i];
+            let end = n.end();
+            n.start += delay.min(n.length * 0.9);
+            n.length = end - n.start;
+        }
+    }
+    ids(notes, &picked)
+}
+
+/// Varies each chosen note's velocity, pan, pressure and timbre by up to the settings' amounts
+/// (fractions of each one's range), either way. A note's pressure and timbre curves keep their
+/// shape and move as one. Each note varies the same way every time it plays, as its start, pitch
+/// and the settings' seed say.
+pub fn humanize_with(notes: &mut [Note], selected: &BTreeSet<u32>, settings: &LayerSettings) -> BTreeSet<u32> {
+    use super::ExpressionKind;
+    let picked = chosen(notes, selected);
+    for &i in &picked {
+        let n = &mut notes[i];
+        let mut seed = Seed::new(n.start, n.pitch, settings.seed);
+        let mut vary = |amount: f64| (seed.next() * 2.0 - 1.0) * amount;
+        n.velocity = (n.velocity as f64 + vary(settings.velocity)).clamp(1.0 / 127.0, 1.0) as f32;
+        n.pan = (n.pan as f64 + vary(settings.pan) * 2.0).clamp(-1.0, 1.0) as f32;
+        for (kind, amount) in [(ExpressionKind::Pressure, settings.pressure), (ExpressionKind::Timbre, settings.timbre)] {
+            let offset = vary(amount) as f32;
+            if amount <= 0.0 {
+                continue;
+            }
+            let curve = n.curve_mut(kind);
+            if curve.is_empty() {
+                curve.push(super::AutomationPoint::new(0.0, kind.normalize(kind.rest())));
+            }
+            for p in curve.iter_mut() {
+                p.value = (p.value + offset).clamp(0.0, 1.0);
+            }
+            super::simplify_curve(curve, kind);
+        }
+    }
+    ids(notes, &picked)
+}
+
+/// Random numbers that come out the same for the same note: from its start, pitch and a seed.
+struct Seed(u64);
+
+impl Seed {
+    fn new(start: f64, pitch: u8, seed: u32) -> Self {
+        let mut s = Self(((start * 960.0).round() as i64 as u64) ^ ((pitch as u64) << 40) ^ ((seed as u64) << 20) ^ 0x9E37_79B9_7F4A_7C15);
+        s.next();
+        s
+    }
+
+    /// The next one, from 0 up to 1.
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
 }
 
 /// What a note layer does to the notes under it.
@@ -191,16 +284,22 @@ pub enum LayerKind {
     Quantize,
     Arpeggiate,
     Legato,
+    Slide,
+    Strum,
+    Humanize,
 }
 
 impl LayerKind {
-    pub const ALL: [LayerKind; 3] = [LayerKind::Quantize, LayerKind::Arpeggiate, LayerKind::Legato];
+    pub const ALL: [LayerKind; 6] = [LayerKind::Quantize, LayerKind::Arpeggiate, LayerKind::Legato, LayerKind::Slide, LayerKind::Strum, LayerKind::Humanize];
 
     pub fn key(self) -> &'static str {
         match self {
             LayerKind::Quantize => "quantize",
             LayerKind::Arpeggiate => "arpeggiate",
             LayerKind::Legato => "legato",
+            LayerKind::Slide => "slide",
+            LayerKind::Strum => "strum",
+            LayerKind::Humanize => "humanize",
         }
     }
 
@@ -209,6 +308,9 @@ impl LayerKind {
             LayerKind::Quantize => "Quantize",
             LayerKind::Arpeggiate => "Arpeggiate",
             LayerKind::Legato => "Legato",
+            LayerKind::Slide => "Slide",
+            LayerKind::Strum => "Strum",
+            LayerKind::Humanize => "Humanize",
         }
     }
 
@@ -222,7 +324,15 @@ impl LayerKind {
             LayerKind::Quantize => quantize_with(notes, selected, grid, settings),
             LayerKind::Arpeggiate => arpeggiate_with(notes, selected, grid, settings),
             LayerKind::Legato => legato_with(notes, selected, settings.gap),
+            LayerKind::Slide => slide_with(notes, selected, settings.glide),
+            LayerKind::Strum => strum_with(notes, selected, settings),
+            LayerKind::Humanize => humanize_with(notes, selected, settings),
         }
+    }
+
+    /// Whether it steps on a grid, the layer's own, which its label shows.
+    pub fn gridded(self) -> bool {
+        matches!(self, LayerKind::Quantize | LayerKind::Arpeggiate)
     }
 }
 
@@ -254,7 +364,7 @@ pub struct LayerSettings {
     pub swing: f64,
     /// Quantize: whether note ends move onto the grid too.
     pub ends: bool,
-    /// Arpeggiate: the order of the steps.
+    /// Arpeggiate: the order of the steps. Strum: the order the notes come in.
     pub direction: Direction,
     /// Arpeggiate: how many octaves the arpeggio climbs through, from 1.
     pub octaves: u8,
@@ -262,11 +372,37 @@ pub struct LayerSettings {
     pub gate: f64,
     /// Legato: beats left free before the next note; negative overlaps it.
     pub gap: f64,
+    /// Slide: how much of each note's end glides into the next, from 0 to 1.
+    pub glide: f64,
+    /// Strum: beats between one note of a chord and the next.
+    pub spread: f64,
+    /// Humanize: how far velocity, pan, pressure and timbre vary either way, as fractions of their ranges.
+    pub velocity: f64,
+    pub pan: f64,
+    pub pressure: f64,
+    pub timbre: f64,
+    /// Humanize: which of the ways to vary is taken.
+    pub seed: u32,
 }
 
 impl Default for LayerSettings {
     fn default() -> Self {
-        Self { strength: 1.0, swing: 0.0, ends: false, direction: Direction::Up, octaves: 1, gate: 1.0, gap: 0.0 }
+        Self {
+            strength: 1.0,
+            swing: 0.0,
+            ends: false,
+            direction: Direction::Up,
+            octaves: 1,
+            gate: 1.0,
+            gap: 0.0,
+            glide: 0.5,
+            spread: 1.0 / 32.0,
+            velocity: 0.1,
+            pan: 0.1,
+            pressure: 0.1,
+            timbre: 0.1,
+            seed: 0,
+        }
     }
 }
 
@@ -305,15 +441,41 @@ impl LayerSettings {
                     parts.push(format!("overlap {}", beats(-self.gap)));
                 }
             }
+            LayerKind::Slide => {
+                if self.glide != d.glide {
+                    parts.push(format!("glide {:.0}%", self.glide * 100.0));
+                }
+            }
+            LayerKind::Strum => {
+                parts.push(beats(self.spread));
+                if self.direction != d.direction {
+                    parts.push(self.direction.strum_label().to_lowercase());
+                }
+            }
+            LayerKind::Humanize => {
+                let amounts = [("vel", self.velocity, d.velocity), ("pan", self.pan, d.pan), ("pressure", self.pressure, d.pressure), ("timbre", self.timbre, d.timbre)];
+                for (name, amount, default) in amounts {
+                    if amount != default {
+                        parts.push(format!("{name} {:.0}%", amount * 100.0));
+                    }
+                }
+            }
         }
         parts.join(" · ")
     }
 }
 
-/// A short length in beats as a note value where it is one (1/16 for a quarter beat).
+/// A short length in beats as a note value where it is one (1/16 for a quarter beat, 3/128 for
+/// three 128ths).
 pub fn beats(length: f64) -> String {
-    let notes = 1.0 / (length / 4.0);
-    if (notes - notes.round()).abs() < 1e-6 && notes >= 1.0 { format!("1/{}", notes.round() as u32) } else { format!("{length:.3} beats") }
+    // In 768ths of a whole note, which 256ths and 384ths both are.
+    let parts = length * 192.0;
+    let n = parts.round() as u64;
+    if (parts - n as f64).abs() > 1e-6 || n == 0 || n > 768 {
+        return format!("{length:.3} beats");
+    }
+    let gcd = (1..=n).rev().find(|d| n.is_multiple_of(*d) && 768u64.is_multiple_of(*d)).unwrap_or(1);
+    format!("{}/{}", n / gcd, 768 / gcd)
 }
 
 /// Where every layer acts, whatever its kind: on the notes starting inside `window` (song beats),
@@ -371,7 +533,7 @@ pub fn layered(layers: &[NoteLayer], mut laid: Vec<Note>) -> Vec<Note> {
 
 /// The notes a track's layers change or add, in song time, as they play after every layer, each with
 /// the index of the layer it comes from (the last one over its start, else the nearest). Notes the
-/// layers leave as they were are left out.
+/// layers leave where they were, as long and sliding as they were, are left out.
 pub fn layer_results(track: &super::Track) -> Vec<(Note, usize)> {
     if !track.note_layers.iter().any(|l| l.enabled && l.end > l.start) {
         return Vec::new();
@@ -380,7 +542,7 @@ pub fn layer_results(track: &super::Track) -> Vec<(Note, usize)> {
     let result = layered(&track.note_layers, laid.clone());
     let unchanged = |n: &Note| {
         let from = laid.partition_point(|o| o.start < n.start - 1e-6);
-        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).any(|o| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6)
+        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).any(|o| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6 && o.slide == n.slide)
     };
     let source = |n: &Note| {
         let on = |l: &NoteLayer| l.enabled && l.end > l.start;
@@ -521,18 +683,50 @@ mod tests {
     }
 
     #[test]
-    fn slides_reach_the_next_note_and_toggle_off() {
-        let mut n = notes(&[(60, 0.0, 1.0), (67, 1.0, 1.0), (64, 2.0, 1.0)]);
-        slide_to_next(&mut n, &BTreeSet::new());
+    fn a_slide_layer_glides_into_the_next_note_and_leaves_drawn_curves() {
         let pitch = crate::model::ExpressionKind::Pitch;
-        let slides: Vec<_> = n.iter().map(|x| pitch.pairs(&x.slide).last().map(|p| p.1)).collect();
-        assert_eq!(slides, vec![Some(7.0), Some(-3.0), None], "the last note has nothing to slide into");
-        assert_eq!(n[0].expression(pitch, 0.25), 0.0);
-        assert!((n[0].expression(pitch, 0.75) - 3.5).abs() < 1e-4);
-        slide_to_next(&mut n, &BTreeSet::from([2, 3]));
-        assert!(!n[1].slide.is_empty(), "one chosen note without a slide means add, not remove");
-        slide_to_next(&mut n, &BTreeSet::from([2]));
-        assert!(n[1].slide.is_empty());
+        let mut n = notes(&[(60, 0.0, 1.0), (67, 1.0, 1.0), (64, 2.0, 1.0), (72, 2.0, 1.0), (50, 3.0, 1.0)]);
+        n[2].set_slide(0.0, 1.0);
+        let layer = NoteLayer::new(Uid(1), LayerKind::Slide, 0.0, 2.0, 0.25);
+        let out = apply_layers(&[layer], n.clone());
+        let slides: Vec<_> = out.iter().map(|x| pitch.pairs(&x.slide)).collect();
+        assert_eq!(slides[0], vec![(0.5, 0.0), (1.0, 7.0)]);
+        assert_eq!(slides[1].last(), Some(&(1.0, -3.0)), "into the nearer of the chord after it");
+        assert!(out[2].slide == n[2].slide && out[4].slide.is_empty(), "only notes starting in the layer slide, a drawn curve stays");
+        let long = NoteLayer { settings: LayerSettings { glide: 0.25, ..Default::default() }, ..NoteLayer::new(Uid(1), LayerKind::Slide, 0.0, 1.0, 0.25) };
+        assert_eq!(pitch.pairs(&apply_layers(&[long], n)[0].slide)[0], (0.75, 0.0));
+    }
+
+    #[test]
+    fn a_strum_spreads_chords_and_keeps_their_ends() {
+        let chord = notes(&[(64, 0.0, 2.0), (60, 0.0, 2.0), (67, 0.0, 2.0), (72, 2.0, 1.0), (62, 4.0, 2.0), (65, 4.0, 2.0)]);
+        let layer = NoteLayer { settings: LayerSettings { spread: 0.25, direction: Direction::UpDown, ..Default::default() }, ..NoteLayer::new(Uid(1), LayerKind::Strum, 0.0, 8.0, 0.25) };
+        let out = apply_layers(&[layer], chord);
+        let mut got: Vec<_> = out.iter().map(|n| (n.pitch, n.start, n.end())).collect();
+        got.sort_by_key(|g| g.0);
+        assert_eq!(got, vec![(60, 0.0, 2.0), (62, 4.25, 6.0), (64, 0.25, 2.0), (65, 4.0, 6.0), (67, 0.5, 2.0), (72, 2.0, 3.0)], "up, then down the next chord; a single note stays");
+    }
+
+    #[test]
+    fn humanize_varies_all_but_pitch_the_same_way_each_time() {
+        let n = notes(&[(60, 0.0, 1.0), (62, 1.0, 1.0), (64, 2.0, 1.0)]);
+        let layer = NoteLayer::new(Uid(1), LayerKind::Humanize, 0.0, 4.0, 0.25);
+        let (once, again) = (apply_layers(std::slice::from_ref(&layer), n.clone()), apply_layers(std::slice::from_ref(&layer), n.clone()));
+        assert_eq!(once, again);
+        for (a, b) in n.iter().zip(&once) {
+            assert_eq!((a.pitch, a.start, a.length), (b.pitch, b.start, b.length));
+            assert!(b.slide.is_empty() && (a.velocity - b.velocity).abs() <= 0.1 + 1e-6 && b.pan.abs() <= 0.2 + 1e-6);
+        }
+        assert!(once.iter().any(|b| (b.velocity - 0.8).abs() > 1e-3) && once.iter().any(|b| !b.timbre.is_empty()));
+        let other = NoteLayer { settings: LayerSettings { seed: 7, ..Default::default() }, ..layer };
+        assert_ne!(apply_layers(&[other], n.clone()), once, "another seed varies them otherwise");
+        let none = NoteLayer { settings: LayerSettings { velocity: 0.0, pan: 0.0, pressure: 0.0, timbre: 0.0, ..Default::default() }, ..NoteLayer::new(Uid(1), LayerKind::Humanize, 0.0, 4.0, 0.25) };
+        assert_eq!(apply_layers(&[none], n.clone()), n);
+    }
+
+    #[test]
+    fn lengths_read_as_note_values() {
+        assert_eq!((beats(0.25), beats(0.09375), beats(4.0), beats(0.1)), ("1/16".into(), "3/128".into(), "1/1".into(), "0.100 beats".into()));
     }
 
     #[test]

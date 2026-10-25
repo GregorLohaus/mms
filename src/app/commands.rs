@@ -47,11 +47,11 @@ view <layout name|index>
 layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|bottom|center|window|off [x y] | size left|right|bottom <px> | share <panel> <weight>]
 clips
 notes <clip>
-notes-edit <clip> quantize|arpeggiate|legato|slide [grid beats]
+notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off
-note-layer <track> [add quantize|arpeggiate|legato <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap <value>] | show-layers on|off
+note-layer <track> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
@@ -895,6 +895,9 @@ impl App {
                                     LayerKind::Quantize => format!("strength={} swing={} ends={}", s.strength, s.swing, s.ends),
                                     LayerKind::Arpeggiate => format!("direction={} octaves={} gate={}", s.direction.key(), s.octaves, s.gate),
                                     LayerKind::Legato => format!("gap={}", s.gap),
+                                    LayerKind::Slide => format!("glide={}", s.glide),
+                                    LayerKind::Strum => format!("spread={} direction={}", s.spread, s.direction.key()),
+                                    LayerKind::Humanize => format!("velocity={} pan={} pressure={} timbre={} seed={}", s.velocity, s.pan, s.pressure, s.timbre, s.seed),
                                 };
                                 format!("{i} {} {}..{} grid={} {} {settings}", l.kind.key(), l.start, l.end, l.grid, if l.enabled { "on" } else { "off" })
                             })
@@ -903,7 +906,7 @@ impl App {
                     }
                     Some("add") => {
                         let key = args.get(3).ok_or("missing kind")?;
-                        let kind = LayerKind::from_key(key).ok_or("expected quantize|arpeggiate|legato")?;
+                        let kind = LayerKind::from_key(key).ok_or("expected quantize|arpeggiate|legato|slide|strum|humanize")?;
                         let (start, end): (f64, f64) = (arg(args, 4, "start")?, arg(args, 5, "end")?);
                         if end <= start {
                             return Err("end must be after start".into());
@@ -955,7 +958,14 @@ impl App {
                             "octaves" => l.settings.octaves = number()?.clamp(1.0, 4.0) as u8,
                             "gate" => l.settings.gate = number()?.clamp(0.05, 1.0),
                             "gap" => l.settings.gap = number()?.clamp(-0.25, 0.25),
-                            _ => return Err("expected grid|strength|swing|ends|direction|octaves|gate|gap".into()),
+                            "glide" => l.settings.glide = number()?.clamp(0.05, 1.0),
+                            "spread" => l.settings.spread = number()?.clamp(0.0, 0.25),
+                            "velocity" => l.settings.velocity = number()?.clamp(0.0, 0.5),
+                            "pan" => l.settings.pan = number()?.clamp(0.0, 0.5),
+                            "pressure" => l.settings.pressure = number()?.clamp(0.0, 0.5),
+                            "timbre" => l.settings.timbre = number()?.clamp(0.0, 0.5),
+                            "seed" => l.settings.seed = number()?.max(0.0) as u32,
+                            _ => return Err("expected grid|strength|swing|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed".into()),
                         }
                         self.session.action_label = Some("Layer Settings".into());
                     }
@@ -988,8 +998,7 @@ impl App {
                     Some("quantize") => (crate::model::note_ops::quantize(&mut m.notes, &selected, grid), "Quantize Notes"),
                     Some("arpeggiate") => (crate::model::note_ops::arpeggiate(&mut m.notes, &selected, grid), "Arpeggiate"),
                     Some("legato") => (crate::model::note_ops::legato(&mut m.notes, &selected), "Legato"),
-                    Some("slide") => (crate::model::note_ops::slide_to_next(&mut m.notes, &selected), "Slide Notes"),
-                    _ => return Err("expected quantize|arpeggiate|legato|slide".into()),
+                    _ => return Err("expected quantize|arpeggiate|legato".into()),
                 };
                 if !selected.is_empty() {
                     self.session.selection.notes = picked;

@@ -415,6 +415,13 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
                 .attr("octaves", s.octaves)
                 .attr("gate", s.gate)
                 .attr("gap", s.gap)
+                .attr("glide", s.glide)
+                .attr("spread", s.spread)
+                .attr("velocity", s.velocity)
+                .attr("pan", s.pan)
+                .attr("pressure", s.pressure)
+                .attr("timbre", s.timbre)
+                .attr("seed", s.seed)
         })))
 }
 
@@ -684,6 +691,7 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }
     for l in el.nested("layers", "layer") {
         let kind = l.req("kind")?;
+        let d = crate::model::note_ops::LayerSettings::default();
         track.note_layers.push(crate::model::note_ops::NoteLayer {
             id: ids.read(l)?,
             kind: crate::model::note_ops::LayerKind::from_key(kind).ok_or_else(|| format!("Unknown note layer {kind}"))?,
@@ -699,6 +707,13 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 octaves: l.parse_or("octaves", 1)?,
                 gate: l.parse_or("gate", 1.0)?,
                 gap: l.parse_or("gap", 0.0)?,
+                glide: l.parse_or("glide", d.glide)?,
+                spread: l.parse_or("spread", d.spread)?,
+                velocity: l.parse_or("velocity", d.velocity)?,
+                pan: l.parse_or("pan", d.pan)?,
+                pressure: l.parse_or("pressure", d.pressure)?,
+                timbre: l.parse_or("timbre", d.timbre)?,
+                seed: l.parse_or("seed", 0)?,
             },
         });
     }
@@ -919,7 +934,7 @@ mod tests {
         let mut project = Project::demo();
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
         let layer = project.new_id();
-        let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, swing: 0.4, gap: -0.125, ..Default::default() };
+        let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, swing: 0.4, gap: -0.125, glide: 0.3, spread: 0.0625, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
         project.tracks[2].note_layers.push(crate::model::note_ops::NoteLayer { enabled: false, settings, ..crate::model::note_ops::NoteLayer::new(layer, crate::model::note_ops::LayerKind::Arpeggiate, 4.0, 12.5, 0.25) });
         let link = crate::model::Uid(project.next_id() + 500);
         project.tracks[1].clips[1].link = Some(link);

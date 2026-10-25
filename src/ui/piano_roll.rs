@@ -728,7 +728,7 @@ impl PianoRoll {
     }
 
     /// A note's curve of `kind` as a line across it.
-    fn curve_line(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> Vec<Pos2> {
+    pub(super) fn curve_line(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> Vec<Pos2> {
         let n = ((self.axis.width(note.length).abs() / 3.0) as usize).clamp(2, 96);
         (0..=n).map(|k| k as f32 / n as f32).map(|f| self.curve_pos(grid, note, kind, f, kind.normalize(note.expression(kind, f)))).collect()
     }
@@ -766,7 +766,8 @@ impl PianoRoll {
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| grid.contains(*p));
         if !editable {
             self.curve_note = None;
-        } else if !ui.input(|i| i.pointer.any_down()) {
+        } else if !ui.input(|i| i.pointer.any_down()) && !egui::Popup::is_any_open(ui.ctx()) {
+            // A point's menu keeps its note's curve while the pointer goes over to it.
             self.curve_note = pointer
                 .and_then(|p| {
                     (0..notes.len())
@@ -864,21 +865,23 @@ impl PianoRoll {
             crate::session::Snap::Grid(g) => g,
             crate::session::Snap::Off => 0.25,
         };
-        // Q, A and L don't edit the notes: they ask for a layer over the selected notes (or all of them)
-        // that the track applies when it plays.
+        // Q, A, L, S, T and H don't edit the notes: they ask for a layer over the selected notes (or
+        // all of them) that the track applies when it plays.
         let kind = if pressed(Action::NoteQuantize) {
             Some(LayerKind::Quantize)
         } else if pressed(Action::NoteArpeggiate) {
             Some(LayerKind::Arpeggiate)
         } else if pressed(Action::NoteLegato) {
             Some(LayerKind::Legato)
+        } else if pressed(Action::NoteSlide) {
+            Some(LayerKind::Slide)
+        } else if pressed(Action::NoteStrum) {
+            Some(LayerKind::Strum)
+        } else if pressed(Action::NoteHumanize) {
+            Some(LayerKind::Humanize)
         } else {
             None
         };
-        if pressed(Action::NoteSlide) {
-            crate::model::note_ops::slide_to_next(notes, &selected);
-            return Some("Slide Notes");
-        }
         if let Some(kind) = kind {
             let inside = |n: &Note| self.time.is_none_or(|(a, b)| n.start >= a - 1e-9 && n.start < b - 1e-9);
             let chosen: Vec<&Note> = notes.iter().filter(|n| (selected.is_empty() || selected.contains(&n.id)) && inside(n)).collect();

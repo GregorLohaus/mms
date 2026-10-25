@@ -4,8 +4,95 @@ use super::Scale;
 pub struct Section {
     pub start: f64,
     pub beats_per_bar: u32,
+    /// How late every second `swing_unit` comes, from 0 (straight) to 1 (a triplet feel).
     pub swing: f64,
+    /// The note value that swings, in beats: a 16th swings 16ths.
+    pub swing_unit: f64,
     pub scale: Option<Scale>,
+}
+
+/// The swing unit a section starts with: 16ths.
+pub const SWING_UNIT: f64 = 0.25;
+
+/// How a section swings, from `origin` on: every second `unit` comes late, the one before it
+/// stretched and the one it starts squeezed, so the beats in between stay where they are.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Groove {
+    pub origin: f64,
+    pub unit: f64,
+    pub amount: f64,
+}
+
+impl Default for Groove {
+    fn default() -> Self {
+        Self { origin: 0.0, unit: SWING_UNIT, amount: 0.0 }
+    }
+}
+
+impl Groove {
+    /// How late the second unit of a pair comes, in beats: a third of a unit at full swing.
+    fn late(&self) -> f64 {
+        self.amount.clamp(0.0, 1.0) * self.unit / 3.0
+    }
+
+    pub fn straight(&self) -> bool {
+        self.late() <= 1e-12 || self.unit <= 0.0
+    }
+
+    /// Where `beat` as written is heard.
+    pub fn heard(&self, beat: f64) -> f64 {
+        if self.straight() {
+            return beat;
+        }
+        let (g, d) = (self.unit, self.late());
+        let rel = beat - self.origin;
+        let pair = (rel / (2.0 * g)).floor() * 2.0 * g;
+        let x = rel - pair;
+        let y = if x < g { x * (g + d) / g } else { g + d + (x - g) * (g - d) / g };
+        self.origin + pair + y
+    }
+
+    /// Where a beat heard at `beat` is written: the way back from `heard`.
+    pub fn written(&self, beat: f64) -> f64 {
+        if self.straight() {
+            return beat;
+        }
+        let (g, d) = (self.unit, self.late());
+        let rel = beat - self.origin;
+        let pair = (rel / (2.0 * g)).floor() * 2.0 * g;
+        let y = rel - pair;
+        let x = if y < g + d { y * g / (g + d) } else { g + (y - g - d) * g / (g - d) };
+        self.origin + pair + x
+    }
+}
+
+/// The song's swing: each section's groove from where it starts. Everything on the grid plays
+/// through it: what is written at a beat is heard at `heard` of it.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Swing(Vec<Groove>);
+
+impl Swing {
+    pub fn new(sections: &[Section]) -> Self {
+        Self(sections.iter().map(|s| Groove { origin: s.start, unit: s.swing_unit, amount: s.swing }).collect())
+    }
+
+    pub fn straight(&self) -> bool {
+        self.0.iter().all(Groove::straight)
+    }
+
+    /// The groove of the section `beat` is in (a section starts at the same beat written or heard).
+    pub fn at(&self, beat: f64) -> Groove {
+        let i = self.0.partition_point(|g| g.origin <= beat + 1e-9);
+        self.0.get(i.saturating_sub(1)).copied().unwrap_or_default()
+    }
+
+    pub fn heard(&self, beat: f64) -> f64 {
+        self.at(beat).heard(beat)
+    }
+
+    pub fn written(&self, beat: f64) -> f64 {
+        self.at(beat).written(beat)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -103,7 +190,7 @@ mod tests {
     use super::*;
 
     fn section(start: f64, beats_per_bar: u32) -> Section {
-        Section { start, beats_per_bar, swing: 0.0, scale: None }
+        Section { start, beats_per_bar, swing: 0.0, swing_unit: SWING_UNIT, scale: None }
     }
 
     #[test]
@@ -127,5 +214,19 @@ mod tests {
         let bars = Bars::new(&[section(0.0, 4), section(6.0, 3)]);
         let lines: Vec<(i64, f64)> = bars.bar_lines(0.0, 9.0);
         assert_eq!(lines, vec![(0, 0.0), (1, 4.0), (2, 6.0), (3, 9.0)]);
+    }
+
+    #[test]
+    fn swing_delays_every_second_unit_and_undoes() {
+        let g = Groove { origin: 0.0, unit: 0.5, amount: 1.0 };
+        assert!((g.heard(0.5) - 2.0 / 3.0).abs() < 1e-9, "a full swing of 8ths is a triplet feel");
+        assert!((g.heard(1.0) - 1.0).abs() < 1e-9 && (g.heard(0.0)).abs() < 1e-9, "beats stay");
+        assert!((g.heard(0.25) - 1.0 / 3.0).abs() < 1e-9, "the first 8th stretches");
+        for k in 0..40 {
+            let b = k as f64 * 0.137;
+            assert!((g.written(g.heard(b)) - b).abs() < 1e-9, "{b}");
+        }
+        let swing = Swing::new(&[Section { swing: 0.5, ..section(0.0, 4) }, section(8.0, 4)]);
+        assert!(swing.heard(0.25) > 0.25 && (swing.heard(8.25) - 8.25).abs() < 1e-12, "only the swung section");
     }
 }

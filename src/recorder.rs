@@ -37,8 +37,9 @@ fn shape(shapes: &[Shape], meters: &[Section], mut pitch: u8, mut start: f64, mu
     for s in shapes {
         match *s {
             Shape::Key { mode } => pitch = crate::audio::dsp::snap_to_scale(pitch, meter.scale.map_or(0, |s| s.mask()), mode)?,
+            // In written time, where the grid is straight.
             Shape::Quantize { grid, amount, length: snap } => {
-                start += (crate::audio::dsp::snap_time(start, grid, meter.swing) - start) * amount;
+                start += ((start / grid).round() * grid - start) * amount;
                 if snap > 0.0 {
                     length = crate::audio::dsp::snap_length(length, grid, snap);
                 }
@@ -88,6 +89,7 @@ pub struct Recorder {
     heard: Vec<Heard>,
     shapes: Vec<Shape>,
     meters: Vec<Section>,
+    swing: crate::model::Swing,
     bars: Bars,
 }
 
@@ -162,6 +164,7 @@ impl Recorder {
             shapes,
             meters: project.meters(),
             bars: project.bars(),
+            swing: project.swing(),
         })
     }
 
@@ -173,7 +176,10 @@ impl Recorder {
         }
     }
 
+    /// The note played from `start` to `end` (as heard), as written: the swing taken back out, so
+    /// it plays as it was played.
     fn note(&self, pitch: usize, start: f64, end: f64, velocity: f32) -> Option<Note> {
+        let (start, end) = (self.swing.written(start), self.swing.written(end));
         let (pitch, mut start, length) = shape(&self.shapes, &self.meters, pitch as u8, start, end - start)?;
         if let Some((s, e)) = self.range
             && start >= e
@@ -396,7 +402,7 @@ mod tests {
         m.scale = Some(crate::model::Scale { root: 1, kind: crate::model::ScaleKind::Major });
         m.swing = 1.0;
         project.set_meter_at(8.0, m);
-        for (name, grid) in [("Key Filter", None), ("Quantize", Some(3.0))] {
+        for (name, grid) in [("Key Filter", None), ("Quantize", Some(4.0))] {
             let id = project.new_id();
             let mut device = crate::model::Device::create(name, id).unwrap();
             if let Some(g) = grid {
@@ -405,7 +411,8 @@ mod tests {
             project.track_mut(track).unwrap().devices.push(device);
         }
         let mut rec = Recorder::start(&mut project, track, Options { playhead: 4.0, looping: false, comping: false, lap_base: 0 }).unwrap();
-        rec.feed(&[played(track, 61, 0.8, 5.5, 0), played(track, 61, 0.0, 5.9, 0), played(track, 62, 0.8, 9.6, 0), played(track, 62, 0.0, 9.8, 0)], 0);
+        // Played a little after the swung 16th at 9.25, which is heard at 9 1/3.
+        rec.feed(&[played(track, 61, 0.8, 5.5, 0), played(track, 61, 0.0, 5.9, 0), played(track, 62, 0.8, 9.35, 0), played(track, 62, 0.0, 9.8, 0)], 0);
         let clip = rec.clip;
         rec.finish(&mut project, 10.0, None).unwrap();
         let c = project.clip(clip).unwrap();
@@ -414,7 +421,7 @@ mod tests {
         assert_eq!(notes[0].0, 60);
         assert!((notes[0].1 - 5.5).abs() < 1e-9);
         assert_eq!(notes[1].0, 61);
-        assert!((notes[1].1 - (9.5 + 0.5 / 3.0)).abs() < 1e-9, "{notes:?}");
+        assert!((notes[1].1 - 9.25).abs() < 1e-9, "written straight, so the swing plays it where it was played: {notes:?}");
     }
 
     #[test]

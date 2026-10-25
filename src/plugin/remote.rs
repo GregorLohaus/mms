@@ -449,7 +449,7 @@ fn serve_slices(segment: &Segment, processor: &Mutex<Option<Box<dyn PluginProces
                 playing: x.playing,
                 frame: x.frame,
                 scale: x.scale,
-                swing: x.swing,
+                swing: crate::model::Groove { amount: x.swing, ..Default::default() },
             };
             let notes = &x.notes[..(x.notes_len as usize).min(MAX_NOTES)];
             let params = &x.params[..(x.params_len as usize).min(MAX_PARAMS)];
@@ -764,7 +764,7 @@ impl PluginProcessor for RemoteProcessor {
         x.position = ctx.position;
         x.beats_per_sample = ctx.beats_per_sample;
         x.tempo = ctx.tempo;
-        x.swing = ctx.swing;
+        x.swing = ctx.swing.amount;
         x.frame = ctx.frame;
         x.scale = ctx.scale;
         x.playing = ctx.playing;

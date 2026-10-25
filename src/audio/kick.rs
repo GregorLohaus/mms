@@ -262,7 +262,7 @@ pub fn preview(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], seconds: f3
     let mut out = Vec::new();
     let blocks = (seconds * rate / super::dsp::SLICE as f32).ceil() as u64;
     for frame in 0..blocks {
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
         let mut block = Block::default();
         synth.render(&ctx, params, samples, &mut block);
         out.extend_from_slice(&block.l);
@@ -323,7 +323,7 @@ mod tests {
             if frame == 20 {
                 synth.note_on(NoteOn::held(36, 1.0), &params);
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
             let mut block = Block::default();
             synth.render(&ctx, &params, &[], &mut block);
             out.extend_from_slice(&block.l);

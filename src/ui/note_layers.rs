@@ -213,7 +213,6 @@ fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session:
             LayerKind::Quantize => {
                 grid_row(form, "Grid", &mut layer.grid, session);
                 percent_row(form, "Strength", &mut s.strength, 0.0..=1.0, session);
-                percent_row(form, "Swing", &mut s.swing, 0.0..=1.0, session);
                 if switch_row(form, "Note ends", &mut s.ends) {
                     changed(session);
                 }

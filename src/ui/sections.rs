@@ -48,15 +48,31 @@ pub fn time_signature(ui: &mut Ui, meter: &mut Section) -> bool {
     ui.add(egui::DragValue::new(&mut meter.beats_per_bar).range(1..=16).suffix("/4")).on_hover_text("Time signature").changed()
 }
 
+/// The note values a section can swing.
+pub fn swing_units() -> Vec<crate::model::division::Value> {
+    crate::model::division::notes(4, 32)
+}
+
+/// How much the section swings, and which note value: every second one on the grid comes late as
+/// it plays.
 pub fn swing(ui: &mut Ui, meter: &mut Section) -> bool {
     let mut swing = meter.swing * 100.0;
-    let changed = ui
+    let units = swing_units();
+    let unit = crate::model::division::label(meter.swing_unit, &units);
+    let mut changed = ui
         .add(egui::DragValue::new(&mut swing).range(0.0..=100.0).speed(0.5).fixed_decimals(0).prefix("Swing ").suffix("%"))
-        .on_hover_text("Swing for Quantize devices and recording")
+        .on_hover_text(format!("Every second {unit} of everything on the grid comes late as it plays: notes, warped audio and video, drawings and automation. 100% is a triplet feel."))
         .changed();
     if changed {
         meter.swing = (swing / 100.0).clamp(0.0, 1.0);
     }
+    egui::ComboBox::from_id_salt("swing_unit").selected_text(unit).width(44.0).show_ui(ui, |ui| {
+        for v in &units {
+            changed |= crate::ui::widgets::menu_value(ui, &mut meter.swing_unit, v.beats, v.name.as_str()).changed();
+        }
+    })
+    .response
+    .on_hover_text("The note value that swings");
     changed
 }
 
@@ -82,7 +98,7 @@ fn describe(m: &Section) -> String {
         text.push_str(&format!(" · {}", s.label()));
     }
     if m.swing > 0.0 {
-        text.push_str(&format!(" · Swing {:.0}%", m.swing * 100.0));
+        text.push_str(&format!(" · Swing {:.0}% {}", m.swing * 100.0, crate::model::division::label(m.swing_unit, &swing_units())));
     }
     text
 }

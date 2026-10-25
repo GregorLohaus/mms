@@ -641,18 +641,39 @@ fn quantize_pulls_early_and_late_clip_notes_onto_the_grid() {
 }
 
 #[test]
-fn quantize_amount_and_swing_shift_notes_partially() {
+fn swung_notes_quantize_partially_onto_the_swung_grid() {
     let starts = [0.9, 2.6];
     let mut project = quantize_project(&starts, &[("Quantize", &[(0, 3.0), (1, 50.0)])]);
     project.swing = 1.0;
+    project.swing_unit = 0.5;
     let mut rig = Rig::new();
     rig.sync(&project, false);
     rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     let heard = onsets(&capture(&mut rig, 1.6));
-    let swung = 2.5 + 0.5 / 3.0;
+    // The notes play swung, and the device pulls them halfway to the 8th nearest as written.
+    let groove = crate::model::Groove { origin: 0.0, unit: 0.5, amount: 1.0 };
+    let half = |written: f64, grid: f64| groove.heard(written) + (groove.heard(grid) - groove.heard(written)) * 0.5;
     assert_eq!(heard.len(), 2, "{heard:?}");
-    assert!((heard[0] - 0.95).abs() < 0.01, "{heard:?}");
-    assert!((heard[1] - (2.6 + (swung - 2.6) * 0.5)).abs() < 0.01, "{heard:?}");
+    assert!((heard[0] - half(0.9, 1.0)).abs() < 0.01, "{heard:?}");
+    assert!((heard[1] - half(2.6, 2.5)).abs() < 0.01, "{heard:?} against {}", half(2.6, 2.5));
+}
+
+#[test]
+fn swing_plays_written_notes_late_on_every_second_unit() {
+    // Half notes, far enough apart for the synth's tail to die away between them.
+    let starts = [0.0, 2.0, 4.0, 6.0];
+    let mut project = quantize_project(&starts, &[]);
+    project.swing = 1.0;
+    project.swing_unit = 2.0;
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let heard = onsets(&capture(&mut rig, 3.9));
+    let expected = [0.0, 8.0 / 3.0, 4.0, 4.0 + 8.0 / 3.0];
+    assert_eq!(heard.len(), expected.len(), "{heard:?}");
+    for (h, e) in heard.iter().zip(expected) {
+        assert!((h - e).abs() < 0.01, "a full swing is a triplet feel: {heard:?}");
+    }
 }
 
 #[test]
@@ -677,7 +698,7 @@ fn quantize_delays_early_live_notes_to_the_next_grid_line() {
 fn key_filter_snaps_notes_to_the_project_scale() {
     use super::dsp::{Context, KeyFilter, NoteBuffer, NoteEffect, NoteOn};
     let scale = crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major };
-    let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: 0.0 };
+    let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: Default::default() };
     let run = |mode: f32, input: &[NoteOn], fx: &mut KeyFilter| {
         let mut buf = NoteBuffer::default();
         for n in input {

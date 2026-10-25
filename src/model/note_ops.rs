@@ -18,14 +18,11 @@ pub fn quantize(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64) -> BTre
     quantize_with(notes, selected, grid, &LayerSettings::default())
 }
 
-/// Moves notes toward the grid by the settings' strength, delaying every second step by its swing,
-/// and their ends too when it says so.
+/// Moves notes toward the grid by the settings' strength, and their ends too when it says so. The
+/// grid is straight: the song's swing plays it swung.
 pub fn quantize_with(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64, settings: &LayerSettings) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
-    let target = |t: f64| {
-        let step = (t / grid).round();
-        step * grid + if (step as i64).rem_euclid(2) == 1 { settings.swing * grid / 3.0 } else { 0.0 }
-    };
+    let target = |t: f64| (t / grid).round() * grid;
     let pull = |t: f64, to: f64| t + (to - t) * settings.strength;
     for &i in &picked {
         let (start, end) = (notes[i].start, notes[i].end());
@@ -360,8 +357,6 @@ impl NoteLayer {
 pub struct LayerSettings {
     /// Quantize: how far notes move toward the grid, from 0 to 1.
     pub strength: f64,
-    /// Quantize: how late every second grid step lands, from 0 (straight) to 1 (a triplet shuffle).
-    pub swing: f64,
     /// Quantize: whether note ends move onto the grid too.
     pub ends: bool,
     /// Arpeggiate: the order of the steps. Strum: the order the notes come in.
@@ -389,7 +384,6 @@ impl Default for LayerSettings {
     fn default() -> Self {
         Self {
             strength: 1.0,
-            swing: 0.0,
             ends: false,
             direction: Direction::Up,
             octaves: 1,
@@ -415,9 +409,6 @@ impl LayerSettings {
             LayerKind::Quantize => {
                 if self.strength != d.strength {
                     parts.push(format!("{:.0}%", self.strength * 100.0));
-                }
-                if self.swing != d.swing {
-                    parts.push(format!("swing {:.0}%", self.swing * 100.0));
                 }
                 if self.ends {
                     parts.push("ends".into());
@@ -791,12 +782,12 @@ mod tests {
 
     #[test]
     fn layer_settings_shape_the_edit() {
-        let half = LayerSettings { strength: 0.5, swing: 1.0, ends: true, ..Default::default() };
+        let half = LayerSettings { strength: 0.5, ends: true, ..Default::default() };
         let mut n = notes(&[(60, 0.1, 0.3), (62, 0.3, 0.3)]);
         quantize_with(&mut n, &BTreeSet::new(), 0.25, &half);
         let s = shape(&n);
         assert!((s[0].1 - 0.05).abs() < 1e-9 && (s[0].2 - 0.4).abs() < 1e-9, "halfway to the grid, end included: {s:?}");
-        assert!((s[1].1 - (0.3 + (0.25 + 0.25 / 3.0 - 0.3) * 0.5)).abs() < 1e-9, "odd steps swing late: {s:?}");
+        assert!((s[1].1 - 0.275).abs() < 1e-9, "on a straight grid: {s:?}");
 
         let arp = LayerSettings { direction: Direction::Down, octaves: 2, gate: 0.5, ..Default::default() };
         let mut n = notes(&[(60, 0.0, 1.0), (64, 0.0, 1.0)]);

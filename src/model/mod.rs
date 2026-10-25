@@ -15,7 +15,7 @@ pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_H
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source};
 pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, eq, key, kick, multiband, poly, note_value, time};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
-pub use meter::{Bars, Section};
+pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
@@ -234,6 +234,7 @@ pub struct Project {
     pub loop_range: (f64, f64),
     pub scale: Option<Scale>,
     pub swing: f64,
+    pub swing_unit: f64,
     pub sections: Vec<Section>,
     pub settings: Settings,
 }
@@ -249,6 +250,7 @@ impl Project {
             loop_range: (0.0, 16.0),
             scale: None,
             swing: 0.0,
+            swing_unit: SWING_UNIT,
             sections: Vec::new(),
             settings: Settings::default(),
         };
@@ -844,7 +846,7 @@ impl Project {
     }
 
     pub fn meters(&self) -> Vec<Section> {
-        let mut out = vec![Section { start: 0.0, beats_per_bar: self.beats_per_bar, swing: self.swing, scale: self.scale }];
+        let mut out = vec![Section { start: 0.0, beats_per_bar: self.beats_per_bar, swing: self.swing, swing_unit: self.swing_unit, scale: self.scale }];
         out.extend(self.sections.iter().filter(|s| s.start > 0.0).copied());
         out.sort_by(|a, b| a.start.total_cmp(&b.start));
         out
@@ -863,6 +865,7 @@ impl Project {
             None => {
                 self.beats_per_bar = meter.beats_per_bar;
                 self.swing = meter.swing;
+                self.swing_unit = meter.swing_unit;
                 self.scale = meter.scale;
             }
         }
@@ -870,6 +873,17 @@ impl Project {
 
     pub fn bars(&self) -> Bars {
         Bars::new(&self.meters())
+    }
+
+    /// The song's swing, which everything on the grid plays through.
+    pub fn swing(&self) -> Swing {
+        Swing::new(&self.meters())
+    }
+
+    /// The beat as `clip` has it written that is heard at `beat`: through the swing when the clip is
+    /// on the grid.
+    pub fn grid_beat(&self, clip: &Clip, beat: f64) -> f64 {
+        if clip.on_grid() { self.swing().written(beat) } else { beat }
     }
 
     pub fn add_section(&mut self, beat: f64) -> Option<f64> {
@@ -948,7 +962,7 @@ impl Project {
         p.loop_range = (128.0, 160.0);
         p.sections = [(32.0, 0.2), (96.0, 0.0), (128.0, 0.2), (192.0, 0.0)]
             .into_iter()
-            .map(|(start, swing)| Section { start, beats_per_bar: 4, swing, scale: p.scale })
+            .map(|(start, swing)| Section { start, beats_per_bar: 4, swing, swing_unit: SWING_UNIT, scale: p.scale })
             .collect();
 
         let chords: [[u8; 3]; 4] = [[60, 63, 67], [58, 62, 65], [56, 60, 63], [55, 58, 62]];

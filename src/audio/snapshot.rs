@@ -79,6 +79,9 @@ pub struct Region {
     pub buffer: Arc<AudioBuffer>,
     pub stretcher: Option<Box<dyn Stretcher>>,
     pub fades: Vec<(f64, f64, bool)>,
+    /// For a clip on the grid when the song swings: the swing, and where the region starts as
+    /// written. `start` and `end` are where it is heard.
+    pub swing: Option<(crate::model::Swing, f64)>,
 }
 
 pub struct TrackSnapshot {
@@ -160,7 +163,9 @@ pub struct Snapshot {
     pub tempo: f64,
     pub bars: crate::model::Bars,
     pub metronome: bool,
-    pub meters: Vec<(f64, u16, f64)>,
+    pub meters: Vec<(f64, u16)>,
+    /// The song's swing: automation and modulators are read where the playhead is written.
+    pub swing: crate::model::Swing,
     pub order: Vec<usize>,
     pub loop_range: (f64, f64),
     pub looping: bool,
@@ -195,12 +200,20 @@ impl ExpressionSnapshot {
     }
 }
 
-/// The notes a track plays, in song time, with its note layers applied, plus the expression curves
-/// among them. Expressive notes take member channels 1 to 15 in turn so each one changes on its own.
-fn notes(track: &Track, silent: &Silent) -> (Vec<(f64, NoteOn)>, Vec<ExpressionSnapshot>) {
+/// The notes a track plays, in song time as the swing hears it, with its note layers applied, plus
+/// the expression curves among them. Expressive notes take member channels 1 to 15 in turn so each one changes on its own.
+fn notes(track: &Track, silent: &Silent, swing: &crate::model::Swing) -> (Vec<(f64, NoteOn)>, Vec<ExpressionSnapshot>) {
     let mut laid = clip_notes(track, silent);
     if !track.note_layers.is_empty() {
         laid = crate::model::note_ops::layered(&track.note_layers, laid);
+    }
+    // Notes are on the grid, so they play swung: each starts and ends where the swing hears it.
+    if !swing.straight() {
+        for n in &mut laid {
+            let (start, end) = (swing.heard(n.start), swing.heard(n.end()));
+            n.start = start;
+            n.length = end - start;
+        }
     }
     let mut expressions = Vec::new();
     let mut channel = 0;
@@ -250,6 +263,7 @@ struct Builder<'a> {
     regions: &'a mut HashSet<RegionKey>,
     silent: Silent,
     positions: std::collections::HashMap<Uid, usize>,
+    swing: crate::model::Swing,
 }
 
 fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
@@ -264,9 +278,11 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         };
         let Some(path) = m.path.as_deref() else { continue };
         let Some(buffer) = media.audio(path) else { continue };
-        // A clip neither warped nor stretched plays the file as it is, whatever its mode.
+        // A clip neither warped nor stretched plays the file as it is, whatever its mode; one that
+        // is, is on the grid and plays swung.
         let mode = m.playback();
         let warped = m.warped();
+        let swing = if clip.on_grid() { b.swing.clone() } else { crate::model::Swing::default() };
         let pace = m.pace(spb);
         let duration = buffer.duration();
         let markers = if warped {
@@ -328,8 +344,10 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                     (true, Some(rb)) => (rb.clone(), reversed_markers.clone(), &reversed_cuts, -g.base),
                     _ => (buffer.clone(), markers.clone(), &cuts, g.base),
                 };
-                let (start, end) = (piece.start + (g.start - piece.content), piece.start + (g.end - piece.content));
-                let mut fades = vec![(clip.start, fin, true), (clip.end(), fout, false)];
+                let (written, written_end) = (piece.start + (g.start - piece.content), piece.start + (g.end - piece.content));
+                let (start, end) = (swing.heard(written), swing.heard(written_end));
+                // A fade keeps its length, from where its edge is heard.
+                let mut fades = vec![(swing.heard(clip.start), fin, true), (swing.heard(clip.end()), fout, false)];
                 if let Some(i) = m.slices.index(g.start) {
                     fades.push((start, m.slices[i].fade_in, true));
                 }
@@ -351,10 +369,11 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                     offset,
                     gain: m.gain,
                     markers,
-                    slices: cuts.iter().map(|&(beat, from, to)| ((beat - offset) * samples_per_beat, from, to)).collect(),
+                    slices: cuts.iter().map(|&(beat, from, to)| ((swing.heard(written + beat - offset) - start) * samples_per_beat, from, to)).collect(),
                     buffer,
                     stretcher,
                     fades,
+                    swing: (!swing.straight()).then(|| (swing.clone(), written)),
                 });
             }
         }
@@ -363,7 +382,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
 }
 
 fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
-    let (notes, expressions) = if with_notes { notes(track, &b.silent) } else { (Vec::new(), Vec::new()) };
+    let (notes, expressions) = if with_notes { notes(track, &b.silent, &b.swing) } else { (Vec::new(), Vec::new()) };
     let devices = track
         .devices
         .iter()
@@ -448,6 +467,7 @@ pub fn build(
         regions,
         silent,
         positions: project.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(),
+        swing: project.swing(),
     };
     let audible = project.audible();
     let mut tracks: Vec<TrackSnapshot> = project
@@ -507,7 +527,8 @@ pub fn build(
         tempo: project.tempo,
         bars: project.bars(),
         metronome: project.settings.metronome,
-        meters: project.meters().iter().map(|m| (m.start, m.scale.map_or(0, |s| s.mask()), m.swing)).collect(),
+        meters: project.meters().iter().map(|m| (m.start, m.scale.map_or(0, |s| s.mask()))).collect(),
+        swing: b.swing.clone(),
         loop_range: project.loop_range,
         looping,
         tracks,

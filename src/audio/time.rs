@@ -125,7 +125,7 @@ mod tests {
 
     fn ctx(beat: f64, frame: u64) -> Context {
         // 120 BPM at 48 kHz.
-        Context { sample_rate: 48000.0, beat, position: beat, beats_per_sample: 2.0 / 48000.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: 0.0 }
+        Context { sample_rate: 48000.0, beat, position: beat, beats_per_sample: 2.0 / 48000.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() }
     }
 
     /// Plays a ramp (each sample its own index) through the device for `beats`, from the song's

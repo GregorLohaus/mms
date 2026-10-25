@@ -42,7 +42,7 @@ const HELP: &str = "\
 ping
 help
 state
-play | pause | stop | seek <beat> | tempo <bpm> | scale <root> <scale>|none | swing <percent> | time-signature <beats> | loop on|off [start end]
+play | pause | stop | seek <beat> | tempo <bpm> | scale <root> <scale>|none | swing <percent> [1/8|1/16|...] | time-signature <beats> | loop on|off [start end]
 view <layout name|index>
 layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|bottom|center|window|off [x y] | size left|right|bottom <px> | share <panel> <weight>]
 clips
@@ -51,7 +51,7 @@ notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off
-note-layer <track> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
+note-layer <track> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 clip-slice <clip> add|remove <beat> | move <from> <to> | reverse <start> <end> | clear   (cuts inside any clip, in beats of its content)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
@@ -891,7 +891,7 @@ impl App {
                             .map(|(i, l)| {
                                 let s = &l.settings;
                                 let settings = match l.kind {
-                                    LayerKind::Quantize => format!("strength={} swing={} ends={}", s.strength, s.swing, s.ends),
+                                    LayerKind::Quantize => format!("strength={} ends={}", s.strength, s.ends),
                                     LayerKind::Arpeggiate => format!("direction={} octaves={} gate={}", s.direction.key(), s.octaves, s.gate),
                                     LayerKind::Legato => format!("gap={}", s.gap),
                                     LayerKind::Slide => format!("glide={}", s.glide),
@@ -951,7 +951,6 @@ impl App {
                         match key {
                             "grid" => l.grid = number()?.max(1.0 / 64.0),
                             "strength" => l.settings.strength = number()?.clamp(0.0, 1.0),
-                            "swing" => l.settings.swing = number()?.clamp(0.0, 1.0),
                             "ends" => l.settings.ends = matches!(value.as_str(), "on" | "true" | "1"),
                             "direction" => l.settings.direction = Direction::from_key(value).ok_or("expected up|down|updown|random")?,
                             "octaves" => l.settings.octaves = number()?.clamp(1.0, 4.0) as u8,
@@ -964,7 +963,7 @@ impl App {
                             "pressure" => l.settings.pressure = number()?.clamp(0.0, 0.5),
                             "timbre" => l.settings.timbre = number()?.clamp(0.0, 0.5),
                             "seed" => l.settings.seed = number()?.max(0.0) as u32,
-                            _ => return Err("expected grid|strength|swing|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed".into()),
+                            _ => return Err("expected grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed".into()),
                         }
                         self.session.action_label = Some("Layer Settings".into());
                     }
@@ -2278,10 +2277,11 @@ impl App {
 
 fn describe_meter(m: &crate::model::Section) -> String {
     format!(
-        "start={} {}/4 swing={:.0}% scale={}",
+        "start={} {}/4 swing={:.0}% {} scale={}",
         m.start,
         m.beats_per_bar,
         m.swing * 100.0,
+        crate::model::division::label(m.swing_unit, &crate::ui::sections::swing_units()),
         m.scale.map_or("none".into(), |s| format!("{}:{}", crate::model::NOTE_NAMES[s.root as usize], s.kind.key()))
     )
 }
@@ -2295,7 +2295,13 @@ fn set_meter(meter: &mut crate::model::Section, key: &str, values: &[String]) ->
                 _ => Some(crate::model::Scale::parse(&text).ok_or("expected <root> <scale>, e.g. A minor, or none")?),
             }
         }
-        "swing" => meter.swing = (text.trim_end_matches('%').parse::<f64>().map_err(|_| "expected swing percent")? / 100.0).clamp(0.0, 1.0),
+        "swing" => {
+            let mut words = text.split_whitespace();
+            meter.swing = (words.next().unwrap_or("").trim_end_matches('%').parse::<f64>().map_err(|_| "expected swing percent [unit]")? / 100.0).clamp(0.0, 1.0);
+            if let Some(unit) = words.next() {
+                meter.swing_unit = crate::model::division::parse(unit, &crate::ui::sections::swing_units()).ok_or("expected a unit: 1/4, 1/8, 1/16 or 1/32")?;
+            }
+        }
         "time-signature" => meter.beats_per_bar = text.trim_end_matches("/4").parse::<u32>().map_err(|_| "expected beats per bar")?.clamp(1, 16),
         _ => return Err("expected scale|swing|time-signature".into()),
     }

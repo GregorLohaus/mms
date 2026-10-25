@@ -26,7 +26,8 @@ fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
 
 type SourceFrame = (Arc<Vec<u8>>, [usize; 2], f64, f64, Option<std::path::PathBuf>);
 
-/// An animation clip's frame at `beat` of the song: the strokes of the frame showing then.
+/// An animation clip's frame at `beat` of the song as written (see `Project::grid_beat`): the
+/// strokes of the frame showing then.
 pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Stroke>>> {
     let ClipContent::Animation(drawing) = &clip.content else { return None };
     drawing.shown(clip.content_at(beat - clip.start))
@@ -35,6 +36,7 @@ pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Strok
 /// An animation clip's frame as pixels, for plugins: drawn at the generators' size and frame rate.
 pub fn drawn_pixels(project: &Project, clip: &Clip, beat: f64) -> Option<SourceFrame> {
     let size = GENERATOR_SIZE;
+    let beat = project.grid_beat(clip, beat);
     let pixels = match drawn_frame(clip, beat) {
         Some(strokes) => compositor::rasterize(&strokes, [size[0] as u32, size[1] as u32]).ok()?,
         None => blank(size),
@@ -49,7 +51,7 @@ fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
         return drawn_pixels(project, clip, beat);
     }
     let ClipContent::Video(media) = &clip.content else { return None };
-    let local = media.heard_at(clip.content_at(beat - clip.start), 60.0 / project.tempo)?.max(0.0);
+    let local = media.heard_at(clip.content_at(project.grid_beat(clip, beat) - clip.start), 60.0 / project.tempo)?.max(0.0);
     let frame = video.frame(ui.ctx(), media.path.as_deref()?, local)?;
     Some((frame.pixels, frame.size, (local * frame.fps).floor(), frame.fps, media.path.clone()))
 }
@@ -194,7 +196,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     // ahead (within the clip) and come back about when their moment is heard.
     let processed_track = !ofx_steps(track, beat).is_empty();
     let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
-    let content = clip.content_at(at - clip.start);
+    let content = clip.content_at(project.grid_beat(clip, at) - clip.start);
     // A gap in a joined clip shows nothing.
     let local = media.heard_at(content, 60.0 / project.tempo)?.max(0.0);
     let reversed = video.live() && media.slices.reversed_at(content);
@@ -266,7 +268,7 @@ fn animation_layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat:
     let aspect = crate::model::FRAME_ASPECT;
     let stages = ofx_steps(track, beat);
     if stages.is_empty() {
-        let strokes = drawn_frame(clip, beat)?;
+        let strokes = drawn_frame(clip, project.grid_beat(clip, beat))?;
         let image = compositor::Image { slot: track.id.0 * 4, pixels: compositor::Pixels::Drawn(strokes), size };
         return Some(compositor::Layer { image, blend: None, aspect, effects: look.effects, opacity: look.opacity });
     }

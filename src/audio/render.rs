@@ -614,7 +614,9 @@ impl Renderer {
         let clock = if self.playing { self.beat } else { self.idle_beat };
         let meters = &self.snapshot.meters;
         let at = self.beat;
-        let meter = meters.get(meters.partition_point(|m| m.0 <= at + 1e-9).saturating_sub(1)).copied().unwrap_or((0.0, 0, 0.0));
+        let meter = meters.get(meters.partition_point(|m| m.0 <= at + 1e-9).saturating_sub(1)).copied().unwrap_or((0.0, 0));
+        // Automation and modulators are on the grid: they are read where the playhead is written.
+        let written = self.snapshot.swing.written(at);
         if !self.playing {
             self.idle_beat += len as f64 * beats_per_sample;
         }
@@ -628,7 +630,7 @@ impl Renderer {
             playing: self.playing,
             frame: self.frame,
             scale: meter.1,
-            swing: meter.2,
+            swing: self.snapshot.swing.at(at),
         };
         let advancing = self.playing && self.count_in.is_none();
         self.remember(Heard { frame: self.frame, beat: self.beat, beats_per_sample: if advancing { beats_per_sample } else { 0.0 }, lap: self.lap });
@@ -654,7 +656,7 @@ impl Renderer {
                 }
             }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
-            update_values(track, at);
+            update_values(track, written);
             if track.group {
                 track.state.block = track.state.bus.clone();
             } else {
@@ -667,13 +669,20 @@ impl Renderer {
                     if region.end <= ctx.beat || region.start >= end {
                         continue;
                     }
-                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, gain, start, end: stop, fades, .. } = region;
+                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, gain, start, end: stop, fades, swing, .. } = region;
                     let Some(stretcher) = stretcher else { continue };
                     let rate = buffer.rate as f64;
                     let offset = *offset;
                     let warped = markers.len() >= 2;
+                    let start_at = *start;
+                    let swing = swing.as_ref();
                     let map = |n: f64| -> f64 {
-                        let beat = offset + n / samples_per_beat;
+                        // Swung, the file plays faster and slower so its grid lands where it is heard.
+                        let beat = offset
+                            + match swing {
+                                Some((swing, written)) => swing.written(start_at + n / samples_per_beat) - written,
+                                None => n / samples_per_beat,
+                            };
                         let seconds = if warped { crate::model::warp_source(markers, beat, spb) } else { beat * spb };
                         seconds * rate
                     };
@@ -822,7 +831,7 @@ impl Renderer {
                 }
             }
             track.state.out = track.state.block.clone();
-            fader(track, &ctx, at);
+            fader(track, &ctx, written);
             track.delay.process(&mut track.state.block, len);
             let dest = track.dest.filter(|d| *d != ti);
             let out = track.state.block.clone();
@@ -837,10 +846,10 @@ impl Renderer {
         }
         self.snapshot.order = order;
         let master = &mut self.snapshot.master;
-        update_values(master, at);
+        update_values(master, written);
         master.state.block = self.master.clone();
         effects(master, &ctx);
-        fader(master, &ctx, at);
+        fader(master, &ctx, written);
         if let Some(scope) = &mut self.scope {
             for i in 0..len {
                 if scope.push([master.state.block.l[i], master.state.block.r[i]]).is_err() {

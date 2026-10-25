@@ -104,7 +104,9 @@ pub struct Context {
     pub playing: bool,
     pub frame: u64,
     pub scale: u16,
-    pub swing: f64,
+    /// How the section at the playhead swings: what is written at a beat is heard at
+    /// `swing.heard` of it.
+    pub swing: crate::model::Groove,
 }
 
 pub use crate::model::ExpressionKind;
@@ -472,9 +474,12 @@ impl NoteEffect for Arpeggiator {
         }
         self.held.as_mut_slice().sort_unstable_by_key(|n| n.pitch);
 
-        let end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
-        let mut t = (ctx.beat / step_len).ceil() * step_len;
-        while t < end {
+        // The steps are on the grid, so they swing: stepped straight, heard swung.
+        let groove = ctx.swing;
+        let end = groove.written(ctx.beat + ctx.len as f64 * ctx.beats_per_sample);
+        let mut w = (groove.written(ctx.beat) / step_len).ceil() * step_len;
+        while w < end {
+            let t = groove.heard(w);
             let count = self.held.len * octaves;
             let index = (self.step as usize) % count;
             let note = self.held.notes[index % self.held.len];
@@ -483,11 +488,11 @@ impl NoteEffect for Arpeggiator {
                 pitch: (note.pitch as i32 + octave * 12).clamp(0, 127) as u8,
                 velocity: note.velocity,
                 beat: t,
-                end: t + step_len * gate,
+                end: groove.heard(w + step_len * gate),
                 channel: note.channel,
             });
             self.step += 1;
-            t += step_len;
+            w += step_len;
         }
     }
 
@@ -529,17 +534,9 @@ impl Quantize {
     }
 }
 
-fn swung(index: f64, grid: f64, swing: f64) -> f64 {
-    index * grid + if index.rem_euclid(2.0) == 1.0 { swing * grid / 3.0 } else { 0.0 }
-}
-
-pub fn snap_time(t: f64, grid: f64, swing: f64) -> f64 {
-    let k = (t / grid).round();
-    [k - 1.0, k, k + 1.0]
-        .into_iter()
-        .map(|i| swung(i, grid, swing))
-        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
-        .unwrap_or(t)
+/// The grid line nearest `t`, heard as `groove` swings it: the grid is written straight.
+pub fn snap_time(t: f64, grid: f64, groove: &crate::model::Groove) -> f64 {
+    groove.heard((groove.written(t) / grid).round() * grid)
 }
 
 pub fn snap_length(length: f64, grid: f64, amount: f64) -> f64 {
@@ -570,7 +567,7 @@ impl NoteEffect for Quantize {
                 continue;
             }
             let at = n.beat.max(ctx.beat);
-            let target = at + (snap_time(at, grid, swing) - at) * amount;
+            let target = at + (snap_time(at, grid, &swing) - at) * amount;
             let mut len = n.end - at;
             if len.is_finite() && length > 0.0 {
                 len = snap_length(len, grid, length);
@@ -1294,7 +1291,7 @@ mod editor_dsp_tests {
     use super::*;
 
     fn ctx(len: usize) -> Context {
-        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: 0.0 }
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default() }
     }
 
     fn level_through(effect: &mut dyn Effect, params: &[f32], hz: f32, amplitude: f32) -> f32 {

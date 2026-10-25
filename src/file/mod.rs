@@ -409,7 +409,6 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
                 .attr("grid", l.grid)
                 .attr("enabled", l.enabled)
                 .attr("strength", s.strength)
-                .attr("swing", s.swing)
                 .attr("ends", s.ends)
                 .attr("direction", s.direction.key())
                 .attr("octaves", s.octaves)
@@ -522,12 +521,14 @@ pub fn document(project: &Project, selection: &Selection, with_state: bool) -> E
                 .attr_opt("scaleRoot", project.scale.map(|s| s.root))
                 .attr_opt("scale", project.scale.map(|s| s.kind.key()))
                 .attr_opt("swing", (project.swing > 0.0).then_some(project.swing))
+                .attr("swingUnit", project.swing_unit)
                 .attr("nextId", project.next_id())
                 .children(project.sections.iter().map(|m| {
                     Element::new("section")
                         .attr("start", m.start)
                         .attr("beatsPerBar", m.beats_per_bar)
                         .attr_opt("swing", (m.swing > 0.0).then_some(m.swing))
+                        .attr("swingUnit", m.swing_unit)
                         .attr_opt("scaleRoot", m.scale.map(|s| s.root))
                         .attr_opt("scale", m.scale.map(|s| s.kind.key()))
                 }))
@@ -702,7 +703,6 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             enabled: l.parse_or("enabled", true)?,
             settings: crate::model::note_ops::LayerSettings {
                 strength: l.parse_or("strength", 1.0)?,
-                swing: l.parse_or("swing", 0.0)?,
                 ends: l.parse_or("ends", false)?,
                 direction: l.get("direction").and_then(crate::model::note_ops::Direction::from_key).unwrap_or_default(),
                 octaves: l.parse_or("octaves", 1)?,
@@ -744,12 +744,14 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
     project.beats_per_bar = el.parse("beatsPerBar")?;
     project.loop_range = (el.parse("loopStart")?, el.parse("loopEnd")?);
     project.swing = el.parse_or("swing", 0.0f64)?.clamp(0.0, 1.0);
+    project.swing_unit = el.parse_or("swingUnit", crate::model::SWING_UNIT)?;
     project.scale = read_scale(el)?;
     for m in el.all("section") {
         project.sections.push(crate::model::Section {
             start: m.parse("start")?,
             beats_per_bar: m.parse("beatsPerBar")?,
             swing: m.parse_or("swing", 0.0f64)?.clamp(0.0, 1.0),
+            swing_unit: m.parse_or("swingUnit", crate::model::SWING_UNIT)?,
             scale: read_scale(m)?,
         });
     }
@@ -936,7 +938,7 @@ mod tests {
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
         project.tracks[1].clips[0].reverse_content(1.0, 2.0);
         let layer = project.new_id();
-        let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, swing: 0.4, gap: -0.125, glide: 0.3, spread: 0.0625, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
+        let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, gap: -0.125, glide: 0.3, spread: 0.0625, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
         project.tracks[2].note_layers.push(crate::model::note_ops::NoteLayer { enabled: false, settings, ..crate::model::note_ops::NoteLayer::new(layer, crate::model::note_ops::LayerKind::Arpeggiate, 4.0, 12.5, 0.25) });
         let link = crate::model::Uid(project.next_id() + 500);
         project.tracks[1].clips[1].link = Some(link);
@@ -1032,8 +1034,8 @@ mod tests {
         project.scale = Some(crate::model::Scale { root: 7, kind: crate::model::ScaleKind::Dorian });
         project.swing = 0.4;
         project.sections = vec![
-            crate::model::Section { start: 8.0, beats_per_bar: 3, swing: 0.0, scale: None },
-            crate::model::Section { start: 14.0, beats_per_bar: 7, swing: 0.25, scale: Some(crate::model::Scale { root: 3, kind: crate::model::ScaleKind::Blues }) },
+            crate::model::Section { start: 8.0, beats_per_bar: 3, swing: 0.0, swing_unit: crate::model::SWING_UNIT, scale: None },
+            crate::model::Section { start: 14.0, beats_per_bar: 7, swing: 0.25, swing_unit: 0.5, scale: Some(crate::model::Scale { root: 3, kind: crate::model::ScaleKind::Blues }) },
         ];
         for name in ["Quantize", "Key Filter"] {
             let id = project.new_id();

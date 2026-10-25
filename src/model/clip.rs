@@ -974,6 +974,15 @@ impl Clip {
         }
     }
 
+    /// Whether it is on the grid, and so plays swung: notes and drawings always, a file when it is
+    /// warped or stretched to the song.
+    pub fn on_grid(&self) -> bool {
+        match &self.content {
+            ClipContent::Midi(_) | ClipContent::Animation(_) => true,
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.warped() || m.stretched(),
+        }
+    }
+
     pub fn fades(&self) -> (f64, f64) {
         let fin = self.fade_in.clamp(0.0, self.length);
         (fin, self.fade_out.clamp(0.0, self.length - fin))

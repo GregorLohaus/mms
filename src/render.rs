@@ -449,13 +449,13 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     };
     if clip.kind() == ClipKind::Animation {
         // A drawn frame, at the canvas's size, through the track's plugins if it has any.
-        let Some(strokes) = crate::ui::preview::drawn_frame(clip, beat) else { return Ok(None) };
+        let Some(strokes) = crate::ui::preview::drawn_frame(clip, project.grid_beat(clip, beat)) else { return Ok(None) };
         let pixels = crate::compositor::rasterize(&strokes, [canvas[0] as u32, canvas[1] as u32])?;
         let pixels = if stages.is_empty() {
             pixels
         } else {
             let fps = crate::ui::preview::GENERATOR_FPS;
-            let time = (project.beats_to_seconds(clip.content_at(beat - clip.start).max(0.0)) * fps).floor();
+            let time = (project.beats_to_seconds(clip.content_at(project.grid_beat(clip, beat) - clip.start).max(0.0)) * fps).floor();
             Arc::new(crate::ofx::render_frame(pixels, canvas, time, fps, &stages, images, None)?)
         };
         look.opacity *= clip.fade_gain(beat);
@@ -466,7 +466,7 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     let (w, h) = (canvas[0], canvas[1]);
     let source = sources.entry(path.clone()).or_insert_with(|| Source::open(&path, w, h).ok());
     let Some(source) = source.as_mut() else { return Ok(None) };
-    let Some(local) = media.heard_at(clip.content_at(beat - clip.start), spb) else { return Ok(None) };
+    let Some(local) = media.heard_at(clip.content_at(project.grid_beat(clip, beat) - clip.start), spb) else { return Ok(None) };
     let local = local.max(0.0);
     let (size, src_fps) = (source.size, source.info.fps);
     let Some(pixels) = source.frame(local) else { return Ok(None) };

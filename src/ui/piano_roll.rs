@@ -8,7 +8,7 @@ use eframe::egui::{
 use super::axis::TimeAxis;
 use super::theme;
 use crate::model::note_ops::LayerKind;
-use crate::model::{ExpressionKind, MidiData, Note, fresh_note_id, split_note};
+use crate::model::{ExpressionKind, MidiData, Note, fresh_note_id};
 use crate::session::Tool;
 use crate::session::{Focus, Session};
 use crate::keymap::{self, Action};
@@ -53,7 +53,7 @@ pub struct PianoRoll {
     drag: Drag,
     last_length: f64,
     swipe: Option<(u32, f64)>,
-    slice_hint: Option<(f64, Option<usize>)>,
+    slice_hint: Option<f64>,
     /// A note layer the user asked for (Q, A, L): its kind, span, grid and the notes it was made from.
     pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
     /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
@@ -138,13 +138,11 @@ impl PianoRoll {
         let snap = session.snap;
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         self.slice_hint = None;
+        // The slice tool cuts the clip (see the clip editor), across all of it.
         if session.tool == Tool::Slice
             && let Some(pos) = response.hover_pos()
         {
-            let hit = self.hit(grid, notes, pos).map(|h| h.0);
-            if hit.is_some() || keymap::active(ui, Action::SliceAll) {
-                self.slice_hint = Some((snap.apply(self.axis.beat(pos.x), bypass), if keymap::active(ui, Action::SliceAll) { None } else { hit }));
-            }
+            self.slice_hint = Some(snap.apply(self.axis.beat(pos.x), bypass));
         }
         let tool = session.tool;
         if tool != Tool::Pointer {
@@ -199,20 +197,6 @@ impl PianoRoll {
                         notes.remove(i);
                         self.selected.clear();
                         session.action_label = Some("Erase Note".into());
-                    }
-                    (Tool::Slice, _) if keymap::active(ui, Action::SliceAll) => {
-                        let before = notes.len();
-                        super::time_tools::split_notes(notes, snap.apply(beat, bypass));
-                        if notes.len() > before {
-                            self.selected = (before..notes.len()).collect();
-                            session.action_label = Some("Slice Notes".into());
-                        }
-                    }
-                    (Tool::Slice, Some((i, _))) => {
-                        if let Some(id) = split_note(notes, i, snap.apply(beat, bypass)) {
-                            self.selected = notes.iter().enumerate().filter(|(_, n)| n.id == id).map(|(j, _)| j).collect();
-                            session.action_label = Some("Slice Note".into());
-                        }
                     }
                     _ => {}
                 }
@@ -452,14 +436,9 @@ impl PianoRoll {
     }
 
     pub(super) fn paint_marquee(&self, painter: &egui::Painter, pointer: Option<Pos2>) {
-        if let Some((beat, note)) = self.slice_hint {
-            let x = self.axis.x(beat);
+        if let Some(beat) = self.slice_hint {
             let clip = painter.clip_rect();
-            let (top, bottom) = match note {
-                Some(_) => (pointer.map_or(clip.top(), |p| p.y - self.note_h), pointer.map_or(clip.bottom(), |p| p.y + self.note_h)),
-                None => (clip.top(), clip.bottom()),
-            };
-            super::time_tools::paint_slice(painter, x, top, bottom);
+            super::time_tools::paint_slice(painter, self.axis.x(beat), clip.top(), clip.bottom());
         }
         if let Drag::Marquee { origin, .. } = &self.drag
             && let Some(pos) = pointer

@@ -8,15 +8,17 @@ mod modulator;
 pub mod note_ops;
 mod scale;
 mod settings;
+mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Segment, Shared, Slice, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, split_note, warp_source};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source};
 pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, duck, eq, key, kick, multiband, poly, quantize_grid, time};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Section};
 pub use modulator::{LENGTHS as MOD_LENGTHS, MAP_AMOUNT, Modulation, Modulator, length_beats as mod_length_beats, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
+pub use slices::{Segment, Slice, Slices};
 
 use std::collections::HashMap;
 
@@ -77,9 +79,14 @@ impl Track {
         let mut laid = Vec::new();
         for clip in self.clips.iter().filter(|c| !c.muted) {
             let ClipContent::Midi(midi) = &clip.content else { continue };
-            for piece in clip.pieces() {
+            let pieces = clip.pieces();
+            let heard = match pieces.iter().map(|p| (p.content, p.content + p.end - p.start)).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))) {
+                Some((a, b)) if !midi.slices.is_empty() => std::borrow::Cow::Owned(midi.slices.notes(&midi.notes, a, b)),
+                _ => std::borrow::Cow::Borrowed(&midi.notes),
+            };
+            for piece in pieces {
                 let span = piece.end - piece.start;
-                for note in midi.notes.iter().filter(|n| keep(clip.id, n.id)) {
+                for note in heard.iter().filter(|n| keep(clip.id, n.id)) {
                     let rel = note.start - piece.content;
                     if rel < 0.0 || rel >= span {
                         continue;
@@ -1176,7 +1183,6 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::clip::MidiData;
 
     fn project() -> (Project, Uid, Uid) {
         let mut p = Project::empty();
@@ -1308,17 +1314,6 @@ mod tests {
         assert_eq!(new.len(), 1);
         let c = p.clip(new[0]).unwrap();
         assert_eq!((c.start, c.length, c.offset), (8.0, 2.0, 0.0));
-    }
-
-    #[test]
-    fn split_note_preserves_total_length() {
-        let mut m = MidiData::default();
-        m.add(Note::new(60, 1.0, 2.0, 0.5));
-        let id = split_note(&mut m.notes, 0, 1.5).unwrap();
-        assert_eq!(m.notes[0].length, 0.5);
-        let right = m.notes.iter().find(|n| n.id == id).unwrap();
-        assert_eq!((right.start, right.length), (1.5, 1.5));
-        assert_ne!(right.id, m.notes[0].id);
     }
 }
 
@@ -1680,42 +1675,42 @@ mod slice_tests {
     #[test]
     fn reversing_a_range_mirrors_it_and_reversing_again_restores_it() {
         let mut m = MediaRef::default();
-        m.reverse(2.0, 6.0);
-        assert!((m.play(2.0) - 6.0).abs() < 1e-9 && (m.play(5.0) - 3.0).abs() < 1e-9);
-        assert!((m.play(7.0) - 7.0).abs() < 1e-9 && (m.play(1.0) - 1.0).abs() < 1e-9);
-        assert!(m.reversed_at(3.0) && !m.reversed_at(6.5));
-        m.reverse(2.0, 6.0);
+        m.slices.reverse(2.0, 6.0);
+        assert!((m.slices.play(2.0) - 6.0).abs() < 1e-9 && (m.slices.play(5.0) - 3.0).abs() < 1e-9);
+        assert!((m.slices.play(7.0) - 7.0).abs() < 1e-9 && (m.slices.play(1.0) - 1.0).abs() < 1e-9);
+        assert!(m.slices.reversed_at(3.0) && !m.slices.reversed_at(6.5));
+        m.slices.reverse(2.0, 6.0);
         assert!(m.slices.is_empty());
-        assert!((m.play(5.0) - 5.0).abs() < 1e-9);
+        assert!((m.slices.play(5.0) - 5.0).abs() < 1e-9);
     }
 
     #[test]
     fn cuts_keep_the_sound_and_survive_reversing() {
         let mut m = MediaRef::default();
-        m.reverse(0.0, 8.0);
-        let before: Vec<f64> = (0..16).map(|k| m.play(k as f64 * 0.5)).collect();
-        assert!(m.cut(3.0, false));
-        let after: Vec<f64> = (0..16).map(|k| m.play(k as f64 * 0.5)).collect();
+        m.slices.reverse(0.0, 8.0);
+        let before: Vec<f64> = (0..16).map(|k| m.slices.play(k as f64 * 0.5)).collect();
+        assert!(m.slices.cut(3.0, false));
+        let after: Vec<f64> = (0..16).map(|k| m.slices.play(k as f64 * 0.5)).collect();
         assert_eq!(before, after);
-        m.reverse(0.0, 8.0);
-        assert!(m.slice_index(5.0).is_some_and(|i| !m.slices[i].auto));
-        assert!((m.play(1.0) - 1.0).abs() < 1e-9);
-        m.reverse(0.0, 3.0);
-        assert!((m.play(0.5) - 2.5).abs() < 1e-9 && (m.play(4.0) - 4.0).abs() < 1e-9);
+        m.slices.reverse(0.0, 8.0);
+        assert!(m.slices.index(5.0).is_some_and(|i| !m.slices[i].auto));
+        assert!((m.slices.play(1.0) - 1.0).abs() < 1e-9);
+        m.slices.reverse(0.0, 3.0);
+        assert!((m.slices.play(0.5) - 2.5).abs() < 1e-9 && (m.slices.play(4.0) - 4.0).abs() < 1e-9);
     }
 
     #[test]
     fn reversing_mirrors_the_fades_around_cuts() {
         let mut m = MediaRef::default();
-        m.cut(3.0, false);
-        let i = m.slice_index(3.0).unwrap();
+        m.slices.cut(3.0, false);
+        let i = m.slices.index(3.0).unwrap();
         m.slices[i].fade_out = 0.5;
         m.slices[i].fade_in = 0.25;
-        m.reverse(0.0, 8.0);
-        let s = m.slices[m.slice_index(5.0).unwrap()];
+        m.slices.reverse(0.0, 8.0);
+        let s = m.slices[m.slices.index(5.0).unwrap()];
         assert_eq!((s.fade_in, s.fade_out), (0.5, 0.25));
-        m.reverse(0.0, 8.0);
-        let s = m.slices[m.slice_index(3.0).unwrap()];
+        m.slices.reverse(0.0, 8.0);
+        let s = m.slices[m.slices.index(3.0).unwrap()];
         assert_eq!((s.fade_in, s.fade_out), (0.25, 0.5));
         assert_eq!(m.slices.len(), 1);
     }
@@ -1724,7 +1719,7 @@ mod slice_tests {
     fn next_jump_finds_reversed_parts_and_loop_wraps() {
         let mut clip = Clip::new(Uid(1), "v".into(), ClipKind::Video, 0.0, 12.0);
         if let ClipContent::Video(m) = &mut clip.content {
-            m.reverse(4.0, 8.0);
+            m.slices.reverse(4.0, 8.0);
         }
         let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-6);
         assert!(near(clip.next_jump(2.0, 4.0), 4.0));
@@ -1739,11 +1734,11 @@ mod slice_tests {
     #[test]
     fn moving_a_cut_keeps_the_audio_after_it_in_place() {
         let mut m = MediaRef::default();
-        m.reverse(4.0, 8.0);
-        let probe = m.play(6.0);
-        m.move_cut(4.0, 5.0);
-        assert!((m.play(6.0) - probe).abs() < 1e-9);
-        assert!((m.play(4.5) - 4.5).abs() < 1e-9);
+        m.slices.reverse(4.0, 8.0);
+        let probe = m.slices.play(6.0);
+        m.slices.move_cut(4.0, 5.0);
+        assert!((m.slices.play(6.0) - probe).abs() < 1e-9);
+        assert!((m.slices.play(4.5) - 4.5).abs() < 1e-9);
     }
 
     #[test]
@@ -1755,14 +1750,17 @@ mod slice_tests {
         }
         assert!(clip.reverse_range(8.0, 12.0));
         let ClipContent::Midi(m) = &clip.content else { unreachable!() };
-        let spans: Vec<(u8, f64)> = m.notes.iter().map(|n| (n.pitch, n.start)).collect();
-        assert_eq!(spans, vec![(62, 1.5), (60, 3.0)]);
+        assert_eq!(m.notes.iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(), vec![(60, 0.0), (62, 2.0)], "the notes stay as written");
+        let mut track = Track::new(Uid(3), "t", Color32::WHITE);
+        track.clips.push(clip.clone());
+        let heard: Vec<(u8, f64)> = track.laid_notes(&|_, _| true).iter().map(|n| (n.pitch, n.start)).collect();
+        assert_eq!(heard, vec![(62, 9.5), (60, 11.0)], "and play through the clip's slices backwards");
         let mut audio = Clip::new(Uid(2), "b".into(), ClipKind::Audio, 8.0, 4.0);
         audio.offset = 2.0;
         audio.fade_in = 1.0;
         assert!(audio.reverse_range(8.0, 12.0));
         let ClipContent::Audio(m) = &audio.content else { unreachable!() };
-        assert!((m.play(2.0) - 6.0).abs() < 1e-9);
+        assert!((m.slices.play(2.0) - 6.0).abs() < 1e-9);
         assert!((audio.fade_gain(8.0)).abs() < 1e-6 && (audio.fade_gain(9.5) - 1.0).abs() < 1e-6);
     }
 }

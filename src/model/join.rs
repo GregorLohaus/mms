@@ -55,7 +55,7 @@ fn mismatch(a: &MediaRef, b: &MediaRef) -> Option<&'static str> {
 /// joined clip's own two edges.
 fn join_media(parts: &[Part], start: f64, length: f64) -> (MediaRef, f64, f64) {
     let (ClipContent::Audio(first) | ClipContent::Video(first)) = &parts[0].clip.content else { unreachable!("media parts") };
-    let mut media = MediaRef { slices: Vec::new(), ..first.clone() };
+    let mut media = MediaRef { slices: Default::default(), ..first.clone() };
     let gap = |at: f64, fade_out: f64| Slice { at, base: 0.0, reversed: false, auto: false, fade_in: 0.0, fade_out, gap: true };
     let (mut cursor, mut fade_out) = (0.0, 0.0);
     let mut edges = (0.0, 0.0);
@@ -69,7 +69,7 @@ fn join_media(parts: &[Part], start: f64, length: f64) -> (MediaRef, f64, f64) {
         let (fin, fout) = part.clip.fades();
         let c = part.piece.content;
         let fade_in = if part.first { fin } else { 0.0 };
-        media.slices.push(Slice { at: a, base: m.play(c), reversed: m.reversed_at(c), auto: false, fade_in, fade_out, gap: m.gap_at(c) });
+        media.slices.push(Slice { at: a, base: m.slices.play(c), reversed: m.slices.reversed_at(c), auto: false, fade_in, fade_out, gap: m.slices.gap_at(c) });
         let span = b - a;
         media.slices.extend(m.slices.iter().filter(|s| s.at > c + 1e-9 && s.at < c + span - 1e-9).map(|s| Slice { at: a + s.at - c, ..*s }));
         fade_out = if part.last && (part.end - part.piece.end).abs() < 1e-9 { fout } else { 0.0 };
@@ -143,7 +143,7 @@ fn join_frames(parts: &[Part], start: f64, length: f64) -> super::Drawing {
         }
         same
     });
-    super::Drawing { frames, markers: Vec::new() }
+    super::Drawing { frames, markers: Vec::new(), slices: Default::default() }
 }
 
 impl Project {
@@ -224,7 +224,7 @@ mod tests {
         let clip = project.track(track)?.clips.iter().find(|c| !c.muted && beat >= c.start && beat < c.end())?;
         let ClipContent::Audio(m) = &clip.content else { return None };
         let c = clip.content_at(beat - clip.start);
-        (!m.gap_at(c)).then(|| (m.play(c), m.reversed_at(c)))
+        (!m.slices.gap_at(c)).then(|| (m.slices.play(c), m.slices.reversed_at(c)))
     }
 
     fn audio(project: &mut Project, track: Uid, start: f64, length: f64, path: &str) -> Uid {

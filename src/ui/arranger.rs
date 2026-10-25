@@ -223,22 +223,20 @@ fn timing_label(painter: &Painter, content: Rect, media: &crate::model::MediaRef
     }
 }
 
-/// An animation clip's frames where each starts, from `from` to `to` of its content (`x_of` placing
+/// An animation clip's frames where each shows, from `from` to `to` of its content (`x_of` placing
 /// a beat of the content): a mark, and its strokes drawn small in the room the frame has before the
-/// next. A warped drawing's frames show where the warp puts them.
+/// next. A warped or sliced drawing's frames show where the warp and slices put them.
 pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &crate::model::Drawing, (from, to): (f64, f64), x_of: &dyn Fn(f64) -> f32, ink: Color32) {
     let visible = painter.clip_rect();
     let box_h = content.height() - 4.0;
     let box_w = box_h * crate::model::FRAME_ASPECT;
-    let starts: Vec<f64> = drawing.frames.iter().map(|f| drawing.beat_of(f.beat)).collect();
-    for (i, frame) in drawing.frames.iter().enumerate() {
-        let at = starts[i];
-        if at < from - 1e-9 || at >= to {
-            continue;
-        }
+    let changes = drawing.changes(from, to);
+    for (k, &(at, frame)) in changes.iter().enumerate() {
+        let Some(i) = frame else { continue };
+        let frame = &drawing.frames[i];
         let x = x_of(at);
-        let next = x_of(starts.get(i + 1).map_or(to, |b| b.min(to)));
-        if frame.tween && i + 1 < drawing.frames.len() {
+        let next = x_of(changes.get(k + 1).map_or(to, |c| c.0.min(to)));
+        if frame.tween && changes.get(k + 1).is_some_and(|c| c.1 == Some(i + 1)) {
             // A tween: an arrow along the bottom to the next frame.
             let (y, end) = (content.bottom() - 3.0, next - 2.0);
             painter.line_segment([pos2(x + 2.0, y), pos2(end, y)], Stroke::new(1.0_f32, ink.gamma_multiply(0.7)));
@@ -312,7 +310,8 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         continue;
                     }
                     let span_beats = piece.end - piece.start;
-                    for note in &midi.notes {
+                    let heard = if midi.slices.is_empty() { std::borrow::Cow::Borrowed(&midi.notes) } else { std::borrow::Cow::Owned(midi.slices.notes(&midi.notes, piece.content, piece.content + span_beats)) };
+                    for note in heard.iter() {
                         let s = note.start - piece.content;
                         let e = (s + note.length).min(span_beats);
                         if e <= 0.0 || s >= span_beats {
@@ -387,11 +386,11 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                 }
             }
         }
-        if let ClipContent::Audio(media) | ClipContent::Video(media) = &clip.content {
-            for piece in clip.pieces() {
-                let len = piece.end - piece.start;
-                super::slices::paint_segments(&painter, content, media, piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8));
-            }
+        for piece in clip.pieces() {
+            let len = piece.end - piece.start;
+            super::slices::paint_segments(&painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8));
+        }
+        if let ClipContent::Audio(_) | ClipContent::Video(_) = &clip.content {
             super::slices::paint_fades(&painter, content, clip, &|b| axis.x(b), &|b| axis.x(b), ink);
         }
     }

@@ -5,6 +5,7 @@ use eframe::egui::Color32;
 use super::Uid;
 use super::automation::{AutomationPoint, AutomationShape, sort as automation_sort, value_at as automation_value};
 use super::device::Param;
+use super::slices::Slices;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ClipKind {
@@ -351,6 +352,7 @@ pub struct CompSegment {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct MidiData {
     pub notes: Vec<Note>,
+    pub slices: Slices,
     pub takes: Vec<Take>,
     pub comp: Vec<CompSegment>,
 }
@@ -454,38 +456,7 @@ pub struct MediaRef {
     /// The tempo the file is taken to be in when it is stretched: the whole file is played at the
     /// song's tempo, sped up or slowed down evenly. Warp markers, when there are any, take over.
     pub tempo: Option<f64>,
-    pub slices: Vec<Slice>,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Slice {
-    pub at: f64,
-    pub base: f64,
-    pub reversed: bool,
-    pub auto: bool,
-    pub fade_in: f64,
-    pub fade_out: f64,
-    /// Plays nothing up to the next slice: a gap between the clips joined into this one.
-    pub gap: bool,
-}
-
-impl Slice {
-    pub fn faded(&self) -> bool {
-        self.fade_in > 1e-9 || self.fade_out > 1e-9
-    }
-
-    pub fn play(&self, c: f64) -> f64 {
-        if self.reversed { self.base - (c - self.at) } else { self.base + (c - self.at) }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Segment {
-    pub start: f64,
-    pub end: f64,
-    pub base: f64,
-    pub reversed: bool,
-    pub gap: bool,
+    pub slices: Slices,
 }
 
 impl Default for MediaRef {
@@ -498,7 +469,7 @@ impl Default for MediaRef {
             picture: PictureMode::Hold,
             markers: Vec::new(),
             tempo: None,
-            slices: Vec::new(),
+            slices: Slices::default(),
         }
     }
 }
@@ -777,145 +748,13 @@ impl MediaRef {
         }
     }
 
-    fn slice_before(&self, c: f64) -> Option<&Slice> {
-        let i = self.slices.partition_point(|s| s.at <= c + 1e-9);
-        i.checked_sub(1).map(|i| &self.slices[i])
-    }
-
-    pub fn play(&self, c: f64) -> f64 {
-        self.slice_before(c).map_or(c, |s| s.play(c))
-    }
-
-    pub fn reversed_at(&self, c: f64) -> bool {
-        self.slice_before(c).is_some_and(|s| s.reversed)
-    }
-
-    /// Whether `c` of the content falls in a gap, where nothing plays.
-    pub fn gap_at(&self, c: f64) -> bool {
-        self.slice_before(c).is_some_and(|s| s.gap)
-    }
-
     /// The moment of the file `c` of the content plays, in seconds; None in a gap.
     pub fn heard_at(&self, c: f64, seconds_per_beat: f64) -> Option<f64> {
-        (!self.gap_at(c)).then(|| self.source_of(c, seconds_per_beat))
+        (!self.slices.gap_at(c)).then(|| self.source_of(c, seconds_per_beat))
     }
 
     pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {
-        self.source_at(self.play(c), seconds_per_beat)
-    }
-
-    pub fn slice_index(&self, c: f64) -> Option<usize> {
-        self.slices.iter().position(|s| (s.at - c).abs() < 1e-6)
-    }
-
-    pub fn cut(&mut self, c: f64, auto: bool) -> bool {
-        if let Some(i) = self.slice_index(c) {
-            if !auto {
-                self.slices[i].auto = false;
-            }
-            return false;
-        }
-        let slice = Slice { at: c, base: self.play(c), reversed: self.reversed_at(c), auto, fade_in: 0.0, fade_out: 0.0, gap: self.gap_at(c) };
-        let i = self.slices.partition_point(|s| s.at < c);
-        self.slices.insert(i, slice);
-        true
-    }
-
-    pub fn remove_cut(&mut self, c: f64) -> bool {
-        match self.slice_index(c) {
-            Some(i) => {
-                self.slices.remove(i);
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub fn move_cut(&mut self, from: f64, to: f64) -> Option<f64> {
-        let i = self.slice_index(from)?;
-        let lo = if i > 0 { self.slices[i - 1].at + 1e-3 } else { f64::MIN };
-        let hi = self.slices.get(i + 1).map_or(f64::MAX, |s| s.at - 1e-3);
-        let to = to.clamp(lo, hi.max(lo));
-        let s = &mut self.slices[i];
-        s.base = s.play(to);
-        s.at = to;
-        Some(to)
-    }
-
-    pub fn segments(&self, a: f64, b: f64) -> Vec<Segment> {
-        let mut out = Vec::new();
-        let mut t = a;
-        while t < b - 1e-9 {
-            let next = self.slices.iter().map(|s| s.at).find(|at| *at > t + 1e-9).unwrap_or(f64::MAX).min(b);
-            out.push(Segment { start: t, end: next, base: self.play(t), reversed: self.reversed_at(t), gap: self.gap_at(t) });
-            t = next;
-        }
-        out
-    }
-
-    pub fn segment_around(&self, c: f64, a: f64, b: f64) -> (f64, f64) {
-        let start = self.slices.iter().map(|s| s.at).filter(|at| *at <= c + 1e-9 && *at > a).fold(a, f64::max);
-        let end = self.slices.iter().map(|s| s.at).filter(|at| *at > c + 1e-9 && *at < b).fold(b, f64::min);
-        (start, end)
-    }
-
-    fn continuous(&self, i: usize) -> bool {
-        let s = self.slices[i];
-        let (expected, reversed, gap) = match i.checked_sub(1).map(|j| self.slices[j]) {
-            Some(prev) => (prev.play(s.at), prev.reversed, prev.gap),
-            None => (s.at, false, false),
-        };
-        reversed == s.reversed && gap == s.gap && (expected - s.base).abs() < 1e-6 && !s.faded()
-    }
-
-    pub fn tidy(&mut self) {
-        let mut i = 0;
-        while i < self.slices.len() {
-            if self.slices[i].auto && self.continuous(i) {
-                self.slices.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-    }
-
-    pub fn reverse(&mut self, a: f64, b: f64) {
-        if b - a <= 1e-6 {
-            return;
-        }
-        self.cut(a, true);
-        self.cut(b, true);
-        let at = |m: &MediaRef, c: f64| m.slice_index(c).map(|i| m.slices[i]);
-        let (first, last) = (at(self, a), at(self, b));
-        let mirrored: Vec<Slice> = self
-            .segments(a, b)
-            .into_iter()
-            .map(|g| {
-                let edge = (g.end - b).abs() < 1e-9;
-                let old = if edge { first } else { at(self, g.end) };
-                let (fade_in, fade_out) = match (edge, old) {
-                    (true, _) => (last.map_or(0.0, |s| s.fade_out), first.map_or(0.0, |s| s.fade_out)),
-                    (false, Some(o)) => (o.fade_out, o.fade_in),
-                    (false, None) => (0.0, 0.0),
-                };
-                Slice {
-                    at: a + b - g.end,
-                    base: if g.reversed { g.base - (g.end - g.start) } else { g.base + (g.end - g.start) },
-                    reversed: !g.reversed,
-                    auto: old.is_none_or(|s| s.auto),
-                    fade_in,
-                    fade_out,
-                    gap: g.gap,
-                }
-            })
-            .collect();
-        self.slices.retain(|s| s.at < a - 1e-9 || s.at > b - 1e-9);
-        self.slices.extend(mirrored);
-        self.slices.sort_by(|x, y| x.at.total_cmp(&y.at));
-        if let Some(i) = self.slice_index(b) {
-            self.slices[i].fade_out = first.map_or(0.0, |s| s.fade_in);
-        }
-        self.tidy();
+        self.source_at(self.slices.play(c), seconds_per_beat)
     }
 
     pub fn ensure_markers(&mut self, length: f64, seconds_per_beat: f64) {
@@ -1012,6 +851,25 @@ pub enum ClipContent {
     Audio(MediaRef),
     Video(MediaRef),
     Animation(super::Drawing),
+}
+
+impl ClipContent {
+    /// Its slices: every kind of clip has them.
+    pub fn slices(&self) -> &Slices {
+        match self {
+            ClipContent::Midi(m) => &m.slices,
+            ClipContent::Audio(m) | ClipContent::Video(m) => &m.slices,
+            ClipContent::Animation(d) => &d.slices,
+        }
+    }
+
+    pub fn slices_mut(&mut self) -> &mut Slices {
+        match self {
+            ClipContent::Midi(m) => &mut m.slices,
+            ClipContent::Audio(m) | ClipContent::Video(m) => &mut m.slices,
+            ClipContent::Animation(d) => &mut d.slices,
+        }
+    }
 }
 
 /// Warping, alike for every clip played from a source of its own: an audio or video file, or a
@@ -1137,10 +995,10 @@ impl Clip {
     pub fn next_jump(&self, t: f64, horizon: f64) -> Option<f64> {
         let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return None };
         let c0 = self.content_at(t);
-        let (p0, r0) = (m.play(c0), m.reversed_at(c0));
+        let (p0, r0) = (m.slices.play(c0), m.slices.reversed_at(c0));
         let continuous = |dt: f64| {
             let c = self.content_at(t + dt);
-            m.reversed_at(c) == r0 && (m.play(c) - if r0 { p0 - dt } else { p0 + dt }).abs() < 1e-6
+            m.slices.reversed_at(c) == r0 && (m.slices.play(c) - if r0 { p0 - dt } else { p0 + dt }).abs() < 1e-6
         };
         let steps = 24;
         let mut previous = 0.0;
@@ -1191,20 +1049,7 @@ impl Clip {
     }
 
     pub fn reverse_content(&mut self, a: f64, b: f64) {
-        match &mut self.content {
-            ClipContent::Audio(m) | ClipContent::Video(m) => m.reverse(a, b),
-            ClipContent::Midi(m) => {
-                for n in &mut m.notes {
-                    if n.start >= a - 1e-9 && n.start < b - 1e-9 {
-                        let end = n.end().min(b);
-                        n.length = end - n.start;
-                        n.start = a + b - end;
-                    }
-                }
-                m.notes.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.pitch.cmp(&y.pitch)));
-            }
-            ClipContent::Animation(d) => d.reverse(a, b),
-        }
+        self.content.slices_mut().reverse(a, b);
     }
 
     pub fn active_loop(&self) -> Option<(f64, f64)> {
@@ -1254,21 +1099,20 @@ impl Clip {
                     let tempo = m.tempo.filter(|_| m.stretched()).unwrap_or(60.0 / seconds_per_beat);
                     m.tempo = Some(tempo * k);
                 }
-                for s in &mut m.slices {
-                    s.at *= k;
-                    s.base *= k;
-                }
+                m.slices.scale(k);
             }
             // A drawing's frames come further apart or closer together, or its warp does.
             ClipContent::Animation(d) if d.warped() => {
                 for w in &mut d.markers {
                     w.beat *= k;
                 }
+                d.slices.scale(k);
             }
             ClipContent::Animation(d) => {
                 for f in &mut d.frames {
                     f.beat *= k;
                 }
+                d.slices.scale(k);
             }
             ClipContent::Midi(_) => return,
         }
@@ -1383,17 +1227,4 @@ pub struct Shared {
 
 pub fn fade_curve(x: f64) -> f64 {
     (x * std::f64::consts::FRAC_PI_2).sin()
-}
-
-pub fn split_note(notes: &mut Vec<Note>, index: usize, beat: f64) -> Option<u32> {
-    let note = notes.get(index)?.clone();
-    if beat <= note.start + 1e-9 || beat >= note.end() - 1e-9 {
-        return None;
-    }
-    let (left, mut right) = note.split_at(beat);
-    notes[index] = left;
-    right.id = fresh_note_id(notes);
-    let id = right.id;
-    notes.push(right);
-    Some(id)
 }

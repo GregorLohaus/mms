@@ -731,9 +731,10 @@ mod tests {
 
     #[test]
     fn splitting_a_note_splits_its_slide() {
-        let mut n = notes(&[(60, 0.0, 2.0)]);
-        n[0].set_slide(0.5, 4.0);
-        crate::model::split_note(&mut n, 0, 1.5).unwrap();
+        let mut note = notes(&[(60, 0.0, 2.0)]).remove(0);
+        note.set_slide(0.5, 4.0);
+        let (left, right) = note.split_at(1.5);
+        let n = [left, right];
         let pitch = crate::model::ExpressionKind::Pitch;
         assert_eq!(pitch.pairs(&n[0].slide), vec![(0.6667, 0.0), (1.0, 2.0)]);
         assert_eq!(pitch.pairs(&n[1].slide).first(), Some(&(0.0, 2.0)));

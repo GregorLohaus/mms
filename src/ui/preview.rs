@@ -197,13 +197,13 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     let content = clip.content_at(at - clip.start);
     // A gap in a joined clip shows nothing.
     let local = media.heard_at(content, 60.0 / project.tempo)?.max(0.0);
-    let reversed = video.live() && media.reversed_at(content);
+    let reversed = video.live() && media.slices.reversed_at(content);
     if video.live()
         && let Some(path) = media.path.as_deref()
         && let Some(next) = clip.next_jump(at - clip.start, project.tempo / 60.0)
     {
         let target = media.source_of(next, 60.0 / project.tempo).max(0.0);
-        video.prefetch(path, target, media.reversed_at(next));
+        video.prefetch(path, target, media.slices.reversed_at(next));
     }
     let frame = media.path.as_deref().and_then(|p| match media.picture {
         PictureMode::Flow => match video.flow(p) {

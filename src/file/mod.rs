@@ -311,7 +311,7 @@ fn clip_element(clip: &Clip) -> Element {
         .attr_opt("loopEnd", clip.loop_region.map(|r| r.1))
         .attr_opt("fadeIn", (clip.fade_in > 0.0).then_some(clip.fade_in))
         .attr_opt("fadeOut", (clip.fade_out > 0.0).then_some(clip.fade_out));
-    match &clip.content {
+    let el = match &clip.content {
         ClipContent::Midi(midi) => el
             .children(midi.notes.iter().map(note_element))
             .children(midi.takes.iter().map(|t| Element::new("take").attr("id", t.id).children(t.notes.iter().map(note_element))))
@@ -334,18 +334,18 @@ fn clip_element(clip: &Clip) -> Element {
             .attr("stretch", media.stretch.key())
             .attr_opt("tempo", media.tempo)
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
-            .children(media.markers.iter().map(warp_element))
-            .children(media.slices.iter().map(|s| {
-                Element::new("slice")
-                    .attr("at", s.at)
-                    .attr("base", s.base)
-                    .attr("reversed", s.reversed)
-                    .attr("auto", s.auto)
-                    .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
-                    .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
-                    .attr_opt("gap", s.gap.then_some(true))
-            })),
-    }
+            .children(media.markers.iter().map(warp_element)),
+    };
+    el.children(clip.content.slices().iter().map(|s| {
+        Element::new("slice")
+            .attr("at", s.at)
+            .attr("base", s.base)
+            .attr("reversed", s.reversed)
+            .attr("auto", s.auto)
+            .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
+            .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
+            .attr_opt("gap", s.gap.then_some(true))
+    }))
 }
 
 fn media_name(media: &crate::model::MediaRef) -> Option<String> {
@@ -622,20 +622,21 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             media.tempo = el.get("tempo").map(|_| el.parse("tempo")).transpose()?;
             media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
             media.markers = read_warp(el)?;
-            for c in el.all("slice") {
-                media.slices.push(crate::model::Slice {
-                    at: c.parse("at")?,
-                    base: c.parse("base")?,
-                    reversed: c.parse_or("reversed", false)?,
-                    auto: c.parse_or("auto", false)?,
-                    fade_in: c.parse_or("fadeIn", 0.0)?,
-                    fade_out: c.parse_or("fadeOut", 0.0)?,
-                    gap: c.parse_or("gap", false)?,
-                });
-            }
-            media.slices.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
     }
+    let slices = clip.content.slices_mut();
+    for c in el.all("slice") {
+        slices.push(crate::model::Slice {
+            at: c.parse("at")?,
+            base: c.parse("base")?,
+            reversed: c.parse_or("reversed", false)?,
+            auto: c.parse_or("auto", false)?,
+            fade_in: c.parse_or("fadeIn", 0.0)?,
+            fade_out: c.parse_or("fadeOut", 0.0)?,
+            gap: c.parse_or("gap", false)?,
+        });
+    }
+    slices.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(clip)
 }
 
@@ -933,6 +934,7 @@ mod tests {
     fn demo_round_trips() {
         let mut project = Project::demo();
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
+        project.tracks[1].clips[0].reverse_content(1.0, 2.0);
         let layer = project.new_id();
         let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, swing: 0.4, gap: -0.125, glide: 0.3, spread: 0.0625, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
         project.tracks[2].note_layers.push(crate::model::note_ops::NoteLayer { enabled: false, settings, ..crate::model::note_ops::NoteLayer::new(layer, crate::model::note_ops::LayerKind::Arpeggiate, 4.0, 12.5, 0.25) });
@@ -948,8 +950,8 @@ mod tests {
             media.tempo = Some(97.5);
             media.ensure_markers(8.0, 0.5);
             media.add_marker(3.0, 0.5);
-            media.cut(2.0, false);
-            media.reverse(4.0, 6.0);
+            media.slices.cut(2.0, false);
+            media.slices.reverse(4.0, 6.0);
             media.slices[0].fade_in = 0.25;
             media.slices[0].fade_out = 0.125;
         }

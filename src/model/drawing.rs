@@ -70,6 +70,8 @@ pub struct Drawing {
     /// Warp markers, from beats of the clip's content (`beat`) to beats of the drawing (`source`):
     /// with two or more the frames come sooner or later, as a warped file's moments do.
     pub markers: Vec<WarpMarker>,
+    /// Cuts through the clip's content, played before the warp (see `super::Slices`).
+    pub slices: super::Slices,
 }
 
 const SAME: f64 = 1e-6;
@@ -79,19 +81,34 @@ impl Drawing {
         self.markers.len() >= 2
     }
 
-    /// The beat of the drawing that shows at `beat` of the clip's content.
+    /// The beat of the drawing that shows at `beat` of the clip's content: through its slices,
+    /// then its warp.
     pub fn time(&self, beat: f64) -> f64 {
+        self.unsliced_time(self.slices.play(beat))
+    }
+
+    fn unsliced_time(&self, beat: f64) -> f64 {
         if self.warped() { warp_source(&self.markers, beat, 1.0) } else { beat }
     }
 
-    /// The beat of the clip's content where `time` of the drawing shows.
+    /// The beat of the clip's content, before its slices, where `time` of the drawing shows.
     pub fn beat_of(&self, time: f64) -> f64 {
         if self.warped() { warp_beat(&self.markers, time, 1.0) } else { time }
     }
 
     /// What shows at `beat` of the clip's content.
     pub fn shown(&self, beat: f64) -> Option<Arc<Vec<Stroke>>> {
+        if self.slices.gap_at(beat) {
+            return None;
+        }
         self.strokes_at(self.time(beat))
+    }
+
+    /// Where its frames show from `a` to `b` of the content, through its slices and warp: the beat
+    /// each change comes at and the frame then (see `Slices::frames`).
+    pub fn changes(&self, a: f64, b: f64) -> Vec<(f64, Option<usize>)> {
+        let starts: Vec<f64> = self.frames.iter().map(|f| self.beat_of(f.beat)).collect();
+        self.slices.frames(&starts, a, b)
     }
 
     /// Starts warping the clip, as it plays now, from its start to `end`.
@@ -102,9 +119,9 @@ impl Drawing {
         }
     }
 
-    /// A marker at `beat` of the content, holding the moment of the drawing there.
+    /// A marker at `beat` of the content before its slices, holding the moment of the drawing there.
     pub fn add_marker(&mut self, beat: f64) -> Option<u32> {
-        let source = self.time(beat);
+        let source = self.unsliced_time(beat);
         add_warp_marker(&mut self.markers, beat, source)
     }
 
@@ -169,18 +186,6 @@ impl Drawing {
     /// Takes the frame starting at `beat` away.
     pub fn remove_frame(&mut self, beat: f64) {
         self.frames.retain(|f| (f.beat - beat).abs() >= SAME);
-    }
-
-    /// Plays the stretch from `a` to `b` of the content backwards: each frame in it starts where its
-    /// last moment was.
-    pub fn reverse(&mut self, a: f64, b: f64) {
-        let (a, b) = (self.time(a), self.time(b));
-        let inside: Vec<usize> = (0..self.frames.len()).filter(|&i| self.frames[i].beat >= a - SAME && self.frames[i].beat < b - SAME).collect();
-        let ends: Vec<f64> = inside.iter().map(|&i| self.frames.get(i + 1).map_or(b, |f| f.beat.min(b))).collect();
-        for (&i, end) in inside.iter().zip(ends) {
-            self.frames[i].beat = a + b - end;
-        }
-        self.sort();
     }
 
     pub fn sort(&mut self) {

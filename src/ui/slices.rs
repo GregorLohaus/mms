@@ -1,11 +1,12 @@
 use eframe::egui::{Align2, Color32, FontId, Mesh, Painter, Rect, Shape, Stroke, pos2};
 
-use crate::model::{Clip, MediaRef, fade_curve};
+use crate::model::{Clip, Slices, fade_curve};
 
-
-pub fn paint_segments(painter: &Painter, rect: Rect, media: &MediaRef, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32) {
+/// A clip's slices from `from` to `to` of its content: a line at each cut with its fades, and the
+/// parts played backwards marked.
+pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32) {
     let visible = painter.clip_rect().intersect(rect);
-    for g in media.segments(from, to).into_iter().filter(|g| g.reversed) {
+    for g in slices.segments(from, to).into_iter().filter(|g| g.reversed) {
         let (x0, x1) = (x(g.start).max(visible.left()), x(g.end).min(visible.right()));
         if x1 > x0 {
             painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, super::theme::violet().gamma_multiply(0.14));
@@ -15,7 +16,7 @@ pub fn paint_segments(painter: &Painter, rect: Rect, media: &MediaRef, from: f64
             }
         }
     }
-    for s in media.slices.iter().filter(|s| s.at > from + 1e-9 && s.at < to - 1e-9) {
+    for s in slices.iter().filter(|s| s.at > from + 1e-9 && s.at < to - 1e-9) {
         let px = x(s.at).round() + 0.5;
         if px >= visible.left() && px <= visible.right() {
             painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0_f32, color));

@@ -53,6 +53,7 @@ note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off
 note-layer <track> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|swing|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
+clip-slice <clip> add|remove <beat> | move <from> <to> | reverse <start> <end> | clear   (cuts inside any clip, in beats of its content)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
@@ -766,18 +767,16 @@ impl App {
                 let mut out = String::new();
                 for (t, track) in self.project.tracks.iter().enumerate() {
                     for c in &track.clips {
+                        let slices: Vec<String> = c.content.slices().iter().map(|s| format!("{}{}{}", s.at, if s.reversed { "r" } else { "" }, if s.auto { "a" } else { "" })).collect();
+                        let slices = if slices.is_empty() { String::new() } else { format!(" slices={}", slices.join(",")) };
                         let media = match &c.content {
-                            crate::model::ClipContent::Midi(m) => format!("notes={}", m.notes.len()),
-                            crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => {
-                                let slices: Vec<String> = m.slices.iter().map(|s| format!("{}{}{}", s.at, if s.reversed { "r" } else { "" }, if s.auto { "a" } else { "" })).collect();
-                                format!(
-                                    "media={}{}{}",
-                                    m.path.as_ref().map_or("-".into(), |p| p.display().to_string()),
-                                    if slices.is_empty() { String::new() } else { format!(" slices={}", slices.join(",")) },
-                                    if c.fade_in > 0.0 || c.fade_out > 0.0 { format!(" fades={}/{}", c.fade_in, c.fade_out) } else { String::new() }
-                                )
-                            }
-                            crate::model::ClipContent::Animation(d) => format!("frames={}", d.frames.len()),
+                            crate::model::ClipContent::Midi(m) => format!("notes={}{slices}", m.notes.len()),
+                            crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => format!(
+                                "media={}{slices}{}",
+                                m.path.as_ref().map_or("-".into(), |p| p.display().to_string()),
+                                if c.fade_in > 0.0 || c.fade_out > 0.0 { format!(" fades={}/{}", c.fade_in, c.fade_out) } else { String::new() }
+                            ),
+                            crate::model::ClipContent::Animation(d) => format!("frames={}{slices}", d.frames.len()),
                         };
                         let _ = writeln!(
                             out,
@@ -1247,6 +1246,31 @@ impl App {
                 .ok_or("nothing to do")?;
                 self.session.action_label = Some(label.into());
                 ok(label)
+            }
+            "clip-slice" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let (label, done) = match args.get(2).map(String::as_str) {
+                    Some("add") => ("Slice", clip.content.slices_mut().cut(arg(args, 3, "beat of the content")?, false)),
+                    Some("remove") => ("Remove Slice", clip.content.slices_mut().remove_cut(arg(args, 3, "beat of the content")?)),
+                    Some("move") => ("Move Slice", clip.content.slices_mut().move_cut(arg(args, 3, "from")?, arg(args, 4, "to")?).is_some()),
+                    Some("reverse") => {
+                        clip.reverse_content(arg(args, 3, "start")?, arg(args, 4, "end")?);
+                        ("Reverse", true)
+                    }
+                    Some("clear") => {
+                        let slices = clip.content.slices_mut();
+                        let any = !slices.is_empty();
+                        slices.clear();
+                        ("Clear Slices", any)
+                    }
+                    _ => return Err("expected add|remove <beat> | move <from> <to> | reverse <start> <end> | clear".into()),
+                };
+                if !done {
+                    return Err("nothing to do".into());
+                }
+                self.session.action_label = Some(label.into());
+                ok("")
             }
             "settings" => {
                 let c = crate::config::settings();

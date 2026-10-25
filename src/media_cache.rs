@@ -1133,7 +1133,7 @@ mod tests {
         let index_of = |p: &Arc<Vec<u8>>| frames.iter().position(|f| f == p);
         let mut model = crate::model::Clip::new(crate::model::Uid(1), "v".into(), crate::model::ClipKind::Video, 0.0, 3.5);
         if let crate::model::ClipContent::Video(m) = &mut model.content {
-            m.reverse(1.0, 2.5);
+            m.slices.reverse(1.0, 2.5);
         }
         let crate::model::ClipContent::Video(m) = model.content.clone() else { unreachable!() };
         let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
@@ -1148,9 +1148,9 @@ mod tests {
                 break;
             }
             let c = model.content_at(t);
-            let (source, reversed) = (m.source_of(c, 1.0), m.reversed_at(c));
+            let (source, reversed) = (m.source_of(c, 1.0), m.slices.reversed_at(c));
             if prefetch && let Some(next) = model.next_jump(t, 1.0) {
-                cache.prefetch(&path, m.source_of(next, 1.0), m.reversed_at(next));
+                cache.prefetch(&path, m.source_of(next, 1.0), m.slices.reversed_at(next));
             }
             if let Some(f) = cache.frame_toward(&ctx, &path, source, reversed) {
                 let k = index_of(&f.pixels).expect("a real frame") as i64;

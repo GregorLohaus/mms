@@ -316,8 +316,8 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         let mut index = 0;
         for piece in clip.pieces() {
             let mut parts: Vec<Segment> = Vec::new();
-            for g in m.segments(piece.content, piece.content + (piece.end - piece.start)) {
-                let faded = m.slice_index(g.start).is_some_and(|i| m.slices[i].faded());
+            for g in m.slices.segments(piece.content, piece.content + (piece.end - piece.start)) {
+                let faded = m.slices.index(g.start).is_some_and(|i| m.slices[i].faded());
                 match parts.last_mut() {
                     Some(last) if !faded && last.reversed == g.reversed && last.gap == g.gap && (if g.reversed { last.base - (last.end - last.start) } else { last.base + (last.end - last.start) } - g.base).abs() < 1e-6 => last.end = g.end,
                     _ => parts.push(g),
@@ -330,10 +330,10 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                 };
                 let (start, end) = (piece.start + (g.start - piece.content), piece.start + (g.end - piece.content));
                 let mut fades = vec![(clip.start, fin, true), (clip.end(), fout, false)];
-                if let Some(i) = m.slice_index(g.start) {
+                if let Some(i) = m.slices.index(g.start) {
                     fades.push((start, m.slices[i].fade_in, true));
                 }
-                if let Some(i) = m.slice_index(g.end) {
+                if let Some(i) = m.slices.index(g.end) {
                     fades.push((end, m.slices[i].fade_out, false));
                 }
                 fades.retain(|f| f.1 > 1e-9);

@@ -81,6 +81,34 @@ pub struct ClipEditor {
     seen_track: Option<Uid>,
     refit_pitch: bool,
     time_anchor: Option<(f64, f32)>,
+    /// A MIDI clip's cut being dragged: the clip, where the cut is in its content, and how far the
+    /// pass it was grabbed in is from the content.
+    cut_drag: Option<(Uid, f64, f64)>,
+    /// The MIDI clip with slices under the pointer and where in its content, for Reverse.
+    hover_slice: Option<(Uid, f64)>,
+}
+
+/// Where `beat` of the song falls in a clip's content, as the editor shows it: from its origin in
+/// the clip view, in its pass in the timeline. None outside the clip.
+fn content_at(clip: &Clip, beat: f64, single: bool) -> Option<f64> {
+    if single {
+        let (a, b) = clip.visible_content();
+        let c = beat - (clip.start - clip.offset);
+        (c >= a - 1e-9 && c < b - 1e-9).then_some(c)
+    } else {
+        (beat >= clip.start - 1e-9 && beat < clip.end() - 1e-9).then(|| clip.content_at(beat - clip.start))
+    }
+}
+
+/// The stretches of a clip's content the editor shows, each with where it starts in the song: its
+/// whole visible content from its origin in the clip view, each pass in the timeline.
+fn shown_spans(clip: &Clip, single: bool) -> Vec<(f64, f64, f64)> {
+    if single {
+        let (a, b) = clip.visible_content();
+        vec![(a, b, clip.start - clip.offset + a)]
+    } else {
+        clip.pieces().iter().map(|p| (p.content, p.content + p.end - p.start, p.start)).collect()
+    }
 }
 
 pub fn nothing_selected(session: &Session) -> bool {
@@ -180,19 +208,21 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
 
 /// In clip mode, splitting a time range cuts the media inside the clip. The timeline splits the clip itself instead:
 /// a cut inside a looped clip would repeat in every pass, not just where the range is.
-fn cut_media(project: &mut Project, session: &Session, clips: &[Uid], time: TimeSelection) {
+/// Cuts the clips on the selected tracks where the time selection starts and ends. Says whether
+/// any cut was made.
+fn cut_range(project: &mut Project, session: &Session, clips: &[Uid], time: TimeSelection) -> bool {
+    let mut cut = false;
     for id in clips {
         if !project.clip_track(*id).is_some_and(|t| session.selection.time_tracks.contains(&t.id)) {
             continue;
         }
         let Some(c) = project.clip_mut(*id) else { continue };
         let cuts: Vec<f64> = c.pieces().iter().flat_map(|p| [time.start, time.end].into_iter().filter(move |t| *t > p.start + 1e-9 && *t < p.end - 1e-9).map(move |t| p.content + t - p.start)).collect();
-        if let ClipContent::Audio(m) | ClipContent::Video(m) = &mut c.content {
-            for at in cuts {
-                m.cut(at, false);
-            }
+        for at in cuts {
+            cut |= c.content.slices_mut().cut(at, false);
         }
     }
+    cut
 }
 
 fn partition(project: &Project, clips: &[Uid]) -> (Vec<Uid>, Vec<Uid>) {
@@ -283,19 +313,21 @@ impl ClipEditor {
             session.selection.notes.clear();
         }
 
-        let (midi, media_clips) = partition(project, &clips);
+        let (midi, _) = partition(project, &clips);
         let (delete, duplicate) = if single && midi.is_empty() { (Action::ClipDelete, Action::ClipDuplicate) } else { (Action::NoteDelete, Action::NoteDuplicate) };
         if let Some(op) = time_tools::time_op(ui, session, delete, duplicate) {
             match (op, session.selection.time) {
-                (TimeOp::Split, Some(time)) if single => {
-                    cut_media(project, session, &media_clips, time);
-                    time_tools::apply(project, session, &midi, op);
+                // Splitting in the editor cuts the clips inside, at the selection's edges.
+                (TimeOp::Split, Some(time)) => {
+                    if cut_range(project, session, &clips, time) {
+                        session.action_label = Some("Slice".into());
+                    }
                 }
                 _ => time_tools::apply(project, session, &clips, op),
             }
         }
         let targets: Vec<Uid> = if single || session.selection.time.is_some() { clips.clone() } else { clips.iter().copied().filter(|c| session.selection.clips.contains(c)).collect() };
-        if !self.audio.reverse_segment(ui, project, session) {
+        if !self.audio.reverse_segment(ui, project, session) && !self.reverse_hovered_slice(ui, project, session) {
             time_tools::reverse(ui, project, session, &targets);
         }
 
@@ -540,6 +572,88 @@ impl ClipEditor {
         }
     }
 
+    /// Reverses the slice of a MIDI clip under the pointer, when there is no time selection; false
+    /// when it did not or the shortcut wasn't pressed.
+    fn reverse_hovered_slice(&mut self, ui: &Ui, project: &mut Project, session: &mut Session) -> bool {
+        let Some((id, at)) = self.hover_slice.filter(|_| session.selection.time.is_none()) else { return false };
+        if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
+            return false;
+        }
+        if let Some(c) = project.clip_mut(id) {
+            let (va, vb) = c.visible_content();
+            let (a, b) = c.content.slices().segment_around(at, va, vb);
+            c.reverse_content(a, b);
+            session.action_label = Some("Reverse".into());
+        }
+        true
+    }
+
+    /// The slice tool on the notes: a click cuts the clip there (with the shortcut, every MIDI clip
+    /// shown), a cut's line drags to move it, and right-clicking one removes it.
+    #[allow(clippy::too_many_arguments)]
+    fn slice_notes(&mut self, ui: &Ui, response: &egui::Response, project: &mut Project, session: &mut Session, ids: &[Uid], all: &[Uid], single: bool, bypass: bool) {
+        let axis = &self.roll.axis;
+        self.hover_slice = response.hover_pos().and_then(|pos| {
+            let beat = axis.beat(pos.x);
+            ids.iter().find_map(|id| project.clip(*id).filter(|c| !c.content.slices().is_empty()).and_then(|c| content_at(c, beat, single)).map(|c| (*id, c)))
+        });
+        if session.tool != crate::session::Tool::Slice {
+            self.cut_drag = None;
+            return;
+        }
+        let mut cuts = Vec::new();
+        for id in ids {
+            let Some(clip) = project.clip(*id) else { continue };
+            for (a, b, start) in shown_spans(clip, single) {
+                cuts.extend(clip.content.slices().iter().filter(|s| s.at > a + 1e-9 && s.at < b - 1e-9).map(|s| (axis.x(start + s.at - a), *id, s.at, start - a)));
+            }
+        }
+        let near = |x: f32| cuts.iter().filter(|c| (c.0 - x).abs() <= 5.0).min_by(|p, q| (p.0 - x).abs().total_cmp(&(q.0 - x).abs())).map(|c| (c.1, c.2, c.3));
+        if response.hover_pos().and_then(|p| near(p.x)).is_some() || self.cut_drag.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.cut_drag = ui.input(|i| i.pointer.press_origin()).and_then(|o| near(o.x));
+        }
+        if let Some((id, at, shift)) = self.cut_drag
+            && let Some(pos) = response.interact_pointer_pos()
+            && response.dragged()
+            && let Some(c) = project.clip_mut(id)
+        {
+            let to = session.snap.apply(axis.beat(pos.x), bypass) - shift;
+            self.cut_drag = Some((id, c.content.slices_mut().move_cut(at, to).unwrap_or(at), shift));
+            session.action_label = Some("Move Slice".into());
+        }
+        if response.drag_stopped() {
+            self.cut_drag = None;
+        }
+        if response.secondary_clicked()
+            && let Some((id, at, _)) = response.interact_pointer_pos().and_then(|p| near(p.x))
+            && project.clip_mut(id).is_some_and(|c| c.content.slices_mut().remove_cut(at))
+        {
+            session.action_label = Some("Remove Slice".into());
+        }
+        if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = response.interact_pointer_pos()
+            && near(pos.x).is_none()
+        {
+            let beat = session.snap.apply(axis.beat(pos.x), bypass);
+            let targets = if keymap::active(ui, Action::SliceAll) { all } else { ids };
+            let mut done = false;
+            for id in targets {
+                if let Some(clip) = project.clip_mut(*id)
+                    && matches!(clip.content, ClipContent::Midi(_))
+                    && let Some(c) = content_at(clip, beat, single)
+                {
+                    done |= clip.content.slices_mut().cut(c, false);
+                }
+            }
+            if done {
+                session.action_label = Some("Slice".into());
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn midi_lane(&mut self, ui: &mut Ui, area: Rect, project: &mut Project, session: &mut Session, all: &[Uid], tracks_in: &dyn Fn(f32, f32) -> BTreeSet<Uid>, single: bool) {
         let mut tracks: Vec<Uid> = Vec::new();
@@ -606,20 +720,21 @@ impl ClipEditor {
                 owner.insert(v, (slot, n.id));
                 combined.push(Note { id: v, start: n.start + origin, ..n.clone() });
             }
+            // Where the clip's slices play its notes otherwise than written, they show faintly as
+            // they play; a looped clip's repeats show so too.
+            for (a, b, start) in shown_spans(clip, single) {
+                let heard = if m.slices.is_empty() { std::borrow::Cow::Borrowed(&m.notes) } else { std::borrow::Cow::Owned(m.slices.notes(&m.notes, a, b)) };
+                let written = (start - a - origin).abs() < 1e-9;
+                let same = |n: &Note| m.notes.iter().any(|w| w.pitch == n.pitch && (w.start - n.start).abs() < 1e-6 && (w.length - n.length).abs() < 1e-6);
+                for n in heard.iter().filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9 && !(written && same(n))) {
+                    ghosts.push((color, Note { start: start + n.start - a, length: n.length.min(b - n.start), ..n.clone() }));
+                }
+            }
             if single {
                 let (a, b) = clip.visible_content();
                 covered.push((a + origin, b + origin));
             } else {
                 covered.push((clip.start, clip.end()));
-                for piece in clip.pieces() {
-                    if (piece.start - piece.content - origin).abs() < 1e-9 {
-                        continue;
-                    }
-                    let len = piece.end - piece.start;
-                    for n in m.notes.iter().filter(|n| n.start >= piece.content && n.start < piece.content + len) {
-                        ghosts.push((color, Note { start: piece.start + n.start - piece.content, length: n.length.min(piece.content + len - n.start), ..n.clone() }));
-                    }
-                }
             }
             let track = project.clip_track(*id).map_or(Uid(0), |t| t.id);
             sources.push(Source { track, pitches: m.notes.iter().map(|n| n.pitch).collect(), origin, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
@@ -670,6 +785,7 @@ impl ClipEditor {
         });
         let before = combined.clone();
         self.roll.time = note_layers::time_range(session, target);
+        self.slice_notes(ui, &response, project, session, ids, all, single, bypass);
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
         if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
             let id = project.new_id();
@@ -705,6 +821,13 @@ impl ClipEditor {
             let r = self.roll.note_rect(grid, n);
             if r.intersects(grid) {
                 painter.rect_filled(r, 0.0, color.gamma_multiply(0.28));
+            }
+        }
+        for (slot, id) in ids.iter().enumerate() {
+            let Some(clip) = project.clip(*id) else { continue };
+            for (a, b, start) in shown_spans(clip, single) {
+                let x = |c: f64| self.roll.axis.x(start + c - a);
+                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color);
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();

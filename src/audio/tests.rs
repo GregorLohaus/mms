@@ -860,7 +860,7 @@ fn fades_around_a_cut_dip_the_audio_there() {
     let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
     if let ClipContent::Audio(m) = &mut clip.content {
         m.path = Some(path.clone());
-        m.cut(4.0, false);
+        m.slices.cut(4.0, false);
         m.slices[0].fade_out = 1.0;
         m.slices[0].fade_in = 1.0;
     }

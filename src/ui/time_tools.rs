@@ -5,7 +5,7 @@ use eframe::egui::{self, CursorIcon, Painter, Rect, Response, Stroke, Ui, pos2};
 use super::axis::TimeAxis;
 use super::theme;
 use crate::keymap::{self, Action};
-use crate::model::{ClipContent, Note, Project, Uid, fresh_note_id, split_note};
+use crate::model::{ClipContent, Note, Project, Uid, fresh_note_id};
 use crate::session::{Focus, Selection, Session, TimeSelection, Tool};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -119,12 +119,6 @@ pub fn duplicate_notes(notes: &mut Vec<Note>, a: f64, b: f64) {
     }
 }
 
-pub fn split_notes(notes: &mut Vec<Note>, at: f64) {
-    for i in 0..notes.len() {
-        split_note(notes, i, at);
-    }
-}
-
 pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: TimeOp) {
     let Some(time) = session.selection.time else { return };
     let mut media = BTreeSet::new();
@@ -148,10 +142,6 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
                     match op {
                         TimeOp::Delete => delete_notes(&mut m.notes, a, b),
                         TimeOp::Duplicate if k == 0 => duplicate_notes(&mut m.notes, a, b),
-                        TimeOp::Split => {
-                            split_notes(&mut m.notes, a);
-                            split_notes(&mut m.notes, b);
-                        }
                         _ => {}
                     }
                 }
@@ -256,12 +246,5 @@ mod tests {
         let tail = project.track(vox).unwrap().clips[1].id;
         assert!(session.selection.clips.contains(&tail));
         assert_eq!(session.action_label.as_deref(), Some("Delete Time"));
-    }
-
-    #[test]
-    fn splitting_cuts_only_crossing_notes() {
-        let mut n = notes();
-        split_notes(&mut n, 2.25);
-        assert_eq!(spans(&n), vec![(60, 0.0, 1.0), (62, 1.5, 0.75), (64, 2.0, 0.25), (62, 2.25, 1.25), (64, 2.25, 0.25), (65, 4.0, 1.0)]);
     }
 }

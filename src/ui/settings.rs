@@ -58,6 +58,13 @@ fn appearance(ui: &mut egui::Ui) {
                 }
             }
         });
+        form.row("Clip opacity", |ui| {
+            let mut opacity = (crate::config::settings().clip_opacity * 100.0).round();
+            let slider = egui::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0);
+            if widgets::fill_slider(ui, slider).on_hover_text("How solid clips are in the arranger; lower lets the grid show through them").changed() {
+                crate::config::edit_settings(|c| c.clip_opacity = (opacity.round() / 100.0).clamp(0.0, 1.0));
+            }
+        });
         form.row("Device parameters", |ui| {
             let now = crate::config::settings().device_params;
             for params in crate::config::DeviceParams::ALL {

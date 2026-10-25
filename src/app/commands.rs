@@ -92,7 +92,7 @@ settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
-settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -1284,6 +1284,7 @@ impl App {
                     Some("video-quality") => c.video_quality = value.parse().map_err(|_| "invalid quality")?,
                     Some("auto-stretch") => c.auto_stretch = on,
                     Some("device-params") => c.device_params = crate::config::DeviceParams::from_key(value).ok_or("expected bars|knobs")?,
+                    Some("clip-opacity") => c.clip_opacity = (value.parse::<f64>().map_err(|_| "invalid opacity")?.round() / 100.0).clamp(0.0, 1.0),
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),

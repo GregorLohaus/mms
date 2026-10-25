@@ -51,6 +51,8 @@ pub struct Settings {
     pub isolated_plugins: Vec<String>,
     /// How the device panel shows built-in devices' parameters.
     pub device_params: DeviceParams,
+    /// How opaque clips' bodies are in the arranger, 0 to 1: below 1 the grid shows through.
+    pub clip_opacity: f64,
 }
 
 /// How the device panel shows built-in devices' parameters. Plugins always get bars.
@@ -100,6 +102,7 @@ impl Default for Settings {
             hidden_bar_items: Vec::new(),
             isolated_plugins: Vec::new(),
             device_params: DeviceParams::Bars,
+            clip_opacity: 1.0,
         }
     }
 }

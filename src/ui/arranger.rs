@@ -265,9 +265,9 @@ pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &cra
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>) {
+pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>, opacity: f32) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    let body = theme::clip_body(color, selected, clip.muted);
+    let body = theme::clip_body(color, selected, clip.muted, opacity);
     painter.rect_filled(rect, 0.0, body);
     let head = Rect::from_min_max(
         rect.min,
@@ -1062,6 +1062,7 @@ impl Arranger {
             Drag::Stretch { base } => vec![base.id],
             _ => Vec::new(),
         };
+        let opacity = crate::config::settings().clip_opacity as f32;
         for pass in [false, true] {
             for row in rows {
                 if let Row::Track { index, rect: r } = row {
@@ -1092,7 +1093,7 @@ impl Arranger {
                                 buffer,
                                 seconds_per_beat: 60.0 / project.tempo,
                             });
-                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave);
+                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave, opacity);
                             if session.transport.recording_clip == Some(clip.id) {
                                 painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::arm()), StrokeKind::Inside);
                             }

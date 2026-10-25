@@ -303,14 +303,16 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-pub fn clip_body(color: Color32, selected: bool, muted: bool) -> Color32 {
+/// A clip's body: darker than its colour unless selected, dimmer muted, and `opacity` opaque.
+pub fn clip_body(color: Color32, selected: bool, muted: bool, opacity: f32) -> Color32 {
     let base = if selected {
         color.gamma_multiply(0.75)
     } else {
         color.gamma_multiply(0.45)
     };
     let base = Color32::from_rgb(base.r(), base.g(), base.b());
-    if muted { base.gamma_multiply(0.4) } else { base }
+    let base = if muted { base.gamma_multiply(0.4) } else { base };
+    base.gamma_multiply(opacity.clamp(0.0, 1.0))
 }
 
 pub fn contrast_text(color: Color32) -> Color32 {

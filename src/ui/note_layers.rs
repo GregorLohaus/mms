@@ -169,13 +169,15 @@ enum Request {
     Down,
 }
 
-/// A row choosing the layer's grid from the snap values.
+/// A row choosing the layer's grid from the snap values, as segments: a dropdown would open a
+/// popup of its own, and a click in it would count as outside the settings and close them.
 fn grid_row(form: &mut super::widgets::Form<'_>, label: &str, grid: &mut f64, session: &mut Session) {
     form.row(label, |ui| {
-        egui::ComboBox::from_id_salt(label).width(ui.available_width()).selected_text(crate::session::Snap::Grid(*grid).label()).show_ui(ui, |ui| {
+        super::widgets::segments(ui, |ui| {
             for (snap, name) in crate::session::Snap::OPTIONS.iter().skip(1) {
                 if let crate::session::Snap::Grid(g) = snap
-                    && super::widgets::menu_choice(ui, (*grid - g).abs() < 1e-9, *name).clicked()
+                    && super::widgets::segment(ui, (*grid - g).abs() < 1e-9, *name).clicked()
+                    && (*grid - g).abs() >= 1e-9
                 {
                     *grid = *g;
                     session.action_label = Some("Layer Settings".into());

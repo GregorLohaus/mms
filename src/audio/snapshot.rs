@@ -319,11 +319,11 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
             for g in m.segments(piece.content, piece.content + (piece.end - piece.start)) {
                 let faded = m.slice_index(g.start).is_some_and(|i| m.slices[i].faded());
                 match parts.last_mut() {
-                    Some(last) if !faded && last.reversed == g.reversed && (if g.reversed { last.base - (last.end - last.start) } else { last.base + (last.end - last.start) } - g.base).abs() < 1e-6 => last.end = g.end,
+                    Some(last) if !faded && last.reversed == g.reversed && last.gap == g.gap && (if g.reversed { last.base - (last.end - last.start) } else { last.base + (last.end - last.start) } - g.base).abs() < 1e-6 => last.end = g.end,
                     _ => parts.push(g),
                 }
             }
-            for g in parts {
+            for g in parts.into_iter().filter(|g| !g.gap) {
                 let (buffer, markers, cuts, offset) = match (g.reversed, &reversed_buffer) {
                     (true, Some(rb)) => (rb.clone(), reversed_markers.clone(), &reversed_cuts, -g.base),
                     _ => (buffer.clone(), markers.clone(), &cuts, g.base),

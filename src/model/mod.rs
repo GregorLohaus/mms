@@ -2,6 +2,7 @@ mod automation;
 mod clip;
 mod device;
 mod drawing;
+mod join;
 mod meter;
 mod modulator;
 pub mod note_ops;

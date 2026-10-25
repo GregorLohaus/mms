@@ -49,7 +49,7 @@ fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
         return drawn_pixels(project, clip, beat);
     }
     let ClipContent::Video(media) = &clip.content else { return None };
-    let local = media.source_of(clip.content_at(beat - clip.start), 60.0 / project.tempo).max(0.0);
+    let local = media.heard_at(clip.content_at(beat - clip.start), 60.0 / project.tempo)?.max(0.0);
     let frame = video.frame(ui.ctx(), media.path.as_deref()?, local)?;
     Some((frame.pixels, frame.size, (local * frame.fps).floor(), frame.fps, media.path.clone()))
 }
@@ -195,7 +195,8 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     let processed_track = !ofx_steps(track, beat).is_empty();
     let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
     let content = clip.content_at(at - clip.start);
-    let local = media.source_of(content, 60.0 / project.tempo).max(0.0);
+    // A gap in a joined clip shows nothing.
+    let local = media.heard_at(content, 60.0 / project.tempo)?.max(0.0);
     let reversed = video.live() && media.reversed_at(content);
     if video.live()
         && let Some(path) = media.path.as_deref()
@@ -450,6 +451,7 @@ fn loudness(energy: f32) -> f32 {
     ((10.0 * energy.log10() + 48.0) / 48.0).clamp(0.0, 1.0)
 }
 
+/// Draws `buffer` across `rect`, `pos_at` giving the sample each x plays (NaN where nothing does).
 pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
     let visible = painter.clip_rect().intersect(rect);
     if visible.width() <= 0.0 {
@@ -460,7 +462,8 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
     let px = 1.0 / painter.ctx().pixels_per_point();
     let step = |x: f32| (pos_at(x + px) - pos_at(x)).abs();
-    let span = [visible.left(), visible.center().x, visible.right() - px].into_iter().map(step).fold(f64::INFINITY, f64::min);
+    // A gap (`pos_at` gives NaN there) says nothing about how much a pixel holds.
+    let span = [visible.left(), visible.center().x, visible.right() - px].into_iter().map(step).filter(|s| s.is_finite()).fold(f64::INFINITY, f64::min);
     if span >= 1.0 {
         // At least a sample per pixel: min/max bands, drawn by the GPU.
         let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
@@ -491,7 +494,7 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     for x in x0 - 1..=x1 {
         let a = pos_at(x as f32);
         let b = pos_at(x as f32 + 1.0);
-        if (b - a).abs() > 64.0 || (b - a).abs() < 1e-12 {
+        if !(a.is_finite() && b.is_finite()) || (b - a).abs() > 64.0 || (b - a).abs() < 1e-12 {
             continue;
         }
         let ks: Box<dyn Iterator<Item = i64>> = if b > a { Box::new(a.ceil() as i64..b.ceil() as i64) } else { Box::new((b.floor() as i64 + 1..=a.floor() as i64).rev()) };

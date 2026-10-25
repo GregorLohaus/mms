@@ -465,6 +465,8 @@ pub struct Slice {
     pub auto: bool,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// Plays nothing up to the next slice: a gap between the clips joined into this one.
+    pub gap: bool,
 }
 
 impl Slice {
@@ -483,6 +485,7 @@ pub struct Segment {
     pub end: f64,
     pub base: f64,
     pub reversed: bool,
+    pub gap: bool,
 }
 
 impl Default for MediaRef {
@@ -787,6 +790,16 @@ impl MediaRef {
         self.slice_before(c).is_some_and(|s| s.reversed)
     }
 
+    /// Whether `c` of the content falls in a gap, where nothing plays.
+    pub fn gap_at(&self, c: f64) -> bool {
+        self.slice_before(c).is_some_and(|s| s.gap)
+    }
+
+    /// The moment of the file `c` of the content plays, in seconds; None in a gap.
+    pub fn heard_at(&self, c: f64, seconds_per_beat: f64) -> Option<f64> {
+        (!self.gap_at(c)).then(|| self.source_of(c, seconds_per_beat))
+    }
+
     pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {
         self.source_at(self.play(c), seconds_per_beat)
     }
@@ -802,7 +815,7 @@ impl MediaRef {
             }
             return false;
         }
-        let slice = Slice { at: c, base: self.play(c), reversed: self.reversed_at(c), auto, fade_in: 0.0, fade_out: 0.0 };
+        let slice = Slice { at: c, base: self.play(c), reversed: self.reversed_at(c), auto, fade_in: 0.0, fade_out: 0.0, gap: self.gap_at(c) };
         let i = self.slices.partition_point(|s| s.at < c);
         self.slices.insert(i, slice);
         true
@@ -834,7 +847,7 @@ impl MediaRef {
         let mut t = a;
         while t < b - 1e-9 {
             let next = self.slices.iter().map(|s| s.at).find(|at| *at > t + 1e-9).unwrap_or(f64::MAX).min(b);
-            out.push(Segment { start: t, end: next, base: self.play(t), reversed: self.reversed_at(t) });
+            out.push(Segment { start: t, end: next, base: self.play(t), reversed: self.reversed_at(t), gap: self.gap_at(t) });
             t = next;
         }
         out
@@ -848,11 +861,11 @@ impl MediaRef {
 
     fn continuous(&self, i: usize) -> bool {
         let s = self.slices[i];
-        let (expected, reversed) = match i.checked_sub(1).map(|j| self.slices[j]) {
-            Some(prev) => (prev.play(s.at), prev.reversed),
-            None => (s.at, false),
+        let (expected, reversed, gap) = match i.checked_sub(1).map(|j| self.slices[j]) {
+            Some(prev) => (prev.play(s.at), prev.reversed, prev.gap),
+            None => (s.at, false, false),
         };
-        reversed == s.reversed && (expected - s.base).abs() < 1e-6 && !s.faded()
+        reversed == s.reversed && gap == s.gap && (expected - s.base).abs() < 1e-6 && !s.faded()
     }
 
     pub fn tidy(&mut self) {
@@ -892,6 +905,7 @@ impl MediaRef {
                     auto: old.is_none_or(|s| s.auto),
                     fade_in,
                     fade_out,
+                    gap: g.gap,
                 }
             })
             .collect();

@@ -1001,7 +1001,7 @@ impl AudioEditor {
                     let anchor = if single { clip.offset } else { s.start - s.shift };
                     let mut x = span.left() - (span.left() - local.x(anchor)).rem_euclid(w);
                     while x < span.right() {
-                        let source = m.source_of(local.beat(x + w * 0.5), spb);
+                        let source = m.heard_at(local.beat(x + w * 0.5), spb).unwrap_or(-1.0);
                         if source >= 0.0 {
                             let index = ((source / interval).floor() as usize).min(frames.len() - 1);
                             inside.image(frames[index], Rect::from_min_size(pos2(x, strip.top()), vec2(w - 1.0, strip.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -1013,7 +1013,7 @@ impl AudioEditor {
                     && wave_rect.height() > 6.0
                 {
                     let rate = b.rate as f64;
-                    let pos_at = |x: f32| m.source_of(local.beat(x), spb) * rate;
+                    let pos_at = |x: f32| m.heard_at(local.beat(x), spb).map_or(f64::NAN, |s| s * rate);
                     super::preview::paint_samples(&inside, wave_rect.shrink2(vec2(0.0, 3.0)), b, &pos_at, ink);
                 } else if single && buffer.is_none() {
                     let error = path.as_deref().and_then(|p| media.audio_error(p));

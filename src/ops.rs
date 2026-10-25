@@ -70,6 +70,16 @@ pub fn split_time(project: &mut Project, selection: &mut Selection) -> Option<&'
     Some("Split at Selection")
 }
 
+/// Joins the clips in the selected time range, on each track it covers, into one clip of exactly
+/// the range, and selects them; the error says why a track's clips can't be.
+pub fn join_time(project: &mut Project, selection: &mut Selection) -> Result<&'static str, String> {
+    let (time, tracks) = time_tracks(selection).ok_or("select a time range with the Time tool to join the clips in it")?;
+    let made = project.join_range(time.start, time.end, &tracks)?;
+    selection.clips = made.into_iter().collect();
+    selection.prune(project);
+    Ok("Join Clips")
+}
+
 pub fn reverse(project: &mut Project, selection: &Selection, clips: &[Uid]) -> Option<&'static str> {
     let mut done = false;
     for id in clips {

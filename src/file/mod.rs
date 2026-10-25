@@ -343,6 +343,7 @@ fn clip_element(clip: &Clip) -> Element {
                     .attr("auto", s.auto)
                     .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
                     .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
+                    .attr_opt("gap", s.gap.then_some(true))
             })),
     }
 }
@@ -622,6 +623,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                     auto: c.parse_or("auto", false)?,
                     fade_in: c.parse_or("fadeIn", 0.0)?,
                     fade_out: c.parse_or("fadeOut", 0.0)?,
+                    gap: c.parse_or("gap", false)?,
                 });
             }
             media.slices.sort_by(|a, b| a.at.total_cmp(&b.at));

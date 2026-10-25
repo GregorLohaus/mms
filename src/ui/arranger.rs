@@ -329,7 +329,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
             ClipContent::Audio(media) => match wave {
                 Some(w) => {
                     let rate = w.buffer.rate as f64;
-                    let pos_at = |x: f32| media.source_of(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat) * rate;
+                    let pos_at = |x: f32| media.heard_at(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat).map_or(f64::NAN, |s| s * rate);
                     super::preview::paint_samples(&painter, content, w.buffer, &pos_at, ink);
                     timing_label(&painter, content, media, ink);
                 }
@@ -352,8 +352,10 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     let visible = painter.clip_rect();
                     while x < content.right() {
                         let f = Rect::from_min_max(pos2(x, content.top() + 1.0), pos2(x + frame_w, content.bottom() - 1.0));
-                        if f.right() >= visible.left() && f.left() <= visible.right() {
-                            let source = media.source_of(clip.content_at(axis.beat(x + frame_w * 0.5) - clip.start), film.seconds_per_beat);
+                        if f.right() >= visible.left()
+                            && f.left() <= visible.right()
+                            && let Some(source) = media.heard_at(clip.content_at(axis.beat(x + frame_w * 0.5) - clip.start), film.seconds_per_beat)
+                        {
                             let index = ((source / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
                             let shown = Rect::from_min_max(f.min, pos2(f.right().min(content.right()), f.bottom()));
                             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2((shown.width() / f.width()).clamp(0.0, 1.0), 1.0));
@@ -1884,7 +1886,7 @@ impl Arranger {
         {
             apply_group_action(project, session, GroupAction::Ungroup(id));
         }
-        let (delete, duplicate, all, escape, mute, split, loop_range) = (
+        let (delete, duplicate, all, escape, mute, split, loop_range, join) = (
             pressed(Action::ClipDelete),
             pressed(Action::ClipDuplicate),
             pressed(Action::ClipSelectAll),
@@ -1892,6 +1894,7 @@ impl Arranger {
             pressed(Action::ClipMute),
             pressed(Action::Split),
             pressed(Action::LoopSelection),
+            pressed(Action::Join),
         );
         if let Some(time) = session.selection.time {
             let label = if delete {
@@ -1905,6 +1908,12 @@ impl Arranger {
             };
             if let Some(label) = label {
                 session.action_label = Some(label.into());
+            }
+            if join {
+                match crate::ops::join_time(project, &mut session.selection) {
+                    Ok(label) => session.action_label = Some(label.into()),
+                    Err(why) => session.status = Some((format!("Can't join: {why}"), std::time::Instant::now())),
+                }
             }
             if loop_range {
                 project.loop_range = (time.start, time.end);

@@ -128,6 +128,7 @@ tool pointer|time|pen|erase|slice
 select-time <start> <end> <track>... | select-lane-time <start> <end> <track> <lane> [<track> <lane>...]
 copy | cut | paste [beat]   (a time selection on lanes copies automation; delete-time and duplicate-time work on it too)
 delete-time | duplicate-time
+join   (the clips in the time selection, on each of its tracks, into one clip of exactly that range; audio and video get a slice where each clip sat)
 split
 slice <clip> <beat>
 history-verify
@@ -1214,6 +1215,12 @@ impl App {
                 }
                 self.session.action_label = Some(if board.lanes.is_empty() { "Paste" } else { "Paste Automation" }.into());
                 ok("")
+            }
+            "join" => {
+                let label = crate::ops::join_time(&mut self.project, &mut self.session.selection)?;
+                self.session.action_label = Some(label.into());
+                let made: Vec<String> = self.session.selection.clips.iter().map(|c| c.0.to_string()).collect();
+                ok(made.join(" "))
             }
             "delete-time" | "duplicate-time" | "split" | "slice" => {
                 let selection = &mut self.session.selection;

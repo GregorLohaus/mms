@@ -42,11 +42,26 @@ impl DeviceKind {
     }
 }
 
-pub const QUANTIZE_GRIDS: [&str; 9] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T"];
+/// The note values a note effect steps on, a whole note to a 32nd, picked by index with a Feel
+/// choice beside it.
+fn note_values() -> Vec<super::division::Value> {
+    super::division::notes(1, 32)
+}
 
-pub fn quantize_grid(index: f32) -> f64 {
-    const BEATS: [f64; 9] = [4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0];
-    BEATS[(index.round().max(0.0) as usize).min(BEATS.len() - 1)]
+fn note_value_names() -> Vec<String> {
+    note_values().into_iter().map(|v| v.name).collect()
+}
+
+fn feel_names() -> Vec<&'static str> {
+    super::division::Feel::ALL.iter().map(|f| f.label()).collect()
+}
+
+/// The beats of a note value chosen by its index among the note values and its feel's.
+pub fn note_value(index: f32, feel: f32) -> f64 {
+    let values = note_values();
+    let value = &values[(index.round().max(0.0) as usize).min(values.len() - 1)];
+    let feel = super::division::Feel::ALL[(feel.round().max(0.0) as usize).min(2)];
+    value.beats * feel.factor()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -561,17 +576,19 @@ impl Device {
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![
-                    Param::new("Rate", 1.0, 32.0, 16.0, "th"),
+                    Param::choice("Rate", &note_value_names(), 4),
                     Param::new("Gate", 0.0, 100.0, 50.0, "%"),
                     Param::new("Octaves", 1.0, 4.0, 1.0, ""),
+                    Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
             "Quantize" => (
                 DeviceKind::NoteFx,
                 vec![
-                    Param::choice("Grid", &QUANTIZE_GRIDS, 4),
+                    Param::choice("Grid", &note_value_names(), 4),
                     Param::new("Amount", 0.0, 100.0, 100.0, "%"),
                     Param::new("Length", 0.0, 100.0, 0.0, "%"),
+                    Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
             "Key Filter" => (

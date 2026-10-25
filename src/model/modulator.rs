@@ -25,46 +25,23 @@ pub struct Modulator {
 /// The amount a parameter is mapped with to start.
 pub const MAP_AMOUNT: f32 = 0.25;
 
-/// Lengths offered for a cycle: a name, then quarter notes, or bars where the flag is set.
-pub const LENGTHS: [(&str, f64, bool); 14] = [
-    ("1/32", 0.125, false),
-    ("1/16T", 1.0 / 6.0, false),
-    ("1/16", 0.25, false),
-    ("1/8T", 1.0 / 3.0, false),
-    ("1/8", 0.5, false),
-    ("1/4T", 2.0 / 3.0, false),
-    ("1/4", 1.0, false),
-    ("1/2", 2.0, false),
-    ("1 bar", 1.0, true),
-    ("2 bars", 2.0, true),
-    ("4 bars", 4.0, true),
-    ("8 bars", 8.0, true),
-    ("16 bars", 16.0, true),
-    ("32 bars", 32.0, true),
-];
-
-/// A length's beats: bars count `beats_per_bar` each.
-pub fn length_beats(index: usize, beats_per_bar: u32) -> f64 {
-    let (_, n, bars) = LENGTHS[index.min(LENGTHS.len() - 1)];
-    if bars { n * beats_per_bar as f64 } else { n }
+/// Lengths offered for a cycle, short to long: note values from a 32nd to a half (each also dotted
+/// or a triplet), then bars of `beats_per_bar`.
+pub fn lengths(beats_per_bar: u32) -> Vec<super::division::Value> {
+    let mut out = super::division::notes(2, 32);
+    out.reverse();
+    out.extend(super::division::bars(32, beats_per_bar));
+    out
 }
 
 /// A cycle's length as a note value or bars where it is one, else in beats.
 pub fn length_label(beats: f64, beats_per_bar: u32) -> String {
-    match (0..LENGTHS.len()).find(|&i| (length_beats(i, beats_per_bar) - beats).abs() < 1e-9) {
-        Some(i) => LENGTHS[i].0.to_string(),
-        None => format!("{} beats", (beats * 1000.0).round() / 1000.0),
-    }
+    super::division::label(beats, &lengths(beats_per_bar))
 }
 
-/// Reads a length: a note value or bars as `LENGTHS` names them ("1/8", "2bars", "1 bar"), or beats.
+/// Reads a length: a note value or bars ("1/8", "1/8T", "2bars", "1 bar"), or beats.
 pub fn parse_length(text: &str, beats_per_bar: u32) -> Option<f64> {
-    let squash = |s: &str| s.replace(' ', "").to_lowercase();
-    let wanted = squash(text);
-    if let Some(i) = LENGTHS.iter().position(|(l, _, _)| squash(l) == wanted || squash(l).trim_end_matches('s') == wanted.trim_end_matches('s')) {
-        return Some(length_beats(i, beats_per_bar));
-    }
-    text.trim().parse::<f64>().ok().filter(|b| *b > 0.0 && b.is_finite())
+    super::division::parse(text, &lengths(beats_per_bar))
 }
 
 impl Modulator {
@@ -149,6 +126,7 @@ mod tests {
         assert_eq!(parse_length("1.5", 4), Some(1.5));
         assert_eq!(length_label(8.0, 4), "2 bars");
         assert_eq!(length_label(1.0 / 3.0, 4), "1/8T");
-        assert_eq!(length_label(1.5, 4), "1.5 beats");
+        assert_eq!(length_label(1.5, 4), "1/4D");
+        assert_eq!(length_label(1.3, 4), "1.3 beats");
     }
 }

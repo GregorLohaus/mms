@@ -203,37 +203,42 @@ pub enum Snap {
 }
 
 impl Snap {
-    pub const OPTIONS: [(Snap, &'static str); 7] = [
-        (Snap::Off, "Off"),
-        (Snap::Grid(4.0), "1 Bar"),
-        (Snap::Grid(2.0), "1/2"),
-        (Snap::Grid(1.0), "1/4"),
-        (Snap::Grid(0.5), "1/8"),
-        (Snap::Grid(0.25), "1/16"),
-        (Snap::Grid(0.125), "1/32"),
-    ];
+    /// The grids offered: a whole note down to a 32nd, each also dotted or a triplet.
+    pub fn values() -> Vec<crate::model::division::Value> {
+        crate::model::division::notes(1, 32)
+    }
 
-    /// The next smaller grid, stopping at the finest; with snapping off it switches on at `last`.
+    /// The next smaller grid, played as this one is, stopping at the finest; with snapping off it
+    /// switches on at `last`.
     pub fn finer(self, last: f64) -> Snap {
         match self {
             Snap::Off => Snap::Grid(last),
-            Snap::Grid(g) => Self::OPTIONS.iter().filter_map(|(s, _)| match s { Snap::Grid(x) if *x < g - 1e-9 => Some(*x), _ => None }).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x)))).map_or(self, Snap::Grid),
+            Snap::Grid(g) => Snap::Grid(crate::model::division::step(g, &Self::values(), 1)),
         }
     }
 
-    /// The next larger grid, stopping at a bar; with snapping off it switches on at `last`.
+    /// The next larger grid, played as this one is, stopping at a whole note; with snapping off it
+    /// switches on at `last`.
     pub fn coarser(self, last: f64) -> Snap {
         match self {
             Snap::Off => Snap::Grid(last),
-            Snap::Grid(g) => Self::OPTIONS.iter().filter_map(|(s, _)| match s { Snap::Grid(x) if *x > g + 1e-9 => Some(*x), _ => None }).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.min(x)))).map_or(self, Snap::Grid),
+            Snap::Grid(g) => Snap::Grid(crate::model::division::step(g, &Self::values(), -1)),
         }
     }
 
-    pub fn label(self) -> &'static str {
-        Self::OPTIONS
-            .iter()
-            .find(|(s, _)| *s == self)
-            .map_or("?", |(_, l)| l)
+    pub fn label(self) -> String {
+        match self {
+            Snap::Off => "Off".into(),
+            Snap::Grid(g) => crate::model::division::label(g, &Self::values()),
+        }
+    }
+
+    /// Reads a grid as `label` writes it ("Off", "1/8", "1/8T").
+    pub fn parse(text: &str) -> Option<Snap> {
+        if text.eq_ignore_ascii_case("off") {
+            return Some(Snap::Off);
+        }
+        crate::model::division::parse(text, &Self::values()).map(Snap::Grid)
     }
 
     pub fn apply(self, beat: f64, bypass: bool) -> f64 {

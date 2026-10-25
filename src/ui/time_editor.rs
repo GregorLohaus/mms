@@ -8,15 +8,15 @@ use super::axis::TimeAxis;
 use super::duck_editor::scope;
 use super::synth_editor::{knob, panel};
 use super::{theme, widgets};
-use crate::model::{Bars, MOD_LENGTHS, Param, Track, Uid, mod_length_beats, mod_length_label, time};
+use crate::model::{Bars, Param, Track, Uid, mod_length_label, mod_lengths, time};
 use crate::session::{Session, Snap};
 
 const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 110.0;
 const MAP_H: f32 = 220.0;
 const GUTTER: f32 = 74.0;
-/// The longest cycle offered: the device keeps two cycles of four bars at 96 BPM.
-const LONGEST: usize = 10;
+/// The longest cycle offered, in bars: the device keeps two cycles of four bars at 96 BPM.
+const LONGEST_BARS: u32 = 4;
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars: &Bars, beats_per_bar: u32) {
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -27,15 +27,13 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             ui.label(RichText::new("CYCLE").strong().size(12.0).color(theme::text()));
             let response = widgets::segment(ui, false, RichText::new(mod_length_label(length, beats_per_bar)).size(10.5)).on_hover_text("How long a cycle is; it repeats from the song's start");
             egui::Popup::menu(&response).id(response.id.with("lengths")).show(|ui| {
-                for (i, (label, _, _)) in MOD_LENGTHS.iter().enumerate().take(LONGEST + 1) {
-                    let beats = mod_length_beats(i, beats_per_bar);
-                    if widgets::menu_choice(ui, (beats - length).abs() < 1e-9, *label).clicked() {
-                        if let Some(cycle) = cycle_of(track, device) {
-                            cycle.set_length(beats);
-                        }
-                        session.action_label = Some("Time Length".into());
-                        ui.close();
+                let values: Vec<_> = mod_lengths(beats_per_bar).into_iter().filter(|v| v.beats <= (LONGEST_BARS * beats_per_bar) as f64).collect();
+                let mut beats = length;
+                if widgets::division_menu(ui, &mut beats, &values, true) {
+                    if let Some(cycle) = cycle_of(track, device) {
+                        cycle.set_length(beats);
                     }
+                    session.action_label = Some("Time Length".into());
                 }
             });
             ui.add_space(8.0);

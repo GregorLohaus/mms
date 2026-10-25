@@ -169,22 +169,13 @@ enum Request {
     Down,
 }
 
-/// A row choosing the layer's grid from the snap values, as segments: a dropdown would open a
-/// popup of its own, and a click in it would count as outside the settings and close them.
+/// A row choosing the layer's grid from the snap values, dotted or a triplet, as segments: a
+/// dropdown would open a popup of its own, and a click in it would count as outside the settings
+/// and close them.
 fn grid_row(form: &mut super::widgets::Form<'_>, label: &str, grid: &mut f64, session: &mut Session) {
-    form.row(label, |ui| {
-        super::widgets::segments(ui, |ui| {
-            for (snap, name) in crate::session::Snap::OPTIONS.iter().skip(1) {
-                if let crate::session::Snap::Grid(g) = snap
-                    && super::widgets::segment(ui, (*grid - g).abs() < 1e-9, *name).clicked()
-                    && (*grid - g).abs() >= 1e-9
-                {
-                    *grid = *g;
-                    session.action_label = Some("Layer Settings".into());
-                }
-            }
-        });
-    });
+    if form.row(label, |ui| super::widgets::division_segments(ui, grid, &crate::session::Snap::values())) {
+        session.action_label = Some("Layer Settings".into());
+    }
 }
 
 /// A row with a slider over a fraction, shown in percent.
@@ -210,7 +201,7 @@ fn switch_row(form: &mut super::widgets::Form<'_>, label: &str, on: &mut bool) -
 fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
     use crate::model::note_ops::{Direction, beats};
     use super::widgets::{form, menu_heading, menu_item};
-    ui.set_width(400.0);
+    ui.set_width(470.0);
     menu_heading(ui, &format!("{} layer", layer.kind.label()));
     let changed = |session: &mut Session| session.action_label = Some("Layer Settings".into());
     form(ui, |form| {

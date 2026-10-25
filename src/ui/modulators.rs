@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, RichText, Sc
 use super::axis::TimeAxis;
 use super::{theme, widgets};
 use crate::keymap::{self, Action};
-use crate::model::{Bars, MAP_AMOUNT, MOD_LENGTHS, Modulator, Param, ParamTarget, Track, Uid, mod_length_beats, mod_length_label};
+use crate::model::{Bars, MAP_AMOUNT, Modulator, Param, ParamTarget, Track, Uid, mod_length_label, mod_lengths};
 use crate::session::{Session, Snap};
 
 /// The column's width, beside the card's own.
@@ -172,15 +172,12 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
                         }
                         let response = widgets::segment(ui, false, RichText::new(mod_length_label(length, beats_per_bar)).size(10.5)).on_hover_text("How long a cycle is; it repeats from the song's start");
                         egui::Popup::menu(&response).id(response.id.with("lengths")).show(|ui| {
-                            for (i, (label, _, _)) in MOD_LENGTHS.iter().enumerate() {
-                                let beats = mod_length_beats(i, beats_per_bar);
-                                if widgets::menu_choice(ui, (beats - length).abs() < 1e-9, *label).clicked() {
-                                    track.devices[index].modulators[m].set_length(beats);
-                                    session.modulator = Some((device, m));
-                                    session.action_label = Some("Modulator Length".into());
-                                    changed = true;
-                                    ui.close();
-                                }
+                            let mut beats = length;
+                            if widgets::division_menu(ui, &mut beats, &mod_lengths(beats_per_bar), true) {
+                                track.devices[index].modulators[m].set_length(beats);
+                                session.modulator = Some((device, m));
+                                session.action_label = Some("Modulator Length".into());
+                                changed = true;
                             }
                         });
                     });

@@ -444,10 +444,9 @@ pub struct Arpeggiator {
 
 impl NoteEffect for Arpeggiator {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let rate = 2f32.powf(param(params, 0, 16.0).log2().round()).clamp(1.0, 32.0) as f64;
+        let step_len = crate::model::note_value(param(params, 0, 4.0), param(params, 3, 0.0));
         let gate = (param(params, 1, 50.0) / 100.0).clamp(0.05, 1.0) as f64;
         let octaves = param(params, 2, 1.0).round().clamp(1.0, 4.0) as usize;
-        let step_len = 4.0 / rate;
 
         let mut i = 0;
         while i < self.held.len {
@@ -550,7 +549,7 @@ pub fn snap_length(length: f64, grid: f64, amount: f64) -> f64 {
 
 impl NoteEffect for Quantize {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let grid = crate::model::quantize_grid(param(params, 0, 4.0));
+        let grid = crate::model::note_value(param(params, 0, 4.0), param(params, 3, 0.0));
         let amount = (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0) as f64;
         let swing = ctx.swing;
         let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0) as f64;
@@ -612,7 +611,7 @@ impl NoteEffect for Quantize {
     fn release_timed(&mut self) {}
 
     fn lookahead(&self, params: &[f32]) -> f64 {
-        if param(params, 1, 100.0) > 0.0 { crate::model::quantize_grid(param(params, 0, 4.0)) } else { 0.0 }
+        if param(params, 1, 100.0) > 0.0 { crate::model::note_value(param(params, 0, 4.0), param(params, 3, 0.0)) } else { 0.0 }
     }
 }
 

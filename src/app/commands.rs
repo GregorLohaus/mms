@@ -122,7 +122,7 @@ sections | section-add <beat> | section-remove <start> | section-move <from> <to
 clip-loop <clip> [<start> <end> | off]
 quantize <clip> [strength 0..1]
 marker-add <clip> <beat> | marker-move <clip> <marker> <beat> | marker-remove <clip> <marker>   (audio, video and animation clips)
-snap Off|1 Bar|1/2|1/4|1/8|1/16|1/32
+snap Off|1/1|1/2|1/4|1/8|1/16|1/32 (add D for dotted, T for triplet: 1/8T) | finer | coarser
 history [entry]
 history-jump <n>
 tool pointer|time|pen|erase|slice
@@ -1649,7 +1649,7 @@ impl App {
                 self.session.snap = match label.as_str() {
                     "finer" => snap.finer(last),
                     "coarser" => snap.coarser(last),
-                    _ => crate::session::Snap::OPTIONS.iter().find(|(_, l)| l == label).map(|(s, _)| *s).ok_or("expected Off|1 Bar|1/2|1/4|1/8|1/16|1/32|finer|coarser")?,
+                    _ => crate::session::Snap::parse(label).ok_or("expected Off|1/1|1/2|1/4|1/8|1/16|1/32 (D dotted, T triplet: 1/8T)|finer|coarser")?,
                 };
                 ok("")
             }

@@ -22,7 +22,7 @@ fn shapes(project: &Project, track: Uid) -> Vec<Shape> {
             match d.name.as_str() {
                 "Key Filter" => Some(Shape::Key { mode: value(0).round().max(0.0) as usize }),
                 "Quantize" => Some(Shape::Quantize {
-                    grid: crate::model::quantize_grid(value(0)),
+                    grid: crate::model::note_value(value(0), value(3)),
                     amount: (value(1) as f64 / 100.0).clamp(0.0, 1.0),
                     length: (value(2) as f64 / 100.0).clamp(0.0, 1.0),
                 }),

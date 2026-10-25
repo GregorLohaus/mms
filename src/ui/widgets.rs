@@ -7,6 +7,7 @@ use eframe::egui::{
 
 use super::theme;
 use crate::model::Param;
+use crate::model::division::{self, Feel, Value};
 
 fn arc_points(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
     let steps = (((to - from).abs() / (PI / 32.0)).ceil() as usize).max(2);
@@ -287,6 +288,54 @@ pub fn column_heading(ui: &mut Ui, text: &str, width: f32) {
     let painter = ui.painter();
     painter.text(rect.center(), Align2::CENTER_CENTER, text, egui::TextStyle::Small.resolve(ui.style()), theme::text_dim());
     painter.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+}
+
+/// Picks a length from `values` as a row of segments, then D and T to play it dotted or as a
+/// triplet (picking a value keeps how it is played). Returns whether `beats` changed.
+pub fn division_segments(ui: &mut Ui, beats: &mut f64, values: &[Value]) -> bool {
+    let current = division::split(*beats, values);
+    let mut picked = None;
+    segments(ui, |ui| {
+        for (i, v) in values.iter().enumerate() {
+            if segment(ui, current.is_some_and(|c| c.0 == i), v.name.as_str()).clicked() && current.is_none_or(|c| c.0 != i) {
+                picked = Some(division::with_value(*beats, values, i));
+            }
+        }
+        for feel in [Feel::Dotted, Feel::Triplet] {
+            let on = current.is_some_and(|c| c.1 == feel);
+            if segment(ui, on, feel.suffix()).on_hover_text(feel.hint()).clicked() {
+                picked = Some(division::with_feel(*beats, values, if on { Feel::Straight } else { feel }));
+            }
+        }
+    });
+    let changed = picked.is_some_and(|p| (p - *beats).abs() > 1e-12);
+    if let Some(p) = picked {
+        *beats = p;
+    }
+    changed
+}
+
+/// Picks a length from `values` in a menu: the values, then Dotted and Triplet, which play the
+/// chosen value that way (picking a value keeps how it is played). `marked` shows which `beats` is.
+/// Returns whether anything was picked.
+pub fn division_menu(ui: &mut Ui, beats: &mut f64, values: &[Value], marked: bool) -> bool {
+    let current = division::split(*beats, values).filter(|_| marked);
+    let mut picked = false;
+    for (i, v) in values.iter().enumerate() {
+        if menu_choice(ui, current.is_some_and(|c| c.0 == i), v.name.as_str()).clicked() {
+            *beats = division::with_value(*beats, values, i);
+            picked = true;
+        }
+    }
+    ui.separator();
+    for feel in [Feel::Dotted, Feel::Triplet] {
+        let on = current.is_some_and(|c| c.1 == feel);
+        if menu_choice(ui, on, feel.label()).on_hover_text(feel.hint()).clicked() {
+            *beats = division::with_feel(*beats, values, if on { Feel::Straight } else { feel });
+            picked = true;
+        }
+    }
+    picked
 }
 
 /// Lays out a row of segments with no space between, wrapping when it runs out of width, in a thin

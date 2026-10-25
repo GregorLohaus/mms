@@ -351,8 +351,14 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         }
         bar_cell(ui, |ui| {
             egui::ComboBox::from_id_salt("snap").selected_text(format!("Grid {}", session.snap.label())).width(76.0).show_ui(ui, |ui| {
-                for (snap, label) in Snap::OPTIONS {
-                    crate::ui::widgets::menu_value(ui, &mut session.snap, snap, label);
+                crate::ui::widgets::menu_value(ui, &mut session.snap, Snap::Off, "Off");
+                let mut grid = match session.snap {
+                    Snap::Grid(g) => g,
+                    Snap::Off => session.last_grid,
+                };
+                // Off, the grid it last had is picked from: any choice switches snapping on.
+                if crate::ui::widgets::division_menu(ui, &mut grid, &Snap::values(), session.snap != Snap::Off) {
+                    session.snap = Snap::Grid(grid);
                 }
             })
         });

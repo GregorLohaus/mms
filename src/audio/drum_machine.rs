@@ -295,7 +295,8 @@ impl Instrument for DrumMachine {
             let v = p.values;
             match p.source {
                 Source::Synth => self.synths[pad].render(ctx, &v[..p.len], &[], &mut self.scratch),
-                Source::Kick => self.kicks[pad].render(ctx, &v[..p.len], &[], &mut self.scratch),
+                // A kick's click can be the pad's sample.
+                Source::Kick => self.kicks[pad].render(ctx, &v[..p.len], samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
                 Source::Sample => self.samplers[pad].render(ctx, &v[..p.len], sample(samples, pad), &mut self.scratch),
             }
             let level = param(params, dm::level(pad), 80.0) / 100.0 * volume;

@@ -426,4 +426,69 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
             session.synth_editors.remove(&device);
         }
     }
+    pad_editors(ctx, project, session, media);
+}
+
+/// The drum machine pads whose sounds are open in their synth's own editor. Each is edited as a
+/// device on a stand-in track, and what changes goes back into the pad.
+fn pad_editors(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
+    use crate::model::drum_machine::{STAND_IN, Source, source_device, stand_in_device};
+    for (machine, pad) in session.pad_editors.clone() {
+        let found = project.tracks.iter().enumerate().find_map(|(t, track)| {
+            let d = track.devices.iter().find(|d| d.id == machine)?;
+            let p = d.kit.as_ref()?.pads.get(pad)?;
+            source_device(p.source)?;
+            Some((t, p.clone(), d.samples.get(pad).cloned().flatten()))
+        });
+        let Some((t, sound, sample)) = found else {
+            session.pad_editors.remove(&(machine, pad));
+            continue;
+        };
+        let id = stand_in_device(machine, pad);
+        let Some(device) = sound.as_device(id, sample.clone()) else { continue };
+        let name = device.name.clone();
+        let mut stand_in = crate::model::Track::new(STAND_IN, project.tracks[t].name.clone(), project.tracks[t].color);
+        stand_in.devices.push(device);
+        let title = format!("{} · {name} · {}", sound.name, project.tracks[t].name);
+        let mut keep = true;
+        egui::Window::new(&title)
+            .id(egui::Id::new(("pad_editor", machine, pad)))
+            .title_bar(false)
+            .resizable(false)
+            .default_pos(ctx.content_rect().center() - vec2(400.0, 240.0))
+            .show(ctx, |ui| {
+                let folded = egui::Id::new(("pad_editor_folded", machine, pad));
+                let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
+                if super::window::header(ui, &title, Some(&mut collapsed), |ui| super::presets::menu(ui, &mut stand_in, id, session)) {
+                    keep = false;
+                }
+                ui.data_mut(|d| d.insert_temp(folded, collapsed));
+                if collapsed {
+                    return;
+                }
+                ui.add_space(2.0);
+                match sound.source {
+                    Source::Kick => super::kick_editor::body(ui, &mut stand_in, id, session, media),
+                    _ => super::drum_editor::body(ui, &mut stand_in, id, session),
+                }
+            });
+        if !keep {
+            session.pad_editors.remove(&(machine, pad));
+        }
+        // What changed goes back into the pad, and a kick's click sample into the pad's sample.
+        let edited = &stand_in.devices[0];
+        let Some(d) = project.tracks[t].devices.iter_mut().find(|d| d.id == machine) else { continue };
+        let Some(p) = d.kit.as_mut().and_then(|k| k.pads.get_mut(pad)) else { continue };
+        let before = p.clone();
+        p.take_from(edited);
+        let changed = *p != before;
+        let click = edited.samples.first().cloned().flatten();
+        let sample_changed = sound.source == Source::Kick && click != sample;
+        if sample_changed && let Some(slot) = d.samples.get_mut(pad) {
+            *slot = click;
+        }
+        if (changed || sample_changed) && session.action_label.is_none() {
+            session.action_label = Some("Edit Pad Sound".into());
+        }
+    }
 }

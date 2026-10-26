@@ -82,7 +82,7 @@ track-process <track> own|shared | plugin-process <device> own|shared (every ins
 editor <device> open|close
 params <device> [filter]
 pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
-kit <device> [list] | pad <1-16> name <text> | note <C1|36> | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern <1-8> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear   (the Drum Machine's pads and patterns)
+kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern <1-8> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear   (the Drum Machine's pads and patterns)
 preset <device> [list] | load <name> | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder)
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
@@ -1984,6 +1984,16 @@ impl App {
                     }
                     Some("pad") => {
                         let pad = number(3, dm::PADS, "pad")?;
+                        if args.get(4).map(String::as_str) == Some("editor") {
+                            // Opening the pad's sound in its synth's editor changes nothing of the kit.
+                            dm::source_device(kit.pads[pad].source).ok_or("a sample pad has no synth editor")?;
+                            if args.get(5).map(String::as_str) == Some("close") {
+                                self.session.pad_editors.remove(&(id, pad));
+                            } else {
+                                self.session.pad_editors.insert((id, pad));
+                            }
+                            return Ok(ok(""));
+                        }
                         let p = &mut kit.pads[pad];
                         match args.get(4).map(String::as_str) {
                             Some("name") => p.name = rest(5)?,

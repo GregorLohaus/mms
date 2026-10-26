@@ -29,6 +29,13 @@ pub fn param_knob(
 }
 
 pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
+    // A drum machine pad's sound, edited on a stand-in track, has nothing to automate or modulate.
+    if track.id == crate::model::drum_machine::STAND_IN {
+        if let Some(param) = track.param_mut(target) {
+            widgets::knob_labeled(ui, param, None, color, label, &[], true).on_hover_text(param.name.clone());
+        }
+        return;
+    }
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
     let modulating = super::modulators::takes_over(ui, track, session);

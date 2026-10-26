@@ -175,6 +175,7 @@ pub struct ProjectView {
     selection: Selection,
     transport: Transport,
     synth_editors: BTreeSet<Uid>,
+    pad_editors: BTreeSet<(Uid, usize)>,
     editors_seen: BTreeSet<Uid>,
     editor_focus: Option<Uid>,
     midi_device: Option<Uid>,
@@ -561,6 +562,8 @@ pub struct Session {
     pub bounce_request: bool,
     pub clipboard: Option<crate::ops::Clipboard>,
     pub synth_editors: std::collections::BTreeSet<Uid>,
+    /// The drum machine pads whose sounds are open in their synth's editor: the machine and the pad.
+    pub pad_editors: std::collections::BTreeSet<(Uid, usize)>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,
@@ -673,6 +676,7 @@ impl Session {
             selection: std::mem::take(&mut self.selection),
             transport,
             synth_editors: std::mem::take(&mut self.synth_editors),
+            pad_editors: std::mem::take(&mut self.pad_editors),
             editors_seen: std::mem::take(&mut self.editors_seen),
             editor_focus: self.editor_focus.take(),
             midi_device: self.midi_device.take(),
@@ -684,6 +688,7 @@ impl Session {
         self.selection = view.selection;
         self.transport = view.transport;
         self.synth_editors = view.synth_editors;
+        self.pad_editors = view.pad_editors;
         self.editors_seen = view.editors_seen;
         self.editor_focus = view.editor_focus;
         self.midi_device = view.midi_device;
@@ -716,6 +721,7 @@ impl Default for Session {
             bounce_request: false,
             clipboard: None,
             synth_editors: Default::default(),
+            pad_editors: Default::default(),
             mapping: None,
             modulator: None,
             key_pick: None,

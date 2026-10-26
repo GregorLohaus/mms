@@ -171,6 +171,34 @@ impl Pad {
     }
 }
 
+/// The track a pad's sound is edited on in its synth's own editor: a stand-in, never in a project.
+pub const STAND_IN: Uid = Uid(u64::MAX);
+
+/// The id of the stand-in device a drum machine's pad is edited as.
+pub fn stand_in_device(machine: Uid, pad: usize) -> Uid {
+    Uid(u64::MAX / 2 + machine.0.wrapping_mul(PADS as u64) + pad as u64)
+}
+
+impl Pad {
+    /// The pad's sound as its synth (a Drum Synth or Kick Synth), to edit in that synth's editor;
+    /// a Kick Synth takes the pad's sample as its click's.
+    pub fn as_device(&self, id: Uid, sample: Option<super::MediaRef>) -> Option<Device> {
+        let mut device = Device::create(source_device(self.source)?, id)?;
+        for (p, v) in device.params.iter_mut().zip(self.values(self.source)) {
+            p.value = *v;
+        }
+        if let Some(slot) = device.samples.first_mut() {
+            *slot = sample;
+        }
+        Some(device)
+    }
+
+    /// Takes back the sound from the device `as_device` made.
+    pub fn take_from(&mut self, device: &Device) {
+        self.set_params(self.source, &device.params);
+    }
+}
+
 /// The device whose presets a source's sounds come from.
 pub fn source_device(source: Source) -> Option<&'static str> {
     match source {
@@ -326,6 +354,26 @@ mod tests {
         assert_eq!(kit.patterns[0].line(2), "....x.......x...");
         assert_eq!(kit.pads[0].source, Source::Kick);
         assert!(kit.pads.iter().filter(|p| p.choke == 1).count() == 3, "the hats choke each other");
+    }
+
+    #[test]
+    fn a_pad_is_edited_as_its_synth_and_takes_the_edits_back() {
+        let kit = Kit::starter();
+        let mut kick = kit.pads[0].clone();
+        let mut sample = super::super::MediaRef::default();
+        sample.set_path("/tmp/click.wav".into());
+        let mut device = kick.as_device(stand_in_device(Uid(7), 0), Some(sample.clone())).unwrap();
+        assert_eq!(device.name, "Kick Synth");
+        assert_eq!(device.samples[0], Some(sample), "the pad's sample is the kick's click");
+        assert!(device.params.iter().zip(&kick.kick).all(|(p, v)| p.value == *v));
+        let pitch = &mut device.params[super::super::kick::PITCH];
+        pitch.value = pitch.normalize(60.0);
+        kick.take_from(&device);
+        let back = kick.params(Source::Kick);
+        assert!((back[super::super::kick::PITCH].denormalize(back[super::super::kick::PITCH].value) - 60.0).abs() < 0.01);
+        assert_eq!(kit.pads[2].as_device(Uid(1), None).map(|d| d.name), Some("Drum Synth".into()));
+        assert!(kit.pads[15].as_device(Uid(1), None).is_none(), "a sample pad has no synth to edit");
+        assert_ne!(stand_in_device(Uid(7), 0), stand_in_device(Uid(7), 1));
     }
 
     #[test]

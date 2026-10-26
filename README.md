@@ -245,6 +245,7 @@ Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth soun
 | --- | --- |
 | `kit <device> [list]` | Each pad (number, note, source, name, choke group) and each pattern (number, note, length, rows with steps). |
 | `kit <device> pad <1-16> name <text> \| note <note> \| source synth\|kick\|sample \| choke <0-4>` | Renames a pad, moves it to another note, changes what it plays (each source's settings are kept), or puts it in a choke group (0 for none). |
+| `kit <device> pad <n> editor open\|close` | Opens or closes a Drum Synth or Kick Synth pad's sound in that synth's own editor (as double-clicking the pad does). Its edits go back into the pad; a Kick's click sample is the pad's sample. |
 | `kit <device> pad <n> set <param name> <value> \| preset <name> \| sample <path>` | Sets one of its sound's parameters (by name, in its units), takes a Drum Synth or Kick Synth preset as its sound, or gives it a sample. |
 | `kit <device> pattern <1-8> [list] \| note <note> \| length <1-64> \| clear` | A pattern's rows, the note that plays it, its length, or every step off. |
 | `kit <device> pattern <n> line <pad> <steps> \| step <pad> <step> <level>` | A pad's whole row (`x...x...`: `.` off, `o` soft, `x` normal, `X` accent) or one step (from 1). |

@@ -15,6 +15,8 @@ const PAD_W: f32 = 74.0;
 const PAD_H: f32 = 44.0;
 const ROW_H: f32 = 15.0;
 const NAMES_W: f32 = 82.0;
+const PADS_W: f32 = PAD_W * 4.0 + 12.0;
+const PAD_PANEL_W: f32 = 420.0;
 
 fn source_color(source: Source) -> Color32 {
     match source {
@@ -73,12 +75,15 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
                 };
                 painter.text(rect.right_bottom() + vec2(-5.0, -4.0), Align2::RIGHT_BOTTOM, tag, FontId::proportional(8.5), color);
                 if pad.choke > 0 {
-                    painter.text(rect.right_top() + vec2(-5.0, 4.0), Align2::RIGHT_TOP, format!("choke {}", pad.choke), FontId::proportional(8.5), theme::text_dim());
+                    painter.text(rect.center_bottom() + vec2(0.0, -4.0), Align2::CENTER_BOTTOM, format!("ch {}", pad.choke), FontId::proportional(8.5), theme::text_dim());
                 }
                 if response.clicked() {
                     *selected = i;
                 }
-                let response = response.on_hover_text(format!("{} on {}: click to edit it, drop audio to sample it", pad.name, note_name(pad.note)));
+                if response.double_clicked() && dm::source_device(pad.source).is_some() {
+                    session.pad_editors.insert((device, i));
+                }
+                let response = response.on_hover_text(format!("{} on {}: click to pick it, double-click to open its synth's editor, drop audio to sample it", pad.name, note_name(pad.note)));
                 if response.dnd_hover_payload::<FileDrag>().is_some() {
                     ui.painter().rect_stroke(rect, 3.0, Stroke::new(2.0_f32, theme::violet()), egui::StrokeKind::Inside);
                 }
@@ -200,6 +205,14 @@ fn pad_panel(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, pad: us
             kit.pads[pad].note = (kit.pads[pad].note + 1).min(127);
         }
         if let Some(device_name) = dm::source_device(kit.pads[pad].source) {
+            let open = session.pad_editors.contains(&(device, pad));
+            if widgets::segment(ui, open, "Editor").on_hover_text(format!("Open this pad's sound in the {device_name}'s editor")).clicked() {
+                if open {
+                    session.pad_editors.remove(&(device, pad));
+                } else {
+                    session.pad_editors.insert((device, pad));
+                }
+            }
             let response = widgets::segment(ui, false, "Sound…").on_hover_text(format!("Take one of the {device_name} presets as this pad's sound"));
             egui::Popup::menu(&response).id(response.id.with(("pad_sound", pad))).show(|ui| {
                 for preset in crate::presets::list(device_name, crate::model::DeviceKind::Instrument) {
@@ -338,16 +351,22 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
     let mut pattern = ui.data(|d| d.get_temp::<usize>(pattern_key)).unwrap_or(0).min(dm::PATTERNS - 1);
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     ui.horizontal_top(|ui| {
-        panel(ui, PAD_W * 4.0 + 12.0, |ui| {
+        let pads_panel = panel(ui, PADS_W, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("PADS").strong().size(12.0).color(theme::text()));
                 knob(ui, track, device, dm::VOLUME, "Volume", theme::text_dim(), session);
             });
             pads(ui, track, device, &mut kit, &mut pad, session);
         });
-        panel(ui, 420.0, |ui| pad_panel(ui, track, device, &mut kit, pad, session, media));
+        // The chosen pad's panel is as tall as the pads; more than fits scrolls.
+        let height = pads_panel.rect.height() - 18.0;
+        panel(ui, PAD_PANEL_W, |ui| {
+            egui::ScrollArea::vertical().id_salt(("drum_machine_pad", device)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                pad_panel(ui, track, device, &mut kit, pad, session, media);
+            });
+        });
     });
-    panel(ui, PAD_W * 4.0 + 12.0 + 420.0 + 24.0, |ui| patterns(ui, track, device, &mut kit, &mut pattern, session));
+    panel(ui, PADS_W + PAD_PANEL_W + 26.0, |ui| patterns(ui, track, device, &mut kit, &mut pattern, session));
     ui.data_mut(|d| {
         d.insert_temp(pad_key, pad);
         d.insert_temp(pattern_key, pattern);

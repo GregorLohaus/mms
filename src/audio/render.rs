@@ -780,6 +780,9 @@ impl Renderer {
                         if let Some(pattern) = &slot.pattern {
                             inst.follow_pattern(pattern);
                         }
+                        if let Some(kit) = &slot.kit {
+                            inst.follow_kit(kit);
+                        }
                         for note in self.notes_a.as_slice() {
                             inst.note_on(*note, &slot.values);
                         }

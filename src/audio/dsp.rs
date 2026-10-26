@@ -175,6 +175,12 @@ pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
     /// The device's step pattern, for an instrument that plays one; given before each block.
     fn follow_pattern(&mut self, _pattern: &crate::model::Pattern) {}
+    /// The device's kit, for a drum machine; given before each block.
+    fn follow_kit(&mut self, _kit: &super::drum_machine::Compiled) {}
+    /// Cuts off what is sounding, quickly but without a click: another pad in its choke group hit.
+    fn choke(&mut self) {
+        self.kill_all();
+    }
     fn expression(&mut self, _e: Expression) {}
     fn release_all(&mut self);
     fn release_timed(&mut self) {
@@ -234,6 +240,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
+        "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
         "Transpose" => Processor::NoteEffect(Box::new(Transpose)),
         "Arpeggiator" => Processor::NoteEffect(Box::new(Arpeggiator::default())),

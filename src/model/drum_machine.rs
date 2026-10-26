@@ -1,0 +1,341 @@
+//! The Drum Machine's kit: pads, each a note playing a Drum Synth or Kick Synth sound or a sample,
+//! and patterns, each started by a note of its own that no pad plays.
+
+use super::device::Curve;
+use super::{Device, Param, Uid};
+
+pub const PADS: usize = 16;
+pub const PATTERNS: usize = 8;
+pub const MAX_STEPS: usize = 64;
+/// How loud each level of a pattern's step plays: off, soft, normal, accent.
+pub const LEVELS: [f32; 4] = [0.0, 0.45, 0.75, 1.0];
+/// Choke groups: 0 is none.
+pub const CHOKES: [&str; 5] = ["Off", "1", "2", "3", "4"];
+
+/// The device's parameters: its volume, its patterns' step length, then each pad's level and pan.
+pub const VOLUME: usize = 0;
+pub const RATE: usize = 1;
+pub const FEEL: usize = 2;
+
+pub fn level(pad: usize) -> usize {
+    3 + pad * 2
+}
+
+pub fn pan(pad: usize) -> usize {
+    4 + pad * 2
+}
+
+pub fn params() -> Vec<Param> {
+    let mut params = vec![
+        Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
+        Param::choice("Rate", &super::device::note_value_names(), 4),
+        Param::choice("Feel", &super::device::feel_names(), 0),
+    ];
+    for pad in 1..=PADS {
+        params.push(Param::new(&format!("Pad {pad} Level"), 0.0, 100.0, 80.0, "%"));
+        params.push(Param::new(&format!("Pad {pad} Pan"), -100.0, 100.0, 0.0, "%"));
+    }
+    params
+}
+
+/// What a pad plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Synth,
+    Kick,
+    Sample,
+}
+
+impl Source {
+    pub const ALL: [Source; 3] = [Source::Synth, Source::Kick, Source::Sample];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Synth => "Drum Synth",
+            Source::Kick => "Kick Synth",
+            Source::Sample => "Sample",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::Synth => "synth",
+            Source::Kick => "kick",
+            Source::Sample => "sample",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == key || s.label() == key)
+    }
+
+    /// The note a pad plays its synth at: the one that plays it as set.
+    pub fn root(self) -> u8 {
+        match self {
+            Source::Kick => 36,
+            _ => super::drum::ROOT,
+        }
+    }
+}
+
+/// A sample pad's settings.
+pub mod sample {
+    pub const TUNE: usize = 0;
+    pub const START: usize = 1;
+    pub const DECAY: usize = 2;
+    pub const VELOCITY: usize = 3;
+}
+
+/// The parameters of a pad playing `source`, at their defaults.
+pub fn template(source: Source) -> Vec<Param> {
+    match source {
+        Source::Synth => Device::create("Drum Synth", Uid(0)).map(|d| d.params).unwrap_or_default(),
+        Source::Kick => Device::create("Kick Synth", Uid(0)).map(|d| d.params).unwrap_or_default(),
+        Source::Sample => vec![
+            Param::new("Tune", -24.0, 24.0, 0.0, "st"),
+            Param::new("Start", 0.0, 100.0, 0.0, "%"),
+            Param::with_curve("Decay", 10.0, 5000.0, 2000.0, "ms", Curve::Square),
+            Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+        ],
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pad {
+    pub name: String,
+    pub note: u8,
+    pub source: Source,
+    /// A hit cuts off the other pads ringing in its group; 0 for none.
+    pub choke: u8,
+    /// Each source's parameters, normalized, kept while another source is chosen.
+    pub synth: Vec<f32>,
+    pub kick: Vec<f32>,
+    pub sample: Vec<f32>,
+}
+
+impl Pad {
+    pub fn new(name: &str, note: u8, source: Source) -> Self {
+        let defaults = |s: Source| template(s).iter().map(|p| p.default).collect();
+        Self { name: name.into(), note, source, choke: 0, synth: defaults(Source::Synth), kick: defaults(Source::Kick), sample: defaults(Source::Sample) }
+    }
+
+    pub fn values(&self, source: Source) -> &[f32] {
+        match source {
+            Source::Synth => &self.synth,
+            Source::Kick => &self.kick,
+            Source::Sample => &self.sample,
+        }
+    }
+
+    pub fn values_mut(&mut self, source: Source) -> &mut Vec<f32> {
+        match source {
+            Source::Synth => &mut self.synth,
+            Source::Kick => &mut self.kick,
+            Source::Sample => &mut self.sample,
+        }
+    }
+
+    /// A source's parameters as this pad has them, to edit and give back with `set_params`.
+    pub fn params(&self, source: Source) -> Vec<Param> {
+        let mut params = template(source);
+        for (p, v) in params.iter_mut().zip(self.values(source)) {
+            p.value = *v;
+        }
+        params
+    }
+
+    pub fn set_params(&mut self, source: Source, params: &[Param]) {
+        *self.values_mut(source) = params.iter().map(|p| p.value).collect();
+    }
+
+    /// The real values of what the pad plays, as its sound reads them.
+    pub fn real(&self) -> Vec<f32> {
+        self.params(self.source).iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    /// Takes a built-in Drum Synth or Kick Synth preset as this pad's sound, then `edits` (by
+    /// parameter index, in real units) over it.
+    pub fn load(&mut self, source: Source, preset: &str, edits: &[(usize, f32)]) {
+        let Some(device) = source_device(source) else { return };
+        let Some(mut synth) = Device::create(device, Uid(0)) else { return };
+        if let Some(p) = crate::presets::built_in(device).into_iter().find(|p| p.name == preset) {
+            p.apply(&mut synth);
+        }
+        for (i, v) in edits {
+            if let Some(p) = synth.params.get_mut(*i) {
+                p.value = p.normalize(*v);
+            }
+        }
+        self.source = source;
+        self.set_params(source, &synth.params);
+    }
+}
+
+/// The device whose presets a source's sounds come from.
+pub fn source_device(source: Source) -> Option<&'static str> {
+    match source {
+        Source::Synth => Some("Drum Synth"),
+        Source::Kick => Some("Kick Synth"),
+        Source::Sample => None,
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct DrumPattern {
+    /// The note that plays it, from its first step for as long as it is held.
+    pub note: u8,
+    pub length: usize,
+    /// Each pad's steps, as levels: 0 off, 1 soft, 2 normal, 3 accent.
+    pub steps: [[u8; MAX_STEPS]; PADS],
+}
+
+impl DrumPattern {
+    pub fn new(note: u8) -> Self {
+        Self { note, length: 16, steps: [[0; MAX_STEPS]; PADS] }
+    }
+
+    pub fn set_length(&mut self, length: usize) {
+        self.length = length.clamp(1, MAX_STEPS);
+    }
+
+    /// Sets a pad's steps from a line like `x...X...o...`: `.` off, `o` soft, `x` normal, `X` accent.
+    pub fn set_line(&mut self, pad: usize, line: &str) {
+        for (i, c) in line.chars().take(MAX_STEPS).enumerate() {
+            self.steps[pad][i] = level_of(c);
+        }
+    }
+
+    /// A pad's steps as a line, as long as the pattern.
+    pub fn line(&self, pad: usize) -> String {
+        self.steps[pad][..self.length].iter().map(|l| LINE[*l as usize % 4]).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.iter().all(|row| row[..self.length].iter().all(|l| *l == 0))
+    }
+}
+
+const LINE: [char; 4] = ['.', 'o', 'x', 'X'];
+
+pub fn level_of(c: char) -> u8 {
+    LINE.iter().position(|l| *l == c).unwrap_or(0) as u8
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Kit {
+    pub pads: Vec<Pad>,
+    pub patterns: Vec<DrumPattern>,
+}
+
+impl Kit {
+    /// A General MIDI kit from the synths' presets, with a beat in the first pattern and a
+    /// variation in the second; the patterns are played by C0 to G0.
+    pub fn starter() -> Self {
+        use super::{drum as d, kick as k};
+        let synth = |name: &str, note: u8, preset: &str, edits: &[(usize, f32)]| {
+            let mut pad = Pad::new(name, note, Source::Synth);
+            pad.load(Source::Synth, preset, edits);
+            pad
+        };
+        let hat = |name: &str, note: u8, decay: f32| {
+            let mut pad = synth(name, note, "Hi-Hat", &[(d::GATE, 0.0), (d::CHOKE, 0.0), (d::METAL_DECAY, decay), (d::NOISE_DECAY, decay * 0.8)]);
+            pad.choke = 1;
+            pad
+        };
+        let mut kick = Pad::new("Kick", 36, Source::Kick);
+        kick.load(Source::Kick, "House", &[(k::OUTPUT, -2.0)]);
+        let pads = vec![
+            kick,
+            synth("Rim", 37, "Snare", &[(d::PITCH, 420.0), (d::TONE_DECAY, 30.0), (d::NOISE_LEVEL, 20.0), (d::NOISE_DECAY, 25.0), (d::CLICK_LEVEL, 60.0)]),
+            synth("Snare", 38, "Snare", &[]),
+            synth("Clap", 39, "Clap", &[]),
+            hat("Closed Hat", 42, 70.0),
+            hat("Pedal Hat", 44, 120.0),
+            hat("Open Hat", 46, 700.0),
+            synth("Low Tom", 41, "Tom", &[(d::KEY_TRACK, 0.0), (d::TUNE, -7.0)]),
+            synth("Mid Tom", 45, "Tom", &[(d::KEY_TRACK, 0.0), (d::TUNE, -2.0)]),
+            synth("High Tom", 48, "Tom", &[(d::KEY_TRACK, 0.0), (d::TUNE, 3.0)]),
+            synth("Crash", 49, "Cymbal", &[]),
+            synth("Ride", 51, "Cymbal", &[(d::METAL_PITCH, 400.0), (d::METAL_TONE, 6000.0), (d::METAL_DECAY, 1500.0), (d::NOISE_LEVEL, 15.0)]),
+            synth("Cowbell", 56, "Tom", &[(d::KEY_TRACK, 0.0), (d::WAVE, 1.0), (d::PITCH, 560.0), (d::OVERTONE, 1.5), (d::OVERTONE_LEVEL, 80.0), (d::SWEEP, 0.0), (d::TONE_DECAY, 300.0), (d::NOISE_LEVEL, 0.0), (d::CLICK_LEVEL, 20.0)]),
+            synth("Shaker", 70, "Snare", &[(d::TONE_LEVEL, 0.0), (d::NOISE_FILTER, 1.0), (d::NOISE_CUTOFF, 7000.0), (d::NOISE_DECAY, 60.0), (d::NOISE_LEVEL, 60.0), (d::CLICK_LEVEL, 0.0)]),
+            synth("Conga", 63, "Tom", &[(d::KEY_TRACK, 0.0), (d::PITCH, 300.0), (d::TONE_DECAY, 200.0), (d::SWEEP, 3.0)]),
+            Pad::new("Sample", 40, Source::Sample),
+        ];
+        let mut patterns: Vec<DrumPattern> = (0..PATTERNS as u8).map(|i| DrumPattern::new(24 + i)).collect();
+        let beat = &mut patterns[0];
+        beat.set_line(0, "x...x...x...x...");
+        beat.set_line(2, "....x.......x...");
+        beat.set_line(4, "X.x.X.x.X.x.X.x.");
+        let fill = &mut patterns[1];
+        fill.set_line(0, "x...x...x...x.x.");
+        fill.set_line(3, "....x.......x...");
+        fill.set_line(4, "X.x...x.X.x...x.");
+        fill.set_line(6, "....x.......x...");
+        fill.set_line(14, "..o...o...o...o.");
+        Self { pads, patterns }
+    }
+
+    /// The pad a note plays.
+    pub fn pad_for(&self, note: u8) -> Option<usize> {
+        self.pads.iter().position(|p| p.note == note)
+    }
+
+    /// The pattern a note plays, if no pad plays it.
+    pub fn pattern_for(&self, note: u8) -> Option<usize> {
+        if self.pad_for(note).is_some() {
+            return None;
+        }
+        self.patterns.iter().position(|p| p.note == note)
+    }
+
+    /// Every note it plays and what it plays: the pads, then the patterns with any steps.
+    pub fn played_notes(&self) -> Vec<(u8, String)> {
+        let mut notes: Vec<(u8, String)> = self.pads.iter().map(|p| (p.note, p.name.clone())).collect();
+        for (i, p) in self.patterns.iter().enumerate() {
+            if !p.is_empty() && self.pattern_for(p.note) == Some(i) {
+                notes.push((p.note, format!("Pattern {}", i + 1)));
+            }
+        }
+        notes.sort_by_key(|n| n.0);
+        notes.dedup_by_key(|n| n.0);
+        notes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_starter_kit_has_its_pads_and_patterns_apart() {
+        let kit = Kit::starter();
+        assert_eq!(kit.pads.len(), PADS);
+        assert_eq!(kit.patterns.len(), PATTERNS);
+        let mut notes: Vec<u8> = kit.pads.iter().map(|p| p.note).collect();
+        notes.sort();
+        notes.dedup();
+        assert_eq!(notes.len(), PADS, "every pad has its own note");
+        assert!(kit.patterns.iter().all(|p| kit.pad_for(p.note).is_none()), "no pattern shares a note with a pad");
+        assert_eq!(kit.pad_for(38).map(|i| kit.pads[i].name.as_str()), Some("Snare"));
+        assert_eq!(kit.pattern_for(24), Some(0));
+        let named: Vec<(u8, String)> = kit.played_notes();
+        assert!(named.contains(&(36, "Kick".into())) && named.contains(&(24, "Pattern 1".into())));
+        assert!(!named.iter().any(|n| n.0 == 26), "empty patterns are left out");
+        assert_eq!(kit.patterns[0].line(2), "....x.......x...");
+        assert_eq!(kit.pads[0].source, Source::Kick);
+        assert!(kit.pads.iter().filter(|p| p.choke == 1).count() == 3, "the hats choke each other");
+    }
+
+    #[test]
+    fn a_pads_sources_keep_their_settings() {
+        let mut pad = Pad::new("Test", 60, Source::Synth);
+        let mut params = pad.params(Source::Synth);
+        params[super::super::drum::PITCH].value = 0.9;
+        pad.set_params(Source::Synth, &params);
+        pad.source = Source::Sample;
+        pad.source = Source::Synth;
+        assert_eq!(pad.params(Source::Synth)[super::super::drum::PITCH].value, 0.9);
+        assert_eq!(pad.real().len(), template(Source::Synth).len());
+    }
+}

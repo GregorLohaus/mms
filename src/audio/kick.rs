@@ -157,6 +157,12 @@ impl Instrument for KickSynth {
 
     fn release_all(&mut self) {}
 
+    fn choke(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.fading = true;
+        }
+    }
+
     fn kill_all(&mut self) {
         for v in &mut self.voices {
             v.active = false;

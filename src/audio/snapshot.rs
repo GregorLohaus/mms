@@ -52,6 +52,7 @@ pub struct DeviceSlot {
     pub samples: Vec<Option<std::sync::Arc<crate::audio_data::AudioBuffer>>>,
     pub cycle: Option<crate::model::Cycle>,
     pub pattern: Option<crate::model::Pattern>,
+    pub kit: Option<Box<super::drum_machine::Compiled>>,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
     pub processor: Option<Processor>,
@@ -415,6 +416,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 values: vec![0.0; params.len()],
                 cycle: d.cycle.clone(),
                 pattern: d.pattern,
+                kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
                 params,
                 processor,
             })

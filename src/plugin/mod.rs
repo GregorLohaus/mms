@@ -500,6 +500,7 @@ impl PluginHost {
             modulators: Vec::new(),
             cycle: None,
             pattern: None,
+            kit: None,
             id,
             name: info.name.clone(),
             kind: info.kind(),

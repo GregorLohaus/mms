@@ -244,6 +244,12 @@ impl Instrument for DrumSynth {
         }
     }
 
+    fn choke(&mut self) {
+        for v in &mut self.voices {
+            v.fading = true;
+        }
+    }
+
     fn release_timed(&mut self) {
         for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
             v.closing = true;

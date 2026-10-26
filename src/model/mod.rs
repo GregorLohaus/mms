@@ -2,6 +2,7 @@ mod automation;
 mod clip;
 mod device;
 pub mod division;
+pub mod drum_machine;
 mod drawing;
 mod join;
 mod meter;

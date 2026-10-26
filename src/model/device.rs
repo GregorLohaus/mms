@@ -48,11 +48,11 @@ fn note_values() -> Vec<super::division::Value> {
     super::division::notes(1, 32)
 }
 
-fn note_value_names() -> Vec<String> {
+pub(super) fn note_value_names() -> Vec<String> {
     note_values().into_iter().map(|v| v.name).collect()
 }
 
-fn feel_names() -> Vec<&'static str> {
+pub(super) fn feel_names() -> Vec<&'static str> {
     super::division::Feel::ALL.iter().map(|f| f.label()).collect()
 }
 
@@ -221,6 +221,8 @@ pub struct Device {
     pub cycle: Option<Cycle>,
     /// A built-in device's step sequence: the Acid Synth's bass line.
     pub pattern: Option<super::Pattern>,
+    /// The Drum Machine's pads and patterns.
+    pub kit: Option<super::drum_machine::Kit>,
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
@@ -644,6 +646,12 @@ impl Device {
         }
     }
 
+    /// The notes the device plays something of its own on, and what: a drum machine's pads and
+    /// patterns. Other devices play whatever they are given.
+    pub fn played_notes(&self) -> Option<Vec<(u8, String)>> {
+        self.kit.as_ref().map(|k| k.played_notes())
+    }
+
     /// Gives a Chroma Key its screen's colour.
     pub fn set_key_color(&mut self, color: [u8; 3]) {
         for (index, v) in [key::RED, key::GREEN, key::BLUE].into_iter().zip(color) {
@@ -660,7 +668,7 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Acid Synth"],
+            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
@@ -673,6 +681,7 @@ impl Device {
             "Kick Synth" => (DeviceKind::Instrument, kick_params()),
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
+            "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -800,6 +809,7 @@ impl Device {
             samples: match name {
                 "Polysynth" => vec![None; poly::OSC_COUNT],
                 "Kick Synth" => vec![None; 1],
+                "Drum Machine" => vec![None; super::drum_machine::PADS],
                 _ => Vec::new(),
             },
             sidechain: None,
@@ -808,6 +818,7 @@ impl Device {
             modulators: Vec::new(),
             cycle: (name == "Time").then(|| Cycle::straight(4.0)),
             pattern: (name == "Acid Synth").then(super::Pattern::starter),
+            kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             params,
             plugin: None,
         })

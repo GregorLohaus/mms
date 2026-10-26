@@ -18,6 +18,20 @@
 //!     { note = "C1", play = "rest" },
 //! ]
 //!
+//! [[pads]]                    # a drum machine's pads, in order, each with its sound by name
+//! name = "Kick"
+//! note = "C1"
+//! source = "kick"             # synth, kick or sample (the sample is in samples above)
+//! choke = 0
+//! [pads.sound]
+//! Pitch = 55.0
+//!
+//! [[patterns]]                # and its patterns: steps by pad number, . o x X for off to accent
+//! note = "C0"
+//! length = 16
+//! [patterns.steps]
+//! 1 = "x...x...x...x..."
+//!
 //! [cycle]                     # a device's drawn shape over its cycle (the Time device's map)
 //! length = 4.0
 //! points = [
@@ -33,6 +47,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::pattern::{Play, note_name, parse_note};
 use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, Pattern, Step};
 
@@ -47,6 +62,7 @@ pub struct Preset {
     samples: Vec<Option<PathBuf>>,
     cycle: Option<Cycle>,
     pattern: Option<Pattern>,
+    kit: Option<Kit>,
     /// The file it was read from, for one of yours; built-in ones have none.
     pub path: Option<PathBuf>,
 }
@@ -59,7 +75,8 @@ impl Preset {
         let params = table.get("params").and_then(|v| v.as_table()).map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         let cycle = table.get("cycle").and_then(|v| v.as_table()).map(read_cycle).transpose()?;
         let pattern = table.get("pattern").and_then(|v| v.as_table()).map(read_pattern).transpose()?;
-        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, path: None })
+        let kit = (table.contains_key("pads") || table.contains_key("patterns")).then(|| read_kit(&table)).transpose()?;
+        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, kit, path: None })
     }
 
     /// A preset of how `device` is set now.
@@ -78,7 +95,7 @@ impl Preset {
             })
             .collect();
         let samples = device.samples.iter().map(|s| s.as_ref().and_then(|m| m.path.clone())).collect();
-        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, path: None }
+        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, kit: device.kit.clone(), path: None }
     }
 
     /// The file, its parameters in the device's order.
@@ -110,6 +127,9 @@ impl Preset {
                 out.push_str(" },\n");
             }
             out.push_str("]\n");
+        }
+        if let Some(kit) = &self.kit {
+            write_kit(kit, &mut out);
         }
         if let Some(cycle) = &self.cycle {
             out.push_str(&format!("\n[cycle]\nlength = {}\npoints = [\n", number(cycle.length)));
@@ -154,6 +174,10 @@ impl Preset {
                 media
             });
         }
+        // A drum machine takes the preset's kit, or the one it starts with.
+        if device.kit.is_some() {
+            device.kit = self.kit.clone().or_else(|| Device::create(&device.name, device.id).and_then(|d| d.kit));
+        }
         // A device playing a pattern takes the preset's, or its own to start with.
         if device.pattern.is_some() {
             device.pattern = self.pattern.or_else(|| Device::create(&device.name, device.id).and_then(|d| d.pattern));
@@ -169,6 +193,100 @@ impl Preset {
 /// A number as TOML writes it, rounded to a ten-thousandth so the files stay readable.
 fn number(x: f64) -> String {
     toml::Value::Float((x * 1e4).round() / 1e4).to_string()
+}
+
+/// A value as TOML writes it: a choice by its label, a number rounded to a ten-thousandth.
+fn param_value(p: &crate::model::Param) -> String {
+    let v = p.denormalize(p.value);
+    match p.labels.get(v.round().max(0.0) as usize) {
+        Some(label) => toml::Value::String(label.clone()).to_string(),
+        None => number(v as f64),
+    }
+}
+
+/// Sets `params` from a table of their values by name, the ones it doesn't name to their defaults.
+fn read_params(params: &mut [crate::model::Param], table: Option<&toml::Table>) {
+    for p in params.iter_mut() {
+        p.value = match table.and_then(|t| t.get(&p.name)) {
+            Some(toml::Value::String(label)) => p.labels.iter().position(|l| l == label).map_or(p.default, |i| p.normalize(i as f32)),
+            Some(toml::Value::Float(v)) => p.normalize(*v as f32),
+            Some(toml::Value::Integer(v)) => p.normalize(*v as f32),
+            _ => p.default,
+        };
+    }
+}
+
+fn key(name: &str) -> String {
+    let bare = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if bare { name.to_string() } else { toml::Value::String(name.to_string()).to_string() }
+}
+
+fn write_kit(kit: &Kit, out: &mut String) {
+    let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
+    for pad in &kit.pads {
+        out.push_str(&format!("\n[[pads]]\nname = {}\nnote = {}\nsource = {}\nchoke = {}\n", quote(&pad.name), quote(&note_name(pad.note)), quote(pad.source.key()), pad.choke));
+        if pad.source != Source::Sample || pad.sample != dm::template(Source::Sample).iter().map(|p| p.default).collect::<Vec<_>>() {
+            out.push_str("[pads.sound]\n");
+            for p in pad.params(pad.source) {
+                out.push_str(&format!("{} = {}\n", key(&p.name), param_value(&p)));
+            }
+        }
+    }
+    for pattern in &kit.patterns {
+        out.push_str(&format!("\n[[patterns]]\nnote = {}\nlength = {}\n", quote(&note_name(pattern.note)), pattern.length));
+        let rows: Vec<usize> = (0..dm::PADS).filter(|pad| pattern.steps[*pad][..pattern.length].iter().any(|l| *l > 0)).collect();
+        if !rows.is_empty() {
+            out.push_str("[patterns.steps]\n");
+            for pad in rows {
+                out.push_str(&format!("{} = {}\n", pad + 1, quote(&pattern.line(pad))));
+            }
+        }
+    }
+}
+
+/// A kit from a preset: the pads and patterns it gives, in order, over the starter kit's; a
+/// preset giving patterns gives all of them, the rest empty.
+fn read_kit(table: &toml::Table) -> Result<Kit, String> {
+    let mut kit = Kit::starter();
+    let note = |t: &toml::Table| -> Result<u8, String> {
+        match t.get("note") {
+            Some(toml::Value::String(name)) => parse_note(name).ok_or_else(|| format!("{name} is not a note")),
+            Some(toml::Value::Integer(n)) => u8::try_from(*n).ok().filter(|n| *n < 128).ok_or_else(|| "a note is 0 to 127".to_string()),
+            _ => Err("a pad and a pattern need a note".into()),
+        }
+    };
+    let tables = |key: &str| table.get(key).and_then(|v| v.as_array()).map_or(Vec::new(), |a| a.iter().filter_map(|v| v.as_table()).collect::<Vec<_>>());
+    for (slot, t) in kit.pads.iter_mut().zip(tables("pads")) {
+        let source = match t.get("source").and_then(|v| v.as_str()) {
+            Some(key) => Source::from_key(key).ok_or_else(|| format!("a pad plays synth, kick or sample, not {key}"))?,
+            None => Source::Synth,
+        };
+        let mut pad = dm::Pad::new(t.get("name").and_then(|v| v.as_str()).unwrap_or("Pad"), note(t)?, source);
+        pad.choke = t.get("choke").and_then(|v| v.as_integer()).unwrap_or(0).clamp(0, 4) as u8;
+        let mut params = dm::template(source);
+        read_params(&mut params, t.get("sound").and_then(|v| v.as_table()));
+        pad.set_params(source, &params);
+        *slot = pad;
+    }
+    let patterns = tables("patterns");
+    if !patterns.is_empty() {
+        for (i, slot) in kit.patterns.iter_mut().enumerate() {
+            *slot = dm::DrumPattern::new(24 + i as u8);
+        }
+        for (slot, t) in kit.patterns.iter_mut().zip(patterns) {
+            slot.note = note(t)?;
+            if let Some(length) = t.get("length").and_then(|v| v.as_integer()) {
+                slot.set_length(length.max(1) as usize);
+            }
+            for (pad, line) in t.get("steps").and_then(|v| v.as_table()).into_iter().flatten() {
+                let pad: usize = pad.parse().map_err(|_| format!("steps are by pad number, not {pad}"))?;
+                if (1..=dm::PADS).contains(&pad) {
+                    slot.set_line(pad - 1, line.as_str().unwrap_or_default());
+                }
+            }
+        }
+    }
+    Ok(kit)
 }
 
 fn read_pattern(table: &toml::Table) -> Result<Pattern, String> {
@@ -368,6 +486,34 @@ mod tests {
         Preset::parse("name = \"Plain\"\ndevice = \"Acid Synth\"\n").unwrap().apply(&mut fresh);
         assert_eq!(fresh.pattern, Some(Pattern::starter()), "without one it starts from the starter line");
         assert!(Preset::parse("name = \"X\"\ndevice = \"Acid Synth\"\n[pattern]\nsteps = [{ note = \"H2\" }]\n").is_err());
+    }
+
+    #[test]
+    fn a_drum_machines_kit_goes_with_its_preset() {
+        let mut device = Device::create("Drum Machine", Uid(1)).unwrap();
+        let kit = device.kit.as_mut().unwrap();
+        kit.pads[1].name = "Rimshot".into();
+        kit.pads[1].note = 75;
+        kit.pads[1].choke = 2;
+        let mut params = kit.pads[1].params(Source::Synth);
+        params[crate::model::drum::PITCH].value = params[crate::model::drum::PITCH].normalize(500.0);
+        kit.pads[1].set_params(Source::Synth, &params);
+        kit.patterns[2].set_line(1, "x.X.o...");
+        kit.patterns[2].set_length(8);
+        let text = Preset::capture(&device, "Kit").to_toml();
+        assert!(text.contains("[[pads]]") && text.contains("[patterns.steps]") && text.contains("2 = \"x.X.o...\""), "{text}");
+        let mut fresh = Device::create("Drum Machine", Uid(2)).unwrap();
+        Preset::parse(&text).unwrap().apply(&mut fresh);
+        let (a, b) = (device.kit.as_ref().unwrap(), fresh.kit.as_ref().unwrap());
+        for (x, y) in a.pads.iter().zip(&b.pads) {
+            assert_eq!((&x.name, x.note, x.source, x.choke), (&y.name, y.note, y.source, y.choke));
+            for (p, q) in x.params(x.source).iter().zip(y.params(y.source)) {
+                assert_eq!(p.format(p.value), q.format(q.value), "{} {}", x.name, p.name);
+            }
+        }
+        assert_eq!(a.patterns.iter().map(|p| (p.note, p.length, p.line(1))).collect::<Vec<_>>(), b.patterns.iter().map(|p| (p.note, p.length, p.line(1))).collect::<Vec<_>>());
+        Preset::parse("name = \"Plain\"\ndevice = \"Drum Machine\"\n").unwrap().apply(&mut fresh);
+        assert_eq!(fresh.kit, Some(Kit::starter()), "without one it is the starter kit");
     }
 
     #[test]

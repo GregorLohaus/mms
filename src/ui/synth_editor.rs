@@ -292,7 +292,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "Acid Synth" | "Ducker" | "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" | "Time")
+    device.plugin.is_none() && matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" | "Time")
 }
 
 fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
@@ -416,6 +416,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
                     "Drum Synth" => super::drum_editor::body(ui, track, device, session),
                     "Acid Synth" => super::acid_editor::body(ui, track, device, session),
+                    "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media),
                     "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
                     "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name, tempo),
                     _ => polysynth_body(ui, track, device, session, media),

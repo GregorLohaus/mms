@@ -82,6 +82,7 @@ track-process <track> own|shared | plugin-process <device> own|shared (every ins
 editor <device> open|close
 params <device> [filter]
 pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
+kit <device> [list] | pad <1-16> name <text> | note <C1|36> | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern <1-8> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear   (the Drum Machine's pads and patterns)
 preset <device> [list] | load <name> | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder)
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
@@ -1948,6 +1949,107 @@ impl App {
                 let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
                 device.pattern = Some(pattern);
                 self.session.action_label = Some("Edit Pattern".into());
+                ok("")
+            }
+            "kit" => {
+                use crate::model::drum_machine::{self as dm, Source};
+                use crate::model::pattern::{note_name, parse_note};
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let mut kit = d.kit.clone().ok_or("this device has no kit")?;
+                let number = |i: usize, most: usize, what: &str| -> Result<usize, String> {
+                    let n: usize = arg(args, i, what)?;
+                    if (1..=most).contains(&n) { Ok(n - 1) } else { Err(format!("{what}s count from 1 to {most}")) }
+                };
+                let note = |i: usize| -> Result<u8, String> { args.get(i).and_then(|n| parse_note(n)).ok_or_else(|| "expected a note: C1 or 36".to_string()) };
+                let rest = |i: usize| -> Result<String, String> { (args.len() > i).then(|| args[i..].join(" ")).ok_or_else(|| "missing value".to_string()) };
+                let mut label = "Edit Kit";
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let mut out = String::new();
+                        for (i, p) in kit.pads.iter().enumerate() {
+                            let _ = writeln!(out, "pad {} {} {} {} choke={}", i + 1, note_name(p.note), p.source.key(), p.name, p.choke);
+                        }
+                        for (i, p) in kit.patterns.iter().enumerate() {
+                            let rows = (0..dm::PADS).filter(|pad| p.steps[*pad][..p.length].iter().any(|l| *l > 0)).count();
+                            let _ = writeln!(out, "pattern {} {} length={} rows={rows}", i + 1, note_name(p.note), p.length);
+                        }
+                        return Ok(ok(out.trim_end().to_string()));
+                    }
+                    Some("pad") => {
+                        let pad = number(3, dm::PADS, "pad")?;
+                        let p = &mut kit.pads[pad];
+                        match args.get(4).map(String::as_str) {
+                            Some("name") => p.name = rest(5)?,
+                            Some("note") => p.note = note(5)?,
+                            Some("source") => p.source = args.get(5).and_then(|s| Source::from_key(s)).ok_or("expected synth|kick|sample")?,
+                            Some("choke") => p.choke = arg::<u8>(args, 5, "choke group")?.min(4),
+                            Some("set") => {
+                                let name = args.get(5).ok_or("missing parameter name")?;
+                                let value: f32 = arg(args, 6, "value")?;
+                                let mut params = p.params(p.source);
+                                let param = params.iter_mut().find(|x| x.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("{} has no {name}", p.source.label()))?;
+                                param.value = param.normalize(value);
+                                p.set_params(p.source, &params);
+                            }
+                            Some("preset") => {
+                                let device = dm::source_device(p.source).ok_or("a sample pad takes a sample, not a preset")?;
+                                let wanted = rest(5)?;
+                                let preset = crate::presets::list(device, crate::model::DeviceKind::Instrument).into_iter().find(|x| x.name.eq_ignore_ascii_case(&wanted)).ok_or_else(|| format!("no {device} preset {wanted}"))?;
+                                let mut synth = crate::model::Device::create(device, crate::model::Uid(0)).ok_or("no such device")?;
+                                preset.apply(&mut synth);
+                                p.set_params(p.source, &synth.params);
+                                label = "Load Pad Sound";
+                            }
+                            Some("sample") => {
+                                let path = PathBuf::from(rest(5)?);
+                                p.source = Source::Sample;
+                                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                                let mut media = crate::model::MediaRef::default();
+                                media.set_path(path);
+                                device.samples[pad] = Some(media);
+                                label = "Load Sample";
+                            }
+                            _ => return Err("expected name|note|source|choke|set|preset|sample".into()),
+                        }
+                    }
+                    Some("pattern") => {
+                        let i = number(3, dm::PATTERNS, "pattern")?;
+                        let p = &mut kit.patterns[i];
+                        match args.get(4).map(String::as_str) {
+                            None | Some("list") => {
+                                let mut out = format!("pattern {} {} length={}", i + 1, note_name(p.note), p.length);
+                                for (pad, name) in kit.pads.iter().enumerate().map(|(n, x)| (n, &x.name)) {
+                                    let line = p.line(pad);
+                                    if line.chars().any(|c| c != '.') {
+                                        let _ = write!(out, "\n{:>2} {line} {name}", pad + 1);
+                                    }
+                                }
+                                return Ok(ok(out));
+                            }
+                            Some("note") => p.note = note(5)?,
+                            Some("length") => p.set_length(arg(args, 5, "length")?),
+                            Some("line") => {
+                                let pad = number(5, dm::PADS, "pad")?;
+                                p.steps[pad] = [0; dm::MAX_STEPS];
+                                p.set_line(pad, args.get(6).ok_or("missing steps like x...x...")?);
+                            }
+                            Some("step") => {
+                                let pad = number(5, dm::PADS, "pad")?;
+                                let step = number(6, dm::MAX_STEPS, "step")?;
+                                let level = args.get(7).and_then(|s| s.chars().next()).ok_or("expected . o x or X")?;
+                                p.steps[pad][step] = dm::level_of(level);
+                            }
+                            Some("clear") => p.steps = [[0; dm::MAX_STEPS]; dm::PADS],
+                            _ => return Err("expected list|note|length|line|step|clear".into()),
+                        }
+                        label = "Edit Pattern";
+                    }
+                    Some(other) => return Err(format!("unknown kit action {other}")),
+                }
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                device.kit = Some(kit);
+                self.session.action_label = Some(label.into());
                 ok("")
             }
             "preset" => {

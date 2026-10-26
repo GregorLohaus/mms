@@ -130,6 +130,27 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                 }))
         }))
         .children(d.cycle.iter().map(|c| Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))))
+        .children(d.kit.iter().map(|kit| {
+            let values = |v: &[f32]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ");
+            Element::new("kit")
+                .children(kit.pads.iter().map(|p| {
+                    Element::new("pad")
+                        .attr("name", &p.name)
+                        .attr("note", p.note)
+                        .attr("source", p.source.key())
+                        .attr("choke", p.choke)
+                        .attr("synth", values(&p.synth))
+                        .attr("kick", values(&p.kick))
+                        .attr("sample", values(&p.sample))
+                }))
+                .children(kit.patterns.iter().map(|p| {
+                    Element::new("drumPattern").attr("note", p.note).attr("length", p.length).children(
+                        p.steps.iter().enumerate().filter(|(_, row)| row.iter().any(|l| *l > 0)).map(|(pad, row)| {
+                            Element::new("row").attr("pad", pad).attr("steps", row.iter().map(|l| crate::model::drum_machine::LINE[*l as usize % 4]).collect::<String>())
+                        }),
+                    )
+                }))
+        }))
         .children(d.pattern.iter().map(|p| {
             Element::new("pattern").attr("length", p.length).children(
                 p.steps.iter().map(|s| Element::new("step").attr("note", s.note).attr("play", s.play.key()).attr("accent", s.accent).attr("slide", s.slide)),
@@ -213,6 +234,35 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             cycle.length = c.parse::<f64>("length")?.max(1e-3);
             cycle.points = c.all("point").map(read_point).collect::<Result<_, _>>()?;
             crate::model::sort_points(&mut cycle.points);
+        }
+        if let (Some(kit), Some(k)) = (device.kit.as_mut(), d.find("kit")) {
+            use crate::model::drum_machine::{self as dm, Source};
+            let values = |el: &Element, key: &str, into: &mut Vec<f32>| {
+                for (slot, v) in into.iter_mut().zip(el.get(key).unwrap_or_default().split_whitespace()) {
+                    if let Ok(v) = v.parse::<f32>() {
+                        *slot = v.clamp(0.0, 1.0);
+                    }
+                }
+            };
+            for (pad, el) in kit.pads.iter_mut().zip(k.all("pad")) {
+                pad.name = el.get("name").unwrap_or_default().to_string();
+                pad.note = el.parse::<u8>("note")?.min(127);
+                pad.source = el.get("source").and_then(Source::from_key).ok_or("a pad plays synth, kick or sample")?;
+                pad.choke = el.parse_or("choke", 0u8)?.min(4);
+                values(el, "synth", &mut pad.synth);
+                values(el, "kick", &mut pad.kick);
+                values(el, "sample", &mut pad.sample);
+            }
+            for (pattern, el) in kit.patterns.iter_mut().zip(k.all("drumPattern")) {
+                *pattern = dm::DrumPattern::new(el.parse::<u8>("note")?.min(127));
+                pattern.set_length(el.parse("length")?);
+                for row in el.all("row") {
+                    let pad: usize = row.parse("pad")?;
+                    if pad < dm::PADS {
+                        pattern.set_line(pad, row.get("steps").unwrap_or_default());
+                    }
+                }
+            }
         }
         if let (Some(pattern), Some(p)) = (device.pattern.as_mut(), d.find("pattern")) {
             pattern.clear();
@@ -1179,6 +1229,18 @@ mod tests {
         pattern.steps[3] = crate::model::Step { play: crate::model::pattern::Play::Tie, ..pattern.steps[3] };
         pattern.set_length(12);
         project.tracks[2].devices.push(acid);
+        // A kit changed from the one it starts with: a pad's sound and place, and a pattern.
+        let mut drums = Device::create("Drum Machine", project.new_id()).unwrap();
+        let kit = drums.kit.as_mut().unwrap();
+        kit.pads[2].name = "Big Snare".into();
+        kit.pads[2].note = 52;
+        kit.pads[2].choke = 3;
+        kit.pads[2].synth[crate::model::drum::PITCH] = 0.123;
+        kit.pads[5].source = crate::model::drum_machine::Source::Sample;
+        kit.patterns[3].set_line(7, "X.o.x...........xX");
+        kit.patterns[3].set_length(18);
+        kit.patterns[3].note = 30;
+        project.tracks[2].devices.push(drums);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

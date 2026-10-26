@@ -215,7 +215,8 @@ impl DrumPattern {
     }
 }
 
-const LINE: [char; 4] = ['.', 'o', 'x', 'X'];
+/// How a pattern's levels are written, off to accent.
+pub const LINE: [char; 4] = ['.', 'o', 'x', 'X'];
 
 pub fn level_of(c: char) -> u8 {
     LINE.iter().position(|l| *l == c).unwrap_or(0) as u8

@@ -1,0 +1,27 @@
+name = "Pluck"
+device = "Polysynth"
+
+# A short burst of filter on saw and square, gone in half a second.
+[params]
+Volume = 4.0
+Cutoff = 1200.0
+Resonance = 20.0
+Attack = 1.0
+Decay = 450.0
+Sustain = 0.0
+Release = 300.0
+Filter = "Low-pass"
+"Filter Env" = 60.0
+"Filter Attack" = 0.0
+"Filter Decay" = 250.0
+"Filter Sustain" = 0.0
+"Filter Release" = 250.0
+"Key Track" = 60.0
+Velocity = 70.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Saw"
+"Osc1 Level" = 70.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Square"
+"Osc2 Fine" = 5.0
+"Osc2 Level" = 45.0

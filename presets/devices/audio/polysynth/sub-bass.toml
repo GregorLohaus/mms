@@ -1,0 +1,21 @@
+name = "Sub Bass"
+device = "Polysynth"
+
+# A clean sine with a touch of square for the harmonics small speakers need.
+[params]
+Volume = -2.0
+Cutoff = 600.0
+Resonance = 0.0
+Attack = 2.0
+Decay = 300.0
+Sustain = 90.0
+Release = 120.0
+Filter = "Low-pass"
+"Key Track" = 30.0
+Velocity = 30.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Sine"
+"Osc1 Level" = 90.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Square"
+"Osc2 Level" = 15.0

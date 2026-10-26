@@ -1,0 +1,23 @@
+name = "Techno"
+device = "Kick Synth"
+
+# A deep drop with a noisy top, driven: it cuts through a dense mix.
+[params]
+"Click Type" = "Noise"
+"Click Level" = 50.0
+"Click Decay" = 8.0
+"Click Tone" = 3500.0
+"Sub Level" = 90.0
+Pitch = 50.0
+Sweep = 36.0
+"Sweep Time" = 35.0
+"Sweep Curve" = 40.0
+Attack = 0.5
+Hold = 40.0
+Decay = 350.0
+Curve = 40.0
+"Drive Mode" = "Soft"
+Drive = 40.0
+Tone = 12000.0
+Velocity = 60.0
+Output = -3.0

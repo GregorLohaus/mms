@@ -232,7 +232,7 @@ The catalog describes fields that can be created and set, not a guarantee that e
 
 ### Drum Synth
 
-The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap.
+The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap. The Polysynth has Warm Pad, Saw Lead, Supersaw, Sub Bass, Acid Bass, Pluck, Keys and Brass Stab; the Kick Synth has 808 Boom, Techno, House, Tight, Hardstyle, Deep Sub and Lo-Fi.
 
 ### Presets
 

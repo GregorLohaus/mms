@@ -1,0 +1,21 @@
+name = "Deep Sub"
+device = "Kick Synth"
+
+# Almost all sub, barely bending: felt more than heard.
+[params]
+"Click Type" = "Impulse"
+"Click Level" = 0.0
+"Sub Level" = 100.0
+Pitch = 40.0
+Sweep = 8.0
+"Sweep Time" = 80.0
+"Sweep Curve" = 20.0
+Attack = 1.0
+Hold = 250.0
+Decay = 900.0
+Curve = 0.0
+"Drive Mode" = "Soft"
+Drive = 0.0
+Tone = 2000.0
+Velocity = 50.0
+Output = 0.0

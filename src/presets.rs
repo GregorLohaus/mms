@@ -310,6 +310,57 @@ mod tests {
     }
 
     #[test]
+    fn every_built_in_instrument_preset_sounds_without_clipping() {
+        use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
+        let rate = 48000.0;
+        let presets: Vec<Preset> = BUILT_IN.iter().filter_map(|t| Preset::parse(t).ok()).collect();
+        for device in ["Polysynth", "Kick Synth", "Drum Synth"] {
+            assert!(presets.iter().filter(|p| p.device == device).count() >= 5, "{device} has its presets");
+        }
+        let mut heard = std::collections::HashMap::new();
+        for preset in presets.iter().filter(|p| Device::create(&p.device, Uid(1)).is_some_and(|d| d.kind == DeviceKind::Instrument)) {
+            let mut device = Device::create(&preset.device, Uid(1)).unwrap();
+            preset.apply(&mut device);
+            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let chords: &[&[u8]] = match preset.device.as_str() {
+                "Polysynth" => &[&[48], &[60, 64, 67]],
+                "Kick Synth" => &[&[36]],
+                _ => &[&[60]],
+            };
+            for chord in chords {
+                let Some(Processor::Instrument(mut synth)) = create(&preset.device, rate) else { panic!("{} is not an instrument", preset.device) };
+                for pitch in *chord {
+                    synth.note_on(NoteOn::held(*pitch, 1.0), &params);
+                }
+                let mut peak = 0.0f32;
+                let mut out = Vec::new();
+                for frame in 0..(1.5 * rate / SLICE as f32) as u64 {
+                    let beat = frame as f64 * SLICE as f64 / rate as f64 * 2.0;
+                    let ctx = Context { sample_rate: rate, beat, position: beat, beats_per_sample: 2.0 / rate as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+                    let mut block = Block::default();
+                    synth.render(&ctx, &params, &[], &mut block);
+                    assert!(block.l.iter().chain(&block.r).all(|v| v.is_finite()), "{} {chord:?} goes wrong", preset.name);
+                    peak = block.l.iter().chain(&block.r).fold(peak, |m, v| m.max(v.abs()));
+                    out.extend_from_slice(&block.l);
+                }
+                assert!(peak > 0.1 && peak <= 1.0, "{} ({}) {chord:?} peaks at {peak}", preset.name, preset.device);
+                heard.insert((preset.name.clone(), chord.len()), out);
+            }
+        }
+        // Each sounds like its name over time: the level in a stretch of a single note.
+        let level = |name: &str, from: f32, to: f32| {
+            let out = &heard[&(name.to_string(), 1)];
+            let part = &out[(from * rate) as usize..(to * rate) as usize];
+            (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt()
+        };
+        assert!(level("Pluck", 1.2, 1.5) < level("Pluck", 0.0, 0.1) * 0.05, "a pluck dies away");
+        assert!(level("Warm Pad", 0.0, 0.05) < level("Warm Pad", 0.8, 1.0) * 0.5, "a pad swells in");
+        assert!(level("Keys", 1.0, 1.5) < level("Keys", 0.0, 0.2), "keys fade while held");
+        assert!(level("808 Boom", 0.8, 1.0) > 0.05, "an 808 rings on");
+        assert!(level("Tight", 0.4, 0.6) < 1e-3, "a tight kick is gone");
+    }
+
+    #[test]
     fn every_built_in_device_names_its_parameters_once() {
         for kind in [DeviceKind::Instrument, DeviceKind::NoteFx, DeviceKind::AudioFx, DeviceKind::VideoFx] {
             for name in Device::catalog(kind) {

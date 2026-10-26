@@ -1,0 +1,28 @@
+name = "Saw Lead"
+device = "Polysynth"
+
+# A bright saw over a square, gliding between held notes.
+[params]
+Volume = -1.0
+Cutoff = 3500.0
+Resonance = 25.0
+Attack = 5.0
+Decay = 300.0
+Sustain = 80.0
+Release = 200.0
+Filter = "Low-pass"
+"Filter Env" = 30.0
+"Filter Decay" = 400.0
+"Filter Sustain" = 40.0
+"Key Track" = 60.0
+Velocity = 50.0
+Glide = 60.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Saw"
+"Osc1 Level" = 80.0
+"Osc1 Unison" = 2.0
+"Osc1 Detune" = 10.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Square"
+"Osc2 Fine" = -6.0
+"Osc2 Level" = 40.0

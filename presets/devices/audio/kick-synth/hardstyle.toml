@@ -1,0 +1,24 @@
+name = "Hardstyle"
+device = "Kick Synth"
+
+# A shaped, hard-clipped body with a zap on top. Loud.
+[params]
+"Click Type" = "Zap"
+"Click Level" = 50.0
+"Click Decay" = 12.0
+"Click Tone" = 3000.0
+"Sub Level" = 90.0
+Pitch = 52.0
+Sweep = 36.0
+"Sweep Time" = 50.0
+"Sweep Curve" = 60.0
+Shape = 60.0
+Attack = 0.5
+Hold = 120.0
+Decay = 450.0
+Curve = 20.0
+"Drive Mode" = "Hard"
+Drive = 60.0
+Tone = 9000.0
+Velocity = 40.0
+Output = 4.0

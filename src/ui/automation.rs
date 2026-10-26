@@ -52,16 +52,27 @@ fn hit(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], pos: Pos2) -> O
         .map(|(i, _)| i)
 }
 
-/// Where a Bezier segment's handle sits: `which` 0 hangs off the previous point, 1 off this one.
-fn handle_pos(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], index: usize, which: usize) -> Pos2 {
+/// Where a Bezier segment's handle sits, as (beat, value): `which` 0 hangs off the previous point,
+/// 1 off this one.
+fn handle_at(points: &[AutomationPoint], index: usize, which: usize) -> (f64, f32) {
     let (a, b) = (points[index - 1], points[index]);
     let [t, dv] = b.handles[which];
     let anchor = if which == 0 { a.value } else { b.value };
-    pos2(axis.x(a.beat + t as f64 * (b.beat - a.beat)), area.y((anchor + dv).clamp(0.0, 1.0)))
+    (a.beat + t as f64 * (b.beat - a.beat), (anchor + dv).clamp(0.0, 1.0))
+}
+
+fn handle_pos(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], index: usize, which: usize) -> Pos2 {
+    let (beat, value) = handle_at(points, index, which);
+    pos2(axis.x(beat), area.y(value))
 }
 
 fn bezier_segments(points: &[AutomationPoint]) -> impl Iterator<Item = usize> + '_ {
     (1..points.len()).filter(|i| points[*i].shape == AutomationShape::Bezier)
+}
+
+/// Every Bezier handle of a lane's points, as (beat, value).
+pub fn handles(points: &[AutomationPoint]) -> impl Iterator<Item = (f64, f32)> + '_ {
+    bezier_segments(points).flat_map(move |i| [handle_at(points, i, 0), handle_at(points, i, 1)])
 }
 
 fn hit_handle(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], pos: Pos2) -> Option<(usize, usize)> {

@@ -11,6 +11,7 @@ use super::time_tools::{self, TimeOp};
 use crate::keymap::{self, Action};
 use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
+use crate::model::note_ops::LayerResult;
 use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid, fresh_note_id};
 use crate::session::{Focus, Session, TimeSelection};
 
@@ -905,10 +906,12 @@ impl ClipEditor {
         {
             session.action_label = Some(done);
         }
+        // What the layers make of the notes, only where the editor shows song time: a looped clip's
+        // repeats are not drawn here.
+        let mut results: Vec<(LayerResult, Color32)> = Vec::new();
         if session.show_layers {
             for (track, _) in &layered {
                 let Some(t) = project.track(*track) else { continue };
-                // Only where the editor shows song time: a looped clip's repeats are not drawn here.
                 let mut shown: Vec<(f64, f64)> = Vec::new();
                 for (slot, id) in ids.iter().enumerate() {
                     let Some(clip) = project.clip(*id).filter(|_| sources[slot].track == *track) else { continue };
@@ -918,13 +921,17 @@ impl ClipEditor {
                         shown.push((clip.start, clip.end()));
                     }
                 }
-                let results: Vec<(Note, Color32)> = crate::model::note_ops::layer_results(t)
-                    .into_iter()
-                    .filter(|(n, _)| shown.iter().any(|(a, b)| n.start >= *a - 1e-9 && n.start < *b))
-                    .map(|(n, k)| (n, note_layers::color(t.note_layers[k].kind)))
-                    .collect();
-                note_layers::paint_results(&painter, grid, &self.roll, &results);
+                results.extend(
+                    crate::model::note_ops::layer_results(t)
+                        .into_iter()
+                        .filter(|r| shown.iter().any(|(a, b)| r.note.start >= *a - 1e-9 && r.note.start < *b))
+                        .map(|r| {
+                            let color = note_layers::color(t.note_layers[r.layer].kind);
+                            (r, color)
+                        }),
+                );
             }
+            note_layers::paint_results(&painter, grid, &self.roll, &results, session.show_expression.then_some(session.expression));
         }
         if session.selection.time_tracks.contains(&target) {
             time_tools::paint_band(&painter, grid, &self.roll.axis, session.selection.time, 0.0);
@@ -967,9 +974,9 @@ impl ClipEditor {
         self.roll.keyboard(ui, keys, grid, scale);
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
         match session.note_lane {
-            NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of),
+            NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of, &results),
             NoteLane::Pan => {
-                if let Some(done) = self.roll.pan_lane(ui, velocity, &mut combined, &color_of) {
+                if let Some(done) = self.roll.pan_lane(ui, velocity, &mut combined, &color_of, &results) {
                     session.action_label = Some(done.into());
                 }
             }

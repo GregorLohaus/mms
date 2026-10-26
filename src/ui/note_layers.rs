@@ -3,8 +3,8 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Strok
 use super::axis::TimeAxis;
 use super::theme;
 use crate::keymap::{self, Action};
-use crate::model::Note;
-use crate::model::note_ops::LayerKind;
+use crate::model::{ExpressionKind, Note};
+use crate::model::note_ops::{LayerKind, LayerResult};
 use crate::model::{Track, Uid};
 use crate::session::Session;
 
@@ -292,19 +292,38 @@ fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session:
     None
 }
 
-/// Paints what a track's layers make of its notes: the notes they move, lengthen, add or slide,
-/// faintly, as they will play once every layer has had its turn.
-pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_roll::PianoRoll, notes: &[(Note, Color32)]) {
-    for (note, color) in notes {
+/// Paints what a track's layers make of its notes, faintly, as they will play once every layer has
+/// had its turn: the notes they move, lengthen, add or slide where they play; the ones they only
+/// vary outlined, with the varied curve of `expression` when one is shown.
+pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_roll::PianoRoll, results: &[(LayerResult, Color32)], expression: Option<ExpressionKind>) {
+    for (result, color) in results {
+        let note = &result.note;
         let r = roll.note_rect(grid, note);
         if !r.intersects(grid) {
             continue;
         }
-        painter.rect_filled(r, 0.0, color.gamma_multiply(0.45));
-        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
-        if !note.slide.is_empty() {
-            let line = roll.curve_line(grid, note, crate::model::ExpressionKind::Pitch);
-            painter.add(egui::Shape::dashed_line(&line, Stroke::new(1.5_f32, *color), 4.0, 3.0));
+        if result.moved {
+            painter.rect_filled(r, 0.0, color.gamma_multiply(0.45));
         }
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
+        let kinds = [ExpressionKind::Pitch].into_iter().chain(expression.filter(|k| *k != ExpressionKind::Pitch));
+        for kind in kinds {
+            if !note.curve(kind).is_empty() && (kind != ExpressionKind::Pitch || result.moved) {
+                let line = roll.curve_line(grid, note, kind);
+                painter.add(egui::Shape::dashed_line(&line, Stroke::new(1.5_f32, *color), 4.0, 3.0));
+            }
+        }
+    }
+}
+
+/// Paints, in a note lane, the values layers play: a ring at each result's `value`, where `y`
+/// puts it, over the note's own bar.
+pub fn paint_lane_results(painter: &egui::Painter, rect: Rect, axis: &TimeAxis, results: &[(LayerResult, Color32)], y: &dyn Fn(&Note) -> f32) {
+    for (result, color) in results {
+        let x = axis.x(result.note.start) + 1.5;
+        if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
+            continue;
+        }
+        painter.circle(pos2(x, y(&result.note)), 3.5, theme::panel_dark(), Stroke::new(1.5_f32, *color));
     }
 }

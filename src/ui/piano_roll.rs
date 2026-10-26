@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use super::axis::TimeAxis;
 use super::theme;
-use crate::model::note_ops::LayerKind;
+use crate::model::note_ops::{LayerKind, LayerResult};
 use crate::model::{ExpressionKind, MidiData, Note, fresh_note_id};
 use crate::session::Tool;
 use crate::session::{Focus, Session};
@@ -599,7 +599,10 @@ impl PianoRoll {
         painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
     }
 
-    pub(super) fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32) {
+    /// The lane of each note's velocity, a bar up from the foot at its start, set by clicking or
+    /// dragging across the starts (only the selected notes' when some are), with the velocities
+    /// layers play as rings.
+    pub(super) fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) {
         let response = ui.interact(rect, ui.id().with("velocity"), Sense::click_and_drag());
         if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
@@ -628,11 +631,13 @@ impl PianoRoll {
             painter.line_segment([pos2(x + 1.5, rect.bottom()), pos2(x + 1.5, top)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
             painter.circle_filled(pos2(x + 1.5, top), 3.0, c);
         }
+        super::note_layers::paint_lane_results(&painter, rect, &self.axis, results, &|n| rect.bottom() - 3.0 - n.velocity * (rect.height() - 6.0));
     }
 
     /// The lane of each note's pan, a bar up or down from the middle at its start, set by clicking
-    /// or dragging across the starts (only the selected notes' when some are).
-    pub(super) fn pan_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32) -> Option<&'static str> {
+    /// or dragging across the starts (only the selected notes' when some are), with the pans layers
+    /// play as rings.
+    pub(super) fn pan_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) -> Option<&'static str> {
         let response = ui.interact(rect, ui.id().with("pan"), Sense::click_and_drag());
         let mid = rect.center().y;
         let reach = rect.height() / 2.0 - 3.0;
@@ -665,6 +670,7 @@ impl PianoRoll {
             painter.line_segment([pos2(x + 1.5, mid), pos2(x + 1.5, tip)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
             painter.circle_filled(pos2(x + 1.5, tip), 3.0, c);
         }
+        super::note_layers::paint_lane_results(&painter, rect, &self.axis, results, &|n| mid - n.pan * reach);
         if let Some(pos) = response.hover_pos()
             && let Some(n) = notes.iter().find(|n| (self.axis.x(n.start) - pos.x).abs() <= 4.0)
         {
@@ -732,7 +738,13 @@ impl PianoRoll {
         }
         let points = curve.iter().map(|p| self.curve_pos(grid, note, kind, p.beat as f32, p.value).distance(pos)).fold(f32::MAX, f32::min);
         let line = self.curve_line(grid, note, kind).windows(2).map(|w| distance_to_segment(pos, w[0], w[1])).fold(f32::MAX, f32::min);
-        points.min(line + 2.0)
+        // The Bezier handles of the curve being edited are part of it, wherever they are pulled to.
+        let handles = if self.curve_note == Some(note.id) {
+            super::automation::handles(curve).map(|(at, value)| self.curve_pos(grid, note, kind, at as f32, value).distance(pos)).fold(f32::MAX, f32::min)
+        } else {
+            f32::MAX
+        };
+        points.min(line + 2.0).min(handles)
     }
 
     /// The chosen expression's curve over every note, the one nearest the pointer edited as
@@ -745,9 +757,10 @@ impl PianoRoll {
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| grid.contains(*p));
         if !editable {
             self.curve_note = None;
-        } else if !ui.input(|i| i.pointer.any_down()) && !egui::Popup::is_any_open(ui.ctx()) {
-            // A point's menu keeps its note's curve while the pointer goes over to it.
-            self.curve_note = pointer
+        } else if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) && !egui::Popup::is_any_open(ui.ctx()) {
+            // A point's menu keeps its note's curve while the pointer goes over to it, and a drag
+            // keeps it until the lane has seen the button let go, wherever that is.
+            let nearest = pointer
                 .and_then(|p| {
                     (0..notes.len())
                         .filter(|&i| {
@@ -759,6 +772,12 @@ impl PianoRoll {
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                 })
                 .map(|(i, _)| notes[i].id);
+            // Otherwise the curve being edited stays while the pointer is over its lane, so its
+            // handles can be reached wherever they are pulled to.
+            let staying = self.curve_note.filter(|id| {
+                notes.iter().find(|n| n.id == *id).is_some_and(|n| pointer.is_some_and(|p| self.curve_area(grid, n, kind).0.expand(HANDLE_R).contains(p)))
+            });
+            self.curve_note = nearest.or(staying);
         }
         let active = self.curve_note.and_then(|id| notes.iter().position(|n| n.id == id));
 
@@ -932,5 +951,46 @@ impl PianoRoll {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AutomationPoint, AutomationShape};
+
+    /// One frame of the curves over `notes` with the pointer at `at`; says whose curve is edited.
+    fn hover(ctx: &egui::Context, roll: &mut PianoRoll, notes: &mut [Note], grid: Rect, at: Pos2) -> Option<u32> {
+        let input = egui::RawInput { screen_rect: Some(grid), events: vec![egui::Event::PointerMoved(at)], ..Default::default() };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                roll.curves(ui, grid, notes, ExpressionKind::Pressure, crate::session::Snap::Off, true, &|_| Color32::WHITE);
+            });
+        });
+        roll.curve_note
+    }
+
+    #[test]
+    fn a_curve_stays_edited_on_the_way_to_a_handle_pulled_far_from_it() {
+        let ctx = egui::Context::default();
+        let grid = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut roll = PianoRoll::default();
+        let mut end = AutomationPoint::new(1.0, 0.9);
+        end.shape = AutomationShape::Bezier;
+        // The first handle pulled up to the top, just after the start, far from the line below it.
+        end.handles[0] = [0.1, 0.8];
+        let mut notes = vec![Note { id: 1, pressure: vec![AutomationPoint::new(0.0, 0.2), end], ..Note::new(120, 1.0, 4.0, 0.8) }];
+        let kind = ExpressionKind::Pressure;
+        let from = roll.curve_pos(grid, &notes[0], kind, 1.0, 0.9);
+        let to = roll.curve_pos(grid, &notes[0], kind, 0.1, 1.0);
+        let line = roll.curve_line(grid, &notes[0], kind);
+        let gap = (0..=10).map(|k| from.lerp(to, k as f32 / 10.0)).map(|p| line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f32::MAX, f32::min)).fold(0.0, f32::max);
+        assert!(gap > 15.0, "the way to the handle leaves the line: {gap}");
+        assert_eq!(hover(&ctx, &mut roll, &mut notes, grid, from), Some(1), "the end point picks the curve");
+        for k in 1..=10 {
+            let at = from.lerp(to, k as f32 / 10.0);
+            assert_eq!(hover(&ctx, &mut roll, &mut notes, grid, at), Some(1), "step {k} at {at:?} lost the curve");
+        }
+        assert_eq!(hover(&ctx, &mut roll, &mut notes, grid, pos2(700.0, 500.0)), None, "away from its lane, it lets go");
     }
 }

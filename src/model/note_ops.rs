@@ -522,29 +522,48 @@ pub fn layered(layers: &[NoteLayer], mut laid: Vec<Note>) -> Vec<Note> {
     notes
 }
 
-/// The notes a track's layers change or add, in song time, as they play after every layer, each with
-/// the index of the layer it comes from (the last one over its start, else the nearest). Notes the
-/// layers leave where they were, as long and sliding as they were, are left out.
-pub fn layer_results(track: &super::Track) -> Vec<(Note, usize)> {
+/// A note as a track's layers play it, where they changed it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerResult {
+    pub note: Note,
+    /// The layer it comes from: the last one over its start, else the nearest.
+    pub layer: usize,
+    /// Whether it plays somewhere else, or longer, higher or sliding, rather than only sounding
+    /// different (its velocity, pan, pressure or timbre).
+    pub moved: bool,
+}
+
+/// The notes a track's layers change or add, in song time, as they play after every layer. Notes
+/// the layers leave exactly as they were are left out.
+pub fn layer_results(track: &super::Track) -> Vec<LayerResult> {
     if !track.note_layers.iter().any(|l| l.enabled && l.end > l.start) {
         return Vec::new();
     }
     let laid = track.laid_notes(&|_, _| true);
     let result = layered(&track.note_layers, laid.clone());
-    let unchanged = |n: &Note| {
+    let at = |n: &Note| {
         let from = laid.partition_point(|o| o.start < n.start - 1e-6);
-        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).any(|o| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6 && o.slide == n.slide)
+        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).cloned().collect::<Vec<_>>()
     };
+    let placed = |o: &Note, n: &Note| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6 && o.slide == n.slide;
+    let sounds = |o: &Note, n: &Note| placed(o, n) && o.velocity == n.velocity && o.pan == n.pan && o.pressure == n.pressure && o.timbre == n.timbre;
     let source = |n: &Note| {
         let on = |l: &NoteLayer| l.enabled && l.end > l.start;
         let inside = track.note_layers.iter().rposition(|l| on(l) && n.start >= l.start - 1e-9 && n.start < l.end - 1e-9);
         let distance = |l: &NoteLayer| if n.start < l.start { l.start - n.start } else { n.start - l.end };
         inside.or_else(|| (0..track.note_layers.len()).filter(|k| on(&track.note_layers[*k])).min_by(|a, b| distance(&track.note_layers[*a]).total_cmp(&distance(&track.note_layers[*b])))).unwrap_or(0)
     };
-    result.into_iter().filter(|n| !unchanged(n)).map(|n| {
-        let k = source(&n);
-        (n, k)
-    }).collect()
+    result
+        .into_iter()
+        .filter_map(|n| {
+            let there = at(&n);
+            if there.iter().any(|o| sounds(o, &n)) {
+                return None;
+            }
+            let moved = !there.iter().any(|o| placed(o, &n));
+            Some(LayerResult { layer: source(&n), moved, note: n })
+        })
+        .collect()
 }
 
 /// Writes layer `index` into the notes of the track's MIDI clips (where they play inside its range)
@@ -741,6 +760,23 @@ mod tests {
         assert_eq!(shape(&out), vec![(60, 0.0, 0.5), (64, 4.1, 0.25), (67, 4.35, 0.25)]);
         let off = NoteLayer { enabled: false, ..quantize };
         assert_eq!(shape(&apply_layers(&[off], notes.clone())), shape(&notes), "a switched-off layer does nothing");
+    }
+
+    #[test]
+    fn results_show_notes_a_layer_only_varies() {
+        let mut project = super::super::Project::empty();
+        let t = project.add_track("Keys");
+        let mut clip = project.new_clip(super::super::ClipKind::Midi, 0.0, 4.0);
+        if let super::super::ClipContent::Midi(m) = &mut clip.content {
+            m.notes = notes(&[(60, 0.0, 1.0), (64, 1.0, 1.0)]);
+        }
+        let track = project.track_mut(t).unwrap();
+        track.clips.push(clip);
+        track.note_layers.push(NoteLayer::new(Uid(1), LayerKind::Humanize, 0.0, 4.0, 0.25));
+        let results = layer_results(track);
+        assert_eq!(results.len(), 2, "both notes sound different: {results:?}");
+        assert!(results.iter().all(|r| !r.moved && r.layer == 0), "humanize moves nothing");
+        assert!(results.iter().any(|r| r.note.velocity != 0.8 || !r.note.pressure.is_empty()));
     }
 
     #[test]

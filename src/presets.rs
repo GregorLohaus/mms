@@ -9,6 +9,13 @@
 //! [params]
 //! Pitch = 185.0
 //! "Noise Filter" = "High-pass"
+//!
+//! [cycle]                     # a device's drawn shape over its cycle (the Time device's map)
+//! length = 4.0
+//! points = [
+//!     { beat = 0.0, value = 0.5 },
+//!     { beat = 2.0, value = 1.0, shape = "bezier", handles = [[0.2, 0.3], [0.8, 0.0]] },
+//! ]
 //! ```
 //!
 //! Built-in presets come from `presets/` in the source; yours are kept in
@@ -18,7 +25,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{Device, DeviceKind, MediaRef};
+use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef};
 
 const BUILT_IN: &[&str] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
 
@@ -29,6 +36,7 @@ pub struct Preset {
     /// In the device's order, as the file lists them.
     params: Vec<(String, toml::Value)>,
     samples: Vec<Option<PathBuf>>,
+    cycle: Option<Cycle>,
     /// The file it was read from, for one of yours; built-in ones have none.
     pub path: Option<PathBuf>,
 }
@@ -39,7 +47,8 @@ impl Preset {
         let text = |key: &str| table.get(key).and_then(|v| v.as_str()).map(str::to_string).ok_or(format!("a preset needs a {key}"));
         let samples = table.get("samples").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| a.iter().map(|v| v.as_str().filter(|p| !p.is_empty()).map(PathBuf::from)).collect());
         let params = table.get("params").and_then(|v| v.as_table()).map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-        Ok(Self { name: text("name")?, device: text("device")?, params, samples, path: None })
+        let cycle = table.get("cycle").and_then(|v| v.as_table()).map(read_cycle).transpose()?;
+        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, path: None })
     }
 
     /// A preset of how `device` is set now.
@@ -58,7 +67,7 @@ impl Preset {
             })
             .collect();
         let samples = device.samples.iter().map(|s| s.as_ref().and_then(|m| m.path.clone())).collect();
-        Self { name: name.to_string(), device: device.name.clone(), params, samples, path: None }
+        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), path: None }
     }
 
     /// The file, its parameters in the device's order.
@@ -73,6 +82,24 @@ impl Preset {
         for (key, value) in &self.params {
             let bare = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
             out.push_str(&format!("{} = {value}\n", if bare { key.clone() } else { quote(key) }));
+        }
+        if let Some(cycle) = &self.cycle {
+            out.push_str(&format!("\n[cycle]\nlength = {}\npoints = [\n", number(cycle.length)));
+            for p in &cycle.points {
+                out.push_str(&format!("    {{ beat = {}, value = {}", number(p.beat), number(p.value as f64)));
+                if p.shape != AutomationShape::Curve {
+                    out.push_str(&format!(", shape = {}", quote(p.shape.key())));
+                }
+                if p.tension != 0.0 {
+                    out.push_str(&format!(", tension = {}", number(p.tension as f64)));
+                }
+                if p.shape == AutomationShape::Bezier {
+                    let [[t1, v1], [t2, v2]] = p.handles.map(|h| h.map(|x| number(x as f64)));
+                    out.push_str(&format!(", handles = [[{t1}, {v1}], [{t2}, {v2}]]"));
+                }
+                out.push_str(" },\n");
+            }
+            out.push_str("]\n");
         }
         out
     }
@@ -99,8 +126,43 @@ impl Preset {
                 media
             });
         }
+        // A device drawing over a cycle takes the preset's shape, or its own to start with.
+        if device.cycle.is_some() {
+            device.cycle = self.cycle.clone().or_else(|| Device::create(&device.name, device.id).and_then(|d| d.cycle));
+        }
         self.params.iter().map(|(k, _)| k).filter(|k| !device.params.iter().any(|p| p.name == **k)).cloned().collect()
     }
+}
+
+/// A number as TOML writes it, rounded to a ten-thousandth so the files stay readable.
+fn number(x: f64) -> String {
+    toml::Value::Float((x * 1e4).round() / 1e4).to_string()
+}
+
+fn read_cycle(table: &toml::Table) -> Result<Cycle, String> {
+    let float = |t: &toml::Table, key: &str| t.get(key).and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+    let length = float(table, "length").filter(|l| *l > 0.0).ok_or("a cycle needs a length in beats")?;
+    let mut points = Vec::new();
+    for point in table.get("points").and_then(|v| v.as_array()).map_or(&[][..], |a| a.as_slice()) {
+        let p = point.as_table().ok_or("each point of a cycle is a { beat, value } table")?;
+        let (Some(beat), Some(value)) = (float(p, "beat"), float(p, "value")) else { return Err("each point of a cycle needs a beat and a value".into()) };
+        let shape = match p.get("shape").and_then(|v| v.as_str()) {
+            Some(key) => AutomationShape::from_key(key).ok_or_else(|| format!("unknown shape {key}"))?,
+            None => AutomationShape::Curve,
+        };
+        let mut point = AutomationPoint { shape, tension: float(p, "tension").unwrap_or(0.0) as f32, ..AutomationPoint::new(beat, value as f32) };
+        if let Some(handles) = p.get("handles").and_then(|v| v.as_array()) {
+            for (slot, pair) in handles.iter().take(2).enumerate() {
+                let pair: Vec<f32> = pair.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64))).map(|x| x as f32).collect());
+                if let [t, v] = pair[..] {
+                    point.handles[slot] = [t, v];
+                }
+            }
+        }
+        points.push(point);
+    }
+    points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    Ok(Cycle { length, points })
 }
 
 /// The folder your presets for a device are kept in: `audio` or `video`, then the device's name in
@@ -207,6 +269,30 @@ mod tests {
         assert!((pitch.denormalize(pitch.value) - 90.0).abs() < 0.01);
         assert_eq!(fresh.params[crate::model::drum::WAVE].format(fresh.params[crate::model::drum::WAVE].value), "Triangle");
         assert!(fresh.params.iter().enumerate().filter(|(i, _)| ![crate::model::drum::PITCH, crate::model::drum::WAVE].contains(i)).all(|(_, p)| p.value == p.default));
+    }
+
+    #[test]
+    fn the_time_devices_map_goes_with_its_preset() {
+        use crate::model::time;
+        let mut device = Device::create("Time", Uid(1)).unwrap();
+        let mut bent = AutomationPoint { shape: AutomationShape::Bezier, handles: [[0.2, 0.3], [0.8, -0.1]], ..AutomationPoint::new(1.5, 0.75) };
+        bent.value = 0.8125;
+        let wavy = AutomationPoint { shape: AutomationShape::Sine, tension: 0.25, ..AutomationPoint::new(3.0, 0.25) };
+        device.cycle = Some(Cycle { length: 3.0, points: vec![AutomationPoint::new(0.0, 0.5), bent, wavy] });
+        let text = Preset::capture(&device, "Bent").to_toml();
+        assert!(text.contains("[cycle]") && text.contains("shape = \"bezier\"") && text.contains("handles = [[0.2, 0.3], [0.8, -0.1]]"), "{text}");
+        let preset = Preset::parse(&text).unwrap();
+        let mut fresh = Device::create("Time", Uid(2)).unwrap();
+        assert!(preset.apply(&mut fresh).is_empty());
+        assert_eq!(fresh.cycle, device.cycle, "the map comes back as drawn");
+        // A preset without one puts the map back to playing straight through.
+        Preset::parse("name = \"Plain\"\ndevice = \"Time\"\n").unwrap().apply(&mut fresh);
+        assert_eq!(fresh.cycle.as_ref().map(|c| (c.length, c.points.clone())), Some((4.0, time::preset("Normal", 4.0))));
+        // And a device that draws nothing is given no map.
+        let mut drum = Device::create("Drum Synth", Uid(3)).unwrap();
+        preset.apply(&mut drum);
+        assert!(drum.cycle.is_none());
+        assert!(Preset::parse("name = \"X\"\ndevice = \"Time\"\n[cycle]\nlength = 2.0\npoints = [{ beat = 0.0, value = 0.5, shape = \"wobble\" }]\n").is_err(), "an unknown shape is an error");
     }
 
     #[test]

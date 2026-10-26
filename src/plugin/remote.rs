@@ -189,6 +189,12 @@ pub fn run_host() -> i32 {
                 break;
             }
         }
+        // mms is gone. The main thread winds down on its next turn, unless a plugin holds it (an
+        // editor that never stops redrawing has kept a host alive for days), so it gets a moment,
+        // then the process ends without running anything else of the plugin's.
+        drop(tx);
+        std::thread::sleep(Duration::from_secs(2));
+        unsafe { libc::_exit(0) }
     });
     let mut hosting = Hosting { slots: HashMap::new(), clap: Default::default(), vst3: Default::default(), waker: Arc::new(|| {}), desktop: None };
     let mut out = BufWriter::new(std::io::stdout());

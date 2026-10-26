@@ -967,9 +967,29 @@ mod tests {
             let id = media.slices.cut(2.0, (0.0, 8.0)).unwrap();
             media.slices.reverse(4.0, 6.0, (0.0, 8.0));
             media.slices.set_fades(id, Some(0.25), Some(0.125));
+            // Moved, re-pointed and crossfaded, with a gap where one was.
+            let left = media.slices.at(1.0).unwrap().id;
+            assert!(media.slices.crossfade(left, id, 0.5).is_some());
+            let last = media.slices.at(7.0).unwrap().id;
+            media.slices.trim_end(last, 7.5);
+            media.slices.slip(last, 5.5);
+            let copy = media.slices.duplicate(last, 10.0).unwrap();
+            media.slices.flip(copy);
         }
         video.fade_in = 1.5;
         video.fade_out = 0.75;
+        // A sliced animation, played backwards in part and crossfading.
+        let mut drawn = project.new_clip(ClipKind::Animation, 0.0, 4.0);
+        if let ClipContent::Animation(d) = &mut drawn.content {
+            d.add_stroke(0.0, crate::model::Stroke::plain([0, 0, 0, 255], 4.0, vec![[0.25, 0.5]]));
+            d.add_stroke(2.0, crate::model::Stroke::plain([0, 0, 0, 255], 4.0, vec![[0.75, 0.5]]));
+            let right = d.slices.cut(2.0, (0.0, 4.0)).unwrap();
+            let left = d.slices.at(1.0).unwrap().id;
+            d.slices.crossfade(left, right, 1.0);
+            d.slices.reverse(2.0, 4.0, (0.0, 4.0));
+        }
+        let visuals = project.tracks.len() - 1;
+        project.tracks[visuals].clips.push(drawn);
         let matte = project.tracks[1].id;
         let fx = project.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|d| d.name == "Transform").unwrap();
         fx.inputs = vec![
@@ -997,6 +1017,10 @@ mod tests {
         let mut expected = project.clone();
         expected.reserve_ids(link.0 + 1);
         assert_eq!(loaded, expected, "everything round-trips, and fresh ids start past the saved link");
+        let sliced = |p: &Project| p.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.content.slices().is_empty()).map(|c| (c.kind(), c.content.slices().clone())).collect::<Vec<_>>();
+        let kinds: Vec<ClipKind> = sliced(&loaded).iter().map(|s| s.0).collect();
+        assert!([ClipKind::Midi, ClipKind::Video, ClipKind::Animation].iter().all(|k| kinds.contains(k)), "sliced clips of every kind saved: {kinds:?}");
+        assert!(sliced(&loaded).iter().any(|(_, s)| s.iter().any(|x| x.crossfade > 0.0) && s.iter().any(|x| x.reversed)), "with their crossfades and reversed slices");
     }
 
     #[test]

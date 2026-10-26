@@ -53,7 +53,7 @@ note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off
 note-layer <track> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
-clip-slice <clip> add|remove <beat> | move <from> <to> | reverse <start> <end> | clear   (cuts inside any clip, in beats of its content)
+clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
@@ -767,7 +767,7 @@ impl App {
                 let mut out = String::new();
                 for (t, track) in self.project.tracks.iter().enumerate() {
                     for c in &track.clips {
-                        let slices: Vec<String> = c.content.slices().iter().map(|s| format!("{}{}{}", s.at, if s.reversed { "r" } else { "" }, if s.auto { "a" } else { "" })).collect();
+                        let slices: Vec<String> = c.content.slices().iter().map(|s| format!("{}+{}{}", s.start, s.length, if s.reversed { "r" } else { "" })).collect();
                         let slices = if slices.is_empty() { String::new() } else { format!(" slices={}", slices.join(",")) };
                         let media = match &c.content {
                             crate::model::ClipContent::Midi(m) => format!("notes={}{slices}", m.notes.len()),
@@ -1249,21 +1249,62 @@ impl App {
             "clip-slice" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let extent = clip.visible_content();
+                let slice = |i: usize| -> Result<u32, String> { arg(args, i, "slice id") };
+                let slices = clip.content.slices_mut();
                 let (label, done) = match args.get(2).map(String::as_str) {
-                    Some("add") => ("Slice", clip.content.slices_mut().cut(arg(args, 3, "beat of the content")?, false)),
-                    Some("remove") => ("Remove Slice", clip.content.slices_mut().remove_cut(arg(args, 3, "beat of the content")?)),
-                    Some("move") => ("Move Slice", clip.content.slices_mut().move_cut(arg(args, 3, "from")?, arg(args, 4, "to")?).is_some()),
-                    Some("reverse") => {
+                    None | Some("list") => {
+                        let lines: Vec<String> = slices
+                            .iter()
+                            .map(|s| format!("{} start={} length={} source={}{}{}", s.id, s.start, s.length, s.source, if s.reversed { " reversed" } else { "" }, if s.fade_in > 0.0 || s.fade_out > 0.0 { format!(" fades={}/{}", s.fade_in, s.fade_out) } else { String::new() }))
+                            .collect();
+                        return Ok(ok(if lines.is_empty() { "unsliced".into() } else { format!("original {}..{}\n{}", slices.extent.0, slices.extent.1, lines.join("\n")) }));
+                    }
+                    Some("cut") => ("Slice", slices.cut(arg(args, 3, "beat of the content")?, extent).is_some()),
+                    Some("remove") => ("Delete Slice", slices.remove(slice(3)?)),
+                    Some("move") => ("Move Slice", slices.move_to(slice(3)?, arg(args, 4, "start")?)),
+                    Some("trim") => {
+                        let (i, to): (u32, f64) = (slice(3)?, arg(args, 5, "beat")?);
+                        let done = match args.get(4).map(String::as_str) {
+                            Some("start") => slices.trim_start(i, to),
+                            Some("end") => slices.trim_end(i, to),
+                            _ => return Err("expected trim <slice> start|end <beat>".into()),
+                        };
+                        ("Trim Slice", done.is_some())
+                    }
+                    Some("slip") => ("Slip Slice", slices.slip(slice(3)?, arg(args, 4, "beat of the original")?).is_some()),
+                    Some("duplicate") => ("Duplicate Slice", slices.duplicate(slice(3)?, arg(args, 4, "start")?).is_some()),
+                    Some("reverse") => ("Reverse", slices.flip(slice(3)?)),
+                    Some("crossfade") => ("Crossfade", slices.crossfade(slice(3)?, slice(4)?, arg(args, 5, "length")?).is_some()),
+                    Some("fade") => {
+                        let (i, length): (u32, f64) = (slice(3)?, arg(args, 5, "length")?);
+                        let done = match args.get(4).map(String::as_str) {
+                            Some("in") => slices.set_fades(i, Some(length), None),
+                            Some("out") => slices.set_fades(i, None, Some(length)),
+                            _ => return Err("expected fade <slice> in|out <length>".into()),
+                        };
+                        ("Fade", done)
+                    }
+                    Some("copy") => {
+                        let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
+                        self.session.slice_clipboard = slices.iter().filter(|s| ids.contains(&s.id)).copied().collect();
+                        return Ok(ok(self.session.slice_clipboard.len().to_string()));
+                    }
+                    Some("paste") => {
+                        let at: f64 = arg(args, 3, "start")?;
+                        slices.begin(extent);
+                        ("Paste Slices", !slices.paste(&self.session.slice_clipboard, at).is_empty())
+                    }
+                    Some("reverse-range") => {
                         clip.reverse_content(arg(args, 3, "start")?, arg(args, 4, "end")?);
                         ("Reverse", true)
                     }
                     Some("clear") => {
-                        let slices = clip.content.slices_mut();
                         let any = !slices.is_empty();
                         slices.clear();
                         ("Clear Slices", any)
                     }
-                    _ => return Err("expected add|remove <beat> | move <from> <to> | reverse <start> <end> | clear".into()),
+                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
                 };
                 if !done {
                     return Err("nothing to do".into());

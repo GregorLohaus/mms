@@ -336,16 +336,21 @@ fn clip_element(clip: &Clip) -> Element {
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
             .children(media.markers.iter().map(warp_element)),
     };
-    el.children(clip.content.slices().iter().map(|s| {
+    let slices = clip.content.slices();
+    if slices.is_empty() {
+        return el;
+    }
+    let reversed_cuts = slices.reversed_cuts().iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+    el.child(Element::new("slices").attr("from", slices.extent.0).attr("to", slices.extent.1).attr_opt("reversedCuts", (!reversed_cuts.is_empty()).then_some(reversed_cuts)).children(slices.iter().map(|s| {
         Element::new("slice")
-            .attr("at", s.at)
-            .attr("base", s.base)
-            .attr("reversed", s.reversed)
-            .attr("auto", s.auto)
+            .attr("id", s.id)
+            .attr("start", s.start)
+            .attr("length", s.length)
+            .attr("source", s.source)
+            .attr_opt("reversed", s.reversed.then_some(true))
             .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
             .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
-            .attr_opt("gap", s.gap.then_some(true))
-    }))
+    })))
 }
 
 fn media_name(media: &crate::model::MediaRef) -> Option<String> {
@@ -625,19 +630,24 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             media.markers = read_warp(el)?;
         }
     }
-    let slices = clip.content.slices_mut();
-    for c in el.all("slice") {
-        slices.push(crate::model::Slice {
-            at: c.parse("at")?,
-            base: c.parse("base")?,
-            reversed: c.parse_or("reversed", false)?,
-            auto: c.parse_or("auto", false)?,
-            fade_in: c.parse_or("fadeIn", 0.0)?,
-            fade_out: c.parse_or("fadeOut", 0.0)?,
-            gap: c.parse_or("gap", false)?,
-        });
+    if let Some(list) = el.find("slices") {
+        let slices = list
+            .all("slice")
+            .map(|c| {
+                Ok(crate::model::Slice {
+                    id: c.parse("id")?,
+                    start: c.parse("start")?,
+                    length: c.parse("length")?,
+                    source: c.parse("source")?,
+                    reversed: c.parse_or("reversed", false)?,
+                    fade_in: c.parse_or("fadeIn", 0.0)?,
+                    fade_out: c.parse_or("fadeOut", 0.0)?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let reversed_cuts = list.get("reversedCuts").map(|t| t.split_whitespace().filter_map(|c| c.parse().ok()).collect()).unwrap_or_default();
+        *clip.content.slices_mut() = crate::model::Slices::from_saved(slices, (list.parse("from")?, list.parse("to")?), reversed_cuts);
     }
-    slices.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(clip)
 }
 
@@ -952,10 +962,9 @@ mod tests {
             media.tempo = Some(97.5);
             media.ensure_markers(8.0, 0.5);
             media.add_marker(3.0, 0.5);
-            media.slices.cut(2.0, false);
-            media.slices.reverse(4.0, 6.0);
-            media.slices[0].fade_in = 0.25;
-            media.slices[0].fade_out = 0.125;
+            let id = media.slices.cut(2.0, (0.0, 8.0)).unwrap();
+            media.slices.reverse(4.0, 6.0, (0.0, 8.0));
+            media.slices.set_fades(id, Some(0.25), Some(0.125));
         }
         video.fade_in = 1.5;
         video.fade_out = 0.75;

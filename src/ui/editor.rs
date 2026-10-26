@@ -22,6 +22,10 @@ impl Editor {
 
     /// The shortcuts that apply: the note editor's, or the audio editor's for an audio or video clip.
     pub fn scope(&self, project: &Project, session: &Session) -> Option<Scope> {
+        // Picked slices' shortcuts while there are any.
+        if session.slices.as_ref().is_some_and(|(_, ids)| !ids.is_empty()) {
+            return Some(Scope::Slices);
+        }
         if Self::timeline(session) {
             return Some(Scope::NoteEditor);
         }

@@ -84,7 +84,7 @@ impl Drawing {
     /// The beat of the drawing that shows at `beat` of the clip's content: through its slices,
     /// then its warp.
     pub fn time(&self, beat: f64) -> f64 {
-        self.unsliced_time(self.slices.play(beat))
+        self.unsliced_time(self.slices.play(beat).unwrap_or(beat))
     }
 
     fn unsliced_time(&self, beat: f64) -> f64 {
@@ -98,9 +98,7 @@ impl Drawing {
 
     /// What shows at `beat` of the clip's content.
     pub fn shown(&self, beat: f64) -> Option<Arc<Vec<Stroke>>> {
-        if self.slices.gap_at(beat) {
-            return None;
-        }
+        self.slices.play(beat)?;
         self.strokes_at(self.time(beat))
     }
 

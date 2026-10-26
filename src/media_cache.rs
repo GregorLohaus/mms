@@ -1133,7 +1133,7 @@ mod tests {
         let index_of = |p: &Arc<Vec<u8>>| frames.iter().position(|f| f == p);
         let mut model = crate::model::Clip::new(crate::model::Uid(1), "v".into(), crate::model::ClipKind::Video, 0.0, 3.5);
         if let crate::model::ClipContent::Video(m) = &mut model.content {
-            m.slices.reverse(1.0, 2.5);
+            m.slices.reverse(1.0, 2.5, (0.0, 8.0));
         }
         let crate::model::ClipContent::Video(m) = model.content.clone() else { unreachable!() };
         let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));

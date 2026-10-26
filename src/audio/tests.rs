@@ -881,9 +881,10 @@ fn fades_around_a_cut_dip_the_audio_there() {
     let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
     if let ClipContent::Audio(m) = &mut clip.content {
         m.path = Some(path.clone());
-        m.slices.cut(4.0, false);
-        m.slices[0].fade_out = 1.0;
-        m.slices[0].fade_in = 1.0;
+        let after = m.slices.cut(4.0, (0.0, 8.0)).unwrap();
+        let before = m.slices.at(1.0).unwrap().id;
+        m.slices.set_fades(before, None, Some(1.0));
+        m.slices.set_fades(after, Some(1.0), None);
     }
     project.track_mut(t).unwrap().clips.push(clip);
     let mut rig = Rig::new();

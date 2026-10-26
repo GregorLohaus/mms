@@ -750,11 +750,11 @@ impl MediaRef {
 
     /// The moment of the file `c` of the content plays, in seconds; None in a gap.
     pub fn heard_at(&self, c: f64, seconds_per_beat: f64) -> Option<f64> {
-        (!self.slices.gap_at(c)).then(|| self.source_of(c, seconds_per_beat))
+        self.slices.play(c).map(|p| self.source_at(p, seconds_per_beat))
     }
 
     pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {
-        self.source_at(self.slices.play(c), seconds_per_beat)
+        self.source_at(self.slices.play(c).unwrap_or(c), seconds_per_beat)
     }
 
     pub fn ensure_markers(&mut self, length: f64, seconds_per_beat: f64) {
@@ -1007,7 +1007,12 @@ impl Clip {
         let (p0, r0) = (m.slices.play(c0), m.slices.reversed_at(c0));
         let continuous = |dt: f64| {
             let c = self.content_at(t + dt);
-            m.slices.reversed_at(c) == r0 && (m.slices.play(c) - if r0 { p0 - dt } else { p0 + dt }).abs() < 1e-6
+            m.slices.reversed_at(c) == r0
+                && match (m.slices.play(c), p0) {
+                    (Some(p), Some(p0)) => (p - if r0 { p0 - dt } else { p0 + dt }).abs() < 1e-6,
+                    (None, None) => true,
+                    _ => false,
+                }
         };
         let steps = 24;
         let mut previous = 0.0;
@@ -1058,7 +1063,8 @@ impl Clip {
     }
 
     pub fn reverse_content(&mut self, a: f64, b: f64) {
-        self.content.slices_mut().reverse(a, b);
+        let extent = self.visible_content();
+        self.content.slices_mut().reverse(a, b, extent);
     }
 
     pub fn active_loop(&self) -> Option<(f64, f64)> {
@@ -1071,13 +1077,11 @@ impl Clip {
         let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return };
         let window = (m.source_at(offset, seconds_per_beat), m.source_at(offset + length, seconds_per_beat));
         let looped = region.map(|(a, b)| (m.source_at(a, seconds_per_beat), m.source_at(b, seconds_per_beat)));
-        let slices: Vec<(f64, f64)> = m.slices.iter().map(|s| (m.source_at(s.at, seconds_per_beat), m.source_at(s.base, seconds_per_beat))).collect();
+        let before = m.clone();
         change(m, origin);
-        let slices: Vec<(f64, f64)> = slices.into_iter().map(|(at, base)| (m.beat_at(at, seconds_per_beat), m.beat_at(base, seconds_per_beat))).collect();
-        for (s, (at, base)) in m.slices.iter_mut().zip(slices) {
-            s.at = at;
-            s.base = base;
-        }
+        // The slices keep the moments of the file they start and play from.
+        let after = m.clone();
+        m.slices.remap(&|beat| after.beat_at(before.source_at(beat, seconds_per_beat), seconds_per_beat));
         let from = m.beat_at(window.0, seconds_per_beat);
         let to = m.beat_at(window.1, seconds_per_beat);
         let looped = looped.map(|(a, b)| (m.beat_at(a, seconds_per_beat), m.beat_at(b, seconds_per_beat)));

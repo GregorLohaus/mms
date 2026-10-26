@@ -28,6 +28,9 @@ enum LaneKey {
     Track(Uid),
 }
 
+/// How tall the strip of a sliced clip's slices is.
+const SLICES_H: f32 = 16.0;
+
 /// A stretch of song time where a clip plays its content shifted by `shift` (song = content + shift).
 #[derive(Clone, Copy, Debug)]
 pub struct Span {
@@ -81,12 +84,15 @@ pub struct ClipEditor {
     seen_track: Option<Uid>,
     refit_pitch: bool,
     time_anchor: Option<(f64, f32)>,
-    /// A MIDI clip's cut being dragged: the clip, where the cut is in its content, and how far the
-    /// pass it was grabbed in is from the content.
-    cut_drag: Option<(Uid, f64, f64)>,
-    /// The MIDI clip with slices under the pointer and where in its content, for Reverse.
-    hover_slice: Option<(Uid, f64)>,
+    /// The strip of the MIDI clips' slices.
+    strip: super::slices::Strip,
+    /// The editor's ids for a sliced clip's notes as heard, by clip, slice and note of the
+    /// original, kept so the picked notes stay picked.
+    heard_codes: HashMap<(Uid, u32, u32), u32>,
 }
+
+/// Where heard notes' editor ids start: past any note's own id.
+const HEARD_CODES: u32 = 1 << (SLOT_BITS - 1);
 
 /// Where `beat` of the song falls in a clip's content, as the editor shows it: from its origin in
 /// the clip view, in its pass in the timeline. None outside the clip.
@@ -178,13 +184,84 @@ fn nearest(sources: &[Source], beat: f64) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashMap<u32, (usize, u32)>, combined: &[Note], target: Option<Uid>, single: bool) -> HashMap<u32, u32> {
-    let mut per: Vec<Vec<Note>> = vec![Vec::new(); sources.len()];
+/// Which note of which clip a note in the editor is. A sliced clip's notes show as heard: each
+/// with the slice it is heard through and how it was laid out, so an edit to it goes to the note of
+/// the original it plays.
+#[derive(Clone, Debug)]
+struct Owner {
+    slot: usize,
+    note: u32,
+    heard: Option<(u32, Note)>,
+}
+
+impl Owner {
+    fn written(slot: usize, note: u32) -> Self {
+        Self { slot, note, heard: None }
+    }
+}
+
+/// Changes the original's note `id` as its heard copy changed from `before` to `after` through a
+/// slice played `reversed`: moved, lengthened, re-pitched, and its curves where it is heard whole.
+fn apply_heard(notes: &mut [Note], id: u32, reversed: bool, before: &Note, after: &Note) {
+    let Some(o) = notes.iter_mut().find(|x| x.id == id) else { return };
+    let whole = (o.length - before.length).abs() < 1e-9;
+    let (moved, grown) = (after.start - before.start, after.length - before.length);
+    // Backwards, a later start is an earlier end in the original, and a longer note starts sooner.
+    o.start += if reversed { -(moved + grown) } else { moved };
+    o.length = (o.length + grown).max(1e-3);
+    o.pitch = after.pitch;
+    o.velocity = after.velocity;
+    o.pan = after.pan;
+    if whole {
+        for kind in crate::model::ExpressionKind::ALL {
+            if after.curve(kind) != before.curve(kind) {
+                let mut curve = after.curve(kind).clone();
+                if reversed {
+                    curve.reverse();
+                    for p in curve.iter_mut() {
+                        p.beat = 1.0 - p.beat;
+                    }
+                }
+                *o.curve_mut(kind) = curve;
+            }
+        }
+    }
+}
+
+/// Writes the editor's notes back into their clips. A sliced clip's original changes only where a
+/// note heard through it was edited, removed or added, so every slice playing that part follows.
+/// `code` names a note new in a sliced clip as the editor will show it: from its slot, slice and id.
+/// Returns the editor ids of the new notes as they are now.
+#[allow(clippy::too_many_arguments)]
+fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashMap<u32, Owner>, combined: &[Note], target: Option<Uid>, single: bool, code: &mut dyn FnMut(usize, u32, u32) -> u32) -> HashMap<u32, u32> {
+    let sliced: Vec<Option<crate::model::Slices>> = ids.iter().map(|id| project.clip(*id).map(|c| c.content.slices().clone()).filter(|s| !s.is_empty())).collect();
+    let mut per: Vec<Vec<Note>> = ids
+        .iter()
+        .zip(&sliced)
+        .map(|(id, s)| match (s, project.clip(*id).map(|c| &c.content)) {
+            (Some(_), Some(ClipContent::Midi(m))) => m.notes.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
     let mut fresh = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (i, n) in combined.iter().enumerate() {
         match owner.get(&n.id) {
-            Some(&(slot, local)) => per[slot].push(Note { id: local, start: n.start - sources[slot].origin, ..n.clone() }),
+            Some(Owner { slot, note, heard: None }) => per[*slot].push(Note { id: *note, start: n.start - sources[*slot].origin, ..n.clone() }),
+            Some(Owner { slot, note, heard: Some((slice, before)) }) => {
+                seen.insert(n.id);
+                let reversed = sliced[*slot].as_ref().and_then(|s| s.get(*slice)).is_some_and(|s| s.reversed);
+                if n != before {
+                    apply_heard(&mut per[*slot], *note, reversed, before, n);
+                }
+            }
             None => fresh.push(i),
+        }
+    }
+    // A heard note taken away takes its note of the original with it.
+    for (v, o) in owner {
+        if o.heard.is_some() && !seen.contains(v) {
+            per[o.slot].retain(|x| x.id != o.note);
         }
     }
     let mut renames = HashMap::new();
@@ -192,8 +269,21 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
         let n = &combined[i];
         let slot = home(sources, target, n);
         let local = fresh_note_id(&per[slot]);
-        per[slot].push(Note { id: local, start: n.start - sources[slot].origin, ..n.clone() });
-        renames.insert(n.id, note_code(single, slot, local));
+        let c = n.start - sources[slot].origin;
+        match &sliced[slot] {
+            None => {
+                per[slot].push(Note { id: local, start: c, ..n.clone() });
+                renames.insert(n.id, note_code(single, slot, local));
+            }
+            // Into the original where the slice under it plays it; nowhere where none is.
+            Some(slices) => {
+                if let Some(s) = slices.at(c) {
+                    let start = if s.reversed { s.play(c + n.length) } else { s.play(c) };
+                    per[slot].push(Note { id: local, start, ..n.clone() });
+                    renames.insert(n.id, code(slot, s.id, local));
+                }
+            }
+        }
     }
     for (slot, notes) in per.into_iter().enumerate() {
         if let Some(clip) = project.clip_mut(ids[slot])
@@ -218,8 +308,9 @@ fn cut_range(project: &mut Project, session: &Session, clips: &[Uid], time: Time
         }
         let Some(c) = project.clip_mut(*id) else { continue };
         let cuts: Vec<f64> = c.pieces().iter().flat_map(|p| [time.start, time.end].into_iter().filter(move |t| *t > p.start + 1e-9 && *t < p.end - 1e-9).map(move |t| p.content + t - p.start)).collect();
+        let extent = c.visible_content();
         for at in cuts {
-            cut |= c.content.slices_mut().cut(at, false);
+            cut |= c.content.slices_mut().cut(at, extent).is_some();
         }
     }
     cut
@@ -313,6 +404,13 @@ impl ClipEditor {
             session.selection.notes.clear();
         }
 
+        // Picked slices take their shortcuts first; they are only picked in clips shown here.
+        if session.slices.as_ref().is_some_and(|(c, _)| !clips.contains(c)) {
+            session.slices = None;
+        }
+        if let Some(done) = super::slices::keys(ui, project, session) {
+            session.action_label = Some(done.into());
+        }
         let (midi, _) = partition(project, &clips);
         let (delete, duplicate) = if single && midi.is_empty() { (Action::ClipDelete, Action::ClipDuplicate) } else { (Action::NoteDelete, Action::NoteDuplicate) };
         if let Some(op) = time_tools::time_op(ui, session, delete, duplicate) {
@@ -327,9 +425,7 @@ impl ClipEditor {
             }
         }
         let targets: Vec<Uid> = if single || session.selection.time.is_some() { clips.clone() } else { clips.iter().copied().filter(|c| session.selection.clips.contains(c)).collect() };
-        if !self.audio.reverse_segment(ui, project, session) && !self.reverse_hovered_slice(ui, project, session) {
-            time_tools::reverse(ui, project, session, &targets);
-        }
+        time_tools::reverse(ui, project, session, &targets);
 
         let (midi, media_clips) = partition(project, &clips);
         self.audio.focus = if single { media_clips.first().copied() } else { self.audio.focus.filter(|f| media_clips.contains(f)) };
@@ -572,72 +668,23 @@ impl ClipEditor {
         }
     }
 
-    /// Reverses the slice of a MIDI clip under the pointer, when there is no time selection; false
-    /// when it did not or the shortcut wasn't pressed.
-    fn reverse_hovered_slice(&mut self, ui: &Ui, project: &mut Project, session: &mut Session) -> bool {
-        let Some((id, at)) = self.hover_slice.filter(|_| session.selection.time.is_none()) else { return false };
-        if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
-            return false;
-        }
-        if let Some(c) = project.clip_mut(id) {
-            let (va, vb) = c.visible_content();
-            let (a, b) = c.content.slices().segment_around(at, va, vb);
-            c.reverse_content(a, b);
-            session.action_label = Some("Reverse".into());
-        }
-        true
+    /// The slice tool on the notes: a click cuts the clip there into slices (with the shortcut,
+    /// every MIDI clip shown). The slices themselves are moved and shaped in their strip.
+    /// The editor's id for note `note` of clip `clip`'s original heard through slice `slice`.
+    fn heard_code(&mut self, clip: Uid, slice: u32, note: u32) -> u32 {
+        let next = HEARD_CODES + self.heard_codes.len() as u32;
+        *self.heard_codes.entry((clip, slice, note)).or_insert(next)
     }
 
-    /// The slice tool on the notes: a click cuts the clip there (with the shortcut, every MIDI clip
-    /// shown), a cut's line drags to move it, and right-clicking one removes it.
     #[allow(clippy::too_many_arguments)]
     fn slice_notes(&mut self, ui: &Ui, response: &egui::Response, project: &mut Project, session: &mut Session, ids: &[Uid], all: &[Uid], single: bool, bypass: bool) {
-        let axis = &self.roll.axis;
-        self.hover_slice = response.hover_pos().and_then(|pos| {
-            let beat = axis.beat(pos.x);
-            ids.iter().find_map(|id| project.clip(*id).filter(|c| !c.content.slices().is_empty()).and_then(|c| content_at(c, beat, single)).map(|c| (*id, c)))
-        });
         if session.tool != crate::session::Tool::Slice {
-            self.cut_drag = None;
             return;
-        }
-        let mut cuts = Vec::new();
-        for id in ids {
-            let Some(clip) = project.clip(*id) else { continue };
-            for (a, b, start) in shown_spans(clip, single) {
-                cuts.extend(clip.content.slices().iter().filter(|s| s.at > a + 1e-9 && s.at < b - 1e-9).map(|s| (axis.x(start + s.at - a), *id, s.at, start - a)));
-            }
-        }
-        let near = |x: f32| cuts.iter().filter(|c| (c.0 - x).abs() <= 5.0).min_by(|p, q| (p.0 - x).abs().total_cmp(&(q.0 - x).abs())).map(|c| (c.1, c.2, c.3));
-        if response.hover_pos().and_then(|p| near(p.x)).is_some() || self.cut_drag.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            self.cut_drag = ui.input(|i| i.pointer.press_origin()).and_then(|o| near(o.x));
-        }
-        if let Some((id, at, shift)) = self.cut_drag
-            && let Some(pos) = response.interact_pointer_pos()
-            && response.dragged()
-            && let Some(c) = project.clip_mut(id)
-        {
-            let to = session.snap.apply(axis.beat(pos.x), bypass) - shift;
-            self.cut_drag = Some((id, c.content.slices_mut().move_cut(at, to).unwrap_or(at), shift));
-            session.action_label = Some("Move Slice".into());
-        }
-        if response.drag_stopped() {
-            self.cut_drag = None;
-        }
-        if response.secondary_clicked()
-            && let Some((id, at, _)) = response.interact_pointer_pos().and_then(|p| near(p.x))
-            && project.clip_mut(id).is_some_and(|c| c.content.slices_mut().remove_cut(at))
-        {
-            session.action_label = Some("Remove Slice".into());
         }
         if response.clicked_by(egui::PointerButton::Primary)
             && let Some(pos) = response.interact_pointer_pos()
-            && near(pos.x).is_none()
         {
-            let beat = session.snap.apply(axis.beat(pos.x), bypass);
+            let beat = session.snap.apply(self.roll.axis.beat(pos.x), bypass);
             let targets = if keymap::active(ui, Action::SliceAll) { all } else { ids };
             let mut done = false;
             for id in targets {
@@ -645,7 +692,8 @@ impl ClipEditor {
                     && matches!(clip.content, ClipContent::Midi(_))
                     && let Some(c) = content_at(clip, beat, single)
                 {
-                    done |= clip.content.slices_mut().cut(c, false);
+                    let extent = clip.visible_content();
+                    done |= clip.content.slices_mut().cut(c, extent).is_some();
                 }
             }
             if done {
@@ -700,13 +748,16 @@ impl ClipEditor {
                 layered.push((t.id, note_layers::rows(t) as f32 * note_layers::BAND_H + 1.0));
             }
         }
+        // Sliced clips get a strip of their slices above the layers.
+        let sliced_h = if ids.iter().any(|id| project.clip(*id).is_some_and(|c| !c.content.slices().is_empty())) { SLICES_H } else { 0.0 };
+        let slices_row = Rect::from_min_max(pos2(strip.left(), strip.bottom()), pos2(area.right(), strip.bottom() + sliced_h));
         let bands_h: f32 = layered.iter().map(|l| l.1).sum();
-        let bands = Rect::from_min_max(pos2(strip.left(), strip.bottom()), pos2(area.right(), strip.bottom() + bands_h));
+        let bands = Rect::from_min_max(pos2(strip.left(), slices_row.bottom()), pos2(area.right(), slices_row.bottom() + bands_h));
         let grid = Rect::from_min_max(pos2(strip.left(), bands.bottom()), pos2(area.right(), takes.top() - 1.0));
         let keys = Rect::from_min_max(pos2(area.left(), grid.top()), pos2(grid.left(), grid.bottom()));
 
         let mut sources = Vec::new();
-        let mut owner: HashMap<u32, (usize, u32)> = HashMap::new();
+        let mut owner: HashMap<u32, Owner> = HashMap::new();
         let mut combined = Vec::new();
         let mut ghosts: Vec<(Color32, Note)> = Vec::new();
         let mut covered = Vec::new();
@@ -715,18 +766,31 @@ impl ClipEditor {
             let ClipContent::Midi(m) = &clip.content else { continue };
             let origin = clip.start - clip.offset;
             let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
-            for n in &m.notes {
-                let v = note_code(single, slot, n.id);
-                owner.insert(v, (slot, n.id));
-                combined.push(Note { id: v, start: n.start + origin, ..n.clone() });
+            if m.slices.is_empty() {
+                for n in &m.notes {
+                    let v = note_code(single, slot, n.id);
+                    owner.insert(v, Owner::written(slot, n.id));
+                    combined.push(Note { id: v, start: n.start + origin, ..n.clone() });
+                }
+            } else {
+                // A sliced clip's notes are edited as heard, each through the slice it plays in.
+                let (a, b) = clip.visible_content();
+                for (n, slice) in m.slices.heard_notes(&m.notes, a, b) {
+                    let Some(slice) = slice else { continue };
+                    let note = n.id;
+                    let v = note_code(single, slot, self.heard_code(*id, slice, note));
+                    let laid = Note { id: v, start: n.start + origin, ..n };
+                    owner.insert(v, Owner { slot, note, heard: Some((slice, laid.clone())) });
+                    combined.push(laid);
+                }
             }
-            // Where the clip's slices play its notes otherwise than written, they show faintly as
-            // they play; a looped clip's repeats show so too.
+            // A looped clip's repeats show faintly, as they play.
             for (a, b, start) in shown_spans(clip, single) {
+                if (start - a - origin).abs() < 1e-9 {
+                    continue;
+                }
                 let heard = if m.slices.is_empty() { std::borrow::Cow::Borrowed(&m.notes) } else { std::borrow::Cow::Owned(m.slices.notes(&m.notes, a, b)) };
-                let written = (start - a - origin).abs() < 1e-9;
-                let same = |n: &Note| m.notes.iter().any(|w| w.pitch == n.pitch && (w.start - n.start).abs() < 1e-6 && (w.length - n.length).abs() < 1e-6);
-                for n in heard.iter().filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9 && !(written && same(n))) {
+                for n in heard.iter().filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9) {
                     ghosts.push((color, Note { start: start + n.start - a, length: n.length.min(b - n.start), ..n.clone() }));
                 }
             }
@@ -787,6 +851,10 @@ impl ClipEditor {
         self.roll.time = note_layers::time_range(session, target);
         self.slice_notes(ui, &response, project, session, ids, all, single, bypass);
         self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
+        // Working on the notes lets go of the slices.
+        if response.is_pointer_button_down_on() {
+            session.slices = None;
+        }
         if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
             let id = project.new_id();
             if let Some(t) = project.track_mut(target) {
@@ -796,7 +864,7 @@ impl ClipEditor {
             session.action_label = Some(format!("{} Layer", kind.label()));
         }
         time_tools::time_drag(ui, &response, &self.roll.axis, session, 0.0, &mut self.time_anchor, tracks_in);
-        let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, Some(target), n), |o| o.0);
+        let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, Some(target), n), |o| o.slot);
 
         let meters = project.meters();
         let bars = project.bars();
@@ -827,7 +895,7 @@ impl ClipEditor {
             let Some(clip) = project.clip(*id) else { continue };
             for (a, b, start) in shown_spans(clip, single) {
                 let x = |c: f64| self.roll.axis.x(start + c - a);
-                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color);
+                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color, false);
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
@@ -863,6 +931,16 @@ impl ClipEditor {
         }
         self.roll.paint_marquee(&painter, response.interact_pointer_pos().or(response.hover_pos()));
 
+        if sliced_h > 0.0 {
+            let lane_spans: Vec<(Uid, Vec<Span>, Color32)> = ids.iter().enumerate().filter_map(|(slot, id)| project.clip(*id).map(|c| (*id, spans(c, single), sources[slot].color))).collect();
+            let lanes: Vec<super::slices::Lane> = lane_spans.iter().map(|(id, spans, color)| super::slices::Lane { id: *id, spans, color: *color }).collect();
+            if let Some(done) = self.strip.show(ui, slices_row, &self.roll.axis, project, session, &lanes, false) {
+                session.action_label = Some(done.into());
+            }
+            let corner = Rect::from_min_max(pos2(area.left(), slices_row.top()), pos2(slices_row.left(), slices_row.bottom()));
+            ui.painter().rect_filled(corner, 0.0, theme::panel());
+            ui.painter().text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, "Slices", FontId::proportional(10.0), theme::text_dim());
+        }
         let mut top = bands.top();
         for (track, height) in &layered {
             let band = Rect::from_min_max(pos2(bands.left(), top), pos2(bands.right(), top + height - 1.0));
@@ -899,7 +977,12 @@ impl ClipEditor {
         lane_picker(ui, vcorner, session);
 
         let selected: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
-        let renames = if combined != before { scatter(project, ids, &sources, &owner, &combined, Some(target), single) } else { HashMap::new() };
+        let renames = if combined != before {
+            let mut code = |slot: usize, slice: u32, note: u32| note_code(single, slot, self.heard_code(ids[slot], slice, note));
+            scatter(project, ids, &sources, &owner, &combined, Some(target), single, &mut code)
+        } else {
+            HashMap::new()
+        };
         let renamed = |v: u32| renames.get(&v).copied().unwrap_or(v);
         self.rank = combined.iter().enumerate().map(|(i, n)| (renamed(n.id), i)).collect();
         session.selection.notes = selected.into_iter().map(renamed).collect();
@@ -1010,19 +1093,67 @@ mod tests {
         };
         let first = local(&project, ids[0])[0].id;
         let mut owner = HashMap::new();
-        owner.insert(vid(0, first), (0usize, first));
+        owner.insert(vid(0, first), Owner::written(0, first));
         let mut combined = vec![Note { id: vid(0, first), ..Note::new(36, 11.0, 1.0, 0.8) }];
         combined.push(Note { id: 999, ..Note::new(71, 12.0, 0.5, 0.8) });
         combined.push(Note { id: 1000, ..Note::new(38, 13.0, 0.5, 0.8) });
-        let renames = scatter(&mut project, &ids, &sources[..], &owner, &combined, None, false);
+        let renames = scatter(&mut project, &ids, &sources[..], &owner, &combined, None, false, &mut |_, _, n| n);
         let low_notes = local(&project, ids[0]);
         let high_notes = local(&project, ids[1]);
         assert_eq!(low_notes.iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(), vec![(36, 5.0), (38, 7.0)]);
         assert_eq!(high_notes.iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(), vec![(71, 4.0)]);
         assert_eq!(renames.len(), 2);
         let targeted = vec![Note { id: 5000, ..Note::new(37, 14.0, 0.5, 0.8) }];
-        scatter(&mut project, &ids, &sources[..], &HashMap::new(), &targeted, Some(other), false);
+        scatter(&mut project, &ids, &sources[..], &HashMap::new(), &targeted, Some(other), false, &mut |_, _, n| n);
         assert_eq!(local(&project, ids[1]).iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(), vec![(37, 6.0)]);
+    }
+
+    #[test]
+    fn notes_edited_as_heard_change_the_original_for_every_slice() {
+        let mut project = Project::empty();
+        let track = project.add_track("A");
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 8.0);
+        let extent = clip.visible_content();
+        if let ClipContent::Midi(m) = &mut clip.content {
+            m.add(Note::new(60, 0.5, 0.5, 0.8));
+            m.add(Note::new(64, 1.0, 1.0, 0.8));
+            let rest = m.slices.cut(4.0, extent).unwrap();
+            m.slices.remove(rest);
+            let first = m.slices.at(0.0).unwrap().id;
+            let copy = m.slices.duplicate(first, 4.0).unwrap();
+            m.slices.flip(copy);
+        }
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let sources = vec![source(&project, id)];
+        let heard = |p: &Project| {
+            let ClipContent::Midi(m) = &p.clip(id).unwrap().content else { unreachable!() };
+            m.slices.heard_notes(&m.notes, 0.0, 8.0).into_iter().enumerate().map(|(k, (n, s))| (Note { id: 100 + k as u32, ..n.clone() }, Owner { slot: 0, note: n.id, heard: Some((s.unwrap(), Note { id: 100 + k as u32, ..n })) })).collect::<Vec<_>>()
+        };
+        let laid = heard(&project);
+        // The copy plays the bar backwards: 64 is heard at 6 to 7, 60 at 7 to 7.5.
+        let backwards: Vec<(u8, f64)> = laid.iter().filter(|l| l.0.start >= 4.0).map(|l| (l.0.pitch, l.0.start)).collect();
+        assert_eq!(backwards, vec![(64, 2.0 + 4.0), (60, 7.0)]);
+        let owner: HashMap<u32, Owner> = laid.iter().map(|l| (l.0.id, l.1.clone())).collect();
+        // Raise the 60 heard in the copy, a quarter later and an eighth longer.
+        let mut combined: Vec<Note> = laid.iter().map(|l| l.0.clone()).collect();
+        let edited = combined.iter_mut().find(|n| n.pitch == 60 && n.start >= 4.0).unwrap();
+        edited.pitch = 62;
+        edited.start += 0.25;
+        edited.length += 0.125;
+        scatter(&mut project, &[id], &sources, &owner, &combined, None, true, &mut |_, _, n| n);
+        let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+        let note = m.notes.iter().find(|n| n.id == 1).unwrap();
+        assert_eq!((note.pitch, note.start, note.length), (62, 0.125, 0.625), "backwards, later is sooner in the original");
+        let both: Vec<(u8, f64)> = heard(&project).iter().filter(|l| l.0.pitch == 62).map(|l| (l.0.pitch, l.0.start)).collect();
+        assert_eq!(both, vec![(62, 0.125), (62, 7.25)], "and both slices play it");
+        // Taking a heard note away takes the original's.
+        let laid = heard(&project);
+        let owner: HashMap<u32, Owner> = laid.iter().map(|l| (l.0.id, l.1.clone())).collect();
+        let combined: Vec<Note> = laid.iter().filter(|l| l.0.pitch != 64 || l.0.start >= 4.0).map(|l| l.0.clone()).collect();
+        scatter(&mut project, &[id], &sources, &owner, &combined, None, true, &mut |_, _, n| n);
+        let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+        assert_eq!(m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![62]);
     }
 
     #[test]
@@ -1039,9 +1170,9 @@ mod tests {
         let sources = vec![source(&project, id)];
         let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
         let note = m.notes[0].id;
-        let owner = HashMap::from([(note, (0usize, note))]);
+        let owner = HashMap::from([(note, Owner::written(0, note))]);
         let combined = vec![Note { id: note, ..Note::new(62, 6.0, 1.0, 0.8) }, Note { id: 777, ..Note::new(64, 7.0, 1.0, 0.8) }];
-        let renames = scatter(&mut project, &[id], &sources, &owner, &combined, None, true);
+        let renames = scatter(&mut project, &[id], &sources, &owner, &combined, None, true, &mut |_, _, n| n);
         let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
         assert_eq!(m.notes.iter().map(|n| (n.id, n.pitch, n.start)).collect::<Vec<_>>()[0], (note, 62, 3.0));
         assert_eq!(renames.get(&777).copied(), m.notes.iter().find(|n| n.pitch == 64).map(|n| n.id));

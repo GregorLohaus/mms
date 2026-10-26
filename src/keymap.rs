@@ -14,12 +14,14 @@ pub enum Scope {
     Devices,
     Mixer,
     Paint,
+    /// The slices picked in a sliced clip, in the editor.
+    Slices,
     /// While the computer keyboard plays notes, the only shortcuts that work.
     KeyboardMidi,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 9] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::KeyboardMidi];
+    pub const ALL: [Scope; 10] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -31,6 +33,7 @@ impl Scope {
             Scope::Devices => "Devices",
             Scope::Mixer => "Mixer",
             Scope::Paint => "Paint",
+            Scope::Slices => "Slices",
             Scope::KeyboardMidi => "Keyboard MIDI",
         }
     }
@@ -103,6 +106,12 @@ pub enum Action {
     NoteSlide,
     NoteStrum,
     NoteHumanize,
+    SliceCopy,
+    SliceCut,
+    SlicePaste,
+    SliceDuplicate,
+    SliceDelete,
+    SliceSlip,
     AddToSelection,
     CopyDrag,
     SliceAll,
@@ -184,7 +193,7 @@ pub struct Spec {
 }
 
 const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation];
-const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor];
+const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Slices];
 
 pub fn specs() -> &'static [Spec] {
     static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
@@ -208,7 +217,8 @@ pub fn specs() -> &'static [Spec] {
         let arranger: &'static [Scope] = &[Scope::Arranger];
         let notes: &'static [Scope] = &[Scope::NoteEditor];
         let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
-        let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor];
+        let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Slices];
+        let slices: &'static [Scope] = &[Scope::Slices];
         let paint: &'static [Scope] = &[Scope::Paint];
         vec![
             key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
@@ -284,6 +294,12 @@ pub fn specs() -> &'static [Spec] {
             key(Action::NoteHumanize, "note.humanize", "Humanize", notes, &[(none, Key::H)]),
             key(Action::NoteSelectAll, "note.select-all", "Select All", notes, &[(ctrl, Key::A)]),
             key(Action::NoteDeselect, "note.deselect", "Deselect", notes, &[(none, Key::Escape)]),
+            key(Action::SliceCopy, "slice.copy", "Copy", slices, &[(ctrl, Key::C)]),
+            key(Action::SliceCut, "slice.cut", "Cut", slices, &[(ctrl, Key::X)]),
+            key(Action::SlicePaste, "slice.paste", "Paste", slices, &[(ctrl, Key::V)]),
+            key(Action::SliceDuplicate, "slice.duplicate", "Duplicate", slices, &[(ctrl, Key::D)]),
+            key(Action::SliceDelete, "slice.delete", "Delete", slices, &[(none, Key::Delete), (none, Key::Backspace)]),
+            gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", alt),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", &[Scope::Arranger, Scope::NoteEditor], "Click", shift),

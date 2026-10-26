@@ -1,31 +1,44 @@
-use eframe::egui::{Align2, Color32, FontId, Mesh, Painter, Rect, Shape, Stroke, pos2};
+//! Slices in the editors: painted over a clip's content, and a strip of them to move, trim,
+//! re-point, duplicate, copy, cut, paste, reverse and crossfade (see `model::Slices`).
 
-use crate::model::{Clip, Slices, fade_curve};
+use std::collections::BTreeSet;
 
-/// A clip's slices from `from` to `to` of its content: a line at each cut with its fades, and the
-/// parts played backwards marked.
-pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32) {
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2};
+
+use super::axis::TimeAxis;
+use super::clip_editor::Span;
+use super::theme;
+use crate::keymap::{self, Action};
+use crate::model::{Clip, Project, Slice, Slices, Uid, fade_curve};
+use crate::session::{Focus, Session};
+
+/// A clip's slices from `from` to `to` of its content: a line where each starts and ends, with
+/// `fades` their fades and crossfades, and the parts played backwards marked.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32, fades: bool) {
     let visible = painter.clip_rect().intersect(rect);
-    for g in slices.segments(from, to).into_iter().filter(|g| g.reversed) {
+    for (g, slice) in slices.parts(from, to) {
         let (x0, x1) = (x(g.start).max(visible.left()), x(g.end).min(visible.right()));
-        if x1 > x0 {
-            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, super::theme::violet().gamma_multiply(0.14));
-            painter.line_segment([pos2(x0, rect.top() + 1.0), pos2(x1, rect.top() + 1.0)], Stroke::new(2.0_f32, super::theme::violet().gamma_multiply(0.8)));
+        if g.reversed && x1 > x0 {
+            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, theme::violet().gamma_multiply(0.14));
+            painter.line_segment([pos2(x0, rect.top() + 1.0), pos2(x1, rect.top() + 1.0)], Stroke::new(2.0_f32, theme::violet().gamma_multiply(0.8)));
             if x1 - x0 > 46.0 && rect.height() > 24.0 {
-                painter.text(pos2(x0 + 4.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, "◀ Reversed", FontId::proportional(9.5), super::theme::violet());
+                painter.text(pos2(x0 + 4.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, "◀ Reversed", FontId::proportional(9.5), theme::violet());
             }
         }
-    }
-    for s in slices.iter().filter(|s| s.at > from + 1e-9 && s.at < to - 1e-9) {
-        let px = x(s.at).round() + 0.5;
-        if px >= visible.left() && px <= visible.right() {
-            painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0_f32, color));
+        let Some(s) = slice else { continue };
+        for edge in [s.start, s.end()] {
+            let px = x(edge).round() + 0.5;
+            if edge > from + 1e-9 && edge < to - 1e-9 && px >= visible.left() && px <= visible.right() {
+                painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0_f32, color));
+            }
         }
-        if s.fade_in > 1e-9 {
-            paint_fade(painter, rect, x(s.at), x((s.at + s.fade_in).min(to)), true, color);
+        let (fin, fout) = if fades { slices.fades(s.id) } else { (0.0, 0.0) };
+        if fin > 1e-9 && (g.start - s.start).abs() < 1e-9 {
+            paint_fade(painter, rect, x(s.start), x((s.start + fin).min(to)), true, color);
         }
-        if s.fade_out > 1e-9 {
-            paint_fade(painter, rect, x((s.at - s.fade_out).max(from)), x(s.at), false, color);
+        if fout > 1e-9 && (g.end - s.end()).abs() < 1e-9 {
+            paint_fade(painter, rect, x((s.end() - fout).max(from)), x(s.end()), false, color);
         }
     }
 }
@@ -63,5 +76,412 @@ pub fn paint_fades(painter: &Painter, rect: Rect, clip: &Clip, x_in: &dyn Fn(f64
     }
     if fout > 1e-9 {
         paint_fade(painter, rect, x_out(clip.end() - fout), x_out(clip.end()), false, color);
+    }
+}
+
+/// A clip shown in the strip: where its content shows (see `clip_editor::spans`) and its colour.
+pub struct Lane<'a> {
+    pub id: Uid,
+    pub spans: &'a [Span],
+    pub color: Color32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Grab {
+    Move,
+    Slip,
+    Start,
+    End,
+    FadeIn,
+    FadeOut,
+    /// The crossfade with the slice after, where they meet.
+    Crossfade(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    clip: Uid,
+    slice: u32,
+    shift: f64,
+    grab: Grab,
+    /// Where the pointer was, in song beats, and the slice's start and part then.
+    from: f64,
+    start: f64,
+    source: f64,
+    meet: f64,
+}
+
+const EDGE: f32 = 5.0;
+
+/// The strip of a sliced clip's slices, one row along the editor.
+#[derive(Default)]
+pub struct Strip {
+    drag: Option<Drag>,
+    menu: Option<(Uid, u32)>,
+}
+
+/// A letter for each part of the original the slices play, so slices playing the same part read
+/// alike: A, B, A.
+fn letters(slices: &Slices) -> Vec<(u32, String)> {
+    let mut parts: Vec<(f64, f64)> = Vec::new();
+    for s in slices.iter() {
+        if !parts.iter().any(|p| (p.0 - s.source).abs() < 1e-6 && (p.1 - s.length).abs() < 1e-6) {
+            parts.push((s.source, s.length));
+        }
+    }
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    slices
+        .iter()
+        .map(|s| {
+            let k = parts.iter().position(|p| (p.0 - s.source).abs() < 1e-6 && (p.1 - s.length).abs() < 1e-6).unwrap_or(0);
+            let letter = if k < 26 { ((b'A' + k as u8) as char).to_string() } else { format!("{}", k + 1) };
+            (s.id, if s.reversed { format!("◀ {letter}") } else { letter })
+        })
+        .collect()
+}
+
+/// The slices that meet or overlap, as (left, right, where they meet).
+fn meetings(slices: &Slices) -> Vec<(u32, u32, f64)> {
+    let list: &[Slice] = slices;
+    let mut out = Vec::new();
+    for (i, l) in list.iter().enumerate() {
+        for r in &list[i + 1..] {
+            if r.start <= l.end() + 1e-9 && r.start > l.start + 1e-9 && r.end() > l.end() + 1e-9 {
+                out.push((l.id, r.id, (l.end() + r.start) / 2.0));
+            }
+        }
+    }
+    out
+}
+
+impl Strip {
+    /// The strip along `rect` for the sliced ones of `lanes`. With `fades`, slices fade and
+    /// crossfade (audio and video). Returns what was done.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(&mut self, ui: &mut Ui, rect: Rect, axis: &TimeAxis, project: &mut Project, session: &mut Session, lanes: &[Lane], fades: bool) -> Option<&'static str> {
+        let response = ui.interact(rect, ui.id().with("slice_strip"), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::panel_dark());
+        let bypass = keymap::active(ui, Action::SnapBypass);
+        let snap = session.snap;
+        let handle_y = rect.top() + 4.0;
+
+        // Everything that can be grabbed, nearest first by kind: handles, then edges, then bodies.
+        type Hit = (Uid, u32, f64, Grab);
+        let mut handles: Vec<(Pos2, Hit)> = Vec::new();
+        let mut edges: Vec<(f32, Hit)> = Vec::new();
+        let mut bodies: Vec<(Rect, Hit)> = Vec::new();
+        for lane in lanes {
+            let Some(clip) = project.clip(lane.id) else { continue };
+            let slices = clip.content.slices();
+            if slices.is_empty() {
+                continue;
+            }
+            let picked = session.slices.as_ref().filter(|s| s.0 == lane.id).map(|s| s.1.clone()).unwrap_or_default();
+            let names = letters(slices);
+            for span in lane.spans {
+                let within = |c: f64| (c + span.shift).clamp(span.start, span.end);
+                let x = |c: f64| axis.x(within(c));
+                for s in slices.iter() {
+                    let (x0, x1) = (x(s.start), x(s.end()));
+                    if x1 - x0 < 1.0 {
+                        continue;
+                    }
+                    let block = Rect::from_x_y_ranges(x0..=x1, rect.top() + 1.0..=rect.bottom() - 1.0);
+                    let selected = picked.contains(&s.id);
+                    painter.rect_filled(block, 0.0, lane.color.gamma_multiply(if selected { 0.95 } else { 0.6 }));
+                    painter.rect_stroke(block, 0.0, Stroke::new(1.0_f32, if selected { theme::select() } else { Color32::from_black_alpha(140) }), StrokeKind::Inside);
+                    if let Some((_, name)) = names.iter().find(|n| n.0 == s.id) {
+                        painter.with_clip_rect(block.intersect(rect)).text(pos2(block.left() + 4.0, block.center().y), Align2::LEFT_CENTER, name, FontId::proportional(9.5), theme::contrast_text(lane.color));
+                    }
+                    let hit = |grab| (lane.id, s.id, span.shift, grab);
+                    bodies.push((block, hit(Grab::Move)));
+                    edges.push((x0, hit(Grab::Start)));
+                    edges.push((x1, hit(Grab::End)));
+                    if fades {
+                        let (fin, fout) = (s.fade_in, s.fade_out);
+                        handles.push((pos2(x(s.start + fin), handle_y), hit(Grab::FadeIn)));
+                        handles.push((pos2(x(s.end() - fout), handle_y), hit(Grab::FadeOut)));
+                    }
+                }
+                if fades {
+                    for (l, r, meet) in meetings(slices) {
+                        let p = pos2(x(meet), handle_y);
+                        handles.retain(|h| (h.0.x - p.x).abs() > EDGE || !matches!(h.1.3, Grab::FadeIn | Grab::FadeOut) || (h.1.1 != l && h.1.1 != r));
+                        handles.push((p, (lane.id, l, span.shift, Grab::Crossfade(r))));
+                        let overlap = slices.get(l).map_or(0.0, |ls| ls.end()) - slices.get(r).map_or(0.0, |rs| rs.start);
+                        if overlap > 1e-9 {
+                            // A crossfade: an X across where both play.
+                            let (a, b) = (x(meet - overlap / 2.0), x(meet + overlap / 2.0));
+                            let stroke = Stroke::new(1.0_f32, theme::text().gamma_multiply(0.7));
+                            painter.line_segment([pos2(a, rect.top() + 2.0), pos2(b, rect.bottom() - 2.0)], stroke);
+                            painter.line_segment([pos2(a, rect.bottom() - 2.0), pos2(b, rect.top() + 2.0)], stroke);
+                        }
+                    }
+                }
+            }
+        }
+        for (p, hit) in &handles {
+            let crossfade = matches!(hit.3, Grab::Crossfade(_));
+            if crossfade {
+                painter.add(Shape::convex_polygon(vec![pos2(p.x, p.y - 3.5), pos2(p.x + 3.5, p.y), pos2(p.x, p.y + 3.5), pos2(p.x - 3.5, p.y)], theme::text(), Stroke::new(1.0_f32, Color32::from_black_alpha(160))));
+            } else {
+                painter.circle(*p, 2.5, theme::text().gamma_multiply(0.8), Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+            }
+        }
+        let find = |pos: Pos2| -> Option<Hit> {
+            let near = |a: f32, b: f32| (a - b).abs();
+            handles
+                .iter()
+                .filter(|h| h.0.distance(pos) <= EDGE + 1.0)
+                .min_by(|a, b| a.0.distance(pos).total_cmp(&b.0.distance(pos)))
+                .map(|h| h.1)
+                .or_else(|| edges.iter().filter(|e| near(e.0, pos.x) <= EDGE && pos.y > rect.top() + 7.0).min_by(|a, b| near(a.0, pos.x).total_cmp(&near(b.0, pos.x))).map(|e| e.1))
+                .or_else(|| bodies.iter().rev().find(|b| b.0.contains(pos)).map(|b| b.1))
+        };
+
+        if let Some(pos) = response.hover_pos() {
+            match find(pos).map(|h| h.3) {
+                Some(Grab::Move) => ui.ctx().set_cursor_icon(if keymap::active(ui, Action::SliceSlip) { CursorIcon::ResizeHorizontal } else { CursorIcon::Grab }),
+                Some(_) => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
+                None => {}
+            }
+        }
+        let mut done = None;
+        if response.is_pointer_button_down_on() || response.clicked() {
+            session.focus = Focus::Editor;
+        }
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            match find(pos) {
+                Some((clip, slice, _, _)) => {
+                    let add = keymap::active(ui, Action::AddToSelection);
+                    match &mut session.slices {
+                        Some((c, ids)) if *c == clip && add => {
+                            if !ids.remove(&slice) {
+                                ids.insert(slice);
+                            }
+                        }
+                        _ => session.slices = Some((clip, BTreeSet::from([slice]))),
+                    }
+                    session.selection.notes.clear();
+                }
+                None => session.slices = None,
+            }
+        }
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some((clip, mut slice, shift, mut grab)) = find(origin)
+            && let Some(c) = project.clip_mut(clip)
+        {
+            if grab == Grab::Move && keymap::active(ui, Action::SliceSlip) {
+                grab = Grab::Slip;
+            }
+            let slices = c.content.slices_mut();
+            if grab == Grab::Move && keymap::active(ui, Action::CopyDrag) {
+                let at = slices.get(slice).map_or(0.0, |s| s.start);
+                if let Some(copy) = slices.duplicate(slice, at) {
+                    slice = copy;
+                    done = Some("Duplicate Slice");
+                }
+            }
+            let s = slices.get(slice).copied();
+            let meet = match grab {
+                Grab::Crossfade(r) => meetings(slices).into_iter().find(|m| m.0 == slice && m.1 == r).map_or(0.0, |m| m.2),
+                _ => 0.0,
+            };
+            if let Some(s) = s {
+                self.drag = Some(Drag { clip, slice, shift, grab, from: axis.beat(origin.x), start: s.start, source: s.source, meet });
+                session.slices = Some((clip, BTreeSet::from([slice])));
+            }
+        }
+        if let Some(d) = self.drag
+            && let Some(pos) = response.interact_pointer_pos()
+            && response.dragged()
+            && let Some(c) = project.clip_mut(d.clip)
+        {
+            let beat = axis.beat(pos.x);
+            let content = snap.apply(beat, bypass) - d.shift;
+            let slices = c.content.slices_mut();
+            let label = match d.grab {
+                Grab::Move => {
+                    slices.move_to(d.slice, snap.apply(d.start + d.shift + (beat - d.from), bypass) - d.shift);
+                    "Move Slice"
+                }
+                Grab::Slip => {
+                    slices.slip(d.slice, d.source - snap.apply(beat - d.from, bypass));
+                    "Slip Slice"
+                }
+                Grab::Start => {
+                    slices.trim_start(d.slice, content);
+                    "Trim Slice"
+                }
+                Grab::End => {
+                    slices.trim_end(d.slice, content);
+                    "Trim Slice"
+                }
+                Grab::FadeIn => {
+                    let start = slices.get(d.slice).map_or(0.0, |s| s.start);
+                    slices.set_fades(d.slice, Some(beat - d.shift - start), None);
+                    "Fade"
+                }
+                Grab::FadeOut => {
+                    let end = slices.get(d.slice).map_or(0.0, |s| s.end());
+                    slices.set_fades(d.slice, None, Some(end - (beat - d.shift)));
+                    "Fade"
+                }
+                Grab::Crossfade(right) => {
+                    slices.crossfade(d.slice, right, 2.0 * (beat - d.shift - d.meet).abs());
+                    "Crossfade"
+                }
+            };
+            done = Some(label);
+            ui.ctx().set_cursor_icon(if d.grab == Grab::Move { CursorIcon::Grabbing } else { CursorIcon::ResizeHorizontal });
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+        }
+
+        if response.secondary_clicked() {
+            self.menu = response.interact_pointer_pos().and_then(find).map(|h| (h.0, h.1));
+            if let Some((clip, slice)) = self.menu {
+                session.slices = Some((clip, BTreeSet::from([slice])));
+            }
+        }
+        if let Some((clip, slice)) = self.menu {
+            #[derive(Clone, Copy)]
+            enum Pick {
+                Reverse,
+                Duplicate,
+                Copy,
+                Uncrossfade,
+                Delete,
+                Unslice,
+            }
+            let crossfaded = fades
+                && project.clip(clip).is_some_and(|c| {
+                    let slices = c.content.slices();
+                    meetings(slices).iter().any(|m| (m.0 == slice || m.1 == slice) && slices.get(m.0).zip(slices.get(m.1)).is_some_and(|(l, r)| l.end() > r.start + 1e-9))
+                });
+            let mut pick = None;
+            egui::Popup::context_menu(&response).id(ui.id().with("slice_menu")).show(|ui| {
+                use super::widgets::menu_item;
+                let mut item = |ui: &mut Ui, text: String, choice: Pick| {
+                    if menu_item(ui, text).clicked() {
+                        pick = Some(choice);
+                        ui.close();
+                    }
+                };
+                item(ui, format!("Reverse ({})", keymap::text(Action::Reverse)), Pick::Reverse);
+                item(ui, format!("Duplicate ({})", keymap::text(Action::SliceDuplicate)), Pick::Duplicate);
+                item(ui, format!("Copy ({})", keymap::text(Action::SliceCopy)), Pick::Copy);
+                if crossfaded {
+                    item(ui, "Remove Crossfades".into(), Pick::Uncrossfade);
+                }
+                item(ui, format!("Delete ({})", keymap::text(Action::SliceDelete)), Pick::Delete);
+                item(ui, "Unslice: Play the Original".into(), Pick::Unslice);
+            });
+            if let Some(pick) = pick
+                && let Some(c) = project.clip_mut(clip)
+            {
+                let slices = c.content.slices_mut();
+                done = match pick {
+                    Pick::Reverse => slices.flip(slice).then_some("Reverse"),
+                    Pick::Duplicate => slices.get(slice).map(|x| x.end()).and_then(|at| slices.duplicate(slice, at)).map(|_| "Duplicate Slice"),
+                    Pick::Copy => {
+                        session.slice_clipboard = slices.get(slice).copied().into_iter().collect();
+                        None
+                    }
+                    Pick::Uncrossfade => {
+                        let pairs: Vec<(u32, u32)> = meetings(slices).into_iter().filter(|m| m.0 == slice || m.1 == slice).map(|m| (m.0, m.1)).collect();
+                        for (l, r) in pairs {
+                            slices.crossfade(l, r, 0.0);
+                        }
+                        Some("Crossfade")
+                    }
+                    Pick::Delete => {
+                        session.slices = None;
+                        slices.remove(slice).then_some("Delete Slice")
+                    }
+                    Pick::Unslice => {
+                        session.slices = None;
+                        slices.clear();
+                        Some("Clear Slices")
+                    }
+                };
+                self.menu = None;
+            } else if !egui::Popup::is_id_open(ui.ctx(), ui.id().with("slice_menu")) && !response.secondary_clicked() {
+                self.menu = None;
+            }
+        }
+        done
+    }
+}
+
+/// The picked slices' shortcuts: copy, cut, paste (at the playhead, else after them), duplicate,
+/// delete and reverse. Taken before the editor's own, while slices are picked. Returns what was
+/// done.
+pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'static str> {
+    let (clip, ids) = session.slices.clone()?;
+    if ids.is_empty() || session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
+        return None;
+    }
+    let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
+    let playhead = session.transport.playhead;
+    let c = project.clip_mut(clip)?;
+    let at_playhead = (playhead >= c.start && playhead < c.end()).then(|| c.content_at(playhead - c.start));
+    let extent = c.visible_content();
+    let slices = c.content.slices_mut();
+    let picked: Vec<Slice> = slices.iter().filter(|s| ids.contains(&s.id)).copied().collect();
+    let after = picked.iter().map(|s| s.end()).fold(f64::MIN, f64::max);
+    if pressed(Action::SliceCopy) {
+        session.slice_clipboard = picked;
+        return None;
+    }
+    if pressed(Action::SliceCut) {
+        session.slice_clipboard = picked;
+        for id in &ids {
+            slices.remove(*id);
+        }
+        session.slices = None;
+        return Some("Cut Slices");
+    }
+    if pressed(Action::SliceDelete) {
+        for id in &ids {
+            slices.remove(*id);
+        }
+        session.slices = None;
+        return Some("Delete Slice");
+    }
+    if pressed(Action::SliceDuplicate) {
+        let made = slices.paste(&picked, after);
+        session.slices = Some((clip, made.into_iter().collect()));
+        return Some("Duplicate Slice");
+    }
+    if pressed(Action::SlicePaste) && !session.slice_clipboard.is_empty() {
+        slices.begin(extent);
+        let made = slices.paste(&session.slice_clipboard, at_playhead.unwrap_or(after));
+        session.slices = Some((clip, made.into_iter().collect()));
+        return Some("Paste Slices");
+    }
+    if pressed(Action::Reverse) {
+        for id in &ids {
+            slices.flip(*id);
+        }
+        return Some("Reverse");
+    }
+    None
+}
+
+/// The slice of `clip` at `content`, picked as a click on it in the editor picks it: none when the
+/// clip isn't sliced.
+pub fn pick_at(session: &mut Session, clip: &Clip, content: f64, add: bool) {
+    let Some(s) = clip.content.slices().at(content) else { return };
+    match &mut session.slices {
+        Some((c, ids)) if *c == clip.id && add => {
+            ids.insert(s.id);
+        }
+        _ => session.slices = Some((clip.id, BTreeSet::from([s.id]))),
     }
 }

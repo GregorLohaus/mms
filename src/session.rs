@@ -600,6 +600,10 @@ pub struct Session {
     pub duplicate_tracks: Vec<Uid>,
     /// The grid to come back to when snapping is switched on again.
     pub last_grid: f64,
+    /// Slices copied or cut, to paste into a sliced clip.
+    pub slice_clipboard: Vec<crate::model::Slice>,
+    /// The slices picked in the editor: the clip and its slices' ids.
+    pub slices: Option<(crate::model::Uid, std::collections::BTreeSet<u32>)>,
     /// Automation lanes are shown under tracks (and in the timeline editor) when this is on.
     pub show_automation: bool,
     /// The device editor that takes live MIDI: the last one opened or clicked, while it stays open.
@@ -735,6 +739,8 @@ impl Default for Session {
             mix_latency: 0,
             duplicate_tracks: Vec::new(),
             last_grid: 1.0,
+            slice_clipboard: Vec::new(),
+            slices: None,
             show_automation: true,
             editor_focus: None,
             editors_seen: BTreeSet::new(),

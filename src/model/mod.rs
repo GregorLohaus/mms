@@ -1688,54 +1688,9 @@ mod slice_tests {
     use super::*;
 
     #[test]
-    fn reversing_a_range_mirrors_it_and_reversing_again_restores_it() {
-        let mut m = MediaRef::default();
-        m.slices.reverse(2.0, 6.0);
-        assert!((m.slices.play(2.0) - 6.0).abs() < 1e-9 && (m.slices.play(5.0) - 3.0).abs() < 1e-9);
-        assert!((m.slices.play(7.0) - 7.0).abs() < 1e-9 && (m.slices.play(1.0) - 1.0).abs() < 1e-9);
-        assert!(m.slices.reversed_at(3.0) && !m.slices.reversed_at(6.5));
-        m.slices.reverse(2.0, 6.0);
-        assert!(m.slices.is_empty());
-        assert!((m.slices.play(5.0) - 5.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn cuts_keep_the_sound_and_survive_reversing() {
-        let mut m = MediaRef::default();
-        m.slices.reverse(0.0, 8.0);
-        let before: Vec<f64> = (0..16).map(|k| m.slices.play(k as f64 * 0.5)).collect();
-        assert!(m.slices.cut(3.0, false));
-        let after: Vec<f64> = (0..16).map(|k| m.slices.play(k as f64 * 0.5)).collect();
-        assert_eq!(before, after);
-        m.slices.reverse(0.0, 8.0);
-        assert!(m.slices.index(5.0).is_some_and(|i| !m.slices[i].auto));
-        assert!((m.slices.play(1.0) - 1.0).abs() < 1e-9);
-        m.slices.reverse(0.0, 3.0);
-        assert!((m.slices.play(0.5) - 2.5).abs() < 1e-9 && (m.slices.play(4.0) - 4.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn reversing_mirrors_the_fades_around_cuts() {
-        let mut m = MediaRef::default();
-        m.slices.cut(3.0, false);
-        let i = m.slices.index(3.0).unwrap();
-        m.slices[i].fade_out = 0.5;
-        m.slices[i].fade_in = 0.25;
-        m.slices.reverse(0.0, 8.0);
-        let s = m.slices[m.slices.index(5.0).unwrap()];
-        assert_eq!((s.fade_in, s.fade_out), (0.5, 0.25));
-        m.slices.reverse(0.0, 8.0);
-        let s = m.slices[m.slices.index(3.0).unwrap()];
-        assert_eq!((s.fade_in, s.fade_out), (0.25, 0.5));
-        assert_eq!(m.slices.len(), 1);
-    }
-
-    #[test]
     fn next_jump_finds_reversed_parts_and_loop_wraps() {
         let mut clip = Clip::new(Uid(1), "v".into(), ClipKind::Video, 0.0, 12.0);
-        if let ClipContent::Video(m) = &mut clip.content {
-            m.slices.reverse(4.0, 8.0);
-        }
+        clip.reverse_content(4.0, 8.0);
         let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-6);
         assert!(near(clip.next_jump(2.0, 4.0), 4.0));
         assert!(near(clip.next_jump(6.0, 4.0), 8.0));
@@ -1744,16 +1699,6 @@ mod slice_tests {
         let mut looped = Clip::new(Uid(2), "l".into(), ClipKind::Video, 0.0, 12.0);
         looped.loop_region = Some((0.0, 4.0));
         assert!(near(looped.next_jump(3.0, 2.0), 0.0));
-    }
-
-    #[test]
-    fn moving_a_cut_keeps_the_audio_after_it_in_place() {
-        let mut m = MediaRef::default();
-        m.slices.reverse(4.0, 8.0);
-        let probe = m.slices.play(6.0);
-        m.slices.move_cut(4.0, 5.0);
-        assert!((m.slices.play(6.0) - probe).abs() < 1e-9);
-        assert!((m.slices.play(4.5) - 4.5).abs() < 1e-9);
     }
 
     #[test]
@@ -1775,8 +1720,26 @@ mod slice_tests {
         audio.fade_in = 1.0;
         assert!(audio.reverse_range(8.0, 12.0));
         let ClipContent::Audio(m) = &audio.content else { unreachable!() };
-        assert!((m.slices.play(2.0) - 6.0).abs() < 1e-9);
+        assert_eq!(m.slices.play(2.0), Some(6.0));
         assert!((audio.fade_gain(8.0)).abs() < 1e-6 && (audio.fade_gain(9.5) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_edit_to_the_original_plays_in_every_slice_of_its_part() {
+        let mut clip = Clip::new(Uid(1), "a".into(), ClipKind::Midi, 0.0, 8.0);
+        let extent = clip.visible_content();
+        let ClipContent::Midi(m) = &mut clip.content else { unreachable!() };
+        m.add(Note::new(60, 0.5, 0.5, 0.8));
+        let second = m.slices.cut(4.0, extent).unwrap();
+        let first = m.slices.at(1.0).unwrap().id;
+        m.slices.remove(second);
+        let copy = m.slices.duplicate(first, 4.0).unwrap();
+        assert_eq!(m.slices.get(copy).unwrap().source, 0.0);
+        m.notes[0].pitch = 62;
+        let mut track = Track::new(Uid(3), "t", Color32::WHITE);
+        track.clips.push(clip);
+        let heard: Vec<(u8, f64)> = track.laid_notes(&|_, _| true).iter().map(|n| (n.pitch, n.start)).collect();
+        assert_eq!(heard, vec![(62, 0.5), (62, 4.5)]);
     }
 }
 

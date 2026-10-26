@@ -388,7 +388,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
         }
         for piece in clip.pieces() {
             let len = piece.end - piece.start;
-            super::slices::paint_segments(&painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8));
+            super::slices::paint_segments(&painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8), matches!(clip.content, ClipContent::Audio(_) | ClipContent::Video(_)));
         }
         if let ClipContent::Audio(_) | ClipContent::Video(_) = &clip.content {
             super::slices::paint_fades(&painter, content, clip, &|b| axis.x(b), &|b| axis.x(b), ink);

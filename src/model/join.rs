@@ -1,11 +1,11 @@
-//! Joining: the clips a time range covers on a track, made one clip of exactly that range. Audio
-//! and video become one clip of the file with a slice where each clip sat (and gaps where none
-//! did), MIDI one clip of all their notes, animation one drawing of all their frames.
+//! Joining: the clips a time range covers on a track, made one sliced clip of exactly that range,
+//! with a slice where each clip played and nothing where none did. Audio and video slices play the
+//! file as the clips did; MIDI and animation ones play an original made of what the clips played.
 
 use std::sync::Arc;
 
 use super::clip::Piece;
-use super::{Clip, ClipContent, Frame, MediaRef, Project, Slice, Uid};
+use super::{Clip, ClipContent, Frame, MediaRef, Project, Segment, Slice, Slices, Uid};
 
 /// A stretch of one of the joined clips, in song beats: where it starts, until where it is heard
 /// (the next stretch takes over where they overlap), and whether it is its clip's first or last.
@@ -50,50 +50,103 @@ fn mismatch(a: &MediaRef, b: &MediaRef) -> Option<&'static str> {
     }
 }
 
-/// The joined file: a slice where each part starts, carrying the part's own slices, a gap slice
-/// where no part plays, and the clips' fades at their edges. Returns it with the fades of the
-/// joined clip's own two edges.
+/// What a part played over a stretch of its clip's content (see `join_slices`).
+type Played<'a> = dyn Fn(&Part, f64, f64) -> Vec<(Segment, Option<Slice>)> + 'a;
+
+/// The joined clip's slices: one where each part played (and nothing between), playing the stretch
+/// of the original that part did, plus the parts' own slices. `source` gives, for a part, what it
+/// played over its stretch of its clip's content: segments of the original with the slice each
+/// comes from. The fades into the first slice and out of the last are left on the slices.
+fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
+    let mut slices = Vec::new();
+    for part in parts {
+        let (a, b) = (part.piece.start - start, part.end - start);
+        let c = part.piece.content;
+        let (fin, fout) = part.clip.fades();
+        for (g, own) in source(part, c, c + (b - a)) {
+            let (lo, _) = g.source();
+            let mut slice = Slice { id: 0, start: a + (g.start - c), length: g.end - g.start, source: lo, reversed: g.reversed, fade_in: 0.0, fade_out: 0.0 };
+            if let Some(own) = own {
+                if (g.start - own.start).abs() < 1e-9 {
+                    slice.fade_in = own.fade_in;
+                }
+                if (g.end - own.end()).abs() < 1e-9 {
+                    slice.fade_out = own.fade_out;
+                }
+            }
+            // A clip's own fades go to the slices at its edges.
+            if part.first && (g.start - c).abs() < 1e-9 {
+                slice.fade_in = slice.fade_in.max(fin);
+            }
+            if part.last && (part.end - part.piece.end).abs() < 1e-9 && (g.end - (c + b - a)).abs() < 1e-9 {
+                slice.fade_out = slice.fade_out.max(fout);
+            }
+            slices.push(slice);
+        }
+    }
+    for (i, s) in slices.iter_mut().enumerate() {
+        s.id = i as u32 + 1;
+    }
+    slices
+}
+
+/// Where a joined clip's slices may draw from: everything any joined clip showed, and every
+/// slice's part.
+fn extent(parts: &[Part], slices: &[Slice]) -> (f64, f64) {
+    let shown = parts.iter().map(|p| p.clip.visible_content());
+    let played = slices.iter().map(|s| (s.source, s.source_end()));
+    shown.chain(played).fold((f64::MAX, f64::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+}
+
+/// The joined file: a slice for each stretch of it a part played. Returns it with the fades of the
+/// joined clip's own two edges, taken from the first and last slices when they reach them.
 fn join_media(parts: &[Part], start: f64, length: f64) -> (MediaRef, f64, f64) {
     let (ClipContent::Audio(first) | ClipContent::Video(first)) = &parts[0].clip.content else { unreachable!("media parts") };
     let mut media = MediaRef { slices: Default::default(), ..first.clone() };
-    let gap = |at: f64, fade_out: f64| Slice { at, base: 0.0, reversed: false, auto: false, fade_in: 0.0, fade_out, gap: true };
-    let (mut cursor, mut fade_out) = (0.0, 0.0);
+    let mut slices = join_slices(parts, start, &|part, a, b| match &part.clip.content {
+        ClipContent::Audio(m) | ClipContent::Video(m) => m.slices.parts(a, b).into_iter().map(|(g, s)| (g, s.copied())).collect(),
+        _ => Vec::new(),
+    });
     let mut edges = (0.0, 0.0);
-    for part in parts {
-        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &part.clip.content else { continue };
-        let (a, b) = (part.piece.start - start, part.end - start);
-        if a > cursor + 1e-9 {
-            media.slices.push(gap(cursor, fade_out));
-            fade_out = 0.0;
-        }
-        let (fin, fout) = part.clip.fades();
-        let c = part.piece.content;
-        let fade_in = if part.first { fin } else { 0.0 };
-        media.slices.push(Slice { at: a, base: m.slices.play(c), reversed: m.slices.reversed_at(c), auto: false, fade_in, fade_out, gap: m.slices.gap_at(c) });
-        let span = b - a;
-        media.slices.extend(m.slices.iter().filter(|s| s.at > c + 1e-9 && s.at < c + span - 1e-9).map(|s| Slice { at: a + s.at - c, ..*s }));
-        fade_out = if part.last && (part.end - part.piece.end).abs() < 1e-9 { fout } else { 0.0 };
-        cursor = b;
-    }
-    if cursor < length - 1e-9 {
-        media.slices.push(gap(cursor, fade_out));
-    } else {
-        edges.1 = fade_out;
-    }
-    // The fade into the joined clip's start is its own.
-    if let Some(s) = media.slices.first_mut().filter(|s| s.at.abs() < 1e-9) {
+    if let Some(s) = slices.first_mut().filter(|s| s.start.abs() < 1e-9) {
         edges.0 = std::mem::take(&mut s.fade_in);
     }
+    if let Some(s) = slices.last_mut().filter(|s| (s.end() - length).abs() < 1e-9) {
+        edges.1 = std::mem::take(&mut s.fade_out);
+    }
+    let extent = extent(parts, &slices);
+    media.slices = Slices::from_saved(slices, extent, Vec::new());
     (media, edges.0, edges.1)
 }
 
-/// All the parts' notes, each where it was heard, cut at the end of its part.
+/// The slices of a joined clip whose original is what its parts played, laid out where they
+/// played it: one slice where each part played, nothing between.
+fn as_heard(parts: &[Part], start: f64, length: f64) -> Slices {
+    // Each part plays the original where it is; a clip's repeats one after another are one slice.
+    let mut slices: Vec<(Uid, Slice)> = Vec::new();
+    let made = join_slices(parts, start, &|_, a, b| vec![(Segment { start: a, end: b, base: a, reversed: false }, None)]);
+    let mut made = made.into_iter();
+    for part in parts {
+        let (a, b) = (part.piece.start - start, part.end - start);
+        let Some(s) = made.next() else { break };
+        match slices.last_mut() {
+            Some((clip, last)) if *clip == part.clip.id && (last.end() - a).abs() < 1e-9 => {
+                last.length = b - last.start;
+                last.fade_out = s.fade_out;
+            }
+            _ => slices.push((part.clip.id, Slice { source: s.start, ..s })),
+        }
+    }
+    Slices::from_saved(slices.into_iter().map(|s| s.1).collect(), (0.0, length), Vec::new())
+}
+
+/// All the parts' notes as they were heard, each where it was, cut at the end of its part.
 fn join_notes(parts: &[Part], start: f64) -> Vec<super::Note> {
     let mut notes = Vec::new();
     for part in parts {
         let ClipContent::Midi(m) = &part.clip.content else { continue };
         let (c, span) = (part.piece.content, part.end - part.piece.start);
-        for n in m.notes.iter().filter(|n| n.start >= c - 1e-9 && n.start < c + span - 1e-9) {
+        for n in m.slices.notes(&m.notes, c, c + span).iter().filter(|n| n.start >= c - 1e-9 && n.start < c + span - 1e-9) {
             let mut note = if n.end() > c + span + 1e-9 { n.split_at(c + span).0 } else { n.clone() };
             note.start = part.piece.start - start + (n.start - c);
             notes.push(note);
@@ -106,35 +159,19 @@ fn join_notes(parts: &[Part], start: f64) -> Vec<super::Note> {
     notes
 }
 
-/// The parts' frames where they showed: each part starts with what showed at its start, a gap
-/// with an empty frame.
-fn join_frames(parts: &[Part], start: f64, length: f64) -> super::Drawing {
+/// The parts' frames where they showed, as they showed: each part starts with what showed at its
+/// start.
+fn join_frames(parts: &[Part], start: f64) -> Vec<Frame> {
     let mut frames: Vec<Frame> = Vec::new();
-    let blank = |beat: f64| Frame { beat, strokes: Arc::new(Vec::new()), tween: false };
-    let mut cursor = 0.0;
     for part in parts {
         let ClipContent::Animation(d) = &part.clip.content else { continue };
         let (a, b) = (part.piece.start - start, part.end - start);
-        if a > cursor + 1e-9 {
-            frames.push(blank(cursor));
-        }
         let c = part.piece.content;
-        let time = d.time(c);
-        let showing = d.frames.iter().rposition(|f| f.beat <= time + 1e-6);
-        match (d.strokes_at(time), showing) {
-            (Some(strokes), Some(i)) => frames.push(Frame { beat: a, strokes, tween: d.frames[i].tween }),
-            _ => frames.push(blank(a)),
+        for (at, frame) in d.changes(c, c + (b - a)) {
+            let strokes = frame.map_or_else(|| Arc::new(Vec::new()), |i| d.frames[i].strokes.clone());
+            let tween = frame.is_some_and(|i| d.frames[i].tween);
+            frames.push(Frame { beat: a + at - c, strokes, tween });
         }
-        for f in &d.frames {
-            let at = d.beat_of(f.beat);
-            if at > c + 1e-9 && at < c + (b - a) - 1e-9 {
-                frames.push(Frame { beat: a + at - c, strokes: f.strokes.clone(), tween: f.tween });
-            }
-        }
-        cursor = b;
-    }
-    if cursor < length - 1e-9 {
-        frames.push(blank(cursor));
     }
     frames.dedup_by(|later, earlier| {
         let same = (later.beat - earlier.beat).abs() < 1e-6;
@@ -143,7 +180,7 @@ fn join_frames(parts: &[Part], start: f64, length: f64) -> super::Drawing {
         }
         same
     });
-    super::Drawing { frames, markers: Vec::new(), slices: Default::default() }
+    frames
 }
 
 impl Project {
@@ -199,8 +236,17 @@ impl Project {
                     clip.content = if first.kind() == super::ClipKind::Video { ClipContent::Video(media) } else { ClipContent::Audio(media) };
                     (clip.fade_in, clip.fade_out) = (fade_in, fade_out);
                 }
-                ClipContent::Midi(_) => clip.content = ClipContent::Midi(super::MidiData { notes: join_notes(&parts(&clips, true), start), ..Default::default() }),
-                ClipContent::Animation(_) => clip.content = ClipContent::Animation(join_frames(&parts(&clips, false), start, length)),
+                // A joined clip of notes or frames is sliced too: its original is what the clips
+                // played, a slice where each did.
+                ClipContent::Midi(_) => {
+                    let slices = as_heard(&parts(&clips, false), start, length);
+                    clip.content = ClipContent::Midi(super::MidiData { notes: join_notes(&parts(&clips, true), start), slices, ..Default::default() });
+                }
+                ClipContent::Animation(_) => {
+                    let parts = parts(&clips, false);
+                    let slices = as_heard(&parts, start, length);
+                    clip.content = ClipContent::Animation(super::Drawing { frames: join_frames(&parts, start), markers: Vec::new(), slices });
+                }
             }
             let gone: Vec<Uid> = clips.iter().map(|c| c.id).collect();
             self.remove_clips(&gone);
@@ -224,7 +270,7 @@ mod tests {
         let clip = project.track(track)?.clips.iter().find(|c| !c.muted && beat >= c.start && beat < c.end())?;
         let ClipContent::Audio(m) = &clip.content else { return None };
         let c = clip.content_at(beat - clip.start);
-        (!m.slices.gap_at(c)).then(|| (m.slices.play(c), m.slices.reversed_at(c)))
+        m.slices.play(c).map(|p| (p, m.slices.reversed_at(c)))
     }
 
     fn audio(project: &mut Project, track: Uid, start: f64, length: f64, path: &str) -> Uid {
@@ -252,8 +298,8 @@ mod tests {
         let joined = project.clip(made[0]).unwrap();
         assert_eq!((joined.start, joined.length, joined.offset), (1.0, 12.0, 0.0));
         let ClipContent::Audio(m) = &joined.content else { unreachable!() };
-        assert!(m.slices.iter().any(|s| s.gap && (s.at - 3.0).abs() < 1e-9), "a gap where no clip was: {:?}", m.slices);
-        assert!(m.slices.iter().any(|s| !s.gap && (s.at - 9.0).abs() < 1e-9), "and a slice where the next sat");
+        assert!(m.slices.at(4.0).is_none(), "nothing where no clip was: {:?}", &m.slices[..]);
+        assert!(m.slices.iter().any(|s| (s.start - 9.0).abs() < 1e-9), "and a slice where the next sat");
         let after: Vec<_> = (0..56).map(|k| heard(&project, track, k as f64 * 0.25 + 0.1)).collect();
         for (k, (x, y)) in before.iter().zip(&after).enumerate() {
             let same = match (x, y) {
@@ -304,7 +350,11 @@ mod tests {
         assert_eq!(laid(&project), before);
         assert_eq!(before, vec![(0.0, 60), (1.0, 62), (2.0, 60), (3.0, 62), (6.5, 67)]);
         assert_eq!(project.track(track).unwrap().clips.len(), 1);
-        assert_eq!(project.clip(made[0]).unwrap().length, 8.0);
+        let joined = project.clip(made[0]).unwrap();
+        assert_eq!(joined.length, 8.0);
+        let ClipContent::Midi(m) = &joined.content else { unreachable!() };
+        let spans: Vec<(f64, f64)> = m.slices.iter().map(|s| (s.start, s.end())).collect();
+        assert_eq!(spans, vec![(0.0, 4.0), (6.0, 8.0)], "a slice where each clip played");
     }
 
     #[test]

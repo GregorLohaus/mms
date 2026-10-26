@@ -331,8 +331,9 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         let (fin, fout) = clip.fades();
         let mut index = 0;
         for piece in clip.pieces() {
-            // Each slice plays on its own, fading in and out as it says and where it overlaps another.
-            for (g, slice) in m.slices.parts(piece.content, piece.content + (piece.end - piece.start)) {
+            // Each slice plays on its own, past its edges where it crossfades, fading in and out.
+            for (stretch, _) in m.slices.stretches(piece.content, piece.content + (piece.end - piece.start)) {
+                let g = stretch.segment;
                 let (buffer, markers, cuts, offset) = match (g.reversed, &reversed_buffer) {
                     (true, Some(rb)) => (rb.clone(), reversed_markers.clone(), &reversed_cuts, -g.base),
                     _ => (buffer.clone(), markers.clone(), &cuts, g.base),
@@ -341,15 +342,8 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                 let (start, end) = (swing.heard(written), swing.heard(written_end));
                 // A fade keeps its length, from where its edge is heard.
                 let mut fades = vec![(swing.heard(clip.start), fin, true), (swing.heard(clip.end()), fout, false)];
-                if let Some(s) = slice {
-                    let (slice_in, slice_out) = m.slices.fades(s.id);
-                    if (g.start - s.start).abs() < 1e-9 {
-                        fades.push((start, slice_in, true));
-                    }
-                    if (g.end - s.end()).abs() < 1e-9 {
-                        fades.push((end, slice_out, false));
-                    }
-                }
+                fades.push((start, stretch.fade_in, true));
+                fades.push((end, stretch.fade_out, false));
                 fades.retain(|f| f.1 > 1e-9);
                 let key_index = index * 2 + g.reversed as usize;
                 index += 1;

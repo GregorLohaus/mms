@@ -81,13 +81,9 @@ impl Drawing {
         self.markers.len() >= 2
     }
 
-    /// The beat of the drawing that shows at `beat` of the clip's content: through its slices,
-    /// then its warp.
-    pub fn time(&self, beat: f64) -> f64 {
-        self.unsliced_time(self.slices.play(beat).unwrap_or(beat))
-    }
-
-    fn unsliced_time(&self, beat: f64) -> f64 {
+    /// The beat of the drawing at `beat` of the original clip's content (before its slices):
+    /// through its warp.
+    pub fn unsliced_time(&self, beat: f64) -> f64 {
         if self.warped() { warp_source(&self.markers, beat, 1.0) } else { beat }
     }
 
@@ -98,8 +94,15 @@ impl Drawing {
 
     /// What shows at `beat` of the clip's content.
     pub fn shown(&self, beat: f64) -> Option<Arc<Vec<Stroke>>> {
-        self.slices.play(beat)?;
-        self.strokes_at(self.time(beat))
+        match &self.slices.voices(beat)[..] {
+            [] => None,
+            [only] => self.strokes_at(self.unsliced_time(only.source)),
+            // A crossfade: both frames, each as strong as its share.
+            [out, into, ..] => {
+                let strokes = |v: &super::Voice| self.strokes_at(self.unsliced_time(v.source)).map(|s| s.iter().map(|x| faded(x, v.weight)).collect::<Vec<_>>()).unwrap_or_default();
+                Some(Arc::new(strokes(out).into_iter().chain(strokes(into)).collect()))
+            }
+        }
     }
 
     /// Where its frames show from `a` to `b` of the content, through its slices and warp: the beat
@@ -135,7 +138,6 @@ impl Drawing {
             return Some(from.strokes.clone());
         }
         let n = from.strokes.len().max(to.strokes.len());
-        let faded = |s: &Stroke, k: f32| Stroke { color: [s.color[0], s.color[1], s.color[2], (s.color[3] as f32 * k).round() as u8], ..s.clone() };
         Some(Arc::new(
             (0..n)
                 .map(|k| match (from.strokes.get(k), to.strokes.get(k)) {
@@ -189,6 +191,11 @@ impl Drawing {
     pub fn sort(&mut self) {
         self.frames.sort_by(|a, b| a.beat.total_cmp(&b.beat));
     }
+}
+
+/// `s` drawn `k` as strong.
+fn faded(s: &Stroke, k: f32) -> Stroke {
+    Stroke { color: [s.color[0], s.color[1], s.color[2], (s.color[3] as f32 * k).round() as u8], ..s.clone() }
 }
 
 /// `a` on its way to `b`, `t` of the way there: both laid out at the same number of points evenly
@@ -283,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn meeting_slices_crossfade_their_frames() {
+        let mut d = Drawing::default();
+        for (beat, x) in [(0.0, 0.1), (1.5, 0.3), (3.0, 0.9)] {
+            d.add_stroke(beat, stroke(&[[x, x]]));
+        }
+        // After the cut, a beat of the original's fourth beat.
+        let right = d.slices.cut(2.0, (0.0, 4.0)).unwrap();
+        d.slices.trim_end(right, 3.0);
+        assert_eq!(d.slices.slip(right, 3.0), Some(3.0));
+        let left = d.slices.at(1.0).unwrap().id;
+        assert_eq!(d.slices.crossfade(left, right, 1.0), Some(1.0));
+        let at = |beat: f64| d.shown(beat).unwrap().iter().map(|s| (s.points[0][0], s.color[3])).collect::<Vec<_>>();
+        assert_eq!(at(1.0), vec![(0.1, 255)]);
+        assert_eq!(at(2.0), vec![(0.3, 128), (0.9, 128)], "half way through, half of each");
+        assert_eq!(at(2.75), vec![(0.9, 255)]);
+    }
+
+    #[test]
     fn strokes_thin_toward_their_ends() {
         let s = Stroke { taper: 1.0, ..stroke(&[[0.0, 0.0], [0.25, 0.0], [0.5, 0.0], [0.75, 0.0], [1.0, 0.0]]) };
         let w = s.widths(&s.points, 1.0);
@@ -327,7 +352,7 @@ mod tests {
         assert!(Arc::ptr_eq(&shown(&d, 0.5), &d.frames[1].strokes));
         assert!(Arc::ptr_eq(&shown(&d, 0.45), &d.frames[0].strokes));
         assert!((d.beat_of(2.0) - 5.0 / 3.0).abs() < 1e-9, "{}", d.beat_of(2.0));
-        assert!((d.time(5.0 / 3.0) - 2.0).abs() < 1e-9, "and back");
+        assert!((d.unsliced_time(5.0 / 3.0) - 2.0).abs() < 1e-9, "and back");
         // Half way through the tween's warped stretch is half way through the tween.
         let half = shown(&d, (5.0 / 3.0 + 17.0 / 6.0) / 2.0);
         assert!((half[0].points[0][0] - 0.625).abs() < 1e-4, "{:?}", half[0].points[0]);

@@ -934,7 +934,8 @@ impl ClipEditor {
         if sliced_h > 0.0 {
             let lane_spans: Vec<(Uid, Vec<Span>, Color32)> = ids.iter().enumerate().filter_map(|(slot, id)| project.clip(*id).map(|c| (*id, spans(c, single), sources[slot].color))).collect();
             let lanes: Vec<super::slices::Lane> = lane_spans.iter().map(|(id, spans, color)| super::slices::Lane { id: *id, spans, color: *color }).collect();
-            if let Some(done) = self.strip.show(ui, slices_row, &self.roll.axis, project, session, &lanes, false) {
+            // Notes neither fade nor crossfade.
+            if let Some(done) = self.strip.show(ui, slices_row, &self.roll.axis, project, session, &lanes, false, false) {
                 session.action_label = Some(done.into());
             }
             let corner = Rect::from_min_max(pos2(area.left(), slices_row.top()), pos2(slices_row.left(), slices_row.bottom()));

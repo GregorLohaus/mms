@@ -1,8 +1,9 @@
 //! A clip's slices: the parts of the original clip a sliced clip is made of. Each slice sits
 //! somewhere in the clip's content and plays a part of the original there, forwards or
 //! backwards; the original itself stays as it is, so an edit to it shows in every slice playing
-//! that part. Where no slice is, nothing plays; where two overlap, they crossfade. A clip without
-//! slices plays its original as it is. Every kind of clip has them: a file's moments, a MIDI
+//! that part. Where no slice is, nothing plays. Slices never overlap: where two meet they can
+//! crossfade, each playing on past the cut into the other's time as the original allows. A clip
+//! without slices plays its original as it is. Every kind of clip has them: a file's moments, a MIDI
 //! clip's notes and a drawing's frames all play through them alike. Positions are in beats:
 //! `start` of the clip's content, `source` of the original's.
 
@@ -21,6 +22,28 @@ pub struct Slice {
     pub source: f64,
     /// Plays its part backwards: its last moment first.
     pub reversed: bool,
+    /// Fades into and out of silence at its edges.
+    pub fade_in: f64,
+    pub fade_out: f64,
+    /// How long it crossfades with the slice that ends where it starts, centred on the cut.
+    pub crossfade: f64,
+}
+
+/// What plays at a moment: a moment of the original, played backwards or not, and how much of it
+/// (all of it but where two slices crossfade).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Voice {
+    pub source: f64,
+    pub reversed: bool,
+    /// From 0 to 1, rising evenly over a crossfade.
+    pub weight: f32,
+}
+
+/// A stretch one slice plays, past its own edges where it crossfades, with how it fades in and
+/// out there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Stretch {
+    pub segment: Segment,
     pub fade_in: f64,
     pub fade_out: f64,
 }
@@ -37,6 +60,11 @@ impl Slice {
     /// The moment of the original played at `c` of the content.
     pub fn play(&self, c: f64) -> f64 {
         if self.reversed { self.source_end() - (c - self.start) } else { self.source + (c - self.start) }
+    }
+
+    /// Where in the content `p` of the original plays.
+    pub fn content_of(&self, p: f64) -> f64 {
+        if self.reversed { self.start + (self.source_end() - p) } else { self.start + (p - self.source) }
     }
 
     fn covers(&self, c: f64) -> bool {
@@ -133,13 +161,98 @@ impl Slices {
         if self.list.is_empty() && extent.1 - extent.0 > MIN_LENGTH {
             self.extent = extent;
             let id = self.fresh();
-            self.list.push(Slice { id, start: extent.0, length: extent.1 - extent.0, source: extent.0, reversed: false, fade_in: 0.0, fade_out: 0.0 });
+            self.list.push(Slice { id, start: extent.0, length: extent.1 - extent.0, source: extent.0, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
         }
     }
 
-    /// The slice playing at `c`: the later one where two overlap.
+    /// The slice playing at `c`.
     pub fn at(&self, c: f64) -> Option<&Slice> {
-        self.list.iter().rev().find(|s| s.covers(c))
+        self.list.iter().find(|s| s.covers(c))
+    }
+
+    /// The slice ending where `s` starts, which it can crossfade with.
+    fn before(&self, s: &Slice) -> Option<&Slice> {
+        self.list.iter().find(|o| (o.end() - s.start).abs() < 1e-9)
+    }
+
+    fn after(&self, s: &Slice) -> Option<&Slice> {
+        self.list.iter().find(|o| (o.start - s.end()).abs() < 1e-9)
+    }
+
+    /// How long slice `id` crossfades with the one before it, as far as the original has more to
+    /// play on both sides of the cut: none without one, or where the one before ends where the
+    /// original does or this one starts where it starts.
+    pub fn crossfade_in(&self, id: u32) -> f64 {
+        let Some(s) = self.get(id) else { return 0.0 };
+        let Some(l) = self.before(s) else { return 0.0 };
+        let half = (s.crossfade / 2.0).min(self.room(l).1).min(self.room(s).0).min(l.length).min(s.length);
+        (half * 2.0).max(0.0)
+    }
+
+    /// How long slice `id` crossfades with the one after it.
+    pub fn crossfade_out(&self, id: u32) -> f64 {
+        self.get(id).and_then(|s| self.after(s)).map_or(0.0, |r| self.crossfade_in(r.id))
+    }
+
+    /// What plays at `c`: the slice there, or the two crossfading there; the original itself when
+    /// there are no slices.
+    pub fn voices(&self, c: f64) -> Vec<Voice> {
+        if self.list.is_empty() {
+            return vec![Voice { source: c, reversed: false, weight: 1.0 }];
+        }
+        let Some(s) = self.at(c) else { return Vec::new() };
+        let voice = |x: &Slice, weight: f64| Voice { source: x.play(c), reversed: x.reversed, weight: weight.clamp(0.0, 1.0) as f32 };
+        let x_in = self.crossfade_in(s.id);
+        if x_in > 0.0 && c < s.start + x_in / 2.0 {
+            let l = self.before(s).expect("a crossfade has a slice before");
+            let t = (c - (s.start - x_in / 2.0)) / x_in;
+            return vec![voice(l, 1.0 - t), voice(s, t)];
+        }
+        let x_out = self.crossfade_out(s.id);
+        if x_out > 0.0 && c >= s.end() - x_out / 2.0 {
+            let r = self.after(s).expect("a crossfade has a slice after");
+            let t = (c - (s.end() - x_out / 2.0)) / x_out;
+            return vec![voice(s, 1.0 - t), voice(r, t)];
+        }
+        vec![voice(s, 1.0)]
+    }
+
+    /// What each slice plays from `a` to `b` of the content, past its edges where it crossfades,
+    /// with how it fades in and out; the original itself when there are no slices.
+    pub fn stretches(&self, a: f64, b: f64) -> Vec<(Stretch, Option<&Slice>)> {
+        if self.list.is_empty() {
+            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, fade_in: 0.0, fade_out: 0.0 }, None)).collect();
+        }
+        let mut out = Vec::new();
+        for s in &self.list {
+            let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
+            let (from, to) = ((s.start - x_in / 2.0).max(a), (s.end() + x_out / 2.0).min(b));
+            if to - from <= 1e-9 {
+                continue;
+            }
+            let segment = Segment { start: from, end: to, base: s.play(from), reversed: s.reversed };
+            let fade_in = if x_in > 0.0 { x_in } else { s.fade_in };
+            let fade_out = if x_out > 0.0 { x_out } else { s.fade_out };
+            let reaches = |edge: f64, at: f64| (edge - at).abs() < 1e-9;
+            out.push((
+                Stretch {
+                    segment,
+                    fade_in: if reaches(from, s.start - x_in / 2.0) { fade_in } else { 0.0 },
+                    fade_out: if reaches(to, s.end() + x_out / 2.0) { fade_out } else { 0.0 },
+                },
+                Some(s),
+            ));
+        }
+        out
+    }
+
+    /// Where in the content `p` of the original plays: in every slice playing it, with the slice;
+    /// where it is when there are no slices.
+    pub fn heard_at(&self, p: f64) -> Vec<(f64, Option<u32>)> {
+        if self.list.is_empty() {
+            return vec![(p, None)];
+        }
+        self.list.iter().filter(|s| p >= s.source - 1e-9 && p <= s.source_end() + 1e-9).map(|s| (s.content_of(p), Some(s.id))).collect()
     }
 
     /// The moment of the original played at `c` of the content; none where no slice is.
@@ -151,8 +264,8 @@ impl Slices {
         self.at(c).is_some_and(|s| s.reversed)
     }
 
-    /// What plays from `a` to `b` of the content: the slices there, cut to it (overlapping where
-    /// they crossfade), or the original itself when there are none.
+    /// What plays from `a` to `b` of the content: the slices there, cut to it, or the original
+    /// itself when there are none.
     pub fn parts(&self, a: f64, b: f64) -> Vec<(Segment, Option<&Slice>)> {
         if self.list.is_empty() {
             return if b > a { vec![(Segment { start: a, end: b, base: a, reversed: false }, None)] } else { Vec::new() };
@@ -160,45 +273,17 @@ impl Slices {
         self.list.iter().filter_map(|s| s.segment(a, b).map(|g| (g, Some(s)))).collect()
     }
 
-    /// What shows from `a` to `b`, one thing at a time: where slices overlap, the later one.
-    /// Stretches no slice covers are left out.
+    /// What plays from `a` to `b`, the slices that play on from each other as one. Stretches no
+    /// slice covers are left out.
     pub fn shown(&self, a: f64, b: f64) -> Vec<Segment> {
-        if self.list.is_empty() {
-            return self.parts(a, b).into_iter().map(|p| p.0).collect();
-        }
-        let mut edges: Vec<f64> = self.list.iter().flat_map(|s| [s.start, s.end()]).chain([a, b]).filter(|t| *t >= a && *t <= b).collect();
-        edges.sort_by(f64::total_cmp);
-        edges.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
         let mut out: Vec<Segment> = Vec::new();
-        for w in edges.windows(2) {
-            let Some(s) = self.at((w[0] + w[1]) / 2.0) else { continue };
-            let Some(g) = s.segment(w[0], w[1]) else { continue };
+        for (g, _) in self.parts(a, b) {
             match out.last_mut() {
                 Some(last) if last.reversed == g.reversed && (last.end - g.start).abs() < 1e-9 && (last.content_of(g.base) - g.start).abs() < 1e-6 => last.end = g.end,
                 _ => out.push(g),
             }
         }
         out
-    }
-
-    /// How a slice fades in and out: its own fades, or the length it overlaps its neighbours
-    /// where that is longer, so overlapping slices crossfade.
-    pub fn fades(&self, id: u32) -> (f64, f64) {
-        let Some(s) = self.get(id) else { return (0.0, 0.0) };
-        let mut fin = s.fade_in;
-        let mut fout = s.fade_out;
-        for o in self.list.iter().filter(|o| o.id != id) {
-            let overlap = s.end().min(o.end()) - s.start.max(o.start);
-            if overlap <= 1e-9 {
-                continue;
-            }
-            if o.start < s.start || (o.start == s.start && o.id < s.id) {
-                fin = fin.max(overlap);
-            } else {
-                fout = fout.max(overlap);
-            }
-        }
-        (fin.min(s.length), fout.min(s.length))
     }
 
     /// Cuts the slice playing at `c` in two there, starting the slices first if there are none
@@ -220,7 +305,7 @@ impl Slices {
         let (left_source, right_source) = if s.reversed { (s.source_end() - head, s.source) } else { (s.source, s.source + head) };
         let left = self.get_mut(s.id)?;
         *left = Slice { length: head, source: left_source, fade_out: 0.0, ..s };
-        self.list.push(Slice { id, start: c, length: s.end() - c, source: right_source, fade_in: 0.0, ..s });
+        self.list.push(Slice { id, start: c, length: s.end() - c, source: right_source, fade_in: 0.0, crossfade: 0.0, ..s });
         self.sort();
         Some(id)
     }
@@ -232,12 +317,46 @@ impl Slices {
         self.list.len() != before
     }
 
-    /// Moves a slice to start at `start`.
-    pub fn move_to(&mut self, id: u32, start: f64) -> bool {
+    /// Puts a slice to start at `start`, over what was there: the slices under it give way, cut
+    /// back or taken away, so none overlap.
+    pub fn place(&mut self, id: u32, start: f64) -> bool {
         let Some(s) = self.get_mut(id) else { return false };
         s.start = start;
-        self.sort();
+        let (a, b) = (s.start, s.end());
+        self.clear_under(a, b, id);
         true
+    }
+
+    /// Makes room from `a` to `b` for slice `keep`: the others there are cut back to either side.
+    fn clear_under(&mut self, a: f64, b: f64, keep: u32) {
+        // `o` from `from` to `to` only, playing the same moments there.
+        let part = |o: &Slice, from: f64, to: f64| {
+            let source = if o.reversed { o.source + (o.end() - to) } else { o.source + (from - o.start) };
+            Slice { start: from, length: to - from, source, ..*o }
+        };
+        let mut kept = Vec::new();
+        let mut tails = Vec::new();
+        for o in std::mem::take(&mut self.list) {
+            if o.id == keep || o.end() <= a + 1e-9 || o.start >= b - 1e-9 {
+                kept.push(o);
+                continue;
+            }
+            if o.start < a - MIN_LENGTH {
+                kept.push(Slice { fade_out: 0.0, ..part(&o, o.start, a) });
+            }
+            if o.end() > b + MIN_LENGTH {
+                tails.push(Slice { fade_in: 0.0, crossfade: 0.0, ..part(&o, b, o.end()) });
+            }
+        }
+        self.list = kept;
+        for mut t in tails {
+            // The one tail keeps its slice's id; a slice cut in two by it gives the after part a new one.
+            if self.list.iter().any(|s| s.id == t.id) {
+                t.id = self.fresh();
+            }
+            self.list.push(t);
+        }
+        self.sort();
     }
 
     /// How far a slice can grow at its start and at its end, from the original around its part.
@@ -246,10 +365,12 @@ impl Slices {
         if s.reversed { (after, before) } else { (before, after) }
     }
 
-    /// Moves a slice's start to `to`, its end staying: it plays more or less of its part.
+    /// Moves a slice's start to `to`, its end staying: it plays more or less of its part, no
+    /// further than the slice before it.
     pub fn trim_start(&mut self, id: u32, to: f64) -> Option<f64> {
         let s = *self.get(id)?;
-        let grow = (s.start - to).clamp(-(s.length - MIN_LENGTH), self.room(&s).0.max(0.0));
+        let free = s.start - self.list.iter().map(|o| o.end()).filter(|e| *e <= s.start + 1e-9).fold(f64::MIN, f64::max);
+        let grow = (s.start - to).clamp(-(s.length - MIN_LENGTH), self.room(&s).0.min(free).max(0.0));
         let slice = self.get_mut(id)?;
         slice.start -= grow;
         slice.length += grow;
@@ -261,10 +382,11 @@ impl Slices {
         Some(start)
     }
 
-    /// Moves a slice's end to `to`, its start staying.
+    /// Moves a slice's end to `to`, its start staying, no further than the slice after it.
     pub fn trim_end(&mut self, id: u32, to: f64) -> Option<f64> {
         let s = *self.get(id)?;
-        let grow = (to - s.end()).clamp(-(s.length - MIN_LENGTH), self.room(&s).1.max(0.0));
+        let free = self.list.iter().map(|o| o.start).filter(|b| *b >= s.end() - 1e-9).fold(f64::MAX, f64::min) - s.end();
+        let grow = (to - s.end()).clamp(-(s.length - MIN_LENGTH), self.room(&s).1.min(free).max(0.0));
         let slice = self.get_mut(id)?;
         slice.length += grow;
         if s.reversed {
@@ -300,7 +422,8 @@ impl Slices {
         true
     }
 
-    /// Copies of `slices` starting `at` on, as far apart as they were. Gives their ids.
+    /// Copies of `slices` starting `at` on, as far apart as they were, over what was there.
+    /// Gives their ids.
     pub fn paste(&mut self, slices: &[Slice], at: f64) -> Vec<u32> {
         let Some(first) = slices.iter().map(|s| s.start).min_by(f64::total_cmp) else { return Vec::new() };
         let mut ids = Vec::new();
@@ -308,8 +431,8 @@ impl Slices {
             let id = self.fresh();
             self.list.push(Slice { id, start: at + s.start - first, ..*s });
             ids.push(id);
+            self.place(id, at + s.start - first);
         }
-        self.sort();
         ids
     }
 
@@ -319,23 +442,19 @@ impl Slices {
         self.paste(&[s], at).first().copied()
     }
 
-    /// Makes the slices `left` and `right`, which meet, crossfade over `length`: each grows across
-    /// where they meet by half of it, as far as the original has more to play on that side. Gives
-    /// the crossfade made, none when either has nothing more (the left one ends where the original
-    /// does, or the right one starts where it starts).
+    /// Makes the slices `left` and `right`, which meet, crossfade over `length` centred on the
+    /// cut: each plays on past it into the other's time, as far as the original has more to play
+    /// on that side. Gives the crossfade made, none when either has nothing more (the left one ends
+    /// where the original does, or the right one starts where it starts) or they don't meet.
     pub fn crossfade(&mut self, left: u32, right: u32, length: f64) -> Option<f64> {
         let (l, r) = (*self.get(left)?, *self.get(right)?);
-        // Only slices that meet or already overlap.
-        if r.start > l.end() + 1e-9 || r.start < l.start {
+        if (l.end() - r.start).abs() > 1e-9 {
             return None;
         }
-        let meet = (l.end().min(r.end()) + r.start.max(l.start)) / 2.0;
-        // Back to just meeting, then out again by what both sides have.
-        let (l_room, r_room) = (self.room(&l).1 + (l.end() - meet), self.room(&r).0 + (meet - r.start));
-        let half = (length / 2.0).min(l_room).min(r_room).max(0.0);
-        self.trim_end(left, meet + half)?;
-        self.trim_start(right, meet - half)?;
-        (half > 1e-9).then_some(half * 2.0)
+        self.get_mut(right)?.crossfade = length.max(0.0);
+        let made = self.crossfade_in(right);
+        self.get_mut(right)?.crossfade = made;
+        (made > 1e-9).then_some(made)
     }
 
     /// Stretches the slices with the content by `k`.
@@ -346,6 +465,7 @@ impl Slices {
             s.source *= k;
             s.fade_in *= k;
             s.fade_out *= k;
+            s.crossfade *= k;
         }
         self.extent = (self.extent.0 * k, self.extent.1 * k);
     }
@@ -372,10 +492,16 @@ impl Slices {
                 self.auto.push(edge);
             }
         }
+        // A crossfade belongs to its cut, which turns around with the rest.
+        let mirror = |p: f64| if p > a + 1e-9 && p < b - 1e-9 { a + b - p } else { p };
+        let crossfades: Vec<(f64, f64)> = self.list.iter().map(|s| (mirror(s.start), s.crossfade)).collect();
         for s in self.list.iter_mut().filter(|s| s.start >= a - 1e-9 && s.end() <= b + 1e-9) {
             s.start = a + b - s.end();
             s.reversed = !s.reversed;
             std::mem::swap(&mut s.fade_in, &mut s.fade_out);
+        }
+        for s in &mut self.list {
+            s.crossfade = crossfades.iter().find(|c| (c.0 - s.start).abs() < 1e-9).map_or(0.0, |c| c.1);
         }
         for p in self.auto.iter_mut().filter(|p| **p > a + 1e-9 && **p < b - 1e-9) {
             *p = a + b - *p;
@@ -403,7 +529,7 @@ impl Slices {
         let right = self.list.iter().position(|s| (s.start - at).abs() < 1e-9);
         let (Some(l), Some(r)) = (left, right) else { return true };
         let (ls, rs) = (self.list[l], self.list[r]);
-        let continues = ls.reversed == rs.reversed && ls.fade_out == 0.0 && rs.fade_in == 0.0 && if ls.reversed { (rs.source_end() - ls.source).abs() < 1e-6 } else { (ls.source_end() - rs.source).abs() < 1e-6 };
+        let continues = ls.reversed == rs.reversed && ls.fade_out == 0.0 && rs.fade_in == 0.0 && rs.crossfade == 0.0 && if ls.reversed { (rs.source_end() - ls.source).abs() < 1e-6 } else { (ls.source_end() - rs.source).abs() < 1e-6 };
         if !continues {
             return false;
         }
@@ -415,7 +541,7 @@ impl Slices {
 
     /// The notes as the slices play them from `a` to `b` of the content: each slice plays the
     /// notes of its part, cut to it (a note held into it starting with it), backwards where it runs
-    /// backwards. With each, the slice it comes from.
+    /// backwards. With each, the slice it comes from. Notes don't crossfade.
     pub fn heard_notes(&self, notes: &[Note], a: f64, b: f64) -> Vec<(Note, Option<u32>)> {
         let mut out = Vec::new();
         for (g, slice) in self.parts(a, b) {
@@ -513,18 +639,28 @@ mod tests {
     }
 
     #[test]
-    fn slices_move_trim_slip_and_duplicate_and_leave_gaps() {
+    fn slices_move_over_others_trim_up_to_them_and_never_overlap() {
         let mut s = sliced((0.0, 8.0), &[2.0, 4.0]);
-        let b = s.at(3.0).unwrap().id;
-        s.move_to(b, 6.0);
-        assert_eq!((s.play(3.0), s.play(6.5)), (None, Some(2.5)), "a gap where it was, its part where it went");
-        assert_eq!(s.trim_start(b, 5.0), Some(5.0));
-        assert_eq!(s.play(5.0), Some(1.0), "growing at its start plays more of the part before");
-        assert_eq!(s.slip(b, 7.0), Some(5.0), "a part ends with the original");
+        let (a, b, c) = (s.at(1.0).unwrap().id, s.at(3.0).unwrap().id, s.at(5.0).unwrap().id);
+        s.place(b, 6.0);
+        assert_eq!((s.play(3.0), s.play(6.5), s.play(5.0)), (None, Some(2.5), Some(5.0)), "a gap where it was; the slice under it cut back");
+        assert_eq!(s.trim_start(b, 5.0), Some(6.0), "no further than the slice before");
+        s.trim_end(c, 5.0);
+        assert_eq!(s.trim_start(b, 5.5), Some(5.5));
+        assert_eq!(s.play(5.5), Some(1.5), "growing at its start plays more of the part before");
+        assert_eq!(s.slip(b, 7.0), Some(5.5), "a part ends with the original");
         let copy = s.duplicate(b, 9.0).unwrap();
-        assert_eq!(s.get(copy).unwrap().source, 5.0);
-        assert_eq!(s.play(9.5), Some(5.5));
+        assert_eq!(s.play(9.5), Some(6.0));
         assert_eq!(s.trim_end(copy, 4.0).unwrap(), 9.0 + MIN_LENGTH, "no shorter than the shortest");
+        // Pasted into the middle of one, it cuts that one in two around it.
+        s.paste(&[*s.get(c).unwrap()], 0.5);
+        let spans: Vec<(f64, f64)> = s.iter().filter(|x| x.end() <= 2.0 + 1e-9).map(|x| (x.start, x.end())).collect();
+        assert_eq!(spans, vec![(0.0, 0.5), (0.5, 1.5), (1.5, 2.0)]);
+        assert_eq!(s.play(1.75), Some(1.75), "the part after it plays on as it did");
+        assert!(s.get(a).is_some());
+        for w in s.windows(2) {
+            assert!(w[0].end() <= w[1].start + 1e-9, "no overlaps: {:?}", &s[..]);
+        }
     }
 
     #[test]
@@ -540,21 +676,24 @@ mod tests {
     }
 
     #[test]
-    fn meeting_slices_crossfade_only_with_more_to_play() {
+    fn meeting_slices_crossfade_across_the_cut_only_with_more_to_play() {
         let mut s = sliced((0.0, 8.0), &[4.0]);
         let (l, r) = (s.at(1.0).unwrap().id, s.at(5.0).unwrap().id);
         assert_eq!(s.crossfade(l, r, 1.0), Some(1.0));
-        assert_eq!((s.get(l).unwrap().end(), s.get(r).unwrap().start), (4.5, 3.5));
-        assert_eq!((s.fades(l).1, s.fades(r).0), (1.0, 1.0));
-        assert_eq!(s.play(4.25), Some(4.25), "where they overlap the later one shows");
-        // Moved apart in the original: the right one starts where the original does.
+        assert_eq!((s.get(l).unwrap().end(), s.get(r).unwrap().start), (4.0, 4.0), "they still only meet");
+        let mix = |c: f64| s.voices(c).iter().map(|v| (v.source, v.weight)).collect::<Vec<_>>();
+        assert_eq!(mix(3.75), vec![(3.75, 0.75), (3.75, 0.25)], "the right one plays from before its start");
+        assert_eq!(mix(2.0), vec![(2.0, 1.0)]);
+        let stretches: Vec<(f64, f64, f64, f64)> = s.stretches(0.0, 8.0).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect();
+        assert_eq!(stretches, vec![(0.0, 4.5, 0.0, 1.0), (3.5, 8.0, 1.0, 0.0)]);
+        // Re-pointed to where the original starts: nothing before it to play.
         let mut t = sliced((0.0, 8.0), &[4.0]);
         let (l, r) = (t.at(1.0).unwrap().id, t.at(5.0).unwrap().id);
         t.slip(r, 0.0);
         assert_eq!(t.crossfade(l, r, 1.0), None);
         let mut apart = sliced((0.0, 8.0), &[4.0]);
         let (l, r) = (apart.at(1.0).unwrap().id, apart.at(5.0).unwrap().id);
-        apart.move_to(r, 6.0);
+        apart.trim_start(r, 5.0);
         assert_eq!(apart.crossfade(l, r, 1.0), None, "only slices that meet");
     }
 

@@ -115,7 +115,9 @@ pub struct AudioEditor {
     downbeat_shift: i32,
     align_bars: bool,
     hits: Option<(HitsKey, Arc<Vec<f64>>)>,
-    marker: Option<(Uid, u32, f64)>,
+    /// The warp marker dragged: its clip, id, the pass it was grabbed in, and the slice it shows in
+    /// there.
+    marker: Option<(Uid, u32, f64, Option<u32>)>,
     strip: super::slices::Strip,
     fade_drag: Option<(Uid, FadeHandle, f64)>,
     moving: Option<(Uid, f64)>,
@@ -203,9 +205,26 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
 }
 
 /// A warped clip's markers in span `s`, `active` the one being dragged.
+/// Where `p` of a clip's original shows in span `s`: in each slice playing it, as heard, with
+/// the slice.
+fn heard_in(clip: &Clip, s: &Span, p: f64) -> Vec<(f64, Option<u32>)> {
+    clip.content.slices().heard_at(p).into_iter().filter(|(c, _)| within(s, *c)).collect()
+}
+
+/// The beat of a clip's original heard at `c` of its content, through the slice `slice` (where a
+/// marker shown in it is dragged), or the slice there.
+fn original_at(clip: &Clip, c: f64, slice: Option<u32>) -> Option<f64> {
+    let slices = clip.content.slices();
+    match slice.and_then(|id| slices.get(id)) {
+        Some(s) => Some(s.play(c)),
+        None => slices.play(c),
+    }
+}
+
+/// A clip's warp markers as heard: in every slice playing their moment.
 fn paint_markers(painter: &egui::Painter, handles: Rect, wave: Rect, clip: &Clip, s: &Span, local: &TimeAxis, active: Option<u32>) {
-    for w in clip.content.warp_markers().unwrap_or_default().iter().filter(|w| within(s, w.beat)) {
-        let x = local.x(w.beat);
+    for (w, c) in clip.content.warp_markers().unwrap_or_default().iter().flat_map(|w| heard_in(clip, s, w.beat).into_iter().map(move |(c, _)| (w, c))) {
+        let x = local.x(c);
         let active = active == Some(w.id);
         let c = if active { theme::select() } else { theme::mute() };
         painter.line_segment([pos2(x, handles.top()), pos2(x, wave.bottom())], Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, c.gamma_multiply(0.8)));
@@ -660,12 +679,15 @@ impl AudioEditor {
             Some((id, shift)) => p.clip(id).map_or(beat, |c| c.project_beat(beat - shift, playhead)),
             None => beat,
         };
-        let near_marker = |p: &Project, x: f32| -> Option<(Uid, u32, f64)> {
+        let near_marker = |p: &Project, x: f32| -> Option<(Uid, u32, f64, Option<u32>)> {
             let mut found = Vec::new();
             for it in &items {
-                let Some(markers) = p.clip(it.id).and_then(|c| c.content.warp_markers()) else { continue };
+                let Some(clip) = p.clip(it.id) else { continue };
+                let Some(markers) = clip.content.warp_markers() else { continue };
                 for s in &it.spans {
-                    found.extend(markers.iter().filter(|w| within(s, w.beat)).map(|w| (axis.x(w.beat + s.shift), (it.id, w.id, s.shift))));
+                    for w in markers {
+                        found.extend(heard_in(clip, s, w.beat).into_iter().map(|(c, slice)| (axis.x(c + s.shift), (it.id, w.id, s.shift, slice))));
+                    }
                 }
             }
             nearest(found, x)
@@ -749,20 +771,22 @@ impl AudioEditor {
                     {
                         let id = items[i].id;
                         let end = c.offset + c.length;
-                        let mut beat = axis.beat(origin.x) - s.shift;
-                        // A grab near a hit warps from the hit.
+                        let heard = axis.beat(origin.x) - s.shift;
+                        let slice = c.content.slices().at(heard).map(|x| x.id);
+                        // A grab near a hit (as heard) warps from the hit.
+                        let mut beat = original_at(c, heard, slice);
                         if let ClipContent::Audio(m) | ClipContent::Video(m) = &c.content
                             && self.preview
                             && let Some(t) = analysis.filter(|a| a.clip == id).and_then(|a| a.transients.as_ref())
                             && let Some(snapped) = t
                                 .iter()
                                 .map(|t| m.beat_at(*t, spb))
-                                .filter(|b| (axis.x(b + s.shift) - origin.x).abs() <= 8.0)
-                                .min_by(|a, b| (a - beat).abs().total_cmp(&(b - beat).abs()))
+                                .filter(|b| heard_in(c, &s, *b).iter().any(|(h, _)| (axis.x(h + s.shift) - origin.x).abs() <= 8.0))
+                                .min_by(|a, b| (a - heard).abs().total_cmp(&(b - heard).abs()))
                         {
-                            beat = snapped;
+                            beat = Some(snapped);
                         }
-                        self.marker = c.content.add_warp_marker(beat, end, spb).map(|w| (id, w, s.shift));
+                        self.marker = beat.and_then(|beat| c.content.add_warp_marker(beat, end, spb)).map(|w| (id, w, s.shift, slice));
                     }
                     label = Some("Warp");
                 }
@@ -799,10 +823,11 @@ impl AudioEditor {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 label = Some("Fade");
             }
-            if let Some((cid, wid, shift)) = self.marker
+            if let Some((cid, wid, shift, slice)) = self.marker
                 && let Some(c) = project.clip_mut(cid)
+                && let Some(to) = original_at(c, content(shift), slice)
             {
-                c.content.move_warp_marker(wid, content(shift));
+                c.content.move_warp_marker(wid, to);
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 label = Some("Warp");
             }
@@ -843,7 +868,10 @@ impl AudioEditor {
             && let Some(c) = project.clip_mut(items[i].id)
         {
             let end = c.offset + c.length;
-            if c.content.add_warp_marker(axis.beat(pos.x) - s.shift, end, spb).is_some() {
+            // At the moment of the original heard there.
+            if let Some(beat) = original_at(c, axis.beat(pos.x) - s.shift, None)
+                && c.content.add_warp_marker(beat, end, spb).is_some()
+            {
                 label = Some("Add Stretch Marker");
             }
         }
@@ -851,7 +879,7 @@ impl AudioEditor {
             && !collapsed
             && response.secondary_clicked()
             && let Some(pos) = response.interact_pointer_pos()
-            && let Some((cid, wid, _)) = near_marker(project, pos.x)
+            && let Some((cid, wid, _, _)) = near_marker(project, pos.x)
             && project.clip_mut(cid).is_some_and(|c| c.content.remove_warp_marker(wid))
         {
             label = Some("Remove Stretch Marker");
@@ -925,7 +953,7 @@ impl AudioEditor {
                     let (from, to) = if single { (local.beat(canvas.left()), local.beat(canvas.right())) } else { (s.start - s.shift, s.end - s.shift) };
                     let strip = Rect::from_min_max(wave.min, pos2(wave.right(), wave.top() + (wave.height() * 0.6).min(90.0)));
                     super::arranger::paint_frames(&inside, strip.shrink2(vec2(0.0, 2.0)), drawing, (from, to), &|c| local.x(c), ink);
-                    super::slices::paint_segments(&inside, wave, &drawing.slices, from, to, &|c| local.x(c), ink.gamma_multiply(0.9), false);
+                    super::slices::paint_segments(&inside, wave, &drawing.slices, from, to, &|c| local.x(c), ink.gamma_multiply(0.9), true);
                     Self::paint_picked(&inside, session, clip, s, &local, wave);
                     paint_markers(&inside, handles, wave, clip, s, &local, self.marker.filter(|m| m.0 == item.id).map(|m| m.1));
                 }
@@ -997,10 +1025,17 @@ impl AudioEditor {
                         Groove::Hits => theme::clip_loop(),
                     };
                     let lane = wave.bottom() - 10.0;
-                    for &(now, target, strong) in &marks {
-                        if !within(s, now) {
-                            continue;
-                        }
+                    // The hits and beats as heard, each pointing where warping would take it.
+                    let heard_marks: Vec<(f64, f64, bool)> = marks
+                        .iter()
+                        .flat_map(|&(now, target, strong)| {
+                            heard_in(clip, s, now).into_iter().map(move |(c, slice)| {
+                                let backwards = slice.and_then(|id| clip.content.slices().get(id)).is_some_and(|x| x.reversed);
+                                (c, if backwards { c - (target - now) } else { c + (target - now) }, strong)
+                            })
+                        })
+                        .collect();
+                    for &(now, target, strong) in &heard_marks {
                         let (x, tx) = (local.x(now), local.x(target));
                         if x.max(tx) < wave.left() || x.min(tx) > wave.right() {
                             continue;
@@ -1030,7 +1065,8 @@ impl AudioEditor {
         if sliced {
             let lanes: Vec<super::slices::Lane> = items.iter().map(|it| super::slices::Lane { id: it.id, spans: &it.spans, color: it.color }).collect();
             let audible = items.iter().any(|it| project.clip(it.id).is_some_and(|c| matches!(c.content, ClipContent::Audio(_) | ClipContent::Video(_))));
-            if let Some(done) = self.strip.show(ui, strip, axis, project, session, &lanes, audible) {
+            // Sound fades and crossfades; pictures crossfade too.
+            if let Some(done) = self.strip.show(ui, strip, axis, project, session, &lanes, audible, true) {
                 session.action_label = Some(done.into());
             }
         }

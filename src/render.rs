@@ -302,7 +302,7 @@ impl Worker {
             .spawn()
             .map_err(|e| format!("ffmpeg: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("ffmpeg has no input")?;
-        let mut sources: HashMap<PathBuf, Option<Source>> = HashMap::new();
+        let mut sources: Sources = HashMap::new();
         let ofx_devices: Vec<Uid> = project
             .tracks
             .iter()
@@ -429,7 +429,10 @@ fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {
     order
 }
 
-fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], sources: &mut HashMap<PathBuf, Option<Source>>, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
+/// The files' decoders: one for each, and a second for the slice a crossfade turns to.
+type Sources = HashMap<(PathBuf, bool), Option<Source>>;
+
+fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], sources: &mut Sources, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
     let stages = ofx_steps(track, beat);
     let images: Vec<crate::ofx::Image> = stages
         .iter()
@@ -464,16 +467,29 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     let ClipContent::Video(media) = &clip.content else { return Ok(None) };
     let Some(path) = media.path.clone() else { return Ok(None) };
     let (w, h) = (canvas[0], canvas[1]);
-    let source = sources.entry(path.clone()).or_insert_with(|| Source::open(&path, w, h).ok());
+    // Where two slices crossfade, both their frames, mixed by how far the crossfade has gone.
+    let voices = media.slices.voices(clip.content_at(project.grid_beat(clip, beat) - clip.start));
+    let Some(first) = voices.first() else { return Ok(None) };
+    let local = media.source_at(first.source, spb).max(0.0);
+    let source = sources.entry((path.clone(), false)).or_insert_with(|| Source::open(&path, w, h).ok());
     let Some(source) = source.as_mut() else { return Ok(None) };
-    let Some(local) = media.heard_at(clip.content_at(project.grid_beat(clip, beat) - clip.start), spb) else { return Ok(None) };
-    let local = local.max(0.0);
     let (size, src_fps) = (source.size, source.info.fps);
     let Some(pixels) = source.frame(local) else { return Ok(None) };
+    let mut pixels = pixels.to_vec();
+    if let Some(next) = voices.get(1)
+        && let Some(partner) = sources.entry((path.clone(), true)).or_insert_with(|| Source::open(&path, w, h).ok()).as_mut()
+        && let Some(other) = partner.frame(media.source_at(next.source, spb).max(0.0))
+        && other.len() == pixels.len()
+    {
+        let k = next.weight;
+        for (a, b) in pixels.iter_mut().zip(other) {
+            *a = (*a as f32 * (1.0 - k) + *b as f32 * k).round() as u8;
+        }
+    }
     let pixels = if stages.is_empty() {
-        pixels.to_vec()
+        pixels
     } else {
-        crate::ofx::render_frame(Arc::new(pixels.to_vec()), [size.0, size.1], (local * src_fps).floor(), src_fps, &stages, images, Some(path.clone()))?
+        crate::ofx::render_frame(Arc::new(pixels), [size.0, size.1], (local * src_fps).floor(), src_fps, &stages, images, Some(path.clone()))?
     };
     look.opacity *= clip.fade_gain(beat);
     Ok(Some(Layer { pixels: Arc::new(pixels), size: [size.0, size.1], look }))

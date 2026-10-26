@@ -42,22 +42,34 @@ pub fn target(project: &Project, session: &Session) -> Option<Uid> {
     track.clips.iter().find(|c| c.kind() == ClipKind::Animation && at >= c.start && at < c.end()).map(|c| c.id)
 }
 
-/// The frame painted at the playhead, as a beat of the drawing: the grid step the playhead is in
-/// when snapping, or a frame starting in that step before the playhead (one a warp moved off the
-/// grid), through the clip's warp.
+/// The frame painted at the playhead, as a beat of the drawing: the frame showing there if it
+/// starts within the grid step the playhead is in, else a new one where that step's first moment
+/// is in the original, through the clip's slices and warp. None where no slice plays.
 pub fn frame_beat(project: &Project, clip: Uid, playhead: f64, snap: Snap) -> Option<f64> {
-    let clip = project.clip(clip)?;
-    let ClipContent::Animation(drawing) = &clip.content else { return None };
-    if playhead < clip.start || playhead >= clip.end() {
+    let c = project.clip(clip)?;
+    let ClipContent::Animation(drawing) = &c.content else { return None };
+    if playhead < c.start || playhead >= c.end() {
         return None;
     }
-    let content = clip.content_at(playhead - clip.start).max(0.0);
-    let step = match snap {
-        Snap::Grid(grid) if grid > 0.0 => ((content + 1e-6) / grid).floor() * grid,
-        _ => content,
+    let content = c.content_at(project.grid_beat(c, playhead) - c.start).max(0.0);
+    let slices = &drawing.slices;
+    let slice = slices.at(content).copied();
+    if !slices.is_empty() && slice.is_none() {
+        return None;
+    }
+    let (from, to) = slice.map_or((f64::MIN, f64::MAX), |s| (s.start, s.end()));
+    let (step, step_end) = match snap {
+        Snap::Grid(grid) if grid > 0.0 => {
+            let step = ((content + 1e-6) / grid).floor() * grid;
+            (step.max(from), (step + grid).min(to))
+        }
+        _ => (content, content),
     };
-    let drawn = drawing.frames.iter().rev().map(|f| f.beat).find(|&t| (step - 1e-6..=content + 1e-6).contains(&drawing.beat_of(t)));
-    Some(drawn.unwrap_or_else(|| drawing.time(step)))
+    let play = |at: f64| slice.map_or(at, |s| s.play(at));
+    // The step's moments of the original, low first: backwards, its end comes from earlier on.
+    let (now, first) = (play(content), play(step).min(play(step_end)));
+    let drawn = drawing.frames.iter().rev().map(|f| f.beat).find(|&t| (first - 1e-6..=now + 1e-6).contains(&drawing.beat_of(t)));
+    Some(drawn.unwrap_or_else(|| drawing.unsliced_time(first)))
 }
 
 /// Moves the playhead to the frame at `content` of the clip, as far from where it is as that frame
@@ -74,26 +86,31 @@ fn paper() -> Arc<Vec<u8>> {
     PAPER_PIXELS.get_or_init(|| Arc::new(PAPER.to_vec())).clone()
 }
 
-/// The arrow keys step through frames, and letters pick tools, while the panel has the keyboard.
-/// `beat` is the painted frame's, of the drawing; the steps are in the clip's beats.
-fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, beat: f64, drawing: &Drawing) {
+/// The arrow keys step through frames as the clip plays them, and letters pick tools, while the
+/// panel has the keyboard. The steps are in the clip's beats.
+fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, drawing: &Drawing) {
     if session.focus != Focus::Paint || ui.ctx().wants_keyboard_input() {
         return;
     }
+    let Some(c) = project.clip(clip) else { return };
     let step = match session.snap {
         Snap::Grid(grid) if grid > 0.0 => grid,
         _ => STEP,
     };
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
-    let at = drawing.beat_of(beat);
+    let now = c.content_at(project.grid_beat(c, session.transport.playhead) - c.start);
+    let at = ((now + 1e-6) / step).floor() * step;
+    // Where each frame starts showing, as the clip's slices and warp play them.
+    let (a, b) = c.visible_content();
+    let starts: Vec<f64> = drawing.changes(a, b).into_iter().filter(|(_, f)| f.is_some()).map(|(t, _)| t).collect();
     let target = if pressed(Action::FramePrevious) {
         Some((at - step).max(0.0))
     } else if pressed(Action::FrameNext) {
         Some(at + step)
     } else if pressed(Action::DrawnPrevious) {
-        drawing.before(beat).map(|f| drawing.beat_of(f.beat))
+        starts.iter().rev().find(|t| **t < now - 1e-6).copied()
     } else if pressed(Action::DrawnNext) {
-        drawing.after(beat).map(|f| drawing.beat_of(f.beat))
+        starts.iter().find(|t| **t > now + 1e-6).copied()
     } else {
         None
     };
@@ -125,8 +142,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let beat = frame_beat(project, id, session.transport.playhead, session.snap);
     let ClipContent::Animation(drawing) = &clip.content else { return };
     let drawing = drawing.clone();
-    if let Some(beat) = beat {
-        keys(ui, project, session, id, beat, &drawing);
+    if beat.is_some() {
+        keys(ui, project, session, id, &drawing);
     }
     let index = beat.and_then(|b| drawing.frames.iter().position(|f| (f.beat - b).abs() < 1e-6));
     let (current, before, after) = match beat {
@@ -347,4 +364,32 @@ fn message(ui: &mut Ui, text: &str) {
     ui.centered_and_justified(|ui| {
         ui.label(RichText::new(text).color(theme::text_dim()));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Stroke;
+
+    #[test]
+    fn painting_goes_into_the_frame_heard_through_the_slices() {
+        let mut project = Project::empty();
+        let track = project.add_track("Drawn");
+        let mut clip = project.new_clip(ClipKind::Animation, 0.0, 4.0);
+        let ClipContent::Animation(d) = &mut clip.content else { unreachable!() };
+        for beat in [0.0, 1.0, 2.0, 3.0] {
+            d.add_stroke(beat, Stroke::plain([0, 0, 0, 255], 4.0, vec![[0.5, 0.5]]));
+        }
+        // The first half plays backwards; the last beat is a gap.
+        d.slices.reverse(0.0, 2.0, (0.0, 4.0));
+        let last = d.slices.cut(3.0, (0.0, 4.0)).unwrap();
+        d.slices.remove(last);
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let grid = Snap::Grid(1.0);
+        assert_eq!(frame_beat(&project, id, 0.25, grid), Some(1.0), "a quarter in, the frame of the original's second beat shows");
+        assert_eq!(frame_beat(&project, id, 1.5, grid), Some(0.0));
+        assert_eq!(frame_beat(&project, id, 2.5, grid), Some(2.0), "forwards again after the reversed part");
+        assert_eq!(frame_beat(&project, id, 3.5, grid), None, "nothing to paint where no slice plays");
+    }
 }

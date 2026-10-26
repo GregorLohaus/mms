@@ -19,7 +19,7 @@ pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
-pub use slices::{Segment, Slice, Slices};
+pub use slices::{Segment, Slice, Slices, Voice};
 
 use std::collections::HashMap;
 

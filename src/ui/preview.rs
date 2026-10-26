@@ -197,9 +197,11 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     let processed_track = !ofx_steps(track, beat).is_empty();
     let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
     let content = clip.content_at(project.grid_beat(clip, at) - clip.start);
-    // A gap in a joined clip shows nothing.
-    let local = media.heard_at(content, 60.0 / project.tempo)?.max(0.0);
-    let reversed = video.live() && media.slices.reversed_at(content);
+    // Where no slice is nothing shows; where two crossfade, both do.
+    let voices = media.slices.voices(content);
+    let first = voices.first()?;
+    let local = media.source_at(first.source, 60.0 / project.tempo).max(0.0);
+    let reversed = video.live() && first.reversed;
     if video.live()
         && let Some(path) = media.path.as_deref()
         && let Some(next) = clip.next_jump(at - clip.start, project.tempo / 60.0)
@@ -245,8 +247,15 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     let ofx = processed.and_then(|p| p.0).and_then(|_| video.ofx.image(track.id));
+    let partner = voices.get(1).and_then(|v| {
+        let at = media.source_at(v.source, 60.0 / project.tempo).max(0.0);
+        let f = video.frame_toward(ui.ctx(), media.path.as_deref()?, at, video.live() && v.reversed)?;
+        Some((image(track.id, 3, f.pixels.clone(), f.size), v.weight))
+    });
     let (picture, blend) = match (ofx, media.picture) {
         (Some((_, pixels, size)), _) => (image(track.id, 0, pixels, size), None),
+        // A crossfade between slices takes the blend: the frame of the slice it turns to.
+        (None, _) if partner.is_some() => (image(track.id, 0, frame.pixels.clone(), frame.size), partner),
         (None, PictureMode::Hold) => (image(track.id, 0, frame.pixels.clone(), frame.size), None),
         (None, _) => {
             let newer = (!Arc::ptr_eq(&frame.older_pixels, &frame.newer_pixels) && frame.mix > 0.0).then(|| (image(track.id, 1, frame.newer_pixels.clone(), frame.size), frame.mix));

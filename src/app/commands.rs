@@ -1256,13 +1256,25 @@ impl App {
                     None | Some("list") => {
                         let lines: Vec<String> = slices
                             .iter()
-                            .map(|s| format!("{} start={} length={} source={}{}{}", s.id, s.start, s.length, s.source, if s.reversed { " reversed" } else { "" }, if s.fade_in > 0.0 || s.fade_out > 0.0 { format!(" fades={}/{}", s.fade_in, s.fade_out) } else { String::new() }))
+                            .map(|s| {
+                                let crossfade = slices.crossfade_in(s.id);
+                                format!(
+                                    "{} start={} length={} source={}{}{}{}",
+                                    s.id,
+                                    s.start,
+                                    s.length,
+                                    s.source,
+                                    if s.reversed { " reversed" } else { "" },
+                                    if s.fade_in > 0.0 || s.fade_out > 0.0 { format!(" fades={}/{}", s.fade_in, s.fade_out) } else { String::new() },
+                                    if crossfade > 0.0 { format!(" crossfade={crossfade}") } else { String::new() }
+                                )
+                            })
                             .collect();
                         return Ok(ok(if lines.is_empty() { "unsliced".into() } else { format!("original {}..{}\n{}", slices.extent.0, slices.extent.1, lines.join("\n")) }));
                     }
                     Some("cut") => ("Slice", slices.cut(arg(args, 3, "beat of the content")?, extent).is_some()),
                     Some("remove") => ("Delete Slice", slices.remove(slice(3)?)),
-                    Some("move") => ("Move Slice", slices.move_to(slice(3)?, arg(args, 4, "start")?)),
+                    Some("move") => ("Move Slice", slices.place(slice(3)?, arg(args, 4, "start")?)),
                     Some("trim") => {
                         let (i, to): (u32, f64) = (slice(3)?, arg(args, 5, "beat")?);
                         let done = match args.get(4).map(String::as_str) {

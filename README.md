@@ -208,6 +208,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | --- | --- |
 | `Polysynth` | 0: Osc Mix, 0–100%; 1: Cutoff, 20–20000 Hz (**log**); 2: Resonance, 0–100%; 3: Attack, 0–2000 ms (**square**); 4: Release, 0–4000 ms (**square**) |
 | `Drum Synth` | 0: Tune, −24–24 st; 1: Key Track, 0–100%; 2: Length, 10–400% (**log**); 3: Tone Level; 4: Pitch, 30–1500 Hz (**log**); 5: Wave (Sine, Triangle); 6: Overtone, 1–4× (**log**); 7: Overtone Level; 8: Sweep, 0–36 st; 9: Sweep Time, 1–300 ms (**square**); 10: Tone Decay, 5–3000 ms (**square**); 11: Noise Level; 12: Noise Filter (Low-pass, Band-pass, High-pass); 13: Noise Cutoff, 100–18000 Hz (**log**); 14: Noise Reso; 15: Noise Decay, 5–3000 ms (**square**); 16: Bursts, 1–5; 17: Burst Gap, 2–40 ms; 18: Metal Level; 19: Metal Pitch, 100–1500 Hz (**log**); 20: Metal Tone, 1000–16000 Hz (**log**); 21: Metal Decay, 5–5000 ms (**square**); 22: Click Level; 23: Click Tone, 500–16000 Hz (**log**); 24: Drive; 25: Choke (Off, On); 26: Gate (Off, On); 27: Release, 5–1000 ms (**square**); 28: Velocity; 29: Output, −24–6 dB. Levels and amounts are 0–100%. |
+| `Drum Machine` | 0: Volume, −24–6 dB; 1: Rate (its patterns' step, 1/16 to start); 2: Feel (Straight, Dotted, Triplet); then each pad's Level, 0–100%, and Pan, −100–100%: 3 + 2 × (pad − 1) and 4 + 2 × (pad − 1) for pads 1–16. Each pad's sound is kept with the pad, not as parameters (see `kit`). |
 | `Acid Synth` | 0: Wave (Saw, Square); 1: Tune, −12–12 st; 2: Cutoff, 40–6000 Hz (**log**); 3: Resonance; 4: Env Mod; 5: Decay, 150–2500 ms (**square**); 6: Accent; 7: Slide, 10–300 ms (**square**); 8: Drive; 9: Volume, −24–6 dB; 10: Sequencer (Off, Song, Keys); 11: Rate (note values, 1/16 to start); 12: Feel (Straight, Dotted, Triplet); 13: Gate, 10–100%. Amounts are 0–100%. |
 | `Distortion` | 0: Mode (Soft, Hard, Tube, Fold, Rectify, Crush); 1: Drive, 0–48 dB; 2: Bias, −100–100%; 3: Tone, 500–20000 Hz (**log**); 4: Low Cut, 20–1000 Hz (**log**); 5: Mix, 0–100%; 6: Output, −24–6 dB |
 | `Arpeggiator` | 0: Rate, 1–32 (`th`); 1: Gate, 0–100%; 2: Octaves, 1–4 |
@@ -235,6 +236,22 @@ The catalog describes fields that can be created and set, not a guarantee that e
 ### Drum Synth
 
 The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap. The Polysynth has Warm Pad, Saw Lead, Supersaw, Sub Bass, Acid Bass, Pluck, Keys and Brass Stab; the Kick Synth has 808 Boom, Techno, House, Tight, Hardstyle, Deep Sub and Lo-Fi; the Acid Synth has Classic, Rubber, Screamer and Hypnotic, each with its own line; the Distortion has Warm, Overdrive, Fuzz, Wavefolder, Bitcrush and Octave Up; the Delay has Dotted Eighth, Ping-Pong, Slapback and Dub.
+
+### Drum Machine
+
+Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth sound or a sample, with its own level and pan and an optional choke group (a hit cuts off the other pads ringing in its group, as a closed hat does an open one). It starts as a General MIDI kit: Kick on C1 (36), Snare D1, Clap D#1, Closed, Pedal and Open Hat F#1, G#1, A#1, toms, Crash, Ride, Cowbell, Shaker, Conga, Rim and an empty Sample pad on E1. Eight patterns, each up to 64 steps of the pads (off, soft, normal or accent), are played by notes no pad uses, C0 to G0 to start: a pattern plays from its first step on the song's grid (through its swing) for as long as its note is held. The kit is saved with the project and in presets.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `kit <device> [list]` | Each pad (number, note, source, name, choke group) and each pattern (number, note, length, rows with steps). |
+| `kit <device> pad <1-16> name <text> \| note <note> \| source synth\|kick\|sample \| choke <0-4>` | Renames a pad, moves it to another note, changes what it plays (each source's settings are kept), or puts it in a choke group (0 for none). |
+| `kit <device> pad <n> set <param name> <value> \| preset <name> \| sample <path>` | Sets one of its sound's parameters (by name, in its units), takes a Drum Synth or Kick Synth preset as its sound, or gives it a sample. |
+| `kit <device> pattern <1-8> [list] \| note <note> \| length <1-64> \| clear` | A pattern's rows, the note that plays it, its length, or every step off. |
+| `kit <device> pattern <n> line <pad> <steps> \| step <pad> <step> <level>` | A pad's whole row (`x...x...`: `.` off, `o` soft, `x` normal, `X` accent) or one step (from 1). |
+
+### Folding the piano roll
+
+The editor's **Fold** switch (F, or `fold on|off`) shows only the rows that matter, in clip and timeline view: the notes an instrument on the track names (a Drum Machine's pads and patterns, labelled with their names), else the scale's notes at the playhead, and always the notes there are, so none is hidden. Notes dragged up or down move a row at a time.
 
 ### Acid Synth
 

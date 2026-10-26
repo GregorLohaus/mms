@@ -616,6 +616,9 @@ pub struct Session {
     pub show_layers: bool,
     /// Notes' expression curves are drawn (and can be edited) over them in the note editor.
     pub show_expression: bool,
+    /// Whether the piano roll shows only the rows that matter: what the instrument plays, else the
+    /// scale's notes, and always the notes there are.
+    pub fold: bool,
     /// Which expression curve the note editor draws over the notes.
     pub expression: crate::model::ExpressionKind,
     /// What the lane under the note editor shows and edits.
@@ -747,6 +750,7 @@ impl Default for Session {
             midi_device: None,
             show_layers: true,
             show_expression: true,
+            fold: false,
             expression: crate::model::ExpressionKind::Pitch,
             note_lane: NoteLane::Velocity,
             midi_activity: (0, None),

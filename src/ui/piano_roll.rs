@@ -61,6 +61,12 @@ pub struct PianoRoll {
     hover: Option<Pos2>,
     /// The note whose expression curve is being edited: the one nearest the pointer when it went down.
     curve_note: Option<u32>,
+    /// Folded, the only pitches shown, top to bottom; otherwise all 128.
+    pub(super) rows: Option<Vec<u8>>,
+    /// What the instrument plays on a pitch, shown on its key and its notes while folded.
+    pub(super) labels: std::collections::HashMap<u8, String>,
+    /// Asked for from the keyboard: fold or unfold.
+    pub(super) fold_toggle: bool,
 }
 
 impl Default for PianoRoll {
@@ -79,6 +85,9 @@ impl Default for PianoRoll {
             time: None,
             hover: None,
             curve_note: None,
+            rows: None,
+            labels: std::collections::HashMap::new(),
+            fold_toggle: false,
         }
     }
 }
@@ -102,17 +111,66 @@ pub fn note_name(pitch: u8) -> String {
 }
 
 impl PianoRoll {
+    /// How many rows there are: 128, or the pitches folded to.
+    pub(super) fn row_count(&self) -> usize {
+        self.rows.as_ref().map_or(128, |r| r.len().max(1))
+    }
+
+    /// The row a (possibly fractional) pitch is on, from the top. Folded, a pitch between two shown
+    /// ones falls between their rows, so a slide still passes through the rows it crosses.
+    pub(super) fn row_of(&self, pitch: f32) -> f32 {
+        let Some(rows) = self.rows.as_ref().filter(|r| !r.is_empty()) else { return 127.0 - pitch };
+        let (top, bottom) = (rows[0] as f32, rows[rows.len() - 1] as f32);
+        if pitch >= top {
+            return top - pitch;
+        }
+        if pitch <= bottom {
+            return (rows.len() - 1) as f32 + bottom - pitch;
+        }
+        let i = rows.iter().position(|p| (*p as f32) <= pitch).unwrap_or(rows.len() - 1).max(1);
+        let (above, below) = (rows[i - 1] as f32, rows[i] as f32);
+        (i - 1) as f32 + (above - pitch) / (above - below)
+    }
+
+    /// The pitch on row `row`, the nearest end's beyond them.
+    pub(super) fn pitch_of_row(&self, row: i32) -> i32 {
+        match self.rows.as_ref().filter(|r| !r.is_empty()) {
+            Some(rows) => rows[row.clamp(0, rows.len() as i32 - 1) as usize] as i32,
+            None => 127 - row,
+        }
+    }
+
+    fn y_row(&self, grid: Rect, y: f32) -> i32 {
+        ((y - grid.top() + self.scroll_y) / self.note_h).floor() as i32
+    }
+
+    fn row_y(&self, grid: Rect, row: f32) -> f32 {
+        grid.top() - self.scroll_y + row * self.note_h
+    }
+
     fn pitch_y(&self, grid: Rect, pitch: u8) -> f32 {
-        grid.top() - self.scroll_y + (127 - pitch as i32) as f32 * self.note_h
+        self.row_y(grid, self.row_of(pitch as f32))
     }
 
     pub(super) fn y_pitch(&self, grid: Rect, y: f32) -> i32 {
-        127 - ((y - grid.top() + self.scroll_y) / self.note_h).floor() as i32
+        self.pitch_of_row(self.y_row(grid, y))
     }
 
     /// The y of the middle of a (possibly fractional) pitch's row.
     fn pitch_cy(&self, grid: Rect, pitch: f32) -> f32 {
-        grid.top() - self.scroll_y + (127.0 - pitch) * self.note_h + self.note_h / 2.0 + 0.5
+        self.row_y(grid, self.row_of(pitch)) + self.note_h / 2.0 + 0.5
+    }
+
+    /// The rows in sight, top to bottom, with their pitches.
+    fn rows_in(&self, grid: Rect) -> impl Iterator<Item = (i32, u8)> + '_ {
+        let last = self.row_count() as i32 - 1;
+        let (first, end) = (self.y_row(grid, grid.top()).clamp(0, last), self.y_row(grid, grid.bottom()).clamp(0, last));
+        (first..=end).map(move |row| (row, self.pitch_of_row(row).clamp(0, 127) as u8))
+    }
+
+    /// What a pitch is called: the instrument's name for it while folded, else its note name.
+    fn label(&self, pitch: u8) -> String {
+        self.labels.get(&pitch).cloned().unwrap_or_else(|| note_name(pitch))
     }
 
     pub(super) fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
@@ -257,12 +315,15 @@ impl PianoRoll {
                     let min_start = items.iter().map(|i| i.1).fold(f64::MAX, f64::min);
                     let target = snap.apply(primary_start + self.axis.beat(pos.x) - anchor_beat, bypass);
                     let delta = (target - primary_start).max(-min_start);
-                    let lo = items.iter().map(|i| i.2).min().unwrap_or(0) as i32;
-                    let hi = items.iter().map(|i| i.2).max().unwrap_or(0) as i32;
-                    let dp = (self.y_pitch(grid, pos.y) - anchor_pitch).clamp(-lo, 127 - hi);
+                    // By rows, so folded the notes only land on the pitches shown.
+                    let row = |pitch: u8| self.row_of(pitch as f32).round() as i32;
+                    let top = items.iter().map(|i| row(i.2)).min().unwrap_or(0);
+                    let bottom = items.iter().map(|i| row(i.2)).max().unwrap_or(0);
+                    let last = self.row_count() as i32 - 1;
+                    let rows = (self.y_row(grid, pos.y) - row((*anchor_pitch).clamp(0, 127) as u8)).clamp(-top, last - bottom);
                     for (i, start, pitch) in items {
                         notes[*i].start = start + delta;
-                        notes[*i].pitch = (*pitch as i32 + dp) as u8;
+                        notes[*i].pitch = self.pitch_of_row(row(*pitch) + rows).clamp(0, 127) as u8;
                     }
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
@@ -369,8 +430,7 @@ impl PianoRoll {
 
     pub(super) fn paint_rows(&self, painter: &egui::Painter, grid: Rect, meters: &[crate::model::Section], origin: f64) {
         painter.rect_filled(grid, 0.0, theme::bg());
-        let lo_pitch = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
-        let hi_pitch = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
+        let rows: Vec<(i32, u8)> = self.rows_in(grid).collect();
         let (view_a, view_b) = self.axis.visible(grid);
         for (i, m) in meters.iter().enumerate() {
             let a = (m.start - origin).max(view_a);
@@ -379,8 +439,8 @@ impl PianoRoll {
                 continue;
             }
             let (x0, x1) = (self.axis.x(a).max(grid.left()), self.axis.x(b).min(grid.right()));
-            for pitch in lo_pitch..=hi_pitch {
-                let y = self.pitch_y(grid, pitch);
+            for &(row, pitch) in &rows {
+                let y = self.row_y(grid, row as f32);
                 let fill = match m.scale {
                     Some(s) if s.is_root(pitch) => theme::scale_root(),
                     Some(s) if s.contains(pitch) => theme::scale_row(),
@@ -394,12 +454,15 @@ impl PianoRoll {
                 painter.line_segment([pos2(x0, grid.top()), pos2(x0, grid.bottom())], Stroke::new(1.0_f32, theme::accent().gamma_multiply(0.5)));
             }
         }
-        for pitch in lo_pitch..=hi_pitch {
-            let y = self.pitch_y(grid, pitch);
+        let folded = self.rows.is_some();
+        for &(r, pitch) in &rows {
+            let y = self.row_y(grid, r as f32);
             let row = Rect::from_min_size(pos2(grid.left(), y), vec2(grid.width(), self.note_h));
-            if pitch % 12 == 0 {
+            // Folded, a line under every row, stronger where the next row is in another octave.
+            let below = self.pitch_of_row(r + 1);
+            if (folded && below / 12 != pitch as i32 / 12) || (!folded && pitch.is_multiple_of(12)) {
                 painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, theme::grid_bar()));
-            } else if pitch % 12 == 5 {
+            } else if folded || pitch % 12 == 5 {
                 painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, theme::grid_sub()));
             }
         }
@@ -427,7 +490,7 @@ impl PianoRoll {
                 painter.with_clip_rect(r.intersect(grid)).text(
                     pos2(r.left() + 3.0, r.center().y),
                     Align2::LEFT_CENTER,
-                    note_name(note.pitch),
+                    self.label(note.pitch),
                     FontId::proportional(9.0),
                     theme::contrast_text(fill),
                 );
@@ -566,10 +629,27 @@ impl PianoRoll {
     pub(super) fn keyboard(&self, ui: &mut Ui, rect: Rect, grid: Rect, scale: Option<crate::model::Scale>) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel());
-        let lo = self.y_pitch(grid, grid.bottom()).clamp(0, 127) as u8;
-        let hi = self.y_pitch(grid, grid.top()).clamp(0, 127) as u8;
-        for pitch in lo..=hi {
-            let y = self.pitch_y(grid, pitch);
+        if self.rows.is_some() {
+            // Folded, every row is named: what the instrument plays there, or the note.
+            for (row, pitch) in self.rows_in(grid) {
+                let r = Rect::from_min_size(pos2(rect.left(), self.row_y(grid, row as f32)), vec2(rect.width(), self.note_h));
+                let shade = if is_black(pitch) { Color32::from_gray(60) } else { Color32::from_gray(190) };
+                painter.rect_filled(r.shrink2(vec2(0.0, 0.5)), 0.0, shade);
+                if let Some(s) = scale.filter(|s| s.contains(pitch)) {
+                    let mark = Rect::from_min_max(pos2(rect.right() - 4.0, r.top() + 1.0), pos2(rect.right() - 1.0, r.bottom() - 1.0));
+                    painter.rect_filled(mark, 0.0, if s.is_root(pitch) { theme::accent() } else { theme::accent().gamma_multiply(0.7) });
+                }
+                if self.note_h >= 8.0 {
+                    let text = if is_black(pitch) { Color32::from_gray(225) } else { Color32::from_gray(40) };
+                    let size = (self.note_h - 2.0).min(10.0);
+                    painter.with_clip_rect(r).text(pos2(r.left() + 3.0, r.center().y), Align2::LEFT_CENTER, self.label(pitch), FontId::proportional(size), text);
+                }
+            }
+            painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
+            return;
+        }
+        for (row, pitch) in self.rows_in(grid) {
+            let y = self.row_y(grid, row as f32);
             let r = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.note_h));
             if is_black(pitch) {
                 painter.rect_filled(Rect::from_min_size(r.min, vec2(rect.width() * 0.62, r.height())), 0.0, Color32::from_gray(26));
@@ -880,6 +960,9 @@ impl PianoRoll {
         } else {
             None
         };
+        if pressed(Action::NoteFold) {
+            self.fold_toggle = true;
+        }
         if let Some(kind) = kind {
             let inside = |n: &Note| self.time.is_none_or(|(a, b)| n.start >= a - 1e-9 && n.start < b - 1e-9);
             let chosen: Vec<&Note> = notes.iter().filter(|n| (selected.is_empty() || selected.contains(&n.id)) && inside(n)).collect();
@@ -957,6 +1040,23 @@ impl PianoRoll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folded_rows_map_both_ways_and_drags_move_by_rows() {
+        let mut roll = PianoRoll::default();
+        assert_eq!((roll.row_count(), roll.row_of(60.0), roll.pitch_of_row(67)), (128, 67.0, 60));
+        roll.rows = Some(vec![72, 67, 64, 60, 48]);
+        assert_eq!(roll.row_count(), 5);
+        assert_eq!((roll.row_of(67.0), roll.pitch_of_row(1)), (1.0, 67));
+        assert_eq!(roll.row_of(62.0), 2.5, "a slide between two rows passes between them");
+        assert_eq!(roll.row_of(74.0), -2.0, "beyond the ends, a row a semitone");
+        assert_eq!((roll.pitch_of_row(-3), roll.pitch_of_row(99)), (72, 48), "rows past the ends are the ends");
+        // A note dragged two rows down from 67 lands on 60, not on 65; the pointer's row is its pitch.
+        let row = |pitch: u8| roll.row_of(pitch as f32).round() as i32;
+        assert_eq!(roll.pitch_of_row(row(67) + 2), 60);
+        let grid = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+        assert_eq!(roll.y_pitch(grid, roll.row_y(grid, 3.0) + roll.note_h * 0.5), 60);
+    }
     use crate::model::{AutomationPoint, AutomationShape};
 
     /// One frame of the curves over `notes` with the pointer at `at`; says whose curve is edited.

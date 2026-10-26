@@ -53,8 +53,8 @@ impl Editor {
         } else {
             session.selection.editor_clip.and_then(|id| project.clip(id)).map(|c| format!("{} · {}", c.kind().label(), c.name))
         };
-        // The switch goes at the right end; the text gives way to it.
-        const RESERVE: f32 = 130.0;
+        // The switches go at the right end; the text gives way to them.
+        const RESERVE: f32 = 184.0;
         if let Some(text) = context {
             ui.scope(|ui| {
                 ui.set_max_width((ui.available_width() - RESERVE).max(0.0));
@@ -78,6 +78,17 @@ impl Editor {
                 if clicked && !on {
                     session.clip_view = mode;
                     session.selection.notes.clear();
+                }
+            }
+            let midi = Self::timeline(session) || session.selection.editor_clip.and_then(|id| project.clip(id)).is_some_and(|c| c.kind() == crate::model::ClipKind::Midi);
+            if midi {
+                ui.add_space(8.0);
+                let tip = format!(
+                    "Show only the rows that matter: the notes the instrument names (a drum machine's pads and patterns), else the scale's notes, and always the notes there are. {}",
+                    crate::keymap::hint(crate::keymap::Action::NoteFold)
+                );
+                if super::widgets::bar_button(ui, session.fold, RichText::new("Fold").size(11.0)).on_hover_text(tip).clicked() {
+                    session.fold = !session.fold;
                 }
             }
         });

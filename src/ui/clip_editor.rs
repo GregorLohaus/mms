@@ -84,6 +84,8 @@ pub struct ClipEditor {
     target: Option<Uid>,
     seen_track: Option<Uid>,
     refit_pitch: bool,
+    /// Whether the rows were folded last frame, to refit when that changes.
+    folded: bool,
     time_anchor: Option<(f64, f32)>,
     /// The strip of the MIDI clips' slices.
     strip: super::slices::Strip,
@@ -185,6 +187,24 @@ fn nearest(sources: &[Source], beat: f64) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The rows a folded piano roll shows, top to bottom, and what the instrument calls them: the notes an
+/// instrument on the track plays something of its own on (a drum machine's pads), else the scale's
+/// notes at the playhead, else none; and always the notes there are, so none is hidden.
+fn fold(project: &Project, track: Uid, notes: &[Note], playhead: f64) -> (Vec<u8>, HashMap<u8, String>) {
+    let advertised: Vec<(u8, String)> = project.track(track).map_or_else(Vec::new, |t| t.devices.iter().filter(|d| d.enabled).filter_map(|d| d.played_notes()).flatten().collect());
+    let mut pitches: BTreeSet<u8> = notes.iter().map(|n| n.pitch).collect();
+    if !advertised.is_empty() {
+        pitches.extend(advertised.iter().map(|a| a.0));
+    } else {
+        let meters = project.meters();
+        if let Some(scale) = meters[meters.partition_point(|m| m.start <= playhead + 1e-9).saturating_sub(1)].scale {
+            pitches.extend((0..128u8).filter(|p| scale.contains(*p)));
+        }
+    }
+    let labels = advertised.into_iter().collect();
+    (pitches.into_iter().rev().collect(), labels)
+}
+
 /// Which note of which clip a note in the editor is. A sliced clip's notes show as heard: each
 /// with the slice it is heard through and how it was laid out, so an edit to it goes to the note of
 /// the original it plays.
@@ -825,16 +845,47 @@ impl ClipEditor {
             strip_sources.push(Source { track: track.id, pitches: Vec::new(), origin: clip.start - clip.offset, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
         combined.sort_by_key(|n| self.rank.get(&n.id).copied().unwrap_or(usize::MAX));
+        if std::mem::take(&mut self.roll.fold_toggle) {
+            session.fold = !session.fold;
+        }
+        // Folded, the rows stay put while a button is down, so a note dragged off its pitch
+        // doesn't take its row away from under the pointer.
+        if !session.fold {
+            self.roll.rows = None;
+            self.roll.labels.clear();
+        } else if !ui.input(|i| i.pointer.any_down()) || !self.folded {
+            // With nothing to fold to (no notes, scale or named notes) every row shows.
+            let (rows, labels) = fold(project, target, &combined, session.transport.playhead);
+            let rows = (!rows.is_empty()).then_some(rows);
+            if self.roll.rows != rows {
+                self.refit_pitch = true;
+            }
+            self.roll.rows = rows;
+            self.roll.labels = labels;
+        }
+        if self.folded != session.fold {
+            self.folded = session.fold;
+            self.refit_pitch = true;
+        }
         let refit = self.refit_pitch || self.pitch_fit.is_some_and(|h| (h - grid.height()).abs() > 8.0);
-        if refit && !combined.is_empty() {
+        if refit && (!combined.is_empty() || self.roll.rows.is_some()) {
             self.refit_pitch = false;
             self.pitch_fit = Some(grid.height());
-            let lo = combined.iter().map(|n| n.pitch).min().unwrap_or(60) as f32;
-            let hi = combined.iter().map(|n| n.pitch).max().unwrap_or(60) as f32;
-            self.roll.note_h = (grid.height() / (hi - lo + 3.0)).clamp(4.0, 16.0);
-            self.roll.scroll_y = (127.0 - hi - 1.0) * self.roll.note_h - ((grid.height() - (hi - lo + 3.0) * self.roll.note_h) / 2.0).max(0.0);
+            // The rows the notes are on, from the top; with none, a stretch around C3.
+            let rows: Vec<f32> = if combined.is_empty() { vec![self.roll.row_of(60.0)] } else { combined.iter().map(|n| self.roll.row_of(n.pitch as f32)).collect() };
+            let top = rows.iter().copied().fold(f32::MAX, f32::min);
+            let bottom = rows.iter().copied().fold(f32::MIN, f32::max);
+            if self.roll.rows.is_some() {
+                // Folded, every row if they fit, around the notes (or C3) if they don't.
+                self.roll.note_h = (grid.height() / self.roll.row_count() as f32).clamp(9.0, 16.0);
+                self.roll.scroll_y = ((top + bottom) / 2.0 + 0.5) * self.roll.note_h - grid.height() / 2.0;
+            } else {
+                let span = if combined.is_empty() { 24.0 } else { bottom - top + 3.0 };
+                self.roll.note_h = (grid.height() / span).clamp(4.0, 16.0);
+                self.roll.scroll_y = (top - 1.0) * self.roll.note_h - ((grid.height() - (bottom - top + 3.0) * self.roll.note_h) / 2.0).max(0.0);
+            }
         }
-        self.roll.scroll_y = self.roll.scroll_y.clamp(0.0, (128.0 * self.roll.note_h - grid.height()).max(0.0));
+        self.roll.scroll_y = self.roll.scroll_y.clamp(0.0, (self.roll.row_count() as f32 * self.roll.note_h - grid.height()).max(0.0));
         self.roll.selected = combined.iter().enumerate().filter(|(_, n)| session.selection.notes.contains(&n.id)).map(|(i, _)| i).collect();
 
         let response = ui.interact(grid, ui.id().with("timeline_grid"), Sense::click_and_drag());
@@ -1063,6 +1114,38 @@ impl ClipEditor {
             let name = project.track(track).map_or(String::new(), |t| t.name.clone());
             tags.on_hover_text(format!("{name} · click to edit this track's notes"));
         }
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+    use crate::model::{Device, Scale};
+
+    #[test]
+    fn folding_shows_the_scale_the_notes_or_what_the_instrument_names() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        assert!(fold(&project, track, &[], 0.0).0.is_empty(), "nothing to fold to");
+        project.scale = Scale::parse("C minor");
+        let (rows, labels) = fold(&project, track, &[], 0.0);
+        let scale = project.scale.unwrap();
+        assert_eq!(rows, (0..128u8).rev().filter(|p| scale.contains(*p)).collect::<Vec<_>>(), "no notes yet: the scale's notes, top to bottom");
+        assert!(labels.is_empty());
+        // E is not in C minor; a note on it gets its row anyway.
+        let notes = [Note::new(64, 0.0, 1.0, 0.8), Note::new(60, 1.0, 1.0, 0.8)];
+        let (rows, _) = fold(&project, track, &notes, 0.0);
+        assert!(rows.contains(&64) && rows.contains(&60) && rows.contains(&63) && !rows.contains(&61));
+        // A drum machine names its pads and patterns: those, and a stray note, and not the scale.
+        let id = project.new_id();
+        project.track_mut(track).unwrap().devices.push(Device::create("Drum Machine", id).unwrap());
+        let (rows, labels) = fold(&project, track, &[Note::new(90, 0.0, 1.0, 0.8)], 0.0);
+        let kit = crate::model::drum_machine::Kit::starter();
+        let mut expected: Vec<u8> = kit.played_notes().iter().map(|n| n.0).chain([90]).collect();
+        expected.sort_by(|a, b| b.cmp(a));
+        assert_eq!(rows, expected);
+        assert_eq!(labels.get(&36).map(String::as_str), Some("Kick"));
+        assert_eq!(labels.get(&24).map(String::as_str), Some("Pattern 1"));
     }
 }
 

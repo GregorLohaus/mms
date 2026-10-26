@@ -639,7 +639,7 @@ mod tests {
         vec![
             ("select", Box::new(|p, s| s.clips = [p.tracks[1].clips[0].id].into())),
             ("move", Box::new(|p, _| p.tracks[1].clips[0].start += 4.0)),
-            ("resize", Box::new(|p, _| p.tracks[6].clips[0].length = 3.0)),
+            ("resize", Box::new(|p, _| p.tracks[7].clips[0].length = 3.0)),
             ("add track", Box::new(|p, _| {
                 p.add_track("Extra");
             })),
@@ -665,8 +665,8 @@ mod tests {
                 }
                 s.notes.clear();
             })),
-            ("param", Box::new(|p, _| p.tracks[6].devices[0].params[1].value = 0.123)),
-            ("volume", Box::new(|p, _| p.tracks[7].volume.value = 0.5)),
+            ("param", Box::new(|p, _| p.tracks[7].devices[0].params[1].value = 0.123)),
+            ("volume", Box::new(|p, _| p.tracks[8].volume.value = 0.5)),
             ("rename", Box::new(|p, _| p.tracks[10].name = "Lead \"Vox\" & <more>".into())),
             ("add device", Box::new(|p, _| {
                 let id = p.new_id();

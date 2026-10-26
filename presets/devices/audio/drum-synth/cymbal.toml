@@ -1,0 +1,26 @@
+name = "Cymbal"
+device = "Drum Synth"
+
+# A crash: lower, longer metal than the hats, with a wash of noise over it.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 35.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 7000.0
+"Noise Reso" = 0.0
+"Noise Decay" = 2500.0
+Bursts = 1.0
+"Metal Level" = 75.0
+"Metal Pitch" = 260.0
+"Metal Tone" = 3500.0
+"Metal Decay" = 3500.0
+"Click Level" = 10.0
+"Click Tone" = 8000.0
+Drive = 15.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = -3.0

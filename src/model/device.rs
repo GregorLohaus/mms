@@ -378,6 +378,46 @@ pub mod kick {
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
 }
 
+/// The Drum Synth's parameters. Every note plays the one drum, moved from its pitch by `KEY_TRACK`
+/// of how far the note is from `ROOT`. Each part (tone, noise, metal, click) falls over its own
+/// decay, all of them scaled by `LENGTH`; with `GATE` on, a hit also ends `RELEASE` after its note.
+pub mod drum {
+    pub const TUNE: usize = 0;
+    pub const KEY_TRACK: usize = 1;
+    pub const LENGTH: usize = 2;
+    pub const TONE_LEVEL: usize = 3;
+    pub const PITCH: usize = 4;
+    pub const WAVE: usize = 5;
+    pub const OVERTONE: usize = 6;
+    pub const OVERTONE_LEVEL: usize = 7;
+    pub const SWEEP: usize = 8;
+    pub const SWEEP_TIME: usize = 9;
+    pub const TONE_DECAY: usize = 10;
+    pub const NOISE_LEVEL: usize = 11;
+    pub const NOISE_FILTER: usize = 12;
+    pub const NOISE_CUTOFF: usize = 13;
+    pub const NOISE_RESO: usize = 14;
+    pub const NOISE_DECAY: usize = 15;
+    pub const BURSTS: usize = 16;
+    pub const BURST_GAP: usize = 17;
+    pub const METAL_LEVEL: usize = 18;
+    pub const METAL_PITCH: usize = 19;
+    pub const METAL_TONE: usize = 20;
+    pub const METAL_DECAY: usize = 21;
+    pub const CLICK_LEVEL: usize = 22;
+    pub const CLICK_TONE: usize = 23;
+    pub const DRIVE: usize = 24;
+    pub const CHOKE: usize = 25;
+    pub const GATE: usize = 26;
+    pub const RELEASE: usize = 27;
+    pub const VELOCITY: usize = 28;
+    pub const OUTPUT: usize = 29;
+    pub const WAVES: [&str; 2] = ["Sine", "Triangle"];
+    pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
+    /// The note that plays the drum at its own pitch.
+    pub const ROOT: u8 = 60;
+}
+
 /// The EQ: `BANDS` band slots, each switched on or off, then the output level. Adding a band in
 /// the editor switches on a free slot.
 pub mod eq {
@@ -564,15 +604,7 @@ impl Device {
         let (kind, params) = match name {
             "Polysynth" => (DeviceKind::Instrument, polysynth_params()),
             "Kick Synth" => (DeviceKind::Instrument, kick_params()),
-            "Drum Synth" => (
-                DeviceKind::Instrument,
-                vec![
-                    Param::new("Tune", -12.0, 12.0, 0.0, "st"),
-                    Param::new("Decay", 10.0, 200.0, 100.0, "%"),
-                    Param::new("Tone", 0.0, 100.0, 50.0, "%"),
-                    Param::new("Level", -24.0, 6.0, 0.0, "dB"),
-                ],
-            ),
+            "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -694,6 +726,42 @@ impl Device {
             plugin: None,
         })
     }
+}
+
+/// One drum, a snare to start: a tuned tone, filtered noise, metal and a click.
+fn drum_params() -> Vec<Param> {
+    vec![
+        Param::new("Tune", -24.0, 24.0, 0.0, "st"),
+        Param::new("Key Track", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Length", 10.0, 400.0, 100.0, "%", Curve::Log),
+        Param::new("Tone Level", 0.0, 100.0, 65.0, "%"),
+        Param::with_curve("Pitch", 30.0, 1500.0, 185.0, "Hz", Curve::Log),
+        Param::choice("Wave", &drum::WAVES, 0),
+        Param::with_curve("Overtone", 1.0, 4.0, 1.65, "×", Curve::Log),
+        Param::new("Overtone Level", 0.0, 100.0, 35.0, "%"),
+        Param::new("Sweep", 0.0, 36.0, 5.0, "st"),
+        Param::with_curve("Sweep Time", 1.0, 300.0, 25.0, "ms", Curve::Square),
+        Param::with_curve("Tone Decay", 5.0, 3000.0, 140.0, "ms", Curve::Square),
+        Param::new("Noise Level", 0.0, 100.0, 70.0, "%"),
+        Param::choice("Noise Filter", &drum::FILTERS, 2),
+        Param::with_curve("Noise Cutoff", 100.0, 18000.0, 1800.0, "Hz", Curve::Log),
+        Param::new("Noise Reso", 0.0, 100.0, 10.0, "%"),
+        Param::with_curve("Noise Decay", 5.0, 3000.0, 200.0, "ms", Curve::Square),
+        Param::with_curve("Bursts", 1.0, 5.0, 1.0, "", Curve::Steps),
+        Param::new("Burst Gap", 2.0, 40.0, 10.0, "ms"),
+        Param::new("Metal Level", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Metal Pitch", 100.0, 1500.0, 320.0, "Hz", Curve::Log),
+        Param::with_curve("Metal Tone", 1000.0, 16000.0, 7500.0, "Hz", Curve::Log),
+        Param::with_curve("Metal Decay", 5.0, 5000.0, 300.0, "ms", Curve::Square),
+        Param::new("Click Level", 0.0, 100.0, 35.0, "%"),
+        Param::with_curve("Click Tone", 500.0, 16000.0, 6000.0, "Hz", Curve::Log),
+        Param::new("Drive", 0.0, 100.0, 20.0, "%"),
+        Param::choice("Choke", &["Off", "On"], 0),
+        Param::choice("Gate", &["Off", "On"], 0),
+        Param::with_curve("Release", 5.0, 1000.0, 40.0, "ms", Curve::Square),
+        Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+        Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+    ]
 }
 
 fn kick_params() -> Vec<Param> {

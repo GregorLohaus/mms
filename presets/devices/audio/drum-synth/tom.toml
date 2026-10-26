@@ -1,0 +1,31 @@
+name = "Tom"
+device = "Drum Synth"
+
+# A round body dropping a little in pitch. It follows the keys: C3 plays it at 140 Hz, notes below
+# make floor toms, notes above higher ones.
+[params]
+Tune = 0.0
+"Key Track" = 100.0
+Length = 100.0
+"Tone Level" = 90.0
+Pitch = 140.0
+Wave = "Sine"
+Overtone = 1.5
+"Overtone Level" = 20.0
+Sweep = 6.0
+"Sweep Time" = 60.0
+"Tone Decay" = 450.0
+"Noise Level" = 12.0
+"Noise Filter" = "Low-pass"
+"Noise Cutoff" = 3000.0
+"Noise Reso" = 0.0
+"Noise Decay" = 80.0
+Bursts = 1.0
+"Metal Level" = 0.0
+"Click Level" = 25.0
+"Click Tone" = 3500.0
+Drive = 15.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0

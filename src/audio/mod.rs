@@ -1,3 +1,4 @@
+pub mod drum;
 pub mod dsp;
 pub mod kick;
 pub mod offline;

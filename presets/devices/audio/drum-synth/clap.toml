@@ -1,0 +1,23 @@
+name = "Clap"
+device = "Drum Synth"
+
+# Band-passed noise in a few quick bursts, like hands not quite together, then a short tail.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 85.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 1200.0
+"Noise Reso" = 25.0
+"Noise Decay" = 180.0
+Bursts = 4.0
+"Burst Gap" = 9.0
+"Metal Level" = 0.0
+"Click Level" = 0.0
+Drive = 25.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0

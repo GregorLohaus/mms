@@ -81,6 +81,7 @@ ofx-hosts | ofx-restart <device>
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
 params <device> [filter]
+preset <device> [list] | load <name> | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder)
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
@@ -1886,6 +1887,38 @@ impl App {
                     let _ = writeln!(out, "{i} id={} \"{}\" {:.4} {}", p.id, p.name, p.value, p.format(p.value));
                 }
                 ok(out.trim_end().to_string())
+            }
+            "preset" => {
+                let (t, d) = self.device(args, 1)?;
+                if !crate::presets::supported(d) {
+                    return Err("a plugin keeps its own presets".into());
+                }
+                let (id, name, kind) = (d.id, d.name.clone(), d.kind);
+                let preset_name = || -> Result<String, String> { (args.len() > 3).then(|| args[3..].join(" ")).ok_or_else(|| "missing preset name".to_string()) };
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let lines: Vec<String> = crate::presets::list(&name, kind).iter().map(|p| match &p.path {
+                            Some(path) => format!("{} (yours, {})", p.name, path.display()),
+                            None => format!("{} (built in)", p.name),
+                        }).collect();
+                        return Ok(ok(lines.join("\n")));
+                    }
+                    Some("load") => {
+                        let wanted = preset_name()?;
+                        let preset = crate::presets::find(&name, kind, &wanted).ok_or_else(|| format!("no preset {wanted} for {name}"))?;
+                        let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                        let unknown = preset.apply(device);
+                        self.session.action_label = Some(format!("Load Preset {}", preset.name));
+                        return Ok(ok(if unknown.is_empty() { String::new() } else { format!("not on this device: {}", unknown.join(", ")) }));
+                    }
+                    Some("save") => {
+                        let path = crate::presets::save(d, &preset_name()?)?;
+                        return Ok(ok(path.display().to_string()));
+                    }
+                    Some("delete") => crate::presets::delete(&name, kind, &preset_name()?)?,
+                    Some(other) => return Err(format!("unknown preset action {other}: expected list|load|save|delete")),
+                }
+                ok("")
             }
             "modulators" => {
                 let (t, d) = self.device(args, 1)?;

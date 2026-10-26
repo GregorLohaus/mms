@@ -207,7 +207,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | Device | Parameters (index: name, range) |
 | --- | --- |
 | `Polysynth` | 0: Osc Mix, 0–100%; 1: Cutoff, 20–20000 Hz (**log**); 2: Resonance, 0–100%; 3: Attack, 0–2000 ms (**square**); 4: Release, 0–4000 ms (**square**) |
-| `Drum Synth` | 0: Tune, −12–12 st; 1: Decay, 10–200%; 2: Tone, 0–100%; 3: Level, −24–6 dB |
+| `Drum Synth` | 0: Tune, −24–24 st; 1: Key Track, 0–100%; 2: Length, 10–400% (**log**); 3: Tone Level; 4: Pitch, 30–1500 Hz (**log**); 5: Wave (Sine, Triangle); 6: Overtone, 1–4× (**log**); 7: Overtone Level; 8: Sweep, 0–36 st; 9: Sweep Time, 1–300 ms (**square**); 10: Tone Decay, 5–3000 ms (**square**); 11: Noise Level; 12: Noise Filter (Low-pass, Band-pass, High-pass); 13: Noise Cutoff, 100–18000 Hz (**log**); 14: Noise Reso; 15: Noise Decay, 5–3000 ms (**square**); 16: Bursts, 1–5; 17: Burst Gap, 2–40 ms; 18: Metal Level; 19: Metal Pitch, 100–1500 Hz (**log**); 20: Metal Tone, 1000–16000 Hz (**log**); 21: Metal Decay, 5–5000 ms (**square**); 22: Click Level; 23: Click Tone, 500–16000 Hz (**log**); 24: Drive; 25: Choke (Off, On); 26: Gate (Off, On); 27: Release, 5–1000 ms (**square**); 28: Velocity; 29: Output, −24–6 dB. Levels and amounts are 0–100%. |
 | `Arpeggiator` | 0: Rate, 1–32 (`th`); 1: Gate, 0–100%; 2: Octaves, 1–4 |
 | `Transpose` | 0: Semitones, −24–24 st |
 | `EQ` | 0: Low, −18–18 dB; 1: Mid, −18–18 dB; 2: High, −18–18 dB; 3: Output, −24–24 dB |
@@ -230,17 +230,20 @@ For example, a 2400 Hz Polysynth cutoff is `ln(2400/20)/ln(20000/20)`, about `0.
 
 The catalog describes fields that can be created and set, not a guarantee that every field has a renderer. The current video preview reads Transform's parameters and Color's Brightness/Saturation. Color Contrast/Hue and Blur Radius are exposed as parameters but are not read by the current preview rendering code. Clip export does not render these devices either.
 
-### Drum Synth pitches
+### Drum Synth
 
-| MIDI pitch | Synth voice |
+The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap.
+
+### Presets
+
+| Command | Behavior / payload |
 | --- | --- |
-| 35, 36 | Kick |
-| 37–40 | Snare |
-| 42, 44 | Closed hat (chokes active open hats) |
-| 46 | Open hat |
-| 41, 43, 45, 47, 48, 50 | Tom |
-| 49, 51, 52, 53, 55, 57, 59 | Cymbal |
-| All other pitches | Pitched blip |
+| `preset <device> [list]` | Lists a built-in device's presets, built-in ones and yours (with their files). Plugins keep their own presets and are refused. |
+| `preset <device> load <name>` | Sets every parameter from the preset (case-insensitive name); parameters it doesn't name go back to their defaults. An undoable action. Reports names the device doesn't have. |
+| `preset <device> save <name>` | Saves how the device is set as one of yours, replacing one of the same name. Returns the file. |
+| `preset <device> delete <name>` | Deletes one of yours. Built-in presets can't be deleted. |
+
+Your presets are TOML files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). Each names its `device` and gives `[params]` by parameter name, in their own units, a choice by its label; a device's samples are kept as `samples = ["/path.wav"]`. One with a built-in preset's name replaces it. The editor windows and device cards have a Presets menu for the same.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 
@@ -397,9 +400,10 @@ Given a MIDI file you have already created, the Python `command` helper above ca
 
 ```python
 # These commands modify the current project; use a fresh project if desired.
-track = int(command("add-track", "Drums"))
+track = int(command("add-track", "Snare"))
 device = int(command("add-device", track, "Drum Synth"))
-clip = int(command("import-file", track, 0, "/absolute/path/drums.mid"))
+command("preset", device, "load", "Snare")
+clip = int(command("import-file", track, 0, "/absolute/path/snare.mid"))
 print(command("notes", clip))
 print(command("params", device))
 command("tempo", 132)

@@ -1,0 +1,31 @@
+name = "Snare"
+device = "Drum Synth"
+
+# A tuned body with a slightly higher ring over it, a crack of high noise, and a click.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 65.0
+Pitch = 185.0
+Wave = "Sine"
+Overtone = 1.65
+"Overtone Level" = 35.0
+Sweep = 5.0
+"Sweep Time" = 25.0
+"Tone Decay" = 140.0
+"Noise Level" = 70.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 4500.0
+"Noise Reso" = 0.0
+"Noise Decay" = 200.0
+Bursts = 1.0
+"Burst Gap" = 10.0
+"Metal Level" = 0.0
+"Click Level" = 35.0
+"Click Tone" = 6000.0
+Drive = 20.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0

@@ -4,6 +4,7 @@ mod audio;
 mod audio_data;
 mod bounce;
 mod config;
+mod presets;
 mod compositor;
 mod control;
 mod demo;

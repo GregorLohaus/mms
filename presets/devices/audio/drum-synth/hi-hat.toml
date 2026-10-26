@@ -1,0 +1,29 @@
+name = "Hi-Hat"
+device = "Drum Synth"
+
+# Closed or open by the note's length: the gate cuts it off a moment after the note ends, so short
+# notes play a closed hat and long ones let it ring. Each hit chokes the one before, like a real
+# pair of hats.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 30.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 9000.0
+"Noise Reso" = 0.0
+"Noise Decay" = 500.0
+Bursts = 1.0
+"Metal Level" = 85.0
+"Metal Pitch" = 320.0
+"Metal Tone" = 6000.0
+"Metal Decay" = 600.0
+"Click Level" = 15.0
+"Click Tone" = 12000.0
+Drive = 10.0
+Choke = "On"
+Gate = "On"
+Release = 35.0
+Velocity = 70.0
+Output = -3.0

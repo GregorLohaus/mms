@@ -758,6 +758,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 }
                                             }
                                             sidechain_picker(ui, &mut track.devices[index], &sources);
+                                            super::presets::menu(ui, track, id, session);
                                         });
                                     });
                                     let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
@@ -776,11 +777,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 None => {
                                     ui.horizontal(|ui| {
                                         widgets::section_label(ui, kind.label());
-                                        if name == "Chroma Key" {
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| key_picker(ui, &track.devices[index], session));
-                                        }
-                                        if super::synth_editor::has_editor(&track.devices[index]) {
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if name == "Chroma Key" {
+                                                key_picker(ui, &track.devices[index], session);
+                                            }
+                                            if super::synth_editor::has_editor(&track.devices[index]) {
                                                 let open = session.synth_editors.contains(&id);
                                                 if widgets::segment(ui, open, "Editor").on_hover_text("Open the editor window").clicked() {
                                                     if open {
@@ -789,8 +790,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                         session.synth_editors.insert(id);
                                                     }
                                                 }
-                                            });
-                                        }
+                                            }
+                                            super::presets::menu(ui, track, id, session);
+                                        });
                                     });
                                     if bars {
                                         param_list(&mut ui, track, index, accent, session);

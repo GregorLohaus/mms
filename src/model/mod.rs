@@ -14,7 +14,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source};
-pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, time};
+pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, time};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};

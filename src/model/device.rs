@@ -407,6 +407,31 @@ pub mod acid {
     pub const ROOT: u8 = 60;
 }
 
+/// The Delay: its time in milliseconds, or with Sync on a note value at the song's tempo. Stereo
+/// echoes each side on itself; Ping-Pong sends the input to the left and bounces each echo to the
+/// other side. Width is how far apart the echoes are, from both in the middle to fully apart.
+pub mod delay {
+    pub const TIME: usize = 0;
+    pub const FEEDBACK: usize = 1;
+    pub const MIX: usize = 2;
+    pub const SYNC: usize = 3;
+    pub const DIVISION: usize = 4;
+    pub const FEEL: usize = 5;
+    pub const MODE: usize = 6;
+    pub const WIDTH: usize = 7;
+    pub const MODES: [&str; 2] = ["Stereo", "Ping-Pong"];
+    pub const PING_PONG: usize = 1;
+    /// The longest echo it keeps room for.
+    pub const MAX_SECONDS: f32 = 6.0;
+
+    /// How long an echo takes, in seconds, from the real values of its parameters.
+    pub fn seconds(params: &[f32], tempo: f64) -> f32 {
+        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
+        let seconds = if p(SYNC, 1.0) >= 0.5 { (super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)) * 60.0 / tempo.max(1.0)) as f32 } else { p(TIME, 375.0) / 1000.0 };
+        seconds.min(MAX_SECONDS)
+    }
+}
+
 /// The Distortion: how it shapes, how hard it is driven into that, an offset that makes it lopsided,
 /// a low cut before and a tone after.
 pub mod distortion {
@@ -714,6 +739,11 @@ impl Device {
                     Param::with_curve("Time", 1.0, 2000.0, 375.0, "ms", Curve::Log),
                     Param::new("Feedback", 0.0, 100.0, 35.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 25.0, "%"),
+                    Param::choice("Sync", &["Off", "On"], 1),
+                    Param::choice("Division", &note_value_names(), 3),
+                    Param::choice("Feel", &feel_names(), 0),
+                    Param::choice("Mode", &delay::MODES, 0),
+                    Param::new("Width", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
             "Time" => (

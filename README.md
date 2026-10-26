@@ -214,7 +214,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `Transpose` | 0: Semitones, −24–24 st |
 | `EQ` | 0: Low, −18–18 dB; 1: Mid, −18–18 dB; 2: High, −18–18 dB; 3: Output, −24–24 dB |
 | `Compressor` | 0: Threshold, −60–0 dB; 1: Ratio, 1–20; 2: Attack, 0.1–100 ms (**log**); 3: Release, 10–1000 ms (**log**); 4: Makeup, 0–24 dB |
-| `Delay` | 0: Time, 1–2000 ms (**log**); 1: Feedback, 0–100%; 2: Mix, 0–100% |
+| `Delay` | 0: Time, 1–2000 ms (**log**, used with Sync off); 1: Feedback, 0–100%; 2: Mix, 0–100%; 3: Sync (Off, On: the time is Division at the song's tempo); 4: Division (note values, 1/8 to start); 5: Feel (Straight, Dotted, Triplet); 6: Mode (Stereo, Ping-Pong: the input goes in on the left and each echo bounces to the other side); 7: Width, 0–100% (how far apart the echoes are panned). Echoes are at most 6 s. |
 | `Reverb` | 0: Size, 0–100%; 1: Decay, 0.1–20 s (**log**); 2: Damping, 0–100%; 3: Mix, 0–100% |
 | `Transform` | 0: X, −100–100%; 1: Y, −100–100%; 2: Scale, 0–400%; 3: Rotation, −180–180°; 4: Opacity, 0–100% |
 | `Color` | 0: Brightness, −100–100%; 1: Contrast, −100–100%; 2: Saturation, 0–200%; 3: Hue, −180–180° |
@@ -234,7 +234,7 @@ The catalog describes fields that can be created and set, not a guarantee that e
 
 ### Drum Synth
 
-The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap. The Polysynth has Warm Pad, Saw Lead, Supersaw, Sub Bass, Acid Bass, Pluck, Keys and Brass Stab; the Kick Synth has 808 Boom, Techno, House, Tight, Hardstyle, Deep Sub and Lo-Fi; the Acid Synth has Classic, Rubber, Screamer and Hypnotic, each with its own line; the Distortion has Warm, Overdrive, Fuzz, Wavefolder, Bitcrush and Octave Up.
+The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap. The Polysynth has Warm Pad, Saw Lead, Supersaw, Sub Bass, Acid Bass, Pluck, Keys and Brass Stab; the Kick Synth has 808 Boom, Techno, House, Tight, Hardstyle, Deep Sub and Lo-Fi; the Acid Synth has Classic, Rubber, Screamer and Hypnotic, each with its own line; the Distortion has Warm, Overdrive, Fuzz, Wavefolder, Bitcrush and Octave Up; the Delay has Dotted Eighth, Ping-Pong, Slapback and Dub.
 
 ### Acid Synth
 

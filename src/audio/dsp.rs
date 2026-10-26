@@ -870,7 +870,7 @@ pub struct Delay {
 
 impl Delay {
     fn new(sample_rate: f32) -> Self {
-        let len = (sample_rate * 2.1) as usize + 4;
+        let len = (sample_rate * (crate::model::delay::MAX_SECONDS + 0.1)) as usize + 4;
         Self {
             buffer: [vec![0.0; len], vec![0.0; len]],
             write: 0,
@@ -894,26 +894,39 @@ impl Effect for Delay {
 
 impl Delay {
     fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        use crate::model::delay as d;
         let len = self.buffer[0].len();
-        let target = (param(params, 0, 375.0) / 1000.0 * ctx.sample_rate).clamp(1.0, (len - 3) as f32);
+        let target = (d::seconds(params, ctx.tempo) * ctx.sample_rate).clamp(1.0, (len - 3) as f32);
         if self.time < 0.0 {
             self.time = target;
         }
-        let feedback = (param(params, 1, 35.0) / 100.0).clamp(0.0, 0.98);
-        let mix = (param(params, 2, 25.0) / 100.0).clamp(0.0, 1.0);
+        let feedback = (param(params, d::FEEDBACK, 35.0) / 100.0).clamp(0.0, 0.98);
+        let mix = (param(params, d::MIX, 25.0) / 100.0).clamp(0.0, 1.0);
+        let ping_pong = param(params, d::MODE, 0.0).round() as usize == d::PING_PONG;
+        let width = (param(params, d::WIDTH, 100.0) / 100.0).clamp(0.0, 1.0);
         for i in 0..ctx.len {
             self.time += (target - self.time) * 0.001;
             let read = self.write as f32 - self.time + len as f32;
             let index = read as usize;
             let frac = read.fract();
-            for (ch, x) in [&mut buf.l[i], &mut buf.r[i]].into_iter().enumerate() {
-                let line = &mut self.buffer[ch];
-                let a = line[index % len];
-                let b = line[(index + 1) % len];
-                let wet = a + (b - a) * frac;
-                line[self.write] = *x + wet * feedback;
-                *x = *x * (1.0 - mix) + wet * mix;
+            let tap = |line: &[f32]| {
+                let (a, b) = (line[index % len], line[(index + 1) % len]);
+                a + (b - a) * frac
+            };
+            let (wet_l, wet_r) = (tap(&self.buffer[0]), tap(&self.buffer[1]));
+            let (dry_l, dry_r) = (buf.l[i], buf.r[i]);
+            if ping_pong {
+                // The input goes in on the left; each side's echo comes back on the other.
+                self.buffer[0][self.write] = (dry_l + dry_r) * 0.5 + wet_r * feedback;
+                self.buffer[1][self.write] = wet_l * feedback;
+            } else {
+                self.buffer[0][self.write] = dry_l + wet_l * feedback;
+                self.buffer[1][self.write] = dry_r + wet_r * feedback;
             }
+            // Width narrows the echoes towards the middle.
+            let (mid, side) = ((wet_l + wet_r) * 0.5, (wet_l - wet_r) * 0.5 * width);
+            buf.l[i] = dry_l * (1.0 - mix) + (mid + side) * mix;
+            buf.r[i] = dry_r * (1.0 - mix) + (mid - side) * mix;
             self.write = (self.write + 1) % len;
         }
     }
@@ -1187,5 +1200,70 @@ mod editor_dsp_tests {
         assert!(fx.probe().unwrap().bands[0] < 0.5 && fx.probe().unwrap().bands[2] > 0.99, "and only the low band reports reduction");
         let treble = level_through(&mut Multiband::new(48000.0), &squash, 8000.0, 0.5);
         assert!(treble > 0.4, "the highs pass untouched: {treble}");
+    }
+}
+
+#[cfg(test)]
+mod delay_tests {
+    use super::*;
+    use crate::model::delay as d;
+
+    fn values(edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut dev = crate::model::Device::create("Delay", crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            dev.params[*i].value = dev.params[*i].normalize(*v);
+        }
+        dev.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    /// A click through the delay at `tempo`, only the echoes (no dry), over `seconds`.
+    fn echoes(params: &[f32], tempo: f64, seconds: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut delay = Delay::new(48000.0);
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for frame in 0..(seconds * 48000.0 / SLICE as f32) as u64 {
+            let mut buf = Block::default();
+            if frame == 0 {
+                (buf.l[0], buf.r[0]) = (1.0, 1.0);
+            }
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame, scale: 0, swing: Default::default() };
+            delay.process(&ctx, params, &mut buf);
+            l.extend_from_slice(&buf.l);
+            r.extend_from_slice(&buf.r);
+        }
+        (l, r)
+    }
+
+    /// The sample of the loudest echo between `from` and `to` seconds, and its level.
+    fn echo(x: &[f32], from: f32, to: f32) -> (usize, f32) {
+        let (a, b) = ((from * 48000.0) as usize, (to * 48000.0) as usize);
+        x[a..b].iter().enumerate().map(|(i, v)| (a + i, v.abs())).max_by(|p, q| p.1.total_cmp(&q.1)).unwrap()
+    }
+
+    #[test]
+    fn synced_echoes_follow_the_tempo_and_unsynced_ones_the_milliseconds() {
+        let quarter = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 50.0)]);
+        let (l, _) = echoes(&quarter, 120.0, 1.2);
+        assert!(echo(&l, 0.4, 0.6).0.abs_diff(24000) < 3, "a quarter at 120 bpm is half a second");
+        let (slow, _) = echoes(&quarter, 60.0, 1.2);
+        assert!(echo(&slow, 0.9, 1.1).0.abs_diff(48000) < 3, "and a second at 60");
+        let dotted = values(&[(d::DIVISION, 3.0), (d::FEEL, 1.0), (d::MIX, 100.0)]);
+        assert!(echo(&echoes(&dotted, 120.0, 0.5).0, 0.3, 0.45).0.abs_diff(18000) < 3, "a dotted eighth at 120 is 0.375 s");
+        let free = values(&[(d::SYNC, 0.0), (d::TIME, 100.0), (d::MIX, 100.0)]);
+        assert!(echo(&echoes(&free, 120.0, 0.3).0, 0.05, 0.2).0.abs_diff(4800) < 3, "unsynced it is 100 ms whatever the tempo");
+    }
+
+    #[test]
+    fn ping_pong_bounces_the_echoes_between_the_sides() {
+        let ping = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 60.0), (d::MODE, d::PING_PONG as f32)]);
+        let (l, r) = echoes(&ping, 120.0, 1.2);
+        let (first, second) = ((0.45, 0.55), (0.95, 1.05));
+        assert!(echo(&l, first.0, first.1).1 > 0.3 && echo(&r, first.0, first.1).1 < 1e-3, "the first echo is on the left");
+        assert!(echo(&r, second.0, second.1).1 > 0.15 && echo(&l, second.0, second.1).1 < 1e-3, "the second on the right");
+        let narrow = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 60.0), (d::MODE, d::PING_PONG as f32), (d::WIDTH, 0.0)]);
+        let (l, r) = echoes(&narrow, 120.0, 0.6);
+        assert!((echo(&l, first.0, first.1).1 - echo(&r, first.0, first.1).1).abs() < 1e-6, "no width puts them in the middle");
+        let stereo = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0)]);
+        let (l, r) = echoes(&stereo, 120.0, 0.6);
+        assert!(echo(&l, first.0, first.1).1 > 0.5 && echo(&r, first.0, first.1).1 > 0.5, "stereo echoes each side");
     }
 }

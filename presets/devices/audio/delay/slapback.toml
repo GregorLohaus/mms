@@ -1,0 +1,11 @@
+name = "Slapback"
+device = "Delay"
+
+# One short echo in the middle, not tied to the tempo: a fifties voice or guitar.
+[params]
+Sync = "Off"
+Time = 95.0
+Feedback = 8.0
+Mix = 30.0
+Mode = "Stereo"
+Width = 0.0

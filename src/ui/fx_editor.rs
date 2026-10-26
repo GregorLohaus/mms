@@ -308,47 +308,109 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
     });
 }
 
-fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tempo: f64) {
+    use crate::model::delay as d;
     let playhead = session.transport.playhead;
     let color = theme::solo();
+    let right = theme::accent();
+    let label = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(String::new(), |p| p.format(p.value));
     panel(ui, WIDTH, |ui| {
         title(ui, "ECHOES", "drag the first echo for the time, the second for the feedback");
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
-        let (time, feedback, mix) = (value(track, device, 0, playhead), value(track, device, 1, playhead) / 100.0, value(track, device, 2, playhead) / 100.0);
-        let span = (time * 8.0).clamp(500.0, 4000.0);
+        let values: Vec<f32> = (0..=d::WIDTH).map(|i| value(track, device, i, playhead)).collect();
+        let time = d::seconds(&values, tempo) * 1000.0;
+        let (feedback, mix) = (values[d::FEEDBACK] / 100.0, values[d::MIX] / 100.0);
+        let synced = values[d::SYNC] >= 0.5;
+        let ping_pong = values[d::MODE].round() as usize == d::PING_PONG;
+        // The scale holds still while an echo is dragged: it follows the time, which the drag changes.
+        let (time_id, feedback_id) = (ui.id().with(("delay_time", device)), ui.id().with(("delay_feedback", device)));
+        let span_key = ui.id().with(("delay_span", device));
+        let natural = (time * 8.0).clamp(500.0, 8000.0).max(time * 2.2);
+        let dragging = ui.ctx().is_being_dragged(time_id) || ui.ctx().is_being_dragged(feedback_id);
+        let span = if dragging { ui.data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
+        ui.data_mut(|d| d.insert_temp(span_key, span));
         let to_x = |ms: f32| rect.left() + 12.0 + ms / span * (rect.width() - 24.0);
         let to_y = |level: f32| rect.bottom() - 16.0 - level.clamp(0.0, 1.0) * (rect.height() - 28.0);
-        for ms in [100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms < span) {
+        let mut labelled = f32::NEG_INFINITY;
+        for ms in [100.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 6000.0].into_iter().filter(|ms| *ms < span) {
             let x = to_x(ms);
             painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom() - 12.0)], Stroke::new(1.0_f32, theme::grid_sub()));
-            painter.text(pos2(x + 3.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, if ms >= 1000.0 { format!("{}s", ms / 1000.0) } else { format!("{ms}ms") }, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+            // Only where there is room beside the last label.
+            if x - labelled > 44.0 {
+                painter.text(pos2(x + 3.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, if ms >= 1000.0 { format!("{}s", ms / 1000.0) } else { format!("{ms}ms") }, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+                labelled = x;
+            }
         }
         painter.line_segment([pos2(to_x(0.0), to_y(0.0)), pos2(to_x(0.0), to_y(1.0 - mix))], Stroke::new(4.0_f32, theme::text_dim()));
         let mut level = mix;
         let mut k = 1;
         while to_x(time * k as f32) < rect.right() && level > 0.005 && k < 64 {
             let x = to_x(time * k as f32);
-            painter.line_segment([pos2(x, to_y(0.0)), pos2(x, to_y(level))], Stroke::new(4.0_f32, color.gamma_multiply(0.4 + 0.6 * level / mix.max(1e-3))));
+            // Ping-pong echoes start on the left and take turns.
+            let (shade, side) = match (ping_pong, k % 2 == 1) {
+                (false, _) => (color, None),
+                (true, true) => (color, Some("L")),
+                (true, false) => (right, Some("R")),
+            };
+            painter.line_segment([pos2(x, to_y(0.0)), pos2(x, to_y(level))], Stroke::new(4.0_f32, shade.gamma_multiply(0.4 + 0.6 * level / mix.max(1e-3))));
+            if let Some(side) = side {
+                // Clear of the handles on the first two.
+                let above = if k <= 2 { 9.0 } else { 3.0 };
+                painter.text(pos2(x, to_y(level) - above), Align2::CENTER_BOTTOM, side, FontId::proportional(9.0), shade);
+            }
             level *= feedback;
             k += 1;
         }
-        if let Some(pos) = handle(ui, ui.id().with(("delay_time", device)), pos2(to_x(time), to_y(mix)), color, &painter) {
-            set(track, device, 0, ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0) * span).clamp(1.0, 2000.0));
+        if let Some(pos) = handle(ui, time_id, pos2(to_x(time), to_y(mix)), color, &painter) {
+            let ms = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0) * span).max(1.0);
+            if synced {
+                // The note value nearest where it is dropped, straight, dotted or triplet.
+                let values = track.param(ParamTarget::Device { device, param: d::DIVISION }).map_or(1, |p| p.labels.len());
+                let beats = ms as f64 / 1000.0 * tempo / 60.0;
+                let nearest = (0..values)
+                    .flat_map(|i| (0..3).map(move |f| (i, f)))
+                    .min_by(|a, b| {
+                        let off = |(i, f): (usize, usize)| (crate::model::note_value(i as f32, f as f32) / beats).ln().abs();
+                        off(*a).total_cmp(&off(*b))
+                    });
+                if let Some((i, f)) = nearest {
+                    set(track, device, d::DIVISION, i as f32);
+                    set(track, device, d::FEEL, f as f32);
+                }
+            } else {
+                set(track, device, d::TIME, ms.clamp(1.0, 2000.0));
+            }
             session.action_label = Some("Delay".into());
         }
         if mix > 0.0
-            && let Some(pos) = handle(ui, ui.id().with(("delay_feedback", device)), pos2(to_x(time * 2.0), to_y(mix * feedback)), color, &painter)
+            && let Some(pos) = handle(ui, feedback_id, pos2(to_x(time * 2.0), to_y(mix * feedback)), right, &painter)
         {
             let level = (rect.bottom() - 16.0 - pos.y) / (rect.height() - 28.0);
-            set(track, device, 1, (level / mix * 100.0).clamp(0.0, 100.0));
+            set(track, device, d::FEEDBACK, (level / mix * 100.0).clamp(0.0, 100.0));
             session.action_label = Some("Delay".into());
         }
-        painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("{time:.0} ms · {:.0}% feedback", feedback * 100.0), FontId::monospace(10.0), theme::text_dim());
+        let length = if synced {
+            let feel = label(track, d::FEEL);
+            let feel = if feel == "Straight" { String::new() } else { format!(" {}", feel.to_lowercase()) };
+            format!("{}{feel} · {time:.0} ms", label(track, d::DIVISION))
+        } else {
+            format!("{time:.0} ms")
+        };
+        painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("{length} · {:.0}% feedback", feedback * 100.0), FontId::monospace(10.0), theme::text_dim());
         title(ui, "SIGNAL", "the dry input and what comes out with the echoes");
         live_scope(ui, device, session, ui.available_width(), false);
-        knobs(ui, track, device, session, &[(0, "Time"), (1, "Feedback"), (2, "Mix")], color);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sync").size(10.5).color(theme::text_dim())).on_hover_text("Time as a note value at the song's tempo");
+            super::synth_editor::choice(ui, track, device, d::SYNC, &["Off", "On"], color);
+            ui.add_space(12.0);
+            super::synth_editor::choice(ui, track, device, d::MODE, &d::MODES, color);
+            ui.label(RichText::new(if ping_pong { "echoes bounce left and right" } else { "each side echoes itself" }).size(10.0).color(theme::text_dim()));
+        });
+        let timing: &[(usize, &str)] = if synced { &[(d::DIVISION, "Division"), (d::FEEL, "Feel")] } else { &[(d::TIME, "Time")] };
+        let list: Vec<(usize, &str)> = timing.iter().copied().chain([(d::FEEDBACK, "Feedback"), (d::MIX, "Mix"), (d::WIDTH, "Width")]).collect();
+        knobs(ui, track, device, session, &list, color);
     });
 }
 
@@ -459,13 +521,13 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
     });
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str) {
+pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64) {
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     match name {
         "EQ" => eq(ui, track, device, session),
         "Compressor" => compressor(ui, track, device, session),
         "Multiband" => multiband(ui, track, device, session),
-        "Delay" => delay(ui, track, device, session),
+        "Delay" => delay(ui, track, device, session, tempo),
         "Reverb" => reverb(ui, track, device, session),
         "Distortion" => distortion(ui, track, device, session),
         _ => {}

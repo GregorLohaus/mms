@@ -409,7 +409,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 if collapsed {
                     return;
                 }
-                let (bars, beats_per_bar) = (project.bars(), project.beats_per_bar);
+                let (bars, beats_per_bar, tempo) = (project.bars(), project.beats_per_bar, project.tempo);
                 let track = &mut project.tracks[index];
                 match name.as_str() {
                     "Time" => super::time_editor::body(ui, track, device, session, &bars, beats_per_bar),
@@ -417,7 +417,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     "Drum Synth" => super::drum_editor::body(ui, track, device, session),
                     "Acid Synth" => super::acid_editor::body(ui, track, device, session),
                     "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
-                    "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name),
+                    "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name, tempo),
                     _ => polysynth_body(ui, track, device, session, media),
                 }
             });

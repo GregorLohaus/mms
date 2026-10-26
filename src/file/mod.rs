@@ -129,7 +129,12 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                         .attr("points", c.points.iter().map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(" "))
                 }))
         }))
-        .children(d.cycle.iter().map(|c| Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))));
+        .children(d.cycle.iter().map(|c| Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))))
+        .children(d.pattern.iter().map(|p| {
+            Element::new("pattern").attr("length", p.length).children(
+                p.steps.iter().map(|s| Element::new("step").attr("note", s.note).attr("play", s.play.key()).attr("accent", s.accent).attr("slide", s.slide)),
+            )
+        }));
     match &d.plugin {
         None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
             d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
@@ -209,6 +214,14 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             cycle.points = c.all("point").map(read_point).collect::<Result<_, _>>()?;
             crate::model::sort_points(&mut cycle.points);
         }
+        if let (Some(pattern), Some(p)) = (device.pattern.as_mut(), d.find("pattern")) {
+            pattern.clear();
+            pattern.set_length(p.parse("length")?);
+            for (slot, s) in pattern.steps.iter_mut().zip(p.all("step")) {
+                let play = s.get("play").and_then(crate::model::pattern::Play::from_key).ok_or("a step plays as note, tie or rest")?;
+                *slot = crate::model::Step { note: s.parse::<u8>("note")?.min(127), play, accent: s.parse_or("accent", false)?, slide: s.parse_or("slide", false)? };
+            }
+        }
         for p in d.all("param") {
             let name = p.req("name")?;
             if let Some(param) = device.params.iter_mut().find(|x| x.name == name) {
@@ -243,6 +256,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         extras,
         modulators: Vec::new(),
         cycle: None,
+        pattern: None,
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -1127,6 +1141,7 @@ mod tests {
             extras: Vec::new(),
             modulators: Vec::new(),
             cycle: None,
+            pattern: None,
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,
@@ -1154,6 +1169,14 @@ mod tests {
         cycle.set_length(2.0);
         cycle.points = crate::model::time::preset("Tape Stop", 2.0);
         project.tracks[1].devices.push(time);
+        // A bass line changed from the one it starts with, its steps past the length kept.
+        let mut acid = Device::create("Acid Synth", project.new_id()).unwrap();
+        let pattern = acid.pattern.as_mut().unwrap();
+        pattern.randomize(11);
+        pattern.steps[20] = crate::model::Step::note(50).accented().sliding();
+        pattern.steps[3] = crate::model::Step { play: crate::model::pattern::Play::Tie, ..pattern.steps[3] };
+        pattern.set_length(12);
+        project.tracks[2].devices.push(acid);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

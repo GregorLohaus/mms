@@ -1,4 +1,4 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Delay and Reverb. Each shows
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Distortion, Delay and Reverb. Each shows
 //! what the effect does (a response or transfer curve, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.
@@ -421,6 +421,44 @@ fn reverb(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     });
 }
 
+fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+    use crate::audio::distortion::{crush_steps, shape};
+    use crate::model::distortion as d;
+    let playhead = session.transport.playhead;
+    let color = theme::arm();
+    ui.horizontal_top(|ui| {
+        panel(ui, 220.0, |ui| {
+            title(ui, "SHAPE", "input to output, driven");
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            let plot = rect.shrink(6.0);
+            painter.line_segment([pos2(plot.center().x, plot.top()), pos2(plot.center().x, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
+            painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_sub()));
+            painter.line_segment([plot.left_bottom(), plot.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
+            let mode = value(track, device, d::MODE, playhead).round() as usize;
+            let drive_db = value(track, device, d::DRIVE, playhead);
+            let (drive, bias, mix) = (10f32.powf(drive_db / 20.0), value(track, device, d::BIAS, playhead) / 100.0, value(track, device, d::MIX, playhead) / 100.0);
+            let steps = crush_steps(drive_db);
+            let to = |x: f32, y: f32| pos2(plot.center().x + x * plot.width() * 0.5, plot.center().y - (y * 0.5 * plot.height()).clamp(-plot.height(), plot.height()));
+            let curve: Vec<Pos2> = (0..=200).map(|i| -1.0 + i as f32 / 100.0).map(|x| to(x, x + (shape(x * drive, mode, bias, steps) - x) * mix)).collect();
+            painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
+            if let Some(p) = latest(session, device) {
+                let level = p.input.min(1.0);
+                painter.line_segment([to(-level, -1.0), to(-level, 1.0)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.4)));
+                painter.line_segment([to(level, -1.0), to(level, 1.0)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.4)));
+            }
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} +{drive_db:.0} dB", d::MODES[mode.min(d::MODES.len() - 1)]), FontId::monospace(10.0), theme::text_dim());
+        });
+        panel(ui, WIDTH - 220.0 - 8.0, |ui| {
+            title(ui, "LEVELS", "input and output");
+            live_scope(ui, device, session, ui.available_width(), false);
+            super::synth_editor::choice(ui, track, device, d::MODE, &d::MODES, color);
+            knobs(ui, track, device, session, &[(d::DRIVE, "Drive"), (d::BIAS, "Bias"), (d::TONE, "Tone"), (d::LOW_CUT, "Low Cut"), (d::MIX, "Mix"), (d::OUTPUT, "Output")], color);
+        });
+    });
+}
+
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str) {
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     match name {
@@ -429,6 +467,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         "Multiband" => multiband(ui, track, device, session),
         "Delay" => delay(ui, track, device, session),
         "Reverb" => reverb(ui, track, device, session),
+        "Distortion" => distortion(ui, track, device, session),
         _ => {}
     }
 }

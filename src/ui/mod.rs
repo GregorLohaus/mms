@@ -1,3 +1,4 @@
+pub mod acid_editor;
 pub mod arranger;
 pub mod audio_settings;
 pub mod browser;

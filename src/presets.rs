@@ -10,6 +10,14 @@
 //! Pitch = 185.0
 //! "Noise Filter" = "High-pass"
 //!
+//! [pattern]                   # a device's step sequence (the Acid Synth's bass line)
+//! length = 16
+//! steps = [
+//!     { note = "C1", accent = true },
+//!     { note = "C2", slide = true },
+//!     { note = "C1", play = "rest" },
+//! ]
+//!
 //! [cycle]                     # a device's drawn shape over its cycle (the Time device's map)
 //! length = 4.0
 //! points = [
@@ -25,7 +33,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef};
+use crate::model::pattern::{Play, note_name, parse_note};
+use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, Pattern, Step};
 
 const BUILT_IN: &[&str] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
 
@@ -37,6 +46,7 @@ pub struct Preset {
     params: Vec<(String, toml::Value)>,
     samples: Vec<Option<PathBuf>>,
     cycle: Option<Cycle>,
+    pattern: Option<Pattern>,
     /// The file it was read from, for one of yours; built-in ones have none.
     pub path: Option<PathBuf>,
 }
@@ -48,7 +58,8 @@ impl Preset {
         let samples = table.get("samples").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| a.iter().map(|v| v.as_str().filter(|p| !p.is_empty()).map(PathBuf::from)).collect());
         let params = table.get("params").and_then(|v| v.as_table()).map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         let cycle = table.get("cycle").and_then(|v| v.as_table()).map(read_cycle).transpose()?;
-        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, path: None })
+        let pattern = table.get("pattern").and_then(|v| v.as_table()).map(read_pattern).transpose()?;
+        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, path: None })
     }
 
     /// A preset of how `device` is set now.
@@ -67,7 +78,7 @@ impl Preset {
             })
             .collect();
         let samples = device.samples.iter().map(|s| s.as_ref().and_then(|m| m.path.clone())).collect();
-        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), path: None }
+        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, path: None }
     }
 
     /// The file, its parameters in the device's order.
@@ -82,6 +93,23 @@ impl Preset {
         for (key, value) in &self.params {
             let bare = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
             out.push_str(&format!("{} = {value}\n", if bare { key.clone() } else { quote(key) }));
+        }
+        if let Some(pattern) = &self.pattern {
+            out.push_str(&format!("\n[pattern]\nlength = {}\nsteps = [\n", pattern.length));
+            for step in pattern.playing() {
+                out.push_str(&format!("    {{ note = {}", quote(&note_name(step.note))));
+                if step.play != Play::Note {
+                    out.push_str(&format!(", play = {}", quote(step.play.key())));
+                }
+                if step.accent {
+                    out.push_str(", accent = true");
+                }
+                if step.slide {
+                    out.push_str(", slide = true");
+                }
+                out.push_str(" },\n");
+            }
+            out.push_str("]\n");
         }
         if let Some(cycle) = &self.cycle {
             out.push_str(&format!("\n[cycle]\nlength = {}\npoints = [\n", number(cycle.length)));
@@ -126,6 +154,10 @@ impl Preset {
                 media
             });
         }
+        // A device playing a pattern takes the preset's, or its own to start with.
+        if device.pattern.is_some() {
+            device.pattern = self.pattern.or_else(|| Device::create(&device.name, device.id).and_then(|d| d.pattern));
+        }
         // A device drawing over a cycle takes the preset's shape, or its own to start with.
         if device.cycle.is_some() {
             device.cycle = self.cycle.clone().or_else(|| Device::create(&device.name, device.id).and_then(|d| d.cycle));
@@ -137,6 +169,32 @@ impl Preset {
 /// A number as TOML writes it, rounded to a ten-thousandth so the files stay readable.
 fn number(x: f64) -> String {
     toml::Value::Float((x * 1e4).round() / 1e4).to_string()
+}
+
+fn read_pattern(table: &toml::Table) -> Result<Pattern, String> {
+    let mut steps = Vec::new();
+    for step in table.get("steps").and_then(|v| v.as_array()).map_or(&[][..], |a| a.as_slice()) {
+        let t = step.as_table().ok_or("each step of a pattern is a { note } table")?;
+        let note = match t.get("note") {
+            Some(toml::Value::String(name)) => parse_note(name).ok_or_else(|| format!("{name} is not a note"))?,
+            Some(toml::Value::Integer(n)) => u8::try_from(*n).ok().filter(|n| *n < 128).ok_or("a note is 0 to 127")?,
+            _ => return Err("each step of a pattern needs a note".into()),
+        };
+        let play = match t.get("play").and_then(|v| v.as_str()) {
+            Some(key) => Play::from_key(key).ok_or_else(|| format!("a step plays as note, tie or rest, not {key}"))?,
+            None => Play::Note,
+        };
+        let flag = |key: &str| t.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+        steps.push(Step { note, play, accent: flag("accent"), slide: flag("slide") });
+    }
+    if steps.is_empty() {
+        return Err("a pattern needs steps".into());
+    }
+    let mut pattern = Pattern::from_steps(&steps);
+    if let Some(length) = table.get("length").and_then(|v| v.as_integer()) {
+        pattern.set_length(length.max(1) as usize);
+    }
+    Ok(pattern)
 }
 
 fn read_cycle(table: &toml::Table) -> Result<Cycle, String> {
@@ -293,6 +351,23 @@ mod tests {
         preset.apply(&mut drum);
         assert!(drum.cycle.is_none());
         assert!(Preset::parse("name = \"X\"\ndevice = \"Time\"\n[cycle]\nlength = 2.0\npoints = [{ beat = 0.0, value = 0.5, shape = \"wobble\" }]\n").is_err(), "an unknown shape is an error");
+    }
+
+    #[test]
+    fn the_acid_synths_pattern_goes_with_its_preset() {
+        let mut device = Device::create("Acid Synth", Uid(1)).unwrap();
+        let pattern = device.pattern.as_mut().unwrap();
+        pattern.randomize(5);
+        pattern.steps[2] = Step { play: Play::Tie, ..pattern.steps[2] };
+        pattern.set_length(9);
+        let text = Preset::capture(&device, "Line").to_toml();
+        assert!(text.contains("[pattern]") && text.contains("length = 9") && text.contains("play = \"tie\""), "{text}");
+        let mut fresh = Device::create("Acid Synth", Uid(2)).unwrap();
+        Preset::parse(&text).unwrap().apply(&mut fresh);
+        assert_eq!(fresh.pattern.map(|p| p.playing().to_vec()), device.pattern.map(|p| p.playing().to_vec()));
+        Preset::parse("name = \"Plain\"\ndevice = \"Acid Synth\"\n").unwrap().apply(&mut fresh);
+        assert_eq!(fresh.pattern, Some(Pattern::starter()), "without one it starts from the starter line");
+        assert!(Preset::parse("name = \"X\"\ndevice = \"Acid Synth\"\n[pattern]\nsteps = [{ note = \"H2\" }]\n").is_err());
     }
 
     #[test]

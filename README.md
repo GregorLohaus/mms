@@ -208,6 +208,8 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | --- | --- |
 | `Polysynth` | 0: Osc Mix, 0–100%; 1: Cutoff, 20–20000 Hz (**log**); 2: Resonance, 0–100%; 3: Attack, 0–2000 ms (**square**); 4: Release, 0–4000 ms (**square**) |
 | `Drum Synth` | 0: Tune, −24–24 st; 1: Key Track, 0–100%; 2: Length, 10–400% (**log**); 3: Tone Level; 4: Pitch, 30–1500 Hz (**log**); 5: Wave (Sine, Triangle); 6: Overtone, 1–4× (**log**); 7: Overtone Level; 8: Sweep, 0–36 st; 9: Sweep Time, 1–300 ms (**square**); 10: Tone Decay, 5–3000 ms (**square**); 11: Noise Level; 12: Noise Filter (Low-pass, Band-pass, High-pass); 13: Noise Cutoff, 100–18000 Hz (**log**); 14: Noise Reso; 15: Noise Decay, 5–3000 ms (**square**); 16: Bursts, 1–5; 17: Burst Gap, 2–40 ms; 18: Metal Level; 19: Metal Pitch, 100–1500 Hz (**log**); 20: Metal Tone, 1000–16000 Hz (**log**); 21: Metal Decay, 5–5000 ms (**square**); 22: Click Level; 23: Click Tone, 500–16000 Hz (**log**); 24: Drive; 25: Choke (Off, On); 26: Gate (Off, On); 27: Release, 5–1000 ms (**square**); 28: Velocity; 29: Output, −24–6 dB. Levels and amounts are 0–100%. |
+| `Acid Synth` | 0: Wave (Saw, Square); 1: Tune, −12–12 st; 2: Cutoff, 40–6000 Hz (**log**); 3: Resonance; 4: Env Mod; 5: Decay, 150–2500 ms (**square**); 6: Accent; 7: Slide, 10–300 ms (**square**); 8: Drive; 9: Volume, −24–6 dB; 10: Sequencer (Off, Song, Keys); 11: Rate (note values, 1/16 to start); 12: Feel (Straight, Dotted, Triplet); 13: Gate, 10–100%. Amounts are 0–100%. |
+| `Distortion` | 0: Mode (Soft, Hard, Tube, Fold, Rectify, Crush); 1: Drive, 0–48 dB; 2: Bias, −100–100%; 3: Tone, 500–20000 Hz (**log**); 4: Low Cut, 20–1000 Hz (**log**); 5: Mix, 0–100%; 6: Output, −24–6 dB |
 | `Arpeggiator` | 0: Rate, 1–32 (`th`); 1: Gate, 0–100%; 2: Octaves, 1–4 |
 | `Transpose` | 0: Semitones, −24–24 st |
 | `EQ` | 0: Low, −18–18 dB; 1: Mid, −18–18 dB; 2: High, −18–18 dB; 3: Output, −24–24 dB |
@@ -232,7 +234,22 @@ The catalog describes fields that can be created and set, not a guarantee that e
 
 ### Drum Synth
 
-The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap. The Polysynth has Warm Pad, Saw Lead, Supersaw, Sub Bass, Acid Bass, Pluck, Keys and Brass Stab; the Kick Synth has 808 Boom, Techno, House, Tight, Hardstyle, Deep Sub and Lo-Fi.
+The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a pitch sweep), filtered noise (in bursts for a clap), the "metal" of six square waves (an 808's hats and cymbals) and a click. C3 (MIDI 60) plays it as set; Key Track moves it with the note, so a tom can be played across the keys. Choke makes each hit cut off the one before. With Gate on, a hit ends Release after its note: short notes play a closed hat, long ones an open one. Its built-in presets are Snare, Hi-Hat, Tom, Cymbal and Clap. The Polysynth has Warm Pad, Saw Lead, Supersaw, Sub Bass, Acid Bass, Pluck, Keys and Brass Stab; the Kick Synth has 808 Boom, Techno, House, Tight, Hardstyle, Deep Sub and Lo-Fi; the Acid Synth has Classic, Rubber, Screamer and Hypnotic, each with its own line; the Distortion has Warm, Overdrive, Fuzz, Wavefolder, Bitcrush and Octave Up.
+
+### Acid Synth
+
+A 303-style bass line: one saw or square through a resonant four-pole filter with a short, sharp envelope. Accented notes are louder with a sharper sweep, and a run of accents pushes the filter further each time; a sliding note glides into the next without striking it. Its step sequencer plays up to 32 steps, each a note, a tie (holding the note before on) or a rest, accented or sliding or both. Sequencer **Song** runs it with the song, through the song's swing, with held notes transposing it from C3; **Keys** runs it from its first step while a note is held, transposed by the note; **Off** plays the notes it is sent, a note pressed while another is held sliding to it and a hard one (velocity over 100) accented. Gate is how much of each step a note sounds unless it slides or the next step ties to it.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `pattern <device> [list]` | The length, then each playing step: index (from 0), note name (C3 is MIDI 60), `note`/`tie`/`rest`, and `accent`/`slide` when set. |
+| `pattern <device> length <1-32>` | Sets how many steps play; steps past it are kept. |
+| `pattern <device> step <i> <note> [accent] [slide]` | Makes step `i` a note, by name (`C1`, `F#1`, `Bb0`) or number. |
+| `pattern <device> step <i> rest\|tie` | Makes step `i` a rest or a tie, keeping its note. |
+| `pattern <device> accent\|slide <i> on\|off` | Sets a step's accent or slide. |
+| `pattern <device> clear \| random [seed] \| shift <steps> \| transpose <semitones>` | Every step a rest; a new line in a minor scale; the steps moved round; every note moved. |
+
+Each is an undoable action. The pattern is saved with the project and in the Acid Synth's presets.
 
 ### Presets
 
@@ -243,7 +260,7 @@ The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a p
 | `preset <device> save <name>` | Saves how the device is set as one of yours, replacing one of the same name. Returns the file. |
 | `preset <device> delete <name>` | Deletes one of yours. Built-in presets can't be deleted. |
 
-Your presets are TOML files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). Each names its `device` and gives `[params]` by parameter name, in their own units, a choice by its label; a device's samples are kept as `samples = ["/path.wav"]`, and the Time device's drawn map as a `[cycle]` table with its `length` in beats and `points = [{ beat = 0.0, value = 0.5 }, ...]` (each with an optional `shape`, `tension`, and `handles = [[t, v], [t, v]]` for a Bezier point); a preset without one sets the map back to playing straight through. One with a built-in preset's name replaces it. The editor windows and device cards have a Presets menu for the same.
+Your presets are TOML files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). Each names its `device` and gives `[params]` by parameter name, in their own units, a choice by its label; a device's samples are kept as `samples = ["/path.wav"]`, the Acid Synth's line as a `[pattern]` table with its `length` and `steps = [{ note = "C1", accent = true }, { note = "C2", slide = true }, { note = "C1", play = "rest" }, ...]`, and the Time device's drawn map as a `[cycle]` table with its `length` in beats and `points = [{ beat = 0.0, value = 0.5 }, ...]` (each with an optional `shape`, `tension`, and `handles = [[t, v], [t, v]]` for a Bezier point); a preset without one sets the map back to playing straight through. One with a built-in preset's name replaces it. The editor windows and device cards have a Presets menu for the same.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 

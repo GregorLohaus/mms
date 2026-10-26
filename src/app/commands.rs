@@ -81,6 +81,7 @@ ofx-hosts | ofx-restart <device>
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
 params <device> [filter]
+pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
 preset <device> [list] | load <name> | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder)
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
@@ -1887,6 +1888,67 @@ impl App {
                     let _ = writeln!(out, "{i} id={} \"{}\" {:.4} {}", p.id, p.name, p.value, p.format(p.value));
                 }
                 ok(out.trim_end().to_string())
+            }
+            "pattern" => {
+                use crate::model::pattern::{Play, note_name, parse_note};
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let mut pattern = d.pattern.ok_or("this device plays no pattern")?;
+                let index = |i: usize| -> Result<usize, String> {
+                    let n: usize = arg(args, i, "step")?;
+                    if n < crate::model::Pattern::MAX { Ok(n) } else { Err(format!("steps count from 0 to {}", crate::model::Pattern::MAX - 1)) }
+                };
+                let on = |i: usize| -> Result<bool, String> {
+                    match args.get(i).map(String::as_str) {
+                        Some("on") => Ok(true),
+                        Some("off") => Ok(false),
+                        _ => Err("expected on|off".into()),
+                    }
+                };
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let mut out = format!("length={}", pattern.length);
+                        for (i, step) in pattern.playing().iter().enumerate() {
+                            let _ = write!(out, "\n{i} {} {}", note_name(step.note), step.play.key());
+                            for (flag, name) in [(step.accent, " accent"), (step.slide, " slide")] {
+                                if flag {
+                                    out.push_str(name);
+                                }
+                            }
+                        }
+                        return Ok(ok(out));
+                    }
+                    Some("length") => pattern.set_length(arg(args, 3, "length")?),
+                    Some("step") => {
+                        let i = index(3)?;
+                        let what = args.get(4).ok_or("expected a note, rest or tie")?;
+                        match Play::from_key(what) {
+                            Some(play) if play != Play::Note => pattern.steps[i].play = play,
+                            _ => {
+                                let note = parse_note(what).ok_or_else(|| format!("{what} is not a note"))?;
+                                let flag = |name: &str| args[5..].iter().any(|a| a == name);
+                                pattern.steps[i] = crate::model::Step { note, play: Play::Note, accent: flag("accent"), slide: flag("slide") };
+                            }
+                        }
+                    }
+                    Some("accent") => {
+                        let i = index(3)?;
+                        pattern.steps[i].accent = on(4)?;
+                    }
+                    Some("slide") => {
+                        let i = index(3)?;
+                        pattern.steps[i].slide = on(4)?;
+                    }
+                    Some("clear") => pattern.clear(),
+                    Some("random") => pattern.randomize(args.get(3).and_then(|s| s.parse().ok()).unwrap_or_else(crate::model::pattern::fresh_seed)),
+                    Some("shift") => pattern.shift(arg(args, 3, "steps")?),
+                    Some("transpose") => pattern.transpose(arg(args, 3, "semitones")?),
+                    Some(other) => return Err(format!("unknown pattern action {other}")),
+                }
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                device.pattern = Some(pattern);
+                self.session.action_label = Some("Edit Pattern".into());
+                ok("")
             }
             "preset" => {
                 let (t, d) = self.device(args, 1)?;

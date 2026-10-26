@@ -173,6 +173,8 @@ impl ExpressionBuffer {
 
 pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
+    /// The device's step pattern, for an instrument that plays one; given before each block.
+    fn follow_pattern(&mut self, _pattern: &crate::model::Pattern) {}
     fn expression(&mut self, _e: Expression) {}
     fn release_all(&mut self);
     fn release_timed(&mut self) {
@@ -231,6 +233,8 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new())),
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
+        "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
+        "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
         "Transpose" => Processor::NoteEffect(Box::new(Transpose)),
         "Arpeggiator" => Processor::NoteEffect(Box::new(Arpeggiator::default())),
         "Quantize" => Processor::NoteEffect(Box::new(Quantize::new())),

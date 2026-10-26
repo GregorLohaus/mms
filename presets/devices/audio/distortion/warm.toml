@@ -1,0 +1,12 @@
+name = "Warm"
+device = "Distortion"
+
+# A little tube: even harmonics that thicken without sounding distorted.
+[params]
+Mode = "Tube"
+Drive = 6.0
+Bias = 0.0
+Tone = 14000.0
+"Low Cut" = 20.0
+Mix = 100.0
+Output = -1.0

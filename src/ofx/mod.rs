@@ -1021,6 +1021,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         extras: description.extras.clone(),
         modulators: Vec::new(),
         cycle: None,
+        pattern: None,
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,

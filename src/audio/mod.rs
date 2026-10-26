@@ -1,3 +1,5 @@
+pub mod acid;
+pub mod distortion;
 pub mod drum;
 pub mod dsp;
 pub mod kick;

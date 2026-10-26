@@ -219,6 +219,8 @@ pub struct Device {
     /// A built-in device's own shape over a cycle repeating with the song: the Time device's map
     /// from the cycle to the moment of its input it plays.
     pub cycle: Option<Cycle>,
+    /// A built-in device's step sequence: the Acid Synth's bass line.
+    pub pattern: Option<super::Pattern>,
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
@@ -376,6 +378,46 @@ pub mod kick {
     /// The click type that plays the loaded sample (sample slot 0).
     pub const SAMPLE_CLICK: usize = 4;
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
+}
+
+/// The Acid Synth's parameters. Its sequencer is off (notes play it, a note held over the next
+/// sliding into it), runs with the song (held notes transpose it), or runs while a note is held,
+/// from its first step, transposed by the note. Either way C3 plays the pattern as written.
+pub mod acid {
+    pub const WAVE: usize = 0;
+    pub const TUNE: usize = 1;
+    pub const CUTOFF: usize = 2;
+    pub const RESONANCE: usize = 3;
+    pub const ENV_MOD: usize = 4;
+    pub const DECAY: usize = 5;
+    pub const ACCENT: usize = 6;
+    pub const SLIDE: usize = 7;
+    pub const DRIVE: usize = 8;
+    pub const VOLUME: usize = 9;
+    pub const SEQUENCER: usize = 10;
+    pub const RATE: usize = 11;
+    pub const FEEL: usize = 12;
+    pub const GATE: usize = 13;
+    pub const WAVES: [&str; 2] = ["Saw", "Square"];
+    pub const SEQUENCERS: [&str; 3] = ["Off", "Song", "Keys"];
+    pub const OFF: usize = 0;
+    pub const SONG: usize = 1;
+    pub const KEYS: usize = 2;
+    /// The key that plays the pattern as written; others transpose it.
+    pub const ROOT: u8 = 60;
+}
+
+/// The Distortion: how it shapes, how hard it is driven into that, an offset that makes it lopsided,
+/// a low cut before and a tone after.
+pub mod distortion {
+    pub const MODE: usize = 0;
+    pub const DRIVE: usize = 1;
+    pub const BIAS: usize = 2;
+    pub const TONE: usize = 3;
+    pub const LOW_CUT: usize = 4;
+    pub const MIX: usize = 5;
+    pub const OUTPUT: usize = 6;
+    pub const MODES: [&str; 6] = ["Soft", "Hard", "Tube", "Fold", "Rectify", "Crush"];
 }
 
 /// The Drum Synth's parameters. Every note plays the one drum, moved from its pitch by `KEY_TRACK`
@@ -593,9 +635,9 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth"],
+            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Acid Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -605,6 +647,19 @@ impl Device {
             "Polysynth" => (DeviceKind::Instrument, polysynth_params()),
             "Kick Synth" => (DeviceKind::Instrument, kick_params()),
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
+            "Acid Synth" => (DeviceKind::Instrument, acid_params()),
+            "Distortion" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::choice("Mode", &distortion::MODES, 0),
+                    Param::new("Drive", 0.0, 48.0, 12.0, "dB"),
+                    Param::new("Bias", -100.0, 100.0, 0.0, "%"),
+                    Param::with_curve("Tone", 500.0, 20000.0, 12000.0, "Hz", Curve::Log),
+                    Param::with_curve("Low Cut", 20.0, 1000.0, 20.0, "Hz", Curve::Log),
+                    Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+                    Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+                ],
+            ),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -722,10 +777,32 @@ impl Device {
             extras: Vec::new(),
             modulators: Vec::new(),
             cycle: (name == "Time").then(|| Cycle::straight(4.0)),
+            pattern: (name == "Acid Synth").then(super::Pattern::starter),
             params,
             plugin: None,
         })
     }
+}
+
+/// A 303-style bass line: one saw or square through a resonant filter, played by its own step
+/// sequencer or by notes.
+fn acid_params() -> Vec<Param> {
+    vec![
+        Param::choice("Wave", &acid::WAVES, 0),
+        Param::new("Tune", -12.0, 12.0, 0.0, "st"),
+        Param::with_curve("Cutoff", 40.0, 6000.0, 420.0, "Hz", Curve::Log),
+        Param::new("Resonance", 0.0, 100.0, 70.0, "%"),
+        Param::new("Env Mod", 0.0, 100.0, 55.0, "%"),
+        Param::with_curve("Decay", 150.0, 2500.0, 500.0, "ms", Curve::Square),
+        Param::new("Accent", 0.0, 100.0, 60.0, "%"),
+        Param::with_curve("Slide", 10.0, 300.0, 60.0, "ms", Curve::Square),
+        Param::new("Drive", 0.0, 100.0, 15.0, "%"),
+        Param::new("Volume", -24.0, 6.0, -3.0, "dB"),
+        Param::choice("Sequencer", &acid::SEQUENCERS, 1),
+        Param::choice("Rate", &note_value_names(), 4),
+        Param::choice("Feel", &feel_names(), 0),
+        Param::new("Gate", 10.0, 100.0, 55.0, "%"),
+    ]
 }
 
 /// One drum, a snare to start: a tuned tone, filtered noise, metal and a click.

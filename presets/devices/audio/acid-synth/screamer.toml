@@ -1,0 +1,40 @@
+name = "Screamer"
+device = "Acid Synth"
+
+# Resonance near ringing, a long sweep and plenty of drive: accents everywhere.
+[params]
+Wave = "Saw"
+Tune = 0.0
+Cutoff = 600.0
+Resonance = 92.0
+"Env Mod" = 80.0
+Decay = 900.0
+Accent = 90.0
+Slide = 50.0
+Drive = 60.0
+Volume = -6.0
+Sequencer = "Song"
+Rate = "1/16"
+Feel = "Straight"
+Gate = 65.0
+
+[pattern]
+length = 16
+steps = [
+    { note = "C1", accent = true, slide = true },
+    { note = "C2", accent = true },
+    { note = "C1" },
+    { note = "C1", accent = true },
+    { note = "D#2", slide = true },
+    { note = "C2" },
+    { note = "C1", accent = true },
+    { note = "G1" },
+    { note = "C1", accent = true, slide = true },
+    { note = "C2" },
+    { note = "F1", accent = true },
+    { note = "C1" },
+    { note = "A#1", accent = true, slide = true },
+    { note = "C2", accent = true },
+    { note = "C1" },
+    { note = "G1", accent = true },
+]

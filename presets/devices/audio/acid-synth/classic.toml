@@ -1,0 +1,40 @@
+name = "Classic"
+device = "Acid Synth"
+
+# The line it starts with: saw, a squelchy sweep, accents that bite.
+[params]
+Wave = "Saw"
+Tune = 0.0
+Cutoff = 420.0
+Resonance = 70.0
+"Env Mod" = 55.0
+Decay = 500.0
+Accent = 60.0
+Slide = 60.0
+Drive = 15.0
+Volume = -3.0
+Sequencer = "Song"
+Rate = "1/16"
+Feel = "Straight"
+Gate = 55.0
+
+[pattern]
+length = 16
+steps = [
+    { note = "C1", accent = true },
+    { note = "C1" },
+    { note = "C2", slide = true },
+    { note = "C1" },
+    { note = "C1", play = "rest" },
+    { note = "A#1", accent = true },
+    { note = "C1" },
+    { note = "D#1", slide = true },
+    { note = "F1" },
+    { note = "C1" },
+    { note = "C2", accent = true, slide = true },
+    { note = "D#2" },
+    { note = "C1", play = "rest" },
+    { note = "G1", accent = true },
+    { note = "D#1" },
+    { note = "C1", slide = true },
+]

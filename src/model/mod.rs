@@ -6,6 +6,7 @@ mod drawing;
 mod join;
 mod meter;
 mod modulator;
+pub mod pattern;
 pub mod note_ops;
 mod scale;
 mod settings;
@@ -13,7 +14,8 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source};
-pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, drum, duck, eq, key, kick, multiband, poly, note_value, time};
+pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, time};
+pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};

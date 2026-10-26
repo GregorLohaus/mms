@@ -777,6 +777,9 @@ impl Renderer {
             for slot in devices.iter_mut().filter(|s| s.enabled) {
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) => {
+                        if let Some(pattern) = &slot.pattern {
+                            inst.follow_pattern(pattern);
+                        }
                         for note in self.notes_a.as_slice() {
                             inst.note_on(*note, &slot.values);
                         }

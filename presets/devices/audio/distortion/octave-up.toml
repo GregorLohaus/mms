@@ -1,0 +1,12 @@
+name = "Octave Up"
+device = "Distortion"
+
+# A full-wave rectifier: the wave folded up, an octave higher, buzzing.
+[params]
+Mode = "Rectify"
+Drive = 12.0
+Bias = -100.0
+Tone = 9000.0
+"Low Cut" = 80.0
+Mix = 70.0
+Output = -2.0

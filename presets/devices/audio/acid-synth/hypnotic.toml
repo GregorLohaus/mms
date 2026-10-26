@@ -1,0 +1,40 @@
+name = "Hypnotic"
+device = "Acid Synth"
+
+# Low and rolling, long slides, the filter barely open: for turning the cutoff slowly.
+[params]
+Wave = "Saw"
+Tune = 0.0
+Cutoff = 200.0
+Resonance = 80.0
+"Env Mod" = 35.0
+Decay = 1200.0
+Accent = 50.0
+Slide = 120.0
+Drive = 25.0
+Volume = -3.0
+Sequencer = "Song"
+Rate = "1/16"
+Feel = "Straight"
+Gate = 60.0
+
+[pattern]
+length = 16
+steps = [
+    { note = "C1" },
+    { note = "C1", play = "rest" },
+    { note = "C1", slide = true },
+    { note = "D#1" },
+    { note = "C1", play = "rest" },
+    { note = "C1", accent = true },
+    { note = "C1", slide = true },
+    { note = "G0", play = "tie" },
+    { note = "G0" },
+    { note = "C1", play = "rest" },
+    { note = "C1", accent = true, slide = true },
+    { note = "F1" },
+    { note = "D#1", slide = true },
+    { note = "C1" },
+    { note = "C1", play = "rest" },
+    { note = "A#0", accent = true },
+]

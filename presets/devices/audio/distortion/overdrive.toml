@@ -1,0 +1,12 @@
+name = "Overdrive"
+device = "Distortion"
+
+# Pushed into soft clipping, the top rounded off.
+[params]
+Mode = "Soft"
+Drive = 18.0
+Bias = 10.0
+Tone = 6000.0
+"Low Cut" = 60.0
+Mix = 100.0
+Output = -4.0

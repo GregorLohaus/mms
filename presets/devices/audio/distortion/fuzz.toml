@@ -1,0 +1,12 @@
+name = "Fuzz"
+device = "Distortion"
+
+# Hard clipped and lopsided, the bass cut first so it stays tight.
+[params]
+Mode = "Hard"
+Drive = 36.0
+Bias = 30.0
+Tone = 5000.0
+"Low Cut" = 150.0
+Mix = 100.0
+Output = -8.0

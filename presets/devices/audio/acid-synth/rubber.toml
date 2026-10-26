@@ -1,0 +1,40 @@
+name = "Rubber"
+device = "Acid Synth"
+
+# Square and round, little resonance: a bouncy bass under everything else.
+[params]
+Wave = "Square"
+Tune = 0.0
+Cutoff = 300.0
+Resonance = 35.0
+"Env Mod" = 40.0
+Decay = 350.0
+Accent = 45.0
+Slide = 80.0
+Drive = 10.0
+Volume = -2.0
+Sequencer = "Song"
+Rate = "1/16"
+Feel = "Straight"
+Gate = 45.0
+
+[pattern]
+length = 16
+steps = [
+    { note = "C1", accent = true },
+    { note = "C1", play = "tie" },
+    { note = "G1" },
+    { note = "C1" },
+    { note = "C2", slide = true },
+    { note = "C1" },
+    { note = "D#1", accent = true },
+    { note = "C1", play = "rest" },
+    { note = "C1" },
+    { note = "F1", slide = true },
+    { note = "G1" },
+    { note = "C1", play = "rest" },
+    { note = "A#1", accent = true },
+    { note = "C1" },
+    { note = "C2" },
+    { note = "G1", slide = true },
+]

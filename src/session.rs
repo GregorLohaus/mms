@@ -564,6 +564,11 @@ pub struct Session {
     pub synth_editors: std::collections::BTreeSet<Uid>,
     /// The drum machine pads whose sounds are open in their synth's editor: the machine and the pad.
     pub pad_editors: std::collections::BTreeSet<(Uid, usize)>,
+    /// The drum machine pattern played from its editor (the machine and the pattern), held as a
+    /// live note on its track for as long as it plays.
+    pub pattern_play: Option<(Uid, usize)>,
+    /// Since when that pattern has played from its first step.
+    pub pattern_play_since: Option<std::time::Instant>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,
@@ -722,6 +727,8 @@ impl Default for Session {
             clipboard: None,
             synth_editors: Default::default(),
             pad_editors: Default::default(),
+            pattern_play: None,
+            pattern_play_since: None,
             mapping: None,
             modulator: None,
             key_pick: None,

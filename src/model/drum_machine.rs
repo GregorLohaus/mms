@@ -5,7 +5,8 @@ use super::device::Curve;
 use super::{Device, Param, Uid};
 
 pub const PADS: usize = 16;
-pub const PATTERNS: usize = 8;
+/// The most patterns a kit has.
+pub const PATTERNS: usize = 16;
 pub const MAX_STEPS: usize = 64;
 /// How loud each level of a pattern's step plays: off, soft, normal, accent.
 pub const LEVELS: [f32; 4] = [0.0, 0.45, 0.75, 1.0];
@@ -241,6 +242,18 @@ impl DrumPattern {
     pub fn is_empty(&self) -> bool {
         self.steps.iter().all(|row| row[..self.length].iter().all(|l| *l == 0))
     }
+
+    /// Twice as long, the steps there are played again in the new half.
+    pub fn double(&mut self) {
+        let n = self.length;
+        if n * 2 > MAX_STEPS {
+            return;
+        }
+        for row in &mut self.steps {
+            row.copy_within(..n, n);
+        }
+        self.length = n * 2;
+    }
 }
 
 /// How a pattern's levels are written, off to accent.
@@ -257,8 +270,8 @@ pub struct Kit {
 }
 
 impl Kit {
-    /// A General MIDI kit from the synths' presets, with a beat in the first pattern and a
-    /// variation in the second; the patterns are played by C0 to G0.
+    /// A General MIDI kit from the synths' presets, with a beat played by C0 and a variation on
+    /// it by C#0.
     pub fn starter() -> Self {
         use super::{drum as d, kick as k};
         let synth = |name: &str, note: u8, preset: &str, edits: &[(usize, f32)]| {
@@ -291,7 +304,7 @@ impl Kit {
             synth("Conga", 63, "Tom", &[(d::KEY_TRACK, 0.0), (d::PITCH, 300.0), (d::TONE_DECAY, 200.0), (d::SWEEP, 3.0)]),
             Pad::new("Sample", 40, Source::Sample),
         ];
-        let mut patterns: Vec<DrumPattern> = (0..PATTERNS as u8).map(|i| DrumPattern::new(24 + i)).collect();
+        let mut patterns = vec![DrumPattern::new(24), DrumPattern::new(25)];
         let beat = &mut patterns[0];
         beat.set_line(0, "x...x...x...x...");
         beat.set_line(2, "....x.......x...");
@@ -303,6 +316,26 @@ impl Kit {
         fill.set_line(6, "....x.......x...");
         fill.set_line(14, "..o...o...o...o.");
         Self { pads, patterns }
+    }
+
+    /// The lowest note from C0 up that no pad or pattern plays, for a new pattern.
+    pub fn free_note(&self) -> Option<u8> {
+        (24..128).chain(0..24).find(|n| self.pad_for(*n).is_none() && !self.patterns.iter().any(|p| p.note == *n))
+    }
+
+    /// A new pattern on a free note, a copy of pattern `from` or empty; its index, unless the kit
+    /// has all the patterns it can.
+    pub fn add_pattern(&mut self, from: Option<usize>) -> Option<usize> {
+        if self.patterns.len() >= PATTERNS {
+            return None;
+        }
+        let note = self.free_note()?;
+        let pattern = match from.and_then(|i| self.patterns.get(i)) {
+            Some(p) => DrumPattern { note, ..p.clone() },
+            None => DrumPattern::new(note),
+        };
+        self.patterns.push(pattern);
+        Some(self.patterns.len() - 1)
     }
 
     /// The pad a note plays.
@@ -340,7 +373,8 @@ mod tests {
     fn the_starter_kit_has_its_pads_and_patterns_apart() {
         let kit = Kit::starter();
         assert_eq!(kit.pads.len(), PADS);
-        assert_eq!(kit.patterns.len(), PATTERNS);
+        assert_eq!(kit.patterns.len(), 2, "a beat and a fill, no empty patterns");
+        assert!(kit.patterns.iter().all(|p| !p.is_empty()));
         let mut notes: Vec<u8> = kit.pads.iter().map(|p| p.note).collect();
         notes.sort();
         notes.dedup();
@@ -350,10 +384,34 @@ mod tests {
         assert_eq!(kit.pattern_for(24), Some(0));
         let named: Vec<(u8, String)> = kit.played_notes();
         assert!(named.contains(&(36, "Kick".into())) && named.contains(&(24, "Pattern 1".into())));
-        assert!(!named.iter().any(|n| n.0 == 26), "empty patterns are left out");
+        let mut kit = kit;
+        let new = kit.add_pattern(None).unwrap();
+        assert_eq!(kit.patterns[new].note, 26, "the lowest free note");
+        assert!(!kit.played_notes().iter().any(|n| n.0 == 26), "empty patterns are left out");
+        let copy = kit.add_pattern(Some(0)).unwrap();
+        assert_eq!((kit.patterns[copy].note, kit.patterns[copy].line(2)), (27, kit.patterns[0].line(2)));
+        while kit.add_pattern(None).is_some() {}
+        assert_eq!(kit.patterns.len(), PATTERNS);
+        let mut notes: Vec<u8> = kit.patterns.iter().map(|p| p.note).collect();
+        notes.sort();
+        notes.dedup();
+        assert_eq!(notes.len(), PATTERNS, "every pattern has its own note");
+        assert!(kit.patterns.iter().all(|p| kit.pad_for(p.note).is_none()));
         assert_eq!(kit.patterns[0].line(2), "....x.......x...");
         assert_eq!(kit.pads[0].source, Source::Kick);
         assert!(kit.pads.iter().filter(|p| p.choke == 1).count() == 3, "the hats choke each other");
+    }
+
+    #[test]
+    fn doubling_a_pattern_plays_it_twice() {
+        let mut p = DrumPattern::new(24);
+        p.set_line(0, "x..o");
+        p.set_length(4);
+        p.double();
+        assert_eq!((p.length, p.line(0)), (8, "x..ox..o".to_string()));
+        p.set_length(40);
+        p.double();
+        assert_eq!(p.length, 40, "no longer than a pattern can be");
     }
 
     #[test]

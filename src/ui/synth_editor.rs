@@ -416,7 +416,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
                     "Drum Synth" => super::drum_editor::body(ui, track, device, session),
                     "Acid Synth" => super::acid_editor::body(ui, track, device, session),
-                    "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media),
+                    "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media, tempo),
                     "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
                     "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name, tempo),
                     _ => polysynth_body(ui, track, device, session, media),

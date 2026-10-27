@@ -244,8 +244,8 @@ fn write_kit(kit: &Kit, out: &mut String) {
     }
 }
 
-/// A kit from a preset: the pads and patterns it gives, in order, over the starter kit's; a
-/// preset giving patterns gives all of them, the rest empty.
+/// A kit from a preset: the pads it gives, in order, over the starter kit's, and the patterns it
+/// gives in place of the starter kit's.
 fn read_kit(table: &toml::Table) -> Result<Kit, String> {
     let mut kit = Kit::starter();
     let note = |t: &toml::Table| -> Result<u8, String> {
@@ -270,11 +270,9 @@ fn read_kit(table: &toml::Table) -> Result<Kit, String> {
     }
     let patterns = tables("patterns");
     if !patterns.is_empty() {
-        for (i, slot) in kit.patterns.iter_mut().enumerate() {
-            *slot = dm::DrumPattern::new(24 + i as u8);
-        }
-        for (slot, t) in kit.patterns.iter_mut().zip(patterns) {
-            slot.note = note(t)?;
+        kit.patterns.clear();
+        for t in patterns.into_iter().take(dm::PATTERNS) {
+            let mut slot = dm::DrumPattern::new(note(t)?);
             if let Some(length) = t.get("length").and_then(|v| v.as_integer()) {
                 slot.set_length(length.max(1) as usize);
             }
@@ -284,6 +282,7 @@ fn read_kit(table: &toml::Table) -> Result<Kit, String> {
                     slot.set_line(pad - 1, line.as_str().unwrap_or_default());
                 }
             }
+            kit.patterns.push(slot);
         }
     }
     Ok(kit)
@@ -498,8 +497,9 @@ mod tests {
         let mut params = kit.pads[1].params(Source::Synth);
         params[crate::model::drum::PITCH].value = params[crate::model::drum::PITCH].normalize(500.0);
         kit.pads[1].set_params(Source::Synth, &params);
-        kit.patterns[2].set_line(1, "x.X.o...");
-        kit.patterns[2].set_length(8);
+        let added = kit.add_pattern(None).unwrap();
+        kit.patterns[added].set_line(1, "x.X.o...");
+        kit.patterns[added].set_length(8);
         let text = Preset::capture(&device, "Kit").to_toml();
         assert!(text.contains("[[pads]]") && text.contains("[patterns.steps]") && text.contains("2 = \"x.X.o...\""), "{text}");
         let mut fresh = Device::create("Drum Machine", Uid(2)).unwrap();

@@ -82,7 +82,7 @@ track-process <track> own|shared | plugin-process <device> own|shared (every ins
 editor <device> open|close
 params <device> [filter]
 pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
-kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern <1-8> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear   (the Drum Machine's pads and patterns)
+kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern add | pattern <n> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear | double | duplicate | remove | play | stop   (the Drum Machine's pads and patterns; up to 16 patterns; play holds the pattern's note live on its track, its editor open)
 preset <device> [list] | load <name> | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder)
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
@@ -2030,7 +2030,47 @@ impl App {
                         }
                     }
                     Some("pattern") => {
-                        let i = number(3, dm::PATTERNS, "pattern")?;
+                        if args.get(3).map(String::as_str) == Some("add") {
+                            let i = kit.add_pattern(None).ok_or_else(|| format!("a kit has at most {} patterns", dm::PATTERNS))?;
+                            let reply = format!("pattern {} {}", i + 1, note_name(kit.patterns[i].note));
+                            let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                            device.kit = Some(kit);
+                            self.session.action_label = Some("New Pattern".into());
+                            return Ok(ok(reply));
+                        }
+                        let i = number(3, kit.patterns.len(), "pattern")?;
+                        match args.get(4).map(String::as_str) {
+                            // Playing it from the editor holds its note on the track, changing nothing of the kit.
+                            Some("play") => {
+                                self.session.synth_editors.insert(id);
+                                self.session.editor_focus = Some(id);
+                                self.session.pattern_play = Some((id, i));
+                                return Ok(ok(""));
+                            }
+                            Some("stop") => {
+                                self.session.pattern_play = None;
+                                return Ok(ok(""));
+                            }
+                            Some("duplicate") => {
+                                let copy = kit.add_pattern(Some(i)).ok_or_else(|| format!("a kit has at most {} patterns", dm::PATTERNS))?;
+                                let reply = format!("pattern {} {}", copy + 1, note_name(kit.patterns[copy].note));
+                                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                                device.kit = Some(kit);
+                                self.session.action_label = Some("Duplicate Pattern".into());
+                                return Ok(ok(reply));
+                            }
+                            Some("remove") => {
+                                kit.patterns.remove(i);
+                                if self.session.pattern_play.is_some_and(|(d, p)| d == id && p >= i) {
+                                    self.session.pattern_play = None;
+                                }
+                                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                                device.kit = Some(kit);
+                                self.session.action_label = Some("Delete Pattern".into());
+                                return Ok(ok(""));
+                            }
+                            _ => {}
+                        }
                         let p = &mut kit.patterns[i];
                         match args.get(4).map(String::as_str) {
                             None | Some("list") => {
@@ -2057,7 +2097,8 @@ impl App {
                                 p.steps[pad][step] = dm::level_of(level);
                             }
                             Some("clear") => p.steps = [[0; dm::MAX_STEPS]; dm::PADS],
-                            _ => return Err("expected list|note|length|line|step|clear".into()),
+                            Some("double") => p.double(),
+                            _ => return Err("expected list|note|length|line|step|clear|double|duplicate|remove|play|stop".into()),
                         }
                         label = "Edit Pattern";
                     }

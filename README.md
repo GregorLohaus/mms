@@ -239,7 +239,7 @@ The Drum Synth plays one drum, mixed from a tuned tone (with an overtone and a p
 
 ### Drum Machine
 
-Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth sound or a sample, with its own level and pan and an optional choke group (a hit cuts off the other pads ringing in its group, as a closed hat does an open one). It starts as a General MIDI kit: Kick on C1 (36), Snare D1, Clap D#1, Closed, Pedal and Open Hat F#1, G#1, A#1, toms, Crash, Ride, Cowbell, Shaker, Conga, Rim and an empty Sample pad on E1. Eight patterns, each up to 64 steps of the pads (off, soft, normal or accent), are played by notes no pad uses, C0 to G0 to start: a pattern plays from its first step on the song's grid (through its swing) for as long as its note is held. The kit is saved with the project and in presets.
+Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth sound or a sample, with its own level and pan and an optional choke group (a hit cuts off the other pads ringing in its group, as a closed hat does an open one). It starts as a General MIDI kit: Kick on C1 (36), Snare D1, Clap D#1, Closed, Pedal and Open Hat F#1, G#1, A#1, toms, Crash, Ride, Cowbell, Shaker, Conga, Rim and an empty Sample pad on E1. Up to sixteen patterns, each 1 to 64 steps of the pads (off, soft, normal or accent), are played by notes no pad uses: a beat on C0 and a fill on C#0 to start, and New or Duplicate in the editor adds one on the lowest free note. A pattern plays from its first step on the song's grid (through its swing) for as long as its note is held; one held with no end, as a key or the editor's Play holds it, starts again from its first step when the song starts or stops. The editor's **Play** holds the chosen pattern's note live on the track (so it plays through the track's devices, as a key would, and is recorded while recording) until Stop, its editor closing, or live notes going to another track. Its length is set by dragging or typing, by the 8–64 buttons, or doubled with ×2 (the steps played again in the new half). The kit is saved with the project and in presets.
 
 | Command | Behavior / payload |
 | --- | --- |
@@ -247,7 +247,10 @@ Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth soun
 | `kit <device> pad <1-16> name <text> \| note <note> \| source synth\|kick\|sample \| choke <0-4>` | Renames a pad, moves it to another note, changes what it plays (each source's settings are kept), or puts it in a choke group (0 for none). |
 | `kit <device> pad <n> editor open\|close` | Opens or closes a Drum Synth or Kick Synth pad's sound in that synth's own editor (as double-clicking the pad does). Its edits go back into the pad; a Kick's click sample is the pad's sample. |
 | `kit <device> pad <n> set <param name> <value> \| preset <name> \| sample <path>` | Sets one of its sound's parameters (by name, in its units), takes a Drum Synth or Kick Synth preset as its sound, or gives it a sample. |
-| `kit <device> pattern <1-8> [list] \| note <note> \| length <1-64> \| clear` | A pattern's rows, the note that plays it, its length, or every step off. |
+| `kit <device> pattern add` | A new empty pattern on the lowest free note; replies with its number and note. |
+| `kit <device> pattern <n> [list] \| note <note> \| length <1-64> \| clear \| double` | A pattern's rows, the note that plays it, its length, every step off, or twice as long with its steps again. |
+| `kit <device> pattern <n> duplicate \| remove` | A copy on a free note (replies with its number), or takes the pattern out. |
+| `kit <device> pattern <n> play \| stop` | Plays the pattern as the editor's Play does (opening the editor), or stops it. |
 | `kit <device> pattern <n> line <pad> <steps> \| step <pad> <step> <level>` | A pad's whole row (`x...x...`: `.` off, `o` soft, `x` normal, `X` accent) or one step (from 1). |
 
 ### Folding the piano roll

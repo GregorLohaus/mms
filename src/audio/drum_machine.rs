@@ -35,6 +35,8 @@ pub struct Compiled {
     generation: u64,
     pads: [CompiledPad; PADS],
     patterns: [CompiledPattern; PATTERNS],
+    /// How many of the patterns the kit has.
+    count: usize,
 }
 
 impl Compiled {
@@ -57,10 +59,12 @@ impl Compiled {
             (p.source as u8, p.note, p.choke).hash(&mut h);
             p.values.iter().for_each(|v| v.to_bits().hash(&mut h));
         }
-        for p in &patterns {
+        let count = kit.patterns.len().min(PATTERNS);
+        for p in &patterns[..count] {
             (p.note, p.length, p.steps).hash(&mut h);
         }
-        Box::new(Self { generation: h.finish(), pads, patterns })
+        count.hash(&mut h);
+        Box::new(Self { generation: h.finish(), pads, patterns, count })
     }
 
     fn pad_for(&self, note: u8) -> Option<usize> {
@@ -71,7 +75,7 @@ impl Compiled {
         if self.pad_for(note).is_some() {
             return None;
         }
-        self.patterns.iter().position(|p| p.note == note)
+        self.patterns[..self.count].iter().position(|p| p.note == note)
     }
 }
 
@@ -126,6 +130,8 @@ impl Sampler {
 #[derive(Clone, Copy)]
 struct Running {
     pattern: usize,
+    /// The note holding it, by which it is found again when the kit's patterns change.
+    note: u8,
     velocity: f32,
     end: f64,
     from: Option<f64>,
@@ -199,7 +205,7 @@ impl Instrument for DrumMachine {
                 self.running[pattern] = self.running[pattern].filter(|r| r.end.is_finite());
             } else {
                 // From its first step on the next sample, for as long as the note lasts.
-                self.running[pattern] = Some(Running { pattern, velocity: note.velocity, end: note.end, from: None, step: None });
+                self.running[pattern] = Some(Running { pattern, note: note.pitch, velocity: note.velocity, end: note.end, from: None, step: None });
             }
             return;
         }
@@ -215,11 +221,23 @@ impl Instrument for DrumMachine {
     fn follow_kit(&mut self, kit: &Compiled) {
         if kit.generation != self.kit.generation {
             self.kit = *kit;
+            // A pattern added or taken away moves the others; one whose note no longer plays it stops.
+            let mut running = [None; PATTERNS];
+            for run in self.running.iter().flatten() {
+                if let Some(at) = self.kit.pattern_for(run.note) {
+                    running[at] = Some(Running { pattern: at, ..*run });
+                }
+            }
+            self.running = running;
         }
     }
 
     fn release_all(&mut self) {
-        self.running = [None; PATTERNS];
+        // A pattern held with no end (a key down) plays on, from its first step on the clock it
+        // is on now; the others stop.
+        for r in &mut self.running {
+            *r = r.filter(|r| r.end.is_infinite()).map(|r| Running { from: None, step: None, ..r });
+        }
         for pad in 0..PADS {
             self.synths[pad].release_all();
             self.kicks[pad].release_all();
@@ -391,6 +409,31 @@ mod tests {
         assert!(rms(&l[at(2.2)..at(2.4)]) < 0.01, "the pattern stops with its note");
         let (nothing, _) = play(&mut DrumMachine::new(), &params, &[], &[(0.0, NoteOn::held(26, 1.0))], 0.3);
         assert!(nothing.iter().all(|v| *v == 0.0), "an empty pattern plays nothing");
+    }
+
+    #[test]
+    fn a_held_pattern_follows_its_note_and_plays_on_through_a_reset() {
+        let params = values(&[]);
+        let mut kit = Kit::starter();
+        let mut machine = DrumMachine::new();
+        machine.follow_kit(&Compiled::new(&kit));
+        let (l, _) = play(&mut machine, &params, &[], &[(0.0, NoteOn::held(25, 1.0))], 0.3);
+        assert!(rms(&l) > 0.01, "the second pattern plays while its note is held");
+        kit.patterns.remove(0);
+        machine.follow_kit(&Compiled::new(&kit));
+        assert!(matches!(machine.running[0], Some(Running { pattern: 0, note: 25, .. })), "it is found again at its new place");
+        assert!(machine.running[1].is_none());
+        machine.release_all();
+        let (l, _) = play(&mut machine, &params, &[], &[], 0.3);
+        assert!(rms(&l[..at(0.05)]) > 0.01, "a reset starts a held pattern again from its first step");
+        machine.note_on(NoteOn::off(25), &params);
+        play(&mut machine, &params, &[], &[], 1.5);
+        let (l, _) = play(&mut machine, &params, &[], &[], 0.3);
+        assert!(rms(&l) < 1e-3, "and letting go of its note stops it");
+        kit.patterns[0].note = 30;
+        machine.note_on(NoteOn::held(25, 1.0), &params);
+        machine.follow_kit(&Compiled::new(&kit));
+        assert!(machine.running.iter().all(Option::is_none), "a pattern moved off the held note stops");
     }
 
     #[test]

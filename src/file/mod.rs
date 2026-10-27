@@ -253,8 +253,9 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 values(el, "kick", &mut pad.kick);
                 values(el, "sample", &mut pad.sample);
             }
-            for (pattern, el) in kit.patterns.iter_mut().zip(k.all("drumPattern")) {
-                *pattern = dm::DrumPattern::new(el.parse::<u8>("note")?.min(127));
+            kit.patterns.clear();
+            for el in k.all("drumPattern").take(dm::PATTERNS) {
+                let mut pattern = dm::DrumPattern::new(el.parse::<u8>("note")?.min(127));
                 pattern.set_length(el.parse("length")?);
                 for row in el.all("row") {
                     let pad: usize = row.parse("pad")?;
@@ -262,6 +263,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                         pattern.set_line(pad, row.get("steps").unwrap_or_default());
                     }
                 }
+                kit.patterns.push(pattern);
             }
         }
         if let (Some(pattern), Some(p)) = (device.pattern.as_mut(), d.find("pattern")) {
@@ -1237,9 +1239,11 @@ mod tests {
         kit.pads[2].choke = 3;
         kit.pads[2].synth[crate::model::drum::PITCH] = 0.123;
         kit.pads[5].source = crate::model::drum_machine::Source::Sample;
-        kit.patterns[3].set_line(7, "X.o.x...........xX");
-        kit.patterns[3].set_length(18);
-        kit.patterns[3].note = 30;
+        let added = kit.add_pattern(None).unwrap();
+        kit.patterns[added].set_line(7, "X.o.x...........xX");
+        kit.patterns[added].set_length(18);
+        kit.patterns[added].note = 30;
+        kit.patterns.remove(0);
         project.tracks[2].devices.push(drums);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);

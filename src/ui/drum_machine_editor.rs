@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
-use super::synth_editor::{knob, panel};
+use super::synth_editor::{knob, panel, value};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
 use crate::model::drum_machine::{self as dm, CHOKES, LEVELS, Kit, Source};
@@ -263,22 +263,68 @@ fn pad_panel(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, pad: us
     sound(ui, track, device, kit, pad, session, media);
 }
 
-fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: &mut usize, session: &mut Session) {
+/// The step of pattern `chosen` playing now, while Play holds it; ignores swing.
+fn playing_step(track: &Track, device: Uid, chosen: usize, length: usize, session: &Session, tempo: f64) -> Option<usize> {
+    let since = session.pattern_play_since.filter(|_| session.pattern_play == Some((device, chosen)))?;
+    let playhead = session.transport.playhead;
+    let step = crate::model::note_value(value(track, device, dm::RATE, playhead), value(track, device, dm::FEEL, playhead)).max(1e-3);
+    let beats = since.elapsed().as_secs_f64() * tempo / 60.0;
+    Some((beats / step).floor() as usize % length.max(1))
+}
+
+fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: &mut usize, session: &mut Session, tempo: f64) {
     let color = theme::clip_loop();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("PATTERNS").strong().size(12.0).color(theme::text()));
         widgets::segments(ui, |ui| {
             for (i, p) in kit.patterns.iter().enumerate() {
-                let label = format!("{} {}", i + 1, note_name(p.note));
+                let mark = if session.pattern_play == Some((device, i)) { "▶ " } else { "" };
+                let label = format!("{mark}{} {}", i + 1, note_name(p.note));
                 let text = if p.is_empty() { RichText::new(label).size(10.5).color(theme::text_dim()) } else { RichText::new(label).size(10.5) };
-                if widgets::segment_in(ui, *chosen == i, text, color).clicked() {
+                if widgets::segment_in(ui, *chosen == i, text, color).on_hover_text(format!("Pattern {}, played by {}", i + 1, note_name(p.note))).clicked() {
                     *chosen = i;
                 }
             }
         });
+        let full = kit.patterns.len() >= dm::PATTERNS;
+        let room = if full { format!("A kit has at most {} patterns", dm::PATTERNS) } else { String::new() };
+        if ui.add_enabled_ui(!full, |ui| widgets::segment(ui, false, "New")).inner.on_hover_text("An empty pattern, played by the lowest note no pad or pattern plays").on_disabled_hover_text(&room).clicked()
+            && let Some(i) = kit.add_pattern(None)
+        {
+            *chosen = i;
+            session.action_label = Some("New Pattern".into());
+        }
+        if !kit.patterns.is_empty() {
+            if ui.add_enabled_ui(!full, |ui| widgets::segment(ui, false, "Duplicate")).inner.on_hover_text("A copy of this pattern, on a note of its own").on_disabled_hover_text(&room).clicked()
+                && let Some(i) = kit.add_pattern(Some(*chosen))
+            {
+                *chosen = i;
+                session.action_label = Some("Duplicate Pattern".into());
+            }
+            if widgets::segment(ui, false, "Delete").on_hover_text("Take this pattern out of the kit").clicked() {
+                kit.patterns.remove(*chosen);
+                if session.pattern_play.is_some_and(|(d, p)| d == device && p >= *chosen) {
+                    session.pattern_play = None;
+                }
+                *chosen = chosen.saturating_sub(1);
+                session.action_label = Some("Delete Pattern".into());
+            }
+        }
     });
+    if kit.patterns.is_empty() {
+        ui.label(RichText::new("No patterns: New makes one.").size(10.5).color(theme::text_dim()));
+        return;
+    }
+    *chosen = (*chosen).min(kit.patterns.len() - 1);
+    let playing = session.pattern_play == Some((device, *chosen));
     let p = &mut kit.patterns[*chosen];
     ui.horizontal(|ui| {
+        let tip = format!("Play this pattern on {}, through the track's devices, as holding its note does", note_name(p.note));
+        if widgets::segment_in(ui, playing, if playing { "⏹ Stop" } else { "▶ Play" }, color).on_hover_text(tip).clicked() {
+            session.pattern_play = (!playing).then_some((device, *chosen));
+            session.editor_focus = Some(device);
+        }
+        ui.add_space(6.0);
         ui.label(RichText::new(format!("Played by {}", note_name(p.note))).size(10.5).color(theme::text_dim()));
         if widgets::segment(ui, false, "−").on_hover_text("Played by a note lower").clicked() {
             p.note = p.note.saturating_sub(1);
@@ -287,12 +333,23 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
             p.note = (p.note + 1).min(127);
         }
         ui.add_space(10.0);
-        ui.label(RichText::new(format!("{} steps", p.length)).size(10.5).color(theme::text_dim()));
-        if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
-            p.set_length(p.length - 1);
+        ui.label(RichText::new("Length").size(10.5).color(theme::text_dim()));
+        let mut length = p.length;
+        ui.add(egui::DragValue::new(&mut length).range(1..=dm::MAX_STEPS).suffix(" steps").speed(0.2)).on_hover_text("Drag or type how many steps it plays before it starts again");
+        widgets::segments(ui, |ui| {
+            for n in [8, 12, 16, 24, 32, 64] {
+                if widgets::segment_in(ui, length == n, RichText::new(n.to_string()).size(10.5), color).on_hover_text(format!("{n} steps")).clicked() {
+                    length = n;
+                }
+            }
+        });
+        if length != p.length {
+            p.set_length(length);
+            session.action_label = Some("Pattern Length".into());
         }
-        if widgets::segment(ui, false, "+").on_hover_text("One step more").clicked() {
-            p.set_length(p.length + 1);
+        if ui.add_enabled_ui(p.length * 2 <= dm::MAX_STEPS, |ui| widgets::segment(ui, false, "×2")).inner.on_hover_text("Twice as long, the steps there played again in the new half").clicked() {
+            p.double();
+            session.action_label = Some("Double Pattern".into());
         }
         if widgets::segment(ui, false, "Clear").on_hover_text("Every step of this pattern off").clicked() {
             p.steps = [[0; dm::MAX_STEPS]; dm::PADS];
@@ -304,11 +361,16 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
         });
     });
     let n = p.length;
+    let now = playing_step(track, device, *chosen, n, session, tempo);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), dm::PADS as f32 * ROW_H), Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::bg());
     let grid = Rect::from_min_max(pos2(rect.left() + NAMES_W, rect.top()), rect.max);
     let cell_w = grid.width() / n as f32;
+    if let Some(step) = now {
+        painter.rect_filled(Rect::from_min_size(pos2(grid.left() + step as f32 * cell_w, rect.top()), vec2(cell_w, rect.height())), 0.0, theme::text().gamma_multiply(0.08));
+        ui.ctx().request_repaint();
+    }
     // Rows from the highest note at the top, as in the piano roll.
     let mut order: Vec<usize> = (0..dm::PADS).collect();
     order.sort_by_key(|i| std::cmp::Reverse(kit.pads[*i].note));
@@ -339,16 +401,16 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
         let next = [2, 0, 3, 1];
         p.steps[pad][step] = next[p.steps[pad][step] as usize % 4];
     }
-    ui.label(RichText::new("Click a step: normal, accent, soft, off. Hold a pattern's note to play it from its first step.").size(10.0).color(theme::text_dim()));
+    ui.label(RichText::new("Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play does.").size(10.0).color(theme::text_dim()));
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
+pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache, tempo: f64) {
     let Some(mut kit) = kit(track, device) else { return };
     let before = kit.clone();
     let pad_key = egui::Id::new(("drum_machine_pad", device));
     let pattern_key = egui::Id::new(("drum_machine_pattern", device));
     let mut pad = ui.data(|d| d.get_temp::<usize>(pad_key)).unwrap_or(0).min(dm::PADS - 1);
-    let mut pattern = ui.data(|d| d.get_temp::<usize>(pattern_key)).unwrap_or(0).min(dm::PATTERNS - 1);
+    let mut pattern = ui.data(|d| d.get_temp::<usize>(pattern_key)).unwrap_or(0);
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     ui.horizontal_top(|ui| {
         let pads_panel = panel(ui, PADS_W, |ui| {
@@ -366,7 +428,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             });
         });
     });
-    panel(ui, PADS_W + PAD_PANEL_W + 26.0, |ui| patterns(ui, track, device, &mut kit, &mut pattern, session));
+    panel(ui, PADS_W + PAD_PANEL_W + 26.0, |ui| patterns(ui, track, device, &mut kit, &mut pattern, session, tempo));
     ui.data_mut(|d| {
         d.insert_temp(pad_key, pad);
         d.insert_temp(pattern_key, pattern);

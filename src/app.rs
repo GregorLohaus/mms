@@ -54,6 +54,9 @@ pub struct App {
     file_error: Option<String>,
     allow_close: bool,
     title: String,
+    /// The pattern note held for the drum machine editor's Play, as sent: its track, its note,
+    /// and whether the song was playing.
+    pattern_note: Option<(crate::model::Uid, u8, bool)>,
     /// One slot per project tab, in order: the projects behind the front one, and `None` where
     /// the front one is (its state is in the fields above).
     parked: Vec<Option<Box<projects::Parked>>>,
@@ -126,6 +129,7 @@ impl App {
             pending: None,
             file_error: None,
             allow_close: false,
+            pattern_note: None,
             title: String::new(),
             parked: vec![None],
             front: 0,
@@ -757,6 +761,42 @@ impl App {
         device.and_then(|d| self.project.tracks.iter().find(|t| t.devices.iter().any(|x| x.id == d)).map(|t| t.id)).or(self.session.selection.track)
     }
 
+    /// Plays the pattern Play is on in a drum machine's editor as a key held down plays it: a live
+    /// note on its track, through the track's devices. It stops when the editor closes or live
+    /// notes go to another track, and starts again from its first step when the song starts or
+    /// stops, as the machine does.
+    fn sync_pattern_play(&mut self, target: Option<crate::model::Uid>) {
+        let wanted = self.session.pattern_play.and_then(|(device, pattern)| {
+            if !self.session.synth_editors.contains(&device) {
+                return None;
+            }
+            let track = self.project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device))?;
+            let note = track.devices.iter().find(|d| d.id == device)?.kit.as_ref()?.patterns.get(pattern)?.note;
+            (target == Some(track.id)).then_some((track.id, note, self.session.transport.playing))
+        });
+        if wanted.is_none() {
+            self.session.pattern_play = None;
+        }
+        if wanted == self.pattern_note {
+            return;
+        }
+        let live = self.audio.live_sender();
+        match (self.pattern_note, wanted) {
+            // The same note, the song started or stopped: the machine starts the pattern again itself.
+            (Some((t, a, _)), Some((u, b, _))) if t == u && a == b => {}
+            (sent, _) => {
+                if let Some((_, pitch, _)) = sent {
+                    live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
+                }
+                if let Some((_, pitch, _)) = wanted {
+                    live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 1.0 });
+                }
+            }
+        }
+        self.session.pattern_play_since = wanted.map(|_| std::time::Instant::now());
+        self.pattern_note = wanted;
+    }
+
     fn sync_recording(&mut self) {
         self.midi.poll();
         let activity = self.midi.activity();
@@ -765,6 +805,7 @@ impl App {
         }
         let target = self.midi_target();
         self.audio.set_live_target(target);
+        self.sync_pattern_play(target);
         let played = self.audio.take_played();
         let transport = &mut self.session.transport;
         transport.counting = self.audio.counting_in();

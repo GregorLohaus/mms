@@ -1830,8 +1830,8 @@ impl App {
                 match args.get(3).map(String::as_str) {
                     Some("output") => {
                         let branch = self.branch(t, args, 4)?;
-                        if device.kind != crate::model::DeviceKind::AudioFx {
-                            return Err("a parallel chain takes audio effects".into());
+                        if device.kind != crate::model::DeviceKind::AudioFx || device.output_capacity() > 0 {
+                            return Err("a parallel chain takes audio effects, not one with outputs of its own".into());
                         }
                         let track = &mut self.project.tracks[t];
                         let end = track.chain(Some(branch)).len();
@@ -1845,13 +1845,13 @@ impl App {
             }
             "device-chain" => {
                 let (t, d) = self.device(args, 1)?;
-                let (id, kind) = (d.id, d.kind);
+                let (id, kind, splits) = (d.id, d.kind, d.output_capacity() > 0);
                 let track = &self.project.tracks[t];
                 let (branch, at) = match args.get(2).map(String::as_str) {
                     Some("main") => (None, 3),
                     Some(_) => {
-                        if kind != crate::model::DeviceKind::AudioFx {
-                            return Err("a parallel chain takes audio effects".into());
+                        if kind != crate::model::DeviceKind::AudioFx || splits {
+                            return Err("a parallel chain takes audio effects, not one with outputs of its own".into());
                         }
                         (Some(self.branch(t, args, 2)?), 4)
                     }
@@ -1879,12 +1879,14 @@ impl App {
             }
             "outputs" => {
                 let (t, d) = self.device(args, 1)?;
-                let (id, names) = (d.id, d.outputs());
-                if names.is_empty() {
+                let id = d.id;
+                let index = self.project.tracks[t].devices.iter().position(|x| x.id == id).ok_or("no such device")?;
+                let listed = self.project.tracks[t].listed_outputs(index);
+                if listed.is_empty() {
                     return Err("this device has one output".into());
                 }
                 if let Some(n) = args.get(2) {
-                    let output = n.parse::<usize>().ok().filter(|n| (1..=names.len()).contains(n)).ok_or_else(|| format!("outputs count from 1 to {}", names.len()))? - 1;
+                    let output = n.parse::<usize>().ok().filter(|n| listed.iter().any(|o| o.0 + 1 == *n)).ok_or_else(|| format!("outputs here are {}", listed.iter().map(|o| (o.0 + 1).to_string()).collect::<Vec<_>>().join(", ")))? - 1;
                     let branch = crate::model::Branch { source: id, output };
                     match args.get(3).map(String::as_str) {
                         Some("open") => self.session.show_output(branch),
@@ -1897,11 +1899,12 @@ impl App {
                 }
                 let track = &self.project.tracks[t];
                 let mut out = String::new();
-                for (output, name) in names.iter().enumerate() {
+                for (output, name, on) in listed {
                     let branch = crate::model::Branch { source: id, output };
                     let chain: Vec<String> = track.chain(Some(branch)).iter().map(|i| format!("{} {}", track.devices[*i].id.0, track.devices[*i].name)).collect();
                     let open = if self.session.open_outputs.contains(&branch) { " open" } else { "" };
-                    let _ = writeln!(out, "output {} \"{name}\"{open}: {}", output + 1, chain.join(", "));
+                    let off = if on { "" } else { " off" };
+                    let _ = writeln!(out, "output {} \"{name}\"{off}{open}: {}", output + 1, chain.join(", "));
                 }
                 ok(out.trim_end().to_string())
             }

@@ -881,6 +881,13 @@ impl Renderer {
                             outputs = Some(blocks);
                         }
                     }
+                    // Its input split into its outputs, which come back mixed in its place.
+                    Some(Processor::Effect(fx)) if !slot.outputs.is_empty() => {
+                        let mut blocks = std::mem::take(&mut slot.outputs);
+                        fx.split(&ctx, &slot.values, &state.block, &mut blocks);
+                        state.block.clear();
+                        outputs = Some(blocks);
+                    }
                     _ => effects.process(slot, &ctx, &mut state.block),
                 }
                 // Each output through the parallel chain on it, then lined up and mixed in.

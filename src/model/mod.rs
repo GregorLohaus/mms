@@ -15,7 +15,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source};
-pub use device::{fits, Branch, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, time};
+pub use device::{fits, Branch, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, split, time};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -233,6 +233,19 @@ impl Track {
     /// the track's own chain (`None`), which a parallel chain's devices are not in.
     pub fn chain(&self, branch: Option<Branch>) -> Vec<usize> {
         self.devices.iter().enumerate().filter(|(_, d)| d.branch == branch).map(|(i, _)| i).collect()
+    }
+
+    /// The outputs of the device at `index` to show: those it has, and any it has no more (a band
+    /// a Band Split has been set without) that still have a chain, as off.
+    pub fn listed_outputs(&self, index: usize) -> Vec<(usize, String, bool)> {
+        let device = &self.devices[index];
+        let names = device.outputs();
+        (0..device.output_capacity())
+            .filter_map(|output| match names.get(output) {
+                Some(name) => Some((output, name.clone(), true)),
+                None => (!self.chain(Some(Branch { source: device.id, output })).is_empty()).then(|| (output, format!("Output {}", output + 1), false)),
+            })
+            .collect()
     }
 
     /// Where in `devices` a device goes to be `at`th in the chain of `branch` (the end past its last).
@@ -1262,6 +1275,20 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_band_split_keeps_the_chain_on_a_band_it_has_no_more() {
+        let mut track = Track::new(Uid(1), "Bass", Color32::WHITE);
+        track.devices.push(Device::create("Band Split", Uid(2)).unwrap());
+        let names = |track: &Track| track.listed_outputs(0).into_iter().map(|o| (o.1, o.2)).collect::<Vec<_>>();
+        assert_eq!(names(&track), vec![("Low".into(), true), ("Mid".into(), true), ("High".into(), true)]);
+        track.insert_in_chain(Device::create("Reverb", Uid(3)).unwrap(), Some(Branch { source: Uid(2), output: 2 }), 0);
+        let bands = &mut track.devices[0].params[split::BANDS];
+        bands.value = bands.normalize(0.0);
+        assert_eq!(track.devices[0].bands(), 2);
+        assert_eq!(names(&track), vec![("Low".into(), true), ("High".into(), true), ("Output 3".into(), false)], "the third band's chain stays, off");
+        assert_eq!(track.devices[0].output_capacity(), split::MOST);
+    }
 
     #[test]
     fn parallel_chains_go_with_the_device_whose_outputs_they_take() {

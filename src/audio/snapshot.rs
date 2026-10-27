@@ -439,7 +439,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         let source = devices.iter().position(|s| s.id == branch.source);
         devices[j].branch = Some((source.unwrap_or(usize::MAX), branch.output));
         let Some(src) = source.filter(|s| devices[*s].outputs.is_empty()) else { continue };
-        let count = track.devices.iter().find(|d| d.id == branch.source).map_or(0, |d| d.outputs().len());
+        let count = track.devices.iter().find(|d| d.id == branch.source).map_or(0, |d| d.output_capacity());
         devices[src].outputs = vec![Block::default(); count];
         devices[src].output_delays = (0..count).map(|_| DelayLine::default()).collect();
     }
@@ -534,7 +534,7 @@ pub fn build(
             key(d, before);
             before += latency_of(d);
             let mut slowest = 0;
-            for output in 0..d.outputs().len() {
+            for output in 0..d.output_capacity() {
                 let mut at = before;
                 for j in t.chain(Some(crate::model::Branch { source: d.id, output })) {
                     key(&t.devices[j], at);
@@ -583,7 +583,7 @@ fn own_latency(track: &Track, latency_of: &dyn Fn(&crate::model::Device) -> u32)
         .devices
         .iter()
         .filter(|d| d.branch.is_none())
-        .map(|d| latency_of(d) + branch_latencies(track, d.id, d.outputs().len(), latency_of).into_iter().max().unwrap_or(0))
+        .map(|d| latency_of(d) + branch_latencies(track, d.id, d.output_capacity(), latency_of).into_iter().max().unwrap_or(0))
         .sum()
 }
 

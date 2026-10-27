@@ -1175,3 +1175,48 @@ fn a_parallel_chain_processes_only_its_own_output() {
     let dry = capture(&mut live.rig, 0.2);
     assert!(rms(&dry[..ms(100.0)]) > 0.01, "with the echo off its output passes as it is");
 }
+
+/// A Drum Machine through a Band Split (two bands, 1 kHz apart) with a Delay (its echo only, 400 ms
+/// on) in the chain on the high band, or nothing in it.
+fn split_rig(echo_high: bool) -> LiveRig {
+    use crate::model::{Branch, delay, split};
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let drums = project.add_track("Drums");
+    let index = project.track_index(drums).unwrap();
+    let machine = project.new_id();
+    project.tracks[index].devices.push(Device::create("Drum Machine", machine).unwrap());
+    let splitter = project.new_id();
+    let mut bands = Device::create("Band Split", splitter).unwrap();
+    for (param, value) in [(split::BANDS, 0.0), (split::crossover(0), 1000.0)] {
+        bands.params[param].value = bands.params[param].normalize(value);
+    }
+    project.tracks[index].devices.push(bands);
+    if echo_high {
+        let mut echo = Device::create("Delay", project.new_id()).unwrap();
+        for (param, value) in [(delay::SYNC, 0.0), (delay::TIME, 400.0), (delay::FEEDBACK, 0.0), (delay::MIX, 100.0)] {
+            echo.params[param].value = echo.params[param].normalize(value);
+        }
+        project.tracks[index].insert_in_chain(echo, Some(Branch { source: splitter, output: 1 }), 0);
+    }
+    LiveRig::new(&project, Some(drums), false)
+}
+
+#[test]
+fn a_band_split_sends_each_band_through_its_own_chain() {
+    let ms = |m: f32| (m / 1000.0 * SR) as usize;
+    let first = |echo: bool, note: u8| {
+        let mut live = split_rig(echo);
+        live.note(note, 1.0);
+        let out = capture(&mut live.rig, 0.6);
+        (rms(&out[..ms(150.0)]), rms(&out[ms(400.0)..ms(550.0)]))
+    };
+    let (hat, _) = first(false, 42);
+    let (hat_now, hat_later) = first(true, 42);
+    assert!(hat > 0.01, "with nothing in its chains the split passes the hat: {hat}");
+    assert!(hat_now < hat * 0.25, "the hat is high, so it waits for the echo: {hat_now} against {hat}");
+    assert!(hat_later > hat * 0.5, "and comes back 400 ms on: {hat_later}");
+    let (kick, _) = first(false, 36);
+    let (kick_now, _) = first(true, 36);
+    assert!(kick_now > kick * 0.6, "the kick is low and plays at once: {kick_now} against {kick}");
+}

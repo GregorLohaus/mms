@@ -196,7 +196,14 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
-    (0..device.params.len()).collect()
+    (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
+}
+
+/// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
+/// bands do not.
+fn in_use(device: &Device, param: usize) -> bool {
+    use crate::model::split;
+    device.plugin.is_some() || device.name != "Band Split" || param == split::BANDS || param < split::crossover(device.bands() - 1)
 }
 
 fn param_menu(response: Response, track: &mut Track, target: ParamTarget, session: &mut Session) {
@@ -387,6 +394,7 @@ fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, ses
         .enumerate()
         .filter(|(_, p)| needle.is_empty() || p.name.to_lowercase().contains(&needle))
         .filter(|(_, p)| show_inactive || !disabled.contains(&p.id))
+        .filter(|(i, _)| in_use(&track.devices[index], *i))
         .map(|(i, _)| i)
         .collect();
     let width = ui.available_width();
@@ -471,7 +479,9 @@ fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], slot: Slot, session: &mut Sess
         }
         any = true;
         ui.menu_button(kind.label(), |ui| {
-            for name in builtins {
+            // A parallel chain can't hold a device with chains of its own.
+            let nests = |name: &str| slot.0.is_some() && Device::create(name, Uid(0)).is_some_and(|d| d.output_capacity() > 0);
+            for name in builtins.iter().filter(|n| !nests(n)) {
                 if crate::ui::widgets::menu_item(ui, *name).clicked() {
                     *action = Some(Action::Add(name, slot));
                     ui.close();
@@ -532,12 +542,12 @@ fn layout(track: &Track, open: &std::collections::BTreeSet<Branch>, width: f32, 
         for (k, &i) in main.iter().enumerate() {
             out.push((Item::Gap((None, k)), SLOT_W));
             out.push((Item::Device(i), card_width(&devices[i], card_h, bars)));
-            let outputs = devices[i].outputs().len();
-            if outputs == 0 {
+            let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
+            if listed.is_empty() {
                 continue;
             }
             out.push((Item::Outputs(i), OUTPUTS_W));
-            let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && b.output < outputs).collect();
+            let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && listed.contains(&b.output)).collect();
             for &branch in &unfolded {
                 out.push((Item::Branch(branch), BRANCH_W));
                 let chain = track.chain(Some(branch));
@@ -669,7 +679,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     // Dropping a device just before or after itself moves nothing.
                                     let own = places.iter().position(|i| *i == from);
                                     let still = own.is_some_and(|p| p == at || p + 1 == at);
-                                    let valid = from < track.devices.len() && !still && fits(&kinds, chain.is_some(), at, track.devices[from].kind, own);
+                                    let valid = from < track.devices.len() && !still && fits(&kinds, chain.is_some(), at, track.devices[from].kind, own) && (chain.is_none() || track.devices[from].output_capacity() == 0);
                                     if valid {
                                         plus(if hot { theme::accent() } else { theme::accent().gamma_multiply(0.6) });
                                         if response.dnd_release_payload::<DeviceDrag>().is_some() {
@@ -711,10 +721,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     session.open_outputs.retain(|b| b.source != id);
                                 }
                             });
-                            let names = track.devices[index].outputs();
+                            let listed = track.listed_outputs(index);
                             ScrollArea::vertical().id_salt(("outputs", id)).auto_shrink([false, false]).show(&mut ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                for (output, name) in names.iter().enumerate() {
+                                for (output, name, on) in &listed {
+                                    let (output, name) = (*output, if *on { name.clone() } else { format!("{name} (off)") });
                                     let branch = Branch { source: id, output };
                                     let open = session.open_outputs.contains(&branch);
                                     let count = track.chain(Some(branch)).len();
@@ -755,7 +766,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         Item::Branch(branch) => {
                             let accent = track.devices.iter().find(|d| d.id == branch.source).map_or(theme::accent(), |d| kind_color(d.kind));
                             card_frame(ui, rect, accent);
-                            let name = track.devices.iter().find(|d| d.id == branch.source).and_then(|d| d.outputs().get(branch.output).cloned()).unwrap_or_default();
+                            let name = track.devices.iter().position(|d| d.id == branch.source).and_then(|i| track.listed_outputs(i).into_iter().find(|o| o.0 == branch.output)).map_or(String::new(), |o| o.1);
                             let mut ui = inner(ui, rect);
                             widgets::section_label(&mut ui, &format!("Output {}", branch.output + 1));
                             ui.add(egui::Label::new(RichText::new(name).strong().color(theme::text())).truncate());

@@ -207,6 +207,14 @@ pub trait Effect: Send {
     fn probe(&self) -> Option<super::Probe> {
         None
     }
+    /// Splits `input` into its outputs, for the parallel chains on them; an effect with one output
+    /// gives the first what it makes of it.
+    fn split(&mut self, ctx: &Context, params: &[f32], input: &Block, outs: &mut [Block]) {
+        if let Some(out) = outs.first_mut() {
+            *out = input.clone();
+            self.process(ctx, params, out);
+        }
+    }
 }
 
 pub trait NoteEffect: Send {
@@ -260,6 +268,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate))),
         "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate))),
+        "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate))),
         _ => return None,
     })
 }
@@ -537,7 +546,7 @@ impl NoteEffect for KeyFilter {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Biquad {
+pub(super) struct Biquad {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -603,11 +612,11 @@ impl Biquad {
         );
     }
 
-    fn lowpass(&mut self, freq: f32, sr: f32) {
+    pub(super) fn lowpass(&mut self, freq: f32, sr: f32) {
         self.lowpass_q(freq, std::f32::consts::FRAC_1_SQRT_2, sr);
     }
 
-    fn highpass(&mut self, freq: f32, sr: f32) {
+    pub(super) fn highpass(&mut self, freq: f32, sr: f32) {
         self.highpass_q(freq, std::f32::consts::FRAC_1_SQRT_2, sr);
     }
 
@@ -623,6 +632,15 @@ impl Biquad {
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
         self.set((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    /// Passes every frequency, turning the phase as a Linkwitz-Riley crossover's two halves at
+    /// `freq` do when they are added up (a second-order allpass, Q 0.707).
+    pub(super) fn allpass(&mut self, freq: f32, sr: f32) {
+        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        self.set(1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
     }
 
     fn notch(&mut self, freq: f32, q: f32, sr: f32) {
@@ -655,7 +673,7 @@ impl Biquad {
         10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-12)).max(1e-12).log10()
     }
 
-    fn run(&mut self, x: f32, ch: usize) -> f32 {
+    pub(super) fn run(&mut self, x: f32, ch: usize) -> f32 {
         let y = self.b0 * x + self.z1[ch];
         self.z1[ch] = self.b1 * x - self.a1 * y + self.z2[ch];
         self.z2[ch] = self.b2 * x - self.a2 * y;

@@ -565,6 +565,31 @@ pub mod key {
     pub const GREEN_SCREEN: [f32; 3] = [0.0, 177.0, 64.0];
 }
 
+/// The Band Split: how many bands, and the frequencies between them.
+pub mod split {
+    pub const BANDS: usize = 0;
+    /// The choices of how many bands, from 2.
+    pub const COUNTS: [&str; 4] = ["2", "3", "4", "5"];
+    /// The most bands there can be.
+    pub const MOST: usize = 5;
+    pub const DEFAULTS: [f32; MOST - 1] = [200.0, 2500.0, 6000.0, 12000.0];
+
+    /// The parameter of the crossover above band `k`.
+    pub fn crossover(k: usize) -> usize {
+        1 + k
+    }
+
+    /// The bands' names, low to high, when there are `bands`.
+    pub fn names(bands: usize) -> &'static [&'static str] {
+        match bands {
+            0..=2 => &["Low", "High"],
+            3 => &["Low", "Mid", "High"],
+            4 => &["Low", "Low Mid", "High Mid", "High"],
+            _ => &["Sub", "Low", "Mid", "High Mid", "High"],
+        }
+    }
+}
+
 pub mod multiband {
     pub const LOW_CROSS: usize = 0;
     pub const HIGH_CROSS: usize = 1;
@@ -681,7 +706,28 @@ impl Device {
     /// The device's outputs by name, when it has more than one for parallel chains to take: a drum
     /// machine's pads. None for one with a single output.
     pub fn outputs(&self) -> Vec<String> {
-        self.kit.as_ref().map_or(Vec::new(), |k| k.pads.iter().map(|p| p.name.clone()).collect())
+        if let Some(kit) = &self.kit {
+            return kit.pads.iter().map(|p| p.name.clone()).collect();
+        }
+        if self.is_split() {
+            return split::names(self.bands()).iter().map(|n| n.to_string()).collect();
+        }
+        Vec::new()
+    }
+
+    /// How many outputs it can have, and so parallel chains: a Band Split's as many as it can have
+    /// bands, so a chain on a band it has no more is kept for when it has it again.
+    pub fn output_capacity(&self) -> usize {
+        if self.is_split() { split::MOST } else { self.outputs().len() }
+    }
+
+    fn is_split(&self) -> bool {
+        self.name == "Band Split" && self.plugin.is_none()
+    }
+
+    /// How many bands a Band Split has.
+    pub fn bands(&self) -> usize {
+        self.params.get(split::BANDS).map_or(3, |p| p.denormalize(p.value).round() as usize + 2)
     }
 
     /// Gives a Chroma Key its screen's colour.
@@ -702,7 +748,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Band Split", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -774,6 +820,11 @@ impl Device {
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
+            "Band Split" => (DeviceKind::AudioFx, {
+                let mut params = vec![Param::choice("Bands", &split::COUNTS, 1)];
+                params.extend(split::DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));
+                params
+            }),
             "Delay" => (
                 DeviceKind::AudioFx,
                 vec![

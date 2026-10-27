@@ -7,6 +7,7 @@ pub mod kick;
 pub mod offline;
 mod render;
 mod snapshot;
+mod split;
 pub mod synth;
 mod time;
 pub use snapshot::Snapshot;

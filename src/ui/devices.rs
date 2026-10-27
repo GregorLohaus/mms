@@ -452,7 +452,7 @@ enum Item {
 const MIX_W: f32 = 72.0;
 
 /// The card listing a device's outputs.
-const OUTPUTS_W: f32 = 176.0;
+const OUTPUTS_W: f32 = 128.0;
 /// The card heading an unfolded parallel chain.
 const BRANCH_W: f32 = 104.0;
 
@@ -582,7 +582,15 @@ fn layout(track: &Track, open: &std::collections::BTreeSet<Branch>, width: f32, 
     let card_h = ((height - ROW_GAP * (fit - 1) as f32) / fit as f32).min(cap).max(CARD_MIN_H);
     let list = items(card_h);
     let total: f32 = list.iter().map(|i| i.1).sum();
-    (card_h, wrap(list, (total / fit as f32).max(width)), true)
+    // Rows wider than the panel scroll across, but no more of them than it shows: one wrapped
+    // below the last (the end's + on its own) could not be scrolled to.
+    let mut limit = (total / fit as f32).max(width);
+    let mut rows = wrap(list.clone(), limit);
+    while rows.len() > fit {
+        limit += SLOT_W;
+        rows = wrap(list.clone(), limit);
+    }
+    (card_h, rows, true)
 }
 
 fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
@@ -703,7 +711,6 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     session.open_outputs.retain(|b| b.source != id);
                                 }
                             });
-                            ui.label(RichText::new("Each through its own chain, then mixed into the track's").size(9.5).color(theme::text_dim()));
                             let names = track.devices[index].outputs();
                             ScrollArea::vertical().id_salt(("outputs", id)).auto_shrink([false, false]).show(&mut ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -711,10 +718,25 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     let branch = Branch { source: id, output };
                                     let open = session.open_outputs.contains(&branch);
                                     let count = track.chain(Some(branch)).len();
-                                    let text = if count > 0 { format!("{} {name} · {count}", output + 1) } else { format!("{} {name}", output + 1) };
-                                    let text = if count > 0 { RichText::new(text).size(10.5) } else { RichText::new(text).size(10.5).color(theme::text_dim()) };
-                                    let tip = if open { "Fold this output's chain" } else { "Show this output's chain, to add and edit its effects" };
-                                    if ui.add_sized([ui.available_width(), 18.0], egui::Button::new(text).selected(open).frame(open)).on_hover_text(tip).clicked() {
+                                    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
+                                    let painter = ui.painter();
+                                    if open {
+                                        painter.rect_filled(row, 2.0, accent.gamma_multiply(0.35));
+                                    } else if response.hovered() {
+                                        painter.rect_filled(row, 2.0, theme::text().gamma_multiply(0.06));
+                                    }
+                                    let color = if open || count > 0 { theme::text() } else { theme::text_dim() };
+                                    let font = FontId::proportional(10.5);
+                                    painter.text(row.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, format!("{} {name}", output + 1), font.clone(), color);
+                                    if count > 0 {
+                                        painter.text(row.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), font, theme::text_dim());
+                                    }
+                                    let tip = match (open, count) {
+                                        (true, _) => "Fold this output's chain".to_string(),
+                                        (false, 0) => "Show this output's chain, to add effects to it".to_string(),
+                                        (false, n) => format!("Show this output's chain of {n}"),
+                                    };
+                                    if response.on_hover_text(tip).clicked() {
                                         if open {
                                             session.open_outputs.remove(&branch);
                                         } else {
@@ -976,6 +998,22 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_rack_keeps_the_end_slot_on_a_row_it_shows() {
+        for count in 1..40 {
+            let mut track = Track::new(Uid(1), "Busy", Color32::WHITE);
+            for i in 0..count {
+                track.devices.push(Device::create(if i % 2 == 0 { "EQ" } else { "Compressor" }, Uid(i as u64 + 2)).unwrap());
+            }
+            for height in [CARD_MIN_H, CARD_MIN_H * 2.0 + ROW_GAP] {
+                let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
+                let (_, rows, _) = layout(&track, &Default::default(), 900.0, height, false);
+                assert!(rows.len() <= fit, "{count} devices in {fit} rows: {} rows", rows.len());
+                assert!(matches!(rows.last().and_then(|r| r.last()), Some((Item::Gap((None, n)), _)) if *n == count), "the end's + comes last");
+            }
+        }
+    }
 
     #[test]
     fn slots_only_accept_kinds_that_keep_the_chain_order() {

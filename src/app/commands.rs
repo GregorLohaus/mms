@@ -76,7 +76,7 @@ rescan-plugins
 add-plugin <track> <plugin index|name> [clap|vst3]
 add-device <track> <builtin name> [output <device> <output from 1>]   (with output: an audio effect at the end of the parallel chain on that output)
 device-chain <device> main|<source device> <output> [position from 1]   (moves an audio effect into a parallel chain on an output, or into the track's chain)
-outputs <device> [<output> open|close]   (a multi-output device's outputs and their parallel chains; open|close folds one in the device panel)
+outputs <device> [<output> open|close]   (a multi-output device's outputs and their parallel chains; open shows that output's chain in the device panel in place of any other of the device's, close folds it)
 remove-device <device>
 device-enable <device> on|off
 ofx-hosts | ofx-restart <device>
@@ -1836,7 +1836,7 @@ impl App {
                         let track = &mut self.project.tracks[t];
                         let end = track.chain(Some(branch)).len();
                         track.insert_in_chain(device, Some(branch), end);
-                        self.session.open_outputs.insert(branch);
+                        self.session.show_output(branch);
                     }
                     Some(other) => return Err(format!("expected output <device> <n>, not {other}")),
                     None => self.project.tracks[t].insert_device(device),
@@ -1872,7 +1872,7 @@ impl App {
                 let len = places.len();
                 self.project.tracks[t].move_to_chain(from, branch, at.min(len));
                 if let Some(b) = branch {
-                    self.session.open_outputs.insert(b);
+                    self.session.show_output(b);
                 }
                 self.session.action_label = Some("Move Device".into());
                 ok("")
@@ -1887,10 +1887,12 @@ impl App {
                     let output = n.parse::<usize>().ok().filter(|n| (1..=names.len()).contains(n)).ok_or_else(|| format!("outputs count from 1 to {}", names.len()))? - 1;
                     let branch = crate::model::Branch { source: id, output };
                     match args.get(3).map(String::as_str) {
-                        Some("open") => self.session.open_outputs.insert(branch),
-                        Some("close") => self.session.open_outputs.remove(&branch),
+                        Some("open") => self.session.show_output(branch),
+                        Some("close") => {
+                            self.session.open_outputs.remove(&branch);
+                        }
                         _ => return Err("expected open|close".into()),
-                    };
+                    }
                     return Ok(ok(""));
                 }
                 let track = &self.project.tracks[t];

@@ -181,7 +181,11 @@ impl AcidSynth {
     fn pattern_time(&mut self, ctx: &Context, s: &Settings, beat: f64) -> Option<f64> {
         match s.sequencer {
             acid::SONG if ctx.playing => Some(ctx.swing.written(beat)),
-            acid::KEYS if self.count > 0 => Some(beat - *self.keys_from.get_or_insert(beat)),
+            // Swung from its own first step, which a key starts anywhere.
+            acid::KEYS if self.count > 0 => {
+                let from = *self.keys_from.get_or_insert(beat);
+                Some(crate::model::Groove { origin: 0.0, ..ctx.swing }.written(beat - from))
+            }
             _ => None,
         }
     }
@@ -439,5 +443,14 @@ mod tests {
         let mut straight = synth(&[Step::note(c), Step::note(c + 5)]);
         play(&mut straight, &params, 0.27 / 2.0, true, Groove::default());
         assert_eq!(straight.step, Some(1));
+        // Run by a key, it swings from the key's first step, wherever the song's grid is.
+        let keys = values(&[(acid::SEQUENCER, acid::KEYS as f32)]);
+        let off_grid = Groove { origin: 0.125, ..swung };
+        for (beats, step) in [(0.27, 0), (0.345, 1)] {
+            let mut held = synth(&[Step::note(c), Step::note(c + 5)]);
+            held.note_on(NoteOn::held(60, 0.8), &keys);
+            play(&mut held, &keys, beats / 2.0, false, off_grid);
+            assert_eq!(held.step, Some(step), "at {beats} beats: the second step comes a third of a sixteenth late");
+        }
     }
 }

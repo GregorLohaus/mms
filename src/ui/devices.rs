@@ -699,7 +699,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Outputs").strong().color(theme::text()));
                                 let open = session.open_outputs.iter().any(|b| b.source == id);
-                                if open && widgets::segment(ui, false, "Fold").on_hover_text("Fold every output's chain").clicked() {
+                                if open && widgets::segment(ui, false, "Fold").on_hover_text("Fold the chain shown").clicked() {
                                     session.open_outputs.retain(|b| b.source != id);
                                 }
                             });
@@ -713,12 +713,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     let count = track.chain(Some(branch)).len();
                                     let text = if count > 0 { format!("{} {name} · {count}", output + 1) } else { format!("{} {name}", output + 1) };
                                     let text = if count > 0 { RichText::new(text).size(10.5) } else { RichText::new(text).size(10.5).color(theme::text_dim()) };
-                                    let tip = if open { "Fold this output's chain" } else { "Unfold this output's chain to add and edit its effects" };
+                                    let tip = if open { "Fold this output's chain" } else { "Show this output's chain, to add and edit its effects" };
                                     if ui.add_sized([ui.available_width(), 18.0], egui::Button::new(text).selected(open).frame(open)).on_hover_text(tip).clicked() {
                                         if open {
                                             session.open_outputs.remove(&branch);
                                         } else {
-                                            session.open_outputs.insert(branch);
+                                            session.show_output(branch);
                                         }
                                     }
                                 }

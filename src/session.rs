@@ -644,6 +644,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// Unfolds the parallel chain on `branch` in the device panel, folding the others on its
+    /// device's outputs: one shows at a time.
+    pub fn show_output(&mut self, branch: crate::model::Branch) {
+        self.open_outputs.retain(|b| b.source != branch.source);
+        self.open_outputs.insert(branch);
+    }
+
     /// A latency in samples as milliseconds, for showing.
     pub fn latency_text(&self, samples: u32) -> String {
         format!("{:.1} ms", samples as f32 / self.tap_rate.max(1.0) * 1000.0)

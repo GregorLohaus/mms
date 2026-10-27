@@ -133,7 +133,10 @@ struct Running {
     /// The note holding it, by which it is found again when the kit's patterns change.
     note: u8,
     velocity: f32,
+    /// Where the note starts in the song, if a clip plays it; a key's starts whenever it is pressed.
+    at: f64,
     end: f64,
+    /// Where it started, as heard.
     from: Option<f64>,
     step: Option<i64>,
 }
@@ -205,7 +208,7 @@ impl Instrument for DrumMachine {
                 self.running[pattern] = self.running[pattern].filter(|r| r.end.is_finite());
             } else {
                 // From its first step on the next sample, for as long as the note lasts.
-                self.running[pattern] = Some(Running { pattern, note: note.pitch, velocity: note.velocity, end: note.end, from: None, step: None });
+                self.running[pattern] = Some(Running { pattern, note: note.pitch, velocity: note.velocity, at: note.beat, end: note.end, from: None, step: None });
             }
             return;
         }
@@ -292,10 +295,13 @@ impl DrumMachine {
                 self.running[r] = None;
                 continue;
             }
-            let from = *run.from.get_or_insert(ctx.swing.written(ctx.beat));
+            // A clip's pattern swings on the song's grid; one a key starts, from its own first step.
+            let start = *run.from.get_or_insert(if run.at.is_finite() { run.at.max(ctx.beat - 1e-9).min(block_end) } else { ctx.beat });
+            let groove = if run.at.is_finite() { ctx.swing } else { crate::model::Groove { origin: start, ..ctx.swing } };
+            let from = groove.written(start);
             // The steps starting before this block ends (one starting right at its end belongs to
             // the next), and before the note does.
-            let written = ctx.swing.written(block_end.min(run.end)) - from;
+            let written = groove.written(block_end.min(run.end)) - from;
             let k = (((written - 1e-9) / step_beats).floor() as i64).max(0);
             if run.step.is_none_or(|last| k > last) {
                 let first = run.step.map_or(0, |last| last + 1);
@@ -303,7 +309,7 @@ impl DrumMachine {
                 let p = self.kit.patterns[run.pattern];
                 for step in first..=k {
                     let at = (step as usize) % p.length.max(1);
-                    let end = ctx.swing.heard(from + (step + 1) as f64 * step_beats);
+                    let end = groove.heard(from + (step + 1) as f64 * step_beats);
                     for pad in 0..PADS {
                         let level = LEVELS[p.steps[pad][at] as usize % 4];
                         if level > 0.0 {
@@ -448,6 +454,34 @@ mod tests {
         machine.note_on(NoteOn::held(25, 1.0), &params);
         machine.follow_kit(&Compiled::new(&kit));
         assert!(machine.running.iter().all(Option::is_none), "a pattern moved off the held note stops");
+    }
+
+    #[test]
+    fn a_pattern_a_key_holds_swings_from_its_own_first_step() {
+        let params = values(&[]);
+        let mut kit = Kit::starter();
+        kit.patterns[0].set_line(4, "xxxxxxxx");
+        let mut machine = DrumMachine::new();
+        machine.follow_kit(&Compiled::new(&kit));
+        // Full swing on sixteenths: the second of each pair a third of a sixteenth late.
+        let swing = crate::model::Groove { origin: 0.0, unit: 0.25, amount: 1.0 };
+        let bps = 2.0 / RATE as f64;
+        // Started off the song's grid, as a key or the editor's Play starts it.
+        let start = 0.4;
+        machine.note_on(NoteOn::held(24, 1.0), &params);
+        let mut step_at = |beats: f64, machine: &mut DrumMachine, frame: &mut u64| {
+            while (*frame as f64 * SLICE as f64 * bps) < beats {
+                let beat = start + *frame as f64 * SLICE as f64 * bps;
+                let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: false, frame: *frame, scale: 0, swing };
+                machine.render(&ctx, &params, &[], &mut Block::default());
+                *frame += 1;
+            }
+            machine.running[0].and_then(|r| r.step)
+        };
+        let mut frame = 0;
+        assert_eq!(step_at(0.30, &mut machine, &mut frame), Some(0), "straight, the second step would have come at 0.25");
+        assert_eq!(step_at(0.345, &mut machine, &mut frame), Some(1), "it comes at a third late, 0.333");
+        assert_eq!(step_at(0.51, &mut machine, &mut frame), Some(2), "and the third on time");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! `model::Cycle`). It keeps what it has heard since the song last jumped and reads it back at the
 //! moment the shape gives for each sample: on as it comes, held, slower, or backwards. Input it
 //! has not heard yet, ahead of now, holds at now; input from before the song jumped is silence.
+//! Stopped, it keeps to the clock live playing keeps then, so what is played live still goes
+//! through it.
 
 use super::dsp::{Block, Context, Effect, param};
 use crate::model::{AutomationPoint, Cycle, time};
@@ -74,9 +76,10 @@ impl Effect for Time {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = super::dsp::peak(buf, ctx.len);
         let len = self.buffer[0].len() as u64;
-        // Stopped, or jumped elsewhere in the song, what was heard is no longer behind the playhead.
+        // Jumped elsewhere in the song, or from the song's clock to the one live playing keeps while
+        // it is stopped (or back), what was heard is no longer behind the playhead.
         let jumped = self.expected.is_none_or(|e| (ctx.beat - e).abs() > ctx.beats_per_sample * 2.0 + 1e-9);
-        if !ctx.playing || ctx.beats_per_sample <= 0.0 || jumped {
+        if ctx.beats_per_sample <= 0.0 || jumped {
             self.heard = 0;
             self.read = None;
             self.fade = None;
@@ -90,9 +93,6 @@ impl Effect for Time {
             self.buffer[1][w] = dry[1];
             self.written += 1;
             self.heard = (self.heard + 1).min(len - 4);
-            if !ctx.playing {
-                continue;
-            }
             let beat = ctx.beat + i as f64 * ctx.beats_per_sample;
             let delay = time::delay_at(self.length, &self.points, beat) / ctx.beats_per_sample;
             let at = self.written as f64 - 1.0 - delay;
@@ -114,7 +114,7 @@ impl Effect for Time {
             buf.l[i] = dry[0] * (1.0 - mix) + wet[0] * mix;
             buf.r[i] = dry[1] * (1.0 - mix) + wet[1] * mix;
         }
-        self.expected = ctx.playing.then_some(ctx.beat + ctx.len as f64 * ctx.beats_per_sample);
+        self.expected = Some(ctx.beat + ctx.len as f64 * ctx.beats_per_sample);
         self.last = Some(super::Probe { input, output: super::dsp::peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }
 }
@@ -131,13 +131,18 @@ mod tests {
     /// Plays a ramp (each sample its own index) through the device for `beats`, from the song's
     /// start, and gives what came out.
     fn run(cycle: &Cycle, beats: f64) -> Vec<f32> {
+        run_on(cycle, beats, true)
+    }
+
+    /// `playing`: false runs it on the clock live playing keeps while the song is stopped.
+    fn run_on(cycle: &Cycle, beats: f64, playing: bool) -> Vec<f32> {
         let mut time = Time::new(48000.0);
         time.follow(cycle);
         let params = [0.0, 100.0];
         let (mut out, mut n) = (Vec::new(), 0u64);
         let mut beat = 0.0;
         while beat < beats {
-            let c = ctx(beat, n);
+            let c = Context { playing, ..ctx(beat, n) };
             let mut block = Block::default();
             for i in 0..c.len {
                 block.l[i] = (n + i as u64) as f32;
@@ -157,6 +162,12 @@ mod tests {
         for (i, v) in out.iter().enumerate().skip(10) {
             assert!((v - i as f32).abs() < 1.0, "sample {i}: {v}");
         }
+    }
+
+    #[test]
+    fn stopped_it_shapes_what_is_played_live_as_it_does_the_song() {
+        let cycle = Cycle { length: 4.0, points: time::preset("Reverse", 4.0) };
+        assert_eq!(run_on(&cycle, 8.0, false), run(&cycle, 8.0));
     }
 
     #[test]

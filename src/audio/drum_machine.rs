@@ -266,6 +266,18 @@ impl Instrument for DrumMachine {
     }
 
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
+        self.play(ctx, params, samples, std::slice::from_mut(out));
+    }
+
+    /// Each pad into its own output, after its level and pan, for the parallel chains on them.
+    fn render_outputs(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], outs: &mut [Block]) {
+        self.play(ctx, params, samples, outs);
+    }
+}
+
+impl DrumMachine {
+    /// Plays a block: each pad into `outs[pad]` when there is one for each, else all into the first.
+    fn play(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], outs: &mut [Block]) {
         for pad in 0..PADS {
             if let Some(note) = self.pending[pad].take() {
                 self.hit(pad, note, sample(samples, pad));
@@ -320,6 +332,8 @@ impl Instrument for DrumMachine {
             let level = param(params, dm::level(pad), 80.0) / 100.0 * volume;
             let pan = (param(params, dm::pan(pad), 0.0) / 100.0).clamp(-1.0, 1.0);
             let (gl, gr) = (level * (1.0 - pan.max(0.0)), level * (1.0 + pan.min(0.0)));
+            let split = outs.len() >= PADS;
+            let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
             for i in 0..ctx.len {
                 out.l[i] += self.scratch.l[i] * gl;
                 out.r[i] += self.scratch.r[i] * gr;

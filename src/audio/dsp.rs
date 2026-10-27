@@ -188,6 +188,13 @@ pub trait Instrument: Send {
     }
     fn kill_all(&mut self);
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], out: &mut Block);
+    /// Renders each of its outputs into its own block, for the parallel chains on them; a device
+    /// with one output renders into the first.
+    fn render_outputs(&mut self, ctx: &Context, params: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], outs: &mut [Block]) {
+        if let Some(out) = outs.first_mut() {
+            self.render(ctx, params, samples, out);
+        }
+    }
 }
 
 pub trait Effect: Send {

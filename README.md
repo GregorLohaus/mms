@@ -187,13 +187,19 @@ Sources: [operations](src/ops.rs), [project edits](src/model/mod.rs), [selection
 
 ## Devices and plugins
 
+### Parallel chains
+
+A device with several outputs (a Drum Machine: one per pad, after its level and pan) can send each through a chain of audio effects of its own. The outputs are then lined up (a chain with a late plugin holds the others back to meet it) and mixed, and the mix goes on through the track's own chain. In the device panel, the device's **Outputs** card lists them, an output with effects showing how many; clicking one unfolds its chain beside it as ordinary cards, with + to add effects and room to drop a dragged one, underlined in the device's colour, and a **Mix** card where the chains meet. Folding an output only hides its chain. Effects in a chain are devices like any other: they automate, modulate and keep their presets; `state` marks them `output=<device>:<output>`. Removing the device removes its chains.
+
 | Command | Behavior / payload |
 | --- | --- |
 | `plugins` | Lists scan results: index, `clap`/`vst3`, name, vendor, instrument/effect designation and path. |
 | `rescan-plugins` | Requests a rescan; returns before it completes. Inspect `state` for the `scanning` flag and then obtain a fresh `plugins` list. |
 | `add-plugin <track> <index\|name> [clap\|vst3]` | Creates a scanned plugin on the track and selects the track. Returns the device ID. Names match exactly ignoring ASCII case, not by substring. Format filters name lookup only; an index directly selects that list entry. An unrecognized format is treated as no filter. |
-| `add-device <track> <name>` | Adds a built-in device with an exact, case-sensitive name from the catalog below. Returns the device ID. |
-| `remove-device <device>` | Removes the device and its automation lanes, then prunes selections. |
+| `add-device <track> <name> [output <device> <output>]` | Adds a built-in device with an exact, case-sensitive name from the catalog below. Returns the device ID. With `output`, an audio effect goes at the end of the parallel chain on that output (from 1) of a multi-output device on the same track. |
+| `device-chain <device> main\|<source device> <output> [position]` | Moves an audio effect into the parallel chain on an output (at a position from 1, else at the end), or back into the track's chain (`main`; without a position, the last place its kind fits). A place that would break the chain's order (note effects, instruments, audio effects, video effects) is refused. |
+| `outputs <device> [<output> open\|close]` | A multi-output device's outputs, each with its parallel chain (device IDs and names) and whether it is unfolded in the device panel; `open`/`close` unfolds or folds one. |
+| `remove-device <device>` | Removes the device and its automation lanes, then prunes selections. A device's parallel chains go with it. |
 | `editor <device> open\|close` | Opens/closes the plugin's native editor. Only `close` chooses closing; missing/other values attempt to open. Opening can fail, for example if the plugin has no supported editor. |
 | `params <device> [filter]` | Lists parameter index, parameter ID, name, normalized value and formatted value. Optional filter is a case-insensitive substring of the parameter name. No match gives an empty payload. |
 | `set-param <device> <index> <value>` | Sets a **normalized** value, clamped to 0–1. Returns its formatted value. Does not accept Hz, milliseconds, dB, or a parameter name in place of the index. |

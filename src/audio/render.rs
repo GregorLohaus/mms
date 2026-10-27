@@ -7,7 +7,7 @@ use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
-use super::snapshot::{Snapshot, TrackSnapshot};
+use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared};
 use crate::audio_data::AudioBuffer;
 use crate::model::Uid;
@@ -140,10 +140,13 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
         if slot.processor.is_none() {
             slot.processor = take_processor(old, slot.id);
         }
-        if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id)
-            && previous.key_delay.len() == slot.key_delay.len()
-        {
-            std::mem::swap(&mut slot.key_delay, &mut previous.key_delay);
+        if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id) {
+            if previous.key_delay.len() == slot.key_delay.len() {
+                std::mem::swap(&mut slot.key_delay, &mut previous.key_delay);
+            }
+            if previous.output_delays.iter().map(|d| d.len()).eq(slot.output_delays.iter().map(|d| d.len())) {
+                std::mem::swap(&mut slot.output_delays, &mut previous.output_delays);
+            }
         }
     }
     let state = if old.master.id == new.id {
@@ -257,6 +260,71 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context) {
                 fx.process(ctx, &slot.values, &mut state.block);
             }
             Some(Processor::Plugin(plugin)) => plugin.process(ctx, &[], &slot.values, &mut state.block, None),
+            _ => {}
+        }
+    }
+}
+
+/// What an effect needs of the renderer besides its slot: where its sound and probe are copied
+/// out, and the block's notes and controls for a plugin.
+struct Effects<'a> {
+    taps: &'a mut Option<Producer<(Uid, f32, f32)>>,
+    tap_input: &'a mut Block,
+    shared: &'a Shared,
+    probes: &'a mut Option<Producer<(Uid, super::Probe)>>,
+    notes: &'a NoteBuffer,
+    expressions: &'a dsp::ExpressionBuffer,
+    controls: &'a [[u8; 3]],
+    playing: bool,
+}
+
+impl Effects<'_> {
+    /// Runs the effect or plugin in `slot` over `block`; a plugin instrument adds its sound to it.
+    fn process(&mut self, slot: &mut DeviceSlot, ctx: &Context, block: &mut Block) {
+        let len = ctx.len;
+        match &mut slot.processor {
+            Some(Processor::Effect(fx)) => {
+                let tapped = self.playing && self.taps.is_some() && self.shared.tapped(slot.id);
+                if tapped {
+                    self.tap_input.l[..len].copy_from_slice(&block.l[..len]);
+                    self.tap_input.r[..len].copy_from_slice(&block.r[..len]);
+                }
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
+                fx.process_keyed(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key));
+                if tapped && let Some(tx) = self.taps.as_mut() {
+                    let mono = |b: &Block, i: usize| (b.l[i] + b.r[i]) * 0.5;
+                    for i in 0..len {
+                        if tx.push((slot.id, mono(self.tap_input, i), mono(block, i))).is_err() {
+                            break;
+                        }
+                    }
+                }
+                if self.playing
+                    && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
+                {
+                    let _ = tx.push((slot.id, p));
+                }
+            }
+            Some(Processor::Plugin(plugin)) => {
+                for message in self.controls {
+                    plugin.midi(*message);
+                }
+                for e in self.expressions.as_slice().iter().filter(|e| e.channel > 0) {
+                    plugin.expression(*e);
+                }
+                if slot.instrument {
+                    let mut synth = Block::default();
+                    plugin.process(ctx, self.notes.as_slice(), &slot.values, &mut synth, slot.sidechain.map(|_| &slot.key));
+                    for i in 0..len {
+                        block.l[i] += synth.l[i];
+                        block.r[i] += synth.r[i];
+                    }
+                } else {
+                    plugin.process(ctx, self.notes.as_slice(), &slot.values, block, slot.sidechain.map(|_| &slot.key))
+                }
+            }
             _ => {}
         }
     }
@@ -774,7 +842,22 @@ impl Renderer {
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                 }
             }
-            for slot in devices.iter_mut().filter(|s| s.enabled) {
+            let mut effects = Effects {
+                taps: &mut self.taps,
+                tap_input: &mut self.tap_input,
+                shared: &self.shared,
+                probes: &mut self.probes,
+                notes: &self.notes_a,
+                expressions: &self.expressions,
+                controls,
+                playing,
+            };
+            for j in 0..devices.len() {
+                if !devices[j].enabled || devices[j].branch.is_some() {
+                    continue;
+                }
+                let slot = &mut devices[j];
+                let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) => {
                         if let Some(pattern) = &slot.pattern {
@@ -783,58 +866,43 @@ impl Renderer {
                         if let Some(kit) = &slot.kit {
                             inst.follow_kit(kit);
                         }
-                        for note in self.notes_a.as_slice() {
+                        for note in effects.notes.as_slice() {
                             inst.note_on(*note, &slot.values);
                         }
-                        for e in self.expressions.as_slice() {
+                        for e in effects.expressions.as_slice() {
                             inst.expression(*e);
                         }
-                        inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
-                    }
-                    Some(Processor::Effect(fx)) => {
-                        let tapped = playing && self.taps.is_some() && self.shared.tapped(slot.id);
-                        if tapped {
-                            self.tap_input.l[..len].copy_from_slice(&state.block.l[..len]);
-                            self.tap_input.r[..len].copy_from_slice(&state.block.r[..len]);
-                        }
-                        if let Some(cycle) = &slot.cycle {
-                            fx.follow(cycle);
-                        }
-                        fx.process_keyed(&ctx, &slot.values, &mut state.block, slot.sidechain.map(|_| &slot.key));
-                        if tapped && let Some(tx) = self.taps.as_mut() {
-                            let mono = |b: &Block, i: usize| (b.l[i] + b.r[i]) * 0.5;
-                            for i in 0..len {
-                                if tx.push((slot.id, mono(&self.tap_input, i), mono(&state.block, i))).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                        if playing
-                            && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
-                        {
-                            let _ = tx.push((slot.id, p));
-                        }
-                    }
-                    Some(Processor::Plugin(plugin)) => {
-                        for message in controls {
-                            plugin.midi(*message);
-                        }
-                        for e in self.expressions.as_slice().iter().filter(|e| e.channel > 0) {
-                            plugin.expression(*e);
-                        }
-                        if slot.instrument {
-                            let mut synth = Block::default();
-                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut synth, slot.sidechain.map(|_| &slot.key));
-                            for i in 0..len {
-                                state.block.l[i] += synth.l[i];
-                                state.block.r[i] += synth.r[i];
-                            }
+                        if slot.outputs.is_empty() {
+                            inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
                         } else {
-                            plugin.process(&ctx, self.notes_a.as_slice(), &slot.values, &mut state.block, slot.sidechain.map(|_| &slot.key))
+                            let mut blocks = std::mem::take(&mut slot.outputs);
+                            blocks.iter_mut().for_each(Block::clear);
+                            inst.render_outputs(&ctx, &slot.values, &slot.samples, &mut blocks);
+                            outputs = Some(blocks);
                         }
                     }
-                    _ => {}
+                    _ => effects.process(slot, &ctx, &mut state.block),
                 }
+                // Each output through the parallel chain on it, then lined up and mixed in.
+                let Some(mut blocks) = outputs else { continue };
+                for fx in devices.iter_mut() {
+                    if let Some((source, output)) = fx.branch
+                        && source == j
+                        && fx.enabled
+                        && let Some(block) = blocks.get_mut(output)
+                    {
+                        effects.process(fx, &ctx, block);
+                    }
+                }
+                let slot = &mut devices[j];
+                for (block, delay) in blocks.iter_mut().zip(&mut slot.output_delays) {
+                    delay.process(block, len);
+                    for i in 0..len {
+                        state.block.l[i] += block.l[i];
+                        state.block.r[i] += block.r[i];
+                    }
+                }
+                slot.outputs = blocks;
             }
             track.state.out = track.state.block.clone();
             fader(track, &ctx, written);

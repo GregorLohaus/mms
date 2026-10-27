@@ -223,6 +223,32 @@ pub struct Device {
     pub pattern: Option<super::Pattern>,
     /// The Drum Machine's pads and patterns.
     pub kit: Option<super::drum_machine::Kit>,
+    /// Set for an effect in a parallel chain: the device output it takes, ahead of the chain the
+    /// track's other effects make on the outputs mixed.
+    pub branch: Option<Branch>,
+}
+
+/// Whether a device of `kind` keeps a chain of `kinds` in order (note effects, instruments, audio
+/// effects, video effects) at `slot`, leaving out the one at `skip` (being moved). A parallel
+/// chain (`branch`) takes audio effects only.
+pub fn fits(kinds: &[DeviceKind], branch: bool, slot: usize, kind: DeviceKind, skip: Option<usize>) -> bool {
+    if branch {
+        return kind == DeviceKind::AudioFx;
+    }
+    let rank = |k: DeviceKind| DeviceKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
+    let r = rank(kind);
+    let slot = slot.min(kinds.len());
+    let before = kinds[..slot].iter().enumerate().rev().find(|(i, _)| Some(*i) != skip).map(|(_, k)| rank(*k));
+    let after = kinds[slot..].iter().enumerate().find(|(i, _)| Some(slot + *i) != skip).map(|(_, k)| rank(*k));
+    before.is_none_or(|b| b <= r) && after.is_none_or(|a| r <= a)
+}
+
+/// An output of a device with several (a drum machine's pads), which a parallel chain of effects
+/// processes before it is mixed with the others.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+pub struct Branch {
+    pub source: super::Uid,
+    pub output: usize,
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
@@ -652,6 +678,12 @@ impl Device {
         self.kit.as_ref().map(|k| k.played_notes())
     }
 
+    /// The device's outputs by name, when it has more than one for parallel chains to take: a drum
+    /// machine's pads. None for one with a single output.
+    pub fn outputs(&self) -> Vec<String> {
+        self.kit.as_ref().map_or(Vec::new(), |k| k.pads.iter().map(|p| p.name.clone()).collect())
+    }
+
     /// Gives a Chroma Key its screen's colour.
     pub fn set_key_color(&mut self, color: [u8; 3]) {
         for (index, v) in [key::RED, key::GREEN, key::BLUE].into_iter().zip(color) {
@@ -819,6 +851,7 @@ impl Device {
             cycle: (name == "Time").then(|| Cycle::straight(4.0)),
             pattern: (name == "Acid Synth").then(super::Pattern::starter),
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
+            branch: None,
             params,
             plugin: None,
         })

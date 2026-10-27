@@ -53,6 +53,12 @@ pub struct DeviceSlot {
     pub cycle: Option<crate::model::Cycle>,
     pub pattern: Option<crate::model::Pattern>,
     pub kit: Option<Box<super::drum_machine::Compiled>>,
+    /// For an effect in a parallel chain: the slot of the device whose output it takes, and which.
+    pub branch: Option<(usize, usize)>,
+    /// For a device with parallel chains on its outputs: a block for each output, rendered apart.
+    pub outputs: Vec<Block>,
+    /// Holds each of those outputs back to line up with the slowest of their chains.
+    pub output_delays: Vec<DelayLine>,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
     pub processor: Option<Processor>,
@@ -417,11 +423,26 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 cycle: d.cycle.clone(),
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
+                branch: None,
+                outputs: Vec::new(),
+                output_delays: Vec::new(),
                 params,
                 processor,
             })
         })
         .collect();
+    let mut devices: Vec<DeviceSlot> = devices;
+    // A parallel chain's effects take their output from the device they follow, which renders each
+    // output apart; one whose device is gone plays nothing.
+    for j in 0..devices.len() {
+        let Some(branch) = track.devices.iter().find(|d| d.id == devices[j].id).and_then(|d| d.branch) else { continue };
+        let source = devices.iter().position(|s| s.id == branch.source);
+        devices[j].branch = Some((source.unwrap_or(usize::MAX), branch.output));
+        let Some(src) = source.filter(|s| devices[*s].outputs.is_empty()) else { continue };
+        let count = track.devices.iter().find(|d| d.id == branch.source).map_or(0, |d| d.outputs().len());
+        devices[src].outputs = vec![Block::default(); count];
+        devices[src].output_delays = (0..count).map(|_| DelayLine::default()).collect();
+    }
     TrackSnapshot {
         id: track.id,
         regions: if with_notes { regions(track, b) } else { Vec::new() },
@@ -473,11 +494,16 @@ pub fn build(
     for (i, t) in project.tracks.iter().enumerate() {
         tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
     }
-    let own: Vec<u32> = project
-        .tracks
-        .iter()
-        .map(|t| t.devices.iter().filter(|d| d.enabled && d.plugin.is_some()).map(|d| b.plugins.as_ref().map_or(0, |p| p.latency(d.id))).sum())
-        .collect();
+    let latency_of = |d: &crate::model::Device| if d.enabled && d.plugin.is_some() { b.plugins.as_ref().map_or(0, |p| p.latency(d.id)) } else { 0 };
+    let own: Vec<u32> = project.tracks.iter().map(|t| own_latency(t, &latency_of)).collect();
+    // Each output with a parallel chain waits for the slowest chain beside it before they are mixed.
+    for (i, t) in project.tracks.iter().enumerate() {
+        for slot in tracks[i].devices.iter_mut().filter(|s| !s.outputs.is_empty()) {
+            let late = branch_latencies(t, slot.id, slot.outputs.len(), &latency_of);
+            let most = late.iter().copied().max().unwrap_or(0);
+            slot.output_delays = late.iter().map(|l| if most > *l { DelayLine::new((most - l) as usize) } else { DelayLine::default() }).collect();
+        }
+    }
     let dest: Vec<Option<usize>> = tracks.iter().map(|t| t.dest).collect();
     let depth: Vec<usize> = (0..tracks.len()).map(|i| project.depth(i)).collect();
     let plan = compensation(&own, &dest, &depth);
@@ -489,12 +515,11 @@ pub fn build(
     }
     // A sidechain is held back to line up with the signal at the device it keys: what reaches that
     // device is as late as the track's input (for a group, its slowest member) and the plugins
-    // before it. A source later than that can't be lined up without holding the track back.
-    let latency_of = |d: &crate::model::Device| if d.enabled && d.plugin.is_some() { b.plugins.as_ref().map_or(0, |p| p.latency(d.id)) } else { 0 };
+    // before it, in its parallel chain too. A source later than that can't be lined up without
+    // holding the track back.
     for (i, t) in project.tracks.iter().enumerate() {
         let input = plan.reach[i] - own[i];
-        let mut before = input;
-        for d in &t.devices {
+        let mut key = |d: &crate::model::Device, before: u32| {
             if let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == d.id)
                 && let Some(src) = slot.sidechain
             {
@@ -503,7 +528,21 @@ pub fn build(
                     slot.key_delay = DelayLine::new(lag as usize);
                 }
             }
+        };
+        let mut before = input;
+        for d in t.devices.iter().filter(|d| d.branch.is_none()) {
+            key(d, before);
             before += latency_of(d);
+            let mut slowest = 0;
+            for output in 0..d.outputs().len() {
+                let mut at = before;
+                for j in t.chain(Some(crate::model::Branch { source: d.id, output })) {
+                    key(&t.devices[j], at);
+                    at += latency_of(&t.devices[j]);
+                }
+                slowest = slowest.max(at - before);
+            }
+            before += slowest;
         }
     }
     let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
@@ -513,7 +552,8 @@ pub fn build(
     groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
     order.extend(groups);
     let mut master = track(&project.master, true, false, &mut b);
-    master.latency = project.master.devices.iter().filter(|d| d.enabled && d.plugin.is_some()).map(|d| b.plugins.as_ref().map_or(0, |p| p.latency(d.id))).sum();
+    let latency_of = |d: &crate::model::Device| if d.enabled && d.plugin.is_some() { b.plugins.as_ref().map_or(0, |p| p.latency(d.id)) } else { 0 };
+    master.latency = own_latency(&project.master, &latency_of);
     let latency = plan.total + master.latency;
     Box::new(Snapshot {
         latency,
@@ -531,9 +571,46 @@ pub fn build(
     })
 }
 
+/// How late each of a device's outputs comes out of the parallel chain on it.
+fn branch_latencies(track: &Track, source: Uid, outputs: usize, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> Vec<u32> {
+    (0..outputs).map(|output| track.chain(Some(crate::model::Branch { source, output })).iter().map(|j| latency_of(&track.devices[*j])).sum()).collect()
+}
+
+/// A track's own latency: its chain's plugins', with the slowest parallel chain on each device's
+/// outputs.
+fn own_latency(track: &Track, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> u32 {
+    track
+        .devices
+        .iter()
+        .filter(|d| d.branch.is_none())
+        .map(|d| latency_of(d) + branch_latencies(track, d.id, d.outputs().len(), latency_of).into_iter().max().unwrap_or(0))
+        .sum()
+}
+
 #[cfg(test)]
 mod compensation_tests {
     use super::*;
+
+    #[test]
+    fn the_slowest_parallel_chain_makes_the_track_late() {
+        use crate::model::{Branch, Device, Track, Uid};
+        let mut track = Track::new(Uid(1), "Drums", eframe::egui::Color32::WHITE);
+        track.devices.push(Device::create("Drum Machine", Uid(2)).unwrap());
+        track.devices.push(Device::create("Compressor", Uid(3)).unwrap());
+        // Stand-ins for plugins: a Delay 100 samples late, a Reverb 30.
+        let latency_of = |d: &Device| match d.name.as_str() {
+            "Delay" => 100,
+            "Reverb" => 30,
+            _ => 0,
+        };
+        for (id, name, output) in [(4, "Delay", 0), (5, "Reverb", 0), (6, "Reverb", 2)] {
+            track.insert_in_chain(Device::create(name, Uid(id)).unwrap(), Some(Branch { source: Uid(2), output }), 9);
+        }
+        let late = branch_latencies(&track, Uid(2), 16, &latency_of);
+        assert_eq!((late[0], late[1], late[2]), (130, 0, 30));
+        assert_eq!(own_latency(&track, &latency_of), 130, "the main chain adds nothing, the kick's chain is the slowest");
+        assert_eq!(track.chain(Some(Branch { source: Uid(2), output: 0 })).iter().map(|i| track.devices[*i].id.0).collect::<Vec<_>>(), vec![4, 5]);
+    }
 
     #[test]
     fn every_path_lines_up_where_it_is_summed() {

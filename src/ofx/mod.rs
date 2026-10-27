@@ -1023,6 +1023,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         cycle: None,
         pattern: None,
         kit: None,
+        branch: None,
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,

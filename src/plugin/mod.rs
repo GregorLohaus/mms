@@ -501,6 +501,7 @@ impl PluginHost {
             cycle: None,
             pattern: None,
             kit: None,
+            branch: None,
             id,
             name: info.name.clone(),
             kind: info.kind(),

@@ -106,6 +106,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr("type", &d.name)
         .attr("enabled", d.enabled)
         .attr_opt("sidechain", d.sidechain.map(|s| s.0))
+        .attr_opt("branch", d.branch.map(|b| format!("{} {}", b.source.0, b.output)))
         .children(d.inputs.iter().map(|i| {
             Element::new("input")
                 .attr("clip", &i.clip)
@@ -222,12 +223,17 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         });
     }
 
+    let branch = d.get("branch").and_then(|v| {
+        let (source, output) = v.split_once(' ')?;
+        Some(crate::model::Branch { source: Uid(source.parse().ok()?), output: output.parse().ok()? })
+    });
     let Some(format) = d.get("pluginFormat") else {
         let Some(mut device) = Device::create(d.req("type")?, id) else {
             return Ok(None);
         };
         device.enabled = d.parse_or("enabled", true)?;
         device.sidechain = d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid);
+        device.branch = branch;
         device.inputs = inputs;
         device.extras = extras;
         if let (Some(cycle), Some(c)) = (device.cycle.as_mut(), d.find("cycle")) {
@@ -310,6 +316,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         cycle: None,
         pattern: None,
         kit: None,
+        branch,
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -1196,6 +1203,7 @@ mod tests {
             cycle: None,
             pattern: None,
             kit: None,
+            branch: None,
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,
@@ -1244,7 +1252,11 @@ mod tests {
         kit.patterns[added].set_length(18);
         kit.patterns[added].note = 30;
         kit.patterns.remove(0);
+        let source = drums.id;
         project.tracks[2].devices.push(drums);
+        // A delay on the snare's output alone, ahead of the track's own chain.
+        let echo = Device::create("Delay", project.new_id()).unwrap();
+        project.tracks[2].insert_in_chain(echo, Some(crate::model::Branch { source, output: 2 }), 0);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
     }

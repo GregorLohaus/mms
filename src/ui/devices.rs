@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 
 use super::{theme, widgets};
-use crate::model::{Device, DeviceKind, ParamTarget, Project, Track, Uid};
+use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Track, Uid};
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::Session;
 
@@ -421,11 +421,16 @@ const SEARCH_FROM: usize = 8;
 #[derive(Clone, Copy)]
 struct DeviceDrag(usize);
 
+/// A place in a chain: the parallel chain on a device's output, or the track's own (`None`), and
+/// how many of its devices are before it.
+type Slot = (Option<Branch>, usize);
+
 enum Action {
     Remove(Uid),
-    Move(usize, usize),
-    Add(&'static str, usize),
-    AddPlugin(PluginInfo, usize),
+    /// The device at a place in `devices`, to a slot.
+    Move(usize, Slot),
+    Add(&'static str, Slot),
+    AddPlugin(PluginInfo, Slot),
     Editor(Uid, bool),
     Reload(Uid),
 }
@@ -433,25 +438,30 @@ enum Action {
 #[derive(Clone, Copy, PartialEq)]
 enum Item {
     Track,
-    Gap(Option<usize>),
+    Gap(Slot),
     Device(usize),
+    /// A multi-output device's outputs, each unfolding the parallel chain on it.
+    Outputs(usize),
+    /// The start of an unfolded parallel chain.
+    Branch(Branch),
+    /// Where the parallel chains on a device's outputs are mixed, ahead of the track's chain.
+    Mix(usize),
 }
 
-fn rank(kind: DeviceKind) -> usize {
-    DeviceKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)
-}
+/// The card marking where parallel chains are mixed.
+const MIX_W: f32 = 72.0;
 
-fn fits(devices: &[Device], slot: usize, kind: DeviceKind, skip: Option<usize>) -> bool {
-    let r = rank(kind);
-    let before = devices[..slot].iter().enumerate().rev().find(|(i, _)| Some(*i) != skip).map(|(_, d)| rank(d.kind));
-    let after = devices[slot..].iter().enumerate().find(|(i, _)| Some(slot + *i) != skip).map(|(_, d)| rank(d.kind));
-    before.is_none_or(|b| b <= r) && after.is_none_or(|a| r <= a)
-}
+/// The card listing a device's outputs.
+const OUTPUTS_W: f32 = 176.0;
+/// The card heading an unfolded parallel chain.
+const BRANCH_W: f32 = 104.0;
 
-fn insert_menu(ui: &mut Ui, devices: &[Device], slot: usize, session: &mut Session, action: &mut Option<Action>) {
+use crate::model::fits;
+
+fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], slot: Slot, session: &mut Session, action: &mut Option<Action>) {
     let mut any = false;
     for kind in DeviceKind::ALL {
-        if !fits(devices, slot, kind, None) {
+        if !fits(kinds, slot.0.is_some(), slot.1, kind, None) {
             continue;
         }
         let builtins = Device::catalog(kind);
@@ -507,7 +517,9 @@ fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 }
 
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
-fn layout(devices: &[Device], width: f32, height: f32, bars: bool) -> (f32, Vec<Vec<(Item, f32)>>, bool) {
+/// `open`: the outputs whose parallel chains are unfolded, each after its device's outputs.
+fn layout(track: &Track, open: &std::collections::BTreeSet<Branch>, width: f32, height: f32, bars: bool) -> (f32, Vec<Vec<(Item, f32)>>, bool) {
+    let devices = &track.devices;
     let cap = if bars || devices.iter().any(|d| d.plugin.is_some()) {
         f32::MAX
     } else {
@@ -516,11 +528,30 @@ fn layout(devices: &[Device], width: f32, height: f32, bars: bool) -> (f32, Vec<
     let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
     let items = |card_h: f32| -> Vec<(Item, f32)> {
         let mut out = vec![(Item::Track, TRACK_W)];
-        for (i, d) in devices.iter().enumerate() {
-            out.push((Item::Gap(Some(i)), SLOT_W));
-            out.push((Item::Device(i), card_width(d, card_h, bars)));
+        let main = track.chain(None);
+        for (k, &i) in main.iter().enumerate() {
+            out.push((Item::Gap((None, k)), SLOT_W));
+            out.push((Item::Device(i), card_width(&devices[i], card_h, bars)));
+            let outputs = devices[i].outputs().len();
+            if outputs == 0 {
+                continue;
+            }
+            out.push((Item::Outputs(i), OUTPUTS_W));
+            let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && b.output < outputs).collect();
+            for &branch in &unfolded {
+                out.push((Item::Branch(branch), BRANCH_W));
+                let chain = track.chain(Some(branch));
+                for (k, &j) in chain.iter().enumerate() {
+                    out.push((Item::Gap((Some(branch), k)), SLOT_W));
+                    out.push((Item::Device(j), card_width(&devices[j], card_h, bars)));
+                }
+                out.push((Item::Gap((Some(branch), chain.len())), SLOT_W));
+            }
+            if !unfolded.is_empty() {
+                out.push((Item::Mix(i), MIX_W));
+            }
         }
-        out.push((Item::Gap(Some(devices.len())), SLOT_W));
+        out.push((Item::Gap((None, main.len())), SLOT_W));
         out
     };
     let wrap = |list: Vec<(Item, f32)>, limit: f32| -> Vec<Vec<(Item, f32)>> {
@@ -583,7 +614,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         let Some(track) = project.track_mut(track_id) else { return };
         let area = ui.available_rect_before_wrap();
         let bars = crate::config::settings().device_params == crate::config::DeviceParams::Bars;
-        let (card_h, rows, scrolls) = layout(&track.devices, area.width() - 4.0, area.height() - if area.height() > CARD_MIN_H * 2.0 { 2.0 } else { 14.0 }, bars);
+        let (card_h, rows, scrolls) = layout(track, &session.open_outputs, area.width() - 4.0, area.height() - if area.height() > CARD_MIN_H * 2.0 { 2.0 } else { 14.0 }, bars);
         let content_w = rows.iter().map(|r| r.iter().map(|i| i.1).sum::<f32>()).fold(0.0, f32::max);
         let content_h = rows.len() as f32 * card_h + (rows.len().saturating_sub(1)) as f32 * ROW_GAP;
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
@@ -595,6 +626,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 for &(item, w) in row {
                     let rect = Rect::from_min_size(pos2(x, y), vec2(w, card_h));
                     x += w;
+                    // A parallel chain's cards are underlined in the colour of the device it follows.
+                    let branch = match item {
+                        Item::Branch(b) | Item::Gap((Some(b), _)) => Some(b),
+                        Item::Device(i) => track.devices[i].branch,
+                        _ => None,
+                    };
+                    if let Some(source) = branch.and_then(|b| track.devices.iter().find(|d| d.id == b.source)) {
+                        ui.painter().line_segment([pos2(rect.left(), rect.bottom() - 1.0), pos2(rect.right(), rect.bottom() - 1.0)], Stroke::new(3.0_f32, kind_color(source.kind)));
+                    }
                     match item {
                         Item::Track => {
                             card_frame(ui, rect, track.color);
@@ -606,9 +646,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 param_knob(ui, track, ParamTarget::Pan, theme::accent(), session);
                             });
                         }
-                        Item::Gap(None) => {}
-                        Item::Gap(Some(slot)) => {
-                            let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot)), Sense::click());
+                        Item::Gap(slot) => {
+                            let (chain, at) = slot;
+                            let places = track.chain(chain);
+                            let kinds: Vec<DeviceKind> = places.iter().map(|i| track.devices[*i].kind).collect();
+                            let response = ui.interact(rect, ui.id().with(("device_slot", track_id, chain, at)), Sense::click());
                             let painter = ui.painter();
                             let hot = response.contains_pointer();
                             let plus = |color: Color32| {
@@ -616,7 +658,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             };
                             match dragging {
                                 Some(from) => {
-                                    let valid = from != slot && from + 1 != slot && from < track.devices.len() && fits(&track.devices, slot, track.devices[from].kind, Some(from));
+                                    // Dropping a device just before or after itself moves nothing.
+                                    let own = places.iter().position(|i| *i == from);
+                                    let still = own.is_some_and(|p| p == at || p + 1 == at);
+                                    let valid = from < track.devices.len() && !still && fits(&kinds, chain.is_some(), at, track.devices[from].kind, own);
                                     if valid {
                                         plus(if hot { theme::accent() } else { theme::accent().gamma_multiply(0.6) });
                                         if response.dnd_release_payload::<DeviceDrag>().is_some() {
@@ -629,9 +674,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     if hot {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
-                                    let hint = match (slot, track.devices.get(slot).map(|d| d.kind)) {
+                                    let hint = match (chain, places.get(at).map(|i| track.devices[*i].kind)) {
+                                        (Some(_), _) => "Add an audio effect to this output's chain",
                                         (_, Some(DeviceKind::Instrument)) => "Add a note effect or instrument here",
-                                        (s, _) if s == track.devices.len() => "Add a device at the end",
+                                        (_, None) => "Add a device at the end",
                                         _ => "Insert a device here",
                                     };
                                     let response = response.on_hover_text(hint);
@@ -641,8 +687,64 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     egui::Popup::menu(&response)
                                         .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
                                         .at_position(rect.center() + vec2(10.0, 10.0))
-                                        .show(|ui| insert_menu(ui, &track.devices, slot, session, &mut action));
+                                        .show(|ui| insert_menu(ui, &kinds, slot, session, &mut action));
                                 }
+                            }
+                        }
+                        Item::Outputs(index) => {
+                            let id = track.devices[index].id;
+                            let accent = kind_color(track.devices[index].kind);
+                            card_frame(ui, rect, accent);
+                            let mut ui = inner(ui, rect);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Outputs").strong().color(theme::text()));
+                                let open = session.open_outputs.iter().any(|b| b.source == id);
+                                if open && widgets::segment(ui, false, "Fold").on_hover_text("Fold every output's chain").clicked() {
+                                    session.open_outputs.retain(|b| b.source != id);
+                                }
+                            });
+                            ui.label(RichText::new("Each through its own chain, then mixed into the track's").size(9.5).color(theme::text_dim()));
+                            let names = track.devices[index].outputs();
+                            ScrollArea::vertical().id_salt(("outputs", id)).auto_shrink([false, false]).show(&mut ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                for (output, name) in names.iter().enumerate() {
+                                    let branch = Branch { source: id, output };
+                                    let open = session.open_outputs.contains(&branch);
+                                    let count = track.chain(Some(branch)).len();
+                                    let text = if count > 0 { format!("{} {name} · {count}", output + 1) } else { format!("{} {name}", output + 1) };
+                                    let text = if count > 0 { RichText::new(text).size(10.5) } else { RichText::new(text).size(10.5).color(theme::text_dim()) };
+                                    let tip = if open { "Fold this output's chain" } else { "Unfold this output's chain to add and edit its effects" };
+                                    if ui.add_sized([ui.available_width(), 18.0], egui::Button::new(text).selected(open).frame(open)).on_hover_text(tip).clicked() {
+                                        if open {
+                                            session.open_outputs.remove(&branch);
+                                        } else {
+                                            session.open_outputs.insert(branch);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Item::Mix(index) => {
+                            card_frame(ui, rect, kind_color(track.devices[index].kind));
+                            let mut ui = inner(ui, rect);
+                            ui.label(RichText::new("Mix").strong().color(theme::text()));
+                            ui.label(RichText::new("The outputs, mixed, go on through the track's chain").size(9.5).color(theme::text_dim()));
+                        }
+                        Item::Branch(branch) => {
+                            let accent = track.devices.iter().find(|d| d.id == branch.source).map_or(theme::accent(), |d| kind_color(d.kind));
+                            card_frame(ui, rect, accent);
+                            let name = track.devices.iter().find(|d| d.id == branch.source).and_then(|d| d.outputs().get(branch.output).cloned()).unwrap_or_default();
+                            let mut ui = inner(ui, rect);
+                            widgets::section_label(&mut ui, &format!("Output {}", branch.output + 1));
+                            ui.add(egui::Label::new(RichText::new(name).strong().color(theme::text())).truncate());
+                            let count = track.chain(Some(branch)).len();
+                            ui.label(RichText::new(match count {
+                                0 => "No effects yet: + adds one".to_string(),
+                                1 => "1 effect, then mixed".to_string(),
+                                n => format!("{n} effects, then mixed"),
+                            }).size(9.5).color(theme::text_dim()));
+                            if widgets::segment(&mut ui, false, "Fold").on_hover_text("Fold this output's chain; its effects keep playing").clicked() {
+                                session.open_outputs.remove(&branch);
                             }
                         }
                         Item::Device(index) => {
@@ -828,13 +930,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             }
             session.selection.prune(project);
         }
-        Some(Action::Move(from, slot)) => {
+        Some(Action::Move(from, (chain, at))) => {
             if let Some(t) = project.track_mut(track_id)
                 && from < t.devices.len()
             {
-                let device = t.devices.remove(from);
-                let at = if from < slot { slot - 1 } else { slot };
-                t.devices.insert(at.min(t.devices.len()), device);
+                t.move_to_chain(from, chain, at);
                 session.action_label = Some("Move Device".into());
             }
         }
@@ -843,7 +943,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             match plugins.create_device(id, &info) {
                 Ok(device) => {
                     if let Some(t) = project.track_mut(track_id) {
-                        t.devices.insert(slot.min(t.devices.len()), device);
+                        t.insert_in_chain(device, slot.0, slot.1);
                     }
                 }
                 Err(e) => session.plugin_error = Some(format!("Could not load {}: {e}", info.name)),
@@ -866,7 +966,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         Some(Action::Add(name, slot)) => {
             let id = project.new_id();
             if let (Some(device), Some(t)) = (Device::create(name, id), project.track_mut(track_id)) {
-                t.devices.insert(slot.min(t.devices.len()), device);
+                t.insert_in_chain(device, slot.0, slot.1);
             }
         }
         None => {}
@@ -879,15 +979,17 @@ mod tests {
 
     #[test]
     fn slots_only_accept_kinds_that_keep_the_chain_order() {
-        let chain: Vec<Device> = ["Arpeggiator", "Polysynth", "EQ", "Transform"].iter().enumerate().map(|(i, n)| Device::create(n, Uid(i as u64 + 1)).unwrap()).collect();
-        assert!(fits(&chain, 0, DeviceKind::NoteFx, None));
-        assert!(!fits(&chain, 0, DeviceKind::AudioFx, None));
-        assert!(fits(&chain, 2, DeviceKind::AudioFx, None));
-        assert!(fits(&chain, 2, DeviceKind::Instrument, None));
-        assert!(!fits(&chain, 2, DeviceKind::NoteFx, None));
-        assert!(fits(&chain, 4, DeviceKind::VideoFx, None));
-        assert!(!fits(&chain, 4, DeviceKind::AudioFx, None));
-        assert!(fits(&chain, 4, DeviceKind::AudioFx, Some(3)));
-        assert!(!fits(&chain, 0, DeviceKind::AudioFx, Some(2)));
+        let chain: Vec<DeviceKind> = ["Arpeggiator", "Polysynth", "EQ", "Transform"].iter().enumerate().map(|(i, n)| Device::create(n, Uid(i as u64 + 1)).unwrap().kind).collect();
+        let fits = |slot, kind, skip| fits(&chain, false, slot, kind, skip);
+        assert!(fits(0, DeviceKind::NoteFx, None));
+        assert!(!fits(0, DeviceKind::AudioFx, None));
+        assert!(fits(2, DeviceKind::AudioFx, None));
+        assert!(fits(2, DeviceKind::Instrument, None));
+        assert!(!fits(2, DeviceKind::NoteFx, None));
+        assert!(fits(4, DeviceKind::VideoFx, None));
+        assert!(!fits(4, DeviceKind::AudioFx, None));
+        assert!(fits(4, DeviceKind::AudioFx, Some(3)));
+        assert!(!fits(0, DeviceKind::AudioFx, Some(2)));
+        assert!(super::fits(&[], true, 0, DeviceKind::AudioFx, None) && !super::fits(&[], true, 0, DeviceKind::Instrument, None), "a parallel chain takes audio effects");
     }
 }

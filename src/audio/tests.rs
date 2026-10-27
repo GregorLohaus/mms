@@ -1138,3 +1138,40 @@ fn modulators_move_parameters_in_time_with_the_song() {
     assert!(loud > 0.3 && quiet < loud / 20.0, "{loud} {quiet}");
     assert!(rms(&out[s(2.05)..s(2.45)]) > 0.3, "and up again the next cycle");
 }
+
+/// A Drum Machine on its own track, played live, with a Delay (only its echo, 400 ms on) in the
+/// parallel chain on its Kick pad's output.
+fn kick_echo_rig(echo_on: bool) -> LiveRig {
+    use crate::model::{Branch, delay};
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let drums = project.add_track("Drums");
+    let id = project.new_id();
+    let index = project.track_index(drums).unwrap();
+    project.tracks[index].devices.push(Device::create("Drum Machine", id).unwrap());
+    let mut echo = Device::create("Delay", project.new_id()).unwrap();
+    for (param, value) in [(delay::SYNC, 0.0), (delay::TIME, 400.0), (delay::FEEDBACK, 0.0), (delay::MIX, 100.0)] {
+        echo.params[param].value = echo.params[param].normalize(value);
+    }
+    echo.enabled = echo_on;
+    project.tracks[index].insert_in_chain(echo, Some(Branch { source: id, output: 0 }), 0);
+    LiveRig::new(&project, Some(drums), false)
+}
+
+#[test]
+fn a_parallel_chain_processes_only_its_own_output() {
+    let mut live = kick_echo_rig(true);
+    live.note(36, 1.0);
+    let kick = capture(&mut live.rig, 0.6);
+    let ms = |m: f32| (m / 1000.0 * SR) as usize;
+    assert!(rms(&kick[..ms(300.0)]) < 1e-4, "the kick goes only through its echo: {}", rms(&kick[..ms(300.0)]));
+    assert!(rms(&kick[ms(400.0)..ms(500.0)]) > 0.01, "and comes back 400 ms on");
+    let mut live = kick_echo_rig(true);
+    live.note(42, 1.0);
+    let hat = capture(&mut live.rig, 0.2);
+    assert!(rms(&hat[..ms(60.0)]) > 0.01, "a hat on another output plays at once");
+    let mut live = kick_echo_rig(false);
+    live.note(36, 1.0);
+    let dry = capture(&mut live.rig, 0.2);
+    assert!(rms(&dry[..ms(100.0)]) > 0.01, "with the echo off its output passes as it is");
+}

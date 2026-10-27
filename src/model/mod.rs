@@ -15,7 +15,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source};
-pub use device::{Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, time};
+pub use device::{fits, Branch, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, time};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -217,13 +217,51 @@ impl Track {
         self.devices.insert(at, device);
     }
 
+    /// Takes a device out, and the parallel chains on its outputs with it.
     pub fn remove_device(&mut self, id: Uid) {
-        self.devices.retain(|d| d.id != id);
+        let gone: Vec<Uid> = self.devices.iter().filter(|d| d.id == id || d.branch.is_some_and(|b| b.source == id)).map(|d| d.id).collect();
+        let gone = |device: Uid| gone.contains(&device);
+        self.devices.retain(|d| !gone(d.id));
         self.automation
-            .retain(|l| !matches!(l.target, ParamTarget::Device { device, .. } if device == id));
+            .retain(|l| !matches!(l.target, ParamTarget::Device { device, .. } if gone(device)));
         for m in self.devices.iter_mut().flat_map(|d| &mut d.modulators) {
-            m.targets.retain(|t| !matches!(t.target, ParamTarget::Device { device, .. } if device == id));
+            m.targets.retain(|t| !matches!(t.target, ParamTarget::Device { device, .. } if gone(device)));
         }
+    }
+
+    /// The places in `devices` of a chain, in order: a parallel chain on a device's output, or
+    /// the track's own chain (`None`), which a parallel chain's devices are not in.
+    pub fn chain(&self, branch: Option<Branch>) -> Vec<usize> {
+        self.devices.iter().enumerate().filter(|(_, d)| d.branch == branch).map(|(i, _)| i).collect()
+    }
+
+    /// Where in `devices` a device goes to be `at`th in the chain of `branch` (the end past its last).
+    pub fn chain_slot(&self, branch: Option<Branch>, at: usize) -> usize {
+        let chain = self.chain(branch);
+        match (chain.get(at), chain.last()) {
+            (Some(i), _) => *i,
+            (None, Some(last)) if branch.is_some() => last + 1,
+            _ => self.devices.len(),
+        }
+    }
+
+    /// Puts a device `at`th in the parallel chain of `branch`, or of the track's chain if `None`.
+    pub fn insert_in_chain(&mut self, mut device: Device, branch: Option<Branch>, at: usize) {
+        let slot = self.chain_slot(branch, at);
+        device.branch = branch;
+        self.devices.insert(slot.min(self.devices.len()), device);
+    }
+
+    /// Moves the device at `from` to be `at`th in the chain of `branch` (counted with it still there).
+    pub fn move_to_chain(&mut self, from: usize, branch: Option<Branch>, at: usize) {
+        if from >= self.devices.len() {
+            return;
+        }
+        let slot = self.chain_slot(branch, at);
+        let mut device = self.devices.remove(from);
+        device.branch = branch;
+        let slot = if from < slot { slot - 1 } else { slot };
+        self.devices.insert(slot.min(self.devices.len()), device);
     }
 }
 
@@ -415,6 +453,7 @@ impl Project {
                 track.parent = track.parent.map(follow);
                 for device in &mut track.devices {
                     device.sidechain = device.sidechain.map(follow);
+                    device.branch = device.branch.map(|b| Branch { source: follow(b.source), ..b });
                     for input in &mut device.inputs {
                         input.source = input.source.map(follow);
                     }
@@ -1223,6 +1262,37 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_chains_go_with_the_device_whose_outputs_they_take() {
+        let mut project = Project::empty();
+        let drums = project.add_track("Drums");
+        let machine = project.new_id();
+        let (echo, crush, comp) = (project.new_id(), project.new_id(), project.new_id());
+        let t = project.track_index(drums).unwrap();
+        let track = &mut project.tracks[t];
+        track.devices.push(Device::create("Drum Machine", machine).unwrap());
+        track.devices.push(Device::create("Compressor", comp).unwrap());
+        let kick = Some(Branch { source: machine, output: 0 });
+        track.insert_in_chain(Device::create("Delay", echo).unwrap(), kick, 0);
+        track.insert_in_chain(Device::create("Distortion", crush).unwrap(), kick, 0);
+        let ids = |track: &Track, b| track.chain(b).iter().map(|i| track.devices[*i].id).collect::<Vec<_>>();
+        assert_eq!(ids(track, kick), vec![crush, echo]);
+        assert_eq!(ids(track, None), vec![machine, comp], "the track's chain leaves them out");
+        let from = track.devices.iter().position(|d| d.id == echo).unwrap();
+        track.move_to_chain(from, None, 2);
+        assert_eq!((ids(track, kick), ids(track, None)), (vec![crush], vec![machine, comp, echo]));
+        track.automation.push(AutomationLane::new(ParamTarget::Device { device: crush, param: 0 }));
+        let copy = project.duplicate_tracks(&[drums])[0];
+        let copied = project.track(copy).unwrap();
+        let new_machine = copied.devices[0].id;
+        assert_ne!(new_machine, machine);
+        assert_eq!(copied.devices.iter().filter_map(|d| d.branch).map(|b| b.source).collect::<Vec<_>>(), vec![new_machine], "a copy's chain takes the copied machine's output");
+        let track = &mut project.tracks[t];
+        track.remove_device(machine);
+        assert_eq!(ids(track, None), vec![comp, echo], "its chains go with it");
+        assert!(track.devices.iter().all(|d| d.branch.is_none()) && track.automation.is_empty());
+    }
 
     fn project() -> (Project, Uid, Uid) {
         let mut p = Project::empty();

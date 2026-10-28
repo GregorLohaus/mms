@@ -217,7 +217,7 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
         if crate::ui::widgets::menu_item(ui, "Show Automation").clicked() {
             let lane = track.ensure_lane(target);
             track.automation_open = true;
-            session.open_lane(track_id, lane);
+            session.open_lane(track_id, lane, Some(crate::ui::layout::View::Devices));
             ui.close();
         }
         if crate::ui::widgets::menu_item(ui, "Reset").clicked() {

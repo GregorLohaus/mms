@@ -422,6 +422,33 @@ impl Slices {
         any
     }
 
+    /// Joins slices `ids` into one from the first's start to the last's end, keeping the first's id;
+    /// slices between them go. Slices that play on from each other (each the next stretch of the
+    /// same material, the same way) join as they are; others only given `source`, where material
+    /// set down for the joined slice starts. Gives its id: none for fewer than two, or slices that
+    /// don't play on from each other without a `source`.
+    pub fn join(&mut self, ids: &[u32], source: Option<f64>) -> Option<u32> {
+        let mut picked: Vec<Slice> = self.list.iter().filter(|s| ids.contains(&s.id)).copied().collect();
+        if picked.len() < 2 {
+            return None;
+        }
+        picked.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let (first, last) = (picked[0], picked[picked.len() - 1]);
+        let on = |a: &Slice, b: &Slice| {
+            (a.end() - b.start).abs() < 1e-9 && a.reversed == b.reversed && if a.reversed { (b.source_end() - a.source).abs() < 1e-9 } else { (a.source_end() - b.source).abs() < 1e-9 }
+        };
+        let length = last.end() - first.start;
+        let joined = if picked.windows(2).all(|w| on(&w[0], &w[1])) {
+            Slice { length, source: if first.reversed { last.source } else { first.source }, fade_out: last.fade_out, ..first }
+        } else {
+            Slice { length, source: source?, reversed: false, fade_out: last.fade_out, ..first }
+        };
+        self.list.retain(|s| !ids.contains(&s.id) || s.id == first.id);
+        *self.get_mut(first.id)? = joined;
+        self.clear_under(joined.start, joined.end(), first.id);
+        Some(first.id)
+    }
+
     /// Takes a slice away, leaving nothing in its place.
     pub fn remove(&mut self, id: u32) -> bool {
         let before = self.list.len();
@@ -816,6 +843,21 @@ mod tests {
         for w in s.windows(2) {
             assert!(w[0].end() <= w[1].start + 1e-9, "no overlaps: {:?}", &s[..]);
         }
+    }
+
+    #[test]
+    fn slices_playing_on_from_each_other_join_as_they_are() {
+        let mut s = sliced((0.0, 8.0), &[2.0, 4.0]);
+        let (a, b, c) = (s.at(1.0).unwrap().id, s.at(3.0).unwrap().id, s.at(5.0).unwrap().id);
+        assert_eq!(s.join(&[a, b], None), Some(a));
+        assert_eq!(s.get(a).map(|x| (x.start, x.length, x.source)), Some((0.0, 4.0, 0.0)));
+        assert!(s.get(b).is_none());
+        // Moved apart in the original, they no longer play on from each other: only with material set down.
+        s.slip(c, 0.0);
+        assert_eq!(s.join(&[a, c], None), None);
+        assert_eq!(s.join(&[a, c], Some(20.0)), Some(a));
+        assert_eq!(s.get(a).map(|x| (x.start, x.length, x.source)), Some((0.0, 8.0, 20.0)));
+        assert_eq!(s.len(), 1);
     }
 
     #[test]

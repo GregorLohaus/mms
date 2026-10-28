@@ -120,7 +120,7 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
     let response = ui.interact(rect, ui.id().with(("strip", id)), Sense::click());
     if response.clicked() {
         session.selection.track = Some(id);
-        session.show_view(crate::ui::layout::View::Devices);
+        session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Mixer);
     }
     let fill = if selected {
         theme::row_selected()
@@ -158,7 +158,7 @@ fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session,
     let response = ui.interact(rect, ui.id().with("master_strip"), Sense::click());
     if response.clicked() {
         session.selection.track = Some(master);
-        session.show_view(crate::ui::layout::View::Devices);
+        session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Mixer);
     }
     ui.painter().rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel() });
     ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0_f32, theme::separator()));

@@ -60,7 +60,7 @@ note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) |
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
-clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
+clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
@@ -1211,7 +1211,7 @@ impl App {
             "open-clip" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 self.project.locate_clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
-                self.session.open_clip(&self.project, id);
+                self.session.open_clip(&self.project, id, None);
                 self.session.selection.clips = [id].into();
                 ok("")
             }
@@ -1424,6 +1424,12 @@ impl App {
                         let linked = self.session.slice_clipboard.from == Some(id);
                         ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent, linked).is_empty())
                     }
+                    Some("join") => {
+                        let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
+                        let joined = clip.content.join_slices(&ids).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other")?;
+                        self.session.action_label = Some("Join Slices".into());
+                        return Ok(ok(joined.to_string()));
+                    }
                     Some("unlink") => {
                         slice(3)?;
                         let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
@@ -1447,7 +1453,7 @@ impl App {
                         slices.clear();
                         ("Clear Slices", any)
                     }
-                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | unlink <slice>... | link <to> <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
+                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | unlink <slice>... | link <to> <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
                 };
                 if !done {
                     return Err("nothing to do".into());

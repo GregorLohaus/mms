@@ -86,7 +86,10 @@ fn hit_handle(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], pos: Pos
 
 #[derive(Clone, Copy)]
 enum LaneDrag {
-    Point(usize),
+    /// A point, and where it was left: what owns the points may put others in around it between
+    /// frames (a note's curve read back through a slice gains points at the slice's ends), so it is
+    /// found again by that.
+    Point { index: usize, at: (f64, f32) },
     Handle { index: usize, which: usize },
     Tension { index: usize, start: f32, origin_y: f32, sign: f32 },
 }
@@ -190,7 +193,7 @@ pub fn edit_points(
     {
         let handle = hit_handle(area, axis, points, origin);
         let drag = match (hit(area, axis, points, origin), segment_at(points, axis.beat(origin.x))) {
-            (Some(i), _) => Some(LaneDrag::Point(i)),
+            (Some(i), _) => Some(LaneDrag::Point { index: i, at: (points[i].beat, points[i].value) }),
             (None, _) if let Some((index, which)) = handle => Some(LaneDrag::Handle { index, which }),
             // Bezier segments bend with their handles, not with tension.
             (None, Some(index)) if alt && points[index].shape == AutomationShape::Bezier => None,
@@ -198,7 +201,10 @@ pub fn edit_points(
                 let (a, b) = (points[index - 1].value, points[index].value);
                 Some(LaneDrag::Tension { index, start: points[index].tension, origin_y: origin.y, sign: if b < a { -1.0 } else { 1.0 } })
             }
-            _ => Some(LaneDrag::Point(insert_point(points, AutomationPoint::new(beat_at(origin.x), value_at(origin.y))))),
+            _ => {
+                let point = AutomationPoint::new(beat_at(origin.x), value_at(origin.y));
+                Some(LaneDrag::Point { index: insert_point(points, point), at: (point.beat, point.value) })
+            }
         };
         if let Some(drag) = drag {
             ui.data_mut(|d| d.insert_temp(drag_key, drag));
@@ -211,7 +217,9 @@ pub fn edit_points(
         && let Some(pos) = pointer
     {
         match drag {
-            Some(LaneDrag::Point(index)) if index < points.len() => {
+            Some(LaneDrag::Point { index, at }) if !points.is_empty() => {
+                let left = |p: &AutomationPoint| (p.beat - at.0).abs() < 1e-6 && (p.value - at.1).abs() < 1e-5;
+                let index = if points.get(index).is_some_and(left) { index } else { points.iter().position(left).unwrap_or(index.min(points.len() - 1)) };
                 let lo = if index > 0 { points[index - 1].beat } else { first_beat };
                 let hi = points.get(index + 1).map_or(last_beat, |p| p.beat);
                 let beat = beat_at(pos.x).clamp(lo, hi);
@@ -222,6 +230,7 @@ pub fn edit_points(
                     point.value = value;
                     response.mark_changed();
                 }
+                ui.data_mut(|d| d.insert_temp(drag_key, LaneDrag::Point { index, at: (beat, value) }));
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
             Some(LaneDrag::Handle { index, which }) if index > 0 && index < points.len() => {
@@ -502,9 +511,9 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     if let Some(target) = add {
         let lane = track.ensure_lane(target);
         track.automation_open = true;
-        session.open_lane(track_id, lane);
+        session.open_lane(track_id, lane, None);
     } else if let Some(i) = select {
-        session.open_lane(track_id, i);
+        session.open_lane(track_id, i, None);
     }
     let selected_lane = select.or(shown);
 

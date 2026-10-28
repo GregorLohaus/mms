@@ -116,6 +116,7 @@ pub enum Action {
     SliceCut,
     SlicePaste,
     SliceDuplicate,
+    SliceJoin,
     SliceDelete,
     SliceSlip,
     AddToSelection,
@@ -228,6 +229,8 @@ pub fn specs() -> &'static [Spec] {
         let slices: &'static [Scope] = &[Scope::Slices];
         // A time range inside clips, in the editors.
         let editing: &'static [Scope] = &[Scope::NoteEditor, Scope::AudioEditor];
+        // The picked slices, else those in a time range inside clips.
+        let joins: &'static [Scope] = &[Scope::Slices, Scope::NoteEditor, Scope::AudioEditor];
         let paint: &'static [Scope] = &[Scope::Paint];
         vec![
             key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
@@ -313,6 +316,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::SliceCut, "slice.cut", "Cut", slices, &[(ctrl, Key::X)]),
             key(Action::SlicePaste, "slice.paste", "Paste", slices, &[(ctrl, Key::V)]),
             key(Action::SliceDuplicate, "slice.duplicate", "Duplicate", slices, &[(ctrl, Key::D)]),
+            key(Action::SliceJoin, "slice.join", "Join Slices", joins, &[(ctrl, Key::J)]),
             key(Action::SliceDelete, "slice.delete", "Delete", slices, &[(none, Key::Delete), (none, Key::Backspace)]),
             gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", alt),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),

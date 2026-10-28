@@ -193,7 +193,7 @@ fn ancestry(project: &Project, index: usize) -> Vec<Color32> {
 }
 
 fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
-    session.open_clip(project, id);
+    session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
 }
 
 fn clip_rect(axis: &TimeAxis, row: Rect, clip: &Clip) -> Rect {
@@ -734,7 +734,7 @@ impl Arranger {
                     if !session.selection.clips.contains(&id) {
                         session.selection.select_clip(id, shift);
                     }
-                    session.open_clip(project, id);
+                    session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
                     match edge {
                         Edge::Body => {
                             if copy {
@@ -993,7 +993,7 @@ impl Arranger {
             && let Some(pos) = pointer
         {
             match self.hit_clip(project, rows, pos) {
-                Some((id, _)) => session.open_clip(project, id),
+                Some((id, _)) => session.open_clip(project, id, Some(crate::ui::layout::View::Arranger)),
                 None => match Self::row_at(rows, pos.y) {
                     Some(Row::Track { index, .. }) if !project.tracks[index].group => {
                         let start = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
@@ -1001,7 +1001,7 @@ impl Arranger {
                         let id = clip.id;
                         project.tracks[index].clips.push(clip);
                         session.selection.select_clip(id, false);
-                        session.open_clip(project, id);
+                        session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
                     }
                     Some(_) => {}
                     None => {
@@ -1248,7 +1248,7 @@ impl Arranger {
             Some(ContextTarget::Clip(id)) => {
                 let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
                 if crate::ui::widgets::menu_item(ui, "Open in Editor").clicked() {
-                    session.open_clip(project, id);
+                    session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
                     ui.close();
                 }
                 if crate::ui::widgets::menu_item(ui, "Duplicate").clicked() {
@@ -1309,7 +1309,7 @@ impl Arranger {
                             let id = clip.id;
                             project.tracks[track].clips.push(clip);
                             session.selection.select_clip(id, false);
-                            session.open_clip(project, id);
+                            session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
                             ui.close();
                         }
                     }
@@ -1325,7 +1325,7 @@ impl Arranger {
                                 super::media::queue_auto_stretch(project, session, id);
                                 session.action_label = Some(format!("Import {}", kind.label()));
                                 session.selection.select_clip(id, false);
-                                session.open_clip(project, id);
+                                session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
                             }
                         }
                     }
@@ -1429,19 +1429,19 @@ impl Arranger {
                             session.selection.track = Some(track.id);
                         }
                         session.focus = Focus::Arranger;
-                        session.show_view(crate::ui::layout::View::Devices);
+                        session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Arranger);
                     }
                     response.context_menu(|ui| {
                         if crate::ui::widgets::menu_item(ui, "Show Volume Automation").clicked() {
                             let lane = track.ensure_lane(ParamTarget::Volume);
                             track.automation_open = true;
-                            session.open_lane(track.id, lane);
+                            session.open_lane(track.id, lane, Some(crate::ui::layout::View::Arranger));
                             ui.close();
                         }
                         if crate::ui::widgets::menu_item(ui, "Show Pan Automation").clicked() {
                             let lane = track.ensure_lane(ParamTarget::Pan);
                             track.automation_open = true;
-                            session.open_lane(track.id, lane);
+                            session.open_lane(track.id, lane, Some(crate::ui::layout::View::Arranger));
                             ui.close();
                         }
                         if crate::ui::widgets::menu_item(ui, "Link Identical Clips").on_hover_text("Find clips on this track that are exact copies and link them, so editing one edits all").clicked() {
@@ -1564,7 +1564,7 @@ impl Arranger {
                     let selected = session.selection.lane == Some((t.id, lane));
                     let response = ui.interact(visible, ui.id().with(("lane_header", t.id, lane)), Sense::click());
                     if response.clicked() {
-                        session.open_lane(t.id, lane);
+                        session.open_lane(t.id, lane, Some(crate::ui::layout::View::Arranger));
                         session.focus = Focus::Arranger;
                     }
                     let tid = t.id;

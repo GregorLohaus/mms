@@ -22,7 +22,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
         .resizable(false)
         .collapsible(false)
         .default_width(360.0)
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(0))
+        .frame(super::window::frame(ctx))
         .show(ctx, |ui| {
             ui.set_width(360.0);
             // Edge to edge, its tables sharing their lines.

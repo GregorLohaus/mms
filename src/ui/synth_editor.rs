@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, Color32, FontId, Frame, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::devices::param_knob_labeled;
 use super::theme;
@@ -307,7 +307,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
             .title_bar(false)
             .resizable(false)
             .default_pos(ctx.content_rect().center() - vec2(470.0, 260.0))
-            .frame(Frame::window(&ctx.style()).inner_margin(0))
+            .frame(super::window::frame(ctx))
             .show(ctx, |ui| {
                 let folded = egui::Id::new(("synth_editor_folded", device));
                 let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
@@ -378,7 +378,7 @@ fn pad_editors(ctx: &egui::Context, project: &mut Project, session: &mut Session
             .title_bar(false)
             .resizable(false)
             .default_pos(ctx.content_rect().center() - vec2(400.0, 240.0))
-            .frame(Frame::window(&ctx.style()).inner_margin(0))
+            .frame(super::window::frame(ctx))
             .show(ctx, |ui| {
                 let folded = egui::Id::new(("pad_editor_folded", machine, pad));
                 let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);

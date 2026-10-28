@@ -813,16 +813,42 @@ impl Default for Session {
 }
 
 impl Session {
-    pub fn open_clip(&mut self, project: &Project, id: Uid) {
+    /// Opens clip `id` in the editor. `from`, the view it was opened from (a click there): the
+    /// editor shows only in another panel, never in place of that view (see `show_view_beside`).
+    pub fn open_clip(&mut self, project: &Project, id: Uid, from: Option<crate::ui::layout::View>) {
         self.selection.editor_clip = Some(id);
         self.selection.track = project.clip_track(id).map(|t| t.id);
-        self.show_view(crate::ui::layout::View::Editor);
+        self.show_from(crate::ui::layout::View::Editor, from);
     }
 
-    pub fn open_lane(&mut self, track: Uid, lane: usize) {
+    /// Opens a track's automation lane in the automation editor, as `open_clip` does a clip.
+    pub fn open_lane(&mut self, track: Uid, lane: usize, from: Option<crate::ui::layout::View>) {
         self.selection.track = Some(track);
         self.selection.lane = Some((track, lane));
-        self.show_view(crate::ui::layout::View::Automation);
+        self.show_from(crate::ui::layout::View::Automation, from);
+    }
+
+    fn show_from(&mut self, view: crate::ui::layout::View, from: Option<crate::ui::layout::View>) {
+        match from {
+            Some(from) => self.show_view_beside(view, from),
+            None => self.show_view(view),
+        }
+    }
+
+    /// Brings `view` up from a click in `from`: in the panels placed now that have it, but not in one
+    /// showing `from`, which goes on showing it. With no other panel to show it in, nothing changes.
+    pub fn show_view_beside(&mut self, view: crate::ui::layout::View, from: crate::ui::layout::View) {
+        use crate::ui::layout::Panel;
+        let layout = self.layouts.current();
+        let others: Vec<String> = self
+            .tabbed_panels
+            .iter()
+            .filter(|t| t.tabs.contains(&view) && layout.place_of(&Panel::Tabs(t.name.clone())).is_some() && self.open_tab(t) != Some(from))
+            .map(|t| t.name.clone())
+            .collect();
+        for name in others {
+            self.tabs.insert(name, view);
+        }
     }
 
     /// Brings a view up: the tab of every tabbed panel that has it, placing a panel with it when

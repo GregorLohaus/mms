@@ -509,6 +509,18 @@ pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'s
         session.slices = Some((clip, made.into_iter().collect()));
         return Some("Paste Slices");
     }
+    if pressed(Action::SliceJoin) {
+        return match c.content.join_slices(&ids.iter().copied().collect::<Vec<_>>()) {
+            Some(joined) => {
+                session.slices = Some((clip, BTreeSet::from([joined])));
+                Some("Join Slices")
+            }
+            None => {
+                session.status = Some(("Only slices that play on from each other join: a file can't be written".into(), std::time::Instant::now()));
+                None
+            }
+        };
+    }
     if pressed(Action::SliceCut) {
         session.slice_clipboard = c.copy_slices(&ids);
         let slices = c.content.slices_mut();

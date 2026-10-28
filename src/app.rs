@@ -852,7 +852,7 @@ impl App {
         self.audio.silent = Some((rec.clip, std::sync::Arc::new(rec.kept_notes())));
         self.project.settle(&[rec.clip]);
         self.session.selection.select_clip(rec.clip, false);
-        self.session.open_clip(&self.project, rec.clip);
+        self.session.open_clip(&self.project, rec.clip, None);
         self.session.transport.recording = true;
         self.session.transport.recording_clip = Some(rec.clip);
         self.recorder = Some((rec, before));
@@ -1165,7 +1165,7 @@ impl eframe::App for App {
                 .collapsible(false)
                 .default_rect(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)))
                 .min_size(egui::vec2(200.0, 120.0))
-                .frame(Frame::window(&ctx.style()).inner_margin(Margin::ZERO).fill(theme::panel()))
+                .frame(crate::ui::window::frame(ctx).fill(theme::panel()))
                 .show(ctx, |ui| {
                     if let Some(request) = layout::window_header(ui, &panel, panel.home(&tabbed)) {
                         requests.push(request);
@@ -1379,7 +1379,7 @@ impl Panels<'_> {
             View::Arranger => self.arranger.show(view_ui, self.project, self.session, self.video),
             View::Mixer => mixer::show(view_ui, self.project, self.session),
             View::Inspector => inspector::show(view_ui, self.project, self.session),
-            View::Editor => self.editor.show(view_ui, self.project, self.session, self.video),
+            View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, &mut self.arranger.axis),
             View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins),
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
             View::Preview => crate::ui::preview::panel(view_ui, self.project, self.session, self.video),
@@ -1395,5 +1395,5 @@ impl Panels<'_> {
 
 /// A dialog's frame: a window's, with its table reaching the edges.
 fn modal_frame(ctx: &egui::Context) -> Frame {
-    Frame::window(&ctx.style()).inner_margin(0)
+    crate::ui::window::frame(ctx)
 }

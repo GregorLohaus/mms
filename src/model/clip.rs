@@ -260,17 +260,35 @@ pub fn curve_at(curve: &[AutomationPoint], at: f32, kind: ExpressionKind) -> f32
     automation_value(curve, at as f64).map_or(kind.rest(), |v| kind.value(v))
 }
 
-/// Cuts a curve at `at` (a fraction of the note) into the curves of the two halves; a half that
-/// stays at rest throughout has none.
+/// What a curve comes into `x` with: at a step, the value before it.
+fn value_into(curve: &[AutomationPoint], x: f64, rest: f32) -> f32 {
+    automation_value(curve, x).unwrap_or(rest)
+}
+
+/// What a curve goes on from `x` with: at a step, the value after it.
+fn value_from(curve: &[AutomationPoint], x: f64, rest: f32) -> f32 {
+    let i = curve.partition_point(|p| p.beat <= x + 1e-9);
+    match (i.checked_sub(1).map(|k| curve[k]), curve.get(i)) {
+        (Some(a), Some(b)) => automation_segment(a.value, b, (x - a.beat) / (b.beat - a.beat).max(1e-12)),
+        (Some(a), None) => a.value,
+        (None, Some(b)) => b.value,
+        (None, None) => rest,
+    }
+}
+
+/// Cuts a curve at `at` (a fraction of the note) into the curves of the two halves, each ending
+/// where the curve is on its side of the cut (a step there stays between them); a half that stays
+/// at rest throughout has none.
 pub fn split_curve(curve: &[AutomationPoint], at: f64, kind: ExpressionKind) -> (Curve, Curve) {
     if curve.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let mid = automation_value(curve, at).unwrap_or(kind.normalize(kind.rest()));
-    let mut left: Curve = curve.iter().filter(|p| p.beat < at).map(|p| AutomationPoint { beat: p.beat / at, ..*p }).collect();
-    left.push(AutomationPoint::new(1.0, mid));
-    let mut right = vec![AutomationPoint::new(0.0, mid)];
-    right.extend(curve.iter().filter(|p| p.beat > at).map(|p| AutomationPoint { beat: (p.beat - at) / (1.0 - at), ..*p }));
+    let rest = kind.normalize(kind.rest());
+    // A point at the cut, give or take rounding from earlier cuts, is the cut's on either side.
+    let mut left: Curve = curve.iter().filter(|p| p.beat < at - 1e-9).map(|p| AutomationPoint { beat: p.beat / at, ..*p }).collect();
+    left.push(AutomationPoint::new(1.0, value_into(curve, at, rest)));
+    let mut right = vec![AutomationPoint::new(0.0, value_from(curve, at, rest))];
+    right.extend(curve.iter().filter(|p| p.beat > at + 1e-9).map(|p| AutomationPoint { beat: (p.beat - at) / (1.0 - at), ..*p }));
     let rest = kind.normalize(kind.rest());
     let flat = |c: &[AutomationPoint]| c.iter().all(|p| (p.value - rest).abs() < 1e-4);
     (if flat(&left) { Vec::new() } else { left }, if flat(&right) { Vec::new() } else { right })
@@ -286,21 +304,9 @@ pub fn write_curve_part(curve: &[AutomationPoint], from: f64, to: f64, part: &[A
         return curve.to_vec();
     }
     let rest = kind.normalize(kind.rest());
-    // What the curve is coming into `x` (at a step, the value before it).
-    let into = |x: f64| automation_value(curve, x).unwrap_or(rest);
-    // What it goes on from `x` with (at a step, the value after it).
-    let on_from = |x: f64| {
-        let i = curve.partition_point(|p| p.beat <= x + 1e-9);
-        match (i.checked_sub(1).map(|k| curve[k]), curve.get(i)) {
-            (Some(a), Some(b)) => automation_segment(a.value, b, (x - a.beat) / (b.beat - a.beat).max(1e-12)),
-            (Some(a), None) => a.value,
-            (None, Some(b)) => b.value,
-            (None, None) => rest,
-        }
-    };
     let mut out: Curve = curve.iter().filter(|p| p.beat < from - 1e-9).copied().collect();
     if from > 1e-9 {
-        out.push(AutomationPoint::new(from, into(from)));
+        out.push(AutomationPoint::new(from, value_into(curve, from, rest)));
     }
     let resting = [AutomationPoint::new(0.0, rest), AutomationPoint::new(1.0, rest)];
     let part = if part.is_empty() { &resting[..] } else { part };
@@ -316,7 +322,7 @@ pub fn write_curve_part(curve: &[AutomationPoint], from: f64, to: f64, part: &[A
     }
     out.extend(placed);
     if to < 1.0 - 1e-9 {
-        out.push(AutomationPoint::new(to, on_from(to)));
+        out.push(AutomationPoint::new(to, value_from(curve, to, rest)));
         out.extend(curve.iter().filter(|p| p.beat > to + 1e-9).copied());
     }
     // Points on one another with the same value are one; a step keeps its two.
@@ -1270,6 +1276,35 @@ impl ClipContent {
         self.slices_mut().paste_from(&placed, at, board.origin)
     }
 
+    /// Joins slices `ids` into one (see `Slices::join`). A MIDI clip's slices that don't play on from
+    /// each other join as what they play: the notes heard over them set down as material of the
+    /// joined slice's own. Gives the joined slice's id: none when they can't be joined (a file's or
+    /// a drawing's slices that don't play on from each other).
+    pub fn join_slices(&mut self, ids: &[u32]) -> Option<u32> {
+        if let Some(id) = self.slices_mut().join(ids, None) {
+            return Some(id);
+        }
+        let ClipContent::Midi(m) = &*self else { return None };
+        let picked: Vec<super::Slice> = m.slices.iter().filter(|s| ids.contains(&s.id)).copied().collect();
+        if picked.len() < 2 {
+            return None;
+        }
+        let a = picked.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
+        let b = picked.iter().map(|s| s.end()).fold(f64::NEG_INFINITY, f64::max);
+        let heard: Vec<Note> = m
+            .slices
+            .notes(&m.comped(), a, b)
+            .into_iter()
+            .filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9)
+            .map(|n| {
+                let n = if n.end() > b { n.split_at(b).0 } else { n };
+                Note { start: n.start - a, ..n }
+            })
+            .collect();
+        let source = self.place_material(&Material::Notes(heard), b - a)?;
+        self.slices_mut().join(ids, Some(source))
+    }
+
     /// Gives slice `id` a copy of what it plays of its own, so editing it no longer changes the
     /// slices it shared that with. Says whether it did: a file's slices play the file as it is.
     pub fn unlink_slice(&mut self, id: u32) -> bool {
@@ -1802,6 +1837,14 @@ mod curve_part_tests {
             c = write_curve_part(&c, 0.0, 0.5, &drawn, false, kind);
         }
         assert!(c.len() <= 3 && (at(&c, 0.5) - 0.7).abs() < 1e-4 && at(&c, 0.75).abs() < 1e-4, "{c:?}");
+        // A stretch in the middle read back, as the editor reads a part each frame, is what was
+        // written, its first point too.
+        let part = vec![AutomationPoint::new(0.0, 0.9), AutomationPoint::new(0.5, 0.3), AutomationPoint::new(1.0, 0.6)];
+        let c = write_curve_part(&rising, 0.25, 0.75, &part, false, kind);
+        let (_, after) = split_curve(&c, 0.25, kind);
+        let (back, _) = split_curve(&after, 2.0 / 3.0, kind);
+        let values: Vec<(f64, f32)> = back.iter().map(|p| ((p.beat * 1e6).round() / 1e6, (p.value * 1e4).round() / 1e4)).collect();
+        assert_eq!(values, vec![(0.0, 0.9), (0.5, 0.3), (1.0, 0.6)]);
         // Drawn back to rest everywhere, the note has no curve.
         assert!(write_curve_part(&[], 0.3, 0.6, &[], false, kind).is_empty());
     }
@@ -1845,6 +1888,21 @@ mod material_tests {
         let ClipContent::Midi(m) = &mut c else { unreachable!() };
         m.notes.iter_mut().find(|n| n.id == 1).unwrap().pitch = 62;
         assert_eq!(played(&c), vec![(62, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "unlinked, it keeps what it played");
+    }
+
+    #[test]
+    fn midi_slices_that_dont_play_on_join_as_what_they_play() {
+        let mut c = sliced();
+        let (first, second) = (c.slices().at(1.0).unwrap().id, c.slices().at(3.0).unwrap().id);
+        // The second plays the first's beats again: they no longer play on from each other.
+        c.slices_mut().slip(second, 0.0);
+        let before = played(&c);
+        let joined = c.join_slices(&[first, second]).unwrap();
+        assert_eq!(c.slices().len(), 1);
+        assert_eq!(played(&c), before, "what plays is what played");
+        raise_first(&mut c);
+        assert_eq!(played(&c), before, "on material of its own");
+        assert_eq!(c.slices().get(joined).map(|s| (s.start, s.length)), Some((0.0, 4.0)));
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         .resizable(false)
         .collapsible(false)
         .default_width(420.0)
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(0))
+        .frame(super::window::frame(ctx))
         .show(ctx, |ui| {
             ui.set_width(420.0);
             if super::window::header(ui, "Audio", None, |_| {}) {

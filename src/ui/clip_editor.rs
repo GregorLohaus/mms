@@ -394,7 +394,9 @@ impl ClipEditor {
         }
     }
 
-    pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
+    /// The timeline mode: the clips in the time selection or the selected ones, over the song's time
+    /// as the arranger shows it, scrolled and zoomed with it (`follow`, the arranger's axis).
+    pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, follow: &mut TimeAxis) {
         let fresh = selected_clips(project, session);
         let sticky = session.focus == Focus::Editor && !self.clips.is_empty();
         let clips = if sticky { ordered(project, self.clips.iter().copied().chain(fresh)) } else { fresh };
@@ -410,15 +412,15 @@ impl ClipEditor {
             ui.painter().text(full.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
             return;
         }
-        self.show(ui, project, session, media, clips, false, sticky);
+        self.show(ui, project, session, media, clips, false, sticky, Some(follow));
     }
 
     pub fn show_clip(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, id: Uid) {
-        self.show(ui, project, session, media, vec![id], true, false);
+        self.show(ui, project, session, media, vec![id], true, false, None);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, clips: Vec<Uid>, single: bool, sticky: bool) {
+    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, clips: Vec<Uid>, single: bool, sticky: bool, follow: Option<&mut TimeAxis>) {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         if clips != self.clips {
@@ -544,11 +546,20 @@ impl ClipEditor {
             .collect();
         let lane_at = |y: f32| media_rows.iter().find(|(r, _)| y >= r.top() && y < r.bottom()).map(|(_, t)| *t);
 
-        if !self.fitted {
-            self.fitted = true;
-            self.fit(project, &clips, ruler.width(), single);
-        }
+        // Following the arranger, its time is the arranger's, each beat where the arranger has it
+        // across the screen (so under it they line up); on its own, it fits the clips shown.
         self.roll.axis.left = ruler.left();
+        match follow.as_deref() {
+            Some(arranger) => {
+                self.roll.axis.px_per_beat = arranger.px_per_beat;
+                self.roll.axis.scroll = arranger.beat(self.roll.axis.left);
+            }
+            None if !self.fitted => {
+                self.fitted = true;
+                self.fit(project, &clips, ruler.width(), single);
+            }
+            None => {}
+        }
         let midi_rect = lanes.iter().zip(&rects).zip(&folded).find(|((l, _), f)| l.0 == LaneKey::Midi && !**f).map(|((_, r), _)| *r);
         let in_midi = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| midi_rect.is_some_and(|r| r.contains(p)));
         let mut dummy = 0.0;
@@ -559,6 +570,11 @@ impl ClipEditor {
             axis::wheel(ui, content, &mut self.roll.axis, if in_midi { &mut self.roll.scroll_y } else { &mut dummy });
         }
         axis::middle_pan(ui, body, &mut self.roll.axis, &mut self.roll.scroll_y, &mut self.roll.panning);
+        // Scrolled or zoomed here, the arranger goes with it.
+        if let Some(arranger) = follow {
+            arranger.px_per_beat = self.roll.axis.px_per_beat;
+            arranger.scroll = self.roll.axis.beat(arranger.left);
+        }
         let view = self.roll.axis;
 
         let mut toggle = None;

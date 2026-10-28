@@ -8,6 +8,13 @@ use eframe::egui::{self, RichText, Sense, Shape, Stroke, Ui, vec2};
 
 use super::{theme, widgets};
 
+/// A window's frame: its content reaches under the frame's line, so the lines of the table in it
+/// along its edges are the window's own, and only where nothing is drawn there does the frame's
+/// line show.
+pub fn frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(-1))
+}
+
 /// The header row. `collapsed`, when given, adds a fold arrow; `controls` sit to the left of the
 /// cross. Says whether the cross was clicked.
 pub fn header(ui: &mut Ui, title: &str, collapsed: Option<&mut bool>, controls: impl FnOnce(&mut Ui)) -> bool {

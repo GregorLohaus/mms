@@ -99,7 +99,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         .resizable(false)
         .collapsible(false)
         .default_width(460.0)
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(0))
+        .frame(super::window::frame(ctx))
         .show(ctx, |ui| {
             ui.set_width(460.0);
             let place = crate::config::dir().map_or("config.toml".to_string(), |d| d.join("config.toml").display().to_string());

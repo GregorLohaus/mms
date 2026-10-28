@@ -264,14 +264,52 @@ fn lookahead_row(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, sess
     });
 }
 
+/// The Limiter: its curve (the input raised by the gain, flat at the ceiling) with the knee to drag
+/// beside its levels.
 fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+    let playhead = session.transport.playhead;
     let color = theme::clip_loop();
-    block(ui, WIDTH, |form| {
-        let ui = form.ui();
-        title(ui, "LEVELS", "input, output and gain reduction");
-        live_scope(ui, device, session, ui.available_width(), true);
-        knobs(ui, track, device, session, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release")], color);
-        lookahead_row(ui, track, device, limiter::LOOKAHEAD, session, color);
+    ui.horizontal_top(|ui| {
+        block(ui, SIDE_W, |form| {
+            let ui = form.ui();
+            title(ui, "CURVE", "drag the knee for gain and ceiling");
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            let to_x = |db: f32| rect.left() + (db + 60.0) / 60.0 * rect.width();
+            let to_y = |db: f32| rect.bottom() - (db + 60.0) / 60.0 * rect.height();
+            for db in [-48.0, -36.0, -24.0, -12.0] {
+                painter.line_segment([pos2(to_x(db), rect.top()), pos2(to_x(db), rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
+                painter.line_segment([pos2(rect.left(), to_y(db)), pos2(rect.right(), to_y(db))], Stroke::new(1.0_f32, theme::grid_sub()));
+            }
+            painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
+            let (gain, ceiling) = (value(track, device, limiter::GAIN, playhead), value(track, device, limiter::CEILING, playhead));
+            let out = |db: f32| (db + gain).min(ceiling);
+            let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(out(db)))).collect();
+            painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
+            painter.line_segment([pos2(rect.left(), to_y(ceiling)), pos2(rect.right(), to_y(ceiling))], Stroke::new(1.0_f32, color.gamma_multiply(0.4)));
+            let knee = pos2(to_x(ceiling - gain), to_y(ceiling));
+            if let Some(pos) = handle(ui, ui.id().with(("limiter_knee", device)), knee, color, &painter) {
+                let ceiling = ((rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0).clamp(-24.0, 0.0);
+                let knee = (pos.x - rect.left()) / rect.width() * 60.0 - 60.0;
+                set(track, device, limiter::CEILING, ceiling);
+                set(track, device, limiter::GAIN, (ceiling - knee).clamp(0.0, 24.0));
+                session.action_label = Some("Limiter".into());
+            }
+            // The level coming in, before the gain, where the curve takes it.
+            if let Some(p) = latest(session, device) {
+                let level = (20.0 * p.input.max(1e-5).log10() - gain).clamp(-60.0, 0.0);
+                painter.circle_filled(pos2(to_x(level), to_y(out(level))), 3.5, theme::text());
+            }
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("+{gain:.1} dB  ceiling {ceiling:.1} dB"), FontId::monospace(10.0), theme::text_dim());
+        });
+        block(ui, WIDTH - SIDE_W + 1.0, |form| {
+            let ui = form.ui();
+            title(ui, "LEVELS", "input, output and gain reduction");
+            live_scope(ui, device, session, ui.available_width(), true);
+            knobs(ui, track, device, session, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release")], color);
+            lookahead_row(ui, track, device, limiter::LOOKAHEAD, session, color);
+        });
     });
 }
 
@@ -547,6 +585,9 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
         });
     });
 }
+
+/// The effects with an editor of theirs here.
+pub const EFFECTS: [&str; 7] = ["EQ", "Compressor", "Multiband", "Limiter", "Distortion", "Delay", "Reverb"];
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64) {
     match name {

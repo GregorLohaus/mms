@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 
 use super::{theme, widgets};
-use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Track, Uid};
+use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::Session;
 
@@ -50,19 +50,34 @@ pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, c
     param_menu(response, track, target, session);
 }
 
-pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
-    let current = device.sidechain.and_then(|s| sources.iter().find(|(id, _)| *id == s)).map_or("No sidechain".to_string(), |(_, n)| n.clone());
+/// What a device on track `track` can take its sidechain from: the other tracks, and the parallel
+/// chains on their multi-output devices' outputs.
+pub fn key_sources(project: &Project, track: Uid) -> Vec<(Sidechain, String)> {
+    let mut out = Vec::new();
+    for t in project.tracks.iter().filter(|t| t.id != track) {
+        out.push((Sidechain::Track(t.id), t.name.clone()));
+        for (i, d) in t.devices.iter().enumerate() {
+            for (output, name, _) in t.listed_outputs(i) {
+                out.push((Sidechain::Chain(Branch { source: d.id, output }), format!("{} › {} › {name}", t.name, d.name)));
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sidechain, String)]) {
+    let current = device.sidechain.and_then(|s| sources.iter().find(|(k, _)| *k == s)).map_or("No sidechain".to_string(), |(_, n)| n.clone());
     egui::ComboBox::from_id_salt(("sidechain", device.id))
         .selected_text(RichText::new(current).size(10.5))
         .width(108.0)
         .show_ui(ui, |ui| {
             crate::ui::widgets::menu_value(ui, &mut device.sidechain, None, "No sidechain");
-            for (id, name) in sources {
-                crate::ui::widgets::menu_value(ui, &mut device.sidechain, Some(*id), name);
+            for (key, name) in sources {
+                crate::ui::widgets::menu_value(ui, &mut device.sidechain, Some(*key), name);
             }
         })
         .response
-        .on_hover_text("Sidechain source: this track's audio, before its fader, is sent to the device's key input");
+        .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
 }
 
 fn extras_editor(ui: &mut Ui, device: &mut Device) -> bool {
@@ -533,7 +548,7 @@ fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
     if device.name == "Ducker" && device.plugin.is_none() {
-        return 310.0;
+        return 350.0;
     }
     if device.plugin.is_some() || bars {
         return LIST_W;
@@ -721,6 +736,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     };
     let mut action = None;
     let sources: Vec<(Uid, String)> = project.tracks.iter().filter(|t| t.id != track_id).map(|t| (t.id, t.name.clone())).collect();
+    let keys = key_sources(project, track_id);
     let (meter, beats_per_bar) = (project.bars(), project.beats_per_bar);
     if session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         session.mapping = None;
@@ -933,7 +949,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         });
                                     });
                                     if matches!(kind, DeviceKind::AudioFx | DeviceKind::Instrument) {
-                                        widgets::heading_row(&mut ui, "Sidechain", |ui| sidechain_picker(ui, &mut track.devices[index], &sources));
+                                        widgets::heading_row(&mut ui, "Sidechain", |ui| sidechain_picker(ui, &mut track.devices[index], &keys));
                                     }
                                     if kind == DeviceKind::VideoFx {
                                         if track.devices[index].generator() {
@@ -982,7 +998,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                     session.synth_editors.insert(id);
                                                 }
                                             }
-                                            sidechain_picker(ui, &mut track.devices[index], &sources);
+                                            sidechain_picker(ui, &mut track.devices[index], &keys);
                                             super::presets::menu(ui, track, id, session);
                                         });
                                     });

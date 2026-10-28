@@ -728,7 +728,12 @@ impl Renderer {
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
                 if let Some(src) = self.snapshot.tracks[ti].devices[j].sidechain {
-                    let key = self.snapshot.tracks.get(src).map(|t| t.state.out.clone()).unwrap_or_default();
+                    let tracks = &self.snapshot.tracks;
+                    let key = match src {
+                        super::snapshot::KeySource::Track(t) => tracks.get(t).map(|t| t.state.out.clone()),
+                        super::snapshot::KeySource::Chain { track, device, output } => tracks.get(track).and_then(|t| t.devices.get(device)).and_then(|d| d.outputs.get(output)).cloned(),
+                    }
+                    .unwrap_or_default();
                     let slot = &mut self.snapshot.tracks[ti].devices[j];
                     slot.key = key;
                     slot.key_delay.process(&mut slot.key, len);

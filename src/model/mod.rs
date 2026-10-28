@@ -15,7 +15,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part};
-pub use device::{fits, Branch, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, split, time};
+pub use device::{fits, Branch, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, split, time, Sidechain};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -450,7 +450,10 @@ impl Project {
             for track in &mut copy {
                 track.parent = track.parent.map(follow);
                 for device in &mut track.devices {
-                    device.sidechain = device.sidechain.map(follow);
+                    device.sidechain = device.sidechain.map(|s| match s {
+                        Sidechain::Track(t) => Sidechain::Track(follow(t)),
+                        Sidechain::Chain(b) => Sidechain::Chain(Branch { source: follow(b.source), ..b }),
+                    });
                     device.branch = device.branch.map(|b| Branch { source: follow(b.source), ..b });
                     for input in &mut device.inputs {
                         input.source = input.source.map(follow);
@@ -1055,7 +1058,7 @@ impl Project {
         device(&mut p, synths, "EQ", &[(eq::band(0, eq::GAIN), -2.0), (eq::band(2, eq::GAIN), 1.5)]);
         let pump = device(&mut p, synths, "Ducker", &[(duck::AMOUNT, 45.0), (duck::LENGTH, 210.0), (duck::CURVE, 30.0), (duck::THRESHOLD, -24.0)]);
         if let Some(d) = p.track_mut(synths).and_then(|t| t.devices.iter_mut().find(|d| d.id == pump)) {
-            d.sidechain = Some(kick);
+            d.sidechain = Some(Sidechain::Track(kick));
         }
         let master = p.master.id;
         device(&mut p, master, "Compressor", &[(0, -8.0), (1, 2.0), (2, 20.0)]);
@@ -1742,7 +1745,7 @@ mod warp_tests {
         synth.params[0].value = 0.123;
         synth.plugin = None;
         let mut duck = Device::create("Ducker", p.new_id()).unwrap();
-        duck.sidechain = Some(kick);
+        duck.sidechain = Some(Sidechain::Track(kick));
         let (synth_id, duck_id) = (synth.id, duck.id);
         let clip = p.new_clip(ClipKind::Midi, 0.0, 4.0);
         let t = p.track_mut(bass).unwrap();
@@ -1766,7 +1769,7 @@ mod warp_tests {
         let (new_synth, new_duck) = (&child.devices[0], &child.devices[1]);
         assert!(new_synth.id != synth_id && new_duck.id != duck_id);
         assert_eq!(new_synth.params, original.devices[0].params);
-        assert_eq!(new_duck.sidechain, Some(kick), "a sidechain from outside the copy keeps its source");
+        assert_eq!(new_duck.sidechain, Some(Sidechain::Track(kick)), "a sidechain from outside the copy keeps its source");
         assert_eq!(child.automation[0].target, ParamTarget::Device { device: new_synth.id, param: 0 }, "automation follows the copied device");
         assert_eq!(child.automation[0].points, original.automation[0].points);
         assert_eq!(numbered("Bass"), "Bass 2");

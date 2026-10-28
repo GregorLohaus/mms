@@ -87,6 +87,7 @@ outputs <device> [<output> open|close]   (a multi-output device's outputs and th
 remove-device <device>
 device-enable <device> on|off
 ofx-hosts | ofx-restart <device>
+sidechain <device> [none | track <track> | <device> <output from 1>]   (a device's key input: another track before its fader, or a parallel chain on another track's multi-output device; without more, says which)
 track-invert <track> [on|off]   (the track's output inverted, after its fader; toggles without on|off)
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
@@ -2044,6 +2045,34 @@ impl App {
                     let _ = writeln!(out, "{} \"{name}\" {status:?}", id.0);
                 }
                 ok(out.trim_end().to_string())
+            }
+            "sidechain" => {
+                use crate::model::{Branch, Sidechain};
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let key = match args.get(2).map(String::as_str) {
+                    None => {
+                        let shown = d.sidechain.map_or("none".to_string(), |s| s.key());
+                        return Ok(ok(shown));
+                    }
+                    Some("none") => None,
+                    Some("track") => Some(Sidechain::Track(self.project.tracks[self.track_index(args, 3)?].id)),
+                    Some(_) => {
+                        let (source_track, source) = self.device(args, 2)?;
+                        if source_track == t {
+                            return Err("a chain on the same track can't key it".into());
+                        }
+                        let output: usize = arg(args, 3, "output from 1")?;
+                        if output == 0 || output > source.output_capacity() {
+                            return Err(format!("{} has outputs 1 to {}", source.name, source.output_capacity()));
+                        }
+                        Some(Sidechain::Chain(Branch { source: source.id, output: output - 1 }))
+                    }
+                };
+                let device = self.project.tracks[t].devices.iter_mut().find(|x| x.id == id).ok_or("no such device")?;
+                device.sidechain = key;
+                self.session.action_label = Some("Sidechain".into());
+                ok(key.map_or("none".to_string(), |s| s.key()))
             }
             "track-invert" => {
                 let t = self.track_index(args, 1)?;

@@ -41,11 +41,28 @@ impl ParamSource {
     }
 }
 
+/// Where a slot's key comes from, by position in the snapshot: a track's audio before its fader,
+/// or the output of a parallel chain on a device of a track.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum KeySource {
+    Track(usize),
+    Chain { track: usize, device: usize, output: usize },
+}
+
+impl KeySource {
+    /// The track it comes from, rendered first.
+    pub fn track(self) -> usize {
+        match self {
+            KeySource::Track(t) | KeySource::Chain { track: t, .. } => t,
+        }
+    }
+}
+
 pub struct DeviceSlot {
     pub id: Uid,
     pub enabled: bool,
     pub instrument: bool,
-    pub sidechain: Option<usize>,
+    pub sidechain: Option<KeySource>,
     pub key: Block,
     /// Holds the sidechain back so it lines up with the signal reaching this device.
     pub key_delay: DelayLine,
@@ -402,7 +419,11 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 id: d.id,
                 enabled: d.enabled,
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
-                sidechain: d.sidechain.filter(|s| *s != track.id).and_then(|s| b.positions.get(&s).copied()),
+                // A chain's is found once every track is in (see `build`).
+                sidechain: match d.sidechain {
+                    Some(crate::model::Sidechain::Track(s)) if s != track.id => b.positions.get(&s).copied().map(KeySource::Track),
+                    _ => None,
+                },
                 key: Block::default(),
                 key_delay: DelayLine::default(),
                 samples: {
@@ -498,6 +519,16 @@ pub fn build(
     for (i, t) in project.tracks.iter().enumerate() {
         tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
     }
+    // Keys from parallel chains: the track and slot of the device whose output it is, on another track.
+    for (i, t) in project.tracks.iter().enumerate() {
+        for d in &t.devices {
+            let Some(crate::model::Sidechain::Chain(branch)) = d.sidechain else { continue };
+            let Some(source) = tracks.iter().enumerate().filter(|(k, _)| *k != i).find_map(|(k, other)| other.devices.iter().position(|s| s.id == branch.source).map(|slot| (k, slot))) else { continue };
+            if let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == d.id) {
+                slot.sidechain = Some(KeySource::Chain { track: source.0, device: source.1, output: branch.output });
+            }
+        }
+    }
     let latency_of = |d: &crate::model::Device| if d.enabled && d.plugin.is_some() { b.plugins.as_ref().map_or(0, |p| p.latency(d.id)) } else { 0 };
     let own: Vec<u32> = project.tracks.iter().map(|t| own_latency(t, &latency_of)).collect();
     // Each output with a parallel chain waits for the slowest chain beside it before they are mixed.
@@ -527,7 +558,7 @@ pub fn build(
             if let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == d.id)
                 && let Some(src) = slot.sidechain
             {
-                let lag = before.saturating_sub(plan.reach.get(src).copied().unwrap_or(0));
+                let lag = before.saturating_sub(plan.reach.get(src.track()).copied().unwrap_or(0));
                 if lag > 0 {
                     slot.key_delay = DelayLine::new(lag as usize);
                 }
@@ -550,7 +581,7 @@ pub fn build(
         }
     }
     let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
-    let sources: HashSet<usize> = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain)).collect();
+    let sources: HashSet<usize> = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain.map(KeySource::track))).collect();
     order.sort_by_key(|i| !sources.contains(i));
     let mut groups: Vec<usize> = (0..tracks.len()).filter(|i| tracks[*i].group).collect();
     groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));

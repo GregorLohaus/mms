@@ -328,7 +328,7 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
         t.mute = true;
     }
     let mut ducker = Device::create("Ducker", duck_id).unwrap();
-    ducker.sidechain = Some(kick);
+    ducker.sidechain = Some(crate::model::Sidechain::Track(kick));
     ducker.params[duck::AMOUNT].value = 1.0;
     ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
     project.tracks[0].devices.push(ducker);
@@ -354,6 +354,46 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
     let open = rms(&out[s(1.85)..s(1.98)]);
     assert!(open > 0.3, "pad should recover between kicks: {open}");
     assert!(ducked < open * 0.35, "pad should duck after the kick: {ducked} vs {open}");
+}
+
+#[test]
+fn a_ducker_follows_a_parallel_chain_on_another_track() {
+    use crate::model::{Branch, ClipContent, ClipKind, Note, Sidechain, duck};
+    let ducked_by = |output: usize| {
+        let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
+        let drums = project.add_track("Drums");
+        let mut beat = project.new_clip(ClipKind::Midi, 0.0, 8.0);
+        if let ClipContent::Midi(m) = &mut beat.content {
+            for b in 0..8 {
+                m.add(Note::new(36, b as f64, 0.25, 1.0));
+            }
+        }
+        let machine = project.new_id();
+        let (kick_eq, snare_eq) = (project.new_id(), project.new_id());
+        {
+            let t = project.track_mut(drums).unwrap();
+            t.clips.push(beat);
+            t.devices.push(Device::create("Drum Machine", machine).unwrap());
+            // A chain on the kick's pad and on the snare's, so each output is rendered apart.
+            for (id, out) in [(kick_eq, 0), (snare_eq, 2)] {
+                let mut eq = Device::create("EQ", id).unwrap();
+                eq.branch = Some(Branch { source: machine, output: out });
+                t.devices.push(eq);
+            }
+            t.mute = true;
+        }
+        let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
+        ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output }));
+        ducker.params[duck::AMOUNT].value = 1.0;
+        ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
+        project.tracks[0].devices.push(ducker);
+        rig.sync(&project, false);
+        let out = capture(&mut rig, 2.2);
+        let s = |t: f32| (t * SR) as usize;
+        rms(&out[s(1.505)..s(1.53)]) / rms(&out[s(1.85)..s(1.98)])
+    };
+    assert!(ducked_by(0) < 0.35, "the kick's chain ducks the pad: {}", ducked_by(0));
+    assert!(ducked_by(2) > 0.8, "the snare's, silent here, doesn't: {}", ducked_by(2));
 }
 
 #[test]

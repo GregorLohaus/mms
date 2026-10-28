@@ -105,7 +105,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr("id", d.id.0)
         .attr("type", &d.name)
         .attr("enabled", d.enabled)
-        .attr_opt("sidechain", d.sidechain.map(|s| s.0))
+        .attr_opt("sidechain", d.sidechain.map(|s| s.key()))
         .attr_opt("branch", d.branch.map(|b| format!("{} {}", b.source.0, b.output)))
         .children(d.inputs.iter().map(|i| {
             Element::new("input")
@@ -232,7 +232,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             return Ok(None);
         };
         device.enabled = d.parse_or("enabled", true)?;
-        device.sidechain = d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid);
+        device.sidechain = d.get("sidechain").and_then(crate::model::Sidechain::parse);
         device.branch = branch;
         device.inputs = inputs;
         device.extras = extras;
@@ -309,7 +309,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     Ok(Some(Device {
         id,
         samples: Vec::new(),
-        sidechain: d.get("sidechain").and_then(|v| v.parse().ok()).map(Uid),
+        sidechain: d.get("sidechain").and_then(crate::model::Sidechain::parse),
         inputs,
         extras,
         modulators: Vec::new(),
@@ -1214,7 +1214,7 @@ mod tests {
         project.tracks[1].devices.push(Device {
             id,
             samples: Vec::new(),
-            sidechain: Some(source),
+            sidechain: Some(crate::model::Sidechain::Track(source)),
             inputs: Vec::new(),
             extras: Vec::new(),
             modulators: Vec::new(),

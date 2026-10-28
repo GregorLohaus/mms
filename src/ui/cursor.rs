@@ -125,15 +125,20 @@ fn rounded(r: Rect, radius: f32) -> Vec<Vec2> {
         .collect()
 }
 
-/// A palm with four fingers, short when the hand is closed.
+/// A rounded palm with four rounded fingers, the middle ones longest, and a thumb at its side;
+/// closed, the fingers curl down to knuckles and the thumb tucks in.
 fn hand(parts: &mut Parts, closed: bool) {
-    let palm = Rect::from_center_size(pos2(0.0, 3.0), vec2(11.0, 8.0));
-    fill(parts, &rounded(palm, 2.5));
-    let reach = if closed { 2.0 } else { 5.5 };
-    for i in 0..4 {
-        let x = palm.left() + 0.3 + i as f32 * 2.7;
-        fill(parts, &rounded(Rect::from_min_max(pos2(x, palm.top() - reach), pos2(x + 2.2, palm.top() + 1.0)), 1.1));
+    let palm = Rect::from_center_size(pos2(0.5, 3.5), vec2(11.0, 9.0));
+    fill(parts, &rounded(palm, 4.0));
+    let reach: [f32; 4] = if closed { [1.5, 2.0, 2.0, 1.5] } else { [4.5, 6.5, 6.0, 4.5] };
+    for (i, reach) in reach.into_iter().enumerate() {
+        let x = palm.left() + 0.4 + i as f32 * 2.6;
+        // Each a capsule: rounded at its tip, sunk into the palm at its foot.
+        fill(parts, &rounded(Rect::from_min_max(pos2(x, palm.top() - reach), pos2(x + 2.5, palm.top() + 2.5)), 1.25));
     }
+    let thumb = rounded(Rect::from_min_max(pos2(-1.25, if closed { -3.0 } else { -6.0 }), pos2(1.25, 1.0)), 1.25);
+    let at = vec2(palm.left() + 0.6, palm.center().y + 0.5);
+    fill(parts, &rotated(&thumb, if closed { -0.4 } else { -0.9 }).into_iter().map(|p| p + at).collect::<Vec<_>>());
 }
 
 fn text_beam(parts: &mut Parts) {

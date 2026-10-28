@@ -212,7 +212,7 @@ pub struct Device {
     pub params: Vec<Param>,
     pub plugin: Option<PluginRef>,
     pub samples: Vec<Option<super::MediaRef>>,
-    pub sidechain: Option<super::Uid>,
+    pub sidechain: Option<Sidechain>,
     pub inputs: Vec<VideoInput>,
     pub extras: Vec<Extra>,
     pub modulators: Vec<super::Modulator>,
@@ -249,6 +249,31 @@ pub fn fits(kinds: &[DeviceKind], branch: bool, slot: usize, kind: DeviceKind, s
 pub struct Branch {
     pub source: super::Uid,
     pub output: usize,
+}
+
+/// Where a device's key input (its sidechain) comes from: a track's audio before its fader, or
+/// what comes out of the parallel chain on an output of a multi-output device on another track.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Sidechain {
+    Track(super::Uid),
+    Chain(Branch),
+}
+
+impl Sidechain {
+    /// In the file and on the socket: a track's id, or `device:output` (from 1) for a chain.
+    pub fn key(self) -> String {
+        match self {
+            Sidechain::Track(t) => t.0.to_string(),
+            Sidechain::Chain(b) => format!("{}:{}", b.source.0, b.output + 1),
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.split_once(':') {
+            Some((device, output)) => Some(Sidechain::Chain(Branch { source: super::Uid(device.parse().ok()?), output: output.parse::<usize>().ok()?.checked_sub(1)? })),
+            None => Some(Sidechain::Track(super::Uid(text.parse().ok()?))),
+        }
+    }
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the

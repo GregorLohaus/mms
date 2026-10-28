@@ -160,7 +160,7 @@ fn legend(ui: &mut Ui) {
     });
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sources: &[(Uid, String)]) {
+pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
     let color = theme::solo();
     super::widgets::block(ui, WIDTH, |form| {
         form.heading_with("Sidechain", |ui| {

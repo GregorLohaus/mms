@@ -300,7 +300,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         };
         let mut keep = true;
         let title = format!("{name} · {}", project.tracks[index].name);
-        let sources: Vec<(Uid, String)> = project.tracks.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, t)| (t.id, t.name.clone())).collect();
+        let keys = super::devices::key_sources(project, project.tracks[index].id);
         let midi = session.midi_device == Some(device);
         egui::Window::new(&title)
             .id(egui::Id::new(("synth_editor", device)))
@@ -339,7 +339,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     "Drum Synth" => super::drum_editor::body(ui, track, device, session),
                     "Acid Synth" => super::acid_editor::body(ui, track, device, session, scale),
                     "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media, tempo),
-                    "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
+                    "Ducker" => super::duck_editor::body(ui, track, device, session, &keys),
                     "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name, tempo),
                     _ => polysynth_body(ui, track, device, session, media),
                 }

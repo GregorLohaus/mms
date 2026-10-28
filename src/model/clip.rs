@@ -342,11 +342,22 @@ pub struct Take {
     pub notes: Vec<Note>,
 }
 
+/// A range of a MIDI clip's content where the comp picks a take.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct CompSegment {
     pub start: f64,
     pub end: f64,
     pub take: u32,
+}
+
+impl super::slices::Span for CompSegment {
+    fn span(&self) -> (f64, f64) {
+        (self.start, self.end)
+    }
+
+    fn part(&self, from: f64, to: f64) -> Self {
+        CompSegment { start: from, end: to, ..*self }
+    }
 }
 
 /// A MIDI clip's notes, as the model builds what it plays: its takes (the drawn notes, and each
@@ -426,36 +437,20 @@ impl MidiData {
     }
 
     /// Picks take `take` to play from `start` to `end` of the content (0 the drawn notes), over
-    /// what the comp picked there. Nothing is copied: the takes stay as they were.
+    /// what the comp picked there, as a slice placed over others makes room. Nothing is copied: the
+    /// takes stay as they were.
     pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
         if end <= start + 1e-9 || (take != 0 && !self.takes.iter().any(|t| t.id == take)) {
             return;
         }
-        let mut segments = Vec::new();
-        for s in &self.comp {
-            if s.end <= start || s.start >= end {
-                segments.push(*s);
-                continue;
-            }
-            if s.start < start {
-                segments.push(CompSegment { end: start, ..*s });
-            }
-            if s.end > end {
-                segments.push(CompSegment { start: end, ..*s });
-            }
-        }
+        let (mut segments, tails) = super::slices::make_room(std::mem::take(&mut self.comp), (start, end), |_| false, 1e-9);
+        segments.extend(tails);
         if take != 0 {
             segments.push(CompSegment { start, end, take });
         }
         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let mut merged: Vec<CompSegment> = Vec::new();
-        for s in segments {
-            match merged.last_mut() {
-                Some(last) if last.take == s.take && (last.end - s.start).abs() < 1e-9 => last.end = s.end,
-                _ => merged.push(s),
-            }
-        }
-        self.comp = merged;
+        super::slices::merge(&mut segments, |l, r| (l.take == r.take).then_some(CompSegment { end: r.end, ..*l }));
+        self.comp = segments;
     }
 
     /// The notes as the comp plays them, in the content before the slices: each take's where it
@@ -1609,6 +1604,18 @@ mod material_tests {
         assert!(c.unlink_slice(linked));
         raise_first(&mut c);
         assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "unlinked, it keeps what it played");
+    }
+
+    #[test]
+    fn linking_makes_slices_share_what_the_chosen_one_plays() {
+        let mut c = sliced();
+        let first = c.slices().at(1.0).unwrap().id;
+        let board = c.copy_slices(&BTreeSet::from([first]));
+        let pasted = c.paste_slices(&board, 8.0, (0.0, 4.0))[0];
+        assert!(c.slices_mut().link(first, &[pasted]));
+        raise_first(&mut c);
+        assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 8.5)], "linked again, it follows the first");
+        assert!(!c.slices_mut().link(first, &[pasted]), "already sharing it");
     }
 
     #[test]

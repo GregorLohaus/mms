@@ -375,6 +375,7 @@ impl Strip {
                 Reverse,
                 Duplicate,
                 Unlink,
+                Link,
                 Copy,
                 Uncrossfade,
                 Delete,
@@ -383,6 +384,11 @@ impl Strip {
             let crossfaded = crossfades && project.clip(clip).is_some_and(|c| c.content.slices().crossfade_in(slice) + c.content.slices().crossfade_out(slice) > 0.0);
             // A file's slices play the file as it is: only notes and frames can be a slice's own.
             let own_material = project.clip(clip).is_some_and(|c| matches!(c.content.material(0.0, 0.0), crate::model::Material::Notes(_) | crate::model::Material::Frames(_)));
+            // The other slices picked in this clip, to share this one's material.
+            let others: Vec<u32> = match &session.slices {
+                Some((c, ids)) if *c == clip => ids.iter().copied().filter(|id| *id != slice).collect(),
+                _ => Vec::new(),
+            };
             let mut pick = None;
             egui::Popup::context_menu(&response).id(ui.id().with("slice_menu")).show(|ui| {
                 use super::widgets::menu_item;
@@ -396,6 +402,10 @@ impl Strip {
                 item(ui, format!("Duplicate, Linked ({})", keymap::text(Action::SliceDuplicate)), Pick::Duplicate);
                 if own_material {
                     item(ui, "Unlink: Its Own Copy".into(), Pick::Unlink);
+                }
+                if !others.is_empty() {
+                    let n = others.len();
+                    item(ui, format!("Link the {n} Picked to This: Play What It Plays"), Pick::Link);
                 }
                 item(ui, format!("Copy ({})", keymap::text(Action::SliceCopy)), Pick::Copy);
                 if crossfaded {
@@ -421,6 +431,7 @@ impl Strip {
                     Pick::Duplicate => slices.get(slice).map(|x| x.end()).and_then(|at| slices.duplicate(slice, at)).map(|_| "Duplicate Slice"),
                     Pick::Copy => None,
                     Pick::Unlink => done,
+                    Pick::Link => slices.link(slice, &others).then_some("Link Slices"),
                     Pick::Uncrossfade => {
                         let pairs: Vec<(u32, u32)> = meetings(slices).into_iter().filter(|m| m.0 == slice || m.1 == slice).map(|m| (m.0, m.1)).collect();
                         for (l, r) in pairs {

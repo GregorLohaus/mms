@@ -101,6 +101,71 @@ impl Segment {
     }
 }
 
+/// A stretch of time that gives way when another is placed over it, cut back or split: a slice, a
+/// MIDI clip's comp segment.
+pub trait Span: Copy {
+    fn span(&self) -> (f64, f64);
+    /// The part of it from `from` to `to`, playing what it played there.
+    fn part(&self, from: f64, to: f64) -> Self;
+}
+
+/// Makes room from `a` to `b` among `list`, leaving the ones `keep` says alone: every other there is
+/// cut back to either side, or taken away when no more than `min` of it is left outside. Gives the
+/// parts before the room (and those untouched), then the parts after it, a span cut in two having
+/// one in each.
+pub fn make_room<T: Span>(list: Vec<T>, (a, b): (f64, f64), keep: impl Fn(&T) -> bool, min: f64) -> (Vec<T>, Vec<T>) {
+    let (mut kept, mut tails) = (Vec::new(), Vec::new());
+    for o in list {
+        let (start, end) = o.span();
+        if keep(&o) || end <= a + 1e-9 || start >= b - 1e-9 {
+            kept.push(o);
+            continue;
+        }
+        if start < a - min {
+            kept.push(o.part(start, a));
+        }
+        if end > b + min {
+            tails.push(o.part(b, end));
+        }
+    }
+    (kept, tails)
+}
+
+/// Joins neighbours in `list` (in order) that meet and that `join` makes one of.
+pub fn merge<T: Span>(list: &mut Vec<T>, join: impl Fn(&T, &T) -> Option<T>) {
+    let mut out: Vec<T> = Vec::with_capacity(list.len());
+    for s in list.drain(..) {
+        match out.last_mut() {
+            Some(last) if (last.span().1 - s.span().0).abs() < 1e-9 => match join(last, &s) {
+                Some(joined) => *last = joined,
+                None => out.push(s),
+            },
+            _ => out.push(s),
+        }
+    }
+    *list = out;
+}
+
+impl Span for Slice {
+    fn span(&self) -> (f64, f64) {
+        (self.start, self.end())
+    }
+
+    /// Its fades and crossfade stay only at edges it keeps.
+    fn part(&self, from: f64, to: f64) -> Self {
+        let source = if self.reversed { self.source + (self.end() - to) } else { self.source + (from - self.start) };
+        let mut part = Slice { start: from, length: to - from, source, ..*self };
+        if from > self.start + 1e-9 {
+            part.fade_in = 0.0;
+            part.crossfade = 0.0;
+        }
+        if to < self.end() - 1e-9 {
+            part.fade_out = 0.0;
+        }
+        part
+    }
+}
+
 /// A clip's slices, in order of where they start.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Slices {
@@ -327,6 +392,36 @@ impl Slices {
         id
     }
 
+    /// Makes a slice fill the gap at `c` of the content, from the slice before it to the one after
+    /// (none further than `bounds`), playing material set aside for it past `past`. Gives its id;
+    /// none where a slice already plays or there is no room.
+    pub fn fill_gap(&mut self, c: f64, bounds: (f64, f64), past: f64) -> Option<u32> {
+        if self.at(c).is_some() || c < bounds.0 - 1e-9 || c >= bounds.1 {
+            return None;
+        }
+        let from = self.list.iter().map(|s| s.end()).filter(|e| *e <= c + 1e-9).fold(bounds.0, f64::max);
+        let to = self.list.iter().map(|s| s.start).filter(|b| *b >= c - 1e-9).fold(bounds.1, f64::min);
+        if to - from < MIN_LENGTH {
+            return None;
+        }
+        let source = self.fresh_material(to - from, past);
+        Some(self.insert(from, to - from, source))
+    }
+
+    /// Makes slices `ids` play what slice `to` plays, sharing its material from then on: each as
+    /// long as it was and the way round it was. Says whether any changed.
+    pub fn link(&mut self, to: u32, ids: &[u32]) -> bool {
+        let Some(t) = self.get(to).copied() else { return false };
+        let mut any = false;
+        for id in ids.iter().filter(|id| **id != to) {
+            if let Some(s) = self.get_mut(*id) {
+                any |= s.source != t.source;
+                s.source = t.source;
+            }
+        }
+        any
+    }
+
     /// Takes a slice away, leaving nothing in its place.
     pub fn remove(&mut self, id: u32) -> bool {
         let before = self.list.len();
@@ -346,25 +441,7 @@ impl Slices {
 
     /// Makes room from `a` to `b` for slice `keep`: the others there are cut back to either side.
     fn clear_under(&mut self, a: f64, b: f64, keep: u32) {
-        // `o` from `from` to `to` only, playing the same moments there.
-        let part = |o: &Slice, from: f64, to: f64| {
-            let source = if o.reversed { o.source + (o.end() - to) } else { o.source + (from - o.start) };
-            Slice { start: from, length: to - from, source, ..*o }
-        };
-        let mut kept = Vec::new();
-        let mut tails = Vec::new();
-        for o in std::mem::take(&mut self.list) {
-            if o.id == keep || o.end() <= a + 1e-9 || o.start >= b - 1e-9 {
-                kept.push(o);
-                continue;
-            }
-            if o.start < a - MIN_LENGTH {
-                kept.push(Slice { fade_out: 0.0, ..part(&o, o.start, a) });
-            }
-            if o.end() > b + MIN_LENGTH {
-                tails.push(Slice { fade_in: 0.0, crossfade: 0.0, ..part(&o, b, o.end()) });
-            }
-        }
+        let (kept, tails) = make_room(std::mem::take(&mut self.list), (a, b), |o| o.id == keep, MIN_LENGTH);
         self.list = kept;
         for mut t in tails {
             // The one tail keeps its slice's id; a slice cut in two by it gives the after part a new one.

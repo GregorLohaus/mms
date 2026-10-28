@@ -72,6 +72,28 @@ pub fn frame_beat(project: &Project, clip: Uid, playhead: f64, snap: Snap) -> Op
     Some(drawn.unwrap_or_else(|| drawing.unsliced_time(first)))
 }
 
+/// Where in its content the playhead is in a sliced animation clip where no slice plays: painting
+/// there fills the gap with a slice of its own. None for a warped drawing, whose new material would
+/// have no frames' time to map to.
+fn gap_at(project: &Project, clip: Uid, playhead: f64) -> Option<f64> {
+    let c = project.clip(clip)?;
+    let ClipContent::Animation(drawing) = &c.content else { return None };
+    if playhead < c.start || playhead >= c.end() || drawing.slices.is_empty() || drawing.warped() {
+        return None;
+    }
+    let content = c.content_at(playhead - c.start).max(0.0);
+    drawing.slices.at(content).is_none().then_some(content)
+}
+
+/// Fills the gap at `content` of an animation clip with a slice playing frames of its own.
+fn fill_gap(project: &mut Project, clip: Uid, content: f64) -> bool {
+    let Some(c) = project.clip_mut(clip) else { return false };
+    let bounds = c.visible_content();
+    let ClipContent::Animation(drawing) = &mut c.content else { return false };
+    let past = drawing.frames.last().map_or(0.0, |f| f.beat);
+    drawing.slices.fill_gap(content, bounds, past).is_some()
+}
+
 /// Moves the playhead to the frame at `content` of the clip, as far from where it is as that frame
 /// is from the one painted, and no further than the clip.
 fn go_to(project: &Project, session: &mut Session, clip: Uid, content: f64) {
@@ -155,6 +177,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     widgets::form(ui, |form| {
         form.line(|ui| {
             let what = match (beat, index) {
+                (None, _) if gap_at(project, id, session.transport.playhead).is_some() => "a gap between slices".to_string(),
                 (None, _) => "playhead outside the clip".to_string(),
                 (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
                 (Some(_), None) => "new frame".to_string(),
@@ -204,8 +227,16 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let (_, response) = ui.allocate_exact_size(area.size(), Sense::drag());
     ui.painter().rect_filled(area, 0.0, theme::panel_dark());
     let frame = fit(area.shrink(8.0));
+    // Where no slice plays, the first stroke fills the gap with a slice of its own to paint in.
+    let gap = gap_at(project, id, session.transport.playhead);
+    let beat = match beat {
+        Some(b) => Some(b),
+        None if gap.is_some() && response.drag_started() => gap.filter(|c| fill_gap(project, id, *c)).and_then(|_| frame_beat(project, id, session.transport.playhead, session.snap)),
+        None => None,
+    };
     let Some(beat) = beat else {
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, "Move the playhead into the clip to paint its frames", FontId::proportional(12.0), theme::text_dim());
+        let hint = if gap.is_some() { "No slice plays here: paint to fill the gap with one of its own" } else { "Move the playhead into the clip to paint its frames" };
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, hint, FontId::proportional(12.0), theme::text_dim());
         return;
     };
 
@@ -391,5 +422,13 @@ mod tests {
         assert_eq!(frame_beat(&project, id, 1.5, grid), Some(0.0));
         assert_eq!(frame_beat(&project, id, 2.5, grid), Some(2.0), "forwards again after the reversed part");
         assert_eq!(frame_beat(&project, id, 3.5, grid), None, "nothing to paint where no slice plays");
+        // Painting in the gap fills it with a slice of its own, playing new frames.
+        let gap = gap_at(&project, id, 3.5).unwrap();
+        assert!(fill_gap(&mut project, id, gap));
+        let fresh = frame_beat(&project, id, 3.5, grid).unwrap();
+        assert!(fresh >= 4.0, "past every frame there is: {fresh}");
+        let ClipContent::Animation(d) = &project.clip(id).unwrap().content else { unreachable!() };
+        let s = d.slices.at(3.5).unwrap();
+        assert_eq!((s.start, s.end()), (3.0, 4.0), "the slice fills the gap");
     }
 }

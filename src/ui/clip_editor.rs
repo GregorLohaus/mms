@@ -302,24 +302,8 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
             // Into the material of the slice under it, so every slice playing that part has it.
             // Where none is, a new slice fills the gap there, with material of its own.
             Some(slices) => {
-                let s = match slices.at(c).copied() {
-                    Some(s) => s,
-                    None => {
-                        let (lo, hi) = clip.visible_content();
-                        let from = slices.iter().map(|s| s.end()).filter(|e| *e <= c + 1e-9).fold(lo, f64::max);
-                        let to = slices.iter().map(|s| s.start).filter(|b| *b >= c - 1e-9).fold(hi, f64::min);
-                        if to - from < 1e-6 || c < lo - 1e-9 || c >= hi {
-                            continue;
-                        }
-                        let past = per[slot].iter().map(|x| x.end()).fold(m.material_end(), f64::max);
-                        let source = slices.fresh_material(to - from, past);
-                        let id = slices.insert(from, to - from, source);
-                        match slices.get(id) {
-                            Some(s) => *s,
-                            None => continue,
-                        }
-                    }
-                };
+                let past = per[slot].iter().map(|x| x.end()).fold(m.material_end(), f64::max);
+                let Some(s) = slices.at(c).copied().or_else(|| slices.fill_gap(c, clip.visible_content(), past).and_then(|id| slices.get(id).copied())) else { continue };
                 let start = if s.reversed { s.play(c + n.length) } else { s.play(c) };
                 let id = m.fresh_comped_id(start, &taken);
                 per[slot].push(Note { id, start, ..n.clone() });

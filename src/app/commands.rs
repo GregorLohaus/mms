@@ -1358,6 +1358,11 @@ impl App {
                         ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent).is_empty())
                     }
                     Some("unlink") => ("Unlink Slice", clip.content.unlink_slice(slice(3)?)),
+                    Some("link") => {
+                        let to = slice(3)?;
+                        let ids: Vec<u32> = args[4..].iter().filter_map(|a| a.parse().ok()).collect();
+                        ("Link Slices", slices.link(to, &ids))
+                    }
                     Some("reverse-range") => {
                         clip.reverse_content(arg(args, 3, "start")?, arg(args, 4, "end")?);
                         ("Reverse", true)
@@ -1367,7 +1372,7 @@ impl App {
                         slices.clear();
                         ("Clear Slices", any)
                     }
-                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | unlink <slice> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
+                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | unlink <slice> | link <to> <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
                 };
                 if !done {
                     return Err("nothing to do".into());

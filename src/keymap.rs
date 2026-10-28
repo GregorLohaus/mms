@@ -108,6 +108,10 @@ pub enum Action {
     NoteHumanize,
     NoteFold,
     ExpressionEdit,
+    RangeCopy,
+    RangePaste,
+    RangePasteSliced,
+    RangeDuplicateSliced,
     SliceCopy,
     SliceCut,
     SlicePaste,
@@ -221,6 +225,8 @@ pub fn specs() -> &'static [Spec] {
         let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
         let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Slices];
         let slices: &'static [Scope] = &[Scope::Slices];
+        // A time range inside clips, in the editors.
+        let editing: &'static [Scope] = &[Scope::NoteEditor, Scope::AudioEditor];
         let paint: &'static [Scope] = &[Scope::Paint];
         vec![
             key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
@@ -296,6 +302,10 @@ pub fn specs() -> &'static [Spec] {
             key(Action::NoteHumanize, "note.humanize", "Humanize", notes, &[(none, Key::H)]),
             key(Action::NoteFold, "note.fold", "Fold", notes, &[(none, Key::F)]),
             key(Action::ExpressionEdit, "note.expression-edit", "Edit Note Expression", notes, &[(none, Key::E)]),
+            key(Action::RangeCopy, "time.copy", "Copy Time", editing, &[(ctrl, Key::C)]),
+            key(Action::RangePaste, "time.paste", "Paste", editing, &[(ctrl, Key::V), (ctrl, Key::P)]),
+            key(Action::RangePasteSliced, "time.paste-sliced", "Paste Sliced", editing, &[(ctrl_shift, Key::V), (ctrl_shift, Key::P)]),
+            key(Action::RangeDuplicateSliced, "time.duplicate-sliced", "Duplicate Sliced", editing, &[(ctrl_shift, Key::D)]),
             key(Action::NoteSelectAll, "note.select-all", "Select All", notes, &[(ctrl, Key::A)]),
             key(Action::NoteDeselect, "note.deselect", "Deselect", notes, &[(none, Key::Escape)]),
             key(Action::SliceCopy, "slice.copy", "Copy", slices, &[(ctrl, Key::C)]),

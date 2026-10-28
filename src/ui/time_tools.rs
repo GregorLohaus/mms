@@ -107,21 +107,10 @@ pub fn delete_notes(notes: &mut Vec<Note>, a: f64, b: f64) {
     *notes = kept;
 }
 
-pub fn duplicate_notes(notes: &mut Vec<Note>, a: f64, b: f64) {
-    let copies: Vec<Note> = notes
-        .iter()
-        .filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9)
-        .map(|n| Note { start: n.start + (b - a), length: n.length.min(b - n.start), ..n.clone() })
-        .collect();
-    for mut n in copies {
-        n.id = fresh_note_id(notes);
-        notes.push(n);
-    }
-}
-
 pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: TimeOp) {
     let Some(time) = session.selection.time else { return };
     let mut media = BTreeSet::new();
+    let mut duplicates = Vec::new();
     for id in clips {
         let Some(track) = project.clip_track(*id).map(|t| t.id) else { continue };
         if !session.selection.time_tracks.contains(&track) {
@@ -136,12 +125,18 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
                 ranges.push(range);
             }
         }
+        let extent = clip.visible_content();
         match &mut clip.content {
+            // As the clip plays: the comp through its slices; a clip of drawn notes only, those.
             ClipContent::Midi(m) => {
                 for (k, (a, b)) in ranges.into_iter().enumerate() {
+                    let plain = m.slices.is_empty() && m.comp.is_empty();
                     match op {
-                        TimeOp::Delete => delete_notes(&mut m.notes, a, b),
-                        TimeOp::Duplicate if k == 0 => duplicate_notes(&mut m.notes, a, b),
+                        TimeOp::Delete if plain => delete_notes(&mut m.notes, a, b),
+                        TimeOp::Delete => {
+                            m.write_notes(a, b - a, &[], extent);
+                        }
+                        TimeOp::Duplicate if k == 0 => duplicates.push((*id, a, b)),
                         _ => {}
                     }
                 }
@@ -150,6 +145,12 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
                 media.insert(track);
             }
         }
+    }
+    // A MIDI clip's range duplicated as written, right after it, its layers with it.
+    for (id, a, b) in duplicates {
+        let Some(c) = project.clip(id) else { continue };
+        let (board, extent) = (c.content.copy_range(a, b), c.visible_content());
+        paste(project, id, &board, b, extent, false);
     }
     if !media.is_empty() && op != TimeOp::Loop {
         let on_tracks = |p: &Project| -> BTreeSet<Uid> { p.tracks.iter().filter(|t| media.contains(&t.id)).flat_map(|t| t.clips.iter().map(|c| c.id)).collect() };
@@ -183,6 +184,107 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
     );
 }
 
+/// Pastes `board` into clip `clip` at `at` of its content (see `ClipContent::paste_range`), with
+/// the layers over it, each with an id of its own. Says whether anything was pasted.
+pub fn paste(project: &mut Project, clip: Uid, board: &crate::model::RangeBoard, at: f64, extent: (f64, f64), sliced: bool) -> bool {
+    let ids: Vec<Uid> = board.layers.iter().map(|_| project.new_id()).collect();
+    let Some(c) = project.clip_mut(clip) else { return false };
+    if !c.content.paste_range(board, at, extent, sliced) {
+        return false;
+    }
+    if let ClipContent::Midi(m) = &mut c.content {
+        m.layers.extend(board.layers.iter().zip(ids).map(|(l, id)| crate::model::note_ops::NoteLayer { id, start: l.start + at, end: l.end + at, ..l.clone() }));
+    }
+    true
+}
+
+/// The first stretch of `clip`'s content the time selection covers, where it plays from that
+/// part of its content first.
+fn content_range(clip: &crate::model::Clip, time: TimeSelection) -> Option<(f64, f64)> {
+    clip.pieces().into_iter().find_map(|p| {
+        let (s, e) = (time.start.max(p.start), time.end.min(p.end));
+        (e > s + 1e-9).then_some((p.content + s - p.start, p.content + e - p.start))
+    })
+}
+
+/// A time range inside clips: Copy takes it as written and as slices; Paste puts it as written
+/// (notes or frames over what is there) and Paste Sliced as slices with what they play of their
+/// own, at the start of the time selection, else at the playhead; Duplicate Sliced cuts the range
+/// into slices and places linked copies right after it. Plain Duplicate is the time ops'.
+pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[Uid]) {
+    if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
+        return;
+    }
+    let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
+    let time = session.selection.time;
+    let on_tracks = |p: &Project, id: &Uid| p.clip_track(*id).is_some_and(|t| session.selection.time_tracks.is_empty() || session.selection.time_tracks.contains(&t.id));
+    if let Some(t) = time
+        && pressed(Action::RangeCopy)
+    {
+        let copied = clips.iter().filter(|id| on_tracks(project, id)).find_map(|id| {
+            let c = project.clip(*id)?;
+            content_range(c, t).map(|(a, b)| c.content.copy_range(a, b))
+        });
+        if let Some(board) = copied {
+            let beats = if (board.length - board.length.round()).abs() < 1e-6 { format!("{}", board.length.round()) } else { format!("{:.2}", board.length) };
+            session.status = Some((format!("Copied {beats} beats"), std::time::Instant::now()));
+            session.range_clipboard = Some(board);
+        }
+        return;
+    }
+    let sliced = if pressed(Action::RangePasteSliced) {
+        Some(true)
+    } else if pressed(Action::RangePaste) {
+        Some(false)
+    } else {
+        None
+    };
+    if let (Some(sliced), Some(board)) = (sliced, session.range_clipboard.clone()) {
+        let at = time.map_or(session.transport.playhead, |t| t.start);
+        // The clip there, on the tracks the time selection is on, else on the selected track.
+        let there = |p: &Project, id: &Uid| p.clip(*id).is_some_and(|c| at >= c.start - 1e-9 && at < c.end());
+        let target = clips
+            .iter()
+            .filter(|id| there(project, id))
+            .find(|id| on_tracks(project, id) || project.clip_track(**id).map(|t| t.id) == session.selection.track)
+            .or_else(|| clips.iter().find(|id| there(project, id)))
+            .copied();
+        if let Some(id) = target
+            && let Some(c) = project.clip(id)
+        {
+            let (content, extent) = (c.content_at(at - c.start), c.visible_content());
+            if paste(project, id, &board, content, extent, sliced) {
+                session.selection.time = Some(TimeSelection { start: at, end: at + board.length });
+                session.action_label = Some(if sliced { "Paste Time Sliced" } else { "Paste Time" }.into());
+            }
+        }
+        return;
+    }
+    if let Some(t) = time
+        && pressed(Action::RangeDuplicateSliced)
+    {
+        let mut done = false;
+        let chosen: Vec<Uid> = clips.iter().copied().filter(|id| on_tracks(project, id)).collect();
+        for id in &chosen {
+            let Some(c) = project.clip(*id) else { continue };
+            let Some((a, b)) = content_range(c, t) else { continue };
+            let (layers, extent) = (c.content.copy_range(a, b).layers, c.visible_content());
+            let ids: Vec<Uid> = layers.iter().map(|_| project.new_id()).collect();
+            let Some(c) = project.clip_mut(*id) else { continue };
+            if c.content.duplicate_range_sliced(a, b, extent) {
+                done = true;
+                if let ClipContent::Midi(m) = &mut c.content {
+                    m.layers.extend(layers.iter().zip(ids).map(|(l, id)| crate::model::note_ops::NoteLayer { id, start: l.start + b, end: l.end + b, ..l.clone() }));
+                }
+            }
+        }
+        if done {
+            session.selection.time = Some(TimeSelection { start: t.end, end: 2.0 * t.end - t.start });
+            session.action_label = Some("Duplicate Time Sliced".into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,12 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn duplicating_time_copies_notes_after_the_range() {
-        let mut n = notes();
-        duplicate_notes(&mut n, 1.0, 3.0);
-        let s = spans(&n);
-        assert!(s.contains(&(62, 3.5, 1.5)) && s.contains(&(64, 4.0, 0.5)));
-        assert_eq!(n.len(), 6);
+    fn duplicating_time_copies_notes_after_the_range_over_what_was_there() {
+        let mut c = ClipContent::Midi(crate::model::MidiData { notes: notes(), ..Default::default() });
+        let board = c.copy_range(1.0, 3.0);
+        assert!(c.paste_range(&board, 3.0, (0.0, 8.0), false));
+        let ClipContent::Midi(m) = &c else { unreachable!() };
+        assert_eq!(spans(&m.notes), vec![(60, 0.0, 1.0), (62, 1.5, 2.0), (64, 2.0, 0.5), (62, 3.5, 1.5), (64, 4.0, 0.5)], "the note at 4 gives way to the copy");
     }
 
     #[test]

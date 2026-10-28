@@ -22,6 +22,10 @@ fn modifiers(args: &[String]) -> egui::Modifiers {
                 m.ctrl = true;
                 m.command = true;
             }
+            "cmd" => {
+                m.command = true;
+                m.mac_cmd = cfg!(target_os = "macos");
+            }
             "alt" => m.alt = true,
             _ => {}
         }
@@ -54,6 +58,7 @@ note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | expression-edit on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
+clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
 clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
@@ -1302,6 +1307,49 @@ impl App {
                 .ok_or("nothing to do")?;
                 self.session.action_label = Some(label.into());
                 ok(label)
+            }
+            "clip-range" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let clip = self.project.clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let extent = clip.visible_content();
+                let sliced = args.last().map(String::as_str) == Some("sliced");
+                match args.get(2).map(String::as_str) {
+                    Some("copy") => {
+                        let board = clip.content.copy_range(arg(args, 3, "start")?, arg(args, 4, "end")?);
+                        let length = board.length;
+                        self.session.range_clipboard = Some(board);
+                        return Ok(ok(format!("{length}")));
+                    }
+                    Some("paste") => {
+                        let board = self.session.range_clipboard.clone().ok_or("nothing copied")?;
+                        if !crate::ui::time_tools::paste(&mut self.project, id, &board, arg(args, 3, "beat of the content")?, extent, sliced) {
+                            return Err("nothing to paste here".into());
+                        }
+                        self.session.action_label = Some(if sliced { "Paste Time Sliced" } else { "Paste Time" }.into());
+                    }
+                    Some("duplicate") => {
+                        let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
+                        let board = clip.content.copy_range(a, b);
+                        let done = if sliced {
+                            let layers = board.layers.len();
+                            let ids: Vec<Uid> = (0..layers).map(|_| self.project.new_id()).collect();
+                            let c = self.project.clip_mut(id).ok_or("no such clip")?;
+                            let done = c.content.duplicate_range_sliced(a, b, extent);
+                            if let (true, crate::model::ClipContent::Midi(m)) = (done, &mut c.content) {
+                                m.layers.extend(board.layers.iter().zip(ids).map(|(l, id)| crate::model::note_ops::NoteLayer { id, start: l.start + b, end: l.end + b, ..l.clone() }));
+                            }
+                            done
+                        } else {
+                            crate::ui::time_tools::paste(&mut self.project, id, &board, b, extent, false)
+                        };
+                        if !done {
+                            return Err("nothing to duplicate".into());
+                        }
+                        self.session.action_label = Some(if sliced { "Duplicate Time Sliced" } else { "Duplicate Time" }.into());
+                    }
+                    _ => return Err("expected copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]".into()),
+                }
+                ok("")
             }
             "clip-slice" => {
                 let id = Uid(arg(args, 1, "clip id")?);

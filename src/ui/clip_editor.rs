@@ -443,6 +443,7 @@ impl ClipEditor {
         }
         let (midi, _) = partition(project, &clips);
         let (delete, duplicate) = if single && midi.is_empty() { (Action::ClipDelete, Action::ClipDuplicate) } else { (Action::NoteDelete, Action::NoteDuplicate) };
+        time_tools::range_keys(ui, project, session, &clips);
         if let Some(op) = time_tools::time_op(ui, session, delete, duplicate) {
             match (op, session.selection.time) {
                 // Splitting in the editor cuts the clips inside, at the selection's edges.

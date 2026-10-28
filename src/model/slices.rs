@@ -530,12 +530,17 @@ impl Slices {
     /// Gives their ids.
     pub fn paste(&mut self, slices: &[Slice], at: f64) -> Vec<u32> {
         let Some(first) = slices.iter().map(|s| s.start).min_by(f64::total_cmp) else { return Vec::new() };
+        self.paste_from(slices, at, first)
+    }
+
+    /// Copies of `slices` placed so that `origin` lands at `at`, over what was there. Gives their ids.
+    pub fn paste_from(&mut self, slices: &[Slice], at: f64, origin: f64) -> Vec<u32> {
         let mut ids = Vec::new();
         for s in slices {
             let id = self.fresh();
-            self.list.push(Slice { id, start: at + s.start - first, ..*s });
+            self.list.push(Slice { id, start: at + s.start - origin, ..*s });
             ids.push(id);
-            self.place(id, at + s.start - first);
+            self.place(id, at + s.start - origin);
         }
         ids
     }

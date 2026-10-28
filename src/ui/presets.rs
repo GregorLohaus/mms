@@ -59,6 +59,7 @@ pub fn menu(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         {
             preset.apply(d);
             session.action_label = Some(format!("Load Preset {}", preset.name));
+            super::drum_machine_editor::missing_status(session, &preset);
             ui.close();
         }
         if let Some(gone) = delete {

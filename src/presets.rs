@@ -4,7 +4,7 @@
 //! ```toml
 //! name = "Snare"
 //! device = "Drum Synth"
-//! samples = []                # the paths of a device's samples, if it takes any
+//! samples = ["snare/hit.wav"]  # a device's samples, if it takes any: in a folder beside the file
 //!
 //! [params]
 //! Pitch = 185.0
@@ -44,6 +44,10 @@
 //! `presets/devices/audio/<device>/` (instruments and audio and note effects) or
 //! `presets/devices/video/<device>/` in the config directory, and replace a built-in one of the
 //! same name. Loading a preset sets every parameter: those it doesn't name go back to their defaults.
+//!
+//! Saving a preset copies its samples into a folder named like its file, beside it, and names them
+//! from the file: the preset and its folder go anywhere together. A path in a preset is taken from
+//! where the file is, unless it is absolute.
 
 use std::path::{Path, PathBuf};
 
@@ -59,6 +63,7 @@ pub struct Preset {
     pub device: String,
     /// In the device's order, as the file lists them.
     params: Vec<(String, toml::Value)>,
+    /// As the file names them: from where the file is, unless absolute.
     samples: Vec<Option<PathBuf>>,
     cycle: Option<Cycle>,
     pattern: Option<Pattern>,
@@ -152,6 +157,22 @@ impl Preset {
         out
     }
 
+    /// Where its samples are: a path the file gives taken from where the file is.
+    fn sample_paths(&self) -> Vec<Option<PathBuf>> {
+        let base = self.path.as_deref().and_then(Path::parent);
+        self.samples.iter().map(|p| p.as_ref().map(|p| base.map_or_else(|| p.clone(), |b| b.join(p)))).collect()
+    }
+
+    /// The samples it names that aren't there.
+    pub fn missing_samples(&self) -> Vec<PathBuf> {
+        self.sample_paths().into_iter().flatten().filter(|p| !p.is_file()).collect()
+    }
+
+    /// Its first sample, as the device it is for takes it: a Kick Synth's click.
+    pub fn first_sample(&self) -> Option<MediaRef> {
+        self.sample_paths().into_iter().next().flatten().map(media)
+    }
+
     fn param(&self, name: &str) -> Option<&toml::Value> {
         self.params.iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }
@@ -167,12 +188,9 @@ impl Preset {
                 _ => p.default,
             };
         }
+        let paths = self.sample_paths();
         for (slot, sample) in device.samples.iter_mut().enumerate() {
-            *sample = self.samples.get(slot).cloned().flatten().map(|path| {
-                let mut media = MediaRef::default();
-                media.set_path(path);
-                media
-            });
+            *sample = paths.get(slot).cloned().flatten().map(media);
         }
         // A drum machine takes the preset's kit, or the one it starts with.
         if device.kit.is_some() {
@@ -188,6 +206,12 @@ impl Preset {
         }
         self.params.iter().map(|(k, _)| k).filter(|k| !device.params.iter().any(|p| p.name == **k)).cloned().collect()
     }
+}
+
+fn media(path: PathBuf) -> MediaRef {
+    let mut media = MediaRef::default();
+    media.set_path(path);
+    media
 }
 
 /// A number as TOML writes it, rounded to a ten-thousandth so the files stay readable.
@@ -402,17 +426,95 @@ pub fn save(device: &Device, name: &str) -> Result<PathBuf, String> {
     }
     let dir = folder(&device.name, device.kind).ok_or("there is no config folder to keep presets in")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let existing = read_folder(&dir, &device.name).into_iter().find(|p| p.name == name).and_then(|p| p.path);
-    let path = existing.unwrap_or_else(|| dir.join(format!("{}.toml", slug(name))));
-    std::fs::write(&path, Preset::capture(device, name).to_toml()).map_err(|e| e.to_string())?;
+    let existing = read_folder(&dir, &device.name).into_iter().find(|p| p.name == name);
+    let path = existing.as_ref().and_then(|p| p.path.clone()).unwrap_or_else(|| dir.join(format!("{}.toml", slug(name))));
+    let mut preset = Preset::capture(device, name);
+    preset.samples = keep_samples(&path, &preset.samples)?;
+    std::fs::write(&path, preset.to_toml()).map_err(|e| e.to_string())?;
+    // The samples the preset it replaces had of its own that this one doesn't.
+    if let Some(old) = existing {
+        let kept: Vec<PathBuf> = preset.sample_paths().into_iter().flatten().filter_map(|p| p.canonicalize().ok()).collect();
+        remove_samples(&path, &old.sample_paths(), &kept);
+    }
     Ok(path)
+}
+
+/// The folder of the preset at `path` keeping its samples: beside it, named like it.
+fn samples_folder(path: &Path) -> Option<PathBuf> {
+    Some(path.with_file_name(path.file_stem()?))
+}
+
+/// Copies `samples` into the folder of the preset at `path`, giving their paths from where it is.
+/// One already there stays as it is; two files of the same name get numbered.
+fn keep_samples(path: &Path, samples: &[Option<PathBuf>]) -> Result<Vec<Option<PathBuf>>, String> {
+    let folder = samples_folder(path).ok_or("a preset file needs a name")?;
+    let folder_name = PathBuf::from(folder.file_name().ok_or("a preset file needs a name")?);
+    let here = folder.canonicalize().ok();
+    let mut taken: Vec<(String, PathBuf)> = Vec::new();
+    let mut out = Vec::new();
+    for sample in samples {
+        let Some(source) = sample else {
+            out.push(None);
+            continue;
+        };
+        // One that isn't there keeps its path, to be found missing when the preset is loaded.
+        let Ok(real) = source.canonicalize() else {
+            out.push(Some(source.clone()));
+            continue;
+        };
+        let name = real.file_name().map_or_else(|| "sample".to_string(), |n| n.to_string_lossy().into_owned());
+        if here.as_deref().is_some_and(|h| real.parent() == Some(h)) {
+            taken.push((name.clone(), real));
+            out.push(Some(folder_name.join(name)));
+            continue;
+        }
+        if let Some((n, _)) = taken.iter().find(|(_, r)| *r == real) {
+            out.push(Some(folder_name.join(n)));
+            continue;
+        }
+        let (stem, extension) = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+            _ => (name.clone(), String::new()),
+        };
+        let mut unique = name.clone();
+        let mut n = 2;
+        while taken.iter().any(|(t, _)| *t == unique) {
+            unique = format!("{stem}-{n}{extension}");
+            n += 1;
+        }
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let target = folder.join(&unique);
+        std::fs::copy(&real, &target).map_err(|e| format!("{}: {e}", real.display()))?;
+        taken.push((unique.clone(), real));
+        out.push(Some(folder_name.join(unique)));
+    }
+    Ok(out)
+}
+
+/// Takes away the samples in the folder of the preset at `path` among `samples`, but those in
+/// `keep`, and the folder once nothing else is in it. Nothing outside the folder is touched.
+fn remove_samples(path: &Path, samples: &[Option<PathBuf>], keep: &[PathBuf]) {
+    let Some(folder) = samples_folder(path).and_then(|f| f.canonicalize().ok()) else { return };
+    for sample in samples.iter().flatten() {
+        if let Ok(real) = sample.canonicalize()
+            && real.parent() == Some(folder.as_path())
+            && !keep.contains(&real)
+        {
+            let _ = std::fs::remove_file(&real);
+        }
+    }
+    // Only an empty folder goes.
+    let _ = std::fs::remove_dir(&folder);
 }
 
 /// Deletes one of your presets. Built-in ones can't be.
 pub fn delete(device: &str, kind: DeviceKind, name: &str) -> Result<(), String> {
     let dir = folder(device, kind).ok_or("there is no config folder")?;
     let preset = read_folder(&dir, device).into_iter().find(|p| p.name == name).ok_or_else(|| format!("{name} is not one of your presets"))?;
-    std::fs::remove_file(preset.path.ok_or("no file")?).map_err(|e| e.to_string())
+    let path = preset.path.clone().ok_or("no file")?;
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    remove_samples(&path, &preset.sample_paths(), &[]);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -514,6 +616,42 @@ mod tests {
         assert_eq!(a.patterns.iter().map(|p| (p.note, p.length, p.line(1))).collect::<Vec<_>>(), b.patterns.iter().map(|p| (p.note, p.length, p.line(1))).collect::<Vec<_>>());
         Preset::parse("name = \"Plain\"\ndevice = \"Drum Machine\"\n").unwrap().apply(&mut fresh);
         assert_eq!(fresh.kit, Some(Kit::starter()), "without one it is the starter kit");
+    }
+
+    #[test]
+    fn a_presets_samples_are_copied_beside_it_and_found_from_there() {
+        let dir = std::env::temp_dir().join(format!("mms-preset-samples-{}", std::process::id()));
+        let (one, two, presets) = (dir.join("one"), dir.join("two"), dir.join("presets"));
+        for d in [&one, &two, &presets] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(one.join("hit.wav"), b"one").unwrap();
+        std::fs::write(two.join("hit.wav"), b"two").unwrap();
+        let path = presets.join("kit.toml");
+        let gone = dir.join("gone.wav");
+        let samples = vec![Some(one.join("hit.wav")), None, Some(two.join("hit.wav")), Some(one.join("hit.wav")), Some(gone.clone())];
+        let kept = keep_samples(&path, &samples).unwrap();
+        let rel = |name: &str| Some(PathBuf::from("kit").join(name));
+        assert_eq!(kept, vec![rel("hit.wav"), None, rel("hit-2.wav"), rel("hit.wav"), Some(gone.clone())], "same names numbered, one file once");
+        assert_eq!(std::fs::read(presets.join("kit").join("hit-2.wav")).unwrap(), b"two");
+        let mut device = Device::create("Polysynth", Uid(1)).unwrap();
+        device.samples = kept.iter().take(3).map(|p| p.as_ref().map(|p| media(presets.join(p)))).collect();
+        let preset = Preset { samples: kept.clone(), path: Some(path.clone()), ..Preset::capture(&device, "Kit") };
+        let text = preset.to_toml();
+        assert!(text.contains("samples = [\"kit/hit.wav\", \"\", \"kit/hit-2.wav\""), "{text}");
+        let read = Preset { path: Some(path.clone()), ..Preset::parse(&text).unwrap() };
+        assert_eq!(read.missing_samples(), vec![gone.clone()]);
+        let mut fresh = Device::create("Polysynth", Uid(2)).unwrap();
+        read.apply(&mut fresh);
+        assert_eq!(fresh.samples[2].as_ref().and_then(|m| m.path.clone()), Some(presets.join("kit").join("hit-2.wav")), "found from where the preset is");
+        // Saved again from where it loads its samples, nothing more is copied.
+        assert_eq!(keep_samples(&path, &read.sample_paths()).unwrap(), kept);
+        assert_eq!(std::fs::read_dir(presets.join("kit")).unwrap().count(), 2);
+        // Its samples go with it, the files they were copied from stay.
+        remove_samples(&path, &read.sample_paths(), &[]);
+        assert!(!presets.join("kit").exists());
+        assert!(one.join("hit.wav").is_file() && two.join("hit.wav").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

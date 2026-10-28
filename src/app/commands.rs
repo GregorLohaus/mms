@@ -2161,6 +2161,7 @@ impl App {
                 let note = |i: usize| -> Result<u8, String> { args.get(i).and_then(|n| parse_note(n)).ok_or_else(|| "expected a note: C1 or 36".to_string()) };
                 let rest = |i: usize| -> Result<String, String> { (args.len() > i).then(|| args[i..].join(" ")).ok_or_else(|| "missing value".to_string()) };
                 let mut label = "Edit Kit";
+                let mut missing: Vec<PathBuf> = Vec::new();
                 match args.get(2).map(String::as_str) {
                     None | Some("list") => {
                         let mut out = String::new();
@@ -2206,6 +2207,13 @@ impl App {
                                 let mut synth = crate::model::Device::create(device, crate::model::Uid(0)).ok_or("no such device")?;
                                 preset.apply(&mut synth);
                                 p.set_params(p.source, &synth.params);
+                                // A kick's click is the pad's sample.
+                                if p.source == Source::Kick
+                                    && let Some(slot) = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).and_then(|d| d.samples.get_mut(pad))
+                                {
+                                    *slot = preset.first_sample();
+                                }
+                                missing = preset.missing_samples();
                                 label = "Load Pad Sound";
                             }
                             Some("sample") => {
@@ -2298,7 +2306,8 @@ impl App {
                 let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
                 device.kit = Some(kit);
                 self.session.action_label = Some(label.into());
-                ok("")
+                let missing: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+                ok(if missing.is_empty() { String::new() } else { format!("samples not found: {}", missing.join(", ")) })
             }
             "preset" => {
                 let (t, d) = self.device(args, 1)?;
@@ -2321,7 +2330,15 @@ impl App {
                         let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
                         let unknown = preset.apply(device);
                         self.session.action_label = Some(format!("Load Preset {}", preset.name));
-                        return Ok(ok(if unknown.is_empty() { String::new() } else { format!("not on this device: {}", unknown.join(", ")) }));
+                        let mut notes = Vec::new();
+                        if !unknown.is_empty() {
+                            notes.push(format!("not on this device: {}", unknown.join(", ")));
+                        }
+                        let missing: Vec<String> = preset.missing_samples().iter().map(|p| p.display().to_string()).collect();
+                        if !missing.is_empty() {
+                            notes.push(format!("samples not found: {}", missing.join(", ")));
+                        }
+                        return Ok(ok(notes.join("\n")));
                     }
                     Some("save") => {
                         let path = crate::presets::save(d, &preset_name()?)?;

@@ -244,7 +244,14 @@ fn pad_panel(form: &mut Form<'_>, track: &mut Track, device: Uid, kit: &mut Kit,
                             preset.apply(&mut synth);
                             let source = kit.pads[pad].source;
                             kit.pads[pad].set_params(source, &synth.params);
+                            // A kick's click is the pad's sample.
+                            if source == Source::Kick
+                                && let Some(slot) = track.devices.iter_mut().find(|d| d.id == device).and_then(|d| d.samples.get_mut(pad))
+                            {
+                                *slot = preset.first_sample();
+                            }
                             session.action_label = Some("Load Pad Sound".into());
+                            missing_status(session, &preset);
                         }
                         ui.close();
                     }
@@ -437,5 +444,14 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
     if kit != before {
         let label = session.action_label.clone().unwrap_or_else(|| "Edit Kit".into());
         store(track, device, session, kit, &label);
+    }
+}
+
+/// Says which samples a preset just loaded names that aren't there.
+pub fn missing_status(session: &mut Session, preset: &crate::presets::Preset) {
+    let missing = preset.missing_samples();
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+        session.status = Some((format!("{}: samples not found: {}", preset.name, names.join(", ")), std::time::Instant::now()));
     }
 }

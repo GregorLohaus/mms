@@ -121,7 +121,8 @@ fn lines(axis: &TimeAxis, rect: Rect, bars: &Bars, min_px: f32, grid: Option<f64
 }
 
 /// The bar, beat and grid lines behind a lane: on the snap grid when there is one, so its size shows.
-pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, snap: crate::session::Snap) {
+/// The grid under a timeline. With `swing`, the steps it moves show where they are heard, tinted.
+pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, snap: crate::session::Snap, swing: Option<&crate::model::Swing>) {
     let grid = match snap {
         crate::session::Snap::Grid(g) => Some(g),
         crate::session::Snap::Off => None,
@@ -132,7 +133,12 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
         Some(_) => theme::grid_sub().lerp_to_gamma(theme::grid_beat(), 0.5),
         None => theme::grid_sub(),
     };
+    let swung = swing.filter(|s| !s.straight());
     for (beat, level, _) in lines(axis, rect, bars, 4.0, grid) {
+        // A step the swing moves is drawn where it is heard, below.
+        if swung.is_some_and(|s| (s.heard(beat) - beat).abs() > 1e-9) {
+            continue;
+        }
         let x = axis.x(beat).round() + 0.5;
         let color = match level {
             0 => theme::grid_bar(),
@@ -140,6 +146,14 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
             _ => sub,
         };
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
+    }
+    if let Some(swing) = swung {
+        let (a, b) = axis.visible(rect);
+        let color = theme::accent().gamma_multiply(0.3);
+        for (_, heard) in swing.off_steps(a, b, 12.0 / axis.px_per_beat as f64) {
+            let x = axis.x(heard).round() + 0.5;
+            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
+        }
     }
 }
 

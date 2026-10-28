@@ -545,13 +545,9 @@ impl PianoRoll {
             let base = if selected { light(color) } else { color };
             let fill = base.gamma_multiply(0.45 + 0.55 * note.velocity);
             let fill = Color32::from_rgb(fill.r(), fill.g(), fill.b());
-            painter.rect_filled(r, 0.0, fill);
-            painter.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(1.0_f32, if selected { theme::select() } else { Color32::from_black_alpha(140) }),
-                StrokeKind::Inside,
-            );
+            // One colour, lighter when selected; a line's gap at its end parts it from a note it meets.
+            let body = Rect::from_min_max(r.min, pos2((r.right() - 1.0).max(r.left() + 2.0), r.bottom()));
+            painter.rect_filled(body, 0.0, fill);
             if r.width() > 28.0 && self.note_h >= 10.0 {
                 painter.with_clip_rect(r.intersect(grid)).text(
                     pos2(r.left() + 3.0, r.center().y),
@@ -948,7 +944,7 @@ impl PianoRoll {
             if note.curve(kind).is_empty() {
                 let shown = self.selected.contains(&i) || hover.is_some_and(|p| r.contains(p));
                 if let Some(h) = self.curve_handle(grid, note, kind).filter(|_| shown) {
-                    painter.circle(h, HANDLE_R, color.gamma_multiply(0.35), Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+                    painter.circle_filled(h, HANDLE_R, color.gamma_multiply(0.35));
                 }
                 continue;
             }
@@ -956,7 +952,7 @@ impl PianoRoll {
             painter.add(egui::Shape::line(line.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(120))));
             painter.add(egui::Shape::line(line, Stroke::new(1.5_f32, color)));
             for p in note.curve(kind) {
-                painter.circle(self.curve_pos(grid, note, kind, p.beat as f32, p.value), 2.5, color, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+                painter.circle_filled(self.curve_pos(grid, note, kind, p.beat as f32, p.value), 2.5, color);
             }
         }
 
@@ -1002,7 +998,7 @@ impl PianoRoll {
         if note.curve(kind).is_empty()
             && let Some(h) = self.curve_handle(grid, note, kind)
         {
-            ui.painter_at(grid).circle(h, HANDLE_R + 1.0, color, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+            ui.painter_at(grid).circle_filled(h, HANDLE_R + 1.0, color);
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         if cleared {

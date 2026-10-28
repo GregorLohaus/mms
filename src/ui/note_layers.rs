@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
 use super::theme;
@@ -307,10 +307,8 @@ pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_ro
         if !r.intersects(grid) {
             continue;
         }
-        if result.moved {
-            painter.rect_filled(r, 0.0, color.gamma_multiply(0.45));
-        }
-        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, *color), StrokeKind::Inside);
+        // Faintly where they play; those a layer moves stronger.
+        painter.rect_filled(r, 0.0, color.gamma_multiply(if result.moved { 0.45 } else { 0.2 }));
         let kinds = [ExpressionKind::Pitch].into_iter().chain(expression.filter(|k| *k != ExpressionKind::Pitch));
         for kind in kinds {
             if !note.curve(kind).is_empty() && (kind != ExpressionKind::Pitch || result.moved) {

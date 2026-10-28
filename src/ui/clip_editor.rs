@@ -967,7 +967,7 @@ impl ClipEditor {
         let bars = project.bars();
         let painter = ui.painter_at(grid);
         self.roll.paint_rows(&painter, grid, &meters, 0.0);
-        axis::draw_grid(&painter, grid, &self.roll.axis, &bars, session.snap);
+        axis::draw_grid(&painter, grid, &self.roll.axis, &bars, session.snap, None);
         shade_outside(&painter, grid, &self.roll.axis, covered, Color32::from_black_alpha(90));
         if !single {
             for s in &sources {
@@ -979,7 +979,7 @@ impl ClipEditor {
         for (color, n) in &others {
             let r = self.roll.note_rect(grid, n);
             if r.intersects(grid) {
-                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+                painter.rect_filled(r, 0.0, color.gamma_multiply(0.18));
             }
         }
         for (color, n) in &ghosts {

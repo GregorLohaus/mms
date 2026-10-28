@@ -903,7 +903,7 @@ impl AudioEditor {
         painter.rect_filled(canvas, 0.0, theme::bg());
         if !collapsed {
             painter.rect_filled(Rect::from_min_max(header.min, handles.max), 0.0, theme::panel_dark());
-            axis::draw_grid(&painter, wave, axis, &bars, session.snap);
+            axis::draw_grid(&painter, wave, axis, &bars, session.snap, None);
             let covered = items
                 .iter()
                 .filter_map(|it| match single {
@@ -1005,8 +1005,14 @@ impl AudioEditor {
                     && wave_rect.height() > 6.0
                 {
                     let rate = b.rate as f64;
-                    let pos_at = |x: f32| m.heard_at(local.beat(x), spb).map_or(f64::NAN, |s| s * rate);
-                    super::preview::paint_samples(&inside, wave_rect.shrink2(vec2(0.0, 3.0)), b, &pos_at, ink);
+                    // As it sounds: through its slices' fades and crossfades and, inside the clip,
+                    // its own fades.
+                    let at = |x: f32| {
+                        let beat = axis.beat(x);
+                        let gain = if beat >= clip.start && beat <= clip.end() { clip.fade_gain(beat) } else { 1.0 };
+                        m.sounding_at(local.beat(x), spb).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
+                    };
+                    super::preview::paint_mix(&inside, wave_rect.shrink2(vec2(0.0, 3.0)), b, &at, ink);
                 } else if single && buffer.is_none() {
                     let error = path.as_deref().and_then(|p| media.audio_error(p));
                     let text = if !has_audio {

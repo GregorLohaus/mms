@@ -93,7 +93,7 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars:
     };
     let painter = ui.painter_at(whole);
     painter.rect_filled(rect, 0.0, theme::lane());
-    super::axis::draw_grid(&painter, rect, &axis, bars, snap);
+    super::axis::draw_grid(&painter, rect, &axis, bars, snap, None);
     // Above the rising line is input not heard yet.
     let ahead = vec![at(0.0, 0.5), at(0.0, 1.0), at(length, 1.0)];
     painter.add(Shape::convex_polygon(ahead, Color32::from_black_alpha(70), Stroke::NONE));

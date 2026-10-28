@@ -330,8 +330,13 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
             ClipContent::Audio(media) => match wave {
                 Some(w) => {
                     let rate = w.buffer.rate as f64;
-                    let pos_at = |x: f32| media.heard_at(clip.content_at(axis.beat(x) - clip.start), w.seconds_per_beat).map_or(f64::NAN, |s| s * rate);
-                    super::preview::paint_samples(&painter, content, w.buffer, &pos_at, ink);
+                    // As it sounds: through its slices' fades and crossfades and its own fades.
+                    let at = |x: f32| {
+                        let beat = axis.beat(x);
+                        let gain = clip.fade_gain(beat);
+                        media.sounding_at(clip.content_at(beat - clip.start), w.seconds_per_beat).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
+                    };
+                    super::preview::paint_mix(&painter, content, w.buffer, &at, ink);
                     timing_label(&painter, content, media, ink);
                 }
                 None => {
@@ -404,7 +409,12 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                 continue;
             }
             painter.line_segment([pos2(x, head.bottom()), pos2(x, rect.bottom() - 1.0)], Stroke::new(1.0_f32, Color32::from_black_alpha(110)));
-            painter.add(egui::Shape::convex_polygon(vec![pos2(x - 3.5, head.top()), pos2(x + 3.5, head.top()), pos2(x, head.top() + 4.0)], mark.gamma_multiply(0.7), Stroke::NONE));
+            // Each pass begins under a small rounded notch hanging from the header's top.
+            let notch: Vec<Pos2> = (0..=8).map(|i| {
+                let a = i as f32 / 8.0 * std::f32::consts::PI;
+                pos2(x + 2.5 * a.cos(), head.top() + 2.5 * a.sin())
+            }).collect();
+            painter.add(egui::Shape::convex_polygon(notch, mark.gamma_multiply(0.7), Stroke::NONE));
         }
         if head.width() > 40.0 {
             let c = pos2(head.right() - 8.0, head.center().y);
@@ -683,7 +693,7 @@ impl Arranger {
                 painter.rect_filled(*r, 0.0, fill);
             }
         }
-        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.snap);
+        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.snap, Some(&project.swing()));
         for row in rows {
             let Row::Track { index, rect: r } = *row else { continue };
             if !project.tracks[index].group || !r.intersects(rect) {

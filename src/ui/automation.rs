@@ -326,7 +326,7 @@ pub fn edit_points(
 
     if let Some(bars) = lane.bars {
         painter.rect_filled(rect, 0.0, theme::lane());
-        super::axis::draw_grid(&painter, rect, axis, bars, snap);
+        super::axis::draw_grid(&painter, rect, axis, bars, snap, None);
         let mid = area.y(param.default);
         painter.line_segment([pos2(rect.left(), mid), pos2(rect.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
     }
@@ -398,8 +398,7 @@ pub fn edit_points(
                     let hot = hot_handle == Some((index, which));
                     painter.line_segment([anchor, at], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.6)));
                     let size = if hot { 4.5 } else { 3.0 };
-                    painter.rect_filled(Rect::from_center_size(at, egui::vec2(size, size) * 2.0), 1.0, if hot { theme::text() } else { theme::lane() });
-                    painter.rect_stroke(Rect::from_center_size(at, egui::vec2(size, size) * 2.0), 1.0, Stroke::new(1.0_f32, line_color), egui::StrokeKind::Inside);
+                    painter.rect_filled(Rect::from_center_size(at, egui::vec2(size, size) * 2.0), 1.0, if hot { theme::text() } else { line_color });
                 }
             }
         }
@@ -421,7 +420,6 @@ pub fn edit_points(
                 );
             } else {
                 painter.circle_filled(pos, 3.5, line_color);
-                painter.circle_stroke(pos, 3.5, Stroke::new(1.0_f32, theme::lane()));
             }
         }
         if hovered.is_some() && !response.dragged() {

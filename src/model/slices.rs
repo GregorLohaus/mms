@@ -311,6 +311,33 @@ impl Slices {
         out
     }
 
+    /// What sounds at `c` of the content: each slice playing there (two where slices crossfade), as
+    /// the moment of the original it plays and its gain from its fades and crossfades, as the audio
+    /// plays them (see `stretches`).
+    pub fn sounding(&self, c: f64) -> Vec<(f64, f32)> {
+        if self.list.is_empty() {
+            return vec![(c, 1.0)];
+        }
+        let mut out = Vec::new();
+        for s in &self.list {
+            let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
+            let (from, to) = (s.start - x_in / 2.0, s.end() + x_out / 2.0);
+            if c < from - 1e-9 || c >= to - 1e-9 {
+                continue;
+            }
+            let (fade_in, fade_out) = (if x_in > 0.0 { x_in } else { s.fade_in }, if x_out > 0.0 { x_out } else { s.fade_out });
+            let mut gain = 1.0;
+            if fade_in > 1e-9 {
+                gain *= super::fade_curve(((c - from) / fade_in).clamp(0.0, 1.0));
+            }
+            if fade_out > 1e-9 {
+                gain *= super::fade_curve(((to - c) / fade_out).clamp(0.0, 1.0));
+            }
+            out.push((s.play(c), gain as f32));
+        }
+        out
+    }
+
     /// Where in the content `p` of the original plays: in every slice playing it, with the slice;
     /// where it is when there are no slices.
     pub fn heard_at(&self, p: f64) -> Vec<(f64, Option<u32>)> {

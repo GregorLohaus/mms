@@ -464,6 +464,16 @@ fn loudness(energy: f32) -> f32 {
 
 /// Draws `buffer` across `rect`, `pos_at` giving the sample each x plays (NaN where nothing does).
 pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
+    paint_mix(painter, rect, buffer, &|x| {
+        let p = pos_at(x);
+        if p.is_finite() { vec![(p, 1.0)] } else { Vec::new() }
+    }, color);
+}
+
+/// Draws `buffer` across `rect` as it sounds: `at` gives, for each x, every stretch of it sounding
+/// there (two where slices crossfade), as the sample it plays and its gain, so fades and crossfades
+/// show in the wave as they are heard.
+pub fn paint_mix(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, at: &dyn Fn(f32) -> Vec<(f64, f32)>, color: Color32) {
     let visible = painter.clip_rect().intersect(rect);
     if visible.width() <= 0.0 {
         return;
@@ -472,23 +482,40 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     let half = rect.height() * 0.48;
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
     let px = 1.0 / painter.ctx().pixels_per_point();
-    let step = |x: f32| (pos_at(x + px) - pos_at(x)).abs();
-    // A gap (`pos_at` gives NaN there) says nothing about how much a pixel holds.
+    let first = |x: f32| at(x).first().map_or(f64::NAN, |v| v.0);
+    let step = |x: f32| (first(x + px) - first(x)).abs();
+    // A gap (nothing sounding there) says nothing about how much a pixel holds.
     let span = [visible.left(), visible.center().x, visible.right() - px].into_iter().map(step).filter(|s| s.is_finite()).fold(f64::INFINITY, f64::min);
     if span >= 1.0 {
-        // At least a sample per pixel: min/max bands, drawn by the GPU.
+        // At least a sample per pixel: min/max bands, drawn by the GPU, each stretch sounding there
+        // added in at its gain.
         let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
         let tint = match theme::wave_colors() {
             theme::WaveColors::Track => super::waveform::Tint::Flat(color),
             theme::WaveColors::Spectrum => super::waveform::Tint::Spectrum,
             theme::WaveColors::Loudness => super::waveform::Tint::Loudness,
         };
+        let gap = [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0];
         let columns = (0..super::waveform::columns_for(painter, band))
             .map(|k| {
                 let x = band.left() + k as f32 * px;
-                let (a, b) = (pos_at(x).min(pos_at(x + px)), pos_at(x).max(pos_at(x + px)));
-                let Some([lo, hi]) = buffer.range(a, b) else { return [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0] };
-                let [low, mid, high] = buffer.bands(a, b).unwrap_or_default();
+                let (now, next) = (at(x), at(x + px));
+                let (mut lo, mut hi, mut bands, mut any) = (0.0f32, 0.0f32, [0.0f32; 3], false);
+                for (i, &(p, gain)) in now.iter().enumerate() {
+                    let q = next.get(i).map_or(p, |v| v.0);
+                    let (a, b) = (p.min(q), p.max(q));
+                    let Some([l, h]) = buffer.range(a, b) else { continue };
+                    any = true;
+                    lo += l * gain;
+                    hi += h * gain;
+                    let [bl, bm, bh] = buffer.bands(a, b).unwrap_or_default();
+                    let energy = gain * gain;
+                    bands = [bands[0] + bl * energy, bands[1] + bm * energy, bands[2] + bh * energy];
+                }
+                if !any {
+                    return gap;
+                }
+                let [low, mid, high] = bands;
                 let (wa, wb) = match tint {
                     super::waveform::Tint::Spectrum => spectrum_weights(low, mid, high),
                     super::waveform::Tint::Loudness => (loudness(low + mid + high), 0.0),
@@ -500,28 +527,54 @@ pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
         super::waveform::paint_tinted(painter, band, columns, tint);
         return;
     }
-    let (x0, x1) = (visible.left().floor() as i32, visible.right().ceil() as i32);
-    let mut points = Vec::new();
-    for x in x0 - 1..=x1 {
-        let a = pos_at(x as f32);
-        let b = pos_at(x as f32 + 1.0);
-        if !(a.is_finite() && b.is_finite()) || (b - a).abs() > 64.0 || (b - a).abs() < 1e-12 {
-            continue;
+    // Zoomed in past a sample a pixel: the line through what sounds, a stretch at a time added in.
+    let value = |p: f64| {
+        let i = p.floor();
+        if i < 0.0 || i as usize + 1 >= buffer.len() {
+            return None;
         }
-        let ks: Box<dyn Iterator<Item = i64>> = if b > a { Box::new(a.ceil() as i64..b.ceil() as i64) } else { Box::new((b.floor() as i64 + 1..=a.floor() as i64).rev()) };
-        for k in ks {
-            if k >= 0 && (k as usize) < buffer.len() {
-                let px = x as f32 + ((k as f64 - a) / (b - a)) as f32;
-                points.push(pos2(px, y(buffer.sample(k as usize))));
+        let (a, b) = (buffer.sample(i as usize), buffer.sample(i as usize + 1));
+        Some(a + (b - a) * (p - i) as f32)
+    };
+    let mix = |x: f32| -> Option<f32> {
+        let voices = at(x);
+        let mut sum = None;
+        for (p, gain) in voices {
+            if let Some(v) = value(p) {
+                sum = Some(sum.unwrap_or(0.0) + v * gain);
             }
         }
+        sum
+    };
+    let mut lines: Vec<Vec<Pos2>> = vec![Vec::new()];
+    let mut x = visible.left() - px;
+    while x <= visible.right() + px {
+        match mix(x) {
+            Some(v) => lines.last_mut().unwrap().push(pos2(x, y(v))),
+            None if !lines.last().unwrap().is_empty() => lines.push(Vec::new()),
+            None => {}
+        }
+        x += px * 0.5;
     }
-    if points.len() > 1 {
-        painter.add(Shape::line(points.clone(), Stroke::new(1.2_f32, color)));
+    for line in lines.into_iter().filter(|l| l.len() > 1) {
+        painter.add(Shape::line(line, Stroke::new(1.2_f32, color)));
     }
+    // Close enough to see them, the samples themselves, where one stretch sounds.
     if span / (px as f64) < 1.0 / 6.0 {
-        for p in points {
-            painter.circle_filled(p, 2.0, color);
+        let (x0, x1) = (visible.left().floor() as i32, visible.right().ceil() as i32);
+        for x in x0 - 1..=x1 {
+            let (now, next) = (at(x as f32), at(x as f32 + 1.0));
+            let (Some(&(a, gain)), Some(&(b, _))) = (now.first(), next.first()) else { continue };
+            if now.len() != 1 || (b - a).abs() > 64.0 || (b - a).abs() < 1e-12 {
+                continue;
+            }
+            let ks: Box<dyn Iterator<Item = i64>> = if b > a { Box::new(a.ceil() as i64..b.ceil() as i64) } else { Box::new((b.floor() as i64 + 1..=a.floor() as i64).rev()) };
+            for k in ks {
+                if k >= 0 && (k as usize) < buffer.len() {
+                    let px = x as f32 + ((k as f64 - a) / (b - a)) as f32;
+                    painter.circle_filled(pos2(px, y(buffer.sample(k as usize) * gain)), 2.0, color);
+                }
+            }
         }
     }
     painter.line_segment([pos2(visible.left(), mid), pos2(visible.right(), mid)], Stroke::new(1.0_f32, color.gamma_multiply(0.25)));

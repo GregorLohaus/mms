@@ -975,6 +975,12 @@ impl MediaRef {
         self.slices.play(c).map(|p| self.source_at(p, seconds_per_beat))
     }
 
+    /// What sounds at `c` of the content: each slice playing there, as the second of the file and
+    /// its gain from its fades and crossfades.
+    pub fn sounding_at(&self, c: f64, seconds_per_beat: f64) -> Vec<(f64, f32)> {
+        self.slices.sounding(c).into_iter().map(|(p, g)| (self.source_at(p, seconds_per_beat), g)).collect()
+    }
+
     pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {
         self.source_at(self.slices.play(c).unwrap_or(c), seconds_per_beat)
     }

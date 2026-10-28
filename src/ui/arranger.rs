@@ -262,7 +262,11 @@ pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &cra
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>, opacity: f32) {
+/// A clip in the arranger: its notes or wave where they are heard, through the song's `swing` when
+/// the clip is on the grid.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, swing: &crate::model::Swing, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>, opacity: f32) {
+    let swing = if clip.on_grid() { swing } else { &crate::model::Swing::default() };
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     let body = theme::clip_body(color, selected, clip.muted, opacity);
     painter.rect_filled(rect, 0.0, body);
@@ -319,8 +323,8 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         if e <= 0.0 || s >= span_beats {
                             continue;
                         }
-                        let x0 = axis.x(piece.start + s.max(0.0));
-                        let x1 = axis.x(piece.start + e).max(x0 + 1.0);
+                        let x0 = axis.x(swing.heard(piece.start + s.max(0.0)));
+                        let x1 = axis.x(swing.heard(piece.start + e)).max(x0 + 1.0);
                         let frac = (note.pitch - lo) as f32 / span;
                         let y = content.bottom() - frac * content.height() - note_h;
                         painter.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, note_h)), 0.0, ink);
@@ -332,7 +336,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     let rate = w.buffer.rate as f64;
                     // As it sounds: through its slices' fades and crossfades and its own fades.
                     let at = |x: f32| {
-                        let beat = axis.beat(x);
+                        let beat = swing.written(axis.beat(x));
                         let gain = clip.fade_gain(beat);
                         media.sounding_at(clip.content_at(beat - clip.start), w.seconds_per_beat).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
                     };
@@ -694,7 +698,8 @@ impl Arranger {
                 painter.rect_filled(*r, 0.0, fill);
             }
         }
-        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.grid.snap(self.axis.px_per_beat), Some(&project.swing()));
+        let swing = project.swing();
+        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.grid.snap(self.axis.px_per_beat), Some(&swing));
         for row in rows {
             let Row::Track { index, rect: r } = *row else { continue };
             if !project.tracks[index].group || !r.intersects(rect) {
@@ -1099,7 +1104,7 @@ impl Arranger {
                                 buffer,
                                 seconds_per_beat: 60.0 / project.tempo,
                             });
-                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave, opacity);
+                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, &swing, session.selection.clips.contains(&clip.id), film, wave, opacity);
                             if session.transport.recording_clip == Some(clip.id) {
                                 painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::arm()), StrokeKind::Inside);
                             }

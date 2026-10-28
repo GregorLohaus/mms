@@ -93,29 +93,6 @@ impl Swing {
     pub fn written(&self, beat: f64) -> f64 {
         self.at(beat).written(beat)
     }
-
-    /// The steps the swing moves, from `a` to `b` as written: the second of each pair of its
-    /// steps in a swung section, as written and as heard, none closer together than `min` beats.
-    pub fn off_steps(&self, a: f64, b: f64, min: f64) -> Vec<(f64, f64)> {
-        let mut out = Vec::new();
-        for (i, g) in self.0.iter().enumerate() {
-            if g.straight() || 2.0 * g.unit < min {
-                continue;
-            }
-            let end = self.0.get(i + 1).map_or(b, |n| n.origin.min(b));
-            let from = a.max(g.origin);
-            let mut k = ((from - g.origin - g.unit) / (2.0 * g.unit)).ceil().max(0.0);
-            loop {
-                let beat = g.origin + g.unit + k * 2.0 * g.unit;
-                if beat >= end {
-                    break;
-                }
-                out.push((beat, g.heard(beat)));
-                k += 1.0;
-            }
-        }
-        out
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -237,16 +214,6 @@ mod tests {
         let bars = Bars::new(&[section(0.0, 4), section(6.0, 3)]);
         let lines: Vec<(i64, f64)> = bars.bar_lines(0.0, 9.0);
         assert_eq!(lines, vec![(0, 0.0), (1, 4.0), (2, 6.0), (3, 9.0)]);
-    }
-
-    #[test]
-    fn the_steps_swing_moves_are_the_second_of_each_pair_in_swung_sections() {
-        let swing = Swing::new(&[Section { swing: 0.6, swing_unit: 0.5, ..section(0.0, 4) }, section(4.0, 4)]);
-        let steps = swing.off_steps(0.0, 8.0, 0.1);
-        assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), vec![0.5, 1.5, 2.5, 3.5], "only in the swung section");
-        assert!(steps.iter().all(|(w, h)| *h > *w), "heard late");
-        assert!(swing.off_steps(0.0, 8.0, 2.0).is_empty(), "too close together to show");
-        assert_eq!(swing.off_steps(1.0, 2.2, 0.1).iter().map(|s| s.0).collect::<Vec<_>>(), vec![1.5]);
     }
 
     #[test]

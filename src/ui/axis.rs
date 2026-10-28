@@ -135,25 +135,17 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
     };
     let swung = swing.filter(|s| !s.straight());
     for (beat, level, _) in lines(axis, rect, bars, 4.0, grid) {
-        // A step the swing moves is drawn where it is heard, below.
-        if swung.is_some_and(|s| (s.heard(beat) - beat).abs() > 1e-9) {
-            continue;
-        }
-        let x = axis.x(beat).round() + 0.5;
+        // A line the swing moves is drawn where it is heard, tinted; the swing adds none, so the
+        // grid's size still shows.
+        let heard = swung.map_or(beat, |s| s.heard(beat));
         let color = match level {
+            _ if (heard - beat).abs() > 1e-9 => theme::accent().gamma_multiply(0.3),
             0 => theme::grid_bar(),
             1 => theme::grid_beat(),
             _ => sub,
         };
+        let x = axis.x(heard).round() + 0.5;
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
-    }
-    if let Some(swing) = swung {
-        let (a, b) = axis.visible(rect);
-        let color = theme::accent().gamma_multiply(0.3);
-        for (_, heard) in swing.off_steps(a, b, 12.0 / axis.px_per_beat as f64) {
-            let x = axis.x(heard).round() + 0.5;
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
-        }
     }
 }
 

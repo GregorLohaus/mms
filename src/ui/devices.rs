@@ -906,7 +906,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let rect = if track.devices[index].modulators.is_empty() {
                                 rect
                             } else {
-                                let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top() + 3.0), rect.max - vec2(1.0, 1.0));
+                                // On the card's own lines, as its rows are.
+                                let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
                                 super::modulators::column(ui, column, track, index, session, &meter, beats_per_bar);
                                 Rect::from_min_max(rect.min, pos2(column.left(), rect.bottom()))
                             };

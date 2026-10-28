@@ -13,8 +13,6 @@ use crate::session::{Session, Snap};
 /// The column's width, beside the card's own.
 pub const COLUMN_W: f32 = 232.0;
 const EDIT_H: f32 = 60.0;
-/// Room at either end of a cycle, so its first and last points can be taken hold of.
-const INSET: f32 = 6.0;
 
 /// Each modulator's colour, by its place on its device.
 pub fn color(index: usize) -> Color32 {
@@ -216,14 +214,16 @@ pub fn add(track: &mut Track, index: usize, session: &mut Session, beats_per_bar
 /// One cycle of a modulator, edited as automation is, with where the song is in it.
 fn cycle_editor(ui: &mut Ui, rect: Rect, modulator: &mut Modulator, (device, m): (Uid, usize), session: &mut Session, bars: &Bars) -> bool {
     let length = modulator.length;
-    let mut axis = TimeAxis::new(((rect.width() - INSET * 2.0) / length as f32).max(1e-3));
-    axis.left = rect.left() + INSET;
+    // Edge to edge: the cycle's start and end are the cell's own lines.
+    let mut axis = TimeAxis::new((rect.width() / length as f32).max(1e-3));
+    axis.left = rect.left();
     // A grid finer than the cycle, so a short one still takes a shape.
     let snap = match session.grid.snap(axis.px_per_beat) {
         Snap::Off => Snap::Off,
         Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
     };
-    let shape = Param::new("Modulation", 0.0, 100.0, 0.0, "%");
+    // Its middle line halfway up.
+    let shape = Param::new("Modulation", 0.0, 100.0, 50.0, "%");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let id = ui.id().with(("modulator", device, m));

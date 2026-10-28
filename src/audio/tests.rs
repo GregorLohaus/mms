@@ -1275,7 +1275,8 @@ fn a_band_split_sends_each_band_through_its_own_chain() {
 }
 
 /// A track playing `pitch` on every beat through `instrument` (with `edits`, in its units) and an
-/// Audio Layer: a Reverb on one layer, an EQ and a Delay on the other.
+/// Audio Layer, its layers turned down and panned apart: a Reverb on one layer, an EQ and a Delay on
+/// the other.
 fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitch: u8) -> Uid {
     use crate::model::{Branch, ClipContent, ClipKind, Note};
     let t = project.add_track(instrument);
@@ -1291,10 +1292,14 @@ fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitc
     for (i, v) in edits {
         device.params[*i].value = device.params[*i].normalize(*v);
     }
+    let mut layers = Device::create("Audio Layer", layer).unwrap();
+    for (i, v) in [(crate::model::layer::level(0), -11.4), (crate::model::layer::pan(0), -36.1), (crate::model::layer::level(1), -11.4), (crate::model::layer::pan(1), 38.9)] {
+        layers.params[i].value = layers.params[i].normalize(v);
+    }
     let track = project.track_mut(t).unwrap();
     track.clips.push(beat);
     track.devices.push(device);
-    track.devices.push(Device::create("Audio Layer", layer).unwrap());
+    track.devices.push(layers);
     track.insert_in_chain(Device::create("Reverb", reverb).unwrap(), Some(Branch { source: layer, output: 0 }), 0);
     track.insert_in_chain(Device::create("EQ", eq).unwrap(), Some(Branch { source: layer, output: 1 }), 0);
     track.insert_in_chain(Device::create("Delay", delay).unwrap(), Some(Branch { source: layer, output: 1 }), 1);
@@ -1304,9 +1309,11 @@ fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitc
 #[test]
 fn a_duplicated_track_inverted_cancels_the_original() {
     use crate::model::{drum, kick, poly};
-    let cases: [(&str, Vec<(usize, f32)>, u8); 3] = [
+    let cases: [(&str, Vec<(usize, f32)>, u8); 4] = [
         // A noise click, crushed.
         ("Kick Synth", vec![(kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 80.0), (kick::CRUSH, 40.0)], 36),
+        // A silent zap click, folded and crushed.
+        ("Kick Synth", vec![(kick::CLICK_TYPE, 3.0), (kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 24.0), (kick::DRIVE_MODE, 2.0), (kick::DRIVE, 30.0), (kick::CRUSH, 45.0)], 36),
         ("Drum Synth", vec![(drum::NOISE_LEVEL, 80.0), (drum::WIDTH, 60.0)], 38),
         // Unison phases and the chorus.
         ("Polysynth", vec![(poly::osc(0, poly::UNISON), 4.0), (poly::CHORUS, 60.0)], 60),

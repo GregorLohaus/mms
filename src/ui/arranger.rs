@@ -261,7 +261,6 @@ pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &cra
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// A clip in the arranger: its notes or wave where they are heard, through the song's `swing` when
 /// the clip is on the grid.
 #[allow(clippy::too_many_arguments)]

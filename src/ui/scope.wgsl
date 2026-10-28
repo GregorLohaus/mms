@@ -2,7 +2,7 @@
 // `layers` each layer's stretches, lowest and highest (x, y); the row after them the sum's. Each
 // stretch is a point at the middle of its column, joined to its neighbours by straight segments, so
 // a window with fewer samples than pixels still draws one smooth trace. A line is drawn along the
-// highest and the lowest, anti-aliased by its distance from the pixel with a soft glow around it,
+// highest and the lowest, anti-aliased by its distance from the pixel with a faint halo around it,
 // over a faint fill between them. Layers draw in their colours under the sum.
 
 struct Scope {
@@ -56,7 +56,7 @@ fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 // How much of a line `width` pixels wide covers a pixel `d` from its middle, and its glow.
 fn line(d: f32, width: f32) -> f32 {
-    return clamp(width * 0.5 + 0.5 - d, 0.0, 1.0) + 0.18 * exp(-d / (2.5 * scope.grid.z));
+    return clamp(width * 0.5 + 0.5 - d, 0.0, 1.0) + 0.05 * exp(-d / scope.grid.z);
 }
 
 // How much `row` covers pixel `p`: its fill between its highest and lowest, at `fill`, and the lines
@@ -86,7 +86,7 @@ fn trace(row: i32, p: vec2<f32>, fill: f32, width: f32) -> f32 {
     let lower = mix(lo[3].y, lo[4].y, t);
     var cover = fill * clamp(p.y - upper + 0.5, 0.0, 1.0) * clamp(lower - p.y + 0.5, 0.0, 1.0);
     // The lines, only near the neighbourhood's reach: past it the glow has died away.
-    let reach = 12.0 * scope.grid.z;
+    let reach = 6.0 * scope.grid.z;
     if p.y > top - reach && p.y < bottom + reach {
         var near_hi = 1e9;
         var near_lo = 1e9;

@@ -599,6 +599,8 @@ pub struct Session {
     pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
     /// How many probes each device has sent in total, so scopes can group them by a fixed count.
     pub probes_seen: HashMap<Uid, u64>,
+    /// When each device last sent a probe.
+    pub probes_heard: HashMap<Uid, std::time::Instant>,
     /// The recent input and output of the effects whose editors show a spectrum.
     pub taps: HashMap<Uid, crate::audio::Tap>,
     /// The sample rate the taps were recorded at.
@@ -644,6 +646,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether a device's live views (scopes, spectra) follow it now: while the song plays, or
+    /// while it is hearing anything, as when a key or an editor's Play sounds through it.
+    pub fn hearing(&self, device: Uid) -> bool {
+        let recent = |t: &std::time::Instant| t.elapsed().as_secs_f32() < 0.3;
+        self.transport.playing || self.probes_heard.get(&device).is_some_and(recent) || self.taps.get(&device).and_then(|t| t.heard.as_ref()).is_some_and(recent)
+    }
+
     /// Unfolds the parallel chain on `branch` in the device panel, folding the others on its
     /// device's outputs: one shows at a time.
     pub fn show_output(&mut self, branch: crate::model::Branch) {
@@ -681,6 +690,7 @@ impl Session {
         self.scope.clear();
         self.probes.clear();
         self.probes_seen.clear();
+        self.probes_heard.clear();
         self.taps.clear();
         self.plugin_disabled.clear();
         self.history_jump = None;
@@ -762,6 +772,7 @@ impl Default for Session {
             scope: std::collections::VecDeque::new(),
             probes: HashMap::new(),
             probes_seen: HashMap::new(),
+            probes_heard: HashMap::new(),
             taps: HashMap::new(),
             tap_rate: 48000.0,
             latency: HashMap::new(),

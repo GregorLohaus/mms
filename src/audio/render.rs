@@ -265,6 +265,11 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context) {
     }
 }
 
+/// Below this a block is silence, for whether a device is hearing anything.
+const SILENT: f32 = 1e-4;
+/// How long, in seconds, a device goes on reporting what it hears after the last sound.
+const HEARING: f32 = 0.5;
+
 /// What an effect needs of the renderer besides its slot: where its sound and probe are copied
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
@@ -284,16 +289,20 @@ impl Effects<'_> {
         let len = ctx.len;
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => {
-                let tapped = self.playing && self.taps.is_some() && self.shared.tapped(slot.id);
-                if tapped {
+                let watched = self.taps.is_some() && self.shared.tapped(slot.id);
+                if watched {
                     self.tap_input.l[..len].copy_from_slice(&block.l[..len]);
                     self.tap_input.r[..len].copy_from_slice(&block.r[..len]);
                 }
+                let heard = dsp::peak(block, len);
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle);
                 }
                 fx.process_keyed(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key));
-                if tapped && let Some(tx) = self.taps.as_mut() {
+                // While the song plays, or for a while after sound came in or out of it.
+                slot.hearing = if heard.max(dsp::peak(block, len)) > SILENT { (ctx.sample_rate * HEARING) as u32 } else { slot.hearing.saturating_sub(len as u32) };
+                let live = self.playing || slot.hearing > 0;
+                if watched && live && let Some(tx) = self.taps.as_mut() {
                     let mono = |b: &Block, i: usize| (b.l[i] + b.r[i]) * 0.5;
                     for i in 0..len {
                         if tx.push((slot.id, mono(self.tap_input, i), mono(block, i))).is_err() {
@@ -301,7 +310,7 @@ impl Effects<'_> {
                         }
                     }
                 }
-                if self.playing
+                if live
                     && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
                 {
                     let _ = tx.push((slot.id, p));

@@ -98,11 +98,11 @@ fn smoothed(ui: &Ui, id: egui::Id, fresh: Vec<f32>) -> Vec<f32> {
     kept
 }
 
-/// Paints the spectrum of `device`'s input (faint) and output into `rect` while the song plays. The
+/// Paints the spectrum of `device`'s input (faint) and output into `rect` while it hears anything. The
 /// output takes `colors` by band: the low one left of the first crossover (an x in `rect`), the
 /// mid one up to the second, the high one past it.
 pub fn paint(ui: &Ui, painter: &egui::Painter, rect: Rect, device: crate::model::Uid, session: &Session, colors: [Color32; 3], crossovers: [f32; 2]) {
-    let Some(tap) = session.taps.get(&device).filter(|_| session.transport.playing) else { return };
+    let Some(tap) = session.taps.get(&device).filter(|_| session.hearing(device)) else { return };
     let freqs: Vec<f32> = (0..=(rect.width() / STEP) as usize).map(|i| x_hz(rect, rect.left() + i as f32 * STEP)).collect();
     let id = ui.id().with(("spectrum", device));
     let height = |db: f32| ((db - FLOOR) / (CEILING - FLOOR)).clamp(0.0, 1.0);

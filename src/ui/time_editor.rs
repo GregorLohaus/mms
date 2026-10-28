@@ -46,7 +46,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             }
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), false, false));
+        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), false, false));
         form.area(|ui| map(ui, track, device, session, bars));
         let knobs = [(time::SMOOTH, "Smooth"), (time::MIX, "Mix")];
         form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));

@@ -59,6 +59,9 @@ pub struct DeviceSlot {
     pub outputs: Vec<Block>,
     /// Holds each of those outputs back to line up with the slowest of their chains.
     pub output_delays: Vec<DelayLine>,
+    /// Samples left in which the device still reports what it hears (probes, taps) with the song
+    /// stopped: sound in or out starts them again.
+    pub hearing: u32,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
     pub processor: Option<Processor>,
@@ -426,6 +429,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 branch: None,
                 outputs: Vec::new(),
                 output_delays: Vec::new(),
+                hearing: 0,
                 params,
                 processor,
             })

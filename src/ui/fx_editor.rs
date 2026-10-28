@@ -37,12 +37,12 @@ fn knobs(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, lis
 
 fn live_scope(ui: &mut Ui, device: Uid, session: &Session, width: f32, gain_line: bool) {
     let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-    super::duck_editor::scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(width, 120.0), false, gain_line);
+    super::duck_editor::scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(width, 120.0), false, gain_line);
 }
 
 /// The most recent probe while playing.
 fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
-    session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.transport.playing)
+    session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device))
 }
 
 /// A draggable handle: returns where the pointer is while it's being dragged.
@@ -461,7 +461,7 @@ fn reverb(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         let pulse = latest(session, device).map_or(0.0, |p| p.input.clamp(0.0, 1.0).sqrt());
-        if session.transport.playing {
+        if session.hearing(device) {
             ui.ctx().request_repaint();
         }
         room(&painter, Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * 0.6, rect.bottom())), size, decay, damping, pulse, color);

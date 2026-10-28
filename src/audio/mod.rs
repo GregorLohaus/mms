@@ -139,11 +139,13 @@ pub struct Probe {
 /// How many devices can have their sound copied out at once, for the spectrum views.
 pub const TAPS: usize = 4;
 
-/// A device's recent input and output, mixed to mono, while the song plays.
+/// A device's recent input and output, mixed to mono, while it hears anything.
 #[derive(Default)]
 pub struct Tap {
     pub input: std::collections::VecDeque<f32>,
     pub output: std::collections::VecDeque<f32>,
+    /// When it last got any.
+    pub heard: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -559,6 +561,7 @@ impl AudioEngine {
                 let tap = out.entry(id).or_default();
                 tap.input.push_back(input);
                 tap.output.push_back(output);
+                tap.heard = Some(std::time::Instant::now());
             }
         }
         for tap in out.values_mut() {
@@ -573,11 +576,15 @@ impl AudioEngine {
         self.running.as_ref().map(|r| r.sample_rate)
     }
 
-    pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, seen: &mut HashMap<Uid, u64>, keep: usize) {
+    /// Takes the probes the devices sent, counting them in `seen` and noting in `heard` when each
+    /// device last sent one.
+    pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, seen: &mut HashMap<Uid, u64>, heard: &mut HashMap<Uid, std::time::Instant>, keep: usize) {
         if let Some(running) = &mut self.running {
+            let now = std::time::Instant::now();
             while let Ok((id, p)) = running.probes.pop() {
                 out.entry(id).or_default().push_back(p);
                 *seen.entry(id).or_default() += 1;
+                heard.insert(id, now);
             }
         }
         for history in out.values_mut() {

@@ -927,7 +927,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             super::presets::menu(ui, track, id, session);
                                         });
                                     });
-                                    let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
+                                    let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
                                     duck_graph(&mut ui, track, id, accent, live, 48.0);
                                     if bars {
                                         param_list(&mut ui, track, index, accent, session);

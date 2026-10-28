@@ -332,10 +332,11 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
     assert!(seen.len() > 1000, "{}", seen.len());
     assert!(seen.iter().any(|p| p.gain < 0.2) && seen.iter().any(|p| p.key > 0.1));
     rig.commands.push(Command::Pause).ok();
-    rig.run(0.05);
+    // Stopped, it reports what it still hears for a moment, then falls quiet.
+    rig.run(0.7);
     while probes.pop().is_ok() {}
     rig.run(0.5);
-    assert!(probes.pop().is_err(), "no readings while stopped");
+    assert!(probes.pop().is_err(), "no readings once stopped and quiet");
     let s = |t: f32| (t * SR) as usize;
     let ducked = rms(&out[s(1.505)..s(1.53)]);
     let open = rms(&out[s(1.85)..s(1.98)]);
@@ -1219,4 +1220,33 @@ fn a_band_split_sends_each_band_through_its_own_chain() {
     let (kick, _) = first(false, 36);
     let (kick_now, _) = first(true, 36);
     assert!(kick_now > kick * 0.6, "the kick is low and plays at once: {kick_now} against {kick}");
+}
+
+#[test]
+fn a_device_reports_what_it_hears_with_the_song_stopped_and_then_falls_quiet() {
+    let (mut project, keys, _) = synth_project();
+    let comp = project.new_id();
+    let index = project.track_index(keys).unwrap();
+    project.tracks[index].devices.push(Device::create("Compressor", comp).unwrap());
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    let (probes_tx, mut probes) = rtrb::RingBuffer::new(4096);
+    live.rig.renderer.connect_probes(probes_tx);
+    let mut count = |probes: &mut rtrb::Consumer<(Uid, super::Probe)>| {
+        let mut n = 0;
+        while let Ok((id, _)) = probes.pop() {
+            assert_eq!(id, comp);
+            n += 1;
+        }
+        n
+    };
+    live.rig.run(0.3);
+    assert_eq!(count(&mut probes), 0, "silence, stopped: nothing to show");
+    live.note(60, 0.9);
+    live.rig.run(0.3);
+    assert!(count(&mut probes) > 10, "a note played live shows while stopped");
+    live.note(60, 0.0);
+    live.rig.run(3.0);
+    count(&mut probes);
+    live.rig.run(0.5);
+    assert_eq!(count(&mut probes), 0, "and once it has died away the device falls quiet");
 }

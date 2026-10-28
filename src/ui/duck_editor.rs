@@ -72,7 +72,7 @@ pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections:
         painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
     }
     let Some(history) = history.filter(|h| !h.is_empty()) else {
-        let hint = if sidechain { "Play the song to see the sidechain and the ducked result" } else { "Play the song to see what comes in and goes out" };
+        let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
         painter.text(plot.center(), Align2::CENTER_CENTER, hint, FontId::proportional(12.0), theme::text_dim());
         return;
     };
@@ -171,8 +171,8 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             legend(ui);
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), true, true));
-        let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
+        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), true, true));
+        let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
         form.area(|ui| duck_graph(ui, track, device, color, live, 92.0));
         let knobs = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold")];
         form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));

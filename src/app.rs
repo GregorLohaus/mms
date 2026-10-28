@@ -888,7 +888,12 @@ impl App {
         self.audio.decay_meters((-dt * 6.0).exp());
         self.session.meters.clone_from(&self.audio.meters);
         self.audio.take_scope(&mut self.session.scope, 2048);
-        self.audio.take_probes(&mut self.session.probes, &mut self.session.probes_seen, crate::audio::PROBE_HISTORY);
+        let probes = self.session.probes_seen.values().sum::<u64>();
+        self.audio.take_probes(&mut self.session.probes, &mut self.session.probes_seen, &mut self.session.probes_heard, crate::audio::PROBE_HISTORY);
+        // A device heard while the song is stopped keeps its views moving.
+        if self.session.probes_seen.values().sum::<u64>() != probes {
+            ctx.request_repaint();
+        }
         let spectral: Vec<crate::model::Uid> = self
             .session
             .synth_editors

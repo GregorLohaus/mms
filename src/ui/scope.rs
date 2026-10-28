@@ -3,7 +3,11 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use eframe::egui::{self, Align2, Color32, FontId, Rgba, Sense, Ui, vec2};
+use eframe::{egui_wgpu, wgpu};
 
 use super::theme;
 use super::widgets;
@@ -148,52 +152,167 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     });
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
-    // A line on every beat (or every 1/16 in a window shorter than one), stronger on the bars.
-    let step = if window >= 1.0 { 1.0 } else { 0.25 };
-    let lines = (window / step).round() as usize;
-    for k in 0..lines {
-        let x = rect.left() + k as f32 / lines as f32 * rect.width();
-        let bar = (k as f64 * step) % project.beats_per_bar as f64 == 0.0;
-        painter.vline(x.round() + 0.5, rect.y_range(), Stroke::new(1.0_f32, if bar { theme::grid_bar() } else { theme::grid_beat() }));
-    }
-    let (mid, half) = (rect.center().y, rect.height() / 2.0 - 4.0);
-    painter.hline(rect.x_range(), mid.round() + 0.5, Stroke::new(1.0_f32, theme::grid_beat()));
-    let zoom = ZOOMS[panel.zoom.min(ZOOMS.len() - 1)];
-    let y = |v: f32| mid - (v * zoom).clamp(-1.0, 1.0) * half;
-    let width = rect.width() / BUCKETS as f32;
-    let x = |b: usize| rect.left() + b as f32 * width;
-    let band = |line: &[[f32; 2]], color: Color32| {
-        for (b, [lo, hi]) in line.iter().enumerate() {
-            let (top, bottom) = (y(*hi), y(*lo));
-            painter.rect_filled(Rect::from_min_max(pos2(x(b), top), pos2(x(b) + width.max(1.0), bottom.max(top + 1.0))), 0.0, color);
+    // Drawn on the GPU (`scope.wgsl`): the layers' colours, then each layer's stretches and the sum's.
+    let layers: Vec<(&Vec<[f32; 2]>, Color32)> = match panel.show {
+        Show::Sum => Vec::new(),
+        show => {
+            let alpha = if show == Show::Both { 0.45 } else { 0.7 };
+            devices.iter().filter(|d| !panel.hidden.contains(&d.0)).filter_map(|(id, _, color)| panel.traces.lines.get(id).map(|line| (line, color.gamma_multiply(alpha)))).collect()
         }
     };
-    if matches!(panel.show, Show::Layers | Show::Both) {
-        let alpha = if panel.show == Show::Both { 0.45 } else { 0.7 };
-        for (id, _, color) in devices.iter().filter(|d| !panel.hidden.contains(&d.0)) {
-            if let Some(line) = panel.traces.lines.get(id) {
-                band(line, color.gamma_multiply(alpha));
-            }
-        }
-    }
-    if let Some(line) = panel.traces.lines.get(&SUM) {
-        match panel.show {
-            Show::Sum => band(line, theme::text().gamma_multiply(0.8)),
-            // Over the layers, the sum's edges.
-            Show::Both => {
-                for edge in [0, 1] {
-                    let points: Vec<egui::Pos2> = line.iter().enumerate().map(|(b, v)| pos2(x(b) + width / 2.0, y(v[edge]))).collect();
-                    painter.add(egui::Shape::line(points, Stroke::new(1.25_f32, theme::text())));
-                }
-            }
-            Show::Layers => {}
-        }
-    }
-    if let Some(head) = panel.traces.head {
-        painter.vline(x(head as usize), rect.y_range(), Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
-    }
-    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, LENGTHS[panel.length.min(LENGTHS.len() - 1)].0, FontId::monospace(10.0), theme::text_dim());
+    let sum = panel.traces.lines.get(&SUM);
+    // A line on every beat (or every 1/16 in a window shorter than one), stronger on the bars.
+    let step = if window >= 1.0 { 1.0 } else { 0.25 };
+    let ppp = ui.ctx().pixels_per_point();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let view = View {
+        id: NEXT.fetch_add(1, Ordering::Relaxed),
+        pass: ui.ctx().cumulative_pass_nr(),
+        colors: layers.iter().map(|l| l.1).collect(),
+        lines: layers.iter().map(|l| l.0.clone()).chain(sum.cloned()).collect(),
+        sum: sum.is_some(),
+        show: match panel.show {
+            Show::Sum => 0.0,
+            Show::Layers => 1.0,
+            Show::Both => 2.0,
+        },
+        zoom: ZOOMS[panel.zoom.min(ZOOMS.len() - 1)],
+        head: panel.traces.head.map_or(-1.0, |h| h as f32 / BUCKETS as f32),
+        grid: [(window / step).round() as f32, (project.beats_per_bar as f64 / step) as f32],
+        size: [rect.width() * ppp, rect.height() * ppp],
+        palette: [theme::bg(), theme::grid_bar(), theme::grid_beat(), if panel.show == Show::Sum { theme::text().gamma_multiply(0.8) } else { theme::text() }, theme::playhead().gamma_multiply(0.5)],
+    };
+    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view));
+    ui.painter().text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, LENGTHS[panel.length.min(LENGTHS.len() - 1)].0, FontId::monospace(10.0), theme::text_dim());
     ui.ctx().request_repaint();
+}
+
+struct View {
+    id: u64,
+    pass: u64,
+    /// The layers' colours, premultiplied.
+    colors: Vec<Color32>,
+    /// Each layer's stretches, then the sum's if there is one.
+    lines: Vec<Vec<[f32; 2]>>,
+    sum: bool,
+    show: f32,
+    zoom: f32,
+    head: f32,
+    /// Lines across, lines to a bar.
+    grid: [f32; 2],
+    size: [f32; 2],
+    /// Background, bar lines, beat lines, the sum, the head.
+    palette: [Color32; 5],
+}
+
+struct Pipeline {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    srgb: bool,
+    pass: u64,
+    groups: HashMap<u64, wgpu::BindGroup>,
+}
+
+/// Builds the pipeline for the window's framebuffer; call once with egui's render state.
+pub fn install(render: &egui_wgpu::RenderState) {
+    let device = &render.device;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("scope"), source: wgpu::ShaderSource::Wgsl(include_str!("scope.wgsl").into()) });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scope"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            },
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("scope"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+    let premultiplied = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("scope"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_scope"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_scope"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: render.target_format, blend: Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview: None,
+        cache: None,
+    });
+    let srgb = render.target_format.is_srgb();
+    render.renderer.write().callback_resources.insert(Pipeline { pipeline, layout, srgb, pass: u64::MAX, groups: HashMap::new() });
+}
+
+impl egui_wgpu::CallbackTrait for View {
+    fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _screen: &egui_wgpu::ScreenDescriptor, _encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
+        let Some(p) = resources.get_mut::<Pipeline>() else { return Vec::new() };
+        if p.pass != self.pass {
+            p.groups.clear();
+            p.pass = self.pass;
+        }
+        let encode = |c: Color32| if p.srgb { Rgba::from(c).to_array() } else { c.to_array().map(|v| v as f32 / 255.0) };
+        // Row 0 the layers' colours, then a row of (lowest, highest) for each line.
+        let rows = 1 + self.lines.len() as u32;
+        let size = wgpu::Extent3d { width: BUCKETS as u32, height: rows, depth_or_array_layers: 1 };
+        let mut texels: Vec<f32> = Vec::with_capacity(BUCKETS * rows as usize * 4);
+        for k in 0..BUCKETS {
+            texels.extend(self.colors.get(k).map_or([0.0; 4], |c| encode(*c)));
+        }
+        for line in &self.lines {
+            texels.extend(line.iter().flat_map(|[lo, hi]| [*lo, *hi, 0.0, 0.0]));
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scope"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let bytes: Vec<u8> = texels.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(BUCKETS as u32 * 16), rows_per_image: Some(rows) },
+            size,
+        );
+        let values: Vec<f32> = [self.size[0], self.size[1], BUCKETS as f32, self.zoom, self.colors.len() as f32, self.show, if self.sum { 1.0 } else { 0.0 }, self.head, self.grid[0], self.grid[1], 0.0, 0.0]
+            .into_iter()
+            .chain(self.palette.into_iter().flat_map(encode))
+            .collect();
+        let uniform: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("scope"), size: uniform.len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        queue.write_buffer(&buffer, 0, &uniform);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scope"),
+            layout: &p.layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) }],
+        });
+        p.groups.insert(self.id, group);
+        Vec::new()
+    }
+
+    fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        let Some(p) = resources.get::<Pipeline>() else { return };
+        let Some(group) = p.groups.get(&self.id) else { return };
+        pass.set_pipeline(&p.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..4, 0..1);
+    }
 }

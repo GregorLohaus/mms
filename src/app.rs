@@ -106,6 +106,7 @@ impl App {
                     crate::ui::waveform::install(render);
                     crate::ui::wavetable::install(render);
                     crate::ui::spectrum::install(render);
+                    crate::ui::scope::install(render);
                 }
                 video.screen = cc.wgpu_render_state.clone().map(crate::compositor::Screen::new);
                 video

@@ -271,6 +271,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Key Filter" => Processor::NoteEffect(Box::new(KeyFilter::default())),
         "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate))),
         "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate))),
+        "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate))),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
@@ -942,6 +943,95 @@ impl Effect for Compressor {
     }
 }
 
+/// Keeps every peak under its ceiling. Each sample asks for the gain that would bring it down to the
+/// ceiling; the least asked for over the lookahead is held, lets go at the release's pace, and is
+/// averaged over the lookahead again, so the gain slides down to meet a peak (rather than jumping)
+/// and is there when the peak comes out, the lookahead later.
+pub struct Limiter {
+    ahead: Lookahead<[f32; 2]>,
+    /// The gains asked for over the lookahead, least first: (sample, gain), each later and larger.
+    held: std::collections::VecDeque<(u64, f32)>,
+    /// The gains to average, a lookahead's worth, and their sum.
+    smooth: Vec<f32>,
+    sum: f64,
+    at: usize,
+    /// Where the gain is, letting go.
+    released: f32,
+    sample: u64,
+    last: Option<super::Probe>,
+}
+
+impl Limiter {
+    fn new(sample_rate: f32) -> Self {
+        let most = (crate::model::lookahead::MOST * sample_rate).ceil() as usize + 1;
+        Self {
+            ahead: Lookahead::new(sample_rate),
+            held: std::collections::VecDeque::with_capacity(most + 1),
+            smooth: Vec::with_capacity(most + 1),
+            sum: 0.0,
+            at: 0,
+            released: 1.0,
+            sample: 0,
+            last: None,
+        }
+    }
+
+    /// Starts over for a lookahead of `delay` samples: the gain at rest, nothing held.
+    fn reset(&mut self, delay: usize) {
+        self.held.clear();
+        self.smooth.clear();
+        self.smooth.resize(delay + 1, 1.0);
+        self.sum = (delay + 1) as f64;
+        self.at = 0;
+        self.released = 1.0;
+    }
+}
+
+impl Effect for Limiter {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
+    fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        use crate::model::limiter as l;
+        let gain = db_to_gain(param(params, l::GAIN, 0.0));
+        let ceiling = db_to_gain(param(params, l::CEILING, -0.3));
+        let release = (-1.0 / (param(params, l::RELEASE, 100.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let delay = self.ahead.delay;
+        self.ahead.set(param(params, l::LOOKAHEAD, 1.0), ctx.sample_rate);
+        if self.ahead.delay != delay || self.smooth.is_empty() {
+            self.reset(self.ahead.delay);
+        }
+        let window = self.smooth.len() as u64;
+        let input = peak(buf, ctx.len) * gain;
+        let mut least = 1f32;
+        for i in 0..ctx.len {
+            let frame = [buf.l[i] * gain, buf.r[i] * gain];
+            let level = frame[0].abs().max(frame[1].abs());
+            let asked = if level > ceiling { ceiling / level } else { 1.0 };
+            while self.held.back().is_some_and(|b| b.1 >= asked) {
+                self.held.pop_back();
+            }
+            self.held.push_back((self.sample, asked));
+            while self.held.front().is_some_and(|f| f.0 + window <= self.sample) {
+                self.held.pop_front();
+            }
+            let hold = self.held.front().map_or(1.0, |f| f.1);
+            self.released = if hold < self.released { hold } else { hold + release * (self.released - hold) };
+            self.sum += (self.released - self.smooth[self.at]) as f64;
+            self.smooth[self.at] = self.released;
+            self.at = (self.at + 1) % self.smooth.len();
+            let g = (self.sum / window as f64).min(1.0) as f32;
+            least = least.min(g);
+            let [left, right] = self.ahead.pass(frame);
+            buf.l[i] = left * g;
+            buf.r[i] = right * g;
+            self.sample += 1;
+        }
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least, ..Default::default() });
+    }
+}
+
 pub struct Delay {
     buffer: [Vec<f32>; 2],
     write: usize,
@@ -1405,6 +1495,31 @@ mod lookahead_tests {
         let out = run(&mut Multiband::new(48000.0), &params, &input);
         assert!(out[..580].iter().all(|x| x.abs() < 1e-6), "the multiband too, every band");
         assert!(out[580..].iter().any(|x| x.abs() > 1e-3));
+    }
+
+    #[test]
+    fn a_limiter_keeps_every_peak_under_its_ceiling() {
+        use crate::model::limiter as l;
+        // Bursts of a loud sine out of silence, the first sample of each at its peak.
+        let input: Vec<f32> = (0..24000)
+            .map(|i| {
+                let burst = (i / 3000) % 2 == 1;
+                if burst { 3.0 * (std::f32::consts::TAU * 220.0 * (i % 3000) as f32 / 48000.0).cos() } else { 0.01 }
+            })
+            .collect();
+        for ahead in [0.0, 1.0, 2.0, 3.0] {
+            let params = values("Limiter", &[(l::GAIN, 6.0), (l::CEILING, -1.0), (l::LOOKAHEAD, ahead)]);
+            let out = run(&mut Limiter::new(48000.0), &params, &input);
+            let most = out.iter().fold(0f32, |m, x| m.max(x.abs()));
+            assert!(most <= db_to_gain(-1.0) + 1e-4, "lookahead {ahead}: a peak of {most} got past");
+            assert!(most > db_to_gain(-1.0) * 0.95, "and it limits to the ceiling, not below: {most}");
+        }
+        let params = values("Limiter", &[]);
+        let quiet: Vec<f32> = (0..1024).map(|i| if i == 100 { 0.1 } else { 0.0 }).collect();
+        let out = run(&mut Limiter::new(48000.0), &params, &quiet);
+        assert_eq!(out.iter().position(|x| x.abs() > 1e-6), Some(148), "under its ceiling it passes, 1 ms late");
+        assert!((out[148] - 0.1).abs() < 1e-6);
+        assert_eq!(Device::create("Limiter", Uid(1)).unwrap().builtin_latency(48000.0), 48, "and says so");
     }
 
     #[test]

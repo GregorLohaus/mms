@@ -10,7 +10,7 @@ use super::synth_editor::{knob, value};
 use super::widgets::{block, cell_grid, heading_row};
 use super::theme;
 use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
-use crate::model::{ParamTarget, Track, Uid, eq, multiband as mb};
+use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb};
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
@@ -224,19 +224,19 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
                 painter.line_segment([pos2(rect.left(), to_y(db)), pos2(rect.right(), to_y(db))], Stroke::new(1.0_f32, theme::grid_sub()));
             }
             painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
-            let (threshold, ratio, makeup) = (value(track, device, 0, playhead), value(track, device, 1, playhead), value(track, device, 4, playhead));
+            let (threshold, ratio, makeup) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::MAKEUP, playhead));
             let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(compressor_curve(db, threshold, ratio, makeup)))).collect();
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
             let knee = pos2(to_x(threshold), to_y(threshold + makeup));
             if let Some(pos) = handle(ui, ui.id().with(("comp_threshold", device)), knee, color, &painter) {
-                set(track, device, 0, ((pos.x - rect.left()) / rect.width() * 60.0 - 60.0).clamp(-60.0, 0.0));
+                set(track, device, c::THRESHOLD, ((pos.x - rect.left()) / rect.width() * 60.0 - 60.0).clamp(-60.0, 0.0));
                 session.action_label = Some("Compressor".into());
             }
             let top = pos2(to_x(0.0), to_y(compressor_curve(0.0, threshold, ratio, makeup)));
             if let Some(pos) = handle(ui, ui.id().with(("comp_ratio", device)), top, color, &painter) {
                 let out = (rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0 - makeup;
                 let rise = (out - threshold).max(0.05);
-                set(track, device, 1, (-threshold / rise).clamp(1.0, 20.0));
+                set(track, device, c::RATIO, (-threshold / rise).clamp(1.0, 20.0));
                 session.action_label = Some("Compressor".into());
             }
             if let Some(p) = latest(session, device) {
@@ -249,8 +249,29 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             let ui = form.ui();
             title(ui, "LEVELS", "input, output and gain reduction");
             live_scope(ui, device, session, ui.available_width(), true);
-            knobs(ui, track, device, session, &[(0, "Threshold"), (1, "Ratio"), (2, "Attack"), (3, "Release"), (4, "Makeup")], color);
+            knobs(ui, track, device, session, &[(c::THRESHOLD, "Threshold"), (c::RATIO, "Ratio"), (c::ATTACK, "Attack"), (c::RELEASE, "Release"), (c::MAKEUP, "Makeup")], color);
+            lookahead_row(ui, track, device, c::LOOKAHEAD, session, color);
         });
+    });
+}
+
+/// A compressor's lookahead, which makes the device as late.
+fn lookahead_row(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, session: &mut Session, color: Color32) {
+    heading_row(ui, "Lookahead", |ui| {
+        if super::synth_editor::choice(ui, track, device, index, &lookahead::CHOICES, color) {
+            session.action_label = Some("Set Lookahead".into());
+        }
+    });
+}
+
+fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+    let color = theme::clip_loop();
+    block(ui, WIDTH, |form| {
+        let ui = form.ui();
+        title(ui, "LEVELS", "input, output and gain reduction");
+        live_scope(ui, device, session, ui.available_width(), true);
+        knobs(ui, track, device, session, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release")], color);
+        lookahead_row(ui, track, device, limiter::LOOKAHEAD, session, color);
     });
 }
 
@@ -303,6 +324,7 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
     block(ui, WIDTH, |form| {
         let ui = form.ui();
         knobs(ui, track, device, session, &[(mb::ATTACK, "Attack"), (mb::RELEASE, "Release"), (mb::OUTPUT, "Output")], theme::text_dim());
+        lookahead_row(ui, track, device, mb::LOOKAHEAD, session, theme::text_dim());
     });
 }
 
@@ -531,6 +553,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         "EQ" => eq(ui, track, device, session),
         "Compressor" => compressor(ui, track, device, session),
         "Multiband" => multiband(ui, track, device, session),
+        "Limiter" => limiter(ui, track, device, session),
         "Delay" => delay(ui, track, device, session, tempo),
         "Reverb" => reverb(ui, track, device, session),
         "Distortion" => distortion(ui, track, device, session),

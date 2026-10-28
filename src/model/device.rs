@@ -678,6 +678,13 @@ pub mod compressor {
     pub const LOOKAHEAD: usize = 5;
 }
 
+pub mod limiter {
+    pub const GAIN: usize = 0;
+    pub const CEILING: usize = 1;
+    pub const RELEASE: usize = 2;
+    pub const LOOKAHEAD: usize = 3;
+}
+
 /// A compressor's lookahead: how far ahead of the sound it turns down it hears it, which makes the
 /// device that much late.
 pub mod lookahead {
@@ -831,6 +838,7 @@ impl Device {
             _ if self.plugin.is_some() => None,
             "Compressor" => Some(compressor::LOOKAHEAD),
             "Multiband" => Some(multiband::LOOKAHEAD),
+            "Limiter" => Some(limiter::LOOKAHEAD),
             _ => None,
         }
     }
@@ -898,7 +906,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -971,6 +979,15 @@ impl Device {
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
+            "Limiter" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::new("Gain", 0.0, 24.0, 0.0, "dB"),
+                    Param::new("Ceiling", -24.0, 0.0, -0.3, "dB"),
+                    Param::with_curve("Release", 1.0, 1000.0, 100.0, "ms", Curve::Log),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 1),
+                ],
+            ),
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
             "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
             "Band Split" => (DeviceKind::AudioFx, {

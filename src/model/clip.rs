@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::Color32;
 
 use super::Uid;
-use super::automation::{AutomationPoint, AutomationShape, sort as automation_sort, value_at as automation_value};
+use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, sort as automation_sort, value_at as automation_value};
 use super::device::Param;
 use super::slices::Slices;
 
@@ -241,7 +241,7 @@ impl Note {
     /// The note cut at `beat` into the part before and the part after, each with its share of the
     /// curves. Both keep this note's id.
     pub fn split_at(&self, beat: f64) -> (Note, Note) {
-        let at = ((beat - self.start) / self.length) as f32;
+        let at = (beat - self.start) / self.length;
         let (mut left, mut right) = (self.clone(), self.clone());
         left.length = beat - self.start;
         right.start = beat;
@@ -262,11 +262,10 @@ pub fn curve_at(curve: &[AutomationPoint], at: f32, kind: ExpressionKind) -> f32
 
 /// Cuts a curve at `at` (a fraction of the note) into the curves of the two halves; a half that
 /// stays at rest throughout has none.
-pub fn split_curve(curve: &[AutomationPoint], at: f32, kind: ExpressionKind) -> (Curve, Curve) {
+pub fn split_curve(curve: &[AutomationPoint], at: f64, kind: ExpressionKind) -> (Curve, Curve) {
     if curve.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let at = at as f64;
     let mid = automation_value(curve, at).unwrap_or(kind.normalize(kind.rest()));
     let mut left: Curve = curve.iter().filter(|p| p.beat < at).map(|p| AutomationPoint { beat: p.beat / at, ..*p }).collect();
     left.push(AutomationPoint::new(1.0, mid));
@@ -275,6 +274,54 @@ pub fn split_curve(curve: &[AutomationPoint], at: f32, kind: ExpressionKind) -> 
     let rest = kind.normalize(kind.rest());
     let flat = |c: &[AutomationPoint]| c.iter().all(|p| (p.value - rest).abs() < 1e-4);
     (if flat(&left) { Vec::new() } else { left }, if flat(&right) { Vec::new() } else { right })
+}
+
+/// A note's `curve` with the stretch of it from `from` to `to` (fractions of the note) given by
+/// `part`, the curve over just that stretch, read backwards when `reversed`: how a slice heard
+/// playing only some of a note, or playing it backwards, writes what was drawn over it. The rest of
+/// the curve stays as it was, a step at either end of the stretch where they differ.
+pub fn write_curve_part(curve: &[AutomationPoint], from: f64, to: f64, part: &[AutomationPoint], reversed: bool, kind: ExpressionKind) -> Curve {
+    let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+    if to - from < 1e-9 {
+        return curve.to_vec();
+    }
+    let rest = kind.normalize(kind.rest());
+    // What the curve is coming into `x` (at a step, the value before it).
+    let into = |x: f64| automation_value(curve, x).unwrap_or(rest);
+    // What it goes on from `x` with (at a step, the value after it).
+    let on_from = |x: f64| {
+        let i = curve.partition_point(|p| p.beat <= x + 1e-9);
+        match (i.checked_sub(1).map(|k| curve[k]), curve.get(i)) {
+            (Some(a), Some(b)) => automation_segment(a.value, b, (x - a.beat) / (b.beat - a.beat).max(1e-12)),
+            (Some(a), None) => a.value,
+            (None, Some(b)) => b.value,
+            (None, None) => rest,
+        }
+    };
+    let mut out: Curve = curve.iter().filter(|p| p.beat < from - 1e-9).copied().collect();
+    if from > 1e-9 {
+        out.push(AutomationPoint::new(from, into(from)));
+    }
+    let resting = [AutomationPoint::new(0.0, rest), AutomationPoint::new(1.0, rest)];
+    let part = if part.is_empty() { &resting[..] } else { part };
+    let mut placed: Curve = part
+        .iter()
+        .map(|p| {
+            let u = if reversed { 1.0 - p.beat } else { p.beat };
+            AutomationPoint { beat: from + u * (to - from), ..*p }
+        })
+        .collect();
+    if reversed {
+        placed.reverse();
+    }
+    out.extend(placed);
+    if to < 1.0 - 1e-9 {
+        out.push(AutomationPoint::new(to, on_from(to)));
+        out.extend(curve.iter().filter(|p| p.beat > to + 1e-9).copied());
+    }
+    // Points on one another with the same value are one; a step keeps its two.
+    out.dedup_by(|b, a| (b.beat - a.beat).abs() < 1e-9 && (b.value - a.value).abs() < 1e-6);
+    if out.iter().all(|p| (p.value - rest).abs() < 1e-4) { Vec::new() } else { out }
 }
 
 /// Drops the points a straight line through their neighbours already gives to within the smallest
@@ -1720,6 +1767,43 @@ mod comp_tests {
         m.layers.push(NoteLayer::new(super::super::Uid(2), LayerKind::Quantize, 0.0, 4.0, 0.5));
         let laid: Vec<(u8, f64)> = clip.laid_notes(&|_| true).iter().map(|n| (n.pitch, n.start)).collect();
         assert_eq!(laid, vec![(60, 0.0), (60, 1.0), (70, 2.5), (60, 4.0), (60, 5.0), (70, 6.5)], "take, slices, quantize, then the loop");
+    }
+}
+
+#[cfg(test)]
+mod curve_part_tests {
+    use super::*;
+
+    fn at(curve: &[AutomationPoint], x: f64) -> f32 {
+        automation_value(curve, x).unwrap_or(0.0)
+    }
+
+    #[test]
+    fn a_stretch_of_a_curve_takes_what_was_drawn_and_the_rest_stays() {
+        let kind = ExpressionKind::Pressure;
+        let rising = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(1.0, 1.0)];
+        let held = vec![AutomationPoint::new(0.0, 0.2), AutomationPoint::new(1.0, 0.2)];
+        // The second half drawn flat: the first half rises as it did.
+        let c = write_curve_part(&rising, 0.5, 1.0, &held, false, kind);
+        assert!((at(&c, 0.25) - 0.25).abs() < 1e-4 && (at(&c, 0.75) - 0.2).abs() < 1e-4, "{c:?}");
+        // A middle stretch, neither start nor end: both sides stay.
+        let c = write_curve_part(&rising, 0.25, 0.75, &held, false, kind);
+        assert!((at(&c, 0.1) - 0.1).abs() < 1e-4 && (at(&c, 0.5) - 0.2).abs() < 1e-4 && (at(&c, 0.9) - 0.9).abs() < 1e-4, "{c:?}");
+        // Heard backwards, a rise drawn over it falls in the note.
+        let c = write_curve_part(&[], 0.0, 0.5, &rising, true, kind);
+        assert!((at(&c, 0.0) - 1.0).abs() < 1e-4 && (at(&c, 0.25) - 0.5).abs() < 1e-4 && at(&c, 0.75).abs() < 1e-4, "{c:?}");
+        // Drawn again and again over a stretch ending where a step is, as a drag does: the rest of
+        // the note goes on as it was, and no points pile up.
+        let mut c = write_curve_part(&[], 0.0, 0.5, &[AutomationPoint::new(1.0, 0.4)], false, kind);
+        for v in [0.5, 0.6, 0.7] {
+            let shown = split_curve(&c, 0.5, kind).0;
+            let mut drawn = shown.clone();
+            drawn.last_mut().unwrap().value = v;
+            c = write_curve_part(&c, 0.0, 0.5, &drawn, false, kind);
+        }
+        assert!(c.len() <= 3 && (at(&c, 0.5) - 0.7).abs() < 1e-4 && at(&c, 0.75).abs() < 1e-4, "{c:?}");
+        // Drawn back to rest everywhere, the note has no curve.
+        assert!(write_curve_part(&[], 0.3, 0.6, &[], false, kind).is_empty());
     }
 }
 

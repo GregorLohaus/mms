@@ -222,10 +222,13 @@ impl Owner {
 }
 
 /// Changes the original's note `id` as its heard copy changed from `before` to `after` through a
-/// slice played `reversed`: moved, lengthened, re-pitched, and its curves where it is heard whole.
-fn apply_heard(notes: &mut [Note], id: u32, reversed: bool, before: &Note, after: &Note) {
+/// slice played `reversed`: moved, lengthened, re-pitched, and its curves over the stretch of it
+/// heard, `heard` of the original (all of it, or a part a slice cuts out of it).
+fn apply_heard(notes: &mut [Note], id: u32, reversed: bool, heard: (f64, f64), before: &Note, after: &Note) {
     let Some(o) = notes.iter_mut().find(|x| x.id == id) else { return };
-    let whole = (o.length - before.length).abs() < 1e-9;
+    // Where the heard stretch is in the note, as it was before this edit moved it.
+    let length = o.length.max(1e-9);
+    let (from, to) = ((heard.0 - o.start) / length, (heard.1 - o.start) / length);
     let (moved, grown) = (after.start - before.start, after.length - before.length);
     // Backwards, a later start is an earlier end in the original, and a longer note starts sooner.
     o.start += if reversed { -(moved + grown) } else { moved };
@@ -233,18 +236,9 @@ fn apply_heard(notes: &mut [Note], id: u32, reversed: bool, before: &Note, after
     o.pitch = after.pitch;
     o.velocity = after.velocity;
     o.pan = after.pan;
-    if whole {
-        for kind in crate::model::ExpressionKind::ALL {
-            if after.curve(kind) != before.curve(kind) {
-                let mut curve = after.curve(kind).clone();
-                if reversed {
-                    curve.reverse();
-                    for p in curve.iter_mut() {
-                        p.beat = 1.0 - p.beat;
-                    }
-                }
-                *o.curve_mut(kind) = curve;
-            }
+    for kind in crate::model::ExpressionKind::ALL {
+        if after.curve(kind) != before.curve(kind) {
+            *o.curve_mut(kind) = crate::model::write_curve_part(o.curve(kind), from, to, after.curve(kind), reversed, kind);
         }
     }
 }
@@ -271,9 +265,15 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
             Some(Owner { slot, note, heard: None }) => per[*slot].push(Note { id: *note, start: n.start - sources[*slot].origin, ..n.clone() }),
             Some(Owner { slot, note, heard: Some((slice, before)) }) => {
                 seen.insert(n.id);
-                let reversed = sliced[*slot].as_ref().and_then(|s| s.get(*slice)).is_some_and(|s| s.reversed);
-                if n != before {
-                    apply_heard(&mut per[*slot], *note, reversed, before, n);
+                let s = sliced[*slot].as_ref().and_then(|s| s.get(*slice)).copied();
+                if n != before
+                    && let Some(s) = s
+                {
+                    // The stretch of the original the slice plays as this part of the note, from
+                    // where it is in the content (the editor shows it from the clip's origin).
+                    let c = before.start - sources[*slot].origin;
+                    let (a, b) = (s.play(c), s.play(c + before.length));
+                    apply_heard(&mut per[*slot], *note, s.reversed, (a.min(b), a.max(b)), before, n);
                 }
             }
             None => fresh.push(i),
@@ -1191,6 +1191,21 @@ mod fold_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_curve_drawn_over_part_of_a_note_a_slice_plays_goes_into_that_part() {
+        use crate::model::ExpressionKind;
+        use crate::model::AutomationPoint;
+        let pressure = |n: &Note, x: f64| crate::model::automation_value(n.curve(ExpressionKind::Pressure), x).unwrap_or(0.0);
+        // A note four beats long; the slice plays its second half, from beat 2.
+        let mut notes = vec![Note { id: 1, ..Note::new(60, 0.0, 4.0, 0.8) }];
+        let before = Note { start: 6.0, length: 2.0, ..notes[0].clone() };
+        let mut after = before.clone();
+        after.pressure = vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(1.0, 1.0)];
+        apply_heard(&mut notes, 1, false, (2.0, 4.0), &before, &after);
+        assert_eq!((notes[0].start, notes[0].length), (0.0, 4.0), "the note itself stays");
+        assert!(pressure(&notes[0], 0.25).abs() < 1e-4 && (pressure(&notes[0], 0.75) - 1.0).abs() < 1e-4, "{:?}", notes[0].pressure);
+    }
 
     fn source(project: &Project, id: Uid) -> Source {
         let clip = project.clip(id).unwrap();

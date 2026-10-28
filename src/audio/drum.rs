@@ -5,7 +5,7 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, param};
+use super::dsp::{Block, Context, Instrument, NoteOn, param, white};
 use super::kick::{amp_at, sweep_at};
 use crate::audio_data::AudioBuffer;
 use crate::model::drum;
@@ -185,28 +185,19 @@ struct Voice {
     metal: [[f32; 6]; 2],
     noise_filter: [Svf; 2],
     metal_filter: [[Svf; 3]; 2],
+    /// The noise both sides share, and the noise that sets them apart, from its note.
+    noise: [u32; 2],
 }
 
 pub struct DrumSynth {
     voices: [Voice; VOICES],
     counter: u64,
-    /// The noise both sides share, and the noise that sets them apart.
-    noise: u32,
-    side: u32,
 }
 
 impl DrumSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0, noise: 0x1234_5678, side: 0x8765_4321 }
+        Self { voices: [Voice::default(); VOICES], counter: 0 }
     }
-}
-
-/// The next white noise sample from `state`.
-fn white(state: &mut u32) -> f32 {
-    *state ^= *state << 13;
-    *state ^= *state >> 17;
-    *state ^= *state << 5;
-    *state as f32 / u32::MAX as f32 * 2.0 - 1.0
 }
 
 fn wave(phase: f32, triangle: bool) -> f32 {
@@ -242,6 +233,10 @@ impl Instrument for DrumSynth {
             end: note.end,
             gate: 1.0,
             fade: 1.0,
+            noise: {
+                let seed = super::dsp::note_seed(&note);
+                [seed, seed.rotate_left(16) ^ 0x8765_4321 | 1]
+            },
             ..Voice::default()
         };
     }
@@ -306,7 +301,7 @@ impl Instrument for DrumSynth {
                     x += body / (1.0 + s.overtone_level) * env * s.tone_level;
                 }
                 if s.noise_level > 0.0 {
-                    let (shared, apart) = (white(&mut self.noise), white(&mut self.side) * s.width);
+                    let (shared, apart) = (white(&mut v.noise[0]), white(&mut v.noise[1]) * s.width);
                     let env = s.noise_env(t) * s.noise_level * spread;
                     for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
                         let filtered = v.noise_filter[side].run(shared + sign * apart, noise_g, s.noise_k)[s.noise_filter.min(2)];
@@ -364,7 +359,7 @@ pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
     let mut out = Vec::new();
     let blocks = (seconds * rate / super::dsp::SLICE as f32).ceil() as u64;
     for frame in 0..blocks {
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
         let mut block = Block::default();
         synth.render(&ctx, params, &[], &mut block);
         out.extend_from_slice(&block.l);
@@ -442,7 +437,7 @@ mod tests {
             for (_, n) in notes.iter().filter(|(t, _)| *t >= time && *t < time + super::super::dsp::SLICE as f32 / RATE) {
                 synth.note_on(*n, params);
             }
-            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: tempo / 60.0 / RATE as f64, len: super::super::dsp::SLICE, tempo, playing: true, frame, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: tempo / 60.0 / RATE as f64, len: super::super::dsp::SLICE, tempo, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
             let mut block = Block::default();
             synth.render(&ctx, params, &[], &mut block);
             out.extend_from_slice(&block.l);
@@ -456,7 +451,7 @@ mod tests {
         synth.note_on(NoteOn::held(drum::ROOT, 1.0), params);
         let (mut l, mut r) = (Vec::new(), Vec::new());
         for frame in 0..(seconds * RATE / super::super::dsp::SLICE as f32) as u64 {
-            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
             let mut block = Block::default();
             synth.render(&ctx, params, &[], &mut block);
             l.extend_from_slice(&block.l);
@@ -499,10 +494,18 @@ mod tests {
         let (root, octave_down) = (body(60), body(48));
         assert!((root - 140.0).abs() < 8.0, "C3 plays the tom at its pitch: {root}");
         assert!((octave_down - 70.0).abs() < 6.0, "an octave down: {octave_down}");
-        let snare = preset("Snare");
+        // Without key tracking every note plays the same drum: its tone exactly, its noise (drawn
+        // from the note) as loud.
+        let mut snare = preset("Snare");
+        let noise = snare[drum::NOISE_LEVEL];
+        snare[drum::NOISE_LEVEL] = 0.0;
         let a = hit(&snare, &[(0.0, NoteOn::held(40, 1.0))], 0.1);
         let b = hit(&snare, &[(0.0, NoteOn::held(72, 1.0))], 0.1);
-        assert_eq!(a, b, "without key tracking every note plays the same drum");
+        assert_eq!(a, b, "the tone");
+        snare[drum::NOISE_LEVEL] = noise;
+        let a = rms(&hit(&snare, &[(0.0, NoteOn::held(40, 1.0))], 0.1));
+        let b = rms(&hit(&snare, &[(0.0, NoteOn::held(72, 1.0))], 0.1));
+        assert!((a / b - 1.0).abs() < 0.05, "the noise: {a} against {b}");
     }
 
     #[test]

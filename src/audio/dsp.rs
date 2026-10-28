@@ -282,6 +282,27 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
     })
 }
 
+/// Where what a note plays at random (noise, unison phases, grains) starts: from where the note
+/// falls in the song and its pitch, so every copy of an instrument plays it the same, whatever it
+/// played before, and a render as it played live. Never 0, which xorshift would keep.
+pub fn note_seed(note: &NoteOn) -> u32 {
+    let mut h = note.beat.to_bits() ^ ((note.pitch as u64) << 56) ^ 0x9E37_79B9_7F4A_7C15;
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    h ^= h >> 33;
+    (h as u32) | 1
+}
+
+/// The next white noise sample from `state`, from -1 to 1.
+pub fn white(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    *state as f32 / u32::MAX as f32 * 2.0 - 1.0
+}
+
 pub fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
@@ -1410,7 +1431,7 @@ mod delay_tests {
             if frame == 0 {
                 (buf.l[0], buf.r[0]) = (1.0, 1.0);
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default() };
             delay.process(&ctx, params, &mut buf);
             l.extend_from_slice(&buf.l);
             r.extend_from_slice(&buf.r);

@@ -8,10 +8,15 @@ use super::dsp::{Block, Context, Effect, Instrument, NoteOn, db_to_gain, param};
 use crate::audio_data::AudioBuffer;
 use crate::model::layer::{self, MOST};
 
-/// The layers' gains, each ramped over a block from the last.
-#[derive(Default)]
+/// The layers' gains, each ramped over a block from the last; none yet, they start where they are.
 struct Mix {
     gains: [[f32; 2]; MOST],
+}
+
+impl Default for Mix {
+    fn default() -> Self {
+        Self { gains: [[f32::NAN; 2]; MOST] }
+    }
 }
 
 impl Mix {
@@ -34,6 +39,9 @@ impl Mix {
     /// Adds `input` at layer `k`'s gain to `out`.
     fn add(&mut self, ctx: &Context, params: &[f32], k: usize, input: &Block, out: &mut Block) {
         let target = Self::target(params, k);
+        if self.gains[k][0].is_nan() {
+            self.gains[k] = target;
+        }
         let n = ctx.len.max(1) as f32;
         for (ch, (from, to)) in self.gains[k].iter().zip(target).enumerate() {
             let (input, out) = if ch == 0 { (&input.l, &mut out.l) } else { (&input.r, &mut out.r) };

@@ -1274,6 +1274,73 @@ fn a_band_split_sends_each_band_through_its_own_chain() {
     assert!(kick_now > kick * 0.6, "the kick is low and plays at once: {kick_now} against {kick}");
 }
 
+/// A track playing `pitch` on every beat through `instrument` (with `edits`, in its units) and an
+/// Audio Layer: a Reverb on one layer, an EQ and a Delay on the other.
+fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitch: u8) -> Uid {
+    use crate::model::{Branch, ClipContent, ClipKind, Note};
+    let t = project.add_track(instrument);
+    let mut beat = project.new_clip(ClipKind::Midi, 0.0, 16.0);
+    if let ClipContent::Midi(m) = &mut beat.content {
+        for b in 0..16 {
+            m.add(Note::new(pitch, b as f64, 0.25, 1.0));
+        }
+    }
+    let (synth, layer) = (project.new_id(), project.new_id());
+    let (reverb, eq, delay) = (project.new_id(), project.new_id(), project.new_id());
+    let mut device = Device::create(instrument, synth).unwrap();
+    for (i, v) in edits {
+        device.params[*i].value = device.params[*i].normalize(*v);
+    }
+    let track = project.track_mut(t).unwrap();
+    track.clips.push(beat);
+    track.devices.push(device);
+    track.devices.push(Device::create("Audio Layer", layer).unwrap());
+    track.insert_in_chain(Device::create("Reverb", reverb).unwrap(), Some(Branch { source: layer, output: 0 }), 0);
+    track.insert_in_chain(Device::create("EQ", eq).unwrap(), Some(Branch { source: layer, output: 1 }), 0);
+    track.insert_in_chain(Device::create("Delay", delay).unwrap(), Some(Branch { source: layer, output: 1 }), 1);
+    t
+}
+
+#[test]
+fn a_duplicated_track_inverted_cancels_the_original() {
+    use crate::model::{drum, kick, poly};
+    let cases: [(&str, Vec<(usize, f32)>, u8); 3] = [
+        // A noise click, crushed.
+        ("Kick Synth", vec![(kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 80.0), (kick::CRUSH, 40.0)], 36),
+        ("Drum Synth", vec![(drum::NOISE_LEVEL, 80.0), (drum::WIDTH, 60.0)], 38),
+        // Unison phases and the chorus.
+        ("Polysynth", vec![(poly::osc(0, poly::UNISON), 4.0), (poly::CHORUS, 60.0)], 60),
+    ];
+    for (instrument, edits, pitch) in cases {
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        let original = layered(&mut project, instrument, &edits, pitch);
+        let mut rig = Rig::new();
+        rig.sync(&project, false);
+        // The original plays a while on its own (its noise and sweeps moving on), then its tails die
+        // away with the song stopped.
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        rig.run(1.3);
+        rig.commands.push(Command::Pause).ok();
+        rig.run(8.0);
+        rig.commands.push(Command::Seek { beat: 0.0, seq: 1 }).ok();
+        let copy = project.duplicate_tracks(&[original])[0];
+        project.track_mut(copy).unwrap().invert = true;
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 2.0);
+        let left = rms(&out[(0.1 * SR) as usize..]);
+        let mut alone = project.clone();
+        alone.tracks.retain(|t| t.id == original);
+        let mut rig = Rig::new();
+        rig.sync(&alone, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let one = rms(&capture(&mut rig, 2.0)[(0.1 * SR) as usize..]);
+        assert!(one > 0.01, "{instrument}: the track plays: {one}");
+        assert!(left < one * 1e-4, "{instrument}: its copy inverted leaves nothing: {left} against {one}");
+    }
+}
+
 /// Both channels, apart.
 fn capture_stereo(rig: &mut Rig, seconds: f32) -> (Vec<f32>, Vec<f32>) {
     let mut buf = vec![0f32; BLOCK * 2];

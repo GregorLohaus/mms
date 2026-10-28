@@ -555,23 +555,24 @@ const CHORUS_LINE: usize = 4096;
 struct Chorus {
     lines: [Vec<f32>; 2],
     at: usize,
-    lfo: f32,
     lows: [f32; 2],
 }
 
 impl Chorus {
     fn new() -> Self {
-        Self { lines: [vec![0.0; CHORUS_LINE], vec![0.0; CHORUS_LINE]], at: 0, lfo: 0.0, lows: [0.0; 2] }
+        Self { lines: [vec![0.0; CHORUS_LINE], vec![0.0; CHORUS_LINE]], at: 0, lows: [0.0; 2] }
     }
 
-    fn run(&mut self, block: &mut Block, len: usize, amount: f32, rate: f32, sr: f32) {
+    /// Its sweep is where the renderer's frames have it at the rate, so every copy sweeps alike
+    /// (a change of rate jumps it).
+    fn run(&mut self, block: &mut Block, len: usize, amount: f32, rate: f32, sr: f32, frame: u64) {
         let lows = 1.0 - (-TAU * 180.0 / sr).exp();
         // From 4 to 8 ms, the sides crossing in the middle.
         let (middle, depth) = ((0.006 * sr).min(CHORUS_LINE as f32 / 3.0), (0.002 * sr).min(CHORUS_LINE as f32 / 6.0));
         let gain = 1.0 / (1.0 + amount * amount).sqrt();
         for i in 0..len {
-            self.lfo = (self.lfo + rate / sr).fract();
-            let sweep = 1.0 - 4.0 * (self.lfo - 0.5).abs();
+            let lfo = ((frame + i as u64) as f64 * rate as f64 / sr as f64).fract() as f32;
+            let sweep = 1.0 - 4.0 * (lfo - 0.5).abs();
             for (side, x) in [&mut block.l[i], &mut block.r[i]].into_iter().enumerate() {
                 self.lows[side] += (*x - self.lows[side]) * lows;
                 let high = *x - self.lows[side];
@@ -647,7 +648,7 @@ impl Instrument for Polysynth {
             velocity: note.velocity,
             end: note.end,
             age: self.counter,
-            noise: 0x9E37_79B9 ^ (self.counter as u32).wrapping_mul(2_654_435_761),
+            noise: super::dsp::note_seed(&note),
             channel: note.channel,
             expression: if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 4] },
             ..Voice::default()
@@ -889,7 +890,7 @@ impl Instrument for Polysynth {
         }
         let amount = param(params, poly::CHORUS, 0.0) / 100.0;
         if amount > 0.0 {
-            self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr);
+            self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr, ctx.frame);
         }
         for i in 0..ctx.len {
             out.l[i] += voices.l[i];
@@ -941,7 +942,7 @@ mod tests {
         let rate = 48000.0;
         let (mut l, mut r) = (Vec::new(), Vec::new());
         for frame in 0..(seconds * rate / super::super::dsp::SLICE as f32) as u64 {
-            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
             let mut block = Block::default();
             synth.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -1149,7 +1150,7 @@ mod tests {
             synth.expression(Expression { channel: 2, kind: ExpressionKind::Pressure, value: pressure });
             let mut out = Vec::new();
             for frame in 0..400u64 {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
                 let mut block = Block::default();
                 synth.render(&ctx, &params, &[], &mut block);
                 out.extend_from_slice(&block.l);
@@ -1170,7 +1171,7 @@ mod tests {
             synth.expression(Expression { channel: 3, kind: ExpressionKind::Pan, value: pan });
             let (mut l, mut r) = (Vec::new(), Vec::new());
             for frame in 0..200u64 {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
                 let mut block = Block::default();
                 synth.render(&ctx, &params, &[], &mut block);
                 l.extend_from_slice(&block.l);

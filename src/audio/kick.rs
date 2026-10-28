@@ -90,6 +90,8 @@ struct Voice {
     fading: bool,
     band: [f32; 2],
     sample_tone: f32,
+    /// Its click's noise, from its note.
+    noise: u32,
 }
 
 /// A sampled click plays in full for a few decay lengths, then fades over one, so short decays still
@@ -108,22 +110,16 @@ fn sample_click(buffer: &AudioBuffer, t: f32, decay: f32) -> f32 {
 pub struct KickSynth {
     voices: [Voice; 2],
     current: usize,
-    noise: u32,
     lowpass: f32,
     held: f32,
-    hold_count: f32,
+    /// The crush's step it last held, counted from the renderer's first frame, so every copy holds
+    /// the same samples.
+    held_step: u64,
 }
 
 impl KickSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); 2], current: 0, noise: 0x1234_5678, lowpass: 0.0, held: 0.0, hold_count: 0.0 }
-    }
-
-    fn noise(&mut self) -> f32 {
-        self.noise ^= self.noise << 13;
-        self.noise ^= self.noise >> 17;
-        self.noise ^= self.noise << 5;
-        self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0
+        Self { voices: [Voice::default(); 2], current: 0, lowpass: 0.0, held: 0.0, held_step: u64::MAX }
     }
 }
 
@@ -152,7 +148,7 @@ impl Instrument for KickSynth {
         self.current = 1 - old;
         let base = if s.key_track { s.pitch * 2f32.powf((note.pitch as f32 - 36.0) / 12.0) } else { s.pitch };
         let gain = 1.0 - s.velocity + s.velocity * note.velocity;
-        self.voices[self.current] = Voice { active: true, gain, base, fade: 1.0, ..Voice::default() };
+        self.voices[self.current] = Voice { active: true, gain, base, fade: 1.0, noise: super::dsp::note_seed(&note), ..Voice::default() };
     }
 
     fn release_all(&mut self) {}
@@ -187,8 +183,8 @@ impl Instrument for KickSynth {
                 if !self.voices[k].active {
                     continue;
                 }
-                let white = self.noise();
                 let v = &mut self.voices[k];
+                let white = super::dsp::white(&mut v.noise);
                 if v.fading {
                     v.fade -= dt / FADE;
                     if v.fade <= 0.0 {
@@ -247,9 +243,13 @@ impl Instrument for KickSynth {
             }
             let mut x = drive(mix, s.drive_mode, s.drive);
             if s.crush > 0.0 {
-                self.hold_count += 1.0;
-                if self.hold_count >= step {
-                    self.hold_count -= step;
+                let at = ((ctx.frame + i as u64) as f64 / step as f64) as u64;
+                // Made in the middle of a step, it held the silence it had at its start.
+                if self.held_step == u64::MAX {
+                    self.held_step = at;
+                }
+                if at != self.held_step {
+                    self.held_step = at;
                     self.held = (x * bits).round() / bits;
                 }
                 x = self.held;
@@ -268,7 +268,7 @@ pub fn preview(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], seconds: f3
     let mut out = Vec::new();
     let blocks = (seconds * rate / super::dsp::SLICE as f32).ceil() as u64;
     for frame in 0..blocks {
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
         let mut block = Block::default();
         synth.render(&ctx, params, samples, &mut block);
         out.extend_from_slice(&block.l);
@@ -329,7 +329,7 @@ mod tests {
             if frame == 20 {
                 synth.note_on(NoteOn::held(36, 1.0), &params);
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
             let mut block = Block::default();
             synth.render(&ctx, &params, &[], &mut block);
             out.extend_from_slice(&block.l);

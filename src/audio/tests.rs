@@ -1348,6 +1348,53 @@ fn a_duplicated_track_inverted_cancels_the_original() {
     }
 }
 
+#[test]
+fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
+    use super::scope::{BUCKETS, SUM, Traces};
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let a = layered(&mut project, "Kick Synth", &[], 36);
+    let b = layered(&mut project, "Drum Synth", &[], 38);
+    let play = |project: &Project, window: f64| {
+        let mut rig = Rig::new();
+        let (tx, mut rx) = rtrb::RingBuffer::new(1 << 17);
+        rig.renderer.connect_scopes(tx);
+        rig.shared.scope_window.store(window.to_bits(), Ordering::Relaxed);
+        rig.sync(project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 1.0);
+        let mut traces = Traces::default();
+        traces.set_window(window);
+        while let Ok(p) = rx.pop() {
+            traces.take(p);
+        }
+        (out, traces)
+    };
+    let (dry, _) = play(&project, 1.0);
+    let mut scoped = project.clone();
+    let ids: Vec<Uid> = [a, b]
+        .into_iter()
+        .map(|t| {
+            let id = scoped.new_id();
+            scoped.track_mut(t).unwrap().devices.push(Device::create("Scope", id).unwrap());
+            id
+        })
+        .collect();
+    let (out, traces) = play(&scoped, 1.0);
+    assert_eq!(out, dry, "the sound goes on as it came");
+    for id in ids.iter().chain([&SUM]) {
+        let line = traces.lines.get(id).unwrap_or_else(|| panic!("{id:?} sent nothing"));
+        assert_eq!(line.len(), BUCKETS);
+        let range = line.iter().fold(0f32, |m, v| m.max(v[1] - v[0]));
+        assert!(range > 0.05, "{id:?} drew its sound: {range}");
+    }
+    // Each hit falls at the window's start: a beat long, on the beat.
+    let start = |line: &[[f32; 2]]| line[..BUCKETS / 16].iter().fold(0f32, |m, v| m.max(v[1] - v[0]));
+    assert!(start(&traces.lines[&ids[0]]) > 0.05, "the kick at the window's start");
+    let (_, idle) = play(&scoped, 0.0);
+    assert!(idle.lines.is_empty(), "with no panel showing it, nothing is sent");
+}
+
 /// Both channels, apart.
 fn capture_stereo(rig: &mut Rig, seconds: f32) -> (Vec<f32>, Vec<f32>) {
     let mut buf = vec![0f32; BLOCK * 2];

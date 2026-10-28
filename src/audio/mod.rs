@@ -7,6 +7,7 @@ pub mod kick;
 mod layer;
 pub mod offline;
 mod render;
+pub mod scope;
 mod snapshot;
 mod split;
 pub mod synth;
@@ -153,6 +154,8 @@ pub struct Tap {
 
 #[derive(Default)]
 pub struct Shared {
+    /// The Scope panel's window in beats (as f64 bits); 0 while no panel shows it.
+    scope_window: AtomicU64,
     /// The devices whose input and output the renderer copies out, by id; 0 is none.
     taps: [AtomicU64; TAPS],
     playhead: AtomicU64,
@@ -233,6 +236,7 @@ struct Running {
     meters: rtrb::Consumer<Meter>,
     played: rtrb::Consumer<Played>,
     scope: rtrb::Consumer<[f32; 2]>,
+    scopes: rtrb::Consumer<scope::Point>,
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<(Uid, f32, f32)>,
     sample_rate: f32,
@@ -410,6 +414,8 @@ impl AudioEngine {
         renderer.connect_live(live_rx, played_tx, self.target);
         let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_scope(scope_tx);
+        let (scopes_tx, scopes_rx) = rtrb::RingBuffer::new(1 << 17);
+        renderer.connect_scopes(scopes_tx);
         let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_probes(probes_tx);
         let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
@@ -442,6 +448,7 @@ impl AudioEngine {
             meters: meters_rx,
             played: played_rx,
             scope: scope_rx,
+            scopes: scopes_rx,
             probes: probes_rx,
             taps: taps_rx,
             sample_rate: config.sample_rate as f32,
@@ -547,6 +554,20 @@ impl AudioEngine {
         }
         while out.len() > keep {
             out.pop_front();
+        }
+    }
+
+    /// Has the Scope devices' sound drawn over a window of `beats` (0 for none: no panel shows it).
+    pub fn show_scopes(&self, beats: f64) {
+        self.shared.scope_window.store(beats.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The Scope devices' sound since last asked, into `traces`.
+    pub fn take_scopes(&mut self, traces: &mut scope::Traces) {
+        if let Some(running) = &mut self.running {
+            while let Ok(p) = running.scopes.pop() {
+                traces.take(p);
+            }
         }
     }
 

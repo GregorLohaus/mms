@@ -1026,6 +1026,16 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         widgets::cell_grid(&mut ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
                                     }
                                 }
+                                None if name == "Scope" => {
+                                    widgets::heading_row(&mut ui, kind.label(), |ui| {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if widgets::segment(ui, false, "Show").on_hover_text("Show the Scope panel").clicked() {
+                                                session.show_view(crate::ui::layout::View::Scope);
+                                            }
+                                        });
+                                    });
+                                    widgets::note_row(&mut ui, RichText::new("Draws what it hears in the Scope panel, and passes it on as it came").color(theme::text_dim()).size(10.5));
+                                }
                                 None => {
                                     widgets::heading_row(&mut ui, kind.label(), |ui| {
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

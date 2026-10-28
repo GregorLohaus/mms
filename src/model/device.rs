@@ -912,7 +912,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -985,6 +985,7 @@ impl Device {
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
+            "Scope" => (DeviceKind::AudioFx, Vec::new()),
             "Transient Shaper" => (
                 DeviceKind::AudioFx,
                 vec![

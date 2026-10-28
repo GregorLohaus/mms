@@ -72,6 +72,8 @@ pub struct Renderer {
     wrap_from: Option<f64>,
     live: Option<Live>,
     scope: Option<Producer<[f32; 2]>>,
+    /// Where the Scope devices' sound goes for the Scope panel.
+    scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
     taps: Option<Producer<(Uid, f32, f32)>>,
     tap_input: Block,
@@ -251,7 +253,7 @@ fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
     }
 }
 
-fn effects(track: &mut TrackSnapshot, ctx: &Context) {
+fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::Tap) {
     let TrackSnapshot { devices, state, .. } = track;
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         match &mut slot.processor {
@@ -260,6 +262,9 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context) {
                     fx.follow(cycle);
                 }
                 fx.process(ctx, &slot.values, &mut state.block);
+                if let Some(gather) = &mut slot.gather {
+                    scopes.feed(slot.id, gather, &state.block, ctx);
+                }
             }
             Some(Processor::Plugin(plugin)) => plugin.process(ctx, &[], &slot.values, &mut state.block, None),
             _ => {}
@@ -276,6 +281,7 @@ const HEARING: f32 = 0.5;
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
     taps: &'a mut Option<Producer<(Uid, f32, f32)>>,
+    scopes: &'a mut super::scope::Tap,
     tap_input: &'a mut Block,
     shared: &'a Shared,
     probes: &'a mut Option<Producer<(Uid, super::Probe)>>,
@@ -306,6 +312,9 @@ impl Effects<'_> {
                     fx.follow(cycle);
                 }
                 fx.process_keyed(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key));
+                if let Some(gather) = &mut slot.gather {
+                    self.scopes.feed(slot.id, gather, block, ctx);
+                }
                 // While the song plays, or for a while after sound came in or out of it.
                 slot.hearing = if heard.max(dsp::peak(block, len)) > SILENT { (ctx.sample_rate * HEARING) as u32 } else { slot.hearing.saturating_sub(len as u32) };
                 let live = self.playing || slot.hearing > 0;
@@ -396,6 +405,7 @@ impl Renderer {
             wrap_from: None,
             live: None,
             scope: None,
+            scopes: Default::default(),
             probes: None,
             taps: None,
             tap_input: Block::default(),
@@ -447,6 +457,10 @@ impl Renderer {
 
     pub fn connect_scope(&mut self, scope: Producer<[f32; 2]>) {
         self.scope = Some(scope);
+    }
+
+    pub fn connect_scopes(&mut self, scopes: Producer<super::scope::Point>) {
+        self.scopes.connect(scopes);
     }
 
     pub fn connect_probes(&mut self, probes: Producer<(Uid, super::Probe)>) {
@@ -745,6 +759,7 @@ impl Renderer {
         for t in self.snapshot.tracks.iter_mut().filter(|t| t.group) {
             t.state.bus.clear();
         }
+        self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)));
         let order = std::mem::take(&mut self.snapshot.order);
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
@@ -881,6 +896,7 @@ impl Renderer {
             }
             let mut effects = Effects {
                 taps: &mut self.taps,
+                scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,
                 shared: &self.shared,
                 probes: &mut self.probes,
@@ -956,7 +972,8 @@ impl Renderer {
         let master = &mut self.snapshot.master;
         update_values(master, written);
         master.state.block = self.master.clone();
-        effects(master, &ctx);
+        effects(master, &ctx, &mut self.scopes);
+        self.scopes.finish(&ctx);
         fader(master, &ctx, written);
         if let Some(scope) = &mut self.scope {
             for i in 0..len {

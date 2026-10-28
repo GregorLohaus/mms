@@ -273,6 +273,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate))),
         "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate))),
         "Transient Shaper" => Processor::Effect(Box::<TransientShaper>::default()),
+        "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),

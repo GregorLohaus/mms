@@ -75,6 +75,8 @@ pub struct DeviceSlot {
     pub kit: Option<Box<super::drum_machine::Compiled>>,
     /// For an effect in a parallel chain: the slot of the device whose output it takes, and which.
     pub branch: Option<(usize, usize)>,
+    /// For a Scope device: its sound being gathered for the Scope panel.
+    pub gather: Option<super::scope::Gather>,
     /// For a device with parallel chains on its outputs: a block for each output, rendered apart.
     pub outputs: Vec<Block>,
     /// Holds each of those outputs back to line up with the slowest of their chains.
@@ -462,6 +464,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
                 branch: None,
+                gather: (d.name == "Scope" && d.plugin.is_none()).then(super::scope::Gather::default),
                 outputs: Vec::new(),
                 output_delays: Vec::new(),
                 hearing: 0,

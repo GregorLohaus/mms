@@ -28,6 +28,7 @@ pub mod piano_roll;
 pub mod presets;
 pub mod preview;
 pub mod render_dialog;
+pub mod scope;
 pub mod sections;
 pub mod settings;
 pub mod slices;

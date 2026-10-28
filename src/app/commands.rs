@@ -2865,6 +2865,28 @@ impl App {
                 ctx.request_repaint();
                 Reply::Screenshot(path)
             }
+            "scope" => {
+                use crate::ui::scope::{LENGTHS, Show, ZOOMS};
+                let panel = &mut self.session.scope_panel;
+                let mut words = args[1..].iter().map(String::as_str);
+                while let Some(key) = words.next() {
+                    let value = words.next().ok_or_else(|| format!("missing a value for {key}"))?;
+                    match key {
+                        "length" => panel.length = LENGTHS.iter().position(|(n, _)| n.replace(' ', "").eq_ignore_ascii_case(&value.replace(' ', ""))).ok_or("expected 1/16|1/8|1/4|1/2|1bar|2bars|4bars")?,
+                        "show" => panel.show = Show::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(value)).ok_or("expected sum|layers|both")?,
+                        "zoom" => panel.zoom = ZOOMS.iter().position(|z| value.trim_end_matches('x').parse::<f32>().is_ok_and(|v| v == *z)).ok_or("expected 1|2|4|8")?,
+                        _ => return Err(format!("expected length|show|zoom, not {key}")),
+                    }
+                }
+                let traces = &panel.traces;
+                let heard = |id: crate::model::Uid| traces.lines.get(&id).map_or(0.0, |l| l.iter().fold(0f32, |m, v| m.max(v[1] - v[0])));
+                let mut out = format!("length={} show={} zoom={} window={} shown={}\n", LENGTHS[panel.length].0, panel.show.label(), ZOOMS[panel.zoom], traces.window, panel.shown);
+                for (id, track, _) in crate::ui::scope::devices(&self.project) {
+                    out += &format!("device {} \"{track}\" hidden={} range={:.3}\n", id.0, panel.hidden.contains(&id), heard(id));
+                }
+                out += &format!("sum range={:.3}", heard(crate::audio::scope::SUM));
+                ok(out)
+            }
             "window-size" => {
                 let size = egui::vec2(arg(args, 1, "width")?, arg(args, 2, "height")?);
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));

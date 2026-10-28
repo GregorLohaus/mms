@@ -888,6 +888,11 @@ impl App {
         self.audio.decay_meters((-dt * 6.0).exp());
         self.session.meters.clone_from(&self.audio.meters);
         self.audio.take_scope(&mut self.session.scope, 2048);
+        // The Scope devices' sound reaches the Scope panel only while it showed last frame.
+        let panel = &mut self.session.scope_panel;
+        self.audio.show_scopes(if panel.shown { panel.beats(self.project.beats_per_bar) } else { 0.0 });
+        panel.shown = false;
+        self.audio.take_scopes(&mut panel.traces);
         let probes = self.session.probes_seen.values().sum::<u64>();
         self.audio.take_probes(&mut self.session.probes, &mut self.session.probes_seen, &mut self.session.probes_heard, crate::audio::PROBE_HISTORY);
         // A device heard while the song is stopped keeps its views moving.
@@ -1342,7 +1347,7 @@ impl Panels<'_> {
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Preview | View::Paint => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Preview | View::Paint | View::Scope => Margin::ZERO,
             v if v.edits_selection() => Margin::ZERO,
             _ => Margin::same(10),
         };
@@ -1366,7 +1371,7 @@ impl Panels<'_> {
             View::Devices => Some(Scope::Devices),
             View::Automation => Some(Scope::Automation),
             View::Paint => Some(Scope::Paint),
-            View::Inspector | View::Preview | View::Browser | View::History => None,
+            View::Inspector | View::Preview | View::Browser | View::History | View::Scope => None,
         };
         let (main, bar) = match scope {
             Some(scope) => hints::split(ui, inner, scope),
@@ -1385,6 +1390,7 @@ impl Panels<'_> {
             View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),
             View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
             View::Paint => crate::ui::paint::show(view_ui, self.project, self.session, self.video),
+            View::Scope => crate::ui::scope::show(view_ui, self.project, self.session),
         }
         if let (Some(bar), Some(scope)) = (bar, scope) {
             hints::bar(ui, bar, scope);

@@ -210,7 +210,10 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, 
         (true, false) => theme::text_dim(),
     };
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-    painter.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+    // Its line is on the side facing the rest of its run: right-aligned buttons are closed off
+    // from the space before them, as left-aligned ones are from the space after.
+    let x = if ui.layout().main_dir() == egui::Direction::RightToLeft { rect.left() + 0.5 } else { rect.right() - 0.5 };
+    painter.vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
     response
 }
 
@@ -503,7 +506,8 @@ fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&m
         return;
     }
     let width = ui.available_width();
-    let fit = (((width + 1.0) / KNOB_CELL.x).floor().max(1.0) as usize).min(count);
+    // Cells side by side share their lines: n of them take n cells less a line each, and one line.
+    let fit = (((width - 1.0) / (KNOB_CELL.x - 1.0)).floor().max(1.0) as usize).min(count);
     // A full row is stretched to fill the width; a short one only so far, the rest left blank.
     let (cols, cell_w) = match stretch {
         true if count >= fit => (fit, width / fit as f32),

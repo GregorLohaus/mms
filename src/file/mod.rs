@@ -461,6 +461,7 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .attr("color", color_hex(track.color))
         .attr("mute", track.mute)
         .attr("solo", track.solo)
+        .attr_opt("invert", track.invert.then_some(true))
         .attr("arm", track.arm)
         .attr("height", track.height)
         .attr("automationOpen", track.automation_open)
@@ -737,6 +738,7 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     let mut track = Track::new(ids.read(el)?, el.req("name")?, parse_color(el.req("color")?)?);
     track.mute = el.parse_or("mute", false)?;
     track.solo = el.parse_or("solo", false)?;
+    track.invert = el.parse_or("invert", false)?;
     track.arm = el.parse_or("arm", false)?;
     track.height = el.parse_or("height", 64.0)?;
     track.automation_open = el.parse_or("automationOpen", false)?;

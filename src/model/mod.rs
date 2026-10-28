@@ -64,6 +64,8 @@ pub struct Track {
     pub pan: Param,
     pub mute: bool,
     pub solo: bool,
+    /// Its output turned upside down, after its volume and pan: what it sends on is inverted.
+    pub invert: bool,
     pub arm: bool,
     pub height: f32,
     pub automation_open: bool,
@@ -94,6 +96,7 @@ impl Track {
             volume: Param::new("Volume", -60.0, 6.0, 0.0, "dB"),
             pan: Param::new("Pan", -100.0, 100.0, 0.0, "%"),
             mute: false,
+            invert: false,
             solo: false,
             arm: false,
             height: 64.0,

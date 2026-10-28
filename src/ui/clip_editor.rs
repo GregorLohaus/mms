@@ -48,6 +48,28 @@ pub fn spans(clip: &Clip, unrolled: bool) -> Vec<Span> {
     clip.pieces().iter().map(|p| Span { start: p.start, end: p.end, shift: p.start - p.content }).collect()
 }
 
+/// Where a looped clip plays its loop again, over `rect` across the song: a line in its colour down
+/// from a small rounded notch at the top, at the start of each pass after the first.
+pub fn paint_passes(painter: &egui::Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, color: Color32) {
+    if clip.active_loop().is_none() {
+        return;
+    }
+    for piece in clip.pieces().iter().skip(1) {
+        let x = axis.x(piece.start).round() + 0.5;
+        if x < rect.left() || x > rect.right() {
+            continue;
+        }
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
+        let notch: Vec<egui::Pos2> = (0..=8)
+            .map(|i| {
+                let a = i as f32 / 8.0 * std::f32::consts::PI;
+                pos2(x + 3.0 * a.cos(), rect.top() + 3.0 * a.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::convex_polygon(notch, color, Stroke::NONE));
+    }
+}
+
 pub fn shade_outside(painter: &egui::Painter, rect: Rect, axis: &TimeAxis, mut covered: Vec<(f64, f64)>, color: Color32) {
     covered.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (view_a, view_b) = axis.visible(rect);
@@ -392,8 +414,9 @@ impl ClipEditor {
         let a = spans.iter().map(|s| s.0).fold(f64::MAX, f64::min);
         let b = spans.iter().map(|s| s.1).fold(f64::MIN, f64::max);
         if a < b {
-            self.roll.axis.px_per_beat = ((width - 24.0) / (b - a) as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM);
-            self.roll.axis.scroll = a - 8.0 / self.roll.axis.px_per_beat as f64;
+            // Edge to edge: the clips fill the lane's width.
+            self.roll.axis.px_per_beat = (width / (b - a) as f32).clamp(TimeAxis::MIN_ZOOM, TimeAxis::MAX_ZOOM);
+            self.roll.axis.scroll = a;
         }
     }
 
@@ -1001,6 +1024,12 @@ impl ClipEditor {
             for s in &sources {
                 for x in [self.roll.axis.x(s.start), self.roll.axis.x(s.end)] {
                     painter.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(1.0_f32, s.color.gamma_multiply(0.5)));
+                }
+            }
+            // Where looped clips play their loop again.
+            for (slot, id) in ids.iter().enumerate() {
+                if let Some(clip) = project.clip(*id) {
+                    paint_passes(&painter, grid, clip, &self.roll.axis, sources[slot].color);
                 }
             }
         }

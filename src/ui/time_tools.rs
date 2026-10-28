@@ -274,8 +274,8 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
         }
         return;
     }
-    // The slices a time range inside clips reaches into, joined in each clip (picked slices take
-    // the key first, see `slices::keys`).
+    // A time range inside clips made one slice in each: cut at its edges, what is between joined
+    // (picked slices take the key first, see `slices::keys`).
     if let Some(t) = time
         && pressed(Action::SliceJoin)
     {
@@ -284,8 +284,7 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
         for id in chosen {
             let Some(c) = project.clip_mut(id) else { continue };
             let Some((a, b)) = content_range(c, t) else { continue };
-            let ids: Vec<u32> = c.content.slices().iter().filter(|s| s.start < b - 1e-9 && s.end() > a + 1e-9).map(|s| s.id).collect();
-            joined |= c.content.join_slices(&ids).is_some();
+            joined |= c.content.slice_range(a, b, c.visible_content()).is_some();
         }
         if joined {
             session.action_label = Some("Join Slices".into());

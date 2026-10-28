@@ -252,6 +252,18 @@ fn audio_clip_plays_only_inside_its_span() {
 }
 
 #[test]
+fn an_inverted_track_sends_its_output_upside_down() {
+    let (_, mut plain) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let (mut project, mut flipped) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    project.tracks[0].invert = true;
+    flipped.sync(&project, false);
+    let (a, b) = (capture(&mut plain, 2.5), capture(&mut flipped, 2.5));
+    let body = (1.2 * SR) as usize..(2.4 * SR) as usize;
+    assert!(rms(&a[body.clone()]) > 0.3);
+    assert!(a[body.clone()].iter().zip(&b[body]).all(|(x, y)| (x + y).abs() < 1e-4), "the same signal, the other way up");
+}
+
+#[test]
 fn warped_clips_keep_or_change_pitch_by_mode() {
     use crate::model::StretchMode::*;
     for (mode, expected, kind) in [

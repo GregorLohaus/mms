@@ -1568,7 +1568,7 @@ impl Arranger {
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
-                    let chips = Rect::from_min_size(pos2(rect.right() - 92.0, rect.top() + 4.0), vec2(88.0, 18.0));
+                    let chips = Rect::from_min_size(pos2(rect.right() - 113.0, rect.top() + 4.0), vec2(109.0, 18.0));
                     if chips.intersects(area) {
                         let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
                         child.set_clip_rect(visible);
@@ -1583,6 +1583,7 @@ impl Arranger {
                         }
                         widgets::chip(&mut child, &mut track.solo, "S", theme::solo()).on_hover_text("Solo");
                         widgets::chip(&mut child, &mut track.mute, "M", theme::mute()).on_hover_text("Mute");
+                        widgets::chip(&mut child, &mut track.invert, "Ø", theme::accent()).on_hover_text("Invert phase: the track's output turned upside down");
                     }
                 }
                 Row::Lane { track, lane, .. } => {

@@ -970,7 +970,7 @@ impl AudioEditor {
                         let gain = if beat >= clip.start && beat <= clip.end() { clip.fade_gain(beat) } else { 1.0 };
                         m.sounding_at(local.beat(x), spb).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
                     };
-                    super::preview::paint_mix(&inside, wave_rect.shrink2(vec2(0.0, 3.0)), b, &at, ink);
+                    super::preview::paint_mix(&inside, wave_rect, b, &at, ink);
                 } else if single && buffer.is_none() {
                     let error = path.as_deref().and_then(|p| media.audio_error(p));
                     let text = if !has_audio {
@@ -1015,6 +1015,9 @@ impl AudioEditor {
                 paint_markers(&inside, handles, wave, clip, s, &local, self.marker.filter(|m| m.0 == item.id).map(|m| m.1));
             }
             paint_fades(&painter, wave, clip, &item.spans, hot_fade, ink, axis, fade_y);
+            if !single {
+                super::clip_editor::paint_passes(&painter, wave, clip, axis, item.color);
+            }
             if single {
                 painter.text(pos2(wave.left() + 6.0, wave.top() + 4.0), Align2::LEFT_TOP, m.timing_label().unwrap_or_else(|| "As recorded".into()), FontId::proportional(10.5), theme::text_dim());
             }

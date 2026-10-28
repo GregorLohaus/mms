@@ -60,7 +60,7 @@ note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) |
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
-clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
+clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | join-range <start> <end> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
@@ -87,6 +87,7 @@ outputs <device> [<output> open|close]   (a multi-output device's outputs and th
 remove-device <device>
 device-enable <device> on|off
 ofx-hosts | ofx-restart <device>
+track-invert <track> [on|off]   (the track's output inverted, after its fader; toggles without on|off)
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
 params <device> [filter]
@@ -311,13 +312,14 @@ impl App {
             let level = self.session.meters.get(&track.id).map_or(0.0, |m| m[0].max(m[1]));
             let _ = writeln!(
                 out,
-                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}{}",
+                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}{}{}",
                 track.id.0,
                 track.name,
                 track.mute,
                 track.solo,
                 track.clips.len(),
                 level,
+                if track.invert { " inverted" } else { "" },
                 if track.group { if track.collapsed { " group collapsed" } else { " group" } } else { "" },
                 track.parent.map_or(String::new(), |p| format!(" parent={}", p.0)),
                 if track.own_process { " own-process" } else { "" },
@@ -1426,6 +1428,11 @@ impl App {
                         let linked = self.session.slice_clipboard.from == Some(id);
                         ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent, linked).is_empty())
                     }
+                    Some("join-range") => {
+                        let made = clip.content.slice_range(arg(args, 3, "start")?, arg(args, 4, "end")?, extent).ok_or("that range can't be one slice")?;
+                        self.session.action_label = Some("Join Slices".into());
+                        return Ok(ok(made.to_string()));
+                    }
                     Some("join") => {
                         let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
                         let joined = clip.content.join_slices(&ids).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other")?;
@@ -2037,6 +2044,18 @@ impl App {
                     let _ = writeln!(out, "{} \"{name}\" {status:?}", id.0);
                 }
                 ok(out.trim_end().to_string())
+            }
+            "track-invert" => {
+                let t = self.track_index(args, 1)?;
+                let track = &mut self.project.tracks[t];
+                track.invert = match args.get(2).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    None => !track.invert,
+                    _ => return Err("expected on|off".into()),
+                };
+                self.session.action_label = Some(if track.invert { "Invert Phase" } else { "Phase Normal" }.into());
+                ok(if track.invert { "inverted" } else { "normal" })
             }
             "track-process" => {
                 let t = self.track_index(args, 1)?;

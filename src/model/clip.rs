@@ -1311,6 +1311,22 @@ impl ClipContent {
         self.slices_mut().join(ids, Some(source))
     }
 
+    /// Makes the content from `a` to `b` one slice: cut at both, the slices between joined (see
+    /// `join_slices`). The content runs over `extent` when the clip isn't sliced yet. Gives the
+    /// slice's id: none where it can't be one (a file's slices there that don't play on).
+    pub fn slice_range(&mut self, a: f64, b: f64, extent: (f64, f64)) -> Option<u32> {
+        let slices = self.slices_mut();
+        slices.begin(extent);
+        slices.cut(a, extent);
+        slices.cut(b, extent);
+        let inside: Vec<u32> = slices.iter().filter(|s| s.start >= a - 1e-9 && s.end() <= b + 1e-9).map(|s| s.id).collect();
+        match inside[..] {
+            [only] => Some(only),
+            [] => None,
+            _ => self.join_slices(&inside),
+        }
+    }
+
     /// Gives slice `id` a copy of what it plays of its own, so editing it no longer changes the
     /// slices it shared that with. Says whether it did: a file's slices play the file as it is.
     pub fn unlink_slice(&mut self, id: u32) -> bool {
@@ -1921,6 +1937,16 @@ mod material_tests {
         raise_first(&mut c);
         assert_eq!(played(&c), before, "on material of its own");
         assert_eq!(c.slices().get(joined).map(|s| (s.start, s.length)), Some((0.0, 4.0)));
+    }
+
+    #[test]
+    fn a_range_becomes_one_slice() {
+        let mut c = sliced();
+        let before = played(&c);
+        let made = c.slice_range(1.0, 3.0, (0.0, 4.0)).unwrap();
+        assert_eq!(c.slices().get(made).map(|s| (s.start, s.length)), Some((1.0, 2.0)));
+        assert_eq!(c.slices().iter().map(|s| (s.start, s.end())).collect::<Vec<_>>(), vec![(0.0, 1.0), (1.0, 3.0), (3.0, 4.0)]);
+        assert_eq!(played(&c), before, "what plays is what played");
     }
 
     #[test]

@@ -103,8 +103,9 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
     if index.is_some() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            let count = if track.group { 2.0 } else { 3.0 };
+            let count = if track.group { 3.0 } else { 4.0 };
             ui.add_space(((ui.available_width() - count * 21.0) * 0.5).max(0.0));
+            widgets::chip(ui, &mut track.invert, "Ø", theme::accent()).on_hover_text("Invert phase: the track's output turned upside down");
             widgets::chip(ui, &mut track.mute, "M", theme::mute()).on_hover_text("Mute");
             widgets::chip(ui, &mut track.solo, "S", theme::solo()).on_hover_text("Solo");
             if !track.group {

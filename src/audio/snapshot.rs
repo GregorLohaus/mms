@@ -104,6 +104,8 @@ pub struct TrackSnapshot {
     pub volume: ParamSource,
     pub pan: ParamSource,
     pub audible: bool,
+    /// Its output inverted, after the fader.
+    pub invert: bool,
     pub group: bool,
     pub dest: Option<usize>,
     pub state: TrackState,
@@ -453,6 +455,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
         audible,
+        invert: track.invert,
         group: track.group,
         dest: None,
         state: TrackState::default(),

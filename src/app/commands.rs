@@ -188,6 +188,14 @@ fn ok(text: impl Into<String>) -> Reply {
     Reply::Now(if text.is_empty() { "ok".into() } else { format!("ok\n{text}") })
 }
 
+/// Why a device can't go in a parallel chain of `chain`.
+fn nested(chain: crate::model::ChainKind) -> String {
+    match chain {
+        crate::model::ChainKind::Instruments => "an instrument layer's chain takes instruments and audio effects, none with outputs of their own".into(),
+        _ => "a parallel chain takes audio effects, none with outputs of their own".into(),
+    }
+}
+
 fn err(text: impl std::fmt::Display) -> Reply {
     Reply::Now(format!("error {text}"))
 }
@@ -1948,11 +1956,13 @@ impl App {
                 match args.get(3).map(String::as_str) {
                     Some("output") => {
                         let branch = self.branch(t, args, 4)?;
-                        if device.kind != crate::model::DeviceKind::AudioFx || device.output_capacity() > 0 {
-                            return Err("a parallel chain takes audio effects, not one with outputs of its own".into());
-                        }
                         let track = &mut self.project.tracks[t];
-                        let end = track.chain(Some(branch)).len();
+                        let places = track.chain(Some(branch));
+                        let kinds: Vec<_> = places.iter().map(|i| track.devices[*i].kind).collect();
+                        let end = places.len();
+                        if device.output_capacity() > 0 || !crate::model::fits(&kinds, track.chain_kind(Some(branch)), end, device.kind, None) {
+                            return Err(nested(track.chain_kind(Some(branch))));
+                        }
                         track.insert_in_chain(device, Some(branch), end);
                         self.session.show_output(branch);
                     }
@@ -1968,10 +1978,12 @@ impl App {
                 let (branch, at) = match args.get(2).map(String::as_str) {
                     Some("main") => (None, 3),
                     Some(_) => {
-                        if kind != crate::model::DeviceKind::AudioFx || splits {
-                            return Err("a parallel chain takes audio effects, not one with outputs of its own".into());
+                        let branch = self.branch(t, args, 2)?;
+                        let chain = track.chain_kind(Some(branch));
+                        if splits || !chain.takes(kind) {
+                            return Err(nested(chain));
                         }
-                        (Some(self.branch(t, args, 2)?), 4)
+                        (Some(branch), 4)
                     }
                     None => return Err("expected main or <device> <output>".into()),
                 };
@@ -1979,12 +1991,13 @@ impl App {
                 let places = track.chain(branch);
                 let kinds: Vec<_> = places.iter().map(|i| track.devices[*i].kind).collect();
                 let own = places.iter().position(|i| *i == from);
+                let chain = track.chain_kind(branch);
                 let at = match args.get(at) {
                     Some(n) => n.parse::<usize>().ok().filter(|n| *n >= 1).ok_or("positions count from 1")? - 1,
                     // At the end, or for the track's chain the last place its kind fits.
-                    None => (0..=places.len()).rev().find(|at| crate::model::fits(&kinds, branch.is_some(), *at, kind, own)).unwrap_or(places.len()),
+                    None => (0..=places.len()).rev().find(|at| crate::model::fits(&kinds, chain, *at, kind, own)).unwrap_or(places.len()),
                 };
-                if !crate::model::fits(&kinds, branch.is_some(), at.min(places.len()), kind, own) {
+                if !crate::model::fits(&kinds, chain, at.min(places.len()), kind, own) {
                     return Err("there it would break the chain's order: note effects, instruments, audio effects, video effects".into());
                 }
                 let len = places.len();

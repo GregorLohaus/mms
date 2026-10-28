@@ -215,10 +215,15 @@ pub fn card_params(device: &Device) -> Vec<usize> {
 }
 
 /// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
-/// bands do not.
+/// bands, or a layer device's levels and pans past its layers, do not.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::split;
-    device.plugin.is_some() || device.name != "Band Split" || param == split::BANDS || param < split::crossover(device.bands() - 1)
+    use crate::model::{layer, split};
+    match device.name.as_str() {
+        _ if device.plugin.is_some() => true,
+        "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
+        _ if device.is_layer() => param < layer::level(device.layers()),
+        _ => true,
+    }
 }
 
 fn param_menu(response: Response, track: &mut Track, target: ParamTarget, session: &mut Session) {
@@ -496,12 +501,12 @@ const OUTPUTS_W: f32 = 128.0;
 /// The card heading an unfolded parallel chain.
 const BRANCH_W: f32 = 104.0;
 
-use crate::model::fits;
+use crate::model::{fits, ChainKind};
 
-fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], slot: Slot, session: &mut Session, action: &mut Option<Action>) {
+fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], chain: ChainKind, slot: Slot, session: &mut Session, action: &mut Option<Action>) {
     let mut any = false;
     for kind in DeviceKind::ALL {
-        if !fits(kinds, slot.0.is_some(), slot.1, kind, None) {
+        if !fits(kinds, chain, slot.1, kind, None) {
             continue;
         }
         let builtins = Device::catalog(kind);
@@ -696,7 +701,7 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
             // Dropping a device just before or after itself moves nothing.
             let own = places.iter().position(|i| *i == from);
             let still = own.is_some_and(|p| p == at || p + 1 == at);
-            let valid = from < track.devices.len() && !still && fits(&kinds, chain.is_some(), at, track.devices[from].kind, own) && (chain.is_none() || track.devices[from].output_capacity() == 0);
+            let valid = from < track.devices.len() && !still && fits(&kinds, track.chain_kind(chain), at, track.devices[from].kind, own) && (chain.is_none() || track.devices[from].output_capacity() == 0);
             if !valid {
                 return None;
             }
@@ -708,8 +713,9 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
             if hot {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let hint = match (chain, places.get(at).map(|i| track.devices[*i].kind)) {
-                (Some(_), _) => "Add an audio effect to this output's chain",
+            let hint = match (track.chain_kind(chain), places.get(at).map(|i| track.devices[*i].kind)) {
+                (ChainKind::Instruments, _) => "Add an instrument or audio effect to this layer",
+                (ChainKind::Effects, _) => "Add an audio effect to this output's chain",
                 (_, Some(DeviceKind::Instrument)) => "Add a note effect or instrument here",
                 (_, None) => "Add a device at the end",
                 _ => "Insert a device here",
@@ -721,7 +727,7 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
             egui::Popup::menu(&response)
                 .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
                 .at_position(menu_at)
-                .show(|ui| insert_menu(ui, &kinds, slot, session, action));
+                .show(|ui| insert_menu(ui, &kinds, track.chain_kind(chain), slot, session, action));
         }
     }
     Some(hot)
@@ -802,9 +808,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         Item::Outputs(index) => {
                             let id = track.devices[index].id;
                             let accent = kind_color(track.devices[index].kind);
+                            let word = track.devices[index].output_word();
+                            let adds = if track.devices[index].chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
                             card_frame(ui, rect, accent);
                             let mut ui = inner(ui, rect);
-                            widgets::heading_row(&mut ui, "Outputs", |ui| {
+                            widgets::heading_row(&mut ui, &format!("{word}s"), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let open = session.open_outputs.iter().any(|b| b.source == id);
                                     if open && widgets::segment(ui, false, "Fold").on_hover_text("Fold the chain shown").clicked() {
@@ -835,10 +843,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     if count > 0 {
                                         painter.text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), font, theme::text_dim());
                                     }
+                                    let word = word.to_lowercase();
                                     let tip = match (open, count) {
-                                        (true, _) => "Fold this output's chain".to_string(),
-                                        (false, 0) => "Show this output's chain, to add effects to it".to_string(),
-                                        (false, n) => format!("Show this output's chain of {n}"),
+                                        (true, _) => format!("Fold this {word}'s chain"),
+                                        (false, 0) => format!("Show this {word}'s chain, to add {adds} to it"),
+                                        (false, n) => format!("Show this {word}'s chain of {n}"),
                                     };
                                     if response.on_hover_text(tip).clicked() {
                                         if open {
@@ -857,11 +866,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             widgets::note_row(&mut ui, RichText::new("The outputs, mixed, go on through the track's chain").size(10.0).color(theme::text_dim()));
                         }
                         Item::Branch(branch) => {
-                            let accent = track.devices.iter().find(|d| d.id == branch.source).map_or(theme::accent(), |d| kind_color(d.kind));
+                            let source = track.devices.iter().find(|d| d.id == branch.source);
+                            let accent = source.map_or(theme::accent(), |d| kind_color(d.kind));
+                            let word = source.map_or("Output", Device::output_word);
+                            let instruments = source.is_some_and(|d| d.chain_kind() == ChainKind::Instruments);
                             card_frame(ui, rect, accent);
                             let name = track.devices.iter().position(|d| d.id == branch.source).and_then(|i| track.listed_outputs(i).into_iter().find(|o| o.0 == branch.output)).map_or(String::new(), |o| o.1);
                             let mut ui = inner(ui, rect);
-                            widgets::heading_row(&mut ui, &format!("Output {}", branch.output + 1), |ui| {
+                            widgets::heading_row(&mut ui, &format!("{word} {}", branch.output + 1), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if widgets::segment(ui, false, "Fold").on_hover_text("Fold this output's chain; its effects keep playing").clicked() {
                                         session.open_outputs.remove(&branch);
@@ -873,10 +885,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 ui.add(egui::Label::new(RichText::new(name).strong().color(theme::text())).truncate());
                             });
                             let count = track.chain(Some(branch)).len();
-                            widgets::note_row(&mut ui, RichText::new(match count {
-                                0 => "No effects yet: + adds one".to_string(),
-                                1 => "1 effect, then mixed".to_string(),
-                                n => format!("{n} effects, then mixed"),
+                            widgets::note_row(&mut ui, RichText::new(match (instruments, count) {
+                                (true, 0) => "No instrument yet: + adds one".to_string(),
+                                (false, 0) => "No effects yet: + adds one".to_string(),
+                                (true, 1) => "1 device, then mixed".to_string(),
+                                (true, n) => format!("{n} devices, then mixed"),
+                                (false, 1) => "1 effect, then mixed".to_string(),
+                                (false, n) => format!("{n} effects, then mixed"),
                             }).size(10.0).color(theme::text_dim()));
                         }
                         Item::Device(index) => {
@@ -1175,7 +1190,7 @@ mod tests {
     #[test]
     fn slots_only_accept_kinds_that_keep_the_chain_order() {
         let chain: Vec<DeviceKind> = ["Arpeggiator", "Polysynth", "EQ", "Transform"].iter().enumerate().map(|(i, n)| Device::create(n, Uid(i as u64 + 1)).unwrap().kind).collect();
-        let fits = |slot, kind, skip| fits(&chain, false, slot, kind, skip);
+        let fits = |slot, kind, skip| fits(&chain, ChainKind::Track, slot, kind, skip);
         assert!(fits(0, DeviceKind::NoteFx, None));
         assert!(!fits(0, DeviceKind::AudioFx, None));
         assert!(fits(2, DeviceKind::AudioFx, None));
@@ -1185,6 +1200,7 @@ mod tests {
         assert!(!fits(4, DeviceKind::AudioFx, None));
         assert!(fits(4, DeviceKind::AudioFx, Some(3)));
         assert!(!fits(0, DeviceKind::AudioFx, Some(2)));
-        assert!(super::fits(&[], true, 0, DeviceKind::AudioFx, None) && !super::fits(&[], true, 0, DeviceKind::Instrument, None), "a parallel chain takes audio effects");
+        assert!(super::fits(&[], ChainKind::Effects, 0, DeviceKind::AudioFx, None) && !super::fits(&[], ChainKind::Effects, 0, DeviceKind::Instrument, None), "a parallel chain takes audio effects");
+        assert!(super::fits(&[], ChainKind::Instruments, 0, DeviceKind::Instrument, None) && !super::fits(&[DeviceKind::Instrument], ChainKind::Instruments, 0, DeviceKind::NoteFx, None), "an instrument layer's chain takes instruments and audio effects");
     }
 }

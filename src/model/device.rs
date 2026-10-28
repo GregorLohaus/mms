@@ -229,11 +229,11 @@ pub struct Device {
 }
 
 /// Whether a device of `kind` keeps a chain of `kinds` in order (note effects, instruments, audio
-/// effects, video effects) at `slot`, leaving out the one at `skip` (being moved). A parallel
-/// chain (`branch`) takes audio effects only.
-pub fn fits(kinds: &[DeviceKind], branch: bool, slot: usize, kind: DeviceKind, skip: Option<usize>) -> bool {
-    if branch {
-        return kind == DeviceKind::AudioFx;
+/// effects, video effects) at `slot`, leaving out the one at `skip` (being moved), in a chain
+/// that takes it.
+pub fn fits(kinds: &[DeviceKind], chain: ChainKind, slot: usize, kind: DeviceKind, skip: Option<usize>) -> bool {
+    if !chain.takes(kind) {
+        return false;
     }
     let rank = |k: DeviceKind| DeviceKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
     let r = rank(kind);
@@ -241,6 +241,25 @@ pub fn fits(kinds: &[DeviceKind], branch: bool, slot: usize, kind: DeviceKind, s
     let before = kinds[..slot].iter().enumerate().rev().find(|(i, _)| Some(*i) != skip).map(|(_, k)| rank(*k));
     let after = kinds[slot..].iter().enumerate().find(|(i, _)| Some(slot + *i) != skip).map(|(_, k)| rank(*k));
     before.is_none_or(|b| b <= r) && after.is_none_or(|a| r <= a)
+}
+
+/// What a chain takes: the track's own, every kind in order; a parallel chain on most devices'
+/// outputs, audio effects; one on an Instrument Layer's, an instrument and then audio effects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChainKind {
+    Track,
+    Effects,
+    Instruments,
+}
+
+impl ChainKind {
+    pub fn takes(self, kind: DeviceKind) -> bool {
+        match self {
+            ChainKind::Track => true,
+            ChainKind::Effects => kind == DeviceKind::AudioFx,
+            ChainKind::Instruments => matches!(kind, DeviceKind::Instrument | DeviceKind::AudioFx),
+        }
+    }
 }
 
 /// An output of a device with several (a drum machine's pads), which a parallel chain of effects
@@ -596,6 +615,35 @@ pub mod key {
     pub const GREEN_SCREEN: [f32; 3] = [0.0, 177.0, 64.0];
 }
 
+/// The Audio Layer and the Instrument Layer: up to `MOST` layers, each an output with a parallel
+/// chain, mixed back at each layer's level and pan. The Audio Layer gives every layer its input;
+/// the Instrument Layer gives every layer's chain the track's notes, for the instrument it starts with.
+pub mod layer {
+    use super::Param;
+
+    pub const LAYERS: usize = 0;
+    /// The choices of how many layers, from 2.
+    pub const COUNTS: [&str; 5] = ["2", "3", "4", "5", "6"];
+    pub const MOST: usize = 6;
+
+    pub fn level(k: usize) -> usize {
+        1 + 2 * k
+    }
+
+    pub fn pan(k: usize) -> usize {
+        2 + 2 * k
+    }
+
+    pub(super) fn params() -> Vec<Param> {
+        let mut params = vec![Param::choice("Layers", &COUNTS, 0)];
+        for k in 1..=MOST {
+            params.push(Param::new(&format!("Layer {k} Level"), -60.0, 6.0, 0.0, "dB"));
+            params.push(Param::new(&format!("Layer {k} Pan"), -100.0, 100.0, 0.0, "%"));
+        }
+        params
+    }
+}
+
 /// The Band Split: how many bands, and the frequencies between them.
 pub mod split {
     pub const BANDS: usize = 0;
@@ -746,13 +794,41 @@ impl Device {
         if self.is_split() {
             return split::names(self.bands()).iter().map(|n| n.to_string()).collect();
         }
+        if self.is_layer() {
+            return (1..=self.layers()).map(|k| format!("Layer {k}")).collect();
+        }
         Vec::new()
+    }
+
+    /// What its outputs are called: a layer device's layers, others' outputs.
+    pub fn output_word(&self) -> &'static str {
+        if self.is_layer() { "Layer" } else { "Output" }
+    }
+
+    pub fn is_layer(&self) -> bool {
+        matches!(self.name.as_str(), "Audio Layer" | "Instrument Layer") && self.plugin.is_none()
+    }
+
+    /// How many layers an Audio or Instrument Layer has.
+    pub fn layers(&self) -> usize {
+        self.params.get(layer::LAYERS).map_or(2, |p| p.denormalize(p.value).round() as usize + 2)
+    }
+
+    /// What the parallel chains on its outputs take.
+    pub fn chain_kind(&self) -> ChainKind {
+        if self.name == "Instrument Layer" && self.plugin.is_none() { ChainKind::Instruments } else { ChainKind::Effects }
     }
 
     /// How many outputs it can have, and so parallel chains: a Band Split's as many as it can have
     /// bands, so a chain on a band it has no more is kept for when it has it again.
     pub fn output_capacity(&self) -> usize {
-        if self.is_split() { split::MOST } else { self.outputs().len() }
+        if self.is_split() {
+            split::MOST
+        } else if self.is_layer() {
+            layer::MOST
+        } else {
+            self.outputs().len()
+        }
     }
 
     fn is_split(&self) -> bool {
@@ -780,9 +856,9 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth"],
+            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Band Split", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -854,6 +930,8 @@ impl Device {
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
+            "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
+            "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
             "Band Split" => (DeviceKind::AudioFx, {
                 let mut params = vec![Param::choice("Bands", &split::COUNTS, 1)];
                 params.extend(split::DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));

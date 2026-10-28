@@ -195,6 +195,9 @@ pub trait Instrument: Send {
             self.render(ctx, params, samples, out);
         }
     }
+    /// Weighs `output` as it comes out of its parallel chain, before the outputs are mixed: a
+    /// layer's level and pan; most leave it as it is.
+    fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 }
 
 pub trait Effect: Send {
@@ -215,6 +218,9 @@ pub trait Effect: Send {
             self.process(ctx, params, out);
         }
     }
+    /// Weighs `output` as it comes out of its parallel chain, before the outputs are mixed: a
+    /// layer's level and pan; most leave it as it is.
+    fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 }
 
 pub trait NoteEffect: Send {
@@ -256,6 +262,8 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
+        "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
+        "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
         "Transpose" => Processor::NoteEffect(Box::new(Transpose)),
         "Arpeggiator" => Processor::NoteEffect(Box::new(Arpeggiator::default())),

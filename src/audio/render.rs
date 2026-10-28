@@ -286,10 +286,15 @@ struct Effects<'a> {
 }
 
 impl Effects<'_> {
-    /// Runs the effect or plugin in `slot` over `block`; a plugin instrument adds its sound to it.
+    /// Runs the effect or plugin in `slot` over `block`; an instrument (in an instrument layer's
+    /// chain) or a plugin instrument adds its sound to it.
     fn process(&mut self, slot: &mut DeviceSlot, ctx: &Context, block: &mut Block) {
         let len = ctx.len;
         match &mut slot.processor {
+            Some(Processor::Instrument(inst)) => {
+                self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.values);
+                inst.render(ctx, &slot.values, &slot.samples, block);
+            }
             Some(Processor::Effect(fx)) => {
                 let watched = self.taps.is_some() && self.shared.tapped(slot.id);
                 if watched {
@@ -337,6 +342,22 @@ impl Effects<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Gives an instrument its pattern or kit, then the block's notes and expressions.
+    fn feed(&self, inst: &mut dyn dsp::Instrument, pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, values: &[f32]) {
+        if let Some(pattern) = pattern {
+            inst.follow_pattern(pattern);
+        }
+        if let Some(kit) = kit {
+            inst.follow_kit(kit);
+        }
+        for note in self.notes.as_slice() {
+            inst.note_on(*note, values);
+        }
+        for e in self.expressions.as_slice() {
+            inst.expression(*e);
         }
     }
 }
@@ -875,27 +896,12 @@ impl Renderer {
                 let slot = &mut devices[j];
                 let mut outputs = None;
                 match &mut slot.processor {
-                    Some(Processor::Instrument(inst)) => {
-                        if let Some(pattern) = &slot.pattern {
-                            inst.follow_pattern(pattern);
-                        }
-                        if let Some(kit) = &slot.kit {
-                            inst.follow_kit(kit);
-                        }
-                        for note in effects.notes.as_slice() {
-                            inst.note_on(*note, &slot.values);
-                        }
-                        for e in effects.expressions.as_slice() {
-                            inst.expression(*e);
-                        }
-                        if slot.outputs.is_empty() {
-                            inst.render(&ctx, &slot.values, &slot.samples, &mut state.block);
-                        } else {
-                            let mut blocks = std::mem::take(&mut slot.outputs);
-                            blocks.iter_mut().for_each(Block::clear);
-                            inst.render_outputs(&ctx, &slot.values, &slot.samples, &mut blocks);
-                            outputs = Some(blocks);
-                        }
+                    Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
+                        effects.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.values);
+                        let mut blocks = std::mem::take(&mut slot.outputs);
+                        blocks.iter_mut().for_each(Block::clear);
+                        inst.render_outputs(&ctx, &slot.values, &slot.samples, &mut blocks);
+                        outputs = Some(blocks);
                     }
                     // Its input split into its outputs, which come back mixed in its place.
                     Some(Processor::Effect(fx)) if !slot.outputs.is_empty() => {
@@ -918,7 +924,12 @@ impl Renderer {
                     }
                 }
                 let slot = &mut devices[j];
-                for (block, delay) in blocks.iter_mut().zip(&mut slot.output_delays) {
+                for (k, (block, delay)) in blocks.iter_mut().zip(&mut slot.output_delays).enumerate() {
+                    match &mut slot.processor {
+                        Some(Processor::Instrument(inst)) => inst.mix_output(&ctx, &slot.values, k, block),
+                        Some(Processor::Effect(fx)) => fx.mix_output(&ctx, &slot.values, k, block),
+                        _ => {}
+                    }
                     delay.process(block, len);
                     for i in 0..len {
                         state.block.l[i] += block.l[i];

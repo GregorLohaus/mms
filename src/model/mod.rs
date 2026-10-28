@@ -15,7 +15,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part};
-pub use device::{fits, Branch, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, multiband, poly, note_value, split, time, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, layer, multiband, poly, note_value, split, time, Sidechain};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -210,6 +210,15 @@ impl Track {
         }
     }
 
+    /// What a chain takes: the track's own (`None`) every kind, a parallel chain what the device
+    /// it follows gives its chains.
+    pub fn chain_kind(&self, branch: Option<Branch>) -> ChainKind {
+        match branch {
+            None => ChainKind::Track,
+            Some(b) => self.devices.iter().find(|d| d.id == b.source).map_or(ChainKind::Effects, Device::chain_kind),
+        }
+    }
+
     /// The places in `devices` of a chain, in order: a parallel chain on a device's output, or
     /// the track's own chain (`None`), which a parallel chain's devices are not in.
     pub fn chain(&self, branch: Option<Branch>) -> Vec<usize> {
@@ -222,9 +231,17 @@ impl Track {
         let device = &self.devices[index];
         let names = device.outputs();
         (0..device.output_capacity())
-            .filter_map(|output| match names.get(output) {
-                Some(name) => Some((output, name.clone(), true)),
-                None => (!self.chain(Some(Branch { source: device.id, output })).is_empty()).then(|| (output, format!("Output {}", output + 1), false)),
+            .filter_map(|output| {
+                let chain = self.chain(Some(Branch { source: device.id, output }));
+                match names.get(output) {
+                    // A layer by what plays in it.
+                    Some(_) if device.is_layer() => {
+                        let empty = if device.chain_kind() == ChainKind::Instruments { "Empty" } else { "Dry" };
+                        Some((output, chain.first().map_or(empty.into(), |i| self.devices[*i].name.clone()), true))
+                    }
+                    Some(name) => Some((output, name.clone(), true)),
+                    None => (!chain.is_empty()).then(|| (output, format!("{} {}", device.output_word(), output + 1), false)),
+                }
             })
             .collect()
     }

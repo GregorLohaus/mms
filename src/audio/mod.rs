@@ -4,6 +4,7 @@ pub mod drum;
 pub mod drum_machine;
 pub mod dsp;
 pub mod kick;
+mod layer;
 pub mod offline;
 mod render;
 mod snapshot;

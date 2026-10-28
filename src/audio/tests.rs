@@ -1274,6 +1274,105 @@ fn a_band_split_sends_each_band_through_its_own_chain() {
     assert!(kick_now > kick * 0.6, "the kick is low and plays at once: {kick_now} against {kick}");
 }
 
+/// Both channels, apart.
+fn capture_stereo(rig: &mut Rig, seconds: f32) -> (Vec<f32>, Vec<f32>) {
+    let mut buf = vec![0f32; BLOCK * 2];
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    for _ in 0..(seconds * SR / BLOCK as f32) as usize {
+        rig.renderer.process(&mut buf);
+        l.extend(buf.chunks_exact(2).map(|f| f[0]));
+        r.extend(buf.chunks_exact(2).map(|f| f[1]));
+    }
+    (l, r)
+}
+
+/// A track with an Instrument Layer of two layers, set as `layers` gives them (level in dB, pan),
+/// with a Polysynth in the chains of those `played`.
+fn instrument_layer_rig(layers: [(f32, f32); 2], played: &[usize]) -> LiveRig {
+    use crate::model::{Branch, layer};
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let keys = project.add_track("Keys");
+    let index = project.track_index(keys).unwrap();
+    let id = project.new_id();
+    let mut device = Device::create("Instrument Layer", id).unwrap();
+    for (k, (level, pan)) in layers.into_iter().enumerate() {
+        for (param, value) in [(layer::level(k), level), (layer::pan(k), pan)] {
+            device.params[param].value = device.params[param].normalize(value);
+        }
+    }
+    project.tracks[index].devices.push(device);
+    for k in played {
+        let synth = Device::create("Polysynth", project.new_id()).unwrap();
+        project.tracks[index].insert_in_chain(synth, Some(Branch { source: id, output: *k }), 0);
+    }
+    LiveRig::new(&project, Some(keys), false)
+}
+
+#[test]
+fn an_instrument_layer_plays_the_notes_into_each_layers_instrument_at_its_level_and_pan() {
+    let play = |layers, played: &[usize]| {
+        let mut live = instrument_layer_rig(layers, played);
+        live.note(60, 0.9);
+        let (l, r) = capture_stereo(&mut live.rig, 0.3);
+        (rms(&l), rms(&r))
+    };
+    let (one, _) = play([(0.0, 0.0); 2], &[0]);
+    let (both, _) = play([(0.0, 0.0); 2], &[0, 1]);
+    assert!(one > 0.01, "a layer's instrument plays the track's notes: {one}");
+    assert!((both / one - 2.0).abs() < 0.1, "two like layers add up: {both} against {one}");
+    let (quiet, _) = play([(0.0, 0.0), (-60.0, 0.0)], &[0, 1]);
+    assert!((quiet / one - 1.0).abs() < 0.05, "a layer at its lowest level is silent: {quiet} against {one}");
+    let (half, _) = play([(-6.0, 0.0), (-60.0, 0.0)], &[0, 1]);
+    assert!((half / one - 0.5).abs() < 0.03, "and the level weighs each layer: {half} against {one}");
+    let (left, right) = play([(0.0, -100.0), (-60.0, 0.0)], &[0, 1]);
+    assert!(left > one && right < 1e-4, "panned hard left, it plays on the left only: {left} {right}");
+    let (none, _) = play([(0.0, 0.0); 2], &[]);
+    assert!(none < 1e-5, "with no instrument in its layers it plays nothing: {none}");
+}
+
+/// A Polysynth through an Audio Layer of two layers (levels in dB), with a Delay (its echo only,
+/// 400 ms on) in the second layer's chain, or nothing in it.
+fn audio_layer_rig(levels: [f32; 2], echo: bool) -> LiveRig {
+    use crate::model::{Branch, delay, layer};
+    let (mut project, keys, _) = synth_project();
+    let index = project.track_index(keys).unwrap();
+    let id = project.new_id();
+    let mut device = Device::create("Audio Layer", id).unwrap();
+    for (k, level) in levels.into_iter().enumerate() {
+        device.params[layer::level(k)].value = device.params[layer::level(k)].normalize(level);
+    }
+    project.tracks[index].devices.push(device);
+    if echo {
+        let mut fx = Device::create("Delay", project.new_id()).unwrap();
+        for (param, value) in [(delay::SYNC, 0.0), (delay::TIME, 400.0), (delay::FEEDBACK, 0.0), (delay::MIX, 100.0)] {
+            fx.params[param].value = fx.params[param].normalize(value);
+        }
+        project.tracks[index].insert_in_chain(fx, Some(Branch { source: id, output: 1 }), 0);
+    }
+    LiveRig::new(&project, Some(keys), false)
+}
+
+#[test]
+fn an_audio_layer_gives_each_layer_its_input_and_mixes_them_at_their_levels() {
+    let ms = |m: f32| (m / 1000.0 * SR) as usize;
+    let play = |levels, echo| {
+        let mut live = audio_layer_rig(levels, echo);
+        live.note(60, 0.9);
+        let first = capture(&mut live.rig, 0.15);
+        live.note(60, 0.0);
+        let out = capture(&mut live.rig, 0.6);
+        (rms(&first[ms(20.0)..]), rms(&out[ms(400.0)..ms(500.0)]))
+    };
+    let (one, _) = play([0.0, -60.0], false);
+    let (both, _) = play([0.0, 0.0], false);
+    assert!(one > 0.01, "a layer passes its input: {one}");
+    assert!((both / one - 2.0).abs() < 0.05, "with no chains the layers add up: {both} against {one}");
+    let (now, later) = play([0.0, 0.0], true);
+    assert!((now / one - 1.0).abs() < 0.05, "the layer with an echo in its chain waits for it: {now} against {one}");
+    assert!(later > one * 0.3, "and comes back 400 ms on: {later}");
+}
+
 #[test]
 fn a_device_reports_what_it_hears_with_the_song_stopped_and_then_falls_quiet() {
     let (mut project, keys, _) = synth_project();

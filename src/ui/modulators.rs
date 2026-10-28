@@ -132,15 +132,12 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     ui.spacing_mut().item_spacing.y = 0.0;
-    widgets::form(&mut ui, |form| {
-        form.line(|ui| {
-            let title = RichText::new(format!("MODULATORS · {}", track.devices[index].modulators.len())).size(10.5).color(theme::text_dim());
-            widgets::line_with_buttons(ui, title, |ui| {
-                if widgets::segment(ui, false, "+").on_hover_text("Add a modulator").clicked() {
-                    add(track, index, session, beats_per_bar);
-                    changed = true;
-                }
-            });
+    widgets::heading_row(&mut ui, &format!("Modulators · {}", track.devices[index].modulators.len()), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::segment(ui, false, "+").on_hover_text("Add a modulator").clicked() {
+                add(track, index, session, beats_per_bar);
+                changed = true;
+            }
         });
     });
     ui.add_space(-1.0);
@@ -154,14 +151,12 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             let targets = track.devices[index].modulators[m].targets.len();
             widgets::form(ui, |form| {
                 form.line(|ui| {
-                    let (bar, _) = ui.allocate_exact_size(vec2(4.0, theme::ROW_H), Sense::hover());
-                    ui.painter().rect_filled(bar, 0.0, tint);
-                    let title = RichText::new(format!("Mod {}", m + 1)).size(11.0).color(theme::text());
+                    // Named in its colour, which marks the parameters it moves.
+                    let title = RichText::new(format!("Mod {}", m + 1)).size(11.0).color(tint);
                     widgets::line_with_buttons(ui, title, |ui| {
-                        if widgets::close_button(ui).on_hover_text("Remove the modulator").clicked() {
+                        if widgets::segment(ui, false, "×").on_hover_text("Remove the modulator").clicked() {
                             remove = Some(m);
                         }
-                        ui.add_space(2.0);
                         let map = format!("Map{}", if targets > 0 { format!(" · {targets}") } else { String::new() });
                         if widgets::segment_in(ui, mapping, RichText::new(map).size(10.5), tint)
                             .on_hover_text("Click parameters of the track to map or unmap them; Alt-drag a parameter to set how far it moves")
@@ -186,7 +181,8 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             ui.add_space(-1.0);
             let (edit, _) = ui.allocate_exact_size(vec2(width, EDIT_H), Sense::hover());
             changed |= cycle_editor(ui, edit, &mut track.devices[index].modulators[m], (device, m), session, bars);
-            ui.painter().hline(edit.x_range(), edit.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+            ui.painter().rect_stroke(edit, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+            ui.add_space(-1.0);
         }
     });
     if let Some(m) = remove {

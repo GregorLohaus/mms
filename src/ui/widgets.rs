@@ -718,19 +718,6 @@ pub fn fill(ui: &mut Ui, widget: impl egui::Widget) -> Response {
     ui.add_sized(size, widget)
 }
 
-/// A small cross that closes or removes something: two thin strokes, no frame, brighter when hovered.
-pub fn close_button(ui: &mut Ui) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-    paint_cross(ui.painter(), rect.center(), if response.hovered() { theme::text() } else { theme::text_dim() });
-    response
-}
-
-fn paint_cross(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let (r, stroke) = (3.5, egui::Stroke::new(1.4_f32, color));
-    painter.line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
-    painter.line_segment([center + vec2(-r, r), center + vec2(r, -r)], stroke);
-}
-
 #[derive(Clone, Copy, Default)]
 struct Hold {
     level: [f32; 2],

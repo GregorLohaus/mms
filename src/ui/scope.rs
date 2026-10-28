@@ -162,10 +162,7 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     // Drawn on the GPU (`scope.wgsl`): the layers' colours, then each layer's stretches and the sum's.
     let layers: Vec<(&Vec<[f32; 2]>, Color32)> = match panel.show {
         Show::Sum => Vec::new(),
-        show => {
-            let alpha = if show == Show::Both { 0.45 } else { 0.7 };
-            devices.iter().filter(|d| !panel.hidden.contains(&d.0)).filter_map(|(id, _, color)| panel.traces.lines.get(id).map(|line| (line, color.gamma_multiply(alpha)))).collect()
-        }
+        _ => devices.iter().filter(|d| !panel.hidden.contains(&d.0)).filter_map(|(id, _, color)| panel.traces.lines.get(id).map(|line| (line, *color))).collect(),
     };
     let sum = panel.traces.lines.get(&SUM);
     // A line on every beat (or every 1/16 in a window shorter than one), stronger on the bars.
@@ -187,7 +184,8 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
         buckets: panel.traces.buckets.max(1),
         grid: [(window / step).round() as f32, (project.beats_per_bar as f64 / step) as f32],
         size: [rect.width() * ppp, rect.height() * ppp],
-        palette: [theme::bg(), theme::grid_bar(), theme::grid_beat(), if panel.show == Show::Sum { theme::text().gamma_multiply(0.8) } else { theme::text() }, theme::playhead().gamma_multiply(0.5)],
+        ppp,
+        palette: [theme::bg(), theme::grid_bar(), theme::grid_beat(), theme::text(), theme::playhead().gamma_multiply(0.5)],
     };
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view));
     ui.painter().text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, LENGTHS[panel.length.min(LENGTHS.len() - 1)].0, FontId::monospace(10.0), theme::text_dim());
@@ -199,7 +197,7 @@ struct View {
     pass: u64,
     /// How many stretches each line has.
     buckets: usize,
-    /// The layers' colours, premultiplied.
+    /// The layers' colours.
     colors: Vec<Color32>,
     /// Each layer's stretches, then the sum's if there is one.
     lines: Vec<Vec<[f32; 2]>>,
@@ -210,6 +208,8 @@ struct View {
     /// Lines across, lines to a bar.
     grid: [f32; 2],
     size: [f32; 2],
+    /// Pixels to a point, so lines are a point wide.
+    ppp: f32,
     /// Background, bar lines, beat lines, the sum, the head.
     palette: [Color32; 5],
 }
@@ -300,7 +300,7 @@ impl egui_wgpu::CallbackTrait for View {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.buckets as u32 * 16), rows_per_image: Some(rows) },
             size,
         );
-        let values: Vec<f32> = [self.size[0], self.size[1], self.buckets as f32, self.zoom, self.colors.len() as f32, self.show, if self.sum { 1.0 } else { 0.0 }, self.head, self.grid[0], self.grid[1], 0.0, 0.0]
+        let values: Vec<f32> = [self.size[0], self.size[1], self.buckets as f32, self.zoom, self.colors.len() as f32, self.show, if self.sum { 1.0 } else { 0.0 }, self.head, self.grid[0], self.grid[1], self.ppp, 0.0]
             .into_iter()
             .chain(self.palette.into_iter().flat_map(encode))
             .collect();

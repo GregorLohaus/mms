@@ -266,11 +266,12 @@ impl App {
         let (a, b) = self.project.loop_range;
         let _ = writeln!(
             out,
-            "transport playing={} recording={} counting={} playhead={:.3} tempo={} loop={} {}..{} meter={}",
+            "transport playing={} recording={} counting={} playhead={:.3} cue={} tempo={} loop={} {}..{} meter={}",
             t.playing,
             t.recording,
             t.counting,
             t.playhead,
+            t.cue.map_or("-".to_string(), |c| format!("{c:.3}")),
             self.project.tempo,
             if t.looping { "on" } else { "off" },
             a,

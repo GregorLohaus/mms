@@ -938,6 +938,9 @@ impl App {
             self.session.tool = crate::session::Tool::ALL[n].0;
         }
         let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
+        if pressed(Action::PlayOn) {
+            self.session.transport.toggle();
+        }
         if pressed(Action::NextTab) {
             self.session.next_tab();
         }
@@ -952,8 +955,7 @@ impl App {
             self.session.project_request = Some(crate::session::ProjectRequest::Show((self.front + count - 1) % count));
         }
         if play {
-            let from_cue = self.session.tool == crate::session::Tool::Time;
-            self.session.transport.toggle_from_cue(from_cue);
+            self.session.transport.toggle_from_cue();
         }
         if pressed(Action::Render) {
             self.session.show_render = true;

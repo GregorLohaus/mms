@@ -627,7 +627,7 @@ impl ClipEditor {
                 let Some(param) = track.param(target).cloned() else { continue };
                 let label = track.param_label(target);
                 let id = ui.id().with(("timeline_automation", track.id, l));
-                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.snap, color, &bars, session.tool != crate::session::Tool::Time);
+                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.snap, color, &bars, session.tool != crate::session::Tool::Time, true);
                 if response.is_pointer_button_down_on() {
                     session.focus = Focus::Editor;
                 }

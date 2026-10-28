@@ -412,9 +412,10 @@ impl Transport {
         }
     }
 
-    pub fn toggle_from_cue(&mut self, use_cue: bool) {
+    /// Plays from the remembered position (where the time tool, the ruler or a clip last put it),
+    /// else from the playhead; playing, pauses.
+    pub fn toggle_from_cue(&mut self) {
         if !self.playing
-            && use_cue
             && let Some(cue) = self.cue
         {
             self.seek(cue);
@@ -422,9 +423,15 @@ impl Transport {
         self.toggle();
     }
 
+    /// Puts the playhead at `beat` and remembers it as where playing starts.
     pub fn locate(&mut self, beat: f64) {
         self.seek(beat);
         self.cue = Some(self.playhead);
+    }
+
+    /// Remembers `beat` as where playing starts, leaving the playhead where it is.
+    pub fn cue_at(&mut self, beat: f64) {
+        self.cue = Some(beat.max(0.0));
     }
 
     pub fn play(&mut self) {

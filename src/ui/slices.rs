@@ -166,6 +166,14 @@ impl Strip {
     /// Returns what was done.
     #[allow(clippy::too_many_arguments)]
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, axis: &TimeAxis, project: &mut Project, session: &mut Session, lanes: &[Lane], fades: bool, crossfades: bool) -> Option<&'static str> {
+        let picked_before = session.slices.clone();
+        let done = self.strip(ui, rect, axis, project, session, lanes, fades, crossfades);
+        clear_time_on_pick(session, &picked_before);
+        done
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn strip(&mut self, ui: &mut Ui, rect: Rect, axis: &TimeAxis, project: &mut Project, session: &mut Session, lanes: &[Lane], fades: bool, crossfades: bool) -> Option<&'static str> {
         let response = ui.interact(rect, ui.id().with("slice_strip"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
@@ -337,18 +345,19 @@ impl Strip {
                     slices.move_meeting(d.slice, right, content);
                     "Trim Slices"
                 }
+                // Fades and crossfades end on the grid, as edges do, unless snapping is bypassed.
                 Grab::FadeIn => {
                     let start = slices.get(d.slice).map_or(0.0, |s| s.start);
-                    slices.set_fades(d.slice, Some(beat - d.shift - start), None);
+                    slices.set_fades(d.slice, Some(content - start), None);
                     "Fade"
                 }
                 Grab::FadeOut => {
                     let end = slices.get(d.slice).map_or(0.0, |s| s.end());
-                    slices.set_fades(d.slice, None, Some(end - (beat - d.shift)));
+                    slices.set_fades(d.slice, None, Some(end - content));
                     "Fade"
                 }
                 Grab::Crossfade(right) => {
-                    slices.crossfade(d.slice, right, 2.0 * (beat - d.shift - d.meet).abs());
+                    slices.crossfade(d.slice, right, 2.0 * (content - d.meet).abs());
                     "Crossfade"
                 }
             };
@@ -487,6 +496,22 @@ impl Strip {
 /// delete and reverse. Taken before the editor's own, while slices are picked. Returns what was
 /// done.
 pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'static str> {
+    let picked_before = session.slices.clone();
+    let done = slice_keys(ui, project, session);
+    clear_time_on_pick(session, &picked_before);
+    done
+}
+
+/// Picked slices and a time range inside clips are two ways to say what the editor's keys work on
+/// (Copy copies one or the other): picking slices lets go of the time range, as making a time range
+/// lets go of the picked slices (see `time_tools::time_drag`).
+fn clear_time_on_pick(session: &mut Session, before: &Option<(Uid, BTreeSet<u32>)>) {
+    if session.slices.is_some() && session.slices != *before {
+        session.selection.time = None;
+    }
+}
+
+fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'static str> {
     let (clip, ids) = session.slices.clone()?;
     if ids.is_empty() || session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
         return None;
@@ -556,6 +581,7 @@ pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'s
 /// clip isn't sliced.
 pub fn pick_at(session: &mut Session, clip: &Clip, content: f64, add: bool) {
     let Some(s) = clip.content.slices().at(content) else { return };
+    session.selection.time = None;
     match &mut session.slices {
         Some((c, ids)) if *c == clip.id && add => {
             ids.insert(s.id);

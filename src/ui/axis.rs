@@ -216,6 +216,19 @@ pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat
     }
 }
 
+/// Where playing starts from (the remembered position): a flag at the top of the ruler, under
+/// the loop strip, on a line down it.
+pub fn draw_cue_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) {
+    let x = axis.x(beat).round() + 0.5;
+    if x < rect.left() || x > rect.right() {
+        return;
+    }
+    let color = theme::accent();
+    painter.vline(x, (rect.top() + 9.0)..=rect.bottom(), eframe::egui::Stroke::new(1.0_f32, color));
+    let top = rect.top() + 9.0;
+    painter.add(eframe::egui::Shape::convex_polygon(vec![Pos2::new(x, top), Pos2::new(x + 7.0, top + 3.5), Pos2::new(x, top + 7.0)], color, eframe::egui::Stroke::NONE));
+}
+
 pub fn format_time(seconds: f64) -> String {
     let total_ms = (seconds * 1000.0).max(0.0) as u64;
     let m = total_ms / 60_000;
@@ -262,8 +275,11 @@ pub fn wheel(
     zoom != 1.0 || scroll != eframe::egui::Vec2::ZERO
 }
 
+/// A click with the time tool puts the playhead there and remembers it as where playing starts;
+/// clicks with the other tools leave both be.
 pub fn click_locate(ui: &eframe::egui::Ui, response: &eframe::egui::Response, axis: &TimeAxis, session: &mut crate::session::Session, to_project: impl Fn(f64) -> f64) {
-    if response.clicked()
+    if session.tool == crate::session::Tool::Time
+        && response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
         let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);

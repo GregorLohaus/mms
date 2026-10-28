@@ -106,7 +106,7 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars:
         painter.text(pos2(gutter.left() + 6.0, y(value)), anchor, label, FontId::proportional(10.0), theme::text_dim());
     }
 
-    let lane = Lane { span: (0.0, 1.0), bars: None, step: None, beats: (0.0, length), fill: true };
+    let lane = Lane { span: (0.0, 1.0), bars: None, step: None, beats: (0.0, length), fill: true, adds: true };
     let position = Param::new("Played", -100.0, 100.0, 0.0, "% of a cycle");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));

@@ -35,6 +35,8 @@ pub fn time_drag(ui: &Ui, response: &Response, axis: &TimeAxis, session: &mut Se
         let (start, end) = (a.min(beat), a.max(beat));
         session.selection.time_tracks = tracks(ay.min(pos.y), ay.max(pos.y));
         session.selection.time = (end - start > 1e-9).then_some(TimeSelection { start, end });
+        // A time range lets go of the picked slices (see `slices::keys`).
+        session.slices = None;
     }
     if response.drag_stopped() {
         *anchor = None;

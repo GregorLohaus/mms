@@ -600,6 +600,9 @@ impl Arranger {
 
         let painter = ui.painter_at(content.union(ruler));
         axis::draw_playhead(&painter, content, &self.axis, session.transport.playhead);
+        if let Some(cue) = session.transport.cue {
+            axis::draw_cue_marker(&painter, ruler, &self.axis, cue);
+        }
         axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead);
         painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0_f32, theme::separator()));
 
@@ -642,15 +645,20 @@ impl Arranger {
                 Drag::Seek if response.dragged() => session.transport.seek(beat),
                 _ => {}
             }
+            // The ruler puts the playhead where it is clicked or let go, and playing starts there.
             if response.clicked() {
                 if in_loop_strip(pos.y) {
                     session.transport.looping = !session.transport.looping;
                 } else {
-                    session.transport.seek(beat);
+                    session.transport.locate(beat);
                 }
             }
         }
         if response.drag_stopped() {
+            if matches!(self.drag, Drag::Seek) {
+                let at = session.transport.playhead;
+                session.transport.cue_at(at);
+            }
             self.drag = Drag::None;
         }
     }
@@ -976,6 +984,10 @@ impl Arranger {
                     session.selection.select_clip(id, shift);
                     if !shift {
                         focus_clip(project, session, id);
+                    }
+                    // Playing starts from the clip clicked.
+                    if let Some(c) = project.clip(id) {
+                        session.transport.cue_at(c.start);
                     }
                 }
                 None => {
@@ -1364,9 +1376,14 @@ impl Arranger {
             let lane_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(r));
             child.set_clip_rect(r);
-            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &bars, session.tool != Tool::Time);
+            // In the arranger a lane's points move where they are; new ones are drawn with the pen.
+            // A click with the select tool opens the lane in the automation editor instead.
+            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &bars, session.tool != Tool::Time, session.tool == Tool::Pen);
             axis::click_locate(ui, &response, &self.axis, session, |b| b);
             let track_id = project.tracks[track].id;
+            if response.clicked() && session.tool == Tool::Pointer {
+                session.open_lane(track_id, lane, Some(crate::ui::layout::View::Arranger));
+            }
             if response.clicked() || response.drag_started() {
                 session.focus = Focus::Arranger;
                 session.selection.lane = Some((track_id, lane));

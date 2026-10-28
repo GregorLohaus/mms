@@ -975,7 +975,7 @@ impl PianoRoll {
             off => off,
         };
         let step = (kind == ExpressionKind::Pitch).then(|| kind.normalize(1.0) - kind.normalize(0.0));
-        let lane = super::automation::Lane { span, bars: None, step, beats: (0.0, 1.0), fill: false };
+        let lane = super::automation::Lane { span, bars: None, step, beats: (0.0, 1.0), fill: false, adds: true };
         let color = light(color_of(i));
         let id = ui.id().with("note_curve");
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(grid));

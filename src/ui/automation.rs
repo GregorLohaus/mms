@@ -133,6 +133,8 @@ pub struct Lane<'a> {
     pub beats: (f64, f64),
     /// Whether the area under the line is filled.
     pub fill: bool,
+    /// Whether a click or drag where no point is adds one; without, only the points there move.
+    pub adds: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,8 +149,9 @@ pub fn lane_editor(
     color: Color32,
     bars: &crate::model::Bars,
     editable: bool,
+    adds: bool,
 ) -> Response {
-    let lane = Lane { span: (0.0, 1.0), bars: Some(bars), step: None, beats: (0.0, f64::MAX), fill: true };
+    let lane = Lane { span: (0.0, 1.0), bars: Some(bars), step: None, beats: (0.0, f64::MAX), fill: true, adds };
     edit_points(ui, rect, id, points, param, axis, snap, color, &lane, editable)
 }
 
@@ -201,10 +204,11 @@ pub fn edit_points(
                 let (a, b) = (points[index - 1].value, points[index].value);
                 Some(LaneDrag::Tension { index, start: points[index].tension, origin_y: origin.y, sign: if b < a { -1.0 } else { 1.0 } })
             }
-            _ => {
+            _ if lane.adds => {
                 let point = AutomationPoint::new(beat_at(origin.x), value_at(origin.y));
                 Some(LaneDrag::Point { index: insert_point(points, point), at: (point.beat, point.value) })
             }
+            _ => None,
         };
         if let Some(drag) = drag {
             ui.data_mut(|d| d.insert_temp(drag_key, drag));
@@ -273,7 +277,7 @@ pub fn edit_points(
                 points.remove(i);
             }
             Some(_) => {}
-            None if hit_handle(area, axis, points, pos).is_some() => {}
+            None if hit_handle(area, axis, points, pos).is_some() || !lane.adds => {}
             None => {
                 insert_point(points, AutomationPoint::new(beat_at(pos.x), value_at(pos.y)));
             }
@@ -534,7 +538,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
             let color = track.color;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
             child.set_clip_rect(editor);
-            let response = lane_editor(&mut child, editor, ui.id().with(("automation_lane", track_id, index)), &mut track.automation[index].points, &param, &view, snap, color, &bars, session.tool != crate::session::Tool::Time);
+            let response = lane_editor(&mut child, editor, ui.id().with(("automation_lane", track_id, index)), &mut track.automation[index].points, &param, &view, snap, color, &bars, session.tool != crate::session::Tool::Time, true);
             if response.is_pointer_button_down_on() {
                 session.focus = Focus::Editor;
             }

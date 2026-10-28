@@ -243,7 +243,6 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             }
         });
     });
-    let from_cue = session.tool == Tool::Time;
     bar(ui, |ui| {
         let t = &mut session.transport;
         if on(BarItem::Transport) {
@@ -252,7 +251,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             }
             let play = RichText::new(if t.playing { "⏸" } else { "▶" }).color(if t.playing { theme::accent() } else { theme::text() });
             if icon(ui, t.playing, play).on_hover_text(keymap::label(Action::Play)).clicked() {
-                t.toggle_from_cue(from_cue);
+                t.toggle_from_cue();
             }
             let pulse = t.counting && (ui.input(|i| i.time) * 4.0).fract() < 0.5;
             let record_color = if t.recording && !pulse { theme::arm() } else if t.recording { theme::arm().gamma_multiply(0.4) } else { theme::text_dim() };

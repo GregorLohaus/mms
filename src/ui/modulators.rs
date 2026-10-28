@@ -228,7 +228,7 @@ fn cycle_editor(ui: &mut Ui, rect: Rect, modulator: &mut Modulator, (device, m):
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let id = ui.id().with(("modulator", device, m));
-    let response = super::automation::lane_editor(&mut child, rect, id, &mut modulator.points, &shape, &axis, snap, color(m), bars, true);
+    let response = super::automation::lane_editor(&mut child, rect, id, &mut modulator.points, &shape, &axis, snap, color(m), bars, true, true);
     for p in &mut modulator.points {
         p.beat = p.beat.clamp(0.0, length);
     }

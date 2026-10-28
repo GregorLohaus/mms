@@ -115,7 +115,7 @@ The command tables use `<required>`, `[optional]`, and `a|b` for choices. Do not
 | --- | --- |
 | `ping` | Returns `pong`. |
 | `help` | Returns the built-in command summary. |
-| `state` | Transport playing/recording/count-in state, playhead, tempo, loop range; view, detail tab/clip, selected track name and file; audio host, sample rate, load and xruns (or audio error); each track's index, ID, name, mute/solo, clip count and meter level; device IDs, kind, format, parameter count, disabled/editor/error flags; plugin count and scan flag. It does not list master-track devices. |
+| `state` | Transport playing/recording/count-in state, playhead, the remembered play position (`cue`, `-` when none), tempo, loop range; view, detail tab/clip, selected track name and file; audio host, sample rate, load and xruns (or audio error); each track's index, ID, name, mute/solo, clip count and meter level; device IDs, kind, format, parameter count, disabled/editor/error flags; plugin count and scan flag. It does not list master-track devices. |
 | `clips` | Every clip: ID, track index, kind, name, arrangement start, length, content offset, and MIDI note count or media path. |
 | `notes <clip>` | MIDI notes: note ID, pitch, content start, length and normalized velocity. `*` marks selected notes. Errors for non-MIDI clips. |
 | `status` | Current transient UI status text, or an empty payload. Useful for export and recording feedback, but not a durable job log. |
@@ -127,7 +127,9 @@ The command tables use `<required>`, `[optional]`, and `a|b` for choices. Do not
 | `play` | Starts playback from the current playhead if not already playing. This command calls playback with no count-in. |
 | `pause` | Pauses if playing, leaving the playhead at its current position. |
 | `stop` | If playing, pauses and seeks to the playback origin. If already paused/stopped, seeks to beat zero. It does not always mean “go to zero.” |
-| `seek <beat>` | Sets playhead and playback origin; clamps negative beats to zero. |
+| `seek <beat>` | Sets playhead and playback origin, leaving the remembered play position; clamps negative beats to zero. |
+
+**Space** plays from the remembered play position, a flag on the arranger's ruler: where the ruler, or the time tool in the arranger or an editor, was last clicked, or the start of the clip last clicked with the select tool. Other clicks with the select tool leave both it and the playhead be. **Shift+Space** plays on from wherever the playhead is, as it was left. Either pauses while playing.
 | `tempo <bpm>` | Sets tempo, clamped to 20–400 BPM. |
 | `loop on\|off [start end]` | Enables looping only when the first argument is exactly `on`. If both bounds parse and `end > start`, updates the range, clamping start to at least zero. Missing/invalid bounds leave the previous range in place; they do not produce an error. |
 
@@ -268,7 +270,7 @@ Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth soun
 
 The editor's **Fold** switch (F, or `fold on|off`) shows only the rows that matter, in clip and timeline view: the notes an instrument on the track names (a Drum Machine's pads and patterns, labelled with their names), else the scale's notes at the playhead, and always the notes there are, so none is hidden. Notes dragged up or down move a row at a time.
 
-In timeline view the editor follows the arranger's time: zoomed and scrolled with it, either way, each beat where the arranger has it across the screen, so stacked under it they line up. Clicking a clip, an automation lane or a track in the arranger (or a strip in the mixer) opens its editor in another panel that has it as a tab, never in place of the view clicked in: with no other panel to show it, it is ready there when its tab is opened.
+In timeline view the editor follows the arranger's time: zoomed and scrolled with it, either way, each beat where the arranger has it across the screen, so stacked under it they line up. An automation lane in the arranger moves its points where they are; new points are drawn there with the pen, and a click with the select tool opens the lane in the automation editor. Clicking a clip, an automation lane or a track in the arranger (or a strip in the mixer) opens its editor in another panel that has it as a tab, never in place of the view clicked in: with no other panel to show it, it is ready there when its tab is opened.
 
 ### Acid Synth
 
@@ -312,7 +314,7 @@ A clip plays its own timeline, its **content**, from its offset, and may loop a 
 - **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
 - Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices, or those a time range inside clips reaches into, one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a file's or a drawing's only when they play on from each other.
 
-In the strip of slices, dragging the edge where two slices meet moves it, one getting longer as the other gets shorter. A slice's free edge can be dragged over the slices beside it, which give way as they would under a moved slice, and come back if it is dragged back before letting go.
+In the strip of slices, a slice dragged moves; Shift-dragged it plays another part of its material where it is (by whole steps of the grid; with Option as well, freely); the dots and the diamond where two meet drag fades and crossfades, whose ends land on the grid unless Option is held. Dragging the edge where two slices meet moves it, one getting longer as the other gets shorter. A slice's free edge can be dragged over the slices beside it, which give way as they would under a moved slice, and come back if it is dragged back before letting go.
 
 In the note editor the slice tool cuts notes: a click cuts the note under it, and a line dragged across notes cuts each where it crosses it. Shift-click cuts the clip into slices instead.
 

@@ -42,6 +42,8 @@ impl Scope {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
     Play,
+    /// Plays on from where the playhead is, not the remembered position.
+    PlayOn,
     Record,
     Undo,
     Redo,
@@ -242,6 +244,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::PaintLine, "paint.line", "Line", paint, &[(none, Key::L)]),
             key(Action::PaintSong, "paint.song", "Show Song", paint, &[(none, Key::S)]),
             key(Action::Play, "play", "Play", global, &[(none, Key::Space)]),
+            key(Action::PlayOn, "play-on", "Play On", global, &[(shift, Key::Space)]),
             key(Action::Record, "record", "Record", global, &[(none, Key::R)]),
             key(Action::Undo, "undo", "Undo", global, &[(ctrl, Key::Z)]),
             key(Action::Redo, "redo", "Redo", global, &[(ctrl_shift, Key::Z), (ctrl, Key::Y)]),
@@ -318,7 +321,8 @@ pub fn specs() -> &'static [Spec] {
             key(Action::SliceDuplicate, "slice.duplicate", "Duplicate", slices, &[(ctrl, Key::D)]),
             key(Action::SliceJoin, "slice.join", "Join Slices", joins, &[(ctrl, Key::J)]),
             key(Action::SliceDelete, "slice.delete", "Delete", slices, &[(none, Key::Delete), (none, Key::Backspace)]),
-            gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", alt),
+            // Shift as other drags' variants are; Option frees it from the grid, as it does them.
+            gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", shift),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", clips, "Click", shift),

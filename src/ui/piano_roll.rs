@@ -234,7 +234,7 @@ impl PianoRoll {
     }
 
     pub(super) fn interact(&mut self, ui: &mut Ui, response: &egui::Response, grid: Rect, notes: &mut Vec<Note>, session: &mut Session, bypass: bool) {
-        let snap = session.snap;
+        let snap = session.grid.snap(self.axis.px_per_beat);
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         self.slice_hint = None;
         self.cut_marks.clear();

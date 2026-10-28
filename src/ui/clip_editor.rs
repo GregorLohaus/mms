@@ -671,7 +671,7 @@ impl ClipEditor {
                 let Some(param) = track.param(target).cloned() else { continue };
                 let label = track.param_label(target);
                 let id = ui.id().with(("timeline_automation", track.id, l));
-                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.snap, color, &bars, session.tool != crate::session::Tool::Time, true);
+                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.grid.snap(view.px_per_beat), color, &bars, session.tool != crate::session::Tool::Time, true);
                 if response.is_pointer_button_down_on() {
                     session.focus = Focus::Editor;
                 }
@@ -691,7 +691,7 @@ impl ClipEditor {
         match unrolled {
             Some((id, shift, offset, length, mut region)) => {
                 axis::draw_ruler(&painter, ruler, &view, &bars, region.is_none().then_some((offset + shift, offset + length + shift)), true);
-                let dragged = axis::loop_bar(ui, ruler, &view.shifted(shift), &mut region, session.snap, ui.id().with(("clip_loop", id)));
+                let dragged = axis::loop_bar(ui, ruler, &view.shifted(shift), &mut region, session.grid.snap(view.px_per_beat), ui.id().with(("clip_loop", id)));
                 let toggled = axis::loop_toggle(ui, corner, region.is_some(), ui.id().with(("loop_toggle", id)));
                 if toggled {
                     region = match region {
@@ -714,7 +714,7 @@ impl ClipEditor {
                     && let Some(pos) = response.interact_pointer_pos()
                 {
                     let bypass = keymap::active(ui, Action::SnapBypass);
-                    session.transport.locate(session.snap.apply(view.beat(pos.x), bypass).max(0.0));
+                    session.transport.locate(session.grid.snap(view.px_per_beat).apply(view.beat(pos.x), bypass).max(0.0));
                 }
             }
         }
@@ -775,7 +775,7 @@ impl ClipEditor {
         if response.clicked_by(egui::PointerButton::Primary)
             && let Some(pos) = response.interact_pointer_pos()
         {
-            let beat = session.snap.apply(self.roll.axis.beat(pos.x), bypass);
+            let beat = session.grid.snap(self.roll.axis.px_per_beat).apply(self.roll.axis.beat(pos.x), bypass);
             let mut done = false;
             for id in ids {
                 if let Some(clip) = project.clip_mut(*id)
@@ -1019,7 +1019,7 @@ impl ClipEditor {
         let bars = project.bars();
         let painter = ui.painter_at(grid);
         self.roll.paint_rows(&painter, grid, &meters, 0.0);
-        axis::draw_grid(&painter, grid, &self.roll.axis, &bars, session.snap, None);
+        axis::draw_grid(&painter, grid, &self.roll.axis, &bars, session.grid.snap(self.roll.axis.px_per_beat), None);
         shade_outside(&painter, grid, &self.roll.axis, covered, Color32::from_black_alpha(90));
         if !single {
             for s in &sources {
@@ -1056,7 +1056,7 @@ impl ClipEditor {
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
         self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
         if session.show_expression
-            && let Some(done) = self.roll.curves(ui, grid, &mut combined, session.expression, session.snap, session.expression_edit, &|i| colors.get(i).copied().unwrap_or(theme::accent()))
+            && let Some(done) = self.roll.curves(ui, grid, &mut combined, session.expression, session.grid.snap(self.roll.axis.px_per_beat), session.expression_edit, &|i| colors.get(i).copied().unwrap_or(theme::accent()))
         {
             session.action_label = Some(done);
         }
@@ -1166,7 +1166,7 @@ impl ClipEditor {
             let range = (clip.offset, clip.offset + clip.length);
             let local = self.roll.axis.shifted(sources[0].origin);
             if let ClipContent::Midi(m) = &mut clip.content
-                && self.roll.takes_panel(ui, takes, m, sources[0].color, session.snap, bypass, range, &local)
+                && self.roll.takes_panel(ui, takes, m, sources[0].color, session.grid.snap(self.roll.axis.px_per_beat), bypass, range, &local)
             {
                 self.roll.selected.clear();
                 session.selection.notes.clear();

@@ -21,7 +21,7 @@ pub fn time_drag(ui: &Ui, response: &Response, axis: &TimeAxis, session: &mut Se
         return;
     }
     let bypass = keymap::active(ui, Action::SnapBypass);
-    let snap = session.snap;
+    let snap = session.grid.snap(axis.px_per_beat);
     let at = |x: f32| snap.apply(axis.beat(x) + origin, bypass).max(0.0);
     if response.drag_started_by(egui::PointerButton::Primary)
         && let Some(o) = ui.input(|i| i.pointer.press_origin())

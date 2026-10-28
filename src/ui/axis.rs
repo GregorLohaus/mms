@@ -289,7 +289,7 @@ pub fn click_locate(ui: &eframe::egui::Ui, response: &eframe::egui::Response, ax
         && let Some(pos) = response.interact_pointer_pos()
     {
         let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
-        session.transport.locate(to_project(session.snap.apply(axis.beat(pos.x), bypass)).max(0.0));
+        session.transport.locate(to_project(session.grid.snap(axis.px_per_beat).apply(axis.beat(pos.x), bypass)).max(0.0));
     }
 }
 

@@ -53,7 +53,7 @@ pub fn apply_range(session: &Session, track: Uid, origin: f64, layer: &NoteLayer
 #[allow(clippy::too_many_arguments)]
 pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, layers: &mut Vec<NoteLayer>, origin: f64, track: Uid, session: &mut Session) -> Option<usize> {
     let bypass = keymap::active(ui, Action::SnapBypass);
-    let snap = session.snap;
+    let snap = session.grid.snap(axis.px_per_beat);
     let painter = ui.painter_at(visible);
     let grab_key = ui.id().with("note_layer_grab");
     let mut apply = None;
@@ -178,7 +178,7 @@ enum Request {
 /// dropdown would open a popup of its own, and a click in it would count as outside the settings
 /// and close them.
 fn grid_row(form: &mut super::widgets::Form<'_>, label: &str, grid: &mut f64, session: &mut Session) {
-    if form.row(label, |ui| super::widgets::division_segments(ui, grid, &crate::session::Snap::values())) {
+    if form.row(label, |ui| super::widgets::division_segments(ui, grid, &crate::session::Grid::values())) {
         session.action_label = Some("Layer Settings".into());
     }
 }

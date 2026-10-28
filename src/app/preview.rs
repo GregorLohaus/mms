@@ -44,7 +44,7 @@ impl super::App {
         };
         let found = if silent { None } else { self.video.beat_grid(path)?.map(|g| g.bpm) };
         let found = crate::model::tempo_of(found, crate::model::named_tempo(path));
-        Some(PreviewTake::new(found, duration, self.project.tempo, self.session.snap))
+        Some(PreviewTake::new(found, duration, self.project.tempo, self.session.snap()))
     }
 
     pub(super) fn sync_preview(&mut self) {

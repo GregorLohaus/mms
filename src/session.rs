@@ -198,6 +198,80 @@ pub enum Focus {
     Paint,
 }
 
+/// The snap grid as picked: off, a note value, or one that follows each view's zoom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Grid {
+    Off,
+    Fixed(f64),
+    /// The finest note value whose lines stand far enough apart where it shows, at a density from
+    /// `Grid::DENSITIES` (higher is finer).
+    Auto(i32),
+}
+
+impl Grid {
+    /// How far apart, in points, an automatic grid's lines stand at least at density 0; each step
+    /// denser halves it.
+    const AUTO_SPACING: f32 = 24.0;
+    const DENSITIES: std::ops::RangeInclusive<i32> = -2..=2;
+
+    /// The grids offered: a whole note down to a 32nd, each also dotted or a triplet.
+    pub fn values() -> Vec<crate::model::division::Value> {
+        crate::model::division::notes(1, 32)
+    }
+
+    /// What it snaps to in a view showing `px_per_beat`.
+    pub fn snap(self, px_per_beat: f32) -> Snap {
+        match self {
+            Grid::Off => Snap::Off,
+            Grid::Fixed(g) => Snap::Grid(g),
+            Grid::Auto(density) => {
+                let spacing = Self::AUTO_SPACING / 2f32.powi(density);
+                let values = Self::values();
+                let fits = values.iter().rev().map(|v| v.beats).find(|b| *b as f32 * px_per_beat >= spacing);
+                Snap::Grid(fits.unwrap_or(values[0].beats))
+            }
+        }
+    }
+
+    /// The next finer grid, played as this one is, stopping at the finest (an automatic one denser);
+    /// with snapping off it switches on as `last`.
+    pub fn finer(self, last: Grid) -> Grid {
+        match self {
+            Grid::Off => last,
+            Grid::Fixed(g) => Grid::Fixed(crate::model::division::step(g, &Self::values(), 1)),
+            Grid::Auto(d) => Grid::Auto((d + 1).min(*Self::DENSITIES.end())),
+        }
+    }
+
+    /// The next coarser grid, played as this one is, stopping at a whole note (an automatic one
+    /// sparser); with snapping off it switches on as `last`.
+    pub fn coarser(self, last: Grid) -> Grid {
+        match self {
+            Grid::Off => last,
+            Grid::Fixed(g) => Grid::Fixed(crate::model::division::step(g, &Self::values(), -1)),
+            Grid::Auto(d) => Grid::Auto((d - 1).max(*Self::DENSITIES.start())),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Grid::Off => "Off".into(),
+            Grid::Fixed(g) => crate::model::division::label(g, &Self::values()),
+            Grid::Auto(_) => "Auto".into(),
+        }
+    }
+
+    /// Reads a grid as `label` writes it ("Off", "Auto", "1/8", "1/8T").
+    pub fn parse(text: &str) -> Option<Grid> {
+        match text.to_lowercase().as_str() {
+            "off" => Some(Grid::Off),
+            "auto" => Some(Grid::Auto(0)),
+            _ => crate::model::division::parse(text, &Self::values()).map(Grid::Fixed),
+        }
+    }
+}
+
+/// What a view snaps to: its grid at its zoom.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Snap {
     Off,
@@ -205,42 +279,11 @@ pub enum Snap {
 }
 
 impl Snap {
-    /// The grids offered: a whole note down to a 32nd, each also dotted or a triplet.
-    pub fn values() -> Vec<crate::model::division::Value> {
-        crate::model::division::notes(1, 32)
-    }
-
-    /// The next smaller grid, played as this one is, stopping at the finest; with snapping off it
-    /// switches on at `last`.
-    pub fn finer(self, last: f64) -> Snap {
-        match self {
-            Snap::Off => Snap::Grid(last),
-            Snap::Grid(g) => Snap::Grid(crate::model::division::step(g, &Self::values(), 1)),
-        }
-    }
-
-    /// The next larger grid, played as this one is, stopping at a whole note; with snapping off it
-    /// switches on at `last`.
-    pub fn coarser(self, last: f64) -> Snap {
-        match self {
-            Snap::Off => Snap::Grid(last),
-            Snap::Grid(g) => Snap::Grid(crate::model::division::step(g, &Self::values(), -1)),
-        }
-    }
-
     pub fn label(self) -> String {
         match self {
             Snap::Off => "Off".into(),
-            Snap::Grid(g) => crate::model::division::label(g, &Self::values()),
+            Snap::Grid(g) => crate::model::division::label(g, &Grid::values()),
         }
-    }
-
-    /// Reads a grid as `label` writes it ("Off", "1/8", "1/8T").
-    pub fn parse(text: &str) -> Option<Snap> {
-        if text.eq_ignore_ascii_case("off") {
-            return Some(Snap::Off);
-        }
-        crate::model::division::parse(text, &Self::values()).map(Snap::Grid)
     }
 
     pub fn apply(self, beat: f64, bypass: bool) -> f64 {
@@ -549,7 +592,7 @@ impl Default for Brush {
 pub struct Session {
     pub selection: Selection,
     pub transport: Transport,
-    pub snap: Snap,
+    pub grid: Grid,
     /// The layout tabs: which panels are where.
     pub layouts: crate::ui::layout::Layouts,
     /// The panels of several views as tabs, from the configuration.
@@ -624,8 +667,11 @@ pub struct Session {
     pub mix_latency: u32,
     /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
     pub duplicate_tracks: Vec<Uid>,
-    /// The grid to come back to when snapping is switched on again.
-    pub last_grid: f64,
+    /// The grid to come back to when snapping is switched on again: never off.
+    pub last_grid: Grid,
+    /// How far apart beats are in the arranger, in points: what snaps outside a view of its own
+    /// (recording, the paint view's frame keys, the socket) snaps to the grid as it shows there.
+    pub arranger_zoom: f32,
     /// Slices copied or cut, to paste into a sliced clip.
     /// Slices copied with what each plays, to paste as slices of their own.
     pub slice_clipboard: crate::model::SliceBoard,
@@ -664,6 +710,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// What snaps outside a view of its own snaps to: the grid as the arranger shows it.
+    pub fn snap(&self) -> Snap {
+        self.grid.snap(self.arranger_zoom)
+    }
+
     /// Whether a device's live views (scopes, spectra) follow it now: while the song plays, or
     /// while it is hearing anything, as when a key or an editor's Play sounds through it.
     pub fn hearing(&self, device: Uid) -> bool {
@@ -745,7 +796,7 @@ impl Default for Session {
         Self {
             selection: Selection::default(),
             transport: Transport::default(),
-            snap: Snap::Grid(1.0),
+            grid: Grid::Fixed(1.0),
             layouts: crate::ui::layout::Layouts::default(),
             tabbed_panels: crate::ui::layout::TabbedPanel::defaults(),
             tabs: HashMap::new(),
@@ -796,7 +847,8 @@ impl Default for Session {
             latency: HashMap::new(),
             mix_latency: 0,
             duplicate_tracks: Vec::new(),
-            last_grid: 1.0,
+            last_grid: Grid::Fixed(1.0),
+            arranger_zoom: 40.0,
             slice_clipboard: Default::default(),
             range_clipboard: None,
             slices: None,
@@ -911,15 +963,31 @@ impl Session {
 
 #[cfg(test)]
 mod snap_tests {
-    use super::Snap;
+    use super::{Grid, Snap};
 
     #[test]
     fn grid_steps_finer_and_coarser_within_the_options() {
-        assert_eq!(Snap::Grid(1.0).finer(1.0), Snap::Grid(0.5));
-        assert_eq!(Snap::Grid(0.125).finer(1.0), Snap::Grid(0.125));
-        assert_eq!(Snap::Grid(1.0).coarser(1.0), Snap::Grid(2.0));
-        assert_eq!(Snap::Grid(4.0).coarser(1.0), Snap::Grid(4.0));
-        assert_eq!(Snap::Off.coarser(0.25), Snap::Grid(0.25));
+        let last = Grid::Fixed(1.0);
+        assert_eq!(Grid::Fixed(1.0).finer(last), Grid::Fixed(0.5));
+        assert_eq!(Grid::Fixed(0.125).finer(last), Grid::Fixed(0.125));
+        assert_eq!(Grid::Fixed(1.0).coarser(last), Grid::Fixed(2.0));
+        assert_eq!(Grid::Fixed(4.0).coarser(last), Grid::Fixed(4.0));
+        assert_eq!(Grid::Off.coarser(Grid::Fixed(0.25)), Grid::Fixed(0.25));
+        assert_eq!(Grid::Off.finer(Grid::Auto(1)), Grid::Auto(1), "switching on comes back to the last grid");
+    }
+
+    #[test]
+    fn an_automatic_grid_follows_the_zoom() {
+        assert_eq!(Grid::Auto(0).snap(24.0), Snap::Grid(1.0), "a beat 24 points wide: lines a beat apart");
+        assert_eq!(Grid::Auto(0).snap(96.0), Snap::Grid(0.25), "zoomed in 4×, a 16th");
+        assert_eq!(Grid::Auto(1).snap(24.0), Snap::Grid(0.5), "denser");
+        assert_eq!(Grid::Auto(-1).snap(24.0), Snap::Grid(2.0), "sparser");
+        assert_eq!(Grid::Auto(0).snap(1.0), Snap::Grid(4.0), "no coarser than a whole note");
+        assert_eq!(Grid::Auto(0).snap(10000.0), Snap::Grid(0.125), "no finer than a 32nd");
+        assert_eq!(Grid::Auto(2).finer(Grid::Off), Grid::Auto(2), "at its densest");
+        assert_eq!(Grid::Auto(-2).coarser(Grid::Off), Grid::Auto(-2), "at its sparsest");
+        assert_eq!(Grid::parse("Auto"), Some(Grid::Auto(0)));
+        assert_eq!(Grid::parse("1/8T"), Some(Grid::Fixed(1.0 / 3.0)));
     }
 }
 

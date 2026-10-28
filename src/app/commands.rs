@@ -1070,7 +1070,7 @@ impl App {
             }
             "notes-edit" => {
                 let id = Uid(arg(args, 1, "clip id")?);
-                let grid: f64 = args.get(3).and_then(|g| g.parse().ok()).unwrap_or(match self.session.snap {
+                let grid: f64 = args.get(3).and_then(|g| g.parse().ok()).unwrap_or(match self.session.snap() {
                     crate::session::Snap::Grid(g) => g,
                     crate::session::Snap::Off => 0.25,
                 });
@@ -1793,7 +1793,7 @@ impl App {
             "quantize" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let strength: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
-                let grid = match self.session.snap {
+                let grid = match self.session.snap() {
                     crate::session::Snap::Grid(g) => g,
                     crate::session::Snap::Off => 0.25,
                 };
@@ -1852,12 +1852,15 @@ impl App {
             }
             "snap" => {
                 let label = args.get(1).ok_or("missing grid")?;
-                let (snap, last) = (self.session.snap, self.session.last_grid);
-                self.session.snap = match label.as_str() {
-                    "finer" => snap.finer(last),
-                    "coarser" => snap.coarser(last),
-                    _ => crate::session::Snap::parse(label).ok_or("expected Off|1/1|1/2|1/4|1/8|1/16|1/32 (D dotted, T triplet: 1/8T)|finer|coarser")?,
+                let (grid, last) = (self.session.grid, self.session.last_grid);
+                self.session.grid = match label.as_str() {
+                    "finer" => grid.finer(last),
+                    "coarser" => grid.coarser(last),
+                    _ => crate::session::Grid::parse(label).ok_or("expected Off|Auto|1/1|1/2|1/4|1/8|1/16|1/32 (D dotted, T triplet: 1/8T)|finer|coarser")?,
                 };
+                if self.session.grid != crate::session::Grid::Off {
+                    self.session.last_grid = self.session.grid;
+                }
                 ok("")
             }
             "add-track" => {

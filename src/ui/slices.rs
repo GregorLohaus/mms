@@ -184,7 +184,7 @@ impl Strip {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
         let bypass = keymap::active(ui, Action::SnapBypass);
-        let snap = session.snap;
+        let snap = session.grid.snap(axis.px_per_beat);
         let handle_y = rect.top() + 4.0;
 
         // Everything that can be grabbed, nearest first by kind: handles, then edges, then bodies.

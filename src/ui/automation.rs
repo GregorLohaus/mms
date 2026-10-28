@@ -442,7 +442,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
         return;
     };
     let bars = project.bars();
-    let snap = session.snap;
+    let snap = session.grid.snap(arranger.axis.px_per_beat);
     let Some(track) = project.track_mut(track_id) else { return };
 
     let full = ui.available_rect_before_wrap();

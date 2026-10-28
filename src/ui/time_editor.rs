@@ -87,7 +87,7 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars:
     let at = |beat: f64, value: f32| pos2(axis.x(beat), y(value));
 
     // A grid finer than the cycle, so a short one still takes a shape.
-    let snap = match session.snap {
+    let snap = match session.grid.snap(axis.px_per_beat) {
         Snap::Off => Snap::Off,
         Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
     };

@@ -815,7 +815,7 @@ impl App {
             rec.feed(&played, self.audio.lap());
             if request || stopped || self.project.track(rec.track).is_none() || self.project.clip(rec.clip).is_none() {
                 let (rec, before) = self.recorder.take().unwrap();
-                let quantize = match (self.project.settings.input_quantize, self.session.snap) {
+                let quantize = match (self.project.settings.input_quantize, self.session.snap()) {
                     (true, crate::session::Snap::Grid(g)) => Some(g),
                     _ => None,
                 };
@@ -966,7 +966,7 @@ impl App {
         if pressed(Action::Hints) {
             crate::keymap::set_hints(!crate::keymap::hints());
         }
-        let snap = self.session.snap;
+        let grid = self.session.grid;
         let last = self.session.last_grid;
         if pressed(Action::ToggleLayers) {
             self.session.show_layers = !self.session.show_layers;
@@ -978,19 +978,16 @@ impl App {
             self.session.show_automation = !self.session.show_automation;
         }
         if pressed(Action::GridFiner) {
-            self.session.snap = snap.finer(last);
+            self.session.grid = grid.finer(last);
         }
         if pressed(Action::GridCoarser) {
-            self.session.snap = snap.coarser(last);
+            self.session.grid = grid.coarser(last);
         }
         if pressed(Action::GridToggle) {
-            self.session.snap = match snap {
-                crate::session::Snap::Off => crate::session::Snap::Grid(last),
-                crate::session::Snap::Grid(_) => crate::session::Snap::Off,
-            };
+            self.session.grid = if grid == crate::session::Grid::Off { last } else { crate::session::Grid::Off };
         }
-        if let crate::session::Snap::Grid(g) = self.session.snap {
-            self.session.last_grid = g;
+        if self.session.grid != crate::session::Grid::Off {
+            self.session.last_grid = self.session.grid;
         }
         if undo {
             self.history.undo(&mut self.project, &mut self.session.selection);

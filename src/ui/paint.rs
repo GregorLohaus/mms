@@ -115,7 +115,7 @@ fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, drawing: &
         return;
     }
     let Some(c) = project.clip(clip) else { return };
-    let step = match session.snap {
+    let step = match session.snap() {
         Snap::Grid(grid) if grid > 0.0 => grid,
         _ => STEP,
     };
@@ -161,7 +161,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     };
     let Some(clip) = project.clip(id) else { return };
     let (name, track) = (clip.name.clone(), project.clip_track(id).map(|t| t.id));
-    let beat = frame_beat(project, id, session.transport.playhead, session.snap);
+    let beat = frame_beat(project, id, session.transport.playhead, session.snap());
     let ClipContent::Animation(drawing) = &clip.content else { return };
     let drawing = drawing.clone();
     if beat.is_some() {
@@ -231,7 +231,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let gap = gap_at(project, id, session.transport.playhead);
     let beat = match beat {
         Some(b) => Some(b),
-        None if gap.is_some() && response.drag_started() => gap.filter(|c| fill_gap(project, id, *c)).and_then(|_| frame_beat(project, id, session.transport.playhead, session.snap)),
+        None if gap.is_some() && response.drag_started() => gap.filter(|c| fill_gap(project, id, *c)).and_then(|_| frame_beat(project, id, session.transport.playhead, session.snap())),
         None => None,
     };
     let Some(beat) = beat else {

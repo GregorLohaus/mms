@@ -173,17 +173,18 @@ Sources: [document lifecycle](src/app.rs), [archive format and saving](src/file/
 
 `delete-time`, `duplicate-time`, and time-selection `split` require a stored time selection. The split/slice handlers can report `error nothing to do`. A successful time-range command does not necessarily imply any material was affected (for example, the track set may be empty).
 
-| Exact snap label | Grid in beats |
+| Snap label | Grid in beats |
 | --- | --- |
 | `Off` | Disabled |
-| `1 Bar` | 4 (a fixed value in the current implementation) |
+| `Auto` | Follows each view's zoom (below) |
+| `1/1` | 4 |
 | `1/2` | 2 |
 | `1/4` | 1 |
 | `1/8` | 0.5 |
 | `1/16` | 0.25 |
 | `1/32` | 0.125 |
 
-Quote the label containing a space: `target/debug/mms --send snap "1 Bar"`.
+A `D` after a value makes it dotted, a `T` a triplet (`1/8T`); `finer` and `coarser` step from the grid there is. The **Auto** grid (also in the transport's Grid menu) changes with the zoom: each view (the arranger, the clip and automation editors) snaps to the finest note value, from a whole note to a 32nd, whose lines stand at least 24 points apart there. Finer and coarser (Cmd+1 and Cmd+2, or `snap finer`/`coarser`) make an automatic grid's lines denser or sparser, two steps either way, each halving or doubling that spacing. Recording's input quantize, the paint view's frame keys and the socket's `quantize` and `notes-edit` snap to it as the arranger shows it.
 
 Sources: [operations](src/ops.rs), [project edits](src/model/mod.rs), [selection and snap](src/session.rs).
 

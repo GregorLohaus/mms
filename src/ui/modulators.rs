@@ -220,7 +220,7 @@ fn cycle_editor(ui: &mut Ui, rect: Rect, modulator: &mut Modulator, (device, m):
     let mut axis = TimeAxis::new(((rect.width() - INSET * 2.0) / length as f32).max(1e-3));
     axis.left = rect.left() + INSET;
     // A grid finer than the cycle, so a short one still takes a shape.
-    let snap = match session.snap {
+    let snap = match session.grid.snap(axis.px_per_beat) {
         Snap::Off => Snap::Off,
         Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
     };

@@ -4,7 +4,7 @@ use super::{axis, theme};
 use crate::audio::AudioEngine;
 use crate::history::History;
 use crate::model::Project;
-use crate::session::{FileAction, Session, Snap, Tool};
+use crate::session::{FileAction, Grid, Session, Tool};
 use crate::keymap::{self, Action};
 
 /// The parts of the top bar, each of which can be left out in Settings. Settings itself stays.
@@ -349,15 +349,23 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             return;
         }
         bar_cell(ui, |ui| {
-            egui::ComboBox::from_id_salt("snap").selected_text(format!("Grid {}", session.snap.label())).width(76.0).show_ui(ui, |ui| {
-                crate::ui::widgets::menu_value(ui, &mut session.snap, Snap::Off, "Off");
-                let mut grid = match session.snap {
-                    Snap::Grid(g) => g,
-                    Snap::Off => session.last_grid,
+            egui::ComboBox::from_id_salt("snap").selected_text(format!("Grid {}", session.grid.label())).width(76.0).show_ui(ui, |ui| {
+                crate::ui::widgets::menu_value(ui, &mut session.grid, Grid::Off, "Off");
+                let auto = matches!(session.grid, Grid::Auto(_));
+                if crate::ui::widgets::menu_choice(ui, auto, "Auto").on_hover_text("The grid follows the zoom in each view; finer and coarser make its lines denser or sparser").clicked() && !auto {
+                    session.grid = match session.last_grid {
+                        Grid::Auto(d) => Grid::Auto(d),
+                        _ => Grid::Auto(0),
+                    };
+                }
+                ui.separator();
+                // Off or automatic, the size it last had is picked from: any choice fixes it.
+                let mut beats = match (session.grid, session.last_grid) {
+                    (Grid::Fixed(g), _) | (_, Grid::Fixed(g)) => g,
+                    _ => 1.0,
                 };
-                // Off, the grid it last had is picked from: any choice switches snapping on.
-                if crate::ui::widgets::division_menu(ui, &mut grid, &Snap::values(), session.snap != Snap::Off) {
-                    session.snap = Snap::Grid(grid);
+                if crate::ui::widgets::division_menu(ui, &mut beats, &Grid::values(), matches!(session.grid, Grid::Fixed(_))) {
+                    session.grid = Grid::Fixed(beats);
                 }
             })
         });

@@ -123,6 +123,8 @@ pub struct AudioEditor {
     strip: super::slices::Strip,
     fade_drag: Option<(Uid, FadeHandle, f64)>,
     moving: Option<(Uid, f64)>,
+    /// What the lane snaps to as it last showed, for warping to its grid.
+    snap: Snap,
 }
 
 fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usize, f64) {
@@ -270,6 +272,7 @@ impl Default for AudioEditor {
             strip: Default::default(),
             fade_drag: None,
             moving: None,
+            snap: Snap::Off,
         }
     }
 }
@@ -445,7 +448,7 @@ impl AudioEditor {
                 if let Some(i) = form.choices(&["Beats", "Hits"], Some(current)) {
                     self.groove = if i == 0 { Groove::Beats } else { Groove::Hits };
                 }
-                let grid_size = match session.snap {
+                let grid_size = match self.snap {
                     Snap::Grid(g) => g,
                     Snap::Off => 0.25,
                 };
@@ -497,7 +500,7 @@ impl AudioEditor {
                         form.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
                         form.row("Strength", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
                         let found = match (&a.transients, a.has_audio) {
-                            (Some(t), _) => format!("{} hits → {} grid", t.len(), session.snap.label()),
+                            (Some(t), _) => format!("{} hits → {} grid", t.len(), self.snap.label()),
                             (None, true) => "Analysing…".to_string(),
                             (None, false) => "Needs audio".to_string(),
                         };
@@ -606,6 +609,8 @@ impl AudioEditor {
         tracks_in: &dyn Fn(f32, f32) -> BTreeSet<Uid>,
         lane_at: &dyn Fn(f32) -> Option<Uid>,
     ) {
+        let snap = session.grid.snap(axis.px_per_beat);
+        self.snap = snap;
         let spb = 60.0 / project.tempo;
         let bpb = project.beats_per_bar;
         let bars = project.bars();
@@ -683,7 +688,7 @@ impl AudioEditor {
         {
             let beat = axis.beat(pos.x);
             let song = to_song(project, beat);
-            let content = beat - s.shift + session.snap.apply(song, bypass) - song;
+            let content = beat - s.shift + snap.apply(song, bypass) - song;
             slice_x = Some(axis.x(content + s.shift));
             ui.ctx().set_cursor_icon(CursorIcon::Cell);
             if response.clicked() {
@@ -753,9 +758,9 @@ impl AudioEditor {
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            let content = |shift: f64| session.snap.apply(axis.beat(pos.x), bypass) - shift;
+            let content = |shift: f64| snap.apply(axis.beat(pos.x), bypass) - shift;
             if let Some((cid, grab)) = self.moving {
-                let start = session.snap.apply(axis.beat(pos.x) - grab, bypass).max(0.0);
+                let start = snap.apply(axis.beat(pos.x) - grab, bypass).max(0.0);
                 if let Some(clip) = project.clip_mut(cid) {
                     clip.start = start;
                 }
@@ -861,7 +866,7 @@ impl AudioEditor {
         painter.rect_filled(canvas, 0.0, theme::bg());
         if !collapsed {
             painter.rect_filled(Rect::from_min_max(header.min, handles.max), 0.0, theme::panel_dark());
-            axis::draw_grid(&painter, wave, axis, &bars, session.snap, None);
+            axis::draw_grid(&painter, wave, axis, &bars, snap, None);
             let covered = items
                 .iter()
                 .filter_map(|it| match single {
@@ -927,7 +932,7 @@ impl AudioEditor {
             let has_audio = path.as_deref().and_then(|p| media.info(p)).is_none_or(|i| i.has_audio);
             let buffer = if has_audio { path.as_deref().and_then(|p| media.audio(p)) } else { None };
             let marks = match analysis.filter(|a| a.clip == item.id && self.preview) {
-                Some(a) => self.groove_marks(a, m, clip.start - clip.offset, session.snap, spb, bpb),
+                Some(a) => self.groove_marks(a, m, clip.start - clip.offset, snap, spb, bpb),
                 None => Vec::new(),
             };
             for s in &item.spans {

@@ -544,6 +544,7 @@ impl Arranger {
 
     pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
         self.lanes_shown = session.show_automation;
+        session.arranger_zoom = self.axis.px_per_beat;
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let ruler = Rect::from_min_max(pos2(full.left() + HEADER_W, full.top()), pos2(full.right(), full.top() + RULER_H));
@@ -631,7 +632,7 @@ impl Arranger {
         let painter = ui.painter_at(rect);
         axis::draw_ruler(&painter, rect, &self.axis, &project.bars(), Some(project.loop_range), session.transport.looping);
         let in_loop_strip = |y: f32| y < rect.top() + 9.0;
-        let snap = session.snap;
+        let snap = session.grid.snap(self.axis.px_per_beat);
 
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -693,7 +694,7 @@ impl Arranger {
                 painter.rect_filled(*r, 0.0, fill);
             }
         }
-        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.snap, Some(&project.swing()));
+        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.grid.snap(self.axis.px_per_beat), Some(&project.swing()));
         for row in rows {
             let Row::Track { index, rect: r } = *row else { continue };
             if !project.tracks[index].group || !r.intersects(rect) {
@@ -812,7 +813,7 @@ impl Arranger {
         if response.dragged()
             && let Some(pos) = pointer
         {
-            let snap = session.snap;
+            let snap = session.grid.snap(self.axis.px_per_beat);
             match &self.drag {
                 Drag::Move { items, .. } if !rect.contains(pos) => {
                     for (id, track, start) in items {
@@ -948,7 +949,7 @@ impl Arranger {
         if response.dnd_hover_payload::<FileDrag>().is_some()
             && let Some(pos) = latest
         {
-            let beat = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+            let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
             let row = Self::row_at(rows, pos.y).map(|r| {
                 let t = r.track();
                 rows.iter().find(|x| matches!(x, Row::Track { index, .. } if *index == t)).map_or(r.rect(), |x| x.rect())
@@ -970,7 +971,7 @@ impl Arranger {
         if let Some(file) = response.dnd_release_payload::<FileDrag>()
             && let Some(pos) = latest
         {
-            let beat = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+            let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
             let track = Self::row_at(rows, pos.y).map(|r| r.track());
             match super::media::import_file(project, video, track, beat, &file.0) {
                 Ok(id) => {
@@ -1018,7 +1019,7 @@ impl Arranger {
                 Some((id, _)) => session.open_clip(project, id, Some(crate::ui::layout::View::Arranger)),
                 None => match Self::row_at(rows, pos.y) {
                     Some(Row::Track { index, .. }) if !project.tracks[index].group => {
-                        let start = session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+                        let start = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
                         let clip = project.new_clip(ClipKind::Midi, start, project.beats_per_bar as f64);
                         let id = clip.id;
                         project.tracks[index].clips.push(clip);
@@ -1047,7 +1048,7 @@ impl Arranger {
                 }
                 None => ContextTarget::Empty {
                     track: Self::row_at(rows, pos.y).map(|r| r.track()),
-                    beat: session.snap.floor(self.axis.beat(pos.x), bypass).max(0.0),
+                    beat: session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0),
                 },
             });
         }
@@ -1147,7 +1148,7 @@ impl Arranger {
                     if let Some(Row::Track { rect: r, .. }) = Self::row_at(rows, pos.y)
                         && self.hit_clip(project, rows, pos).is_some()
                     {
-                        let x = self.axis.x(session.snap.apply(self.axis.beat(pos.x), bypass));
+                        let x = self.axis.x(session.grid.snap(self.axis.px_per_beat).apply(self.axis.beat(pos.x), bypass));
                         painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.5_f32, theme::select()));
                     }
                 }
@@ -1160,7 +1161,7 @@ impl Arranger {
     }
 
     fn tool_input(&mut self, ui: &mut Ui, response: &egui::Response, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool) {
-        let snap = session.snap;
+        let snap = session.grid.snap(self.axis.px_per_beat);
         let shift = keymap::active(ui, Action::AddToSelection);
         let slice_all = keymap::active(ui, Action::SliceAll);
         if response.drag_started_by(egui::PointerButton::Primary)
@@ -1370,7 +1371,7 @@ impl Arranger {
     }
 
     fn lanes(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
-        let snap = session.snap;
+        let snap = session.grid.snap(self.axis.px_per_beat);
         let bars = project.bars();
         for row in rows {
             let Row::Lane { track, lane, rect } = *row else { continue };
@@ -1735,7 +1736,7 @@ impl Arranger {
         if dropped.is_empty() {
             return;
         }
-        let mut start = session.snap.floor(self.axis.beat(pos.x), keymap::active(ui, Action::SnapBypass)).max(0.0);
+        let mut start = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), keymap::active(ui, Action::SnapBypass)).max(0.0);
         let mut track = track;
         session.selection.clips.clear();
         for path in dropped {

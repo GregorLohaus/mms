@@ -270,7 +270,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Quantize" => Processor::NoteEffect(Box::new(Quantize::new())),
         "Key Filter" => Processor::NoteEffect(Box::new(KeyFilter::default())),
         "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate))),
-        "Compressor" => Processor::Effect(Box::new(Compressor::new())),
+        "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate))),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
@@ -858,11 +858,48 @@ impl Effect for Ducker {
 pub struct Compressor {
     env: f32,
     last: Option<super::Probe>,
+    ahead: Lookahead<[f32; 2]>,
 }
 
 impl Compressor {
-    fn new() -> Self {
-        Self { env: 0.0, last: None }
+    fn new(sample_rate: f32) -> Self {
+        Self { env: 0.0, last: None, ahead: Lookahead::new(sample_rate) }
+    }
+}
+
+/// Holds back what a compressor turns down while it hears it ahead, by its lookahead (at most
+/// `lookahead::MOST`): it hears each frame as it comes and lets it out that much later.
+struct Lookahead<T> {
+    frames: Vec<T>,
+    write: usize,
+    delay: usize,
+}
+
+impl<T: Copy + Default> Lookahead<T> {
+    fn new(sample_rate: f32) -> Self {
+        let len = (crate::model::lookahead::MOST * sample_rate).ceil() as usize + 1;
+        Self { frames: vec![T::default(); len], write: 0, delay: 0 }
+    }
+
+    /// Sets the lookahead from the device's choice; a change starts it again from silence.
+    fn set(&mut self, choice: f32, sample_rate: f32) {
+        let delay = crate::model::lookahead::samples(choice, sample_rate).min(self.frames.len() - 1);
+        if delay != self.delay {
+            self.delay = delay;
+            self.frames.fill(T::default());
+        }
+    }
+
+    /// Takes a frame in and gives back the one from `delay` frames before.
+    fn pass(&mut self, frame: T) -> T {
+        if self.delay == 0 {
+            return frame;
+        }
+        let len = self.frames.len();
+        self.frames[self.write] = frame;
+        let out = self.frames[(self.write + len - self.delay) % len];
+        self.write = (self.write + 1) % len;
+        out
     }
 }
 
@@ -878,14 +915,17 @@ impl Effect for Compressor {
     }
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        use crate::model::compressor as c;
         let input = peak(buf, ctx.len);
         let mut least = 1f32;
-        let threshold = param(params, 0, -12.0);
-        let ratio = param(params, 1, 4.0).max(1.0);
-        let attack = (-1.0 / (param(params, 2, 10.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
-        let release = (-1.0 / (param(params, 3, 100.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
-        let makeup = param(params, 4, 0.0);
+        let threshold = param(params, c::THRESHOLD, -12.0);
+        let ratio = param(params, c::RATIO, 4.0).max(1.0);
+        let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let makeup = param(params, c::MAKEUP, 0.0);
+        self.ahead.set(param(params, c::LOOKAHEAD, 0.0), ctx.sample_rate);
         for i in 0..ctx.len {
+            // Heard now, turned down as it comes out, the lookahead later.
             let level = buf.l[i].abs().max(buf.r[i].abs());
             let coef = if level > self.env { attack } else { release };
             self.env = level + coef * (self.env - level);
@@ -894,8 +934,9 @@ impl Effect for Compressor {
             let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
             least = least.min(reduction);
             let gain = reduction * db_to_gain(makeup);
-            buf.l[i] *= gain;
-            buf.r[i] *= gain;
+            let [l, r] = self.ahead.pass([buf.l[i], buf.r[i]]);
+            buf.l[i] = l * gain;
+            buf.r[i] = r * gain;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least, ..Default::default() });
     }
@@ -1018,11 +1059,23 @@ pub struct Multiband {
     high: [Biquad; 2],
     env: [f32; 3],
     last: Option<super::Probe>,
+    /// Each band on each side, held back by the lookahead.
+    ahead: Lookahead<[[f32; 3]; 2]>,
 }
 
 impl Multiband {
     fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, crossovers: [f32::NAN; 2], low: [Biquad::default(); 2], rest: [Biquad::default(); 2], mid: [Biquad::default(); 2], high: [Biquad::default(); 2], env: [0.0; 3], last: None }
+        Self {
+            sample_rate,
+            crossovers: [f32::NAN; 2],
+            low: [Biquad::default(); 2],
+            rest: [Biquad::default(); 2],
+            mid: [Biquad::default(); 2],
+            high: [Biquad::default(); 2],
+            env: [0.0; 3],
+            last: None,
+            ahead: Lookahead::new(sample_rate),
+        }
     }
 
     fn update(&mut self, crossovers: [f32; 2]) {
@@ -1059,6 +1112,7 @@ impl Effect for Multiband {
         let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
         let bands: [(f32, f32, f32); 3] = std::array::from_fn(|b| (param(params, mb::band(b, mb::THRESHOLD), -18.0), param(params, mb::band(b, mb::RATIO), 3.0).max(1.0), db_to_gain(param(params, mb::band(b, mb::GAIN), 0.0))));
         let output = db_to_gain(param(params, mb::OUTPUT, 0.0));
+        self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), ctx.sample_rate);
         let input = peak(buf, ctx.len);
         let mut least = [1f32; 3];
         for i in 0..ctx.len {
@@ -1075,6 +1129,7 @@ impl Effect for Multiband {
                 split[ch] = [low, mid, high];
             }
             let (mut l, mut r) = (0f32, 0f32);
+            let late = self.ahead.pass(split);
             for b in 0..3 {
                 let level = split[0][b].abs().max(split[1][b].abs());
                 let coef = if level > self.env[b] { attack } else { release };
@@ -1083,8 +1138,8 @@ impl Effect for Multiband {
                 let over = (20.0 * self.env[b].max(1e-6).log10() - threshold).max(0.0);
                 let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
                 least[b] = least[b].min(reduction);
-                l += split[0][b] * reduction * gain;
-                r += split[1][b] * reduction * gain;
+                l += late[0][b] * reduction * gain;
+                r += late[1][b] * reduction * gain;
             }
             buf.l[i] = l * output;
             buf.r[i] = r * output;
@@ -1305,5 +1360,66 @@ mod delay_tests {
         let stereo = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0)]);
         let (l, r) = echoes(&stereo, 120.0, 0.6);
         assert!(echo(&l, first.0, first.1).1 > 0.5 && echo(&r, first.0, first.1).1 > 0.5, "stereo echoes each side");
+    }
+}
+
+#[cfg(test)]
+mod lookahead_tests {
+    use super::*;
+    use crate::model::{Device, Uid, compressor as c, multiband as mb};
+
+    fn ctx() -> Context {
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default() }
+    }
+
+    fn values(name: &str, edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = Device::create(name, Uid(1)).unwrap();
+        for (i, v) in edits {
+            d.params[*i].value = d.params[*i].normalize(*v);
+        }
+        d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    /// Runs `fx` over `input` (one side; the other the same) a block at a time.
+    fn run(fx: &mut dyn Effect, params: &[f32], input: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        for chunk in input.chunks(SLICE) {
+            let mut block = Block::default();
+            block.l[..chunk.len()].copy_from_slice(chunk);
+            block.r[..chunk.len()].copy_from_slice(chunk);
+            fx.process(&ctx(), params, &mut block);
+            out.extend_from_slice(&block.l[..chunk.len()]);
+        }
+        out
+    }
+
+    #[test]
+    fn a_compressor_looking_ahead_lets_its_input_out_that_much_later() {
+        // 10 ms at 48 kHz, quiet enough not to be turned down.
+        let params = values("Compressor", &[(c::LOOKAHEAD, 3.0)]);
+        let input: Vec<f32> = (0..2048).map(|i| if i == 100 { 0.1 } else { 0.0 }).collect();
+        let out = run(&mut Compressor::new(48000.0), &params, &input);
+        assert_eq!(out.iter().position(|x| x.abs() > 1e-6), Some(580));
+        assert!((out[580] - 0.1).abs() < 1e-6);
+        let params = values("Multiband", &[(mb::LOOKAHEAD, 3.0)]);
+        let out = run(&mut Multiband::new(48000.0), &params, &input);
+        assert!(out[..580].iter().all(|x| x.abs() < 1e-6), "the multiband too, every band");
+        assert!(out[580..].iter().any(|x| x.abs() > 1e-3));
+    }
+
+    #[test]
+    fn looking_ahead_a_compressor_is_down_before_a_hit_arrives() {
+        // A hit out of silence, fast attack and a hard ratio: without lookahead its first moments get
+        // through before the compressor reacts.
+        let edits = |ahead: f32| values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 20.0), (c::ATTACK, 1.0), (c::LOOKAHEAD, ahead)]);
+        let input: Vec<f32> = (0..4800).map(|i| if i >= 1000 { 1.0 } else { 0.0 }).collect();
+        let late = |ahead: f32| {
+            let out = run(&mut Compressor::new(48000.0), &edits(ahead), &input);
+            let start = 1000 + crate::model::lookahead::samples(ahead, 48000.0);
+            out[start..start + 48].iter().copied().fold(0f32, f32::max)
+        };
+        let (now, ahead) = (late(0.0), late(2.0));
+        assert!(now > 0.5, "with no lookahead the hit's start gets through: {now}");
+        assert!(ahead < now * 0.5, "5 ms ahead it is turned down as it arrives: {ahead} against {now}");
     }
 }

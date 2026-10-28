@@ -474,7 +474,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
                             }
                         }
                         for target in targets {
-                            if track.lane_index(target).is_none() && widgets::menu_item(ui, track.param_label(target)).clicked() {
+                            if track.lane_index(target).is_none() && track.automatable(target) && widgets::menu_item(ui, track.param_label(target)).clicked() {
                                 add = Some(target);
                                 ui.close();
                             }

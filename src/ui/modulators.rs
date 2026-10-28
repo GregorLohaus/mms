@@ -71,6 +71,9 @@ fn amount_owner(track: &Track, target: ParamTarget, session: &Session) -> Option
 /// Map clicks and Alt-drags on a parameter's control. `pixels` is how far a drag goes for the
 /// whole range. Says whether anything changed.
 pub fn interact(ui: &Ui, response: &egui::Response, track: &mut Track, target: ParamTarget, session: &mut Session, pixels: f32) -> bool {
+    if !track.automatable(target) {
+        return false;
+    }
     if let Some((d, m)) = mapping(track, session) {
         let mapped = track.devices[d].modulators[m].amount(target).is_some();
         let painter = ui.painter();

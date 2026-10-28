@@ -15,7 +15,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part};
-pub use device::{fits, Branch, ChainKind, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, delay, distortion, drum, duck, eq, key, kick, layer, multiband, poly, note_value, split, time, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, compressor, delay, distortion, drum, duck, eq, key, kick, layer, lookahead, multiband, poly, note_value, split, time, Sidechain};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -207,6 +207,14 @@ impl Track {
             .retain(|l| !matches!(l.target, ParamTarget::Device { device, .. } if gone(device)));
         for m in self.devices.iter_mut().flat_map(|d| &mut d.modulators) {
             m.targets.retain(|t| !matches!(t.target, ParamTarget::Device { device, .. } if gone(device)));
+        }
+    }
+
+    /// Whether automation and modulators can move `target`: not a device's latency.
+    pub fn automatable(&self, target: ParamTarget) -> bool {
+        match target {
+            ParamTarget::Device { device, param } => self.devices.iter().find(|d| d.id == device).is_none_or(|d| d.latency_param() != Some(param)),
+            _ => true,
         }
     }
 

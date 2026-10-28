@@ -19,6 +19,9 @@ pub struct ParamSource {
 impl ParamSource {
     fn new(track: &Track, target: ParamTarget) -> Option<Self> {
         let param = track.param(target)?.clone();
+        if !track.automatable(target) {
+            return Some(Self { param, lane: None, mods: Vec::new() });
+        }
         let lane = track
             .automation
             .iter()
@@ -293,6 +296,18 @@ struct Builder<'a> {
     swing: crate::model::Swing,
 }
 
+impl Builder<'_> {
+    /// How late a device makes its sound: a plugin's latency, a built-in device's lookahead; none
+    /// while it is off.
+    fn latency(&self, d: &crate::model::Device) -> u32 {
+        match (d.enabled, &d.plugin) {
+            (false, _) => 0,
+            (true, Some(_)) => self.plugins.as_ref().map_or(0, |p| p.latency(d.id)),
+            (true, None) => d.builtin_latency(self.sample_rate),
+        }
+    }
+}
+
 fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
     let Some(media) = b.media.as_deref_mut() else { return Vec::new() };
     let spb = 60.0 / b.tempo;
@@ -529,7 +544,7 @@ pub fn build(
             }
         }
     }
-    let latency_of = |d: &crate::model::Device| if d.enabled && d.plugin.is_some() { b.plugins.as_ref().map_or(0, |p| p.latency(d.id)) } else { 0 };
+    let latency_of = |d: &crate::model::Device| b.latency(d);
     let own: Vec<u32> = project.tracks.iter().map(|t| own_latency(t, &latency_of)).collect();
     // Each output with a parallel chain waits for the slowest chain beside it before they are mixed.
     for (i, t) in project.tracks.iter().enumerate() {
@@ -587,7 +602,7 @@ pub fn build(
     groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
     order.extend(groups);
     let mut master = track(&project.master, true, false, &mut b);
-    let latency_of = |d: &crate::model::Device| if d.enabled && d.plugin.is_some() { b.plugins.as_ref().map_or(0, |p| p.latency(d.id)) } else { 0 };
+    let latency_of = |d: &crate::model::Device| b.latency(d);
     master.latency = own_latency(&project.master, &latency_of);
     let latency = plan.total + master.latency;
     Box::new(Snapshot {
@@ -645,6 +660,32 @@ mod compensation_tests {
         assert_eq!((late[0], late[1], late[2]), (130, 0, 30));
         assert_eq!(own_latency(&track, &latency_of), 130, "the main chain adds nothing, the kick's chain is the slowest");
         assert_eq!(track.chain(Some(Branch { source: Uid(2), output: 0 })).iter().map(|i| track.devices[*i].id.0).collect::<Vec<_>>(), vec![4, 5]);
+    }
+
+    #[test]
+    fn a_compressor_looking_ahead_makes_its_track_late_and_the_others_wait() {
+        use crate::model::{Device, ParamTarget, Project, compressor as c};
+        let mut project = Project::empty();
+        let (a, _) = (project.add_track("Squashed"), project.add_track("Dry"));
+        let index = project.track_index(a).unwrap();
+        let id = project.new_id();
+        let mut comp = Device::create("Compressor", id).unwrap();
+        comp.params[c::LOOKAHEAD].value = comp.params[c::LOOKAHEAD].normalize(3.0);
+        project.tracks[index].devices.push(comp);
+        let target = ParamTarget::Device { device: id, param: c::LOOKAHEAD };
+        assert!(!project.tracks[index].automatable(target), "its lookahead sets its latency, so nothing moves it");
+        let lane = project.tracks[index].ensure_lane(target);
+        project.tracks[index].automation[lane].points.push(crate::model::AutomationPoint::new(0.0, 0.0));
+        let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        assert_eq!(snapshot.latency, 480, "10 ms late, the mix waits for it");
+        let late = snapshot.tracks.iter().find(|t| t.id == a).unwrap();
+        assert_eq!((late.latency, late.delay.len()), (480, 0));
+        let dry = snapshot.tracks.iter().find(|t| t.id != a).unwrap();
+        assert_eq!(dry.delay.len(), 480, "the other track is held back to meet it");
+        assert_eq!(late.devices[0].params[c::LOOKAHEAD].at(0.0), 3.0, "its lane does nothing");
+        project.tracks[index].devices[0].enabled = false;
+        let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        assert_eq!(snapshot.latency, 0, "off, it is not late");
     }
 
     #[test]

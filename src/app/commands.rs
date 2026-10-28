@@ -188,6 +188,9 @@ fn ok(text: impl Into<String>) -> Reply {
     Reply::Now(if text.is_empty() { "ok".into() } else { format!("ok\n{text}") })
 }
 
+/// Why a parameter takes no automation lane or modulator.
+const LATENCY_FIXED: &str = "the lookahead sets how late the device is, so it can't be automated or modulated";
+
 /// Why a device can't go in a parallel chain of `chain`.
 fn nested(chain: crate::model::ChainKind) -> String {
     match chain {
@@ -745,6 +748,9 @@ impl App {
                 let t = self.track_index(args, 1)?;
                 let (target, _) = self.target(args, 2)?;
                 let track = &mut self.project.tracks[t];
+                if !track.automatable(target) {
+                    return Err(LATENCY_FIXED.into());
+                }
                 let lane = track.ensure_lane(target);
                 track.automation_open = true;
                 ok(lane.to_string())
@@ -2513,6 +2519,9 @@ impl App {
                     Some("map" | "unmap") => Some(self.target(args, 4)?),
                     _ => None,
                 };
+                if args.get(3).map(String::as_str) == Some("map") && target.is_some_and(|(target, _)| !self.project.tracks[t].automatable(target)) {
+                    return Err(LATENCY_FIXED.into());
+                }
                 let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
                 match args.get(3).map(String::as_str) {
                     Some("remove") => {

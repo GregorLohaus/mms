@@ -669,6 +669,29 @@ pub mod split {
     }
 }
 
+pub mod compressor {
+    pub const THRESHOLD: usize = 0;
+    pub const RATIO: usize = 1;
+    pub const ATTACK: usize = 2;
+    pub const RELEASE: usize = 3;
+    pub const MAKEUP: usize = 4;
+    pub const LOOKAHEAD: usize = 5;
+}
+
+/// A compressor's lookahead: how far ahead of the sound it turns down it hears it, which makes the
+/// device that much late.
+pub mod lookahead {
+    pub const CHOICES: [&str; 4] = ["Off", "1 ms", "5 ms", "10 ms"];
+    const MS: [f32; 4] = [0.0, 1.0, 5.0, 10.0];
+    /// The longest, in seconds.
+    pub const MOST: f32 = 0.010;
+
+    /// Choice `choice` in samples at `sample_rate`.
+    pub fn samples(choice: f32, sample_rate: f32) -> usize {
+        (MS[(choice.round().max(0.0) as usize).min(MS.len() - 1)] / 1000.0 * sample_rate).round() as usize
+    }
+}
+
 pub mod multiband {
     pub const LOW_CROSS: usize = 0;
     pub const HIGH_CROSS: usize = 1;
@@ -680,6 +703,7 @@ pub mod multiband {
     pub const ATTACK: usize = 11;
     pub const RELEASE: usize = 12;
     pub const OUTPUT: usize = 13;
+    pub const LOOKAHEAD: usize = 14;
     pub const BANDS: [&str; 3] = ["Low", "Mid", "High"];
 
     pub fn band(index: usize, field: usize) -> usize {
@@ -800,6 +824,22 @@ impl Device {
         Vec::new()
     }
 
+    /// The parameter that sets how late it makes its sound, which neither automation nor a
+    /// modulator moves: a compressor's lookahead.
+    pub fn latency_param(&self) -> Option<usize> {
+        match self.name.as_str() {
+            _ if self.plugin.is_some() => None,
+            "Compressor" => Some(compressor::LOOKAHEAD),
+            "Multiband" => Some(multiband::LOOKAHEAD),
+            _ => None,
+        }
+    }
+
+    /// How late a built-in device makes its sound, in samples at `sample_rate`: its lookahead.
+    pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
+        self.latency_param().and_then(|i| self.params.get(i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32)
+    }
+
     /// What its outputs are called: a layer device's layers, others' outputs.
     pub fn output_word(&self) -> &'static str {
         if self.is_layer() { "Layer" } else { "Output" }
@@ -917,6 +957,7 @@ impl Device {
                     Param::with_curve("Attack", 0.1, 100.0, 10.0, "ms", Curve::Log),
                     Param::with_curve("Release", 10.0, 1000.0, 100.0, "ms", Curve::Log),
                     Param::new("Makeup", 0.0, 24.0, 0.0, "dB"),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 0),
                 ],
             ),
             "Ducker" => (
@@ -1157,6 +1198,7 @@ fn multiband_params() -> Vec<Param> {
     params.push(Param::with_curve("Attack", 0.1, 100.0, 10.0, "ms", Curve::Log));
     params.push(Param::with_curve("Release", 10.0, 1000.0, 120.0, "ms", Curve::Log));
     params.push(Param::new("Output", -24.0, 12.0, 0.0, "dB"));
+    params.push(Param::choice("Lookahead", &lookahead::CHOICES, 0));
     params
 }
 

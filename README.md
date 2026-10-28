@@ -226,7 +226,8 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `Arpeggiator` | 0: Rate, 1–32 (`th`); 1: Gate, 0–100%; 2: Octaves, 1–4 |
 | `Transpose` | 0: Semitones, −24–24 st |
 | `EQ` | 0: Low, −18–18 dB; 1: Mid, −18–18 dB; 2: High, −18–18 dB; 3: Output, −24–24 dB |
-| `Compressor` | 0: Threshold, −60–0 dB; 1: Ratio, 1–20; 2: Attack, 0.1–100 ms (**log**); 3: Release, 10–1000 ms (**log**); 4: Makeup, 0–24 dB |
+| `Compressor` | 0: Threshold, −60–0 dB; 1: Ratio, 1–20; 2: Attack, 0.1–100 ms (**log**); 3: Release, 10–1000 ms (**log**); 4: Makeup, 0–24 dB; 5: Lookahead (Off, 1 ms, 5 ms, 10 ms): it hears that far ahead, so it is down before a hit arrives, and is as late. Its latency is compensated like a plugin's (the other tracks, chains and sidechains wait for it), so the lookahead can't be automated or modulated. |
+| `Multiband` | 0: Low Crossover, 40–1000 Hz (**log**); 1: High Crossover, 500–12000 Hz (**log**); then Low, Mid and High each a Threshold, −60–0 dB, Ratio, 1–20, and Gain, −18–18 dB (2–4, 5–7, 8–10); 11: Attack, 0.1–100 ms (**log**); 12: Release, 10–1000 ms (**log**); 13: Output, −24–12 dB; 14: Lookahead, as the Compressor's. |
 | `Delay` | 0: Time, 1–2000 ms (**log**, used with Sync off); 1: Feedback, 0–100%; 2: Mix, 0–100%; 3: Sync (Off, On: the time is Division at the song's tempo); 4: Division (note values, 1/8 to start); 5: Feel (Straight, Dotted, Triplet); 6: Mode (Stereo, Ping-Pong: the input goes in on the left and each echo bounces to the other side); 7: Width, 0–100% (how far apart the echoes are panned). Echoes are at most 6 s. |
 | `Reverb` | 0: Size, 0–100%; 1: Decay, 0.1–20 s (**log**); 2: Damping, 0–100%; 3: Mix, 0–100% |
 | `Transform` | 0: X, −100–100%; 1: Y, −100–100%; 2: Scale, 0–400%; 3: Rotation, −180–180°; 4: Opacity, 0–100% |

@@ -420,6 +420,16 @@ impl Slices {
         Some(s.source)
     }
 
+    /// Makes slice `id` play from `source` of the material, past where the slices could slip it to:
+    /// for material set down for it alone.
+    pub fn slip_to(&mut self, id: u32, source: f64) -> bool {
+        let Some(s) = self.get_mut(id) else { return false };
+        s.source = source;
+        let end = source + s.length;
+        self.extent.1 = self.extent.1.max(end);
+        true
+    }
+
     /// Plays a slice's part the other way.
     pub fn flip(&mut self, id: u32) -> bool {
         let Some(s) = self.get_mut(id) else { return false };

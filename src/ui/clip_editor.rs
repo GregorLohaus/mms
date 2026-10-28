@@ -311,7 +311,7 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
                         if to - from < 1e-6 || c < lo - 1e-9 || c >= hi {
                             continue;
                         }
-                        let past = per[slot].iter().chain(m.takes.iter().flat_map(|t| &t.notes)).map(|x| x.end()).fold(0.0, f64::max).max(m.comp.iter().map(|g| g.end).fold(0.0, f64::max));
+                        let past = per[slot].iter().map(|x| x.end()).fold(m.material_end(), f64::max);
                         let source = slices.fresh_material(to - from, past);
                         let id = slices.insert(from, to - from, source);
                         match slices.get(id) {

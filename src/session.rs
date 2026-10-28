@@ -344,7 +344,13 @@ impl Selection {
         }
         match self.editor_clip.and_then(|id| project.clip(id)).map(|c| &c.content) {
             _ if self.merged_notes => {}
-            Some(crate::model::ClipContent::Midi(m)) => self.notes.retain(|n| m.notes.iter().any(|x| x.id == *n)),
+            // A sliced clip's notes are named in the editor as heard, through each slice: it keeps
+            // its own ids, which the clip's notes don't have.
+            Some(crate::model::ClipContent::Midi(m)) if !m.slices.is_empty() => {}
+            Some(crate::model::ClipContent::Midi(m)) => {
+                let shown: std::collections::HashSet<u32> = m.comped().iter().map(|n| n.id).collect();
+                self.notes.retain(|n| shown.contains(n));
+            }
             _ => self.notes.clear(),
         }
         self.time_tracks.retain(|id| project.track(*id).is_some());
@@ -614,7 +620,8 @@ pub struct Session {
     /// The grid to come back to when snapping is switched on again.
     pub last_grid: f64,
     /// Slices copied or cut, to paste into a sliced clip.
-    pub slice_clipboard: Vec<crate::model::Slice>,
+    /// Slices copied with what each plays, to paste as slices of their own.
+    pub slice_clipboard: crate::model::SliceBoard,
     /// The slices picked in the editor: the clip and its slices' ids.
     pub slices: Option<(crate::model::Uid, std::collections::BTreeSet<u32>)>,
     /// Automation lanes are shown under tracks (and in the timeline editor) when this is on.
@@ -779,7 +786,7 @@ impl Default for Session {
             mix_latency: 0,
             duplicate_tracks: Vec::new(),
             last_grid: 1.0,
-            slice_clipboard: Vec::new(),
+            slice_clipboard: Default::default(),
             slices: None,
             show_automation: true,
             editor_focus: None,

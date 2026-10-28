@@ -547,6 +547,12 @@ impl MidiData {
         notes.push(n);
     }
 
+    /// Where everything its slices can play from has ended: every take's notes, and the comp.
+    pub fn material_end(&self) -> f64 {
+        let notes = self.notes.iter().chain(self.takes.iter().flat_map(|t| &t.notes)).map(|n| n.end()).fold(0.0, f64::max);
+        notes.max(self.comp.iter().map(|s| s.end).fold(0.0, f64::max))
+    }
+
     /// The notes as they play from `a` to `b` of the content, `keep` choosing among the comped
     /// ones: the comp, through the slices, reworked by the layers.
     pub fn played_with(&self, a: f64, b: f64, keep: &dyn Fn(u32) -> bool) -> Vec<Note> {
@@ -970,6 +976,124 @@ pub enum ClipContent {
     Audio(MediaRef),
     Video(MediaRef),
     Animation(super::Drawing),
+}
+
+/// What one slice plays, taken with it when it is copied: a MIDI clip's notes or a drawing's frames
+/// from its start, or for a file, or a warped drawing, nothing to copy: its slices play the same.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Material {
+    Notes(Vec<Note>),
+    Frames(Vec<super::Frame>),
+    /// The file the slices play (none for a warped drawing's frames).
+    Shared(Option<PathBuf>),
+}
+
+/// Slices copied, each with what it plays.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SliceBoard {
+    pub slices: Vec<super::Slice>,
+    pub material: Vec<Material>,
+}
+
+/// What a clip's slices play from, shared by every kind of clip: copying slices with it, setting it
+/// down for slices of their own, and giving a slice a copy of its own.
+impl ClipContent {
+    /// The material from `a` to `b` of what the slices play from, starting at 0.
+    pub fn material(&self, a: f64, b: f64) -> Material {
+        match self {
+            ClipContent::Midi(m) => Material::Notes(
+                m.comped()
+                    .into_iter()
+                    .filter(|n| n.start < b - 1e-9 && n.end() > a + 1e-9)
+                    .enumerate()
+                    .map(|(i, n)| {
+                        let mut part = if n.start < a { n.split_at(a).1 } else { n };
+                        if part.end() > b {
+                            part = part.split_at(b).0;
+                        }
+                        Note { id: i as u32 + 1, start: part.start - a, ..part }
+                    })
+                    .collect(),
+            ),
+            ClipContent::Animation(d) if !d.warped() => {
+                // The frame showing at the start, then those changing inside.
+                let mut frames: Vec<super::Frame> = d.strokes_at(a).map(|strokes| super::Frame { beat: 0.0, strokes, tween: false }).into_iter().collect();
+                frames.extend(d.frames.iter().filter(|f| f.beat > a + 1e-9 && f.beat < b - 1e-9).map(|f| super::Frame { beat: f.beat - a, ..f.clone() }));
+                Material::Frames(frames)
+            }
+            ClipContent::Animation(_) => Material::Shared(None),
+            ClipContent::Audio(m) | ClipContent::Video(m) => Material::Shared(m.path.clone()),
+        }
+    }
+
+    /// Sets `material`, `length` of it, down past everything the slices play from: where it starts.
+    /// None when it is shared (a file), which the slices play where it is.
+    fn place_material(&mut self, material: &Material, length: f64) -> Option<f64> {
+        match (self, material) {
+            (ClipContent::Midi(m), Material::Notes(notes)) => {
+                let past = m.material_end();
+                let start = m.slices.fresh_material(length, past);
+                for n in notes {
+                    let id = fresh_note_id(&m.notes);
+                    m.notes.push(Note { id, start: start + n.start, ..n.clone() });
+                }
+                Some(start)
+            }
+            (ClipContent::Animation(d), Material::Frames(frames)) => {
+                let past = d.frames.last().map_or(0.0, |f| f.beat);
+                let start = d.slices.fresh_material(length, past);
+                d.frames.extend(frames.iter().map(|f| super::Frame { beat: start + f.beat, ..f.clone() }));
+                d.sort();
+                Some(start)
+            }
+            _ => None,
+        }
+    }
+
+    /// Copies of slices `ids`, each with what it plays.
+    pub fn copy_slices(&self, ids: &std::collections::BTreeSet<u32>) -> SliceBoard {
+        let slices: Vec<super::Slice> = self.slices().iter().filter(|s| ids.contains(&s.id)).copied().collect();
+        let material = slices.iter().map(|s| self.material(s.source, s.source_end())).collect();
+        SliceBoard { slices, material }
+    }
+
+    /// Pastes `board` from `at` of the content, over what is there, each slice with a copy of what it
+    /// plays of its own (a file's slices play the same file, so they go only into a clip of it).
+    /// The content runs over `extent` when the clip isn't sliced yet. Gives the new slices' ids.
+    pub fn paste_slices(&mut self, board: &SliceBoard, at: f64, extent: (f64, f64)) -> Vec<u32> {
+        let file = |c: &ClipContent| match c {
+            ClipContent::Audio(m) | ClipContent::Video(m) => Some(m.path.clone()),
+            _ => None,
+        };
+        let fits = board.material.iter().all(|m| match m {
+            Material::Shared(Some(path)) => file(self) == Some(Some(path.clone())),
+            Material::Shared(None) => matches!(self, ClipContent::Animation(_)),
+            Material::Notes(_) => matches!(self, ClipContent::Midi(_)),
+            Material::Frames(_) => matches!(self, ClipContent::Animation(_)),
+        });
+        if !fits || board.slices.is_empty() {
+            return Vec::new();
+        }
+        self.slices_mut().begin(extent);
+        let mut placed = Vec::new();
+        for (s, m) in board.slices.iter().zip(&board.material) {
+            let mut s = *s;
+            if let Some(start) = self.place_material(m, s.length) {
+                s.source = start;
+            }
+            placed.push(s);
+        }
+        self.slices_mut().paste(&placed, at)
+    }
+
+    /// Gives slice `id` a copy of what it plays of its own, so editing it no longer changes the
+    /// slices it shared that with. Says whether it did: a file's slices play the file as it is.
+    pub fn unlink_slice(&mut self, id: u32) -> bool {
+        let Some(s) = self.slices().get(id).copied() else { return false };
+        let material = self.material(s.source, s.source_end());
+        let Some(start) = self.place_material(&material, s.length) else { return false };
+        self.slices_mut().slip_to(id, start)
+    }
 }
 
 impl ClipContent {
@@ -1447,5 +1571,60 @@ mod comp_tests {
         m.layers.push(NoteLayer::new(super::super::Uid(2), LayerKind::Quantize, 0.0, 4.0, 0.5));
         let laid: Vec<(u8, f64)> = clip.laid_notes(&|_| true).iter().map(|n| (n.pitch, n.start)).collect();
         assert_eq!(laid, vec![(60, 0.0), (60, 1.0), (70, 2.5), (60, 4.0), (60, 5.0), (70, 6.5)], "take, slices, quantize, then the loop");
+    }
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn sliced() -> ClipContent {
+        let mut m = MidiData { notes: vec![Note { id: 1, ..Note::new(60, 0.5, 0.5, 0.8) }, Note { id: 2, ..Note::new(64, 2.5, 0.5, 0.8) }], ..Default::default() };
+        m.slices.cut(2.0, (0.0, 4.0));
+        ClipContent::Midi(m)
+    }
+
+    fn played(c: &ClipContent) -> Vec<(u8, f64)> {
+        let ClipContent::Midi(m) = c else { unreachable!() };
+        m.played(0.0, 16.0).iter().map(|n| (n.pitch, n.start)).collect()
+    }
+
+    fn raise_first(c: &mut ClipContent) {
+        let ClipContent::Midi(m) = c else { unreachable!() };
+        m.notes.iter_mut().find(|n| n.id == 1).unwrap().pitch = 61;
+    }
+
+    #[test]
+    fn pasted_slices_play_a_copy_of_their_own_and_duplicates_share() {
+        let mut c = sliced();
+        let first = c.slices().at(1.0).unwrap().id;
+        let board = c.copy_slices(&BTreeSet::from([first]));
+        let pasted = c.paste_slices(&board, 8.0, (0.0, 4.0));
+        assert_eq!(pasted.len(), 1);
+        let linked = c.slices_mut().duplicate(first, 4.0).unwrap();
+        assert_eq!(played(&c), vec![(60, 0.5), (64, 2.5), (60, 4.5), (60, 8.5)]);
+        raise_first(&mut c);
+        assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "the duplicate follows the edit, the paste keeps its copy");
+        assert!(c.unlink_slice(linked));
+        raise_first(&mut c);
+        assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "unlinked, it keeps what it played");
+    }
+
+    #[test]
+    fn a_files_slices_paste_only_into_a_clip_of_that_file() {
+        let mut media = MediaRef::default();
+        media.set_path("/tmp/a.wav".into());
+        let mut a = ClipContent::Audio(media.clone());
+        a.slices_mut().cut(2.0, (0.0, 4.0));
+        let board = a.copy_slices(&BTreeSet::from([a.slices().at(1.0).unwrap().id]));
+        let mut same = ClipContent::Audio(media);
+        assert_eq!(same.paste_slices(&board, 0.0, (0.0, 4.0)).len(), 1, "same file: the slice plays the same stretch");
+        let mut other_media = MediaRef::default();
+        other_media.set_path("/tmp/b.wav".into());
+        let mut other = ClipContent::Audio(other_media);
+        assert!(other.paste_slices(&board, 0.0, (0.0, 4.0)).is_empty(), "another file has none of it");
+        assert!(!a.unlink_slice(a.slices().at(1.0).unwrap().id), "a file plays as it is");
+        assert!(sliced().copy_slices(&BTreeSet::from([1])).material.iter().all(|m| matches!(m, Material::Notes(_))));
     }
 }

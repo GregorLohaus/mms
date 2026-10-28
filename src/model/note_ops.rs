@@ -618,8 +618,7 @@ pub fn bake_layer(midi: &mut super::MidiData, index: usize, within: Option<(f64,
         n.id = i as u32 + 1;
     }
     run(&mut notes);
-    let past = midi.notes.iter().chain(midi.takes.iter().flat_map(|t| &t.notes)).map(|n| n.end()).fold(0.0, f64::max).max(midi.comp.iter().map(|s| s.end).fold(0.0, f64::max));
-    let source = midi.slices.fresh_material(b - a, past);
+    let source = midi.slices.fresh_material(b - a, midi.material_end());
     for n in notes.into_iter().filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9) {
         let n = if n.end() > b { n.split_at(b).0 } else { n };
         let id = fresh_note_id(&midi.notes);

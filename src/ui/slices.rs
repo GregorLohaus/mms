@@ -374,12 +374,15 @@ impl Strip {
             enum Pick {
                 Reverse,
                 Duplicate,
+                Unlink,
                 Copy,
                 Uncrossfade,
                 Delete,
                 Unslice,
             }
             let crossfaded = crossfades && project.clip(clip).is_some_and(|c| c.content.slices().crossfade_in(slice) + c.content.slices().crossfade_out(slice) > 0.0);
+            // A file's slices play the file as it is: only notes and frames can be a slice's own.
+            let own_material = project.clip(clip).is_some_and(|c| matches!(c.content.material(0.0, 0.0), crate::model::Material::Notes(_) | crate::model::Material::Frames(_)));
             let mut pick = None;
             egui::Popup::context_menu(&response).id(ui.id().with("slice_menu")).show(|ui| {
                 use super::widgets::menu_item;
@@ -390,7 +393,10 @@ impl Strip {
                     }
                 };
                 item(ui, format!("Reverse ({})", keymap::text(Action::Reverse)), Pick::Reverse);
-                item(ui, format!("Duplicate ({})", keymap::text(Action::SliceDuplicate)), Pick::Duplicate);
+                item(ui, format!("Duplicate, Linked ({})", keymap::text(Action::SliceDuplicate)), Pick::Duplicate);
+                if own_material {
+                    item(ui, "Unlink: Its Own Copy".into(), Pick::Unlink);
+                }
                 item(ui, format!("Copy ({})", keymap::text(Action::SliceCopy)), Pick::Copy);
                 if crossfaded {
                     item(ui, "Remove Crossfades".into(), Pick::Uncrossfade);
@@ -401,14 +407,20 @@ impl Strip {
             if let Some(pick) = pick
                 && let Some(c) = project.clip_mut(clip)
             {
+                if let Pick::Copy = pick {
+                    session.slice_clipboard = c.content.copy_slices(&BTreeSet::from([slice]));
+                }
+                if let Pick::Unlink = pick
+                    && c.content.unlink_slice(slice)
+                {
+                    done = Some("Unlink Slice");
+                }
                 let slices = c.content.slices_mut();
                 done = match pick {
                     Pick::Reverse => slices.flip(slice).then_some("Reverse"),
                     Pick::Duplicate => slices.get(slice).map(|x| x.end()).and_then(|at| slices.duplicate(slice, at)).map(|_| "Duplicate Slice"),
-                    Pick::Copy => {
-                        session.slice_clipboard = slices.get(slice).copied().into_iter().collect();
-                        None
-                    }
+                    Pick::Copy => None,
+                    Pick::Unlink => done,
                     Pick::Uncrossfade => {
                         let pairs: Vec<(u32, u32)> = meetings(slices).into_iter().filter(|m| m.0 == slice || m.1 == slice).map(|m| (m.0, m.1)).collect();
                         for (l, r) in pairs {
@@ -448,21 +460,28 @@ pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'s
     let c = project.clip_mut(clip)?;
     let at_playhead = (playhead >= c.start && playhead < c.end()).then(|| c.content_at(playhead - c.start));
     let extent = c.visible_content();
-    let slices = c.content.slices_mut();
-    let picked: Vec<Slice> = slices.iter().filter(|s| ids.contains(&s.id)).copied().collect();
+    let picked: Vec<Slice> = c.content.slices().iter().filter(|s| ids.contains(&s.id)).copied().collect();
     let after = picked.iter().map(|s| s.end()).fold(f64::MIN, f64::max);
+    // Copied and pasted slices get what they play of their own; duplicates share it.
     if pressed(Action::SliceCopy) {
-        session.slice_clipboard = picked;
+        session.slice_clipboard = c.content.copy_slices(&ids);
         return None;
     }
+    if pressed(Action::SlicePaste) && !session.slice_clipboard.slices.is_empty() {
+        let made = c.content.paste_slices(&session.slice_clipboard, at_playhead.unwrap_or(after), extent);
+        session.slices = Some((clip, made.into_iter().collect()));
+        return Some("Paste Slices");
+    }
     if pressed(Action::SliceCut) {
-        session.slice_clipboard = picked;
+        session.slice_clipboard = c.content.copy_slices(&ids);
+        let slices = c.content.slices_mut();
         for id in &ids {
             slices.remove(*id);
         }
         session.slices = None;
         return Some("Cut Slices");
     }
+    let slices = c.content.slices_mut();
     if pressed(Action::SliceDelete) {
         for id in &ids {
             slices.remove(*id);
@@ -474,12 +493,6 @@ pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'s
         let made = slices.paste(&picked, after);
         session.slices = Some((clip, made.into_iter().collect()));
         return Some("Duplicate Slice");
-    }
-    if pressed(Action::SlicePaste) && !session.slice_clipboard.is_empty() {
-        slices.begin(extent);
-        let made = slices.paste(&session.slice_clipboard, at_playhead.unwrap_or(after));
-        session.slices = Some((clip, made.into_iter().collect()));
-        return Some("Paste Slices");
     }
     if pressed(Action::Reverse) {
         for id in &ids {

@@ -46,7 +46,8 @@ play | pause | stop | seek <beat> | tempo <bpm> | scale <root> <scale>|none | sw
 view <layout name|index>
 layout [add [name] | remove <layout> | rename <name> | place <panel> left|right|bottom|center|window|off [x y] | size left|right|bottom <px> | share <panel> <weight>]
 clips
-notes <clip>
+notes <clip>   (the drawn notes: take 0)
+played <clip>   (what the clip plays, in song beats: its comp through its slices and layers, repeated by its loop)
 notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
@@ -491,8 +492,8 @@ impl App {
                 let Some(crate::model::ClipContent::Midi(m)) = self.project.clip_mut(id).map(|c| &mut c.content) else {
                     return Err("not a MIDI clip".into());
                 };
-                if !m.takes.iter().any(|t| t.id == take) {
-                    return Err("no such take".into());
+                if take != 0 && !m.takes.iter().any(|t| t.id == take) {
+                    return Err("no such take (0 is the drawn notes)".into());
                 }
                 m.comp_range(take, start, end);
                 self.session.action_label = Some("Comp Takes".into());
@@ -825,6 +826,15 @@ impl App {
                     }
                 }
                 ok(out.trim_end().to_string())
+            }
+            "played" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let clip = self.project.clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                if clip.kind() != crate::model::ClipKind::Midi {
+                    return Err("not a MIDI clip".into());
+                }
+                let lines: Vec<String> = clip.laid_notes(&|_| true).iter().map(|n| format!("pitch={} start={} length={} velocity={:.2}", n.pitch, n.start, n.length, n.velocity)).collect();
+                ok(lines.join("\n"))
             }
             "notes" => {
                 let id = Uid(arg(args, 1, "clip id")?);
@@ -1339,15 +1349,15 @@ impl App {
                         ("Fade", done)
                     }
                     Some("copy") => {
-                        let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
-                        self.session.slice_clipboard = slices.iter().filter(|s| ids.contains(&s.id)).copied().collect();
-                        return Ok(ok(self.session.slice_clipboard.len().to_string()));
+                        let ids: std::collections::BTreeSet<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
+                        self.session.slice_clipboard = clip.content.copy_slices(&ids);
+                        return Ok(ok(self.session.slice_clipboard.slices.len().to_string()));
                     }
                     Some("paste") => {
                         let at: f64 = arg(args, 3, "start")?;
-                        slices.begin(extent);
-                        ("Paste Slices", !slices.paste(&self.session.slice_clipboard, at).is_empty())
+                        ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent).is_empty())
                     }
+                    Some("unlink") => ("Unlink Slice", clip.content.unlink_slice(slice(3)?)),
                     Some("reverse-range") => {
                         clip.reverse_content(arg(args, 3, "start")?, arg(args, 4, "end")?);
                         ("Reverse", true)
@@ -1357,7 +1367,7 @@ impl App {
                         slices.clear();
                         ("Clear Slices", any)
                     }
-                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
+                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | unlink <slice> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
                 };
                 if !done {
                     return Err("nothing to do".into());

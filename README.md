@@ -292,6 +292,33 @@ Your presets are TOML files in `presets/devices/audio/<device>/` (instruments, n
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 
+## How a clip builds what it plays
+
+A clip plays its own timeline, its **content**, from its offset, and may loop a region of it. Every kind of clip is made of the same things:
+
+- **Slices** cut the content into pieces. Each plays a stretch of the clip's **material**, forwards or backwards, with fades or crossfades. Where no slice is, the clip is silent. An unsliced clip is one slice playing all of its material as it is.
+- **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
+- Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** makes slices with a copy of the material of their own, so they change on their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice a copy of its own.
+
+A MIDI clip builds what it plays in this order: **takes → comp → slices → layers → loop**.
+
+- **Takes** are the raw material. The drawn notes are take 0, and each loop-recording pass adds a take.
+- The **comp** picks which take plays over each range of the content. Where it picks none, the drawn notes play. Nothing is copied: picking a range only chooses, and a note held across a range another take has sounds again after it.
+- **Slices** arrange the comped notes. A note drawn or edited in the editor goes into the take the comp plays where it starts, through the slice it is heard in, so every slice playing that part has it. A note drawn where no slice is gets a new slice filling the gap, with material of its own.
+- **Layers** (quantize, arpeggiate, legato, slide, strum, humanize) belong to the clip, each over a range of its content, and rework in order what the slices play. They are edited in the clip editor only. Applying a layer writes its result into an unsliced clip's notes, in the takes they come from. For a sliced clip it writes the result as a slice of its own over the layer's range.
+- The **loop** repeats a region of the content as all of that plays it. The arrangement draws what a clip plays, after its layers.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `notes <clip>` | The drawn notes (take 0), by ID. |
+| `played <clip>` | What the clip plays, in song beats: its comp through its slices and layers, repeated by its loop. |
+| `note-layer <clip> [list]` | The clip's layers in the order they apply: index, kind, range in content beats, grid, on/off and settings. |
+| `note-layer <clip> add <kind> <start> <end> [grid] \| move <i> <start> <end> \| toggle\|remove <i> \| order <i> <to> \| set <i> <setting> <value>` | Adds, moves (content beats), switches, removes, reorders or sets a layer. |
+| `note-layer <clip> apply <i> [start end]` | Writes layer `i` (and the layers above it that it builds on) into the clip, inside the range when given (content beats) or the selected time range. |
+| `clip-slice <clip> [list] \| cut <beat> \| remove\|reverse <slice> \| move <slice> <start> \| trim <slice> start\|end <beat> \| slip <slice> <source> \| crossfade <left> <right> <length> \| fade <slice> in\|out <length> \| reverse-range <start> <end> \| clear` | The clip's slices: listed with where each plays from (`source`); cut, moved, trimmed, re-pointed, reversed, faded or taken away. |
+| `clip-slice <clip> duplicate <slice> <start> \| unlink <slice>` | A linked copy sharing the slice's material, or the slice given a copy of its own. |
+| `clip-slice <clip> copy <slice>... \| paste <start>` | Copies slices with their material; pastes them as slices with material of their own. |
+
 ## MIDI input, recording, and takes
 
 | Command | Behavior / payload |
@@ -304,7 +331,7 @@ Sources: [device catalog and normalization](src/model/device.rs), [insertion and
 | `midi-send bend <value>` | Queues pitch bend. Use 0–16383; center is 8192. |
 | `record [on\|off]` | Requests recording on/off; with no argument or any other word, toggles. Recording targets the selected track, creates/reuses a MIDI clip, and starts playback if needed. If starting playback for recording, applies the configured count-in. |
 | `takes <clip>` | MIDI active-note/take counts, each take's ID and `pitch@start+length` notes, comp ranges, and active notes. |
-| `comp <clip> <take> <start> <end>` | Replaces the MIDI content range with notes from an existing take, trimming notes at boundaries and updating comp segments. Uses content beats. A reversed/empty range is a no-op after validating the clip and take. |
+| `comp <clip> <take> <start> <end>` | Picks a take (0 for the drawn notes) to play over a range of the content, in content beats. Nothing is copied: the takes stay whole and the comp only chooses. A reversed/empty range is a no-op after validating the clip and take. |
 
 Live MIDI commands do not insert an arranged note at a specified beat. To capture their timing, enable recording; otherwise they only play live. `midi-send` has no channel or scheduled timestamp argument. MIDI messages sent to plugins use channel 1. These commands do not send to an external MIDI output port.
 
@@ -312,7 +339,7 @@ The handlers parse pitch/controller/value as unsigned 8-bit numbers and bend as 
 
 `record` replies before recording synchronization. Check `state` and `status` to confirm it started; without a selected track the UI status says `Select a track to record into`. `record off` finishes recording but does not itself pause playback. Pausing/stopping also finishes an active recording.
 
-With looping and comping enabled, recording uses a MIDI clip matching the loop range and builds takes per lap; with comping disabled, recorded notes are overdubbed. Without looping, it reuses a MIDI clip containing the playhead or creates one and grows it by bars. Input quantization, when enabled with a non-Off snap grid, snaps newly recorded note starts on finishing. It does not quantize arbitrary existing MIDI clips. Recording currently captures note events, not CC/bend automation or audio input.
+With looping and comping enabled, recording uses a MIDI clip matching the loop range and adds a take per lap, the comp picking the last; the drawn notes stay as take 0. A single take recorded into an empty clip simply becomes its notes. With comping disabled, recorded notes are overdubbed. Without looping, it reuses a MIDI clip containing the playhead or creates one and grows it by bars. Input quantization, when enabled with a non-Off snap grid, snaps newly recorded note starts on finishing. It does not quantize arbitrary existing MIDI clips. Recording currently captures note events, not CC/bend automation or audio input.
 
 Sources: [MIDI routing and messages](src/midi_input.rs), [live events](src/audio/mod.rs), [recording synchronization](src/app.rs), [recorder](src/recorder.rs), [comping](src/model/clip.rs).
 

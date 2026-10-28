@@ -759,7 +759,7 @@ impl Renderer {
         for t in self.snapshot.tracks.iter_mut().filter(|t| t.group) {
             t.state.bus.clear();
         }
-        self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)));
+        self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)), self.shared.scope_buckets.load(Ordering::Relaxed) as usize);
         let order = std::mem::take(&mut self.snapshot.order);
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {

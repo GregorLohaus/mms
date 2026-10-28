@@ -154,8 +154,10 @@ pub struct Tap {
 
 #[derive(Default)]
 pub struct Shared {
-    /// The Scope panel's window in beats (as f64 bits); 0 while no panel shows it.
+    /// The Scope panel's window in beats (as f64 bits), 0 while no panel shows it, and how many
+    /// stretches it draws.
     scope_window: AtomicU64,
+    scope_buckets: AtomicU32,
     /// The devices whose input and output the renderer copies out, by id; 0 is none.
     taps: [AtomicU64; TAPS],
     playhead: AtomicU64,
@@ -414,7 +416,7 @@ impl AudioEngine {
         renderer.connect_live(live_rx, played_tx, self.target);
         let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_scope(scope_tx);
-        let (scopes_tx, scopes_rx) = rtrb::RingBuffer::new(1 << 17);
+        let (scopes_tx, scopes_rx) = rtrb::RingBuffer::new(1 << 18);
         renderer.connect_scopes(scopes_tx);
         let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_probes(probes_tx);
@@ -557,8 +559,10 @@ impl AudioEngine {
         }
     }
 
-    /// Has the Scope devices' sound drawn over a window of `beats` (0 for none: no panel shows it).
-    pub fn show_scopes(&self, beats: f64) {
+    /// Has the Scope devices' sound drawn over a window of `beats` (0 for none: no panel shows it) in
+    /// `buckets` stretches.
+    pub fn show_scopes(&self, beats: f64, buckets: usize) {
+        self.shared.scope_buckets.store(buckets as u32, Ordering::Relaxed);
         self.shared.scope_window.store(beats.to_bits(), Ordering::Relaxed);
     }
 

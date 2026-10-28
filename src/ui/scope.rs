@@ -11,7 +11,7 @@ use eframe::{egui_wgpu, wgpu};
 
 use super::theme;
 use super::widgets;
-use crate::audio::scope::{BUCKETS, SUM, Traces};
+use crate::audio::scope::{MOST, SUM, Traces};
 use crate::model::{Project, Uid};
 use crate::session::Session;
 
@@ -64,13 +64,16 @@ pub struct ScopePanel {
     /// The Scope devices left out of the layers.
     pub hidden: HashSet<Uid>,
     pub traces: Traces,
+    /// How many stretches the window is drawn in: a pixel's worth each, or a sample's when that is
+    /// more.
+    pub buckets: usize,
     /// Whether the panel showed in the last frame: only then does the renderer send it anything.
     pub shown: bool,
 }
 
 impl Default for ScopePanel {
     fn default() -> Self {
-        Self { length: 4, show: Show::Both, zoom: 0, hidden: HashSet::new(), traces: Traces::default(), shown: false }
+        Self { length: 4, show: Show::Both, zoom: 0, hidden: HashSet::new(), traces: Traces::default(), buckets: 512, shown: false }
     }
 }
 
@@ -95,10 +98,11 @@ pub fn devices(project: &Project) -> Vec<(Uid, String, Color32)> {
 }
 
 pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
+    let rate = session.tap_rate as f64;
     let panel = &mut session.scope_panel;
     panel.shown = true;
     let window = panel.beats(project.beats_per_bar);
-    panel.traces.set_window(window);
+    panel.traces.set_window(window, panel.buckets);
     ui.spacing_mut().item_spacing.y = -1.0;
     widgets::heading_row(ui, "Scope", |ui| {
         for (i, (name, _)) in LENGTHS.iter().enumerate() {
@@ -152,6 +156,9 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     });
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
+    let ppp = ui.ctx().pixels_per_point();
+    let samples = window * 60.0 / project.tempo * rate;
+    panel.buckets = ((rect.width() * ppp).round() as usize).min(samples as usize).clamp(64, MOST);
     // Drawn on the GPU (`scope.wgsl`): the layers' colours, then each layer's stretches and the sum's.
     let layers: Vec<(&Vec<[f32; 2]>, Color32)> = match panel.show {
         Show::Sum => Vec::new(),
@@ -163,7 +170,6 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     let sum = panel.traces.lines.get(&SUM);
     // A line on every beat (or every 1/16 in a window shorter than one), stronger on the bars.
     let step = if window >= 1.0 { 1.0 } else { 0.25 };
-    let ppp = ui.ctx().pixels_per_point();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let view = View {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -177,7 +183,8 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
             Show::Both => 2.0,
         },
         zoom: ZOOMS[panel.zoom.min(ZOOMS.len() - 1)],
-        head: panel.traces.head.map_or(-1.0, |h| h as f32 / BUCKETS as f32),
+        head: panel.traces.head.map_or(-1.0, |h| (h as f32 + 0.5) / panel.traces.buckets.max(1) as f32),
+        buckets: panel.traces.buckets.max(1),
         grid: [(window / step).round() as f32, (project.beats_per_bar as f64 / step) as f32],
         size: [rect.width() * ppp, rect.height() * ppp],
         palette: [theme::bg(), theme::grid_bar(), theme::grid_beat(), if panel.show == Show::Sum { theme::text().gamma_multiply(0.8) } else { theme::text() }, theme::playhead().gamma_multiply(0.5)],
@@ -190,6 +197,8 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
 struct View {
     id: u64,
     pass: u64,
+    /// How many stretches each line has.
+    buckets: usize,
     /// The layers' colours, premultiplied.
     colors: Vec<Color32>,
     /// Each layer's stretches, then the sum's if there is one.
@@ -266,9 +275,9 @@ impl egui_wgpu::CallbackTrait for View {
         let encode = |c: Color32| if p.srgb { Rgba::from(c).to_array() } else { c.to_array().map(|v| v as f32 / 255.0) };
         // Row 0 the layers' colours, then a row of (lowest, highest) for each line.
         let rows = 1 + self.lines.len() as u32;
-        let size = wgpu::Extent3d { width: BUCKETS as u32, height: rows, depth_or_array_layers: 1 };
-        let mut texels: Vec<f32> = Vec::with_capacity(BUCKETS * rows as usize * 4);
-        for k in 0..BUCKETS {
+        let size = wgpu::Extent3d { width: self.buckets as u32, height: rows, depth_or_array_layers: 1 };
+        let mut texels: Vec<f32> = Vec::with_capacity(self.buckets * rows as usize * 4);
+        for k in 0..self.buckets {
             texels.extend(self.colors.get(k).map_or([0.0; 4], |c| encode(*c)));
         }
         for line in &self.lines {
@@ -288,10 +297,10 @@ impl egui_wgpu::CallbackTrait for View {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &bytes,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(BUCKETS as u32 * 16), rows_per_image: Some(rows) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.buckets as u32 * 16), rows_per_image: Some(rows) },
             size,
         );
-        let values: Vec<f32> = [self.size[0], self.size[1], BUCKETS as f32, self.zoom, self.colors.len() as f32, self.show, if self.sum { 1.0 } else { 0.0 }, self.head, self.grid[0], self.grid[1], 0.0, 0.0]
+        let values: Vec<f32> = [self.size[0], self.size[1], self.buckets as f32, self.zoom, self.colors.len() as f32, self.show, if self.sum { 1.0 } else { 0.0 }, self.head, self.grid[0], self.grid[1], 0.0, 0.0]
             .into_iter()
             .chain(self.palette.into_iter().flat_map(encode))
             .collect();

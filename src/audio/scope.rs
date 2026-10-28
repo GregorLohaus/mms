@@ -7,8 +7,8 @@ use rtrb::Producer;
 use super::dsp::{Block, Context, Effect};
 use crate::model::Uid;
 
-/// How many stretches a window is drawn in.
-pub const BUCKETS: usize = 512;
+/// The most stretches a window is drawn in: the widest plot's pixels (and a texture's widest).
+pub const MOST: usize = 8192;
 /// The id the sum of every Scope device's sound comes under.
 pub const SUM: Uid = Uid(0);
 
@@ -54,12 +54,13 @@ impl Gather {
     }
 }
 
-/// The renderer's side: where the stretches go, the window in beats (0 while no panel shows it),
-/// and this block's sound of every Scope device added up.
+/// The renderer's side: where the stretches go, the window in beats (0 while no panel shows it) and
+/// how many stretches it is drawn in, and this block's sound of every Scope device added up.
 #[derive(Default)]
 pub struct Tap {
     tx: Option<Producer<Point>>,
     window: f64,
+    buckets: usize,
     sum: Block,
     summed: bool,
     sum_gather: Gather,
@@ -70,9 +71,10 @@ impl Tap {
         self.tx = Some(tx);
     }
 
-    /// Starts a block, with the window the panel shows (0 for none).
-    pub fn begin(&mut self, window: f64) {
+    /// Starts a block, with the window the panel shows (0 for none) and how many stretches it draws.
+    pub fn begin(&mut self, window: f64, buckets: usize) {
         self.window = window;
+        self.buckets = buckets.clamp(1, MOST);
         if self.summed {
             self.sum.clear();
             self.summed = false;
@@ -83,7 +85,7 @@ impl Tap {
     /// tempo from the renderer's frames, so a note played with the song stopped still draws.
     fn bucket(&self, ctx: &Context, i: usize) -> u16 {
         let beat = if ctx.playing { ctx.beat + i as f64 * ctx.beats_per_sample } else { (ctx.frame + i as u64) as f64 / ctx.sample_rate as f64 * ctx.tempo / 60.0 };
-        (((beat / self.window).rem_euclid(1.0) * BUCKETS as f64) as usize).min(BUCKETS - 1) as u16
+        (((beat / self.window).rem_euclid(1.0) * self.buckets as f64) as usize).min(self.buckets - 1) as u16
     }
 
     /// Takes a Scope device's `block`.
@@ -121,25 +123,30 @@ impl Tap {
 #[derive(Default)]
 pub struct Traces {
     pub window: f64,
+    /// How many stretches the window is drawn in.
+    pub buckets: usize,
     pub lines: std::collections::HashMap<Uid, Vec<[f32; 2]>>,
     pub head: Option<u16>,
 }
 
 impl Traces {
-    /// Starts over for a window of `window` beats.
-    pub fn set_window(&mut self, window: f64) {
-        if (window - self.window).abs() > 1e-9 {
+    /// Starts over for a window of `window` beats in `buckets` stretches.
+    pub fn set_window(&mut self, window: f64, buckets: usize) {
+        if (window - self.window).abs() > 1e-9 || buckets != self.buckets {
             self.window = window;
+            self.buckets = buckets;
             self.lines.clear();
             self.head = None;
         }
     }
 
+    /// Takes a stretch; one past the stretches the window has now (sent before it changed) is left.
     pub fn take(&mut self, p: Point) {
-        let line = self.lines.entry(p.id).or_insert_with(|| vec![[0.0; 2]; BUCKETS]);
-        if let Some(slot) = line.get_mut(p.bucket as usize) {
-            *slot = [p.lo, p.hi];
+        if p.bucket as usize >= self.buckets {
+            return;
         }
+        let line = self.lines.entry(p.id).or_insert_with(|| vec![[0.0; 2]; self.buckets]);
+        line[p.bucket as usize] = [p.lo, p.hi];
         self.head = Some(p.bucket);
     }
 }

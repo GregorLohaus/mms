@@ -1350,7 +1350,8 @@ fn a_duplicated_track_inverted_cancels_the_original() {
 
 #[test]
 fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
-    use super::scope::{BUCKETS, SUM, Traces};
+    use super::scope::{SUM, Traces};
+    const BUCKETS: usize = 2048;
     let mut project = Project::empty();
     project.tempo = 120.0;
     let a = layered(&mut project, "Kick Synth", &[], 36);
@@ -1359,12 +1360,13 @@ fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
         let mut rig = Rig::new();
         let (tx, mut rx) = rtrb::RingBuffer::new(1 << 17);
         rig.renderer.connect_scopes(tx);
+        rig.shared.scope_buckets.store(BUCKETS as u32, Ordering::Relaxed);
         rig.shared.scope_window.store(window.to_bits(), Ordering::Relaxed);
         rig.sync(project, false);
         rig.commands.push(Command::Play { count_in: 0.0 }).ok();
         let out = capture(&mut rig, 1.0);
         let mut traces = Traces::default();
-        traces.set_window(window);
+        traces.set_window(window, BUCKETS);
         while let Ok(p) = rx.pop() {
             traces.take(p);
         }

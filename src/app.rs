@@ -891,7 +891,7 @@ impl App {
         self.audio.take_scope(&mut self.session.scope, 2048);
         // The Scope devices' sound reaches the Scope panel only while it showed last frame.
         let panel = &mut self.session.scope_panel;
-        self.audio.show_scopes(if panel.shown { panel.beats(self.project.beats_per_bar) } else { 0.0 });
+        self.audio.show_scopes(if panel.shown { panel.beats(self.project.beats_per_bar) } else { 0.0 }, panel.buckets);
         panel.shown = false;
         self.audio.take_scopes(&mut panel.traces);
         let probes = self.session.probes_seen.values().sum::<u64>();

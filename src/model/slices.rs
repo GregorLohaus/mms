@@ -544,22 +544,26 @@ impl Slices {
     }
 
     /// Moves where slice `left` meets slice `right` to `to`: one grows as much as the other gives,
-    /// both keeping their far edges and playing on from where they did.
+    /// both keeping their far edges and playing on from where they did. Dragged past the other's
+    /// far edge, the growing one goes on over it and the slices beyond, which give way.
     pub fn move_meeting(&mut self, left: u32, right: u32, to: f64) -> Option<f64> {
         let (l, r) = (*self.get(left)?, *self.get(right)?);
         let meet = r.start;
         if (l.end() - meet).abs() > 1e-9 {
             return None;
         }
-        let low = (l.start + MIN_LENGTH).max(meet - self.room(&r).0.max(0.0));
-        let high = (r.end() - MIN_LENGTH).min(meet + self.room(&l).1.max(0.0));
-        let at = to.clamp(low.min(meet), high.max(meet));
-        // The one giving way first, so the other grows into room already made.
+        // No further than what the growing one has to play.
+        let at = to.clamp(meet - self.room(&r).0.max(0.0), meet + self.room(&l).1.max(0.0));
+        // The one giving way first, as long as it lasts, so the other grows into room made.
         if at > meet {
-            self.trim_start(right, at);
+            if at < r.end() - MIN_LENGTH {
+                self.trim_start(right, at);
+            }
             self.trim_end(left, at);
         } else {
-            self.trim_end(left, at);
+            if at > l.start + MIN_LENGTH {
+                self.trim_end(left, at);
+            }
             self.trim_start(right, at);
         }
         Some(at)
@@ -857,8 +861,13 @@ mod tests {
         assert_eq!((s.play(2.25), s.play(3.0)), (Some(2.25), Some(3.0)), "each plays what it played there");
         assert_eq!(s.move_meeting(a, b, 1.0), Some(1.0));
         assert_eq!(s.play(1.5), Some(1.5), "the second plays more of its part before");
-        assert_eq!(s.move_meeting(a, b, 9.0), Some(4.0 - MIN_LENGTH), "each keeps the least it can be");
         assert_eq!(s.move_meeting(a, c, 3.0), None, "only slices that meet");
+        // Past the other's far edge the growing one goes on, over it and what follows.
+        let mut past = s.clone();
+        assert_eq!(past.move_meeting(a, b, 5.0), Some(5.0));
+        assert!(past.get(b).is_none(), "the one it went over is gone: {:?}", &past[..]);
+        assert_eq!(past.get(c).map(|x| (x.start, x.end())), Some((5.0, 6.0)), "the next one is cut back");
+        assert_eq!(past.get(a).map(|x| x.end()), Some(5.0));
         // A slice's end dragged over the next ones: they give way, cut back or gone.
         s.trim_end(b, 0.0);
         s.trim_start(d, 6.0);

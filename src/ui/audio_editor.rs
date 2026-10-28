@@ -18,7 +18,9 @@ use crate::session::{Focus, Session, Snap, Tool};
 pub const CONTROLS_W: f32 = 240.0;
 const HEADER_H: f32 = 14.0;
 const HANDLE_H: f32 = 14.0;
-const STRIP_H: f32 = 16.0;
+/// Tall enough for fade dots along its top, crossfade diamonds along its bottom and the edges
+/// between them to grab.
+const STRIP_H: f32 = 22.0;
 const HIT: f32 = 6.0;
 const FADE_Y: f32 = 7.0;
 
@@ -151,49 +153,32 @@ fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usi
 fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, clip_id: Uid, closable: bool) -> bool {
     let mut label = None;
     let mut close = false;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 2.0))));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     egui::ScrollArea::vertical().id_salt(("animation_controls", clip_id)).auto_shrink([false, false]).show(&mut child, |ui| {
         let Some(clip) = project.clip_mut(clip_id) else { return };
         let (length, offset) = (clip.length, clip.offset);
-        ui.horizontal(|ui| {
-            widgets::section_label(ui, "Animation clip");
+        widgets::form(ui, |form| {
+            close = panel_heading(form, "Animation clip", closable);
             if closable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = widgets::close_button(ui).on_hover_text("Close the clip settings").clicked();
-                });
+                form.text("Name", RichText::new(&clip.name).color(theme::text()));
             }
-        });
-        if closable {
-            ui.add(egui::Label::new(RichText::new(&clip.name).color(theme::text()).strong()).truncate());
-        }
-        let ClipContent::Animation(drawing) = &mut clip.content else { return };
-        let frames = drawing.frames.len();
-        ui.label(RichText::new(format!("{frames} frame{}", if frames == 1 { "" } else { "s" })).size(11.0).color(theme::text_dim()));
-        let mut looped = clip.loop_region.is_some();
-        if ui.checkbox(&mut looped, "Loop clip").on_hover_text("Repeat the loop region shown in the ruler").changed() {
-            clip.loop_region = looped.then_some((offset, offset + length));
-            label = Some("Clip Loop");
-        }
-        ui.add_space(4.0);
-        widgets::section_label(ui, "Warp");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} stretch markers", drawing.markers.len())).size(11.0).color(theme::text_dim()));
-            if ui.add_enabled(!drawing.markers.is_empty(), egui::Button::new("Reset")).on_hover_text("Remove all warp markers: the frames come where they were drawn").clicked() {
-                drawing.markers.clear();
-                label = Some("Reset Warp");
+            let ClipContent::Animation(drawing) = &mut clip.content else { return };
+            let frames = drawing.frames.len();
+            form.text("Frames", RichText::new(frames.to_string()).color(theme::text_dim()));
+            let mut looped = clip.loop_region.is_some();
+            if form.switch("Loop", &mut looped) {
+                clip.loop_region = looped.then_some((offset, offset + length));
+                label = Some("Clip Loop");
             }
-        });
-        ui.label(RichText::new("Drag the frames to warp them: the ones between come sooner or later, tweens with them. Double-click adds a marker, right-click removes one.").size(10.5).color(theme::text_dim()));
-        ui.add_space(4.0);
-        widgets::section_label(ui, "Fades");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Fade").color(theme::text_dim()));
-            let (mut fin, mut fout) = (clip.fade_in, clip.fade_out);
-            let a = ui.add(egui::DragValue::new(&mut fin).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("in "));
-            let b = ui.add(egui::DragValue::new(&mut fout).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("out "));
-            if a.changed() || b.changed() {
-                clip.fade_in = fin;
-                clip.fade_out = fout;
+            form.heading("Warp");
+            form.row("Markers", |ui| {
+                widgets::text_cell(ui, RichText::new(drawing.markers.len().to_string()).color(theme::text_dim()), 60.0);
+                if ui.add_enabled_ui(!drawing.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker: the frames come where they were drawn").clicked() {
+                    drawing.markers.clear();
+                    label = Some("Reset Warp");
+                }
+            });
+            if fade_rows(form, &mut clip.fade_in, &mut clip.fade_out, length) {
                 label = Some("Fade");
             }
         });
@@ -202,6 +187,27 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
         session.action_label = Some(label.into());
     }
     close
+}
+
+/// The panel's first row: what it is, and a cross that closes it when it can be.
+fn panel_heading(form: &mut widgets::Form<'_>, text: &str, closable: bool) -> bool {
+    let mut close = false;
+    form.heading_with(text, |ui| {
+        if closable {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = widgets::segment(ui, false, "×").on_hover_text("Close the clip settings").clicked();
+            });
+        }
+    });
+    close
+}
+
+/// A clip's fade in and out, in beats, each a row. Says whether either changed.
+fn fade_rows(form: &mut widgets::Form<'_>, fade_in: &mut f64, fade_out: &mut f64, length: f64) -> bool {
+    form.heading("Fades");
+    let a = form.row("Fade in", |ui| widgets::fill(ui, egui::DragValue::new(fade_in).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
+    let b = form.row("Fade out", |ui| widgets::fill(ui, egui::DragValue::new(fade_out).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
+    a || b
 }
 
 /// A warped clip's markers in span `s`, `active` the one being dragged.
@@ -242,7 +248,6 @@ fn paint_fades(painter: &egui::Painter, wave: Rect, clip: &Clip, spans: &[Span],
         let lit = hot.is_some_and(|h| h.0 == clip.id && h.1 == handle);
         let r = if lit { 5.0 } else { 3.5 };
         painter.circle_filled(p, r, if lit { theme::select() } else { ink });
-        painter.circle_stroke(p, r, Stroke::new(1.0_f32, theme::bg()));
     }
 }
 
@@ -339,247 +344,200 @@ impl AudioEditor {
         let mut label = None;
         let mut apply: Option<Apply> = None;
         let mut close = false;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 2.0))));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         egui::ScrollArea::vertical().id_salt(("audio_controls", clip_id)).auto_shrink([false, false]).show(&mut child, |ui| {
             let Some(clip) = project.clip_mut(clip_id) else { return };
             let (length, offset) = (clip.length, clip.offset);
             let clip_name = clip.name.clone();
-            let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut clip.content else { return };
-            ui.horizontal(|ui| {
-                widgets::section_label(ui, if video { "Video clip" } else { "Audio clip" });
-                if closable {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = widgets::close_button(ui).on_hover_text("Close the clip settings").clicked();
-                    });
-                }
-            });
-            if closable {
-                ui.add(egui::Label::new(RichText::new(clip_name).color(theme::text()).strong()).truncate());
-            }
-            let name = m.path.as_ref().and_then(|p| p.file_name()).map_or("No file".into(), |n| n.to_string_lossy().into_owned());
-            ui.add(egui::Label::new(RichText::new(name).color(theme::text())).truncate());
-            match (&a.buffer, &a.error) {
-                (Some(b), _) => {
-                    ui.label(RichText::new(format!("{} Hz · 32-bit float · {}", b.rate, axis::format_time(b.duration()))).size(11.0).color(theme::text_dim()));
-                }
-                (None, _) if !a.has_audio => {
-                    ui.label(RichText::new("No audio stream").size(11.0).color(theme::text_dim()));
-                }
-                (None, Some(e)) => {
-                    ui.add(egui::Label::new(RichText::new(e).size(11.0).color(theme::arm())).truncate());
-                }
-                _ => {
-                    ui.label(RichText::new("Decoding…").size(11.0).color(theme::text_dim()));
-                }
-            }
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Gain").color(theme::text_dim()));
-                ui.add(egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2));
-            });
+            let (mut fade_in, mut fade_out) = (clip.fade_in, clip.fade_out);
             let mut looped = clip.loop_region.is_some();
-            if ui.checkbox(&mut looped, "Loop clip").on_hover_text("Repeat the loop region shown in the ruler").changed() {
-                clip.loop_region = looped.then_some((offset, offset + length));
-                label = Some("Clip Loop");
-            }
-            ui.add_space(4.0);
-            widgets::section_label(ui, "Stretch");
-            widgets::segments(ui, |ui| {
-                for mode in StretchMode::ALL {
-                    if widgets::segment(ui, m.stretch == mode, mode.label()).clicked() && m.stretch != mode {
-                        m.stretch = mode;
-                        label = Some("Stretch Mode");
-                    }
+            let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut clip.content else { return };
+            widgets::form(ui, |form| {
+                close = panel_heading(form, if video { "Video clip" } else { "Audio clip" }, closable);
+                if closable {
+                    form.text("Name", RichText::new(clip_name).color(theme::text()));
                 }
-            });
-            if m.warped() {
-                ui.label(RichText::new("Warped: its markers time it. Reset them to go back to the stretch.").size(10.5).color(theme::text_dim()));
-            } else if let Some(mut tempo) = m.tempo.filter(|_| m.stretched()) {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("File tempo").color(theme::text_dim()));
-                    if ui.add(egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from: the clip grows or shrinks from its start").changed() {
-                        apply = Some(Apply::Tempo(tempo));
-                        label = Some("Stretch Tempo");
-                    }
-                    if ui.button("Unstretch").on_hover_text("Play the file as it is").clicked() {
-                        apply = Some(Apply::Stretch(None));
-                        label = Some("Unstretch");
-                    }
-                });
-            } else {
-                let found = match &a.grid {
-                    Some(Some(g)) => Some(warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb).2),
-                    _ => None,
+                let name = m.path.as_ref().and_then(|p| p.file_name()).map_or("No file".into(), |n| n.to_string_lossy().into_owned());
+                form.text("File", RichText::new(name).color(theme::text()));
+                let format = match (&a.buffer, &a.error) {
+                    (Some(b), _) => RichText::new(format!("{} Hz · {}", b.rate, axis::format_time(b.duration()))).color(theme::text_dim()),
+                    (None, _) if !a.has_audio => RichText::new("No audio").color(theme::text_dim()),
+                    (None, Some(e)) => RichText::new(e).color(theme::arm()),
+                    _ => RichText::new("Decoding…").color(theme::text_dim()),
                 };
-                if ui
-                    .add_enabled(found.is_some() && m.stretch != StretchMode::Off, egui::Button::new("Stretch to Song"))
-                    .on_hover_text("Play the whole file at the song's tempo from the tempo found in it")
-                    .clicked()
-                    && let Some(bpm) = found
+                form.text("Audio", format);
+                form.row("Gain", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2)));
+                if form.switch("Loop", &mut looped) {
+                    label = Some("Clip Loop");
+                }
+
+                form.heading("Stretch");
+                let modes: Vec<&str> = StretchMode::ALL.iter().map(|m| m.label()).collect();
+                if let Some(i) = form.choices(&modes, StretchMode::ALL.iter().position(|x| *x == m.stretch))
+                    && m.stretch != StretchMode::ALL[i]
                 {
-                    let duration = a.buffer.as_ref().map_or(0.0, |b| b.duration());
-                    apply = Some(Apply::Stretch(Some(crate::model::fit_tempo(bpm, duration, project_tempo))));
-                    label = Some("Stretch to Song");
+                    m.stretch = StretchMode::ALL[i];
+                    label = Some("Stretch Mode");
                 }
-            }
-            if video {
-                ui.add_space(4.0);
-                widgets::section_label(ui, "Picture");
-                widgets::segments(ui, |ui| {
-                    for mode in PictureMode::ALL {
-                        let hint = match mode {
-                            PictureMode::Hold => "Show the nearest frame",
-                            PictureMode::Blend => "Cross-fade neighbouring frames",
-                            PictureMode::Flow => "Optical-flow interpolation (rendered in the background)",
-                        };
-                        if widgets::segment(ui, m.picture == mode, mode.label()).on_hover_text(hint).clicked() && m.picture != mode {
-                            m.picture = mode;
-                            label = Some("Picture Mode");
+                if m.warped() {
+                    form.row("Timing", |ui| {
+                        widgets::text_cell(ui, RichText::new("Warped").color(theme::text_dim()), 60.0);
+                        if widgets::segment(ui, false, "Reset").on_hover_text("Remove every warp marker: back to the stretch").clicked() {
+                            m.markers.clear();
+                            label = Some("Reset Warp");
                         }
-                    }
-                });
-                match &a.flow {
-                    Some(Flow::Rendering(p)) => {
-                        ui.label(RichText::new(format!("Rendering optical flow {:.0}% (blending meanwhile)", p * 100.0)).size(11.0).color(theme::text_dim()));
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-                    }
-                    Some(Flow::Ready(_)) => {
-                        ui.label(RichText::new("Optical flow ready").size(11.0).color(theme::live()));
-                    }
-                    Some(Flow::Failed(e)) => {
-                        ui.add(egui::Label::new(RichText::new(format!("Optical flow failed: {e}")).size(11.0).color(theme::arm())).truncate());
-                    }
-                    None => {}
-                }
-            }
-            ui.add_space(4.0);
-            widgets::section_label(ui, "Groove");
-            widgets::segments(ui, |ui| {
-                for (groove, label, tip) in [(Groove::Beats, "Beats", "Track the beat (kick-weighted) and warp it onto the grid"), (Groove::Hits, "Hits", "Detect individual hits and quantize them to the grid")] {
-                    if widgets::segment(ui, self.groove == groove, label).on_hover_text(tip).clicked() {
-                        self.groove = groove;
-                    }
-                }
-            });
-            let grid_size = match session.snap {
-                Snap::Grid(g) => g,
-                Snap::Off => 0.25,
-            };
-            match self.groove {
-                Groove::Beats => {
-                    let detected = match &a.grid {
-                        None => "Detecting beats…".to_string(),
-                        Some(None) => "No steady beat found".to_string(),
-                        Some(Some(g)) => {
-                            let (beats, _, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
-                            format!("{bpm:.2} BPM {} · {} beats", if g.steady { "steady" } else { "varying" }, beats.len())
+                    });
+                } else if let Some(mut tempo) = m.tempo.filter(|_| m.stretched()) {
+                    form.row("File tempo", |ui| {
+                        let room = ui.available_width() - 90.0;
+                        if ui.add_sized(vec2(room, theme::ROW_H), egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from").changed() {
+                            apply = Some(Apply::Tempo(tempo));
+                            label = Some("Stretch Tempo");
                         }
+                        if widgets::column_segment(ui, false, "Unstretch", ui.available_width()).on_hover_text("Play the file as it is").clicked() {
+                            apply = Some(Apply::Stretch(None));
+                            label = Some("Unstretch");
+                        }
+                    });
+                } else {
+                    let found = match &a.grid {
+                        Some(Some(g)) => Some(warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb).2),
+                        _ => None,
                     };
-                    ui.label(RichText::new(detected).size(11.0).color(theme::text_dim()));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Tempo").color(theme::text_dim()));
-                        widgets::segments(ui, |ui| {
+                    if form.button("Stretch to Song", found.is_some() && m.stretch != StretchMode::Off).on_hover_text("Play the whole file at the song's tempo, from the tempo found in it").clicked()
+                        && let Some(bpm) = found
+                    {
+                        let duration = a.buffer.as_ref().map_or(0.0, |b| b.duration());
+                        apply = Some(Apply::Stretch(Some(crate::model::fit_tempo(bpm, duration, project_tempo))));
+                        label = Some("Stretch to Song");
+                    }
+                }
+
+                if video {
+                    form.heading("Picture");
+                    let modes: Vec<&str> = PictureMode::ALL.iter().map(|m| m.label()).collect();
+                    if let Some(i) = form.choices(&modes, PictureMode::ALL.iter().position(|x| *x == m.picture))
+                        && m.picture != PictureMode::ALL[i]
+                    {
+                        m.picture = PictureMode::ALL[i];
+                        label = Some("Picture Mode");
+                    }
+                    match &a.flow {
+                        Some(Flow::Rendering(p)) => {
+                            form.text("Flow", RichText::new(format!("Rendering {:.0}%", p * 100.0)).color(theme::text_dim()));
+                            form.ui().ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                        }
+                        Some(Flow::Ready(_)) => {
+                            form.text("Flow", RichText::new("Ready").color(theme::live()));
+                        }
+                        Some(Flow::Failed(e)) => {
+                            form.text("Flow", RichText::new(e.to_string()).color(theme::arm()));
+                        }
+                        None => {}
+                    }
+                }
+
+                form.heading("Groove");
+                let current = match self.groove {
+                    Groove::Beats => 0,
+                    Groove::Hits => 1,
+                };
+                if let Some(i) = form.choices(&["Beats", "Hits"], Some(current)) {
+                    self.groove = if i == 0 { Groove::Beats } else { Groove::Hits };
+                }
+                let grid_size = match session.snap {
+                    Snap::Grid(g) => g,
+                    Snap::Off => 0.25,
+                };
+                match self.groove {
+                    Groove::Beats => {
+                        let detected = match &a.grid {
+                            None => "Detecting…".to_string(),
+                            Some(None) => "No steady beat".to_string(),
+                            Some(Some(g)) => {
+                                let (beats, _, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
+                                format!("{bpm:.2} BPM {} · {} beats", if g.steady { "steady" } else { "varying" }, beats.len())
+                            }
+                        };
+                        form.text("Found", RichText::new(detected).color(theme::text_dim()));
+                        form.row("Tempo", |ui| {
                             for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
                                 if widgets::segment(ui, self.tempo_factor == factor, text).on_hover_text("Fix half- or double-time detection").clicked() {
                                     self.tempo_factor = factor;
                                 }
                             }
                         });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Downbeat").color(theme::text_dim()));
-                        if ui.small_button("◀").clicked() {
-                            self.downbeat_shift -= 1;
+                        form.row("Downbeat", |ui| {
+                            if widgets::segment(ui, false, "◀").clicked() {
+                                self.downbeat_shift -= 1;
+                            }
+                            widgets::text_cell(ui, RichText::new(format!("{:+}", self.downbeat_shift)).monospace(), 40.0);
+                            if widgets::column_segment(ui, false, "▶", ui.available_width()).clicked() {
+                                self.downbeat_shift += 1;
+                            }
+                        });
+                        form.switch("Align to bar", &mut self.align_bars);
+                        if form.button("Warp to Grid", matches!(a.grid, Some(Some(_)))).on_hover_text("Stretch the detected beats onto the song's grid").clicked()
+                            && let Some(Some(g)) = &a.grid
+                        {
+                            let (beats, down, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
+                            apply = Some(Apply::Warp(beats, self.align_bars.then_some(down), bpm));
+                            label = Some("Warp to Grid");
                         }
-                        ui.label(RichText::new(format!("{:+}", self.downbeat_shift)).monospace());
-                        if ui.small_button("▶").clicked() {
-                            self.downbeat_shift += 1;
+                    }
+                    Groove::Hits => {
+                        form.row("Band", |ui| {
+                            egui::ComboBox::from_id_salt("hit_band").width(ui.available_width()).selected_text(self.band.label()).show_ui(ui, |ui| {
+                                for band in Band::ALL {
+                                    crate::ui::widgets::menu_value(ui, &mut self.band, band, band.label());
+                                }
+                            });
+                        });
+                        form.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+                        form.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
+                        form.row("Strength", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+                        let found = match (&a.transients, a.has_audio) {
+                            (Some(t), _) => format!("{} hits → {} grid", t.len(), session.snap.label()),
+                            (None, true) => "Analysing…".to_string(),
+                            (None, false) => "Needs audio".to_string(),
+                        };
+                        form.text("Found", RichText::new(found).color(theme::text_dim()));
+                        if form.button("Quantize Hits", a.transients.is_some()).on_hover_text("Move the detected hits toward the grid by the strength").clicked()
+                            && let Some(t) = &a.transients
+                        {
+                            apply = Some(Apply::Quantize(t.clone(), grid_size));
+                            label = Some("Quantize Audio");
                         }
-                    });
-                    ui.checkbox(&mut self.align_bars, "Align downbeat to bar")
-                        .on_hover_text("Off: snap to the nearest beat so the clip barely moves (useful for slices)");
-                    if ui
-                        .add_enabled(matches!(a.grid, Some(Some(_))), egui::Button::new("Warp to Grid"))
-                        .on_hover_text("Stretch the detected beats onto the project grid (the preview shows where they land)")
-                        .clicked()
-                        && let Some(Some(g)) = &a.grid
-                    {
-                        let (beats, down, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
-                        apply = Some(Apply::Warp(beats, self.align_bars.then_some(down), bpm));
-                        label = Some("Warp to Grid");
                     }
                 }
-                Groove::Hits => {
-                    egui::ComboBox::from_id_salt("hit_band").selected_text(self.band.label()).show_ui(ui, |ui| {
-                        for band in Band::ALL {
-                            crate::ui::widgets::menu_value(ui, &mut self.band, band, band.label());
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Sensitivity").color(theme::text_dim()));
-                        ui.add(egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Min gap").color(theme::text_dim()));
-                        ui.add(egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Strength").color(theme::text_dim()));
-                        ui.add(egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                    });
-                    let found = match (&a.transients, a.has_audio) {
-                        (Some(t), _) => format!("{} hits → {} grid", t.len(), session.snap.label()),
-                        (None, true) => "Analysing…".to_string(),
-                        (None, false) => "Needs audio".to_string(),
-                    };
-                    ui.label(RichText::new(found).size(11.0).color(theme::text_dim()));
-                    if ui
-                        .add_enabled(a.transients.is_some(), egui::Button::new("Quantize Hits"))
-                        .on_hover_text("Move the detected hits toward the grid by the chosen strength")
-                        .clicked()
-                        && let Some(t) = &a.transients
-                    {
-                        apply = Some(Apply::Quantize(t.clone(), grid_size));
-                        label = Some("Quantize Audio");
+                form.switch("Preview", &mut self.preview);
+                form.row("Markers", |ui| {
+                    widgets::text_cell(ui, RichText::new(m.markers.len().to_string()).color(theme::text_dim()), 60.0);
+                    if ui.add_enabled_ui(!m.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker").clicked() {
+                        m.markers.clear();
+                        label = Some("Reset Warp");
                     }
-                }
-            }
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.preview, "Preview");
-                if ui.add_enabled(!m.markers.is_empty(), egui::Button::new("Reset")).on_hover_text("Remove all warp markers").clicked() {
-                    m.markers.clear();
-                    label = Some("Reset Warp");
-                }
-            });
-            ui.label(RichText::new(format!("{} stretch markers", m.markers.len())).size(11.0).color(theme::text_dim()));
-            ui.label(RichText::new("Drag the waveform to warp. Double-click adds a marker, right-click removes one.").size(10.5).color(theme::text_dim()));
-            ui.add_space(4.0);
-            widgets::section_label(ui, "Slices & Fades");
-            let reversed = m.slices.iter().filter(|s| s.reversed).count();
-            let count = if m.slices.is_empty() { "Not sliced".to_string() } else { format!("{} slices{}", m.slices.len(), if reversed > 0 { " · reversed parts" } else { "" }) };
-            ui.label(RichText::new(count).size(11.0).color(theme::text_dim()));
-            let text = format!(
-                "The slice tool cuts the clip into slices, each playing a part of the original, which stays as it is. In the strip above the waveform drag a slice to move it, its edges to trim it, {} to change the part it plays, {} to copy it. Drag the dots for fades; where two slices meet, the diamond crossfades them. {} reverses the picked slices.",
-                keymap::text(Action::SliceSlip),
-                keymap::text(Action::CopyDrag),
-                keymap::text(Action::Reverse)
-            );
-            ui.label(RichText::new(text).size(10.5).color(theme::text_dim()));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Fade").color(theme::text_dim()));
-                let mut fin = clip.fade_in;
-                let mut fout = clip.fade_out;
-                let a = ui.add(egui::DragValue::new(&mut fin).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("in "));
-                let b = ui.add(egui::DragValue::new(&mut fout).range(0.0..=length).speed(0.01).fixed_decimals(2).prefix("out "));
-                if a.changed() || b.changed() {
-                    clip.fade_in = fin;
-                    clip.fade_out = fout;
+                });
+
+                form.heading("Slices");
+                let reversed = m.slices.iter().filter(|s| s.reversed).count();
+                let count = if m.slices.is_empty() { "None".to_string() } else { format!("{}{}", m.slices.len(), if reversed > 0 { " · some reversed" } else { "" }) };
+                form.row("Slices", |ui| {
+                    widgets::text_cell(ui, RichText::new(count).color(theme::text_dim()), 70.0);
+                    if ui.add_enabled_ui(!m.slices.is_empty(), |ui| widgets::segment(ui, false, "Unslice")).inner.on_hover_text("Take every slice away: the clip plays its original as it is").clicked() {
+                        m.slices.clear();
+                        label = Some("Clear Slices");
+                    }
+                });
+                if fade_rows(form, &mut fade_in, &mut fade_out, length) {
                     label = Some("Fade");
                 }
             });
-            if ui.add_enabled(!m.slices.is_empty(), egui::Button::new("Unslice")).on_hover_text("Take every slice away: the clip plays its original as it is").clicked() {
-                m.slices.clear();
-                label = Some("Clear Slices");
+            if looped != clip.loop_region.is_some() {
+                clip.loop_region = looped.then_some((offset, offset + length));
             }
+            clip.fade_in = fade_in;
+            clip.fade_out = fade_out;
         });
 
         if let Some(apply) = apply.take()

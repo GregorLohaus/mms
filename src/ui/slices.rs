@@ -123,6 +123,8 @@ struct Drag {
 }
 
 const EDGE: f32 = 5.0;
+/// How near a fade dot or crossfade diamond takes the pointer.
+const HANDLE_REACH: f32 = 4.5;
 
 /// The strip of a sliced clip's slices, one row along the editor.
 #[derive(Default)]
@@ -174,7 +176,9 @@ impl Strip {
 
     #[allow(clippy::too_many_arguments)]
     fn strip(&mut self, ui: &mut Ui, rect: Rect, axis: &TimeAxis, project: &mut Project, session: &mut Session, lanes: &[Lane], fades: bool, crossfades: bool) -> Option<&'static str> {
-        let response = ui.interact(rect, ui.id().with("slice_strip"), Sense::click_and_drag());
+        // Each strip its own: an editor shows one per lane of clips.
+        let strip_id = ui.id().with(("slice_strip", lanes.iter().map(|l| l.id.0).collect::<Vec<_>>()));
+        let response = ui.interact(rect, strip_id, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
         let bypass = keymap::active(ui, Action::SnapBypass);
@@ -228,8 +232,8 @@ impl Strip {
                 }
                 if crossfades {
                     for (l, r, meet) in meetings(slices) {
-                        let p = pos2(x(meet), handle_y);
-                        handles.retain(|h| (h.0.x - p.x).abs() > EDGE || !matches!(h.1.3, Grab::FadeIn | Grab::FadeOut) || (h.1.1 != l && h.1.1 != r));
+                        // Along the strip's bottom, under the two slices' fade dots at its top.
+                        let p = pos2(x(meet), rect.bottom() - 4.5);
                         handles.push((p, (lane.id, l, span.shift, Grab::Crossfade(r))));
                         let length = slices.crossfade_in(r);
                         if length > 1e-9 {
@@ -246,16 +250,16 @@ impl Strip {
         for (p, hit) in &handles {
             let crossfade = matches!(hit.3, Grab::Crossfade(_));
             if crossfade {
-                painter.add(Shape::convex_polygon(vec![pos2(p.x, p.y - 3.5), pos2(p.x + 3.5, p.y), pos2(p.x, p.y + 3.5), pos2(p.x - 3.5, p.y)], theme::text(), Stroke::new(1.0_f32, Color32::from_black_alpha(160))));
+                painter.add(Shape::convex_polygon(vec![pos2(p.x, p.y - 3.5), pos2(p.x + 3.5, p.y), pos2(p.x, p.y + 3.5), pos2(p.x - 3.5, p.y)], theme::text(), Stroke::NONE));
             } else {
-                painter.circle(*p, 2.5, theme::text().gamma_multiply(0.8), Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+                painter.circle_filled(*p, 2.5, theme::text().gamma_multiply(0.8));
             }
         }
         let find = |pos: Pos2| -> Option<Hit> {
             let near = |a: f32, b: f32| (a - b).abs();
             handles
                 .iter()
-                .filter(|h| h.0.distance(pos) <= EDGE + 1.0)
+                .filter(|h| h.0.distance(pos) <= HANDLE_REACH)
                 .min_by(|a, b| a.0.distance(pos).total_cmp(&b.0.distance(pos)))
                 .map(|h| h.1)
                 .or_else(|| edges.iter().filter(|e| near(e.0, pos.x) <= EDGE && pos.y > rect.top() + 7.0).min_by(|a, b| near(a.0, pos.x).total_cmp(&near(b.0, pos.x))).map(|e| e.1))
@@ -320,13 +324,17 @@ impl Strip {
         {
             let beat = axis.beat(pos.x);
             let content = snap.apply(beat, bypass) - d.shift;
+            let (lo, hi) = c.visible_content();
             let slices = c.content.slices_mut();
             if let Some(before) = &self.before {
                 *slices = before.clone();
             }
             let label = match d.grab {
+                // Within the clip's content, where it can be heard.
                 Grab::Move => {
-                    self.drag = Some(Drag { to: Some(snap.apply(d.start + d.shift + (beat - d.from), bypass) - d.shift), ..d });
+                    let length = slices.get(d.slice).map_or(0.0, |s| s.length);
+                    let to = (snap.apply(d.start + d.shift + (beat - d.from), bypass) - d.shift).clamp(lo, (hi - length).max(lo));
+                    self.drag = Some(Drag { to: Some(to), ..d });
                     ""
                 }
                 Grab::Slip => {
@@ -419,7 +427,7 @@ impl Strip {
                 _ => Vec::new(),
             };
             let mut pick = None;
-            egui::Popup::context_menu(&response).id(ui.id().with("slice_menu")).show(|ui| {
+            egui::Popup::context_menu(&response).id(strip_id.with("menu")).show(|ui| {
                 use super::widgets::menu_item;
                 let mut item = |ui: &mut Ui, text: String, choice: Pick| {
                     if menu_item(ui, text).clicked() {
@@ -484,7 +492,7 @@ impl Strip {
                     }
                 };
                 self.menu = None;
-            } else if !egui::Popup::is_id_open(ui.ctx(), ui.id().with("slice_menu")) && !response.secondary_clicked() {
+            } else if !egui::Popup::is_id_open(ui.ctx(), strip_id.with("menu")) && !response.secondary_clicked() {
                 self.menu = None;
             }
         }

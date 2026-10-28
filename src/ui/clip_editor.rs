@@ -92,6 +92,9 @@ pub struct ClipEditor {
     /// The editor's ids for a sliced clip's notes as heard, by clip, slice and note of the
     /// original, kept so the picked notes stay picked.
     heard_codes: HashMap<(Uid, u32, u32), u32>,
+    /// Which pass of each looped clip is edited, by where it shows its content from: the one
+    /// the pointer is over (every pass plays the same content), kept while a button is down.
+    live_passes: HashMap<Uid, f64>,
 }
 
 /// Where heard notes' editor ids start: past any note's own id.
@@ -446,6 +449,22 @@ impl ClipEditor {
         let (midi, _) = partition(project, &clips);
         let (delete, duplicate) = if single && midi.is_empty() { (Action::ClipDelete, Action::ClipDuplicate) } else { (Action::NoteDelete, Action::NoteDuplicate) };
         time_tools::range_keys(ui, project, session, &clips);
+        // An audio, video or drawn clip open on its own, no time range in it: its duplicate goes
+        // after it, as in the arranger.
+        if single
+            && midi.is_empty()
+            && session.selection.time.is_none()
+            && session.slices.is_none()
+            && session.focus == Focus::Editor
+            && !ui.ctx().wants_keyboard_input()
+            && ui.ctx().input_mut(|i| keymap::pressed(i, duplicate))
+        {
+            let made = project.duplicate_clips(&clips);
+            if !made.is_empty() {
+                session.selection.clips = made.into_iter().collect();
+                session.action_label = Some("Duplicate Clip".into());
+            }
+        }
         if let Some(op) = time_tools::time_op(ui, session, delete, duplicate) {
             match (op, session.selection.time) {
                 // Splitting in the editor cuts the clips inside, at the selection's edges.
@@ -484,13 +503,14 @@ impl ClipEditor {
         }
 
         let analysis = self.audio.analyse(project, media);
-        let left = if analysis.is_some() { full.left() + CONTROLS_W + 6.0 } else { full.left() };
+        // The clip's settings beside the lanes, a table sharing its edge with them.
+        let left = if analysis.is_some() { full.left() + CONTROLS_W } else { full.left() };
         if let Some(a) = &analysis {
-            let panel = Rect::from_min_max(full.min, pos2(full.left() + CONTROLS_W, full.bottom()));
+            let panel = Rect::from_min_max(full.min, pos2(left, full.bottom()));
             if self.audio.controls(ui, panel, project, session, a, !single) {
                 self.audio.focus = None;
             }
-            ui.painter().line_segment([pos2(left - 3.0, full.top()), pos2(left - 3.0, full.bottom())], Stroke::new(1.0_f32, theme::separator()));
+            ui.painter().vline(left - 0.5, full.y_range(), Stroke::new(1.0_f32, theme::separator()));
         }
         let ruler = Rect::from_min_max(pos2(left + GUTTER, full.top()), pos2(full.right(), full.top() + RULER_H));
         // With automation lanes shown, the timeline editor shows them too for the tracks it edits.
@@ -812,7 +832,15 @@ impl ClipEditor {
         for (slot, id) in ids.iter().enumerate() {
             let Some(clip) = project.clip(*id) else { continue };
             let ClipContent::Midi(m) = &clip.content else { continue };
-            let origin = clip.start - clip.offset;
+            let passes = shown_spans(clip, single);
+            let first = clip.start - clip.offset;
+            if !ui.input(|i| i.pointer.any_down())
+                && let Some(beat) = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p)).map(|p| self.roll.axis.beat(p.x))
+                && let Some((a, _, start)) = passes.iter().find(|(a, b, start)| beat >= *start && beat < start + (b - a))
+            {
+                self.live_passes.insert(*id, start - a);
+            }
+            let origin = self.live_passes.get(id).copied().filter(|o| passes.iter().any(|(a, _, start)| (start - a - o).abs() < 1e-9)).unwrap_or(first);
             let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
             let comped = m.comped();
             if m.slices.is_empty() {
@@ -833,8 +861,8 @@ impl ClipEditor {
                     combined.push(laid);
                 }
             }
-            // A looped clip's repeats show faintly, as they play.
-            for (a, b, start) in shown_spans(clip, single) {
+            // A looped clip's other passes show faintly, as they play.
+            for (a, b, start) in passes {
                 if (start - a - origin).abs() < 1e-9 {
                     continue;
                 }

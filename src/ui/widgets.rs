@@ -638,6 +638,38 @@ impl Form<'_> {
         })
     }
 
+    /// A switch row, On or Off. Says whether it was flipped.
+    pub fn switch(&mut self, label: &str, on: &mut bool) -> bool {
+        self.row(label, |ui| {
+            let flipped = segment(ui, *on, if *on { "On" } else { "Off" }).clicked();
+            if flipped {
+                *on = !*on;
+            }
+            flipped
+        })
+    }
+
+    /// A line of choices sharing its width equally, `current` marked. Says which was clicked.
+    pub fn choices(&mut self, labels: &[&str], current: Option<usize>) -> Option<usize> {
+        self.line(|ui| {
+            let n = labels.len() as f32;
+            let w = ((ui.available_width() + n - 1.0) / n).floor();
+            let mut clicked = None;
+            for (i, label) in labels.iter().enumerate() {
+                let width = if i + 1 == labels.len() { ui.available_width() } else { w };
+                if column_segment(ui, current == Some(i), egui::RichText::new(*label).size(10.5), width).clicked() {
+                    clicked = Some(i);
+                }
+            }
+            clicked
+        })
+    }
+
+    /// A line holding one button across it, greyed out unless `enabled`. Says whether it was clicked.
+    pub fn button(&mut self, label: &str, enabled: bool) -> Response {
+        self.line(|ui| ui.add_enabled_ui(enabled, |ui| column_segment(ui, false, label, ui.available_width())).inner)
+    }
+
     /// A row showing `value` as text.
     pub fn text(&mut self, label: &str, value: impl Into<egui::WidgetText>) -> Response {
         self.row(label, |ui| {
@@ -697,15 +729,6 @@ fn paint_cross(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let (r, stroke) = (3.5, egui::Stroke::new(1.4_f32, color));
     painter.line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
     painter.line_segment([center + vec2(-r, r), center + vec2(r, -r)], stroke);
-}
-
-pub fn section_label(ui: &mut Ui, text: &str) {
-    ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .size(10.0)
-            .color(theme::text_dim())
-            .strong(),
-    );
 }
 
 #[derive(Clone, Copy, Default)]

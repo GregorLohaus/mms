@@ -8,13 +8,7 @@ use crate::session::Session;
 /// Theme and waveform colouring. These belong to the user, not the project, so they live outside it.
 /// A switch row in a form, On or Off. Says whether it was flipped.
 fn switch(form: &mut widgets::Form<'_>, label: &str, on: &mut bool) -> bool {
-    form.row(label, |ui| {
-        let flipped = widgets::segment(ui, *on, if *on { "On" } else { "Off" }).clicked();
-        if flipped {
-            *on = !*on;
-        }
-        flipped
-    })
+    form.switch(label, on)
 }
 
 fn appearance(ui: &mut egui::Ui) {

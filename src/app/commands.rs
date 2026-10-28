@@ -1346,6 +1346,7 @@ impl App {
                             let layers = board.layers.len();
                             let ids: Vec<Uid> = (0..layers).map(|_| self.project.new_id()).collect();
                             let c = self.project.clip_mut(id).ok_or("no such clip")?;
+                            let extent = if c.grow_loop_to(2.0 * b - a) { c.visible_content() } else { extent };
                             let done = c.content.duplicate_range_sliced(a, b, extent);
                             if let (true, crate::model::ClipContent::Midi(m)) = (done, &mut c.content) {
                                 m.layers.extend(board.layers.iter().zip(ids).map(|(l, id)| crate::model::note_ops::NoteLayer { id, start: l.start + b, end: l.end + b, ..l.clone() }));

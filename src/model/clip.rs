@@ -1551,6 +1551,18 @@ impl Clip {
         self.loop_region.filter(|(a, b)| b - a > 1e-6)
     }
 
+    /// Makes a looped clip's loop reach `end` of its content, so what was put there plays: a range
+    /// duplicated or pasted past the loop's end grows the loop. Says whether it grew.
+    pub fn grow_loop_to(&mut self, end: f64) -> bool {
+        match self.active_loop() {
+            Some((a, b)) if end > b + 1e-9 => {
+                self.loop_region = Some((a, end));
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn retime(&mut self, seconds_per_beat: f64, change: impl FnOnce(&mut MediaRef, f64)) {
         let origin = self.start - self.offset;
         let (offset, length, region) = (self.offset, self.length, self.loop_region);

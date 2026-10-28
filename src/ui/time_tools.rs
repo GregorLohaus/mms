@@ -143,12 +143,19 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
                     }
                 }
             }
+            // Duplicated inside the clip as MIDI is: what plays there, right after it (a file's
+            // stretch as a slice of it, a drawing's frames as they are).
+            _ if op == TimeOp::Duplicate => {
+                if let Some(&(a, b)) = ranges.first() {
+                    duplicates.push((*id, a, b));
+                }
+            }
             _ => {
                 media.insert(track);
             }
         }
     }
-    // A MIDI clip's range duplicated as written, right after it, its layers with it.
+    // A clip's range duplicated as written, right after it, a MIDI clip's layers with it.
     for (id, a, b) in duplicates {
         let Some(c) = project.clip(id) else { continue };
         let (board, extent) = (c.content.copy_range(a, b), c.visible_content());
@@ -192,7 +199,11 @@ pub fn paste(project: &mut Project, clip: Uid, board: &crate::model::RangeBoard,
     let ids: Vec<Uid> = board.layers.iter().map(|_| project.new_id()).collect();
     let Some(c) = project.clip_mut(clip) else { return false };
     let linked = board.sliced.from == Some(c.id);
+    // Past a looped clip's loop it would never play: the loop grows to take it in.
+    let before = c.loop_region;
+    let extent = if c.grow_loop_to(at + board.length) { c.visible_content() } else { extent };
     if !c.content.paste_range(board, at, extent, sliced, linked) {
+        c.loop_region = before;
         return false;
     }
     if let ClipContent::Midi(m) = &mut c.content {
@@ -292,6 +303,7 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
             let (layers, extent) = (c.content.copy_range(a, b).layers, c.visible_content());
             let ids: Vec<Uid> = layers.iter().map(|_| project.new_id()).collect();
             let Some(c) = project.clip_mut(*id) else { continue };
+            let extent = if c.grow_loop_to(2.0 * b - a) { c.visible_content() } else { extent };
             if c.content.duplicate_range_sliced(a, b, extent) {
                 done = true;
                 if let ClipContent::Midi(m) = &mut c.content {

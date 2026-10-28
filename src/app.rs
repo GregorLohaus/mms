@@ -1338,11 +1338,13 @@ impl Panels<'_> {
                 }
             }
             ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::separator()));
-            area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + 2.0), rect.max);
+            // The device panel's cards start on the bar's line, sharing it as table rows do.
+            let gap = if view == View::Devices { -1.0 } else { 2.0 };
+            area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {
             View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Preview | View::Paint => Margin::ZERO,
-            v if v.edits_selection() => Margin { left: 0, right: 0, top: 0, bottom: 4 },
+            v if v.edits_selection() => Margin::ZERO,
             _ => Margin::same(10),
         };
         if let Some(there) = self.homes.get(&view).filter(|home| **home != key) {

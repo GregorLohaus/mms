@@ -24,8 +24,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         .frame(egui::Frame::window(&ctx.style()).inner_margin(0))
         .show(ctx, |ui| {
             ui.set_width(420.0);
-            let closed = egui::Frame::new().inner_margin(ui.style().spacing.window_margin).show(ui, |ui| super::window::header(ui, "Audio", None, |_| {}));
-            if closed.inner {
+            if super::window::header(ui, "Audio", None, |_| {}) {
                 open = false;
             }
             ui.spacing_mut().item_spacing.y = 10.0;

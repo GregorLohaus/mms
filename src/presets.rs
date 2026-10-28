@@ -47,7 +47,9 @@
 //!
 //! Saving a preset copies its samples into a folder named like its file, beside it, and names them
 //! from the file: the preset and its folder go anywhere together. A path in a preset is taken from
-//! where the file is, unless it is absolute.
+//! where the file is, unless it is absolute. A built-in preset's samples are built in with it, from
+//! beside it under `presets/`, and written out to the data folder's `presets/` the first time one is
+//! loaded (and again when a new build has them otherwise), for the media to read as files.
 
 use std::path::{Path, PathBuf};
 
@@ -55,7 +57,10 @@ use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::pattern::{Play, note_name, parse_note};
 use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, Pattern, Step};
 
-pub(crate) const BUILT_IN: &[&str] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
+/// Each built-in preset by where it is under `presets/`, and its text.
+pub(crate) const BUILT_IN: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
+/// The samples beside them, by where each is under `presets/`.
+const BUILT_IN_SAMPLES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/preset_samples.rs"));
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Preset {
@@ -70,6 +75,8 @@ pub struct Preset {
     kit: Option<Kit>,
     /// The file it was read from, for one of yours; built-in ones have none.
     pub path: Option<PathBuf>,
+    /// Where a built-in one is under `presets/`.
+    built_in: Option<&'static str>,
 }
 
 impl Preset {
@@ -81,7 +88,7 @@ impl Preset {
         let cycle = table.get("cycle").and_then(|v| v.as_table()).map(read_cycle).transpose()?;
         let pattern = table.get("pattern").and_then(|v| v.as_table()).map(read_pattern).transpose()?;
         let kit = (table.contains_key("pads") || table.contains_key("patterns")).then(|| read_kit(&table)).transpose()?;
-        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, kit, path: None })
+        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, kit, path: None, built_in: None })
     }
 
     /// A preset of how `device` is set now.
@@ -100,7 +107,7 @@ impl Preset {
             })
             .collect();
         let samples = device.samples.iter().map(|s| s.as_ref().and_then(|m| m.path.clone())).collect();
-        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, kit: device.kit.clone(), path: None }
+        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, kit: device.kit.clone(), path: None, built_in: None }
     }
 
     /// The file, its parameters in the device's order.
@@ -157,10 +164,19 @@ impl Preset {
         out
     }
 
-    /// Where its samples are: a path the file gives taken from where the file is.
+    /// Where its samples are: a path the file gives taken from where the file is, a built-in one's
+    /// written out from the program.
     fn sample_paths(&self) -> Vec<Option<PathBuf>> {
-        let base = self.path.as_deref().and_then(Path::parent);
-        self.samples.iter().map(|p| p.as_ref().map(|p| base.map_or_else(|| p.clone(), |b| b.join(p)))).collect()
+        self.samples
+            .iter()
+            .map(|p| {
+                p.as_ref().map(|p| match (&self.path, self.built_in) {
+                    (Some(file), _) => file.parent().map_or_else(|| p.clone(), |dir| dir.join(p)),
+                    (None, Some(at)) => built_in_dir().and_then(|dir| built_in_sample(BUILT_IN_SAMPLES, &dir, at, p)).unwrap_or_else(|| p.clone()),
+                    (None, None) => p.clone(),
+                })
+            })
+            .collect()
     }
 
     /// The samples it names that aren't there.
@@ -382,9 +398,37 @@ pub fn supported(device: &Device) -> bool {
     device.plugin.is_none()
 }
 
+/// Where built-in presets' samples are written out to.
+fn built_in_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("mms-built-in-presets-{}", std::process::id())));
+    }
+    Some(crate::platform::data_dir()?.join("presets"))
+}
+
+/// The sample `sample` of the built-in preset at `preset` (both as under `presets/`) from `samples`,
+/// as a file under `dir`: written there unless it already is, as it is.
+fn built_in_sample(samples: &[(&str, &[u8])], dir: &Path, preset: &str, sample: &Path) -> Option<PathBuf> {
+    let at = Path::new(preset).parent()?.join(sample);
+    let bytes = samples.iter().find(|(key, _)| Path::new(key) == at)?.1;
+    let file = dir.join(&at);
+    if std::fs::read(&file).ok().as_deref() != Some(bytes) {
+        std::fs::create_dir_all(file.parent()?).ok()?;
+        let part = file.with_extension("part");
+        std::fs::write(&part, bytes).ok()?;
+        std::fs::rename(&part, &file).ok()?;
+    }
+    Some(file)
+}
+
+/// Every built-in preset, read.
+pub(crate) fn all_built_in() -> Vec<Preset> {
+    BUILT_IN.iter().filter_map(|(at, text)| Preset::parse(text).ok().map(|p| Preset { built_in: Some(at), ..p })).collect()
+}
+
 /// The built-in presets for a device, by name.
 pub fn built_in(device: &str) -> Vec<Preset> {
-    let mut list: Vec<Preset> = BUILT_IN.iter().filter_map(|t| Preset::parse(t).ok()).filter(|p| p.device == device).collect();
+    let mut list: Vec<Preset> = all_built_in().into_iter().filter(|p| p.device == device).collect();
     list.sort_by_key(|p| p.name.to_lowercase());
     list
 }
@@ -655,10 +699,29 @@ mod tests {
     }
 
     #[test]
+    fn a_built_in_presets_samples_are_written_out_beside_where_it_is() {
+        let dir = std::env::temp_dir().join(format!("mms-built-in-samples-{}", std::process::id()));
+        let samples: &[(&str, &[u8])] = &[("devices/audio/kick-synth/clicky/click.wav", b"click")];
+        let at = "devices/audio/kick-synth/clicky.toml";
+        let file = built_in_sample(samples, &dir, at, Path::new("clicky/click.wav")).unwrap();
+        assert_eq!(file, dir.join("devices/audio/kick-synth/clicky/click.wav"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"click");
+        std::fs::write(&file, b"other").unwrap();
+        built_in_sample(samples, &dir, at, Path::new("clicky/click.wav")).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"click", "a changed copy is put back as built");
+        assert_eq!(built_in_sample(samples, &dir, at, Path::new("clicky/none.wav")), None);
+        // A built-in preset takes its samples from there; one of yours, from beside its file.
+        let built = Preset { samples: vec![Some(PathBuf::from("clicky/click.wav"))], built_in: Some(at), ..Preset::parse("name = \"Clicky\"\ndevice = \"Kick Synth\"\n").unwrap() };
+        let yours = Preset { path: Some(dir.join("mine.toml")), built_in: None, ..built.clone() };
+        assert_eq!(yours.sample_paths(), vec![Some(dir.join("clicky/click.wav"))]);
+        assert!(built.sample_paths()[0].as_ref().is_some_and(|p| p.ends_with("clicky/click.wav")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn built_in_presets_name_only_parameters_their_device_has() {
         assert!(!BUILT_IN.is_empty());
-        for text in BUILT_IN {
-            let preset = Preset::parse(text).unwrap();
+        for preset in all_built_in() {
             let mut device = Device::create(&preset.device, Uid(1)).unwrap_or_else(|| panic!("{} is not a device", preset.device));
             assert_eq!(preset.apply(&mut device), Vec::<String>::new(), "{}", preset.name);
         }
@@ -672,7 +735,7 @@ mod tests {
     fn every_built_in_instrument_preset_sounds_without_clipping() {
         use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
         let rate = 48000.0;
-        let presets: Vec<Preset> = BUILT_IN.iter().filter_map(|t| Preset::parse(t).ok()).collect();
+        let presets = all_built_in();
         for device in ["Polysynth", "Kick Synth", "Drum Synth"] {
             assert!(presets.iter().filter(|p| p.device == device).count() >= 5, "{device} has its presets");
         }

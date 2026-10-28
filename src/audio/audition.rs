@@ -120,7 +120,7 @@ fn audition() {
     if let Some(dir) = &folder {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let presets: Vec<crate::presets::Preset> = crate::presets::BUILT_IN.iter().filter_map(|t| crate::presets::Preset::parse(t).ok()).collect();
+    let presets = crate::presets::all_built_in();
     for preset in presets.iter().filter(|p| Device::create(&p.device, Uid(1)).is_some_and(|d| d.kind == DeviceKind::Instrument && d.name != "Acid Synth")) {
         let mut device = Device::create(&preset.device, Uid(1)).unwrap();
         preset.apply(&mut device);

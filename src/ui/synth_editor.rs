@@ -290,11 +290,6 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
     });
 }
 
-/// An editor window's header, inside the window's margin above the blocks that go edge to edge.
-fn header(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> bool) -> bool {
-    Frame::new().inner_margin(ui.style().spacing.window_margin).show(ui, add).inner
-}
-
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
     let open: Vec<Uid> = session.synth_editors.iter().copied().collect();
     for device in open {
@@ -316,12 +311,12 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
             .show(ctx, |ui| {
                 let folded = egui::Id::new(("synth_editor_folded", device));
                 let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
-                let close = header(ui, |ui| {
-                    super::window::header(ui, &title, Some(&mut collapsed), |ui| {
-                        let (color, tip) = if midi { (theme::accent(), "Live MIDI plays this device") } else { (theme::text_dim().gamma_multiply(0.5), "Click the window to play this device from MIDI") };
-                        ui.label(RichText::new("MIDI").size(9.5).strong().color(color)).on_hover_text(tip);
-                        super::presets::menu(ui, &mut project.tracks[index], device, session);
-                    })
+                let close = super::window::header(ui, &title, Some(&mut collapsed), |ui| {
+                    let tip = if midi { "Live MIDI plays this device" } else { "Click to play this device from MIDI, as clicking the window does" };
+                    if super::widgets::segment_in(ui, midi, RichText::new("MIDI").size(9.5).strong(), theme::accent()).on_hover_text(tip).clicked() {
+                        session.editor_focus = Some(device);
+                    }
+                    super::presets::menu(ui, &mut project.tracks[index], device, session);
                 });
                 if close {
                     keep = false;
@@ -387,7 +382,7 @@ fn pad_editors(ctx: &egui::Context, project: &mut Project, session: &mut Session
             .show(ctx, |ui| {
                 let folded = egui::Id::new(("pad_editor_folded", machine, pad));
                 let mut collapsed = ui.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
-                if header(ui, |ui| super::window::header(ui, &title, Some(&mut collapsed), |ui| super::presets::menu(ui, &mut stand_in, id, session))) {
+                if super::window::header(ui, &title, Some(&mut collapsed), |ui| super::presets::menu(ui, &mut stand_in, id, session)) {
                     keep = false;
                 }
                 ui.data_mut(|d| d.insert_temp(folded, collapsed));

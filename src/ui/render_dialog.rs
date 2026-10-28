@@ -22,7 +22,11 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
         .resizable(false)
         .collapsible(false)
         .default_width(360.0)
+        .frame(egui::Frame::window(&ctx.style()).inner_margin(0))
         .show(ctx, |ui| {
+            ui.set_width(360.0);
+            // Edge to edge, its tables sharing their lines.
+            ui.spacing_mut().item_spacing.y = -1.0;
             if super::window::header(ui, "Render", None, |_| {}) {
                 open = false;
             }
@@ -83,39 +87,39 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
             if format.ext() != s.render_format {
                 s.render_format = format.ext().into();
             }
-            ui.add_space(6.0);
-            widgets::section_label(ui, "Output");
-            ui.label(
-                RichText::new(match format {
-                    Format::Mp4 => "H.264 video with every video track, its effects and the mixed audio (AAC 320k)",
-                    Format::Mov => "ProRes 4444 video with transparency where nothing is drawn, to lay over other footage, and the mixed audio (24-bit)",
-                    Format::Wav => "24-bit 48 kHz stereo mixdown",
-                    Format::Mp3 => "320 kbps stereo mixdown",
-                    Format::Flac => "Lossless 48 kHz stereo mixdown",
-                })
-                .size(11.0)
-                .color(theme::text_dim()),
-            );
-            ui.add_space(8.0);
-            match session.render_status.clone() {
-                Some((progress, stage)) => {
-                    ui.add(egui::ProgressBar::new(progress).text(stage).desired_width(320.0));
-                    if ui.button("Cancel").clicked() {
-                        session.render_cancel = true;
+            widgets::form(ui, |form| {
+                form.heading("Output");
+                form.paragraph(
+                    RichText::new(match format {
+                        Format::Mp4 => "H.264 video with every video track, its effects and the mixed audio (AAC 320k)",
+                        Format::Mov => "ProRes 4444 video with transparency where nothing is drawn, to lay over other footage, and the mixed audio (24-bit)",
+                        Format::Wav => "24-bit 48 kHz stereo mixdown",
+                        Format::Mp3 => "320 kbps stereo mixdown",
+                        Format::Flac => "Lossless 48 kHz stereo mixdown",
+                    })
+                    .size(11.0)
+                    .color(theme::text_dim()),
+                );
+                form.line(|ui| match session.render_status.clone() {
+                    Some((progress, stage)) => {
+                        ui.add(egui::ProgressBar::new(progress).text(stage).desired_width(ui.available_width() - 80.0));
+                        if widgets::segment(ui, false, "Cancel").clicked() {
+                            session.render_cancel = true;
+                        }
                     }
-                }
-                None => {
-                    if ui.add(egui::Button::new(RichText::new("Render…").strong()).min_size(egui::vec2(120.0, 26.0))).clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_title("Render to")
-                            .add_filter(format.label(), &[format.ext()])
-                            .set_file_name(format!("{name}.{}", format.ext()))
-                            .save_file()
-                    {
-                        session.render_request = Some(path);
+                    None => {
+                        if widgets::segment(ui, false, RichText::new("Render…").strong()).clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .set_title("Render to")
+                                .add_filter(format.label(), &[format.ext()])
+                                .set_file_name(format!("{name}.{}", format.ext()))
+                                .save_file()
+                        {
+                            session.render_request = Some(path);
+                        }
                     }
-                }
-            }
+                });
+            });
         });
     if !open {
         session.show_render = false;

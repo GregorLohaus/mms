@@ -103,12 +103,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         .show(ctx, |ui| {
             ui.set_width(460.0);
             let place = crate::config::dir().map_or("config.toml".to_string(), |d| d.join("config.toml").display().to_string());
-            let closed = egui::Frame::new().inner_margin(ui.style().spacing.window_margin).show(ui, |ui| {
-                super::window::header(ui, "Settings", None, |ui| {
-                    ui.label(RichText::new("Shared by every project").color(theme::text_dim()).size(11.0)).on_hover_text(format!("Kept in {place}"));
-                })
+            let closed = super::window::header(ui, "Settings", None, |ui| {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Shared by every project").color(theme::text_dim()).size(11.0)).on_hover_text(format!("Kept in {place}"));
             });
-            if closed.inner {
+            if closed {
                 open = false;
             }
             // Everything below the header scrolls, so the window fits the screen.

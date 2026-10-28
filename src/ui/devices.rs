@@ -730,8 +730,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         let area = ui.available_rect_before_wrap();
         let bars = crate::config::settings().device_params == crate::config::DeviceParams::Bars;
         // The scroll bar, when rows are wider than the panel, floats over the cards: they take the
-        // panel's whole height.
-        let (card_h, rows, scrolls) = layout(track, &session.open_outputs, area.width() - 4.0, area.height(), bars);
+        // panel's whole height, and a line more, so their last line is the one under them (the
+        // shortcuts' bar's).
+        let (card_h, rows, scrolls) = layout(track, &session.open_outputs, area.width() - 4.0, area.height() + 1.0, bars);
         let content_w = rows.iter().map(|r| r.iter().map(|i| i.1).sum::<f32>()).fold(0.0, f32::max);
         let content_h = rows.len() as f32 * card_h + (rows.len().saturating_sub(1)) as f32 * ROW_GAP;
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);

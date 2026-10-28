@@ -764,16 +764,11 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
 /// Returns what was asked for.
 pub fn window_header(ui: &mut Ui, panel: &Panel, home: Dock) -> Option<Request> {
     let mut request = None;
-    let frame = egui::Frame::new().inner_margin(ui.style().spacing.window_margin);
-    let close = frame
-        .show(ui, |ui| {
-            super::window::header(ui, &panel.label(), None, |ui| {
-                if super::window::header_button(ui, "Dock").on_hover_text("Put it back in its dock").clicked() {
-                    request = Some(Request::Place(panel.clone(), home));
-                }
-            })
-        })
-        .inner;
+    let close = super::window::header(ui, &panel.label(), None, |ui| {
+        if super::widgets::segment(ui, false, "Dock").on_hover_text("Put it back in its dock").clicked() {
+            request = Some(Request::Place(panel.clone(), home));
+        }
+    });
     if close {
         request = Some(Request::Hide(panel.clone()));
     }

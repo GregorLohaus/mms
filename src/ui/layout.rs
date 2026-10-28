@@ -589,6 +589,10 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
         if k + 1 < visible.len() {
             if vertical { r.max.y += SPLIT } else { r.max.x += SPLIT }
         }
+        // At the dock's top it reaches onto the line under the bar above, for the same reason.
+        if (r.min.y - rect.min.y).abs() < 0.5 {
+            r.min.y -= SPLIT;
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("slot", &slots[i].panel)));
         child.set_clip_rect(r.intersect(ui.clip_rect()));
         draw(&mut child, r, &slots[i].panel);

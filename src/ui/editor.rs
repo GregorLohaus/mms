@@ -54,7 +54,7 @@ impl Editor {
             session.selection.editor_clip.and_then(|id| project.clip(id)).map(|c| format!("{} · {}", c.kind().label(), c.name))
         };
         // The switches go at the right end; the text gives way to them.
-        const RESERVE: f32 = 184.0;
+        const RESERVE: f32 = 236.0;
         if let Some(text) = context {
             ui.scope(|ui| {
                 ui.set_max_width((ui.available_width() - RESERVE).max(0.0));
@@ -89,6 +89,14 @@ impl Editor {
                 );
                 if super::widgets::bar_button(ui, session.fold, RichText::new("Fold").size(11.0)).on_hover_text(tip).clicked() {
                     session.fold = !session.fold;
+                }
+                let tip = format!(
+                    "Edit the notes' expression curves (MPE): clicks on the notes add, move and shape the shown curve's points while the notes hold still. {}",
+                    crate::keymap::hint(crate::keymap::Action::ExpressionEdit)
+                );
+                if super::widgets::bar_button(ui, session.expression_edit, RichText::new("MPE").size(11.0)).on_hover_text(tip).clicked() {
+                    session.expression_edit = !session.expression_edit;
+                    session.focus = crate::session::Focus::Editor;
                 }
             }
         });

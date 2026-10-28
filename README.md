@@ -308,9 +308,12 @@ A MIDI clip builds what it plays in this order: **takes → comp → slices → 
 - **Layers** (quantize, arpeggiate, legato, slide, strum, humanize) belong to the clip, each over a range of its content, and rework in order what the slices play. They are edited in the clip editor only. Applying a layer writes its result into an unsliced clip's notes, in the takes they come from. For a sliced clip it writes the result as a slice of its own over the layer's range.
 - The **loop** repeats a region of the content as all of that plays it. The arrangement draws what a clip plays, after its layers.
 
+Notes' expression curves (MPE: pitch slide, pressure, timbre) are drawn over them in the editor. They are edited only in **MPE** mode: the MPE button in the editor's header, or E in the editor (Escape leaves it). There, clicks on a note add, move and shape the shown curve's points while the notes hold still. Outside it the curves only show, and clicks select, move and resize the notes.
+
 | Command | Behavior / payload |
 | --- | --- |
-| `notes <clip>` | The drawn notes (take 0), by ID. |
+| `notes <clip>` | The drawn notes (take 0), by ID, with their expression curves. |
+| `note-curve pitch\|pressure\|timbre \| show-expression on\|off \| expression-edit on\|off` | Which expression curve (MPE) is drawn over the notes, whether any is, and whether clicks on the notes edit it. |
 | `played <clip>` | What the clip plays, in song beats: its comp through its slices and layers, repeated by its loop. |
 | `note-layer <clip> [list]` | The clip's layers in the order they apply: index, kind, range in content beats, grid, on/off and settings. |
 | `note-layer <clip> add <kind> <start> <end> [grid] \| move <i> <start> <end> \| toggle\|remove <i> \| order <i> <to> \| set <i> <setting> <value>` | Adds, moves (content beats), switches, removes, reorders or sets a layer. |

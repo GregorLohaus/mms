@@ -857,7 +857,9 @@ impl PianoRoll {
             let staying = self.curve_note.filter(|id| {
                 notes.iter().find(|n| n.id == *id).is_some_and(|n| pointer.is_some_and(|p| self.curve_area(grid, n, kind).0.expand(HANDLE_R).contains(p)))
             });
-            self.curve_note = nearest.or(staying);
+            // Editing expression, a click on a note works on its curve, wherever on it.
+            let under = pointer.and_then(|p| self.hit(grid, notes, p)).map(|h| notes[h.0].id);
+            self.curve_note = nearest.or(staying).or(under);
         }
         let active = self.curve_note.and_then(|id| notes.iter().position(|n| n.id == id));
 

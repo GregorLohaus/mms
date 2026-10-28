@@ -907,7 +907,20 @@ impl ClipEditor {
         let before = combined.clone();
         self.roll.time = note_layers::time_range(session, target);
         self.slice_notes(ui, &response, project, session, ids, all, single, bypass);
-        self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
+        // Editing expression has the clicks on the notes: the notes themselves hold still, the
+        // curve shown is edited. E switches it, Escape leaves it.
+        if session.focus == Focus::Editor && !ui.ctx().wants_keyboard_input() {
+            let toggle = ui.input_mut(|i| keymap::pressed(i, Action::ExpressionEdit));
+            let leave = session.expression_edit && ui.input_mut(|i| keymap::pressed(i, Action::NoteDeselect));
+            if toggle || leave {
+                session.expression_edit = toggle && !session.expression_edit;
+            }
+        }
+        if session.expression_edit {
+            session.show_expression = true;
+        } else {
+            self.roll.interact(ui, &response, grid, &mut combined, session, bypass);
+        }
         // Working on the notes lets go of the slices.
         if response.is_pointer_button_down_on() {
             session.slices = None;
@@ -968,7 +981,7 @@ impl ClipEditor {
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
         self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
         if session.show_expression
-            && let Some(done) = self.roll.curves(ui, grid, &mut combined, session.expression, session.snap, session.tool == crate::session::Tool::Pointer, &|i| colors.get(i).copied().unwrap_or(theme::accent()))
+            && let Some(done) = self.roll.curves(ui, grid, &mut combined, session.expression, session.snap, session.expression_edit, &|i| colors.get(i).copied().unwrap_or(theme::accent()))
         {
             session.action_label = Some(done);
         }
@@ -1355,6 +1368,7 @@ fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
         ui.separator();
         if super::widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
             session.show_expression = !shown;
+            session.expression_edit &= session.show_expression;
             ui.close();
         }
     });

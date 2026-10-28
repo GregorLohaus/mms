@@ -51,7 +51,7 @@ played <clip>   (what the clip plays, in song beats: its comp through its slices
 notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
-note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
+note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | expression-edit on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
@@ -907,6 +907,12 @@ impl App {
             }
             "show-expression" => {
                 self.session.show_expression = args.get(1).map(String::as_str) != Some("off");
+                self.session.expression_edit &= self.session.show_expression;
+                ok("")
+            }
+            "expression-edit" => {
+                self.session.expression_edit = args.get(1).map(String::as_str) != Some("off");
+                self.session.show_expression |= self.session.expression_edit;
                 ok("")
             }
             "note-pan" => {

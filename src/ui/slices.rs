@@ -97,6 +97,8 @@ enum Grab {
     Slip,
     Start,
     End,
+    /// The edge where it meets the slice after: both change length.
+    Meet(u32),
     FadeIn,
     FadeOut,
     /// The crossfade with the slice after, where they meet.
@@ -126,6 +128,9 @@ const EDGE: f32 = 5.0;
 #[derive(Default)]
 pub struct Strip {
     drag: Option<Drag>,
+    /// The slices as they were when an edge was grabbed: each step of the drag starts from them, so
+    /// slices gone under one come back when it is dragged back.
+    before: Option<Slices>,
     menu: Option<(Uid, u32)>,
 }
 
@@ -198,8 +203,14 @@ impl Strip {
                     }
                     let hit = |grab| (lane.id, s.id, span.shift, grab);
                     bodies.push((block, hit(Grab::Move)));
-                    edges.push((x0, hit(Grab::Start)));
-                    edges.push((x1, hit(Grab::End)));
+                    // Where it meets the slice before, the edge is theirs together (see below).
+                    if !slices.iter().any(|o| (o.end() - s.start).abs() < 1e-9) {
+                        edges.push((x0, hit(Grab::Start)));
+                    }
+                    match slices.iter().find(|o| (o.start - s.end()).abs() < 1e-9) {
+                        Some(next) => edges.push((x1, hit(Grab::Meet(next.id)))),
+                        None => edges.push((x1, hit(Grab::End))),
+                    }
                     if fades {
                         let (fin, fout) = (s.fade_in, s.fade_out);
                         handles.push((pos2(x(s.start + fin), handle_y), hit(Grab::FadeIn)));
@@ -288,6 +299,7 @@ impl Strip {
                 _ => 0.0,
             };
             if let Some(s) = s {
+                self.before = matches!(grab, Grab::Start | Grab::End | Grab::Meet(_)).then(|| slices.clone());
                 self.drag = Some(Drag { clip, slice, shift, grab, from: axis.beat(origin.x), start: s.start, source: s.source, meet, to: None, copy });
                 session.slices = Some((clip, BTreeSet::from([slice])));
             }
@@ -300,6 +312,9 @@ impl Strip {
             let beat = axis.beat(pos.x);
             let content = snap.apply(beat, bypass) - d.shift;
             let slices = c.content.slices_mut();
+            if let Some(before) = &self.before {
+                *slices = before.clone();
+            }
             let label = match d.grab {
                 Grab::Move => {
                     self.drag = Some(Drag { to: Some(snap.apply(d.start + d.shift + (beat - d.from), bypass) - d.shift), ..d });
@@ -316,6 +331,10 @@ impl Strip {
                 Grab::End => {
                     slices.trim_end(d.slice, content);
                     "Trim Slice"
+                }
+                Grab::Meet(right) => {
+                    slices.move_meeting(d.slice, right, content);
+                    "Trim Slices"
                 }
                 Grab::FadeIn => {
                     let start = slices.get(d.slice).map_or(0.0, |s| s.start);
@@ -361,6 +380,7 @@ impl Strip {
                 }
             }
             self.drag = None;
+            self.before = None;
         }
 
         if response.secondary_clicked() {

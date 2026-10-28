@@ -300,6 +300,10 @@ A clip plays its own timeline, its **content**, from its offset, and may loop a 
 - **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
 - Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** makes slices with a copy of the material of their own, so they change on their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own.
 
+In the strip of slices, dragging the edge where two slices meet moves it, one getting longer as the other gets shorter. A slice's free edge can be dragged over the slices beside it, which give way as they would under a moved slice, and come back if it is dragged back before letting go.
+
+In the note editor the slice tool cuts notes: a click cuts the note under it, and a line dragged across notes cuts each where it crosses it. Shift-click cuts the clip into slices instead.
+
 A MIDI clip builds what it plays in this order: **takes → comp → slices → layers → loop**.
 
 - **Takes** are the raw material. The drawn notes are take 0, and each loop-recording pass adds a take.
@@ -330,7 +334,7 @@ Notes' expression curves (MPE: pitch slide, pressure, timbre) are drawn over the
 | `note-layer <clip> [list]` | The clip's layers in the order they apply: index, kind, range in content beats, grid, on/off and settings. |
 | `note-layer <clip> add <kind> <start> <end> [grid] \| move <i> <start> <end> \| toggle\|remove <i> \| order <i> <to> \| set <i> <setting> <value>` | Adds, moves (content beats), switches, removes, reorders or sets a layer. |
 | `note-layer <clip> apply <i> [start end]` | Writes layer `i` (and the layers above it that it builds on) into the clip, inside the range when given (content beats) or the selected time range. |
-| `clip-slice <clip> [list] \| cut <beat> \| remove\|reverse <slice> \| move <slice> <start> \| trim <slice> start\|end <beat> \| slip <slice> <source> \| crossfade <left> <right> <length> \| fade <slice> in\|out <length> \| reverse-range <start> <end> \| clear` | The clip's slices: listed with where each plays from (`source`); cut, moved, trimmed, re-pointed, reversed, faded or taken away. |
+| `clip-slice <clip> [list] \| cut <beat> \| remove\|reverse <slice> \| move <slice> <start> \| trim <slice> start\|end <beat> \| meet <left> <right> <beat> \| slip <slice> <source> \| crossfade <left> <right> <length> \| fade <slice> in\|out <length> \| reverse-range <start> <end> \| clear` | The clip's slices: listed with where each plays from (`source`); cut, moved, trimmed (over the slices there, which give way; `meet` moves where two meet, changing both), re-pointed, reversed, faded or taken away. |
 | `clip-slice <clip> duplicate <slice> <start> \| unlink <slice> \| link <to> <slice>...` | A linked copy sharing the slice's material; the slice given a copy of its own; or the slices made to play what `to` plays, sharing its material. |
 | `clip-slice <clip> copy <slice>... \| paste <start>` | Copies slices with their material; pastes them as slices with material of their own. |
 

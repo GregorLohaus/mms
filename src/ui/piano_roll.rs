@@ -8,8 +8,8 @@ use eframe::egui::{
 use super::axis::TimeAxis;
 use super::theme;
 use crate::model::note_ops::{LayerKind, LayerResult};
-use crate::model::{ExpressionKind, MidiData, Note, fresh_note_id};
-use crate::session::Tool;
+use crate::model::{ExpressionKind, MidiData, Note, cut_note, fresh_note_id};
+use crate::session::{Snap, Tool};
 use crate::session::{Focus, Session};
 use crate::keymap::{self, Action};
 
@@ -40,6 +40,10 @@ enum Drag {
         base: BTreeSet<usize>,
     },
     Erase,
+    /// The slice tool drawn across notes from `origin`: each it crosses is cut where it is crossed.
+    Cut {
+        origin: Pos2,
+    },
 }
 
 const HANDLE_R: f32 = 3.5;
@@ -54,6 +58,8 @@ pub struct PianoRoll {
     last_length: f64,
     swipe: Option<(u32, f64)>,
     slice_hint: Option<f64>,
+    /// Where the slice tool would cut notes: x, top and bottom of each.
+    cut_marks: Vec<(f32, f32, f32)>,
     /// A note layer the user asked for (Q, A, L): its kind, span, grid and the notes it was made from.
     pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
     /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
@@ -81,6 +87,7 @@ impl Default for PianoRoll {
             last_length: 1.0,
             swipe: None,
             slice_hint: None,
+            cut_marks: Vec::new(),
             layer_request: None,
             time: None,
             hover: None,
@@ -192,15 +199,64 @@ impl PianoRoll {
         })
     }
 
+    /// The notes a cut from `from` to `to` crosses, with where: the line's x at each one's row,
+    /// snapped. A click (the two the same) cuts the notes under it.
+    fn cuts(&self, grid: Rect, notes: &[Note], from: Pos2, to: Pos2, snap: Snap, bypass: bool) -> Vec<(usize, f64)> {
+        let (top, bottom) = (from.y.min(to.y), from.y.max(to.y));
+        notes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let r = self.note_rect(grid, n);
+                if r.bottom() < top || r.top() > bottom {
+                    return None;
+                }
+                let t = if bottom - top < 0.5 { 0.0 } else { (r.center().y.clamp(top, bottom) - from.y) / (to.y - from.y) };
+                let x = from.x + (to.x - from.x) * t;
+                if x < r.left() || x > r.right() {
+                    return None;
+                }
+                let beat = snap.apply(self.axis.beat(x), bypass);
+                (beat > n.start + 1e-9 && beat < n.end() - 1e-9).then_some((i, beat))
+            })
+            .collect()
+    }
+
+    fn cut(&mut self, grid: Rect, notes: &mut Vec<Note>, from: Pos2, to: Pos2, snap: Snap, bypass: bool) -> bool {
+        let cuts = self.cuts(grid, notes, from, to, snap, bypass);
+        for (i, beat) in &cuts {
+            cut_note(notes, *i, *beat);
+        }
+        if !cuts.is_empty() {
+            self.selected.clear();
+        }
+        !cuts.is_empty()
+    }
+
     pub(super) fn interact(&mut self, ui: &mut Ui, response: &egui::Response, grid: Rect, notes: &mut Vec<Note>, session: &mut Session, bypass: bool) {
         let snap = session.snap;
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         self.slice_hint = None;
-        // The slice tool cuts the clip (see the clip editor), across all of it.
+        self.cut_marks.clear();
+        // The slice tool cuts the notes it's clicked or drawn across; with its shortcut, the clip
+        // (see the clip editor), across all of it.
+        let slicing_clip = session.tool == Tool::Slice && keymap::active(ui, Action::SliceClip);
         if session.tool == Tool::Slice
-            && let Some(pos) = response.hover_pos()
+            && let Some(pos) = pointer.filter(|_| response.hovered() || response.dragged())
         {
-            self.slice_hint = Some(snap.apply(self.axis.beat(pos.x), bypass));
+            if slicing_clip {
+                self.slice_hint = Some(snap.apply(self.axis.beat(pos.x), bypass));
+            } else {
+                let from = if let Drag::Cut { origin } = self.drag { origin } else { pos };
+                self.cut_marks = self
+                    .cuts(grid, notes, from, pos, snap, bypass)
+                    .into_iter()
+                    .map(|(i, beat)| {
+                        let r = self.note_rect(grid, &notes[i]);
+                        (self.axis.x(beat), r.top(), r.bottom())
+                    })
+                    .collect();
+            }
         }
         let tool = session.tool;
         if tool != Tool::Pointer {
@@ -224,6 +280,7 @@ impl PianoRoll {
                             start,
                         };
                     }
+                    Tool::Slice if !slicing_clip => self.drag = Drag::Cut { origin },
                     Tool::Erase => {
                         self.drag = Drag::Erase;
                         if let Some((i, _)) = self.hit(grid, notes, origin) {
@@ -255,6 +312,9 @@ impl PianoRoll {
                         notes.remove(i);
                         self.selected.clear();
                         session.action_label = Some("Erase Note".into());
+                    }
+                    (Tool::Slice, Some(_)) if !slicing_clip && self.cut(grid, notes, pos, pos, snap, bypass) => {
+                        session.action_label = Some("Cut Note".into());
                     }
                     _ => {}
                 }
@@ -355,10 +415,16 @@ impl PianoRoll {
                     }
                     self.selected = selected;
                 }
-                Drag::None => {}
+                Drag::Cut { .. } | Drag::None => {}
             }
         }
         if response.drag_stopped() {
+            if let Drag::Cut { origin } = self.drag
+                && let Some(pos) = pointer
+                && self.cut(grid, notes, origin, pos, snap, bypass)
+            {
+                session.action_label = Some("Cut Notes".into());
+            }
             self.drag = Drag::None;
         }
 
@@ -502,6 +568,14 @@ impl PianoRoll {
         if let Some(beat) = self.slice_hint {
             let clip = painter.clip_rect();
             super::time_tools::paint_slice(painter, self.axis.x(beat), clip.top(), clip.bottom());
+        }
+        for (x, top, bottom) in &self.cut_marks {
+            super::time_tools::paint_slice(painter, *x, top - 2.0, bottom + 2.0);
+        }
+        if let Drag::Cut { origin } = &self.drag
+            && let Some(pos) = pointer
+        {
+            painter.line_segment([*origin, pos], Stroke::new(1.0_f32, theme::select().gamma_multiply(0.7)));
         }
         if let Drag::Marquee { origin, .. } = &self.drag
             && let Some(pos) = pointer

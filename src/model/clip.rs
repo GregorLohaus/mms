@@ -381,6 +381,20 @@ pub fn fresh_note_id(notes: &[Note]) -> u32 {
     notes.iter().map(|n| n.id).max().map_or(1, |m| m + 1)
 }
 
+/// Cuts note `index` in two at `beat`, its curves split with it: the part after gets a new id,
+/// given back. Nothing when `beat` isn't inside the note.
+pub fn cut_note(notes: &mut Vec<Note>, index: usize, beat: f64) -> Option<u32> {
+    let n = notes.get(index)?;
+    if beat <= n.start + 1e-9 || beat >= n.end() - 1e-9 {
+        return None;
+    }
+    let (left, mut right) = n.split_at(beat);
+    right.id = fresh_note_id(notes);
+    notes[index] = left;
+    notes.push(right);
+    Some(notes[notes.len() - 1].id)
+}
+
 /// A comped note's id: its take above `TAKE_SHIFT`, which part of the note it is (a note playing
 /// in two of its take's ranges sounds in both) above `PART_SHIFT`, its id in its take below.
 const TAKE_SHIFT: u32 = 20;

@@ -698,26 +698,26 @@ impl ClipEditor {
         }
     }
 
-    /// The slice tool on the notes: a click cuts the clip there into slices (with the shortcut,
-    /// every MIDI clip shown). The slices themselves are moved and shaped in their strip.
     /// The editor's id for note `note` of clip `clip`'s original heard through slice `slice`.
     fn heard_code(&mut self, clip: Uid, slice: u32, note: u32) -> u32 {
         let next = HEARD_CODES + self.heard_codes.len() as u32;
         *self.heard_codes.entry((clip, slice, note)).or_insert(next)
     }
 
+    /// The slice tool on the notes with its shortcut held: a click cuts the clips there into slices
+    /// (without it, the tool cuts notes, see the piano roll). The slices themselves are moved and
+    /// shaped in their strip.
     #[allow(clippy::too_many_arguments)]
-    fn slice_notes(&mut self, ui: &Ui, response: &egui::Response, project: &mut Project, session: &mut Session, ids: &[Uid], all: &[Uid], single: bool, bypass: bool) {
-        if session.tool != crate::session::Tool::Slice {
+    fn slice_notes(&mut self, ui: &Ui, response: &egui::Response, project: &mut Project, session: &mut Session, ids: &[Uid], single: bool, bypass: bool) {
+        if session.tool != crate::session::Tool::Slice || !keymap::active(ui, Action::SliceClip) {
             return;
         }
         if response.clicked_by(egui::PointerButton::Primary)
             && let Some(pos) = response.interact_pointer_pos()
         {
             let beat = session.snap.apply(self.roll.axis.beat(pos.x), bypass);
-            let targets = if keymap::active(ui, Action::SliceAll) { all } else { ids };
             let mut done = false;
-            for id in targets {
+            for id in ids {
                 if let Some(clip) = project.clip_mut(*id)
                     && matches!(clip.content, ClipContent::Midi(_))
                     && let Some(c) = content_at(clip, beat, single)
@@ -907,7 +907,7 @@ impl ClipEditor {
         });
         let before = combined.clone();
         self.roll.time = note_layers::time_range(session, target);
-        self.slice_notes(ui, &response, project, session, ids, all, single, bypass);
+        self.slice_notes(ui, &response, project, session, ids, single, bypass);
         // Editing expression has the clicks on the notes: the notes themselves hold still, the
         // curve shown is edited. E switches it, Escape leaves it.
         if session.focus == Focus::Editor && !ui.ctx().wants_keyboard_input() {

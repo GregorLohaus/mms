@@ -55,11 +55,12 @@ played <clip>   (what the clip plays, in song beats: its comp through its slices
 notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
+note-cut <clip> <note> <beat>   (cuts a drawn note in two at a beat of the content; gives the new part's id)
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | expression-edit on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
-clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
+clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
@@ -874,6 +875,16 @@ impl App {
                 self.session.action_label = Some("Slide Note".into());
                 ok(crate::model::curve_text(&n.slide, crate::model::ExpressionKind::Pitch))
             }
+            "note-cut" => {
+                let id = Uid(arg(args, 1, "clip id")?);
+                let note: u32 = arg(args, 2, "note id")?;
+                let beat: f64 = arg(args, 3, "beat of the content")?;
+                let m = self.midi_mut(id)?;
+                let index = m.notes.iter().position(|n| n.id == note).ok_or("no such note")?;
+                let made = crate::model::cut_note(&mut m.notes, index, beat).ok_or("the beat isn't inside the note")?;
+                self.session.action_label = Some("Cut Note".into());
+                ok(made.to_string())
+            }
             "note-expression" => {
                 use crate::model::ExpressionKind;
                 let id = Uid(arg(args, 1, "clip id")?);
@@ -1389,6 +1400,7 @@ impl App {
                         };
                         ("Trim Slice", done.is_some())
                     }
+                    Some("meet") => ("Trim Slices", slices.move_meeting(slice(3)?, slice(4)?, arg(args, 5, "beat")?).is_some()),
                     Some("slip") => ("Slip Slice", slices.slip(slice(3)?, arg(args, 4, "beat of the original")?).is_some()),
                     Some("duplicate") => ("Duplicate Slice", slices.duplicate(slice(3)?, arg(args, 4, "start")?).is_some()),
                     Some("reverse") => ("Reverse", slices.flip(slice(3)?)),

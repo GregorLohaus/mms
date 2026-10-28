@@ -459,34 +459,56 @@ impl Slices {
         if s.reversed { (after, before) } else { (before, after) }
     }
 
-    /// Moves a slice's start to `to`, its end staying: it plays more or less of its part, no
-    /// further than the slice before it.
+    /// Moves a slice's start to `to`, its end staying: it plays more or less of its part, over the
+    /// slices before it, which give way.
     pub fn trim_start(&mut self, id: u32, to: f64) -> Option<f64> {
         let s = *self.get(id)?;
-        let free = s.start - self.list.iter().map(|o| o.end()).filter(|e| *e <= s.start + 1e-9).fold(f64::MIN, f64::max);
-        let grow = (s.start - to).clamp(-(s.length - MIN_LENGTH), self.room(&s).0.min(free).max(0.0));
+        let grow = (s.start - to).clamp(-(s.length - MIN_LENGTH), self.room(&s).0.max(0.0));
         let slice = self.get_mut(id)?;
         slice.start -= grow;
         slice.length += grow;
         if !s.reversed {
             slice.source -= grow;
         }
-        let start = slice.start;
-        self.sort();
-        Some(start)
+        let (a, b) = (slice.start, slice.end());
+        self.clear_under(a, b, id);
+        Some(a)
     }
 
-    /// Moves a slice's end to `to`, its start staying, no further than the slice after it.
+    /// Moves a slice's end to `to`, its start staying, over the slices after it, which give way.
     pub fn trim_end(&mut self, id: u32, to: f64) -> Option<f64> {
         let s = *self.get(id)?;
-        let free = self.list.iter().map(|o| o.start).filter(|b| *b >= s.end() - 1e-9).fold(f64::MAX, f64::min) - s.end();
-        let grow = (to - s.end()).clamp(-(s.length - MIN_LENGTH), self.room(&s).1.min(free).max(0.0));
+        let grow = (to - s.end()).clamp(-(s.length - MIN_LENGTH), self.room(&s).1.max(0.0));
         let slice = self.get_mut(id)?;
         slice.length += grow;
         if s.reversed {
             slice.source -= grow;
         }
-        Some(slice.end())
+        let (a, b) = (slice.start, slice.end());
+        self.clear_under(a, b, id);
+        Some(b)
+    }
+
+    /// Moves where slice `left` meets slice `right` to `to`: one grows as much as the other gives,
+    /// both keeping their far edges and playing on from where they did.
+    pub fn move_meeting(&mut self, left: u32, right: u32, to: f64) -> Option<f64> {
+        let (l, r) = (*self.get(left)?, *self.get(right)?);
+        let meet = r.start;
+        if (l.end() - meet).abs() > 1e-9 {
+            return None;
+        }
+        let low = (l.start + MIN_LENGTH).max(meet - self.room(&r).0.max(0.0));
+        let high = (r.end() - MIN_LENGTH).min(meet + self.room(&l).1.max(0.0));
+        let at = to.clamp(low.min(meet), high.max(meet));
+        // The one giving way first, so the other grows into room already made.
+        if at > meet {
+            self.trim_start(right, at);
+            self.trim_end(left, at);
+        } else {
+            self.trim_end(left, at);
+            self.trim_start(right, at);
+        }
+        Some(at)
     }
 
     /// Makes a slice play the part of the original from `source`, where it is.
@@ -748,12 +770,11 @@ mod tests {
     }
 
     #[test]
-    fn slices_move_over_others_trim_up_to_them_and_never_overlap() {
+    fn slices_move_over_others_and_never_overlap() {
         let mut s = sliced((0.0, 8.0), &[2.0, 4.0]);
         let (a, b, c) = (s.at(1.0).unwrap().id, s.at(3.0).unwrap().id, s.at(5.0).unwrap().id);
         s.place(b, 6.0);
         assert_eq!((s.play(3.0), s.play(6.5), s.play(5.0)), (None, Some(2.5), Some(5.0)), "a gap where it was; the slice under it cut back");
-        assert_eq!(s.trim_start(b, 5.0), Some(6.0), "no further than the slice before");
         s.trim_end(c, 5.0);
         assert_eq!(s.trim_start(b, 5.5), Some(5.5));
         assert_eq!(s.play(5.5), Some(1.5), "growing at its start plays more of the part before");
@@ -767,6 +788,31 @@ mod tests {
         assert_eq!(spans, vec![(0.0, 0.5), (0.5, 1.5), (1.5, 2.0)]);
         assert_eq!(s.play(1.75), Some(1.75), "the part after it plays on as it did");
         assert!(s.get(a).is_some());
+        for w in s.windows(2) {
+            assert!(w[0].end() <= w[1].start + 1e-9, "no overlaps: {:?}", &s[..]);
+        }
+    }
+
+    #[test]
+    fn trims_go_over_the_slices_there_and_meetings_move_both() {
+        let mut s = sliced((0.0, 8.0), &[2.0, 4.0, 6.0]);
+        let (a, b, c, d) = (s.at(1.0).unwrap().id, s.at(3.0).unwrap().id, s.at(5.0).unwrap().id, s.at(7.0).unwrap().id);
+        // The meeting of the first two, moved: the first grows into the second, which plays on.
+        assert_eq!(s.move_meeting(a, b, 2.5), Some(2.5));
+        assert_eq!((s.get(a).unwrap().end(), s.get(b).unwrap().start, s.get(b).unwrap().end()), (2.5, 2.5, 4.0));
+        assert_eq!((s.play(2.25), s.play(3.0)), (Some(2.25), Some(3.0)), "each plays what it played there");
+        assert_eq!(s.move_meeting(a, b, 1.0), Some(1.0));
+        assert_eq!(s.play(1.5), Some(1.5), "the second plays more of its part before");
+        assert_eq!(s.move_meeting(a, b, 9.0), Some(4.0 - MIN_LENGTH), "each keeps the least it can be");
+        assert_eq!(s.move_meeting(a, c, 3.0), None, "only slices that meet");
+        // A slice's end dragged over the next ones: they give way, cut back or gone.
+        s.trim_end(b, 0.0);
+        s.trim_start(d, 6.0);
+        assert_eq!(s.trim_end(a, 6.5), Some(6.5));
+        assert!(s.get(b).is_none() && s.get(c).is_none(), "the slices it covers are gone: {:?}", &s[..]);
+        assert_eq!(s.get(d).map(|x| (x.start, x.source)), Some((6.5, 6.5)), "the one it reaches is cut back");
+        assert_eq!(s.trim_start(d, 1.0), Some(1.0));
+        assert_eq!(s.get(a).map(|x| x.end()), Some(1.0));
         for w in s.windows(2) {
             assert!(w[0].end() <= w[1].start + 1e-9, "no overlaps: {:?}", &s[..]);
         }

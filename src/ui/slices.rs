@@ -125,6 +125,8 @@ struct Drag {
 const EDGE: f32 = 5.0;
 /// How near a fade dot or crossfade diamond takes the pointer.
 const HANDLE_REACH: f32 = 4.5;
+/// How far inside its slice a fade handle stays, so the two where slices meet stand apart.
+const FADE_INSET: f32 = 5.0;
 
 /// The strip of a sliced clip's slices, one row along the editor.
 #[derive(Default)]
@@ -225,9 +227,10 @@ impl Strip {
                         None => edges.push((x1, hit(Grab::End))),
                     }
                     if fades {
-                        let (fin, fout) = (s.fade_in, s.fade_out);
-                        handles.push((pos2(x(s.start + fin), handle_y), hit(Grab::FadeIn)));
-                        handles.push((pos2(x(s.end() - fout), handle_y), hit(Grab::FadeOut)));
+                        // At the fade's end, but never on the slice's edge.
+                        let inset = FADE_INSET.min((x1 - x0) / 3.0);
+                        handles.push((pos2(x(s.start + s.fade_in).max(x0 + inset), handle_y), hit(Grab::FadeIn)));
+                        handles.push((pos2(x(s.end() - s.fade_out).min(x1 - inset), handle_y), hit(Grab::FadeOut)));
                     }
                 }
                 if crossfades {

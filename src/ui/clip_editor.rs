@@ -597,7 +597,8 @@ impl ClipEditor {
                 self.roll.axis.px_per_beat = arranger.px_per_beat;
                 self.roll.axis.scroll = arranger.beat(self.roll.axis.left);
             }
-            None if !self.fitted => {
+            // Not while the panel is too narrow to show the clips: that would zoom all the way out.
+            None if !self.fitted && ruler.width() >= 64.0 => {
                 self.fitted = true;
                 self.fit(project, &clips, ruler.width(), single);
             }

@@ -470,7 +470,7 @@ Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src
 
 Input batches are fed into the app's raw input, one batch per GUI update. The reply is deferred until the input queue has drained; it reports event injection, not that a specific widget action succeeded. Coordinates, focus, scroll position, zoom and current tool determine the result. These are app-internal egui events, not general desktop automation or guaranteed input to native plugin windows.
 
-`ctrl` sets both egui's `ctrl` and `command` modifiers. `shift` and `alt` set their respective flags. There is no separate `super`, `meta`, or `cmd` flag; unknown modifier words are ignored. `key` does not inject text, clipboard contents, scrolling, or arbitrary Unicode text events.
+`ctrl` sets both egui's `ctrl` and `command` modifiers, `cmd` the `command` modifier alone. `shift` and `alt` set their respective flags. There is no separate `super` or `meta` flag; unknown modifier words are ignored. `key` does not inject text, clipboard contents, scrolling, or arbitrary Unicode text events.
 
 The locked egui 0.33.3 dependency accepts these key names (plus aliases listed afterward):
 

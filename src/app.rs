@@ -1068,7 +1068,7 @@ impl eframe::App for App {
                 .frame(Frame::NONE)
                 .show_separator_line(false)
                 .show(ctx, |ui| {
-                    // While the keyboard plays notes, its own shortcuts are the only ones that work.
+                    // While the keyboard plays notes, its own shortcuts.
                     let scope = if session.keys.on { Scope::KeyboardMidi } else { Scope::Global };
                     let height = hints::height(ui, scope, ui.available_width(), 2);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());

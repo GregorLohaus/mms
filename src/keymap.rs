@@ -454,17 +454,7 @@ pub fn reset(action: Option<Action>) {
     save(&s);
 }
 
-static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Turns every shortcut off but the one for keyboard MIDI, while the keyboard plays notes.
-pub fn set_muted(muted: bool) {
-    MUTED.store(muted, std::sync::atomic::Ordering::Relaxed);
-}
-
 pub fn pressed(i: &mut InputState, action: Action) -> bool {
-    if !spec(action).scopes.contains(&Scope::KeyboardMidi) && MUTED.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
-    }
     let s = state();
     if s.capture.is_some() {
         return false;

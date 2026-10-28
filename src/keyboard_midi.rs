@@ -1,7 +1,8 @@
 //! The computer keyboard as a MIDI keyboard. While it is on, the keys play notes the way a MIDI
-//! input does (into the open device editor's track, else the selected track) and every shortcut
-//! but the one turning it off is ignored. Keys go by where they sit, not what they print, so the
-//! piano is the same on any layout.
+//! input does (into the open device editor's track, else the selected track). They are taken out
+//! of the input before the shortcuts look at it, so a shortcut on a playing key (without Command,
+//! Control or Option) waits, and every other shortcut works. Keys go by where they sit, not what
+//! they print, so the piano is the same on any layout.
 
 use eframe::egui::{Context, Event, Key};
 
@@ -55,7 +56,7 @@ impl KeyboardMidi {
     pub fn help() -> String {
         let key = |a| crate::keymap::text(a);
         format!(
-            "Play notes on the computer keyboard; other shortcuts are ignored meanwhile\n\
+            "Play notes on the computer keyboard; shortcuts on these keys wait meanwhile\n\
              A S D F G H J K L ; '   white keys\n\
              W E T Y U O P   black keys\n\
              {} / {}   octave down / up\n\
@@ -71,7 +72,6 @@ impl KeyboardMidi {
     /// whether it played anything.
     pub fn handle(&mut self, ctx: &Context, live: &LiveSender) -> bool {
         let typing = ctx.wants_keyboard_input();
-        crate::keymap::set_muted(self.on && !typing);
         if !self.on || !ctx.input(|i| i.focused) {
             self.release_all(live);
             return false;

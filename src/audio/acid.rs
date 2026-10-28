@@ -6,7 +6,7 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, midi_hz, param};
+use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, midi_hz, param, snap_to_scale};
 use crate::audio_data::AudioBuffer;
 use crate::model::pattern::{Pattern, Play};
 use crate::model::{acid, note_value};
@@ -40,6 +40,7 @@ struct Settings {
     sequencer: usize,
     step: f64,
     gate: f64,
+    snap: bool,
 }
 
 impl Settings {
@@ -59,6 +60,7 @@ impl Settings {
             sequencer: p(acid::SEQUENCER, acid::SONG as f32).round() as usize,
             step: note_value(p(acid::RATE, 4.0), p(acid::FEEL, 0.0)).max(1e-3),
             gate: (p(acid::GATE, 55.0) / 100.0).clamp(0.05, 1.0) as f64,
+            snap: p(acid::SNAP, 0.0) >= 0.5,
         }
     }
 }
@@ -97,6 +99,8 @@ pub struct AcidSynth {
     /// The accent circuit's charge: a run of accents builds it up.
     charge: f32,
     ladder: [f32; 4],
+    /// The project's scale where it plays, as the notes in it.
+    scale: u16,
 }
 
 impl AcidSynth {
@@ -118,7 +122,14 @@ impl AcidSynth {
             accented: false,
             charge: 0.0,
             ladder: [0.0; 4],
+            scale: 0,
         }
+    }
+
+    /// The pitch a note plays at: moved into the scale when it snaps to it.
+    fn played(&self, note: i32, s: &Settings) -> f32 {
+        let note = note.clamp(0, 127) as u8;
+        (if s.snap { snap_to_scale(note, self.scale, 0).unwrap_or(note) } else { note }) as f32
     }
 
     fn held(&self) -> &[Held] {
@@ -164,7 +175,7 @@ impl AcidSynth {
             Play::Rest => self.gate = false,
             Play::Tie => {}
             Play::Note => {
-                let note = (step.note as i32 + self.transpose()).clamp(0, 127) as f32;
+                let note = self.played(step.note as i32 + self.transpose(), s);
                 if self.gate && before.slide && before.play != Play::Rest {
                     self.glide(note, step.accent);
                 } else {
@@ -198,8 +209,8 @@ impl Instrument for AcidSynth {
             let top = self.held().last().map(|h| h.pitch);
             self.release(note.pitch);
             if s.sequencer == acid::OFF {
-                match self.held().last() {
-                    Some(h) if top == Some(note.pitch) => self.glide(h.pitch as f32, h.velocity > 0.79),
+                match self.held().last().copied() {
+                    Some(h) if top == Some(note.pitch) => self.glide(self.played(h.pitch as i32, &s), h.velocity > 0.79),
                     None => self.gate = false,
                     _ => {}
                 }
@@ -221,7 +232,8 @@ impl Instrument for AcidSynth {
         if s.sequencer == acid::OFF {
             // A note pressed while another is held slides to it, as legato notes do on a 303.
             let accent = note.velocity > 0.79;
-            if self.gate && self.count > 1 { self.glide(note.pitch as f32, accent) } else { self.strike(note.pitch as f32, accent) }
+            let pitch = self.played(note.pitch as i32, &s);
+            if self.gate && self.count > 1 { self.glide(pitch, accent) } else { self.strike(pitch, accent) }
         }
     }
 
@@ -258,6 +270,7 @@ impl Instrument for AcidSynth {
 
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
+        self.scale = ctx.scale;
         let rate = ctx.sample_rate;
         let dt = 1.0 / rate;
         // Timed notes end where their notes do.
@@ -377,6 +390,35 @@ mod tests {
         let mut s = AcidSynth::new();
         s.follow_pattern(&Pattern::from_steps(steps));
         s
+    }
+
+    #[test]
+    fn with_snap_its_notes_play_in_the_projects_scale() {
+        use crate::model::{Scale, ScaleKind};
+        let pentatonic = Scale { root: 0, kind: ScaleKind::MinorPentatonic }.mask();
+        let block = |synth: &mut AcidSynth, params: &[f32], scale: u16| {
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 2.0 / RATE as f64, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale, swing: Groove::default() };
+            synth.render(&ctx, params, &[], &mut Block::default());
+        };
+        // D isn't in C minor pentatonic: E flat, a semitone up, is nearer than C.
+        let d = Pattern::ROOT + 2;
+        for (snap, heard) in [(0.0, d), (1.0, d + 1)] {
+            let params = values(&[(acid::SNAP, snap)]);
+            let mut s = synth(&[Step::note(d)]);
+            block(&mut s, &params, pentatonic);
+            assert_eq!(s.target, heard as f32, "snap {snap}");
+        }
+        // Without a scale there is nothing to snap to.
+        let params = values(&[(acid::SNAP, 1.0)]);
+        let mut s = synth(&[Step::note(d)]);
+        block(&mut s, &params, 0);
+        assert_eq!(s.target, d as f32);
+        // Notes played on it snap too: with the sequencer off, a key held down plays in the scale.
+        let params = values(&[(acid::SNAP, 1.0), (acid::SEQUENCER, acid::OFF as f32)]);
+        let mut s = AcidSynth::new();
+        block(&mut s, &params, pentatonic);
+        s.note_on(NoteOn::held(Pattern::ROOT + 4, 0.5), &params);
+        assert_eq!(s.target, (Pattern::ROOT + 3) as f32, "E to E flat");
     }
 
     #[test]

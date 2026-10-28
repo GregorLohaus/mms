@@ -334,6 +334,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     return;
                 }
                 let (bars, beats_per_bar, tempo) = (project.bars(), project.beats_per_bar, project.tempo);
+                let scale = project.meter_at(session.transport.playhead).scale;
                 // Edge to edge, the editor's blocks sharing their lines.
                 ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
                 let track = &mut project.tracks[index];
@@ -341,7 +342,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     "Time" => super::time_editor::body(ui, track, device, session, &bars, beats_per_bar),
                     "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
                     "Drum Synth" => super::drum_editor::body(ui, track, device, session),
-                    "Acid Synth" => super::acid_editor::body(ui, track, device, session),
+                    "Acid Synth" => super::acid_editor::body(ui, track, device, session, scale),
                     "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media, tempo),
                     "Ducker" => super::duck_editor::body(ui, track, device, session, &sources),
                     "EQ" | "Compressor" | "Multiband" | "Distortion" | "Delay" | "Reverb" => super::fx_editor::body(ui, track, device, session, &name, tempo),

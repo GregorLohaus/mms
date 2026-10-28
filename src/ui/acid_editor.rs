@@ -1,13 +1,15 @@
 //! The Acid Synth's editor: its sound, then its step sequencer, a grid of notes over three
-//! octaves with rows for accents, slides and ties under it.
+//! octaves with rows for accents, slides and ties under it. The rows are shaded by the project's
+//! scale at the playhead, as the piano roll's are; with Snap on, notes go only where it has them.
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use super::synth_editor::{choice, knob, value};
 use super::widgets::block;
 use super::{theme, widgets};
+use crate::audio::dsp::snap_to_scale;
 use crate::model::pattern::{Play, note_name};
-use crate::model::{Pattern, Track, Uid, acid};
+use crate::model::{ParamTarget, Pattern, Scale, Track, Uid, acid};
 use crate::session::Session;
 
 const WIDTH: f32 = 664.0;
@@ -40,12 +42,21 @@ fn playing_step(track: &Track, device: Uid, session: &Session, length: usize) ->
     Some(((playhead / step).floor() as i64).rem_euclid(length as i64) as usize)
 }
 
-fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut p: Pattern) {
+/// Where a note plays: in the scale, when the notes snap to it.
+fn played(note: u8, scale: Option<Scale>, snap: bool) -> u8 {
+    match scale {
+        Some(s) if snap => snap_to_scale(note, s.mask(), 0).unwrap_or(note),
+        _ => note,
+    }
+}
+
+fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut p: Pattern, scale: Option<Scale>, snap: bool) {
     let color = theme::accent();
     let n = p.length;
     let rows = OCTAVES as usize * 12 + 1;
+    let played = |note: u8| played(note, scale, snap);
     // Three octaves from the C at or below the lowest note.
-    let lowest = p.playing().iter().filter(|s| s.play != Play::Rest).map(|s| s.note).min().unwrap_or(Pattern::ROOT);
+    let lowest = p.playing().iter().filter(|s| s.play != Play::Rest).map(|s| played(s.note)).min().unwrap_or(Pattern::ROOT);
     let base = (lowest / 12 * 12).min(127 - OCTAVES * 12);
     let height = rows as f32 * ROW_H + FLAG_H * 3.0 + 6.0;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
@@ -54,12 +65,24 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut 
     let notes = Rect::from_min_size(rect.min + vec2(KEYS_W, 0.0), vec2(rect.width() - KEYS_W, rows as f32 * ROW_H));
     let cell_w = notes.width() / n as f32;
     let y_of = |note: u8| notes.bottom() - (note.saturating_sub(base) as f32 + 1.0) * ROW_H;
-    // Rows: the black keys darker, each C labelled.
+    // Rows: shaded by the scale (its root picked out and named), else the black keys darker; each C
+    // labelled.
     for r in 0..rows {
         let note = base + r as u8;
         let y = y_of(note);
-        if [1, 3, 6, 8, 10].contains(&(note % 12)) {
-            painter.rect_filled(Rect::from_min_size(pos2(notes.left(), y), vec2(notes.width(), ROW_H)), 0.0, Color32::from_black_alpha(60));
+        let row = Rect::from_min_size(pos2(notes.left(), y), vec2(notes.width(), ROW_H));
+        match scale {
+            Some(s) => {
+                let fill = if s.is_root(note) { theme::scale_root() } else if s.contains(note) { theme::scale_row() } else { theme::scale_out() };
+                painter.rect_filled(row, 0.0, fill);
+                if s.is_root(note) && !note.is_multiple_of(12) {
+                    painter.text(pos2(notes.left() - 3.0, y + ROW_H * 0.5), Align2::RIGHT_CENTER, note_name(note), FontId::proportional(8.5), theme::accent());
+                }
+            }
+            None if [1, 3, 6, 8, 10].contains(&(note % 12)) => {
+                painter.rect_filled(row, 0.0, Color32::from_black_alpha(60));
+            }
+            None => {}
         }
         if note.is_multiple_of(12) {
             painter.line_segment([pos2(rect.left(), y + ROW_H), pos2(notes.right(), y + ROW_H)], Stroke::new(1.0_f32, theme::grid_beat()));
@@ -88,7 +111,7 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut 
     for (i, step) in steps.iter().enumerate() {
         let x = notes.left() + i as f32 * cell_w;
         sounding = match step.play {
-            Play::Note => Some(step.note),
+            Play::Note => Some(played(step.note)),
             Play::Tie => sounding,
             Play::Rest => None,
         };
@@ -100,7 +123,7 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut 
         if step.slide
             && let Some(next) = steps.get((i + 1) % n).filter(|s| s.play == Play::Note)
         {
-            let to = pos2(x + cell_w + 2.0, y_of(next.note) + ROW_H * 0.5);
+            let to = pos2(x + cell_w + 2.0, y_of(played(next.note)) + ROW_H * 0.5);
             painter.line_segment([pos2(x + cell_w - 2.0, y_of(note) + ROW_H * 0.5), to], Stroke::new(1.5_f32, fill));
         }
     }
@@ -119,12 +142,13 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut 
     if let Some(pos) = hover.filter(|p| p.x >= notes.left()) {
         let i = (((pos.x - notes.left()) / cell_w) as usize).min(n - 1);
         if notes.contains(pos) {
-            let note = (base as f32 + ((notes.bottom() - pos.y) / ROW_H).floor()).clamp(0.0, 127.0) as u8;
+            // With Snap on, the row pointed at gives the nearest note of the scale.
+            let note = played((base as f32 + ((notes.bottom() - pos.y) / ROW_H).floor()).clamp(0.0, 127.0) as u8);
             painter.rect_stroke(Rect::from_min_size(pos2(notes.left() + i as f32 * cell_w, y_of(note)), vec2(cell_w, ROW_H)), 0.0, Stroke::new(1.0_f32, theme::text()), egui::StrokeKind::Inside);
             painter.text(pos2(notes.left() + (i as f32 + 1.0) * cell_w + 3.0, y_of(note)), Align2::LEFT_CENTER, note_name(note), FontId::proportional(9.5), theme::text());
             if response.clicked() {
                 let step = &mut p.steps[i];
-                if step.play == Play::Note && step.note == note {
+                if step.play == Play::Note && played(step.note) == note {
                     step.play = Play::Rest;
                 } else {
                     step.note = note;
@@ -143,7 +167,8 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut 
     set_pattern(track, device, session, p);
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+/// `scale`: the project's at the playhead.
+pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, scale: Option<Scale>) {
     let color = theme::accent();
     block(ui, WIDTH, |form| {
         form.heading_with("Sound", |ui| {
@@ -154,6 +179,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
     });
     let Some(mut p) = pattern(track, device) else { return };
     let seq = theme::clip_loop();
+    let snap = value(track, device, acid::SNAP, session.transport.playhead) >= 0.5;
     block(ui, WIDTH, |form| {
         form.heading_with("Sequencer", |ui| {
             choice(ui, track, device, acid::SEQUENCER, &acid::SEQUENCERS, seq);
@@ -187,15 +213,36 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                     p.transpose(semitones);
                 }
             }
-            if widgets::segment(ui, false, "Random").on_hover_text("A new line in a minor scale").clicked() {
+            let tip = match scale {
+                Some(s) if snap => format!("A new line in {}", s.label()),
+                _ => "A new line in a minor scale".into(),
+            };
+            if widgets::segment(ui, false, "Random").on_hover_text(tip).clicked() {
                 p.randomize(crate::model::pattern::fresh_seed());
+                for step in &mut p.steps {
+                    step.note = played(step.note, scale, snap);
+                }
             }
             if widgets::segment(ui, false, "Clear").on_hover_text("Every step a rest").clicked() {
                 p.clear();
             }
         });
+        form.row("Scale", |ui| {
+            if widgets::segment_in(ui, snap, RichText::new("Snap").size(10.5), seq).on_hover_text("Every note it plays to the nearest of the project's scale where it plays, and notes drawn here only in it").clicked()
+                && let Some(param) = track.param_mut(ParamTarget::Device { device, param: acid::SNAP })
+            {
+                param.value = if snap { 0.0 } else { 1.0 };
+                session.action_label = Some(if snap { "Snap Off" } else { "Snap to Scale" }.into());
+            }
+            ui.add_space(8.0);
+            let text = match scale {
+                Some(s) => format!("{}, the project's scale at the playhead", s.label()),
+                None => "The project has no scale at the playhead".into(),
+            };
+            ui.label(RichText::new(text).size(10.5).color(theme::text_dim()));
+        });
         set_pattern(track, device, session, p);
-        form.area(|ui| grid(ui, track, device, session, p));
+        form.area(|ui| grid(ui, track, device, session, p, scale, snap));
         form.paragraph(RichText::new("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.").size(10.5).color(theme::text_dim()));
     });
 }

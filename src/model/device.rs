@@ -426,6 +426,9 @@ pub mod acid {
     pub const RATE: usize = 11;
     pub const FEEL: usize = 12;
     pub const GATE: usize = 13;
+    /// With it on, every note it plays is moved to the nearest of the project's scale where it
+    /// plays: the pattern's, transposed by keys or not, and notes played on it.
+    pub const SNAP: usize = 14;
     pub const WAVES: [&str; 2] = ["Saw", "Square"];
     pub const SEQUENCERS: [&str; 3] = ["Off", "Song", "Keys"];
     pub const OFF: usize = 0;
@@ -933,6 +936,7 @@ fn acid_params() -> Vec<Param> {
         Param::choice("Rate", &note_value_names(), 4),
         Param::choice("Feel", &feel_names(), 0),
         Param::new("Gate", 10.0, 100.0, 55.0, "%"),
+        Param::choice("Snap", &["Off", "On"], 0),
     ]
 }
 

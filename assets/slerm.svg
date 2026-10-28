@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>Slerm — digital audio workstation</title>
-  <desc>A glossy lime-green slime with a dark audio waveform on a charcoal app tile.</desc>
+  <desc>A lime-green slime with a rounded waveform-shaped crown, dripping edges, and a dark audio waveform on a charcoal app tile.</desc>
   <!-- Editable source. All artwork is vector; colors live in the gradients below. -->
   <defs>
     <linearGradient id="tile-color" x1="0" y1="0" x2="0.8" y2="1">
@@ -33,15 +33,21 @@
   </g>
 
   <g id="slime" filter="url(#slime-shadow)">
-    <!-- One continuous silhouette: reshape the curves to change the drips. -->
+    <!-- The crown follows the waveform's upper envelope with soft peaks. -->
     <path id="slime-body" d="
-      M 235,418
-      C 223,340 262,282 334,272
-      C 366,215 444,215 490,246
-      C 557,211 628,232 656,274
-      C 729,268 782,319 778,380
-      C 826,424 817,496 794,537
-      C 815,584 794,631 762,642
+      M 224,480
+      C 224,418 278,362 332,348
+      C 350,344 359,320 377,320
+      C 395,320 404,286 422,286
+      C 441,286 448,312 467,312
+      C 487,312 486,258 512,258
+      C 538,258 537,294 557,294
+      C 576,294 582,326 602,326
+      C 623,326 627,306 647,306
+      C 669,306 673,344 692,348
+      C 748,361 800,414 800,480
+      L 800,574
+      C 800,610 784,634 762,642
       L 762,691
       C 762,729 717,737 709,697
       L 706,654
@@ -57,22 +63,26 @@
       L 377,746
       C 377,795 311,795 311,746
       L 311,658
-      C 245,646 210,607 225,550
-      C 193,507 204,452 235,418 Z"
+      C 256,652 224,620 224,568
+      L 224,480 Z"
       fill="url(#slime-color)" stroke="#173d23" stroke-width="12" stroke-linejoin="round"/>
 
     <g id="gloss" fill="url(#shine-color)">
-      <path d="M 264,401 C 253,343 292,305 349,304 C 377,259 427,259 454,277
-        C 399,276 388,314 355,325 C 304,326 280,351 276,397 C 274,410 267,412 264,401 Z"/>
-      <path d="M 509,275 C 553,249 605,268 623,292 C 575,275 551,277 520,292
-        C 505,299 497,283 509,275 Z"/>
-      <ellipse cx="724" cy="365" rx="17" ry="25" transform="rotate(-27 724 365)"/>
+      <path d="M 266,431 C 284,392 308,380 333,372
+        C 348,368 350,381 338,386
+        C 309,399 291,415 281,437
+        C 276,446 262,442 266,431 Z"/>
+      <path d="M 493,323 C 493,295 500,280 512,280
+        C 521,280 527,290 526,302
+        C 517,291 509,297 507,320
+        C 504,331 496,333 493,323 Z"/>
+      <ellipse cx="704" cy="397" rx="15" ry="23" transform="rotate(-35 704 397)"/>
       <path d="M 586,707 L 586,751 C 586,783 602,788 608,780 C 592,781 598,747 598,710 Z" opacity="0.35"/>
     </g>
     <g id="tiny-bubbles" fill="#efffc3" opacity="0.36">
       <circle cx="282" cy="555" r="10"/>
       <circle cx="735" cy="567" r="8"/>
-      <circle cx="700" cy="309" r="7"/>
+      <circle cx="676" cy="374" r="7"/>
     </g>
   </g>
 

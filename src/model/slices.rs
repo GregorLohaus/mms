@@ -310,6 +310,23 @@ impl Slices {
         Some(id)
     }
 
+    /// Sets aside `length` of new material past `past` and everything the slices play from, for a
+    /// slice of its own: gives where it starts.
+    pub fn fresh_material(&mut self, length: f64, past: f64) -> f64 {
+        let start = self.extent.1.max(past).max(self.list.iter().map(|s| s.source_end()).fold(f64::MIN, f64::max)).ceil();
+        self.extent.1 = start + length;
+        start
+    }
+
+    /// A new slice from `start` for `length`, playing the material from `source`, over what was
+    /// there. Gives its id.
+    pub fn insert(&mut self, start: f64, length: f64, source: f64) -> u32 {
+        let id = self.fresh();
+        self.list.push(Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
+        self.place(id, start);
+        id
+    }
+
     /// Takes a slice away, leaving nothing in its place.
     pub fn remove(&mut self, id: u32) -> bool {
         let before = self.list.len();

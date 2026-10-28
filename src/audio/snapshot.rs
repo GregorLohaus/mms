@@ -211,13 +211,10 @@ impl ExpressionSnapshot {
     }
 }
 
-/// The notes a track plays, in song time as the swing hears it, with its note layers applied, plus
-/// the expression curves among them. Expressive notes take member channels 1 to 15 in turn so each one changes on its own.
+/// The notes a track plays, in song time as the swing hears it, as its clips play them (layers and
+/// all), plus the expression curves among them. Expressive notes take member channels 1 to 15 in turn so each one changes on its own.
 fn notes(track: &Track, silent: &Silent, swing: &crate::model::Swing) -> (Vec<(f64, NoteOn)>, Vec<ExpressionSnapshot>) {
     let mut laid = clip_notes(track, silent);
-    if !track.note_layers.is_empty() {
-        laid = crate::model::note_ops::layered(&track.note_layers, laid);
-    }
     // Notes are on the grid, so they play swung: each starts and ends where the swing hears it.
     if !swing.straight() {
         for n in &mut laid {

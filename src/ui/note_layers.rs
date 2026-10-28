@@ -4,8 +4,8 @@ use super::axis::TimeAxis;
 use super::theme;
 use crate::keymap::{self, Action};
 use crate::model::{ExpressionKind, Note};
-use crate::model::note_ops::{LayerKind, LayerResult};
-use crate::model::{Track, Uid};
+use crate::model::note_ops::{LayerKind, LayerResult, NoteLayer};
+use crate::model::Uid;
 use crate::session::Session;
 
 pub const BAND_H: f32 = 13.0;
@@ -29,9 +29,9 @@ pub fn color(kind: LayerKind) -> Color32 {
     }
 }
 
-/// How many rows a track's layers take: one each, top to bottom in the order they apply.
-pub fn rows(track: &Track) -> usize {
-    track.note_layers.len().max(1)
+/// How many rows a clip's layers take: one each, top to bottom in the order they apply.
+pub fn rows(layers: &[NoteLayer]) -> usize {
+    layers.len().max(1)
 }
 
 /// The selected time range, when it covers this track: applying a layer writes only that part.
@@ -40,17 +40,18 @@ pub fn time_range(session: &Session, track: Uid) -> Option<(f64, f64)> {
     selection.time.filter(|_| selection.time_tracks.is_empty() || selection.time_tracks.contains(&track)).map(|t| (t.start.min(t.end), t.start.max(t.end)))
 }
 
-/// The part of the selected time range a layer is applied in, when the range overlaps the layer;
-/// otherwise the whole layer is.
-pub fn apply_range(session: &Session, track: Uid, layer: &crate::model::note_ops::NoteLayer) -> Option<(f64, f64)> {
-    time_range(session, track).filter(|(a, b)| *a < layer.end - 1e-9 && *b > layer.start + 1e-9)
+/// The part of the selected time range a layer of a clip on `track` is applied in, in the clip's
+/// content (song beats less `origin`), when the range overlaps the layer; otherwise the whole layer is.
+pub fn apply_range(session: &Session, track: Uid, origin: f64, layer: &NoteLayer) -> Option<(f64, f64)> {
+    time_range(session, track).map(|(a, b)| (a - origin, b - origin)).filter(|(a, b)| *a < layer.end - 1e-9 && *b > layer.start + 1e-9)
 }
 
-/// Draws a track's note layers along `band`, one row each in the order they apply, clipped to
-/// `visible`, and lets them be moved, resized, reordered (dragged up or down), switched off and
-/// deleted. A click opens the layer's settings. Returns the layer the user asked to apply to the
-/// notes, which the caller does with `apply`.
-pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut Track, session: &mut Session) -> Option<usize> {
+/// Draws a clip's note layers along `band`, one row each in the order they apply, clipped to
+/// `visible`, the clip's content starting at `origin` on `axis`; lets them be moved, resized,
+/// reordered (dragged up or down), switched off and deleted. A click opens the layer's settings.
+/// Returns the layer the user asked to apply to the notes, which the caller does with `apply`.
+#[allow(clippy::too_many_arguments)]
+pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, layers: &mut Vec<NoteLayer>, origin: f64, track: Uid, session: &mut Session) -> Option<usize> {
     let bypass = keymap::active(ui, Action::SnapBypass);
     let snap = session.snap;
     let painter = ui.painter_at(visible);
@@ -58,12 +59,12 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
     let mut apply = None;
     let mut remove = None;
     let mut order = None;
-    let count = rows(track);
+    let count = rows(layers);
     let row_h = band.height() / count as f32;
-    for k in 0..track.note_layers.len() {
-        let layer = track.note_layers[k].clone();
+    for k in 0..layers.len() {
+        let layer = layers[k].clone();
         let top = band.top() + k as f32 * row_h;
-        let full = Rect::from_x_y_ranges(axis.x(layer.start)..=axis.x(layer.end), top..=top + row_h - if count > 1 { 1.0 } else { 0.0 });
+        let full = Rect::from_x_y_ranges(axis.x(origin + layer.start)..=axis.x(origin + layer.end), top..=top + row_h - if count > 1 { 1.0 } else { 0.0 });
         let r = full.intersect(visible);
         if r.width() <= 0.0 || r.height() <= 0.0 {
             continue;
@@ -72,9 +73,9 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         let response = ui.interact(r, id, Sense::click_and_drag());
         let edge_at = |x: f32| if (x - full.left()).abs() <= EDGE { Some(Grab::Start) } else if (x - full.right()).abs() <= EDGE { Some(Grab::End) } else { None };
         if response.drag_started_by(egui::PointerButton::Primary)
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
-            let grab = edge_at(origin.x).unwrap_or(Grab::Move(axis.beat(origin.x) - layer.start));
+            let grab = edge_at(press.x).unwrap_or(Grab::Move(axis.beat(press.x) - layer.start));
             ui.data_mut(|d| d.insert_temp(grab_key, (layer.id, grab)));
         }
         if response.dragged()
@@ -84,19 +85,20 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         {
             let beat = axis.beat(pos.x);
             let min = snap.min_length();
-            let l = &mut track.note_layers[k];
+            let l = &mut layers[k];
+            // Snapped in song time, kept in the clip's content.
             match grab {
                 Grab::Move(offset) => {
                     let length = l.end - l.start;
-                    l.start = snap.apply(beat - offset, bypass).max(0.0);
+                    l.start = (snap.apply(beat - offset, bypass) - origin).max(0.0);
                     l.end = l.start + length;
                     let row = (((pos.y - band.top()) / row_h).floor().max(0.0) as usize).min(count - 1);
                     if row != k {
                         order = Some((k, row));
                     }
                 }
-                Grab::Start => l.start = snap.apply(beat, bypass).clamp(0.0, l.end - min),
-                Grab::End => l.end = snap.apply(beat, bypass).max(l.start + min),
+                Grab::Start => l.start = (snap.apply(beat, bypass) - origin).clamp(0.0, l.end - min),
+                Grab::End => l.end = (snap.apply(beat, bypass) - origin).max(l.start + min),
             }
             session.action_label = Some("Move Layer".into());
         }
@@ -121,12 +123,12 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         }
         painter.with_clip_rect(r).text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(9.0), theme::contrast_text(color));
         let response = response.on_hover_text(format!("{} layer: changes how notes starting here play, without editing them. Click for its settings.", layer.kind.label()));
-        let within = apply_range(session, track.id, &layer);
+        let within = apply_range(session, track, origin, &layer);
         let range = within.map_or((layer.start, layer.end), |(a, b)| (a.max(layer.start), b.min(layer.end)));
-        let above = crate::model::note_ops::layers_above(track, k, range).len();
-        let last = track.note_layers.len() - 1;
+        let above = crate::model::note_ops::layers_above(layers, k, range).len();
+        let last = layers.len() - 1;
         let mut menu = |ui: &mut Ui| {
-            if let Some(action) = settings(ui, &mut track.note_layers[k], session, within, above, (k > 0, k < last)) {
+            if let Some(action) = settings(ui, &mut layers[k], session, within, above, (k > 0, k < last)) {
                 match action {
                     Request::Apply => apply = Some(k),
                     Request::Delete => remove = Some(k),
@@ -140,24 +142,26 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, track: &mut
         response.context_menu(&mut menu);
     }
     if let Some(k) = remove {
-        track.note_layers.remove(k);
+        layers.remove(k);
         session.action_label = Some("Delete Layer".into());
     } else if let Some((from, to)) = order {
-        let layer = track.note_layers.remove(from);
-        track.note_layers.insert(to, layer);
+        let layer = layers.remove(from);
+        layers.insert(to, layer);
         session.action_label = Some("Reorder Layers".into());
     }
     apply
 }
 
-/// Writes layer `k` of the track into its notes, with the layers above it that it builds on, inside
-/// the selected time range when there is one.
-pub fn apply(project: &mut crate::model::Project, track: Uid, k: usize, session: &mut Session) {
+/// Writes layer `k` of a clip into what it plays, with the layers above it that it builds on,
+/// inside the selected time range when there is one.
+pub fn apply(project: &mut crate::model::Project, clip: Uid, k: usize, session: &mut Session) {
     let spares: Vec<Uid> = (0..=k).map(|_| project.new_id()).collect();
-    let within = project.track(track).and_then(|t| t.note_layers.get(k)).and_then(|l| apply_range(session, track, l));
-    if let Some(t) = project.track_mut(track)
-        && crate::model::note_ops::bake_layer(t, k, within, &spares)
-    {
+    let Some(track) = project.clip_track(clip).map(|t| t.id) else { return };
+    let Some(c) = project.clip_mut(clip) else { return };
+    let origin = c.start - c.offset;
+    let crate::model::ClipContent::Midi(midi) = &mut c.content else { return };
+    let within = midi.layers.get(k).and_then(|l| apply_range(session, track, origin, l));
+    if crate::model::note_ops::bake_layer(midi, k, within, &spares) {
         session.action_label = Some("Apply Layer".into());
     }
 }
@@ -198,7 +202,7 @@ fn switch_row(form: &mut super::widgets::Form<'_>, label: &str, on: &mut bool) -
 }
 
 /// A layer's settings, the ones its kind uses, as a form, and the actions on it as rows.
-fn settings(ui: &mut Ui, layer: &mut crate::model::note_ops::NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
+fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
     use crate::model::note_ops::{Direction, beats};
     use super::widgets::{form, menu_heading, menu_item};
     ui.set_width(470.0);

@@ -12,7 +12,7 @@ use crate::keymap::{self, Action};
 use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
-use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid, fresh_note_id};
+use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid};
 use crate::session::{Focus, Session, TimeSelection};
 
 const GUTTER: f32 = 56.0;
@@ -255,12 +255,12 @@ fn apply_heard(notes: &mut [Note], id: u32, reversed: bool, before: &Note, after
 /// Returns the editor ids of the new notes as they are now.
 #[allow(clippy::too_many_arguments)]
 fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashMap<u32, Owner>, combined: &[Note], target: Option<Uid>, single: bool, code: &mut dyn FnMut(usize, u32, u32) -> u32) -> HashMap<u32, u32> {
-    let sliced: Vec<Option<crate::model::Slices>> = ids.iter().map(|id| project.clip(*id).map(|c| c.content.slices().clone()).filter(|s| !s.is_empty())).collect();
+    let mut sliced: Vec<Option<crate::model::Slices>> = ids.iter().map(|id| project.clip(*id).map(|c| c.content.slices().clone()).filter(|s| !s.is_empty())).collect();
     let mut per: Vec<Vec<Note>> = ids
         .iter()
         .zip(&sliced)
         .map(|(id, s)| match (s, project.clip(*id).map(|c| &c.content)) {
-            (Some(_), Some(ClipContent::Midi(m))) => m.notes.clone(),
+            (Some(_), Some(ClipContent::Midi(m))) => m.comped(),
             _ => Vec::new(),
         })
         .collect();
@@ -289,29 +289,54 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
     for i in fresh {
         let n = &combined[i];
         let slot = home(sources, target, n);
-        let local = fresh_note_id(&per[slot]);
+        let Some(clip) = project.clip(ids[slot]) else { continue };
+        let ClipContent::Midi(m) = &clip.content else { continue };
+        let taken: Vec<u32> = per[slot].iter().map(|x| x.id).collect();
         let c = n.start - sources[slot].origin;
-        match &sliced[slot] {
+        match &mut sliced[slot] {
             None => {
-                per[slot].push(Note { id: local, start: c, ..n.clone() });
-                renames.insert(n.id, note_code(single, slot, local));
+                let id = m.fresh_comped_id(c, &taken);
+                per[slot].push(Note { id, start: c, ..n.clone() });
+                renames.insert(n.id, note_code(single, slot, id));
             }
-            // Into the original where the slice under it plays it; nowhere where none is.
+            // Into the material of the slice under it, so every slice playing that part has it.
+            // Where none is, a new slice fills the gap there, with material of its own.
             Some(slices) => {
-                if let Some(s) = slices.at(c) {
-                    let start = if s.reversed { s.play(c + n.length) } else { s.play(c) };
-                    per[slot].push(Note { id: local, start, ..n.clone() });
-                    renames.insert(n.id, code(slot, s.id, local));
-                }
+                let s = match slices.at(c).copied() {
+                    Some(s) => s,
+                    None => {
+                        let (lo, hi) = clip.visible_content();
+                        let from = slices.iter().map(|s| s.end()).filter(|e| *e <= c + 1e-9).fold(lo, f64::max);
+                        let to = slices.iter().map(|s| s.start).filter(|b| *b >= c - 1e-9).fold(hi, f64::min);
+                        if to - from < 1e-6 || c < lo - 1e-9 || c >= hi {
+                            continue;
+                        }
+                        let past = per[slot].iter().chain(m.takes.iter().flat_map(|t| &t.notes)).map(|x| x.end()).fold(0.0, f64::max).max(m.comp.iter().map(|g| g.end).fold(0.0, f64::max));
+                        let source = slices.fresh_material(to - from, past);
+                        let id = slices.insert(from, to - from, source);
+                        match slices.get(id) {
+                            Some(s) => *s,
+                            None => continue,
+                        }
+                    }
+                };
+                let start = if s.reversed { s.play(c + n.length) } else { s.play(c) };
+                let id = m.fresh_comped_id(start, &taken);
+                per[slot].push(Note { id, start, ..n.clone() });
+                renames.insert(n.id, code(slot, s.id, id));
             }
         }
     }
     for (slot, notes) in per.into_iter().enumerate() {
         if let Some(clip) = project.clip_mut(ids[slot])
             && let ClipContent::Midi(m) = &mut clip.content
-            && m.notes != notes
         {
-            m.notes = notes;
+            if let Some(slices) = sliced[slot].take().filter(|s| *s != m.slices) {
+                m.slices = slices;
+            }
+            if m.comped() != notes {
+                m.set_comped(notes);
+            }
         }
     }
     renames
@@ -663,25 +688,24 @@ impl ClipEditor {
         painter.rect_filled(canvas, 0.0, theme::panel_dark());
         let axis = &self.roll.axis;
         let pitches = ids.iter().filter_map(|id| match project.clip(*id).map(|c| &c.content) {
-            Some(ClipContent::Midi(m)) => Some(m.notes.iter().map(|n| n.pitch)),
+            Some(ClipContent::Midi(m)) => Some(m.comped().into_iter().map(|n| n.pitch)),
             _ => None,
         });
         let (lo, hi) = pitches.flatten().fold((127u8, 0u8), |(lo, hi), p| (lo.min(p), hi.max(p)));
         let span = (hi.saturating_sub(lo) as f32).max(1.0);
         for id in ids {
             let Some(clip) = project.clip(*id) else { continue };
-            let ClipContent::Midi(m) = &clip.content else { continue };
             let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
+            let laid = clip.laid_notes(&|_| true);
             for piece in clip.pieces() {
                 let r = Rect::from_x_y_ranges(axis.x(piece.start)..=axis.x(piece.end), canvas.top() + 2.0..=canvas.bottom() - 2.0);
                 if r.right() < canvas.left() || r.left() > canvas.right() {
                     continue;
                 }
                 painter.rect_filled(r, 0.0, color.gamma_multiply(0.3));
-                let len = piece.end - piece.start;
-                for n in m.notes.iter().filter(|n| n.start >= piece.content && n.start < piece.content + len) {
-                    let x0 = axis.x(piece.start + n.start - piece.content);
-                    let x1 = axis.x(piece.start + n.end().min(piece.content + len) - piece.content).max(x0 + 1.0);
+                for n in laid.iter().filter(|n| n.start >= piece.start && n.start < piece.end) {
+                    let x0 = axis.x(n.start);
+                    let x1 = axis.x(n.end()).max(x0 + 1.0);
                     let y = r.bottom() - 2.0 - n.pitch.saturating_sub(lo) as f32 / span * (r.height() - 4.0);
                     painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.5_f32, color));
                 }
@@ -761,12 +785,14 @@ impl ClipEditor {
         let velocity = Rect::from_min_max(pos2(strip.left(), area.bottom() - (area.height() * 0.22).clamp(32.0, 80.0)), area.right_bottom());
         let takes_h = if take_count > 0 { (take_count as f32 * TAKE_H + 2.0).min(area.height() * 0.3) } else { 0.0 };
         let takes = Rect::from_min_max(pos2(area.left(), velocity.top() - takes_h), pos2(area.right(), velocity.top()));
+        // Each clip's layers, a band of rows each, in the order the clips are shown.
         let mut layered: Vec<(Uid, f32)> = Vec::new();
         for id in ids {
-            if let Some(t) = project.clip_track(*id).filter(|t| session.show_layers && !t.note_layers.is_empty())
-                && !layered.iter().any(|l| l.0 == t.id)
+            if let Some(ClipContent::Midi(m)) = project.clip(*id).map(|c| &c.content)
+                && session.show_layers
+                && !m.layers.is_empty()
             {
-                layered.push((t.id, note_layers::rows(t) as f32 * note_layers::BAND_H + 1.0));
+                layered.push((*id, note_layers::rows(&m.layers) as f32 * note_layers::BAND_H + 1.0));
             }
         }
         // Sliced clips get a strip of their slices above the layers.
@@ -787,8 +813,9 @@ impl ClipEditor {
             let ClipContent::Midi(m) = &clip.content else { continue };
             let origin = clip.start - clip.offset;
             let color = clip.tint(project.clip_track(*id).map_or(theme::accent(), |t| t.color));
+            let comped = m.comped();
             if m.slices.is_empty() {
-                for n in &m.notes {
+                for n in &comped {
                     let v = note_code(single, slot, n.id);
                     owner.insert(v, Owner::written(slot, n.id));
                     combined.push(Note { id: v, start: n.start + origin, ..n.clone() });
@@ -796,7 +823,7 @@ impl ClipEditor {
             } else {
                 // A sliced clip's notes are edited as heard, each through the slice it plays in.
                 let (a, b) = clip.visible_content();
-                for (n, slice) in m.slices.heard_notes(&m.notes, a, b) {
+                for (n, slice) in m.slices.heard_notes(&comped, a, b) {
                     let Some(slice) = slice else { continue };
                     let note = n.id;
                     let v = note_code(single, slot, self.heard_code(*id, slice, note));
@@ -810,7 +837,7 @@ impl ClipEditor {
                 if (start - a - origin).abs() < 1e-9 {
                     continue;
                 }
-                let heard = if m.slices.is_empty() { std::borrow::Cow::Borrowed(&m.notes) } else { std::borrow::Cow::Owned(m.slices.notes(&m.notes, a, b)) };
+                let heard = if m.slices.is_empty() { std::borrow::Cow::Borrowed(&comped) } else { std::borrow::Cow::Owned(m.slices.notes(&comped, a, b)) };
                 for n in heard.iter().filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9) {
                     ghosts.push((color, Note { start: start + n.start - a, length: n.length.min(b - n.start), ..n.clone() }));
                 }
@@ -822,7 +849,7 @@ impl ClipEditor {
                 covered.push((clip.start, clip.end()));
             }
             let track = project.clip_track(*id).map_or(Uid(0), |t| t.id);
-            sources.push(Source { track, pitches: m.notes.iter().map(|n| n.pitch).collect(), origin, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
+            sources.push(Source { track, pitches: comped.iter().map(|n| n.pitch).collect(), origin, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
         if sources.len() != ids.len() {
             return;
@@ -830,17 +857,11 @@ impl ClipEditor {
         let mut strip_sources = Vec::new();
         let mut others: Vec<(Color32, Note)> = Vec::new();
         for id in all {
-            let Some(clip) = project.clip(*id) else { continue };
-            let ClipContent::Midi(m) = &clip.content else { continue };
+            let Some(clip) = project.clip(*id).filter(|c| c.kind() == ClipKind::Midi) else { continue };
             let Some(track) = project.clip_track(*id) else { continue };
             let color = clip.tint(track.color);
             if track.id != target {
-                for piece in clip.pieces() {
-                    let len = piece.end - piece.start;
-                    for n in m.notes.iter().filter(|n| n.start >= piece.content && n.start < piece.content + len) {
-                        others.push((color, Note { start: piece.start + n.start - piece.content, length: n.length.min(piece.content + len - n.start), ..n.clone() }));
-                    }
-                }
+                others.extend(clip.laid_notes(&|_| true).into_iter().map(|n| (color, n)));
             }
             strip_sources.push(Source { track: track.id, pitches: Vec::new(), origin: clip.start - clip.offset, start: clip.start, end: clip.end(), color, name: clip.name.clone() });
         }
@@ -907,13 +928,23 @@ impl ClipEditor {
         if response.is_pointer_button_down_on() {
             session.slices = None;
         }
+        // A layer goes into the clip on the target track the range covers most, in its content.
         if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
+            let overlap = |c: &crate::model::Clip| (end.min(c.end()) - start.max(c.start)).max(0.0);
+            let clip = ids
+                .iter()
+                .filter_map(|id| project.clip(*id).filter(|c| c.kind() == crate::model::ClipKind::Midi && project.clip_track(*id).is_some_and(|t| t.id == target)))
+                .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))
+                .map(|c| (c.id, c.start - c.offset));
             let id = project.new_id();
-            if let Some(t) = project.track_mut(target) {
-                t.note_layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start, end, layer_grid));
+            if let Some((clip, origin)) = clip
+                && let Some(c) = project.clip_mut(clip)
+                && let ClipContent::Midi(m) = &mut c.content
+            {
+                m.layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start - origin, end - origin, layer_grid));
+                session.show_layers = true;
+                session.action_label = Some(format!("{} Layer", kind.label()));
             }
-            session.show_layers = true;
-            session.action_label = Some(format!("{} Layer", kind.label()));
         }
         time_tools::time_drag(ui, &response, &self.roll.axis, session, 0.0, &mut self.time_anchor, tracks_in);
         let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, Some(target), n), |o| o.slot);
@@ -961,23 +992,24 @@ impl ClipEditor {
         // repeats are not drawn here.
         let mut results: Vec<(LayerResult, Color32)> = Vec::new();
         if session.show_layers {
-            for (track, _) in &layered {
-                let Some(t) = project.track(*track) else { continue };
-                let mut shown: Vec<(f64, f64)> = Vec::new();
-                for (slot, id) in ids.iter().enumerate() {
-                    let Some(clip) = project.clip(*id).filter(|_| sources[slot].track == *track) else { continue };
-                    if single {
-                        shown.extend(clip.pieces().iter().filter(|p| (p.start - p.content - sources[slot].origin).abs() < 1e-9).map(|p| (p.start, p.end)));
-                    } else {
-                        shown.push((clip.start, clip.end()));
-                    }
-                }
+            for (clip_id, _) in &layered {
+                let Some(slot) = ids.iter().position(|id| id == clip_id) else { continue };
+                let Some(clip) = project.clip(*clip_id) else { continue };
+                let ClipContent::Midi(m) = &clip.content else { continue };
+                let origin = sources[slot].origin;
+                // Where the clip plays its content as written, not a looped repeat.
+                let shown: Vec<(f64, f64)> = if single {
+                    clip.pieces().iter().filter(|p| (p.start - p.content - origin).abs() < 1e-9).map(|p| (p.start, p.end)).collect()
+                } else {
+                    vec![(clip.start, clip.end())]
+                };
                 results.extend(
-                    crate::model::note_ops::layer_results(t)
+                    crate::model::note_ops::layer_results(m, clip.visible_content())
                         .into_iter()
+                        .map(|r| LayerResult { note: Note { start: r.note.start + origin, ..r.note.clone() }, ..r })
                         .filter(|r| shown.iter().any(|(a, b)| r.note.start >= *a - 1e-9 && r.note.start < *b))
                         .map(|r| {
-                            let color = note_layers::color(t.note_layers[r.layer].kind);
+                            let color = note_layers::color(m.layers[r.layer].kind);
                             (r, color)
                         }),
                 );
@@ -1001,14 +1033,23 @@ impl ClipEditor {
             ui.painter().text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, "Slices", FontId::proportional(10.0), theme::text_dim());
         }
         let mut top = bands.top();
-        for (track, height) in &layered {
+        for (clip_id, height) in &layered {
             let band = Rect::from_min_max(pos2(bands.left(), top), pos2(bands.right(), top + height - 1.0));
             top += height;
             ui.painter().rect_filled(band, 0.0, theme::panel_dark());
-            if let Some(t) = project.track_mut(*track)
-                && let Some(k) = note_layers::band(ui, band, band, &self.roll.axis, t, session)
-            {
-                note_layers::apply(project, *track, k, session);
+            let track = project.clip_track(*clip_id).map_or(Uid(0), |t| t.id);
+            let applied = match project.clip_mut(*clip_id) {
+                Some(c) => {
+                    let origin = c.start - c.offset;
+                    match &mut c.content {
+                        ClipContent::Midi(m) => note_layers::band(ui, band, band, &self.roll.axis, &mut m.layers, origin, track, session),
+                        _ => None,
+                    }
+                }
+                None => None,
+            };
+            if let Some(k) = applied {
+                note_layers::apply(project, *clip_id, k, session);
             }
         }
         if bands_h > 0.0 {

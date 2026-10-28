@@ -389,7 +389,8 @@ fn clip_element(clip: &Clip) -> Element {
         ClipContent::Midi(midi) => el
             .children(midi.notes.iter().map(note_element))
             .children(midi.takes.iter().map(|t| Element::new("take").attr("id", t.id).children(t.notes.iter().map(note_element))))
-            .children(midi.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
+            .children(midi.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take)))
+            .children(midi.layers.iter().map(layer_element)),
         ClipContent::Animation(drawing) => el.children(drawing.frames.iter().map(|f| {
             Element::new("frame").attr("beat", f.beat).attr_opt("tween", f.tween.then_some(true)).children(f.strokes.iter().map(|s| {
                 Element::new("stroke")
@@ -479,29 +480,31 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
             }))
         })))
         .child(Element::new("automation").children(track.automation.iter().map(|lane| target_element("lane", track, lane.target).children(lane.points.iter().map(point_element)))))
-        .child(Element::new("layers").children(track.note_layers.iter().map(|l| {
-            let s = &l.settings;
-            Element::new("layer")
-                .attr("id", l.id.0)
-                .attr("kind", l.kind.key())
-                .attr("start", l.start)
-                .attr("end", l.end)
-                .attr("grid", l.grid)
-                .attr("enabled", l.enabled)
-                .attr("strength", s.strength)
-                .attr("ends", s.ends)
-                .attr("direction", s.direction.key())
-                .attr("octaves", s.octaves)
-                .attr("gate", s.gate)
-                .attr("gap", s.gap)
-                .attr("glide", s.glide)
-                .attr("spread", s.spread)
-                .attr("velocity", s.velocity)
-                .attr("pan", s.pan)
-                .attr("pressure", s.pressure)
-                .attr("timbre", s.timbre)
-                .attr("seed", s.seed)
-        })))
+}
+
+/// A clip's note layer.
+fn layer_element(l: &crate::model::note_ops::NoteLayer) -> Element {
+    let s = &l.settings;
+    Element::new("layer")
+        .attr("id", l.id.0)
+        .attr("kind", l.kind.key())
+        .attr("start", l.start)
+        .attr("end", l.end)
+        .attr("grid", l.grid)
+        .attr("enabled", l.enabled)
+        .attr("strength", s.strength)
+        .attr("ends", s.ends)
+        .attr("direction", s.direction.key())
+        .attr("octaves", s.octaves)
+        .attr("gate", s.gate)
+        .attr("gap", s.gap)
+        .attr("glide", s.glide)
+        .attr("spread", s.spread)
+        .attr("velocity", s.velocity)
+        .attr("pan", s.pan)
+        .attr("pressure", s.pressure)
+        .attr("timbre", s.timbre)
+        .attr("seed", s.seed)
 }
 
 fn ids_string<'a>(ids: impl Iterator<Item = &'a Uid>) -> Option<String> {
@@ -667,6 +670,9 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             for c in el.all("comp") {
                 midi.comp.push(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? });
             }
+            for l in el.all("layer") {
+                midi.layers.push(read_layer(l, ids)?);
+            }
         }
         ClipContent::Animation(drawing) => {
             for f in el.all("frame") {
@@ -777,34 +783,36 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         lane.sort();
         track.automation.push(lane);
     }
-    for l in el.nested("layers", "layer") {
-        let kind = l.req("kind")?;
-        let d = crate::model::note_ops::LayerSettings::default();
-        track.note_layers.push(crate::model::note_ops::NoteLayer {
-            id: ids.read(l)?,
-            kind: crate::model::note_ops::LayerKind::from_key(kind).ok_or_else(|| format!("Unknown note layer {kind}"))?,
-            start: l.parse("start")?,
-            end: l.parse("end")?,
-            grid: l.parse_or("grid", 0.25)?,
-            enabled: l.parse_or("enabled", true)?,
-            settings: crate::model::note_ops::LayerSettings {
-                strength: l.parse_or("strength", 1.0)?,
-                ends: l.parse_or("ends", false)?,
-                direction: l.get("direction").and_then(crate::model::note_ops::Direction::from_key).unwrap_or_default(),
-                octaves: l.parse_or("octaves", 1)?,
-                gate: l.parse_or("gate", 1.0)?,
-                gap: l.parse_or("gap", 0.0)?,
-                glide: l.parse_or("glide", d.glide)?,
-                spread: l.parse_or("spread", d.spread)?,
-                velocity: l.parse_or("velocity", d.velocity)?,
-                pan: l.parse_or("pan", d.pan)?,
-                pressure: l.parse_or("pressure", d.pressure)?,
-                timbre: l.parse_or("timbre", d.timbre)?,
-                seed: l.parse_or("seed", 0)?,
-            },
-        });
-    }
     Ok(track)
+}
+
+/// A clip's note layer, as `layer_element` wrote it.
+fn read_layer(l: &Element, ids: &mut Ids) -> Result<crate::model::note_ops::NoteLayer, String> {
+    let kind = l.req("kind")?;
+    let d = crate::model::note_ops::LayerSettings::default();
+    Ok(crate::model::note_ops::NoteLayer {
+        id: ids.read(l)?,
+        kind: crate::model::note_ops::LayerKind::from_key(kind).ok_or_else(|| format!("Unknown note layer {kind}"))?,
+        start: l.parse("start")?,
+        end: l.parse("end")?,
+        grid: l.parse_or("grid", 0.25)?,
+        enabled: l.parse_or("enabled", true)?,
+        settings: crate::model::note_ops::LayerSettings {
+            strength: l.parse_or("strength", 1.0)?,
+            ends: l.parse_or("ends", false)?,
+            direction: l.get("direction").and_then(crate::model::note_ops::Direction::from_key).unwrap_or_default(),
+            octaves: l.parse_or("octaves", 1)?,
+            gate: l.parse_or("gate", 1.0)?,
+            gap: l.parse_or("gap", 0.0)?,
+            glide: l.parse_or("glide", d.glide)?,
+            spread: l.parse_or("spread", d.spread)?,
+            velocity: l.parse_or("velocity", d.velocity)?,
+            pan: l.parse_or("pan", d.pan)?,
+            pressure: l.parse_or("pressure", d.pressure)?,
+            timbre: l.parse_or("timbre", d.timbre)?,
+            seed: l.parse_or("seed", 0)?,
+        },
+    })
 }
 
 pub fn read_document(root: &Element) -> Result<(Project, Selection), String> {
@@ -1025,7 +1033,15 @@ mod tests {
         project.tracks[1].clips[0].reverse_content(1.0, 2.0);
         let layer = project.new_id();
         let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, gap: -0.125, glide: 0.3, spread: 0.0625, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
-        project.tracks[2].note_layers.push(crate::model::note_ops::NoteLayer { enabled: false, settings, ..crate::model::note_ops::NoteLayer::new(layer, crate::model::note_ops::LayerKind::Arpeggiate, 4.0, 12.5, 0.25) });
+        // A clip's own layer, and a take the comp picks over part of it.
+        let midi = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find_map(|c| match &mut c.content {
+            ClipContent::Midi(m) => Some(m),
+            _ => None,
+        });
+        let midi = midi.unwrap();
+        midi.layers.push(crate::model::note_ops::NoteLayer { enabled: false, settings, ..crate::model::note_ops::NoteLayer::new(layer, crate::model::note_ops::LayerKind::Arpeggiate, 4.0, 12.5, 0.25) });
+        midi.takes.push(crate::model::Take { id: 1, notes: vec![crate::model::Note { id: 1, ..crate::model::Note::new(67, 1.0, 0.5, 0.7) }] });
+        midi.comp_range(1, 0.0, 2.0);
         let link = crate::model::Uid(project.next_id() + 500);
         project.tracks[1].clips[1].link = Some(link);
         project.tracks[1].clips[2].link = Some(link);

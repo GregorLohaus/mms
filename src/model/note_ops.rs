@@ -333,8 +333,8 @@ impl LayerKind {
     }
 }
 
-/// A non-destructive note edit a track applies to the notes starting in its time range (in song
-/// beats) when they play. The notes themselves stay as they were written.
+/// A non-destructive note edit a clip applies to the notes starting in its range of the clip's
+/// content, as its slices play them. The notes themselves stay as they were written.
 #[derive(Clone, PartialEq, Debug)]
 pub struct NoteLayer {
     pub id: Uid,
@@ -503,8 +503,8 @@ pub fn apply_in(kind: LayerKind, notes: &mut Vec<Note>, (a, b): (f64, f64), grid
     }
 }
 
-/// Runs a track's layers, in order, over notes laid out in song time: each takes what the ones
-/// before it made.
+/// Runs a clip's layers, in order, over the notes its slices play: each takes what the ones before
+/// it made.
 pub fn apply_layers(layers: &[NoteLayer], mut notes: Vec<Note>) -> Vec<Note> {
     for layer in layers.iter().filter(|l| l.enabled) {
         apply_in(layer.kind, &mut notes, (layer.start, layer.end), layer.grid, &layer.settings);
@@ -512,7 +512,7 @@ pub fn apply_layers(layers: &[NoteLayer], mut notes: Vec<Note>) -> Vec<Note> {
     notes
 }
 
-/// Numbers notes laid out in song time and runs the layers over them, sorted by start.
+/// Numbers a clip's notes as its slices play them and runs its layers over them, sorted by start.
 pub fn layered(layers: &[NoteLayer], mut laid: Vec<Note>) -> Vec<Note> {
     for (i, n) in laid.iter_mut().enumerate() {
         n.id = i as u32 + 1;
@@ -533,25 +533,28 @@ pub struct LayerResult {
     pub moved: bool,
 }
 
-/// The notes a track's layers change or add, in song time, as they play after every layer. Notes
-/// the layers leave exactly as they were are left out.
-pub fn layer_results(track: &super::Track) -> Vec<LayerResult> {
-    if !track.note_layers.iter().any(|l| l.enabled && l.end > l.start) {
+/// The notes a clip's layers change or add, in its content as they play from `a` to `b` after every
+/// layer. Notes the layers leave exactly as they were are left out.
+pub fn layer_results(midi: &super::MidiData, (a, b): (f64, f64)) -> Vec<LayerResult> {
+    let on = |l: &NoteLayer| l.enabled && l.end > l.start;
+    if !midi.layers.iter().any(on) {
         return Vec::new();
     }
-    let laid = track.laid_notes(&|_, _| true);
-    let result = layered(&track.note_layers, laid.clone());
+    // What the comp and slices play, before the layers.
+    let mut laid = if midi.slices.is_empty() { midi.comped() } else { midi.slices.notes(&midi.comped(), a, b) };
+    laid.sort_by(|x, y| x.start.total_cmp(&y.start));
+    let result = layered(&midi.layers, laid.clone());
     let at = |n: &Note| {
         let from = laid.partition_point(|o| o.start < n.start - 1e-6);
         laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).cloned().collect::<Vec<_>>()
     };
     let placed = |o: &Note, n: &Note| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6 && o.slide == n.slide;
     let sounds = |o: &Note, n: &Note| placed(o, n) && o.velocity == n.velocity && o.pan == n.pan && o.pressure == n.pressure && o.timbre == n.timbre;
+    let layers = &midi.layers;
     let source = |n: &Note| {
-        let on = |l: &NoteLayer| l.enabled && l.end > l.start;
-        let inside = track.note_layers.iter().rposition(|l| on(l) && n.start >= l.start - 1e-9 && n.start < l.end - 1e-9);
+        let inside = layers.iter().rposition(|l| on(l) && n.start >= l.start - 1e-9 && n.start < l.end - 1e-9);
         let distance = |l: &NoteLayer| if n.start < l.start { l.start - n.start } else { n.start - l.end };
-        inside.or_else(|| (0..track.note_layers.len()).filter(|k| on(&track.note_layers[*k])).min_by(|a, b| distance(&track.note_layers[*a]).total_cmp(&distance(&track.note_layers[*b])))).unwrap_or(0)
+        inside.or_else(|| (0..layers.len()).filter(|k| on(&layers[*k])).min_by(|a, b| distance(&layers[*a]).total_cmp(&distance(&layers[*b])))).unwrap_or(0)
     };
     result
         .into_iter()
@@ -566,23 +569,24 @@ pub fn layer_results(track: &super::Track) -> Vec<LayerResult> {
         .collect()
 }
 
-/// Writes layer `index` into the notes of the track's MIDI clips (where they play inside its range)
-/// and removes it. The layers above it that are on and overlap it are written there too, since its
-/// notes are what they made. A looped clip's notes change in every repeat, since the repeats share
-/// one set of notes. Given `within` (song beats), only that part is written; the parts of each
-/// written layer outside it stay layers, the later part taking the next of `spares` when both
-/// remain. Says whether anything was written.
-pub fn bake_layer(track: &mut super::Track, index: usize, within: Option<(f64, f64)>, spares: &[Uid]) -> bool {
-    let Some(layer) = track.note_layers.get(index).cloned() else { return false };
+/// Writes layer `index` of a clip into what it plays (inside its range of the content) and removes
+/// it. The layers above it that are on and overlap it are written too, since its notes are what
+/// they made. Given `within` (content beats), only that part is written; the parts of each written
+/// layer outside it stay layers, the later part taking the next of `spares` when both remain. An
+/// unsliced clip's notes change, in the takes they come from; a sliced clip gets the result as a
+/// slice of its own over the range, with material of its own. Says whether anything was written.
+pub fn bake_layer(midi: &mut super::MidiData, index: usize, within: Option<(f64, f64)>, spares: &[Uid]) -> bool {
+    let Some(layer) = midi.layers.get(index).cloned() else { return false };
     let (a, b) = within.map_or((layer.start, layer.end), |(a, b)| (a.max(layer.start), b.min(layer.end)));
     if b <= a + 1e-9 {
         return false;
     }
-    let written: Vec<usize> = (0..=index).filter(|k| *k == index || layers_above(track, index, (a, b)).contains(k)).collect();
-    let baked: Vec<NoteLayer> = written.iter().map(|k| track.note_layers[*k].clone()).collect();
+    let above = layers_above(&midi.layers, index, (a, b));
+    let written: Vec<usize> = (0..=index).filter(|k| *k == index || above.contains(k)).collect();
+    let baked: Vec<NoteLayer> = written.iter().map(|k| midi.layers[*k].clone()).collect();
     let mut spares = spares.iter().copied();
     for &k in written.iter().rev() {
-        let l = track.note_layers.remove(k);
+        let l = midi.layers.remove(k);
         let mut rest = Vec::new();
         if a > l.start + 1e-9 {
             rest.push(NoteLayer { end: a, ..l.clone() });
@@ -592,30 +596,43 @@ pub fn bake_layer(track: &mut super::Track, index: usize, within: Option<(f64, f
             rest.push(NoteLayer { id, start: b, ..l.clone() });
         }
         for (j, part) in rest.into_iter().enumerate() {
-            track.note_layers.insert(k + j, part);
+            midi.layers.insert(k + j, part);
         }
     }
-    for clip in &mut track.clips {
-        let origin = clip.start - clip.offset;
-        let (from, to) = (clip.start, clip.end());
-        let super::ClipContent::Midi(midi) = &mut clip.content else { continue };
-        let mut laid: Vec<Note> = midi.notes.iter().map(|n| Note { start: n.start + origin, ..n.clone() }).collect();
-        let before = laid.clone();
+    let run = |notes: &mut Vec<Note>| {
         for l in &baked {
-            let window = (a.max(from).max(l.start), b.min(to).min(l.end));
-            apply_in(l.kind, &mut laid, window, l.grid, &l.settings);
+            apply_in(l.kind, notes, (a.max(l.start), b.min(l.end)), l.grid, &l.settings);
         }
-        if laid != before {
-            midi.notes = laid.into_iter().map(|n| Note { start: n.start - origin, ..n }).collect();
+    };
+    if midi.slices.is_empty() {
+        let mut notes = midi.comped();
+        let before = notes.clone();
+        run(&mut notes);
+        if notes != before {
+            midi.set_comped(notes);
         }
+        return true;
     }
+    let mut notes = midi.slices.notes(&midi.comped(), a, b);
+    for (i, n) in notes.iter_mut().enumerate() {
+        n.id = i as u32 + 1;
+    }
+    run(&mut notes);
+    let past = midi.notes.iter().chain(midi.takes.iter().flat_map(|t| &t.notes)).map(|n| n.end()).fold(0.0, f64::max).max(midi.comp.iter().map(|s| s.end).fold(0.0, f64::max));
+    let source = midi.slices.fresh_material(b - a, past);
+    for n in notes.into_iter().filter(|n| n.start >= a - 1e-9 && n.start < b - 1e-9) {
+        let n = if n.end() > b { n.split_at(b).0 } else { n };
+        let id = fresh_note_id(&midi.notes);
+        midi.notes.push(Note { id, start: n.start - a + source, ..n });
+    }
+    midi.slices.insert(a, b - a, source);
     true
 }
 
 /// The layers above `index` that are on and overlap `range`: applying the layer writes them too.
-pub fn layers_above(track: &super::Track, index: usize, (a, b): (f64, f64)) -> Vec<usize> {
-    (0..index.min(track.note_layers.len())).filter(|k| {
-        let l = &track.note_layers[*k];
+pub fn layers_above(layers: &[NoteLayer], index: usize, (a, b): (f64, f64)) -> Vec<usize> {
+    (0..index.min(layers.len())).filter(|k| {
+        let l = &layers[*k];
         l.enabled && l.start < b - 1e-9 && l.end > a + 1e-9
     }).collect()
 }
@@ -762,18 +779,15 @@ mod tests {
         assert_eq!(shape(&apply_layers(&[off], notes.clone())), shape(&notes), "a switched-off layer does nothing");
     }
 
+    fn midi(spec: &[(u8, f64, f64)]) -> super::super::MidiData {
+        super::super::MidiData { notes: notes(spec), ..Default::default() }
+    }
+
     #[test]
     fn results_show_notes_a_layer_only_varies() {
-        let mut project = super::super::Project::empty();
-        let t = project.add_track("Keys");
-        let mut clip = project.new_clip(super::super::ClipKind::Midi, 0.0, 4.0);
-        if let super::super::ClipContent::Midi(m) = &mut clip.content {
-            m.notes = notes(&[(60, 0.0, 1.0), (64, 1.0, 1.0)]);
-        }
-        let track = project.track_mut(t).unwrap();
-        track.clips.push(clip);
-        track.note_layers.push(NoteLayer::new(Uid(1), LayerKind::Humanize, 0.0, 4.0, 0.25));
-        let results = layer_results(track);
+        let mut m = midi(&[(60, 0.0, 1.0), (64, 1.0, 1.0)]);
+        m.layers.push(NoteLayer::new(Uid(1), LayerKind::Humanize, 0.0, 4.0, 0.25));
+        let results = layer_results(&m, (0.0, 4.0));
         assert_eq!(results.len(), 2, "both notes sound different: {results:?}");
         assert!(results.iter().all(|r| !r.moved && r.layer == 0), "humanize moves nothing");
         assert!(results.iter().any(|r| r.note.velocity != 0.8 || !r.note.pressure.is_empty()));
@@ -781,38 +795,37 @@ mod tests {
 
     #[test]
     fn applying_a_layer_writes_it_into_the_clip() {
-        let mut project = super::super::Project::empty();
-        let t = project.add_track("Keys");
-        let mut clip = project.new_clip(super::super::ClipKind::Midi, 8.0, 8.0);
-        clip.offset = 2.0;
-        if let super::super::ClipContent::Midi(m) = &mut clip.content {
-            m.notes = notes(&[(60, 2.1, 0.5), (62, 9.1, 0.5)]);
-        }
-        let track = project.track_mut(t).unwrap();
-        track.clips.push(clip);
-        track.note_layers.push(NoteLayer::new(Uid(9), LayerKind::Quantize, 8.0, 12.0, 0.25));
-        bake_layer(track, 0, None, &[Uid(10)]);
-        assert!(track.note_layers.is_empty());
-        let super::super::ClipContent::Midi(m) = &track.clips[0].content else { unreachable!() };
+        let mut m = midi(&[(60, 2.1, 0.5), (62, 9.1, 0.5)]);
+        m.layers.push(NoteLayer::new(Uid(9), LayerKind::Quantize, 2.0, 6.0, 0.25));
+        bake_layer(&mut m, 0, None, &[Uid(10)]);
+        assert!(m.layers.is_empty());
         assert_eq!(shape(&m.notes), vec![(60, 2.0, 0.5), (62, 9.1, 0.5)], "only notes playing inside the layer move");
     }
 
     #[test]
+    fn applying_a_layer_to_a_sliced_clip_makes_a_slice_of_the_result() {
+        // Two slices both playing the first bar: quantizing the second writes a slice of its own.
+        let mut m = midi(&[(60, 0.1, 0.5)]);
+        m.slices.cut(4.0, (0.0, 8.0));
+        let second = m.slices.at(5.0).unwrap().id;
+        m.slices.slip(second, 0.0);
+        m.layers.push(NoteLayer::new(Uid(9), LayerKind::Quantize, 4.0, 8.0, 0.25));
+        assert!(bake_layer(&mut m, 0, None, &[Uid(10)]));
+        let played: Vec<(u8, f64)> = m.played(0.0, 8.0).iter().map(|n| (n.pitch, n.start)).collect();
+        assert_eq!(played, vec![(60, 0.1), (60, 4.0)], "the second plays quantized, the first as it was");
+        let shared = m.slices.at(1.0).unwrap();
+        assert!((shared.source - 0.0).abs() < 1e-9, "the first slice still plays the bar it cut");
+        assert!(m.slices.at(5.0).unwrap().source >= 8.0, "the written one plays material of its own");
+    }
+
+    #[test]
     fn applying_inside_a_time_range_keeps_the_rest_of_the_layer() {
-        let mut project = super::super::Project::empty();
-        let t = project.add_track("Keys");
-        let mut clip = project.new_clip(super::super::ClipKind::Midi, 0.0, 16.0);
-        if let super::super::ClipContent::Midi(m) = &mut clip.content {
-            m.notes = notes(&[(60, 1.1, 0.5), (62, 5.1, 0.5), (64, 9.1, 0.5)]);
-        }
-        let track = project.track_mut(t).unwrap();
-        track.clips.push(clip);
-        track.note_layers.push(NoteLayer::new(Uid(9), LayerKind::Quantize, 0.0, 12.0, 0.25));
-        assert!(!bake_layer(track, 0, Some((20.0, 24.0)), &[Uid(10)]), "nothing to write outside the layer");
-        assert!(bake_layer(track, 0, Some((4.0, 8.0)), &[Uid(10)]));
-        let spans: Vec<(Uid, f64, f64)> = track.note_layers.iter().map(|l| (l.id, l.start, l.end)).collect();
+        let mut m = midi(&[(60, 1.1, 0.5), (62, 5.1, 0.5), (64, 9.1, 0.5)]);
+        m.layers.push(NoteLayer::new(Uid(9), LayerKind::Quantize, 0.0, 12.0, 0.25));
+        assert!(!bake_layer(&mut m, 0, Some((20.0, 24.0)), &[Uid(10)]), "nothing to write outside the layer");
+        assert!(bake_layer(&mut m, 0, Some((4.0, 8.0)), &[Uid(10)]));
+        let spans: Vec<(Uid, f64, f64)> = m.layers.iter().map(|l| (l.id, l.start, l.end)).collect();
         assert_eq!(spans, vec![(Uid(9), 0.0, 4.0), (Uid(10), 8.0, 12.0)]);
-        let super::super::ClipContent::Midi(m) = &track.clips[0].content else { unreachable!() };
         assert_eq!(shape(&m.notes), vec![(60, 1.1, 0.5), (62, 5.0, 0.5), (64, 9.1, 0.5)]);
     }
 
@@ -864,20 +877,11 @@ mod tests {
         assert_eq!(shape(&apply_layers(&[arp.clone(), q.clone()], n.clone())), vec![(60, 0.0, 1.0), (64, 0.0, 1.0)]);
 
         // Applying the arpeggio writes the quantize above it too, so the notes play as they did.
-        let mut project = super::super::Project::empty();
-        let t = project.add_track("Keys");
-        let mut clip = project.new_clip(super::super::ClipKind::Midi, 0.0, 8.0);
-        if let super::super::ClipContent::Midi(m) = &mut clip.content {
-            m.notes = n.clone();
-        }
-        let track = project.track_mut(t).unwrap();
-        track.clips.push(clip);
-        track.note_layers = vec![q, arp];
-        assert_eq!(layers_above(track, 1, (0.0, 4.0)), vec![0]);
-        assert!(bake_layer(track, 1, Some((0.0, 2.0)), &[Uid(5), Uid(6)]));
-        let spans: Vec<(LayerKind, f64, f64)> = track.note_layers.iter().map(|l| (l.kind, l.start, l.end)).collect();
+        let mut m = super::super::MidiData { notes: n.clone(), layers: vec![q, arp], ..Default::default() };
+        assert_eq!(layers_above(&m.layers, 1, (0.0, 4.0)), vec![0]);
+        assert!(bake_layer(&mut m, 1, Some((0.0, 2.0)), &[Uid(5), Uid(6)]));
+        let spans: Vec<(LayerKind, f64, f64)> = m.layers.iter().map(|l| (l.kind, l.start, l.end)).collect();
         assert_eq!(spans, vec![(LayerKind::Quantize, 2.0, 4.0), (LayerKind::Arpeggiate, 2.0, 4.0)]);
-        let super::super::ClipContent::Midi(m) = &track.clips[0].content else { unreachable!() };
         assert_eq!(shape(&m.notes), vec![(60, 0.0, 0.5), (64, 0.5, 0.5)]);
     }
 }

@@ -8,7 +8,6 @@ use eframe::egui::{
 use super::automation::lane_editor;
 use super::axis::{self, TimeAxis};
 use super::cursor::Grip;
-use super::note_layers;
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
 use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
@@ -300,18 +299,21 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
         let ink = if clip.muted { ink.gamma_multiply(0.4) } else { ink };
         match &clip.content {
             ClipContent::Midi(midi) => {
-                let lo = midi.notes.iter().map(|n| n.pitch).min().unwrap_or(60);
-                let hi = midi.notes.iter().map(|n| n.pitch).max().unwrap_or(60);
+                // What the clip plays: its comp through its slices and layers, repeated by its loop.
+                let pieces = clip.pieces();
+                let range = pieces.iter().map(|p| (p.content, p.content + p.end - p.start)).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))).unwrap_or((0.0, 0.0));
+                let played = midi.played(range.0, range.1);
+                let lo = played.iter().map(|n| n.pitch).min().unwrap_or(60);
+                let hi = played.iter().map(|n| n.pitch).max().unwrap_or(60);
                 let span = (hi - lo).max(11) as f32 + 1.0;
                 let note_h = (content.height() / span).clamp(1.0, 6.0);
                 let visible = painter.clip_rect();
-                for piece in clip.pieces() {
+                for piece in pieces {
                     if axis.x(piece.end) < visible.left() || axis.x(piece.start) > visible.right() {
                         continue;
                     }
                     let span_beats = piece.end - piece.start;
-                    let heard = if midi.slices.is_empty() { std::borrow::Cow::Borrowed(&midi.notes) } else { std::borrow::Cow::Owned(midi.slices.notes(&midi.notes, piece.content, piece.content + span_beats)) };
-                    for note in heard.iter() {
+                    for note in &played {
                         let s = note.start - piece.content;
                         let e = (s + note.length).min(span_beats);
                         if e <= 0.0 || s >= span_beats {
@@ -439,23 +441,6 @@ impl Arranger {
     }
 
     /// Automation lanes under a track show when its A chip is on and lanes aren't hidden globally.
-    /// Note layers as bars along the bottom of their track, a row each in the order they apply: drag
-    /// to move or reorder, drag an end to resize, click for settings, applying and deleting.
-    fn note_layers(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
-        if !session.show_layers {
-            return;
-        }
-        for row in rows {
-            let Row::Track { index, rect } = *row else { continue };
-            let height = (note_layers::BAND_H * note_layers::rows(&project.tracks[index]) as f32).min(rect.height() * 0.6);
-            let band = Rect::from_min_max(pos2(content.left(), rect.bottom() - height - 1.0), pos2(content.right(), rect.bottom() - 1.0));
-            if let Some(k) = note_layers::band(ui, band, content, &self.axis, &mut project.tracks[index], session) {
-                let track = project.tracks[index].id;
-                note_layers::apply(project, track, k, session);
-            }
-        }
-    }
-
     fn shown_lanes(&self, track: &crate::model::Track) -> usize {
         if self.lanes_shown && track.automation_open { track.automation.len() } else { 0 }
     }
@@ -586,7 +571,6 @@ impl Arranger {
         self.sections.show(ui, strip, &self.axis, project, session, bypass);
         self.content(ui, content, &rows, project, session, bypass, video);
         self.lanes(ui, content, &rows, project, session);
-        self.note_layers(ui, content, &rows, project, session);
         self.headers(ui, headers, &rows, project, session);
         self.map(ui, map, map_corner, content, project, session);
 

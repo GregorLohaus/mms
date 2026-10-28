@@ -70,36 +70,15 @@ pub struct Track {
     pub group: bool,
     pub parent: Option<Uid>,
     pub collapsed: bool,
-    /// Non-destructive note edits applied when the track plays.
-    pub note_layers: Vec<note_ops::NoteLayer>,
     /// Its plugins run together in a process of their own rather than in mms.
     pub own_process: bool,
 }
 
 impl Track {
-    /// The notes of the track's unmuted MIDI clips where they play, in song beats, sorted by start.
-    /// Looped clips repeat their notes; notes are cut where a piece of the clip ends.
+    /// The notes of the track's unmuted MIDI clips where they play, in song beats, sorted by start
+    /// (see `Clip::laid_notes`), `keep` choosing among each clip's comped notes.
     pub fn laid_notes(&self, keep: &dyn Fn(Uid, u32) -> bool) -> Vec<Note> {
-        let mut laid = Vec::new();
-        for clip in self.clips.iter().filter(|c| !c.muted) {
-            let ClipContent::Midi(midi) = &clip.content else { continue };
-            let pieces = clip.pieces();
-            let heard = match pieces.iter().map(|p| (p.content, p.content + p.end - p.start)).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))) {
-                Some((a, b)) if !midi.slices.is_empty() => std::borrow::Cow::Owned(midi.slices.notes(&midi.notes, a, b)),
-                _ => std::borrow::Cow::Borrowed(&midi.notes),
-            };
-            for piece in pieces {
-                let span = piece.end - piece.start;
-                for note in heard.iter().filter(|n| keep(clip.id, n.id)) {
-                    let rel = note.start - piece.content;
-                    if rel < 0.0 || rel >= span {
-                        continue;
-                    }
-                    let start = piece.start + rel;
-                    laid.push(Note { start, length: (start + note.length).min(piece.end) - start, ..note.clone() });
-                }
-            }
-        }
+        let mut laid: Vec<Note> = self.clips.iter().filter(|c| !c.muted).flat_map(|c| c.laid_notes(&|id| keep(c.id, id))).collect();
         laid.sort_by(|a, b| a.start.total_cmp(&b.start));
         laid
     }
@@ -123,7 +102,6 @@ impl Track {
             group: false,
             parent: None,
             collapsed: false,
-            note_layers: Vec::new(),
         }
     }
 
@@ -457,8 +435,12 @@ impl Project {
                     map.insert(device.id, id);
                     device.id = id;
                 }
-                for layer in &mut track.note_layers {
-                    layer.id = self.new_id();
+                for clip in &mut track.clips {
+                    if let ClipContent::Midi(m) = &mut clip.content {
+                        for layer in &mut m.layers {
+                            layer.id = self.new_id();
+                        }
+                    }
                 }
             }
             let follow = |id: Uid| map.get(&id).copied().unwrap_or(id);

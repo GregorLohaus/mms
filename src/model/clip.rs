@@ -349,17 +349,31 @@ pub struct CompSegment {
     pub take: u32,
 }
 
+/// A MIDI clip's notes, as the model builds what it plays: its takes (the drawn notes, and each
+/// recording), comped (which take plays where), then cut and arranged by its slices, then reworked
+/// by its layers. A loop repeats all of that.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct MidiData {
+    /// The drawn notes: take 0, playing wherever the comp picks no other take.
     pub notes: Vec<Note>,
     pub slices: Slices,
+    /// The recorded takes besides the drawn notes.
     pub takes: Vec<Take>,
+    /// Which take plays where, in the clip's content before its slices; the drawn notes elsewhere.
     pub comp: Vec<CompSegment>,
+    /// Non-destructive edits over stretches of the clip's content, applied in order to what the
+    /// slices play.
+    pub layers: Vec<super::note_ops::NoteLayer>,
 }
 
 pub fn fresh_note_id(notes: &[Note]) -> u32 {
     notes.iter().map(|n| n.id).max().map_or(1, |m| m + 1)
 }
+
+/// A comped note's id: its take above `TAKE_SHIFT`, which part of the note it is (a note playing
+/// in two of its take's ranges sounds in both) above `PART_SHIFT`, its id in its take below.
+const TAKE_SHIFT: u32 = 20;
+const PART_SHIFT: u32 = 16;
 
 impl MidiData {
     pub fn add(&mut self, mut note: Note) -> u32 {
@@ -373,13 +387,48 @@ impl MidiData {
         self.takes.iter().map(|t| t.id).max().map_or(1, |m| m + 1)
     }
 
-    #[cfg(test)]
-    pub fn take_at(&self, beat: f64) -> Option<u32> {
-        self.comp.iter().find(|s| beat >= s.start && beat < s.end).map(|s| s.take)
+    /// The id among the comped notes of part `part` of note `note` of take `take`: a drawn note's
+    /// first part keeps its own.
+    pub fn comped_id(take: u32, note: u32, part: u32) -> u32 {
+        (take << TAKE_SHIFT) | ((part & 0xF) << PART_SHIFT) | (note & ((1 << PART_SHIFT) - 1))
     }
 
+    /// The take and note a comped note's id names.
+    fn take_of(id: u32) -> (u32, u32) {
+        (id >> TAKE_SHIFT, id & ((1 << PART_SHIFT) - 1))
+    }
+
+    /// Where take `take` plays: the comp's segments of it, or for the drawn notes (0) everywhere
+    /// the comp picks no other take.
+    fn ranges(&self, take: u32) -> Vec<(f64, f64)> {
+        if take != 0 {
+            return self.comp.iter().filter(|s| s.take == take).map(|s| (s.start, s.end)).collect();
+        }
+        let mut out = Vec::new();
+        let mut from = f64::NEG_INFINITY;
+        for s in &self.comp {
+            if s.start > from + 1e-9 {
+                out.push((from, s.start));
+            }
+            from = from.max(s.end);
+        }
+        out.push((from, f64::INFINITY));
+        out
+    }
+
+    /// The take the comp plays at `beat`: 0, the drawn notes, where it picks none.
+    pub fn take_at(&self, beat: f64) -> u32 {
+        self.comp.iter().find(|s| beat >= s.start - 1e-9 && beat < s.end - 1e-9).map_or(0, |s| s.take)
+    }
+
+    fn take_notes_mut(&mut self, take: u32) -> Option<&mut Vec<Note>> {
+        if take == 0 { Some(&mut self.notes) } else { self.takes.iter_mut().find(|t| t.id == take).map(|t| &mut t.notes) }
+    }
+
+    /// Picks take `take` to play from `start` to `end` of the content (0 the drawn notes), over
+    /// what the comp picked there. Nothing is copied: the takes stay as they were.
     pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
-        if end <= start + 1e-9 || !self.takes.iter().any(|t| t.id == take) {
+        if end <= start + 1e-9 || (take != 0 && !self.takes.iter().any(|t| t.id == take)) {
             return;
         }
         let mut segments = Vec::new();
@@ -395,7 +444,9 @@ impl MidiData {
                 segments.push(CompSegment { start: end, ..*s });
             }
         }
-        segments.push(CompSegment { start, end, take });
+        if take != 0 {
+            segments.push(CompSegment { start, end, take });
+        }
         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
         let mut merged: Vec<CompSegment> = Vec::new();
         for s in segments {
@@ -404,45 +455,113 @@ impl MidiData {
                 _ => merged.push(s),
             }
         }
-        let region = merged.iter().copied().find(|s| s.take == take && s.start <= start + 1e-9 && s.end >= end - 1e-9).unwrap_or(CompSegment { start, end, take });
         self.comp = merged;
-        self.replace_range(take, region.start, region.end);
     }
 
-    fn replace_range(&mut self, take: u32, start: f64, end: f64) {
-        let mut kept = Vec::new();
-        for n in self.notes.drain(..) {
-            if n.end() <= start + 1e-9 || n.start >= end - 1e-9 {
-                kept.push(n);
+    /// The notes as the comp plays them, in the content before the slices: each take's where it
+    /// plays (the drawn notes wherever no other take is picked), cut to those ranges. Each part is
+    /// named by `comped_id`.
+    pub fn comped(&self) -> Vec<Note> {
+        if self.comp.is_empty() {
+            return self.notes.clone();
+        }
+        let mut out = Vec::new();
+        let takes = std::iter::once((0, &self.notes)).chain(self.takes.iter().map(|t| (t.id, &t.notes)));
+        for (take, notes) in takes {
+            let ranges = self.ranges(take);
+            for n in notes {
+                let parts = ranges.iter().filter(|(a, b)| n.start < b - 1e-9 && n.end() > a + 1e-9);
+                for (part, (a, b)) in parts.enumerate() {
+                    let mut p = if n.start < *a { n.split_at(*a).1 } else { n.clone() };
+                    if p.end() > *b {
+                        p = p.split_at(*b).0;
+                    }
+                    p.id = Self::comped_id(take, n.id, part as u32);
+                    out.push(p);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        out
+    }
+
+    /// An id for a note new at `beat` among the comped notes: in the take playing there, past the
+    /// ids `taken` already holds.
+    pub fn fresh_comped_id(&self, beat: f64, taken: &[u32]) -> u32 {
+        let take = self.take_at(beat);
+        let notes = if take == 0 { Some(&self.notes) } else { self.takes.iter().find(|t| t.id == take).map(|t| &t.notes) };
+        let mut local = notes.map_or(1, |n| fresh_note_id(n));
+        while taken.contains(&Self::comped_id(take, local, 0)) {
+            local += 1;
+        }
+        Self::comped_id(take, local, 0)
+    }
+
+    /// Takes the comped notes as edited back into the takes they come from: a changed note changes
+    /// its take's (only as it moved, grew and was re-pitched where only part of it plays), a missing
+    /// one leaves its take, and a new one goes into the take playing where it starts.
+    pub fn set_comped(&mut self, edited: Vec<Note>) {
+        if self.comp.is_empty() {
+            self.notes = edited;
+            return;
+        }
+        let before: std::collections::HashMap<u32, Note> = self.comped().into_iter().map(|n| (n.id, n)).collect();
+        let mut seen = std::collections::HashSet::new();
+        // A note playing in parts changes once, however many of its parts were edited.
+        let mut changed = std::collections::HashSet::new();
+        for n in edited {
+            let Some(old) = before.get(&n.id) else {
+                self.add_comped(n);
+                continue;
+            };
+            seen.insert(n.id);
+            if &n == old || !changed.insert(Self::take_of(old.id)) {
                 continue;
             }
-            if n.start < start - 1e-9 {
-                kept.push(Note { length: start - n.start, ..n.clone() });
-            }
-            if n.end() > end + 1e-9 {
-                kept.push(Note { id: 0, start: end, length: n.end() - end, ..n });
-            }
-        }
-        let Some(source) = self.takes.iter().find(|t| t.id == take) else { return };
-        for n in &source.notes {
-            let (a, b) = (n.start.max(start), n.end().min(end));
-            if b - a > 1e-6 {
-                kept.push(Note { id: 0, start: a, length: b - a, ..n.clone() });
-            }
-        }
-        kept.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-        let mut used: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        let mut next = kept.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-        for n in &mut kept {
-            if n.id == 0 || !used.insert(n.id) {
-                n.id = next;
-                next += 1;
-                used.insert(n.id);
+            let (take, id) = Self::take_of(old.id);
+            let Some(t) = self.take_notes_mut(take).and_then(|notes| notes.iter_mut().find(|x| x.id == id)) else { continue };
+            if (t.start - old.start).abs() < 1e-9 && (t.length - old.length).abs() < 1e-9 {
+                *t = Note { id, ..n };
+            } else {
+                let (moved, grown) = (n.start - old.start, n.end() - old.end());
+                t.start += moved;
+                t.length = (t.length + grown - moved).max(1e-3);
+                t.pitch = n.pitch;
+                t.velocity = n.velocity;
+                t.pan = n.pan;
             }
         }
-        self.notes = kept;
+        for id in before.keys().filter(|id| !seen.contains(id)) {
+            let (take, local) = Self::take_of(*id);
+            if let Some(notes) = self.take_notes_mut(take) {
+                notes.retain(|x| x.id != local);
+            }
+        }
+    }
+
+    fn add_comped(&mut self, mut n: Note) {
+        let take = self.take_at(n.start);
+        let (named, local) = Self::take_of(n.id);
+        let Some(notes) = self.take_notes_mut(take) else { return };
+        n.id = if named == take && local > 0 && !notes.iter().any(|x| x.id == local) { local } else { fresh_note_id(notes) };
+        notes.push(n);
+    }
+
+    /// The notes as they play from `a` to `b` of the content, `keep` choosing among the comped
+    /// ones: the comp, through the slices, reworked by the layers.
+    pub fn played_with(&self, a: f64, b: f64, keep: &dyn Fn(u32) -> bool) -> Vec<Note> {
+        let mut comped = self.comped();
+        comped.retain(|n| keep(n.id));
+        let heard = if self.slices.is_empty() { comped } else { self.slices.notes(&comped, a, b) };
+        if self.layers.iter().any(|l| l.enabled && l.end > l.start) { super::note_ops::layered(&self.layers, heard) } else { heard }
+    }
+
+    /// The notes as they play from `a` to `b` of the content.
+    pub fn played(&self, a: f64, b: f64) -> Vec<Note> {
+        self.played_with(a, b, &|_| true)
     }
 }
+
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct MediaRef {
@@ -1162,6 +1281,29 @@ impl Clip {
         out
     }
 
+    /// What a MIDI clip plays, in song beats: its notes as it plays them (see `MidiData::played`),
+    /// repeated by its loop and cut where each piece of it ends; `keep` choosing among its comped
+    /// notes. Nothing for other clips.
+    pub fn laid_notes(&self, keep: &dyn Fn(u32) -> bool) -> Vec<Note> {
+        let ClipContent::Midi(midi) = &self.content else { return Vec::new() };
+        let pieces = self.pieces();
+        let Some((a, b)) = pieces.iter().map(|p| (p.content, p.content + p.end - p.start)).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))) else { return Vec::new() };
+        let played = midi.played_with(a, b, keep);
+        let mut laid = Vec::new();
+        for piece in pieces {
+            let span = piece.end - piece.start;
+            for note in &played {
+                let rel = note.start - piece.content;
+                if rel < 0.0 || rel >= span {
+                    continue;
+                }
+                let start = piece.start + rel;
+                laid.push(Note { start, length: (start + note.length).min(piece.end) - start, ..note.clone() });
+            }
+        }
+        laid
+    }
+
     pub fn project_beat(&self, content: f64, near: f64) -> f64 {
         self.pieces()
             .iter()
@@ -1240,4 +1382,70 @@ pub struct Shared {
 
 pub fn fade_curve(x: f64) -> f64 {
     (x * std::f64::consts::FRAC_PI_2).sin()
+}
+
+#[cfg(test)]
+mod comp_tests {
+    use super::*;
+
+    fn note(id: u32, pitch: u8, start: f64, length: f64) -> Note {
+        Note { id, ..Note::new(pitch, start, length, 0.8) }
+    }
+
+    fn shape(notes: &[Note]) -> Vec<(u8, f64, f64)> {
+        notes.iter().map(|n| (n.pitch, n.start, n.end())).collect()
+    }
+
+    /// Drawn notes held over the bar, and a take picked over its second beat.
+    fn comped() -> MidiData {
+        let mut m = MidiData { notes: vec![note(1, 60, 0.0, 4.0)], ..Default::default() };
+        m.takes.push(Take { id: 1, notes: vec![note(1, 72, 0.0, 4.0), note(2, 74, 1.25, 0.5)] });
+        m.comp_range(1, 1.0, 2.0);
+        m
+    }
+
+    #[test]
+    fn the_comp_picks_takes_without_copying_them() {
+        let m = comped();
+        assert_eq!(shape(&m.comped()), vec![(60, 0.0, 1.0), (72, 1.0, 2.0), (74, 1.25, 1.75), (60, 2.0, 4.0)], "the drawn note resumes after the take's stretch");
+        assert_eq!(shape(&m.notes), vec![(60, 0.0, 4.0)], "the drawn notes stay as they were");
+        let mut back = m.clone();
+        back.comp_range(0, 0.0, 4.0);
+        assert!(back.comp.is_empty());
+        assert_eq!(shape(&back.comped()), vec![(60, 0.0, 4.0)], "picking the drawn notes again brings them back whole");
+    }
+
+    #[test]
+    fn edits_go_to_the_take_they_came_from_and_new_notes_to_the_take_playing_there() {
+        let mut m = comped();
+        let mut edited = m.comped();
+        let high = edited.iter_mut().find(|n| n.pitch == 74).unwrap();
+        high.pitch = 76;
+        edited.retain(|n| !(n.pitch == 60 && n.start > 1.0));
+        let id = m.fresh_comped_id(1.5, &edited.iter().map(|n| n.id).collect::<Vec<_>>());
+        edited.push(Note { id, ..Note::new(79, 1.5, 0.25, 0.8) });
+        edited.push(Note { id: 999, ..Note::new(48, 3.0, 0.5, 0.8) });
+        m.set_comped(edited);
+        assert_eq!(m.takes[0].notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![72, 76, 79], "the edit and the note drawn in the take's stretch are the take's");
+        assert_eq!(shape(&m.notes), vec![(48, 3.0, 3.5)], "taking a part away takes its note; one drawn elsewhere is a drawn note");
+    }
+
+    #[test]
+    fn a_looped_clip_plays_its_comp_through_its_slices_and_layers_in_every_pass() {
+        use super::super::note_ops::{LayerKind, NoteLayer};
+        let mut clip = Clip::new(super::super::Uid(1), "Loop".into(), ClipKind::Midi, 0.0, 8.0);
+        clip.loop_region = Some((0.0, 4.0));
+        let ClipContent::Midi(m) = &mut clip.content else { unreachable!() };
+        m.notes = vec![note(1, 60, 0.1, 0.5), note(2, 62, 2.1, 0.5)];
+        m.takes.push(Take { id: 1, notes: vec![note(1, 70, 2.3, 0.5)] });
+        m.comp_range(1, 2.0, 4.0);
+        // The first beat's slice plays again over the second.
+        m.slices.cut(1.0, (0.0, 4.0));
+        m.slices.cut(2.0, (0.0, 4.0));
+        let second = m.slices.at(1.5).unwrap().id;
+        m.slices.slip(second, 0.0);
+        m.layers.push(NoteLayer::new(super::super::Uid(2), LayerKind::Quantize, 0.0, 4.0, 0.5));
+        let laid: Vec<(u8, f64)> = clip.laid_notes(&|_| true).iter().map(|n| (n.pitch, n.start)).collect();
+        assert_eq!(laid, vec![(60, 0.0), (60, 1.0), (70, 2.5), (60, 4.0), (60, 5.0), (70, 6.5)], "take, slices, quantize, then the loop");
+    }
 }

@@ -137,12 +137,8 @@ impl Recorder {
         let comp = range.is_some() && options.comping;
         let shapes = shapes(project, track);
         let c = project.clip_mut(clip)?;
-        let (clip_start, offset, length, region) = (c.start, c.offset, c.length, c.active_loop());
+        let (clip_start, offset, region) = (c.start, c.offset, c.active_loop());
         let ClipContent::Midi(midi) = &mut c.content else { return None };
-        if comp && midi.takes.is_empty() && !midi.notes.is_empty() {
-            midi.takes.push(Take { id: 1, notes: midi.notes.clone() });
-            midi.comp = vec![CompSegment { start: offset, end: offset + length, take: 1 }];
-        }
         Some(Self {
             track,
             clip,
@@ -283,6 +279,8 @@ impl Recorder {
         let (offset, length) = (clip.offset, clip.length);
         let ClipContent::Midi(midi) = &mut clip.content else { return 0 };
         if self.comp {
+            // Each lap a take of its own beside the drawn notes and the takes before; the comp
+            // picks the last over the clip. Nothing is copied: the comp only chooses.
             midi.takes = self.base_takes.clone();
             midi.comp = self.base_comp.clone();
             midi.notes = self.base.clone();
@@ -290,8 +288,6 @@ impl Recorder {
                 midi.takes.push(Take { id: self.first_take + lap, notes: notes.clone() });
             }
             if let Some(lap) = laps.keys().last() {
-                midi.comp = Vec::new();
-                midi.notes.clear();
                 midi.comp_range(self.first_take + lap, offset, offset + length);
             }
         } else {
@@ -330,11 +326,15 @@ impl Recorder {
             }
             return None;
         }
+        // A single take where nothing was before is simply the clip's notes.
         if let Some(clip) = project.clip_mut(self.clip)
             && let ClipContent::Midi(midi) = &mut clip.content
             && midi.takes.len() == 1
+            && midi.notes.is_empty()
+            && self.base_takes.is_empty()
         {
-            midi.takes.clear();
+            let take = midi.takes.remove(0);
+            midi.notes = take.notes;
             midi.comp.clear();
         }
         Some(if self.comp && count > 1 { format!("Record {count} Takes") } else { "Record MIDI".into() })
@@ -457,7 +457,7 @@ mod tests {
         assert!((m.takes[0].notes[1].length - 1.0).abs() < 1e-9);
         assert!((m.takes[1].notes[0].start - 0.0).abs() < 1e-9 && (m.takes[1].notes[0].length - 0.5).abs() < 1e-9);
         assert_eq!(m.comp, vec![CompSegment { start: 0.0, end: 4.0, take: m.takes[1].id }]);
-        assert_eq!(m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![62, 65]);
+        assert_eq!(m.comped().iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![62, 65]);
     }
 
     #[test]
@@ -471,10 +471,11 @@ mod tests {
         let ClipContent::Midi(m) = &mut clip.content else { panic!() };
         let first = m.takes[0].id;
         m.comp_range(first, 0.0, 2.0);
-        assert_eq!(m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60, 71]);
+        assert_eq!(m.comped().iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60, 71]);
         assert_eq!(m.comp.len(), 2);
-        assert_eq!(m.take_at(1.0), Some(first));
-        assert_eq!(m.take_at(3.0), Some(m.takes[1].id));
+        assert_eq!(m.take_at(1.0), first);
+        assert_eq!(m.take_at(3.0), m.takes[1].id);
+        assert!(m.notes.is_empty() && m.takes.iter().all(|t| t.notes.len() == 2), "comping copies nothing: the takes stay whole");
     }
 
     #[test]
@@ -488,17 +489,19 @@ mod tests {
         let ClipContent::Midi(m) = &mut clip.content else { panic!() };
         let (first, second) = (m.takes[0].id, m.takes[1].id);
         m.comp_range(first, 1.0, 2.0);
-        let notes: Vec<(u8, f64, f64)> = m.notes.iter().map(|n| (n.pitch, n.start, n.end())).collect();
+        let notes: Vec<(u8, f64, f64)> = m.comped().iter().map(|n| (n.pitch, n.start, n.end())).collect();
         assert_eq!(notes, vec![(72, 0.5, 1.0), (60, 1.0, 2.0), (72, 2.0, 3.5)]);
-        let mut ids: Vec<u32> = m.notes.iter().map(|n| n.id).collect();
+        let mut ids: Vec<u32> = m.comped().iter().map(|n| n.id).collect();
+        ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 3);
         m.comp_range(first, 2.0, 2.5);
-        let notes: Vec<(u8, f64, f64)> = m.notes.iter().map(|n| (n.pitch, n.start, n.end())).collect();
+        let notes: Vec<(u8, f64, f64)> = m.comped().iter().map(|n| (n.pitch, n.start, n.end())).collect();
         assert_eq!(notes, vec![(72, 0.5, 1.0), (60, 1.0, 2.5), (72, 2.5, 3.5)]);
         m.comp_range(second, 0.0, 4.0);
-        assert_eq!(m.notes.len(), 1);
-        assert_eq!((m.notes[0].start, m.notes[0].end()), (0.5, 3.5));
+        let comped = m.comped();
+        assert_eq!(comped.len(), 1);
+        assert_eq!((comped[0].start, comped[0].end()), (0.5, 3.5));
     }
 
     #[test]

@@ -51,7 +51,7 @@ notes-edit <clip> quantize|arpeggiate|legato [grid beats]
 note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape]>...  | note-lane [velocity|pan]
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
-note-layer <track> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
+note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
 select-clips <clip>...
 clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
@@ -197,6 +197,15 @@ impl App {
             Ok(index)
         } else {
             Err(format!("no track {index}"))
+        }
+    }
+
+    /// A MIDI clip's notes, takes, slices and layers.
+    fn midi_mut(&mut self, clip: Uid) -> Result<&mut crate::model::MidiData, String> {
+        match self.project.clip_mut(clip).map(|c| &mut c.content) {
+            Some(crate::model::ClipContent::Midi(m)) => Ok(m),
+            Some(_) => Err("not a MIDI clip".into()),
+            None => Err(format!("no clip {}", clip.0)),
         }
     }
 
@@ -907,14 +916,15 @@ impl App {
             }
             "note-layer" => {
                 use crate::model::note_ops::{LayerKind, NoteLayer};
-                let t = self.track_index(args, 1)?;
+                let clip = Uid(arg(args, 1, "clip id")?);
                 let index = |i: usize| -> Result<usize, String> { arg(args, i, "layer index") };
-                let count = self.project.tracks[t].note_layers.len();
+                let count = self.midi_mut(clip)?.layers.len();
                 let check = |i: usize| if i < count { Ok(i) } else { Err(format!("no layer {i}")) };
                 match args.get(2).map(String::as_str) {
                     None | Some("list") => {
-                        let lines: Vec<String> = self.project.tracks[t]
-                            .note_layers
+                        let lines: Vec<String> = self
+                            .midi_mut(clip)?
+                            .layers
                             .iter()
                             .enumerate()
                             .map(|(i, l)| {
@@ -941,31 +951,33 @@ impl App {
                         }
                         let grid: f64 = args.get(6).and_then(|g| g.parse().ok()).unwrap_or(0.25);
                         let id = self.project.new_id();
-                        self.project.tracks[t].note_layers.push(NoteLayer::new(id, kind, start.max(0.0), end, grid));
+                        self.midi_mut(clip)?.layers.push(NoteLayer::new(id, kind, start.max(0.0), end, grid));
                         self.session.action_label = Some(format!("{} Layer", kind.label()));
                     }
                     Some("move") => {
                         let i = check(index(3)?)?;
                         let (start, end): (f64, f64) = (arg(args, 4, "start")?, arg(args, 5, "end")?);
-                        let l = &mut self.project.tracks[t].note_layers[i];
+                        let l = &mut self.midi_mut(clip)?.layers[i];
                         (l.start, l.end) = (start.max(0.0), end.max(start + 1e-3));
                         self.session.action_label = Some("Move Layer".into());
                     }
                     Some("toggle") => {
                         let i = check(index(3)?)?;
-                        let l = &mut self.project.tracks[t].note_layers[i];
+                        let l = &mut self.midi_mut(clip)?.layers[i];
                         l.enabled = !l.enabled;
                         self.session.action_label = Some("Toggle Layer".into());
                     }
                     Some("apply") => {
                         let i = check(index(3)?)?;
-                        let track = self.project.tracks[t].id;
+                        let track = self.project.clip_track(clip).map(|t| t.id).ok_or("no such clip")?;
+                        let origin = self.project.clip(clip).map_or(0.0, |c| c.start - c.offset);
+                        let layer = self.midi_mut(clip)?.layers[i].clone();
                         let within = match (args.get(4), args.get(5)) {
                             (Some(_), Some(_)) => Some((arg(args, 4, "start")?, arg(args, 5, "end")?)),
-                            _ => crate::ui::note_layers::apply_range(&self.session, track, &self.project.tracks[t].note_layers[i]),
+                            _ => crate::ui::note_layers::apply_range(&self.session, track, origin, &layer),
                         };
                         let spares: Vec<Uid> = (0..=i).map(|_| self.project.new_id()).collect();
-                        if !crate::model::note_ops::bake_layer(&mut self.project.tracks[t], i, within, &spares) {
+                        if !crate::model::note_ops::bake_layer(self.midi_mut(clip)?, i, within, &spares) {
                             return Err("the layer is outside that time range".into());
                         }
                         self.session.action_label = Some("Apply Layer".into());
@@ -976,7 +988,7 @@ impl App {
                         let key = args.get(4).ok_or("missing setting")?.as_str();
                         let value = args.get(5).ok_or("missing value")?;
                         let number = || value.parse::<f64>().map_err(|_| format!("{value} is not a number"));
-                        let l = &mut self.project.tracks[t].note_layers[i];
+                        let l = &mut self.midi_mut(clip)?.layers[i];
                         match key {
                             "grid" => l.grid = number()?.max(1.0 / 64.0),
                             "strength" => l.settings.strength = number()?.clamp(0.0, 1.0),
@@ -998,14 +1010,14 @@ impl App {
                     }
                     Some("order") => {
                         let (from, to) = (check(index(3)?)?, check(index(4)?)?);
-                        let layers = &mut self.project.tracks[t].note_layers;
+                        let layers = &mut self.midi_mut(clip)?.layers;
                         let layer = layers.remove(from);
                         layers.insert(to, layer);
                         self.session.action_label = Some("Reorder Layers".into());
                     }
                     Some("remove") => {
                         let i = check(index(3)?)?;
-                        self.project.tracks[t].note_layers.remove(i);
+                        self.midi_mut(clip)?.layers.remove(i);
                         self.session.action_label = Some("Delete Layer".into());
                     }
                     Some(other) => return Err(format!("unknown note-layer action {other}")),

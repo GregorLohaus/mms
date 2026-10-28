@@ -313,8 +313,8 @@ A time range selected inside clips (the time tool in the editor) works on what p
 | Keys | What it does |
 | --- | --- |
 | Cmd+C | Copies the range: as it plays (notes or frames, written) and as slices with what they play, with the layers over it. |
-| Cmd+V (or Cmd+P) | Pastes as written at the start of the time selection, else the playhead: notes or frames over the ones starting there, through any slices there (a gap gets a slice of its own). A file can't be written, so audio and video paste sliced. |
-| Cmd+Shift+V (or Cmd+Shift+P) | Pastes sliced: slices with a copy of what they play of their own, over what is there. |
+| Cmd+V | Pastes as written at the start of the time selection, else the playhead: notes or frames over the ones starting there, through any slices there (a gap gets a slice of its own). A file can't be written, so audio and video paste sliced. |
+| Cmd+Shift+V | Pastes sliced: slices with a copy of what they play of their own, over what is there. |
 | Cmd+D | Duplicates the range as written, right after it, over what was there. |
 | Cmd+Shift+D | Duplicates the range sliced: cuts it into slices and places linked copies right after it, playing the same material. |
 

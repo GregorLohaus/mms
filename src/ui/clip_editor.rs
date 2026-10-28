@@ -48,8 +48,9 @@ pub fn spans(clip: &Clip, unrolled: bool) -> Vec<Span> {
     clip.pieces().iter().map(|p| Span { start: p.start, end: p.end, shift: p.start - p.content }).collect()
 }
 
-/// Where a looped clip plays its loop again, over `rect` across the song: a line in its colour down
-/// from a small rounded notch at the top, at the start of each pass after the first.
+/// Where a looped clip plays its loop again, over `rect` across the song: a dashed line in its
+/// colour (not to be taken for the playhead) down from a small rounded notch at the top, at the
+/// start of each pass after the first.
 pub fn paint_passes(painter: &egui::Painter, rect: Rect, clip: &Clip, axis: &TimeAxis, color: Color32) {
     if clip.active_loop().is_none() {
         return;
@@ -59,7 +60,7 @@ pub fn paint_passes(painter: &egui::Painter, rect: Rect, clip: &Clip, axis: &Tim
         if x < rect.left() || x > rect.right() {
             continue;
         }
-        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
+        painter.extend(egui::Shape::dashed_line(&[pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color.gamma_multiply(0.5)), 3.0, 4.0));
         let notch: Vec<egui::Pos2> = (0..=8)
             .map(|i| {
                 let a = i as f32 / 8.0 * std::f32::consts::PI;

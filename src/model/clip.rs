@@ -1039,6 +1039,8 @@ pub struct SliceBoard {
     pub material: Vec<Material>,
     /// The beat of the content they were copied from that a paste puts where it pastes.
     pub origin: f64,
+    /// The clip they were copied from: pasted back into it, they play the same material, linked.
+    pub from: Option<super::Uid>,
 }
 
 /// A stretch of a clip's content copied: what plays there as written, to paste as notes or frames
@@ -1112,7 +1114,7 @@ impl ClipContent {
         let slices: Vec<super::Slice> = self.slices().iter().filter(|s| ids.contains(&s.id)).copied().collect();
         let material = slices.iter().map(|s| self.material(s.source, s.source_end())).collect();
         let origin = slices.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
-        SliceBoard { slices, material, origin }
+        SliceBoard { slices, material, origin, from: None }
     }
 
     /// The content from `a` to `b` copied (see `RangeBoard`).
@@ -1153,14 +1155,14 @@ impl ClipContent {
                 .collect(),
             _ => Vec::new(),
         };
-        RangeBoard { length: b - a, played, sliced: SliceBoard { slices, material, origin: a }, layers }
+        RangeBoard { length: b - a, played, sliced: SliceBoard { slices, material, origin: a, from: None }, layers }
     }
 
     /// Pastes `board` at `at` of the content: as written, notes or frames over what was there, or
-    /// `sliced`, as slices with what they play of their own. What can't be written (a file, a
+    /// `sliced`, as slices (see `paste_slices`, and `linked`). What can't be written (a file, a
     /// sliced or warped drawing) pastes sliced. The content runs over `extent`. Says whether
     /// anything was pasted. The layers are the caller's to add, with ids of their own.
-    pub fn paste_range(&mut self, board: &RangeBoard, at: f64, extent: (f64, f64), sliced: bool) -> bool {
+    pub fn paste_range(&mut self, board: &RangeBoard, at: f64, extent: (f64, f64), sliced: bool, linked: bool) -> bool {
         match (sliced, &board.played, &mut *self) {
             (false, Some(Material::Notes(notes)), ClipContent::Midi(m)) => m.write_notes(at, board.length, notes, extent),
             (false, Some(Material::Frames(frames)), ClipContent::Animation(d)) if d.slices.is_empty() && !d.warped() => {
@@ -1175,7 +1177,7 @@ impl ClipContent {
                 d.sort();
                 true
             }
-            _ => !self.paste_slices(&board.sliced, at, extent).is_empty(),
+            _ => !self.paste_slices(&board.sliced, at, extent, linked).is_empty(),
         }
     }
 
@@ -1190,10 +1192,12 @@ impl ClipContent {
         !range.is_empty() && !slices.paste_from(&range, b, a).is_empty()
     }
 
-    /// Pastes `board` from `at` of the content, over what is there, each slice with a copy of what it
-    /// plays of its own (a file's slices play the same file, so they go only into a clip of it).
-    /// The content runs over `extent` when the clip isn't sliced yet. Gives the new slices' ids.
-    pub fn paste_slices(&mut self, board: &SliceBoard, at: f64, extent: (f64, f64)) -> Vec<u32> {
+    /// Pastes `board` from `at` of the content, over what is there. `linked`, into the clip they
+    /// were copied from, the slices play the same material as the ones copied, as duplicates do;
+    /// otherwise each gets a copy of what it plays of its own (a file's slices play the same file,
+    /// so they go only into a clip of it). The content runs over `extent` when the clip isn't sliced
+    /// yet. Gives the new slices' ids.
+    pub fn paste_slices(&mut self, board: &SliceBoard, at: f64, extent: (f64, f64), linked: bool) -> Vec<u32> {
         let file = |c: &ClipContent| match c {
             ClipContent::Audio(m) | ClipContent::Video(m) => Some(m.path.clone()),
             _ => None,
@@ -1211,7 +1215,7 @@ impl ClipContent {
         let mut placed = Vec::new();
         for (s, m) in board.slices.iter().zip(&board.material) {
             let mut s = *s;
-            if let Some(start) = self.place_material(m, s.length) {
+            if !linked && let Some(start) = self.place_material(m, s.length) {
                 s.source = start;
             }
             placed.push(s);
@@ -1327,6 +1331,18 @@ pub struct Piece {
 }
 
 impl Clip {
+    /// Its slices `ids` copied, marked as its own (see `SliceBoard::from`).
+    pub fn copy_slices(&self, ids: &std::collections::BTreeSet<u32>) -> SliceBoard {
+        SliceBoard { from: Some(self.id), ..self.content.copy_slices(ids) }
+    }
+
+    /// Its content from `a` to `b` copied, the slices marked as its own.
+    pub fn copy_range(&self, a: f64, b: f64) -> RangeBoard {
+        let mut board = self.content.copy_range(a, b);
+        board.sliced.from = Some(self.id);
+        board
+    }
+
     pub fn new(id: Uid, name: String, kind: ClipKind, start: f64, length: f64) -> Self {
         let content = match kind {
             ClipKind::Midi => ClipContent::Midi(MidiData::default()),
@@ -1729,19 +1745,22 @@ mod material_tests {
     }
 
     #[test]
-    fn pasted_slices_play_a_copy_of_their_own_and_duplicates_share() {
+    fn slices_pasted_into_their_clip_are_linked_and_elsewhere_get_a_copy() {
         let mut c = sliced();
         let first = c.slices().at(1.0).unwrap().id;
         let board = c.copy_slices(&BTreeSet::from([first]));
-        let pasted = c.paste_slices(&board, 8.0, (0.0, 4.0));
-        assert_eq!(pasted.len(), 1);
-        let linked = c.slices_mut().duplicate(first, 4.0).unwrap();
+        let linked = c.paste_slices(&board, 4.0, (0.0, 4.0), true);
+        assert_eq!(linked.len(), 1);
+        // As a paste into another clip is: with a copy of its own.
+        let copy = c.paste_slices(&board, 8.0, (0.0, 4.0), false);
+        assert_eq!(copy.len(), 1);
         assert_eq!(played(&c), vec![(60, 0.5), (64, 2.5), (60, 4.5), (60, 8.5)]);
         raise_first(&mut c);
-        assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "the duplicate follows the edit, the paste keeps its copy");
-        assert!(c.unlink_slice(linked));
-        raise_first(&mut c);
-        assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "unlinked, it keeps what it played");
+        assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "the linked paste follows the edit, the copy keeps its own");
+        assert!(c.unlink_slice(linked[0]));
+        let ClipContent::Midi(m) = &mut c else { unreachable!() };
+        m.notes.iter_mut().find(|n| n.id == 1).unwrap().pitch = 62;
+        assert_eq!(played(&c), vec![(62, 0.5), (64, 2.5), (61, 4.5), (60, 8.5)], "unlinked, it keeps what it played");
     }
 
     #[test]
@@ -1749,7 +1768,7 @@ mod material_tests {
         let mut c = sliced();
         let first = c.slices().at(1.0).unwrap().id;
         let board = c.copy_slices(&BTreeSet::from([first]));
-        let pasted = c.paste_slices(&board, 8.0, (0.0, 4.0))[0];
+        let pasted = c.paste_slices(&board, 8.0, (0.0, 4.0), false)[0];
         assert!(c.slices_mut().link(first, &[pasted]));
         raise_first(&mut c);
         assert_eq!(played(&c), vec![(61, 0.5), (64, 2.5), (61, 8.5)], "linked again, it follows the first");
@@ -1764,11 +1783,11 @@ mod material_tests {
         a.slices_mut().cut(2.0, (0.0, 4.0));
         let board = a.copy_slices(&BTreeSet::from([a.slices().at(1.0).unwrap().id]));
         let mut same = ClipContent::Audio(media);
-        assert_eq!(same.paste_slices(&board, 0.0, (0.0, 4.0)).len(), 1, "same file: the slice plays the same stretch");
+        assert_eq!(same.paste_slices(&board, 0.0, (0.0, 4.0), false).len(), 1, "same file: the slice plays the same stretch");
         let mut other_media = MediaRef::default();
         other_media.set_path("/tmp/b.wav".into());
         let mut other = ClipContent::Audio(other_media);
-        assert!(other.paste_slices(&board, 0.0, (0.0, 4.0)).is_empty(), "another file has none of it");
+        assert!(other.paste_slices(&board, 0.0, (0.0, 4.0), false).is_empty(), "another file has none of it");
         assert!(!a.unlink_slice(a.slices().at(1.0).unwrap().id), "a file plays as it is");
         assert!(sliced().copy_slices(&BTreeSet::from([1])).material.iter().all(|m| matches!(m, Material::Notes(_))));
     }
@@ -1799,14 +1818,16 @@ mod range_tests {
         let mut c = clip(&[(60, 0.5, 0.5), (62, 1.5, 0.5)]);
         let board = c.copy_range(0.0, 2.0);
         // As written: notes of their own, no slices.
-        assert!(c.paste_range(&board, 4.0, (0.0, 8.0), false));
+        assert!(c.paste_range(&board, 4.0, (0.0, 8.0), false, false));
         assert!(c.slices().is_empty());
         assert_eq!(played(&c), vec![(60, 0.5), (62, 1.5), (60, 4.5), (62, 5.5)]);
-        // Sliced: a slice with a copy of its own, so the original's edit leaves it be.
-        assert!(c.paste_range(&board, 8.0, (0.0, 8.0), true));
+        // Sliced into another clip: a slice with a copy of its own, so the original's edit leaves it be.
+        assert!(c.paste_range(&board, 8.0, (0.0, 8.0), true, false));
+        // Sliced into its own: linked, playing the same notes, so the edit reaches it too.
+        assert!(c.paste_range(&board, 12.0, (0.0, 16.0), true, true));
         raise(&mut c);
         let notes = played(&c);
-        assert!(notes.contains(&(61, 0.5)) && notes.contains(&(60, 4.5)) && notes.contains(&(60, 8.5)), "{notes:?}");
+        assert!(notes.contains(&(61, 0.5)) && notes.contains(&(60, 4.5)) && notes.contains(&(60, 8.5)) && notes.contains(&(61, 12.5)), "{notes:?}");
     }
 
     #[test]
@@ -1826,7 +1847,7 @@ mod range_tests {
         let second = c.slices().at(3.0).unwrap().id;
         c.slices_mut().remove(second);
         let board = clip(&[(72, 0.25, 0.5)]).copy_range(0.0, 1.0);
-        assert!(c.paste_range(&board, 2.0, (0.0, 4.0), false));
+        assert!(c.paste_range(&board, 2.0, (0.0, 4.0), false, false));
         assert_eq!(played(&c), vec![(60, 0.5), (72, 2.25)], "into the gap, through a slice that fills it");
         assert!(c.slices().at(3.0).is_some());
     }

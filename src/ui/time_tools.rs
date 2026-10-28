@@ -189,7 +189,8 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
 pub fn paste(project: &mut Project, clip: Uid, board: &crate::model::RangeBoard, at: f64, extent: (f64, f64), sliced: bool) -> bool {
     let ids: Vec<Uid> = board.layers.iter().map(|_| project.new_id()).collect();
     let Some(c) = project.clip_mut(clip) else { return false };
-    if !c.content.paste_range(board, at, extent, sliced) {
+    let linked = board.sliced.from == Some(c.id);
+    if !c.content.paste_range(board, at, extent, sliced, linked) {
         return false;
     }
     if let ClipContent::Midi(m) = &mut c.content {
@@ -223,7 +224,7 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
     {
         let copied = clips.iter().filter(|id| on_tracks(project, id)).find_map(|id| {
             let c = project.clip(*id)?;
-            content_range(c, t).map(|(a, b)| c.content.copy_range(a, b))
+            content_range(c, t).map(|(a, b)| c.copy_range(a, b))
         });
         if let Some(board) = copied {
             let beats = if (board.length - board.length.round()).abs() < 1e-6 { format!("{}", board.length.round()) } else { format!("{:.2}", board.length) };
@@ -316,7 +317,7 @@ mod tests {
     fn duplicating_time_copies_notes_after_the_range_over_what_was_there() {
         let mut c = ClipContent::Midi(crate::model::MidiData { notes: notes(), ..Default::default() });
         let board = c.copy_range(1.0, 3.0);
-        assert!(c.paste_range(&board, 3.0, (0.0, 8.0), false));
+        assert!(c.paste_range(&board, 3.0, (0.0, 8.0), false, false));
         let ClipContent::Midi(m) = &c else { unreachable!() };
         assert_eq!(spans(&m.notes), vec![(60, 0.0, 1.0), (62, 1.5, 2.0), (64, 2.0, 0.5), (62, 3.5, 1.5), (64, 4.0, 0.5)], "the note at 4 gives way to the copy");
     }

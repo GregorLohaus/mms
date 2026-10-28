@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
 use super::clip_editor::Span;
@@ -196,8 +196,9 @@ impl Strip {
                     }
                     let block = Rect::from_x_y_ranges(x0..=x1, rect.top() + 1.0..=rect.bottom() - 1.0);
                     let selected = picked.contains(&s.id);
-                    painter.rect_filled(block, 0.0, lane.color.gamma_multiply(if selected { 0.95 } else { 0.6 }));
-                    painter.rect_stroke(block, 0.0, Stroke::new(1.0_f32, if selected { theme::select() } else { Color32::from_black_alpha(140) }), StrokeKind::Inside);
+                    // One colour, brighter when picked; a line's gap before it parts it from the one it meets.
+                    let shown = Rect::from_x_y_ranges((x0 + 1.0).min(x1)..=x1, block.y_range());
+                    painter.rect_filled(shown, 0.0, lane.color.gamma_multiply(if selected { 0.95 } else { 0.6 }));
                     if let Some((_, name)) = names.iter().find(|n| n.0 == s.id) {
                         painter.with_clip_rect(block.intersect(rect)).text(pos2(block.left() + 4.0, block.center().y), Align2::LEFT_CENTER, name, FontId::proportional(9.5), theme::contrast_text(lane.color));
                     }
@@ -363,7 +364,6 @@ impl Strip {
         {
             let ghost = Rect::from_x_y_ranges(axis.x(to + shift)..=axis.x(to + shift + s.length), rect.top() + 1.0..=rect.bottom() - 1.0);
             painter.rect_filled(ghost, 0.0, lane.color.gamma_multiply(0.9));
-            painter.rect_stroke(ghost, 0.0, Stroke::new(1.5_f32, theme::select()), StrokeKind::Inside);
         }
         if response.drag_stopped() {
             if let Some(Drag { clip, slice, to: Some(to), copy, .. }) = self.drag
@@ -421,7 +421,8 @@ impl Strip {
                 item(ui, format!("Reverse ({})", keymap::text(Action::Reverse)), Pick::Reverse);
                 item(ui, format!("Duplicate, Linked ({})", keymap::text(Action::SliceDuplicate)), Pick::Duplicate);
                 if own_material {
-                    item(ui, "Unlink: Its Own Copy".into(), Pick::Unlink);
+                    let text = if others.is_empty() { "Unlink: Its Own Copy".to_string() } else { format!("Unlink the {} Picked: Each Its Own Copy", others.len() + 1) };
+                    item(ui, text, Pick::Unlink);
                 }
                 if !others.is_empty() {
                     let n = others.len();
@@ -438,12 +439,16 @@ impl Strip {
                 && let Some(c) = project.clip_mut(clip)
             {
                 if let Pick::Copy = pick {
-                    session.slice_clipboard = c.content.copy_slices(&BTreeSet::from([slice]));
+                    session.slice_clipboard = c.copy_slices(&BTreeSet::from([slice]));
                 }
-                if let Pick::Unlink = pick
-                    && c.content.unlink_slice(slice)
-                {
-                    done = Some("Unlink Slice");
+                if let Pick::Unlink = pick {
+                    let mut unlinked = false;
+                    for id in std::iter::once(slice).chain(others.iter().copied()) {
+                        unlinked |= c.content.unlink_slice(id);
+                    }
+                    if unlinked {
+                        done = Some(if others.is_empty() { "Unlink Slice" } else { "Unlink Slices" });
+                    }
                 }
                 let slices = c.content.slices_mut();
                 done = match pick {
@@ -495,16 +500,17 @@ pub fn keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'s
     let after = picked.iter().map(|s| s.end()).fold(f64::MIN, f64::max);
     // Copied and pasted slices get what they play of their own; duplicates share it.
     if pressed(Action::SliceCopy) {
-        session.slice_clipboard = c.content.copy_slices(&ids);
+        session.slice_clipboard = c.copy_slices(&ids);
         return None;
     }
     if pressed(Action::SlicePaste) && !session.slice_clipboard.slices.is_empty() {
-        let made = c.content.paste_slices(&session.slice_clipboard, at_playhead.unwrap_or(after), extent);
+        let linked = session.slice_clipboard.from == Some(clip);
+        let made = c.content.paste_slices(&session.slice_clipboard, at_playhead.unwrap_or(after), extent, linked);
         session.slices = Some((clip, made.into_iter().collect()));
         return Some("Paste Slices");
     }
     if pressed(Action::SliceCut) {
-        session.slice_clipboard = c.content.copy_slices(&ids);
+        session.slice_clipboard = c.copy_slices(&ids);
         let slices = c.content.slices_mut();
         for id in &ids {
             slices.remove(*id);

@@ -113,8 +113,9 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, layers: &mu
         }
         let color = color(layer.kind);
         let shade = if layer.enabled { 1.0 } else { 0.35 };
-        painter.rect_filled(r, 0.0, color.gamma_multiply(0.75 * shade));
-        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(shade)), StrokeKind::Inside);
+        // One colour, dimmer when off; a line's gap before it parts it from one it meets.
+        let shown = Rect::from_x_y_ranges((r.left() + 1.0).min(r.right())..=r.right(), r.y_range());
+        painter.rect_filled(shown, 0.0, color.gamma_multiply(0.75 * shade));
         let grid = crate::session::Snap::Grid(layer.grid).label();
         let mut text = if layer.kind.gridded() { format!("{} {grid}", layer.kind.label()) } else { layer.kind.label().to_string() };
         let summary = layer.settings.summary(layer.kind);

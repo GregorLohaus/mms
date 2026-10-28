@@ -1326,7 +1326,7 @@ impl App {
                 let sliced = args.last().map(String::as_str) == Some("sliced");
                 match args.get(2).map(String::as_str) {
                     Some("copy") => {
-                        let board = clip.content.copy_range(arg(args, 3, "start")?, arg(args, 4, "end")?);
+                        let board = clip.copy_range(arg(args, 3, "start")?, arg(args, 4, "end")?);
                         let length = board.length;
                         self.session.range_clipboard = Some(board);
                         return Ok(ok(format!("{length}")));
@@ -1416,14 +1416,23 @@ impl App {
                     }
                     Some("copy") => {
                         let ids: std::collections::BTreeSet<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
-                        self.session.slice_clipboard = clip.content.copy_slices(&ids);
+                        self.session.slice_clipboard = clip.copy_slices(&ids);
                         return Ok(ok(self.session.slice_clipboard.slices.len().to_string()));
                     }
                     Some("paste") => {
                         let at: f64 = arg(args, 3, "start")?;
-                        ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent).is_empty())
+                        let linked = self.session.slice_clipboard.from == Some(id);
+                        ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent, linked).is_empty())
                     }
-                    Some("unlink") => ("Unlink Slice", clip.content.unlink_slice(slice(3)?)),
+                    Some("unlink") => {
+                        slice(3)?;
+                        let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
+                        let mut done = false;
+                        for id in ids {
+                            done |= clip.content.unlink_slice(id);
+                        }
+                        ("Unlink Slices", done)
+                    }
                     Some("link") => {
                         let to = slice(3)?;
                         let ids: Vec<u32> = args[4..].iter().filter_map(|a| a.parse().ok()).collect();
@@ -1438,7 +1447,7 @@ impl App {
                         slices.clear();
                         ("Clear Slices", any)
                     }
-                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | unlink <slice> | link <to> <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
+                    _ => return Err("expected list | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | slip <slice> <source> | duplicate <slice> <start> | unlink <slice>... | link <to> <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear".into()),
                 };
                 if !done {
                     return Err("nothing to do".into());

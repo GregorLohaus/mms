@@ -580,7 +580,15 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
         at += size + SPLIT;
     }
     for (k, &i) in visible.iter().enumerate() {
-        let r = rects[k];
+        // A panel reaches over the line to each neighbour, so the lines its tables draw along
+        // their edges lie on it: where two panels meet there is one line, not three side by side.
+        let mut r = rects[k];
+        if k > 0 {
+            if vertical { r.min.y -= SPLIT } else { r.min.x -= SPLIT }
+        }
+        if k + 1 < visible.len() {
+            if vertical { r.max.y += SPLIT } else { r.max.x += SPLIT }
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("slot", &slots[i].panel)));
         child.set_clip_rect(r.intersect(ui.clip_rect()));
         draw(&mut child, r, &slots[i].panel);

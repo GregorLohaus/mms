@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use super::devices::{duck_graph, sidechain_picker};
-use super::synth_editor::{knob, panel};
+use super::synth_editor::knob;
 use super::theme;
 use crate::audio::Probe;
 use crate::model::{Track, Uid, duck};
@@ -72,7 +72,8 @@ pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections:
         painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
     }
     let Some(history) = history.filter(|h| !h.is_empty()) else {
-        painter.text(plot.center(), Align2::CENTER_CENTER, "Play the song to see the sidechain and the ducked result", FontId::proportional(12.0), theme::text_dim());
+        let hint = if sidechain { "Play the song to see the sidechain and the ducked result" } else { "Play the song to see what comes in and goes out" };
+        painter.text(plot.center(), Align2::CENTER_CENTER, hint, FontId::proportional(12.0), theme::text_dim());
         return;
     };
     let id = ui.id().with(("duck_scope", device));
@@ -160,11 +161,9 @@ fn legend(ui: &mut Ui) {
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sources: &[(Uid, String)]) {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     let color = theme::solo();
-    panel(ui, WIDTH, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("SIDECHAIN").strong().size(12.0).color(theme::text()));
+    super::widgets::block(ui, WIDTH, |form| {
+        form.heading_with("Sidechain", |ui| {
             if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
                 sidechain_picker(ui, d, sources);
             }
@@ -172,21 +171,12 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             legend(ui);
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), true, true);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(300.0);
-                ui.label(RichText::new("Drag the dot for depth, the ring for the curve").size(10.5).color(theme::text_dim()));
-                let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
-                duck_graph(ui, track, device, color, live, 92.0);
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (i, label) in [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold")] {
-                    knob(ui, track, device, i, label, color, session);
-                }
-            });
-        });
+        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), true, true));
+        let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.transport.playing);
+        form.area(|ui| duck_graph(ui, track, device, color, live, 92.0));
+        let knobs = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold")];
+        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+        form.paragraph(RichText::new("Drag the dot for depth, the ring for the curve").size(10.5).color(theme::text_dim()));
     });
 }
 

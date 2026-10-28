@@ -5,16 +5,17 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::synth_editor::{choice, knob, row_panel};
+use super::synth_editor::{choice, knob};
 use super::theme;
+use super::widgets::{Form, block, block_in_row};
 use crate::audio::drum::{envelopes, length, preview};
 use crate::model::{Track, Uid, drum};
 use crate::session::Session;
 
 const RATE: f32 = 24000.0;
-const GRAPH_W: f32 = 664.0;
+const GRAPH_W: f32 = CARD_W * 3.0 - 2.0;
 const GRAPH_H: f32 = 140.0;
-const CARD_W: f32 = 200.0;
+const CARD_W: f32 = 222.0;
 
 fn tone_color() -> Color32 {
     theme::accent()
@@ -103,72 +104,60 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid) {
     }
 }
 
-fn knobs(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, color: Color32, list: &[(usize, &str)]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        for (i, label) in list {
-            knob(ui, track, device, *i, label, color, session);
-        }
-    });
-}
-
-fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).strong().size(12.0).color(theme::text()));
+fn knobs(form: &mut Form<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32, list: &[(usize, &str)]) {
+    form.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, color, session));
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-    graph(ui, track, device);
+    block(ui, GRAPH_W, |form| form.area(|ui| graph(ui, track, device)));
     let row = |n: u32| egui::Id::new(("drum_row", device, n));
     ui.horizontal_top(|ui| {
         let color = tone_color();
-        row_panel(ui, CARD_W, row(0), |ui| {
-            ui.horizontal(|ui| {
-                title(ui, "TONE");
+        block_in_row(ui, CARD_W, row(0), |form| {
+            form.heading_with("Tone", |ui| {
                 choice(ui, track, device, drum::WAVE, &drum::WAVES, color);
             });
-            knobs(ui, track, device, session, color, &[(drum::TONE_LEVEL, "Level"), (drum::PITCH, "Pitch"), (drum::TONE_DECAY, "Decay"), (drum::OVERTONE, "Overtone"), (drum::OVERTONE_LEVEL, "Ring"), (drum::SWEEP, "Sweep"), (drum::SWEEP_TIME, "Sweep Time")]);
+            knobs(form, track, device, session, color, &[(drum::TONE_LEVEL, "Level"), (drum::PITCH, "Pitch"), (drum::TONE_DECAY, "Decay"), (drum::OVERTONE, "Overtone"), (drum::OVERTONE_LEVEL, "Ring"), (drum::SWEEP, "Sweep"), (drum::SWEEP_TIME, "Sweep Time")]);
         });
         let color = noise_color();
-        row_panel(ui, CARD_W, row(0), |ui| {
-            title(ui, "NOISE");
-            choice(ui, track, device, drum::NOISE_FILTER, &drum::FILTERS, color);
-            knobs(ui, track, device, session, color, &[(drum::NOISE_LEVEL, "Level"), (drum::NOISE_CUTOFF, "Cutoff"), (drum::NOISE_DECAY, "Decay"), (drum::NOISE_RESO, "Reso"), (drum::BURSTS, "Bursts"), (drum::BURST_GAP, "Gap")]);
+        block_in_row(ui, CARD_W, row(0), |form| {
+            form.heading("Noise");
+            form.line(|ui| {
+                choice(ui, track, device, drum::NOISE_FILTER, &drum::FILTERS, color);
+            });
+            knobs(form, track, device, session, color, &[(drum::NOISE_LEVEL, "Level"), (drum::NOISE_CUTOFF, "Cutoff"), (drum::NOISE_DECAY, "Decay"), (drum::NOISE_RESO, "Reso"), (drum::BURSTS, "Bursts"), (drum::BURST_GAP, "Gap")]);
         });
         let color = metal_color();
-        row_panel(ui, CARD_W, row(0), |ui| {
-            title(ui, "METAL");
-            knobs(ui, track, device, session, color, &[(drum::METAL_LEVEL, "Level"), (drum::METAL_PITCH, "Pitch"), (drum::METAL_DECAY, "Decay"), (drum::METAL_TONE, "Tone")]);
-            ui.label(RichText::new("Six square waves, as an 808's cymbal and hats").size(10.0).color(theme::text_dim()));
+        block_in_row(ui, CARD_W, row(0), |form| {
+            form.heading("Metal");
+            knobs(form, track, device, session, color, &[(drum::METAL_LEVEL, "Level"), (drum::METAL_PITCH, "Pitch"), (drum::METAL_DECAY, "Decay"), (drum::METAL_TONE, "Tone")]);
+            form.paragraph(RichText::new("Six square waves, as an 808's cymbal and hats").size(10.5).color(theme::text_dim()));
         });
     });
     ui.horizontal_top(|ui| {
         let color = theme::solo();
-        row_panel(ui, CARD_W, row(1), |ui| {
-            title(ui, "CLICK");
-            knobs(ui, track, device, session, color, &[(drum::CLICK_LEVEL, "Level"), (drum::CLICK_TONE, "Tone")]);
+        block_in_row(ui, CARD_W, row(1), |form| {
+            form.heading("Click");
+            knobs(form, track, device, session, color, &[(drum::CLICK_LEVEL, "Level"), (drum::CLICK_TONE, "Tone")]);
         });
         let color = theme::text_dim();
-        row_panel(ui, CARD_W, row(1), |ui| {
-            title(ui, "PLAY");
-            knobs(ui, track, device, session, color, &[(drum::TUNE, "Tune"), (drum::KEY_TRACK, "Key Track"), (drum::LENGTH, "Length"), (drum::VELOCITY, "Velocity")]);
-            ui.label(RichText::new("C3 plays the drum as it is; Key Track moves it with the note").size(10.0).color(theme::text_dim()));
+        block_in_row(ui, CARD_W, row(1), |form| {
+            form.heading("Play");
+            knobs(form, track, device, session, color, &[(drum::TUNE, "Tune"), (drum::KEY_TRACK, "Key Track"), (drum::LENGTH, "Length"), (drum::VELOCITY, "Velocity")]);
+            form.paragraph(RichText::new("C3 plays the drum as it is; Key Track moves it with the note").size(10.5).color(theme::text_dim()));
         });
-        row_panel(ui, CARD_W, row(1), |ui| {
-            title(ui, "OUTPUT");
-            knobs(ui, track, device, session, color, &[(drum::DRIVE, "Drive"), (drum::OUTPUT, "Output")]);
-            for (index, label, tip) in [
-                (drum::CHOKE, "Choke", "Each hit cuts off the one before"),
-                (drum::GATE, "Gate", "A hit ends Release after its note: short notes play a closed hat, long ones an open one"),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.add_sized(vec2(44.0, 18.0), egui::Label::new(RichText::new(label).size(10.5).color(theme::text_dim()))).on_hover_text(tip);
+        block_in_row(ui, CARD_W, row(1), |form| {
+            form.heading("Output");
+            knobs(form, track, device, session, color, &[(drum::DRIVE, "Drive"), (drum::OUTPUT, "Output")]);
+            for (index, label) in [(drum::CHOKE, "Choke"), (drum::GATE, "Gate")] {
+                form.row(label, |ui| {
                     choice(ui, track, device, index, &["Off", "On"], theme::accent());
                 });
             }
+            form.paragraph(RichText::new("Choke cuts off the hit before; with Gate a hit ends Release after its note").size(10.5).color(theme::text_dim()));
             let gated = super::synth_editor::value(track, device, drum::GATE, session.transport.playhead) >= 0.5;
             if gated {
-                knobs(ui, track, device, session, color, &[(drum::RELEASE, "Release")]);
+                knobs(form, track, device, session, color, &[(drum::RELEASE, "Release")]);
             }
         });
     });

@@ -3,7 +3,8 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
-use super::synth_editor::{choice, knob, panel, value};
+use super::synth_editor::{choice, knob, value};
+use super::widgets::block;
 use super::{theme, widgets};
 use crate::model::pattern::{Play, note_name};
 use crate::model::{Pattern, Track, Uid, acid};
@@ -143,26 +144,20 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, mut 
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     let color = theme::accent();
-    panel(ui, WIDTH, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("SOUND").strong().size(12.0).color(theme::text()));
+    block(ui, WIDTH, |form| {
+        form.heading_with("Sound", |ui| {
             choice(ui, track, device, acid::WAVE, &acid::WAVES, color);
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            for (i, label) in [(acid::TUNE, "Tune"), (acid::CUTOFF, "Cutoff"), (acid::RESONANCE, "Reso"), (acid::ENV_MOD, "Env Mod"), (acid::DECAY, "Decay"), (acid::ACCENT, "Accent"), (acid::SLIDE, "Slide"), (acid::DRIVE, "Drive"), (acid::VOLUME, "Volume")] {
-                knob(ui, track, device, i, label, color, session);
-            }
-        });
+        let knobs = [(acid::TUNE, "Tune"), (acid::CUTOFF, "Cutoff"), (acid::RESONANCE, "Reso"), (acid::ENV_MOD, "Env Mod"), (acid::DECAY, "Decay"), (acid::ACCENT, "Accent"), (acid::SLIDE, "Slide"), (acid::DRIVE, "Drive"), (acid::VOLUME, "Volume")];
+        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
     });
     let Some(mut p) = pattern(track, device) else { return };
     let seq = theme::clip_loop();
-    panel(ui, WIDTH, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("SEQUENCER").strong().size(12.0).color(theme::text()));
+    block(ui, WIDTH, |form| {
+        form.heading_with("Sequencer", |ui| {
             choice(ui, track, device, acid::SEQUENCER, &acid::SEQUENCERS, seq);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new(match value(track, device, acid::SEQUENCER, session.transport.playhead).round() as usize {
                     acid::OFF => "notes play it",
@@ -173,44 +168,34 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                 .color(theme::text_dim()),
             );
         });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            for (i, label) in [(acid::RATE, "Rate"), (acid::FEEL, "Feel"), (acid::GATE, "Gate")] {
-                knob(ui, track, device, i, label, seq, session);
+        let knobs = [(acid::RATE, "Rate"), (acid::FEEL, "Feel"), (acid::GATE, "Gate")];
+        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, seq, session));
+        form.row(&format!("{} steps", p.length), |ui| {
+            if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
+                p.set_length(p.length - 1);
             }
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} steps", p.length)).size(10.5).color(theme::text_dim()));
-                    if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
-                        p.set_length(p.length - 1);
-                    }
-                    if widgets::segment(ui, false, "+").on_hover_text("One step more").clicked() {
-                        p.set_length(p.length + 1);
-                    }
-                    for (label, tip, steps) in [("◀", "Move every step one earlier", -1), ("▶", "Move every step one later", 1)] {
-                        if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
-                            p.shift(steps);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    for (label, tip, semitones) in [("Oct −", "Every note an octave down", -12), ("Oct +", "Every note an octave up", 12)] {
-                        if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
-                            p.transpose(semitones);
-                        }
-                    }
-                    if widgets::segment(ui, false, "Random").on_hover_text("A new line in a minor scale").clicked() {
-                        p.randomize(crate::model::pattern::fresh_seed());
-                    }
-                    if widgets::segment(ui, false, "Clear").on_hover_text("Every step a rest").clicked() {
-                        p.clear();
-                    }
-                });
-            });
+            if widgets::segment(ui, false, "+").on_hover_text("One step more").clicked() {
+                p.set_length(p.length + 1);
+            }
+            for (label, tip, steps) in [("◀", "Move every step one earlier", -1), ("▶", "Move every step one later", 1)] {
+                if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
+                    p.shift(steps);
+                }
+            }
+            for (label, tip, semitones) in [("Oct −", "Every note an octave down", -12), ("Oct +", "Every note an octave up", 12)] {
+                if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
+                    p.transpose(semitones);
+                }
+            }
+            if widgets::segment(ui, false, "Random").on_hover_text("A new line in a minor scale").clicked() {
+                p.randomize(crate::model::pattern::fresh_seed());
+            }
+            if widgets::segment(ui, false, "Clear").on_hover_text("Every step a rest").clicked() {
+                p.clear();
+            }
         });
         set_pattern(track, device, session, p);
-        grid(ui, track, device, session, p);
-        ui.label(RichText::new("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.").size(10.0).color(theme::text_dim()));
+        form.area(|ui| grid(ui, track, device, session, p));
+        form.paragraph(RichText::new("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.").size(10.5).color(theme::text_dim()));
     });
 }

@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Shape, 
 use super::automation::{Lane, PAD};
 use super::axis::TimeAxis;
 use super::duck_editor::scope;
-use super::synth_editor::{knob, panel};
+use super::synth_editor::knob;
 use super::{theme, widgets};
 use crate::model::{Bars, Param, Track, Uid, mod_length_label, mod_lengths, time};
 use crate::session::{Session, Snap};
@@ -19,12 +19,10 @@ const GUTTER: f32 = 74.0;
 const LONGEST_BARS: u32 = 4;
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, bars: &Bars, beats_per_bar: u32) {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     let color = theme::accent();
-    panel(ui, WIDTH, |ui| {
-        let Some(length) = track.devices.iter().find(|d| d.id == device).and_then(|d| d.cycle.as_ref()).map(|c| c.length) else { return };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("CYCLE").strong().size(12.0).color(theme::text()));
+    let Some(length) = track.devices.iter().find(|d| d.id == device).and_then(|d| d.cycle.as_ref()).map(|c| c.length) else { return };
+    widgets::block(ui, WIDTH, |form| {
+        form.heading_with("Cycle", |ui| {
             let response = widgets::segment(ui, false, RichText::new(mod_length_label(length, beats_per_bar)).size(10.5)).on_hover_text("How long a cycle is; it repeats from the song's start");
             egui::Popup::menu(&response).id(response.id.with("lengths")).show(|ui| {
                 let values: Vec<_> = mod_lengths(beats_per_bar).into_iter().filter(|v| v.beats <= (LONGEST_BARS * beats_per_bar) as f64).collect();
@@ -36,33 +34,27 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                     session.action_label = Some("Time Length".into());
                 }
             });
-            ui.add_space(8.0);
-            widgets::segments(ui, |ui| {
-                for name in time::PRESETS {
-                    if widgets::segment(ui, false, RichText::new(name).size(10.5)).on_hover_text(preset_hint(name)).clicked()
-                        && let Some(cycle) = cycle_of(track, device)
-                    {
-                        cycle.points = time::preset(name, cycle.length);
-                        session.action_label = Some(format!("Time {name}"));
-                    }
+        });
+        form.line(|ui| {
+            for name in time::PRESETS {
+                if widgets::segment(ui, false, RichText::new(name).size(10.5)).on_hover_text(preset_hint(name)).clicked()
+                    && let Some(cycle) = cycle_of(track, device)
+                {
+                    cycle.points = time::preset(name, cycle.length);
+                    session.action_label = Some(format!("Time {name}"));
                 }
-            });
+            }
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), false, false);
-        map(ui, track, device, session, bars);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (i, label) in [(time::SMOOTH, "Smooth"), (time::MIX, "Mix")] {
-                knob(ui, track, device, i, label, color, session);
-            }
-            ui.add_space(10.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(WIDTH - 170.0);
-                let text = "Across: the cycle. Up and down: the moment of the input played then. Rising with the line plays it as it comes, flat holds it, going down plays it backwards. Smooth fades over jumps.";
-                ui.add(egui::Label::new(RichText::new(text).size(10.5).color(theme::text_dim())).wrap());
-            });
-        });
+        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.transport.playing, vec2(WIDTH, SCOPE_H), false, false));
+        form.area(|ui| map(ui, track, device, session, bars));
+        let knobs = [(time::SMOOTH, "Smooth"), (time::MIX, "Mix")];
+        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+        form.paragraph(
+            RichText::new("Across: the cycle. Up and down: the moment of the input played then. Rising with the line plays it as it comes, flat holds it, going down plays it backwards. Smooth fades over jumps.")
+                .size(10.5)
+                .color(theme::text_dim()),
+        );
     });
 }
 

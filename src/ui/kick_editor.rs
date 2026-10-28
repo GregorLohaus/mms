@@ -4,8 +4,9 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, RichText, Se
 
 use std::path::PathBuf;
 
-use super::synth_editor::{choice, knob, panel, toggle, value};
+use super::synth_editor::{choice, knob, toggle, value};
 use super::theme;
+use super::widgets::{self, block};
 use crate::audio::kick::{amp_at, preview, sweep_at};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
@@ -16,6 +17,8 @@ const T_MAX: f32 = 3.6;
 const RATE: f32 = 48000.0;
 const GRAPH_W: f32 = 640.0;
 const GRAPH_H: f32 = 210.0;
+/// The click and effects blocks beside the graph.
+const SIDE_W: f32 = 290.0;
 const SWEEP_MAX: f32 = 48.0;
 const HIT: f32 = 9.0;
 
@@ -285,57 +288,52 @@ pub fn load_click(track: &mut Track, device: Uid, path: PathBuf) {
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
-    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     let click = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
     let samples = vec![click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p))];
     ui.horizontal_top(|ui| {
-        panel(ui, GRAPH_W, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("SUB").strong().size(12.0).color(theme::text()));
+        block(ui, GRAPH_W, |form| {
+            form.heading_with("Sub", |ui| {
                 ui.label(RichText::new("amp envelope and pitch sweep").size(10.5).color(theme::text_dim()));
             });
-            graph(ui, track, device, session, &samples);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (i, label) in [(kick::SUB_LEVEL, "Level"), (kick::PITCH, "Pitch"), (kick::SHAPE, "Shape"), (kick::ATTACK, "Attack"), (kick::HOLD, "Hold"), (kick::DECAY, "Decay"), (kick::CURVE, "Curve")] {
-                    knob(ui, track, device, i, label, theme::accent(), session);
-                }
-                for (i, label) in [(kick::SWEEP, "Sweep"), (kick::SWEEP_TIME, "Time"), (kick::SWEEP_CURVE, "Bend")] {
-                    knob(ui, track, device, i, label, theme::clip_loop(), session);
-                }
-            });
-            ui.horizontal(|ui| {
+            form.area(|ui| graph(ui, track, device, session, &samples));
+            let knobs = [
+                (kick::SUB_LEVEL, "Level", theme::accent()),
+                (kick::PITCH, "Pitch", theme::accent()),
+                (kick::SHAPE, "Shape", theme::accent()),
+                (kick::ATTACK, "Attack", theme::accent()),
+                (kick::HOLD, "Hold", theme::accent()),
+                (kick::DECAY, "Decay", theme::accent()),
+                (kick::CURVE, "Curve", theme::accent()),
+                (kick::SWEEP, "Sweep", theme::clip_loop()),
+                (kick::SWEEP_TIME, "Time", theme::clip_loop()),
+                (kick::SWEEP_CURVE, "Bend", theme::clip_loop()),
+            ];
+            form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, knobs[k].2, session));
+            form.row("Key track", |ui| {
                 toggle(ui, track, device, kick::KEY_TRACK, "K", theme::accent());
-                ui.label(RichText::new("Follow notes (key track from C1)").size(10.5).color(theme::text_dim()));
+                ui.label(RichText::new("Follow notes, from C1").size(10.5).color(theme::text_dim()));
             });
         });
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            let response = panel(ui, 290.0, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("CLICK").strong().size(12.0).color(theme::text()));
-                    ui.add_space(ui.available_width() - 244.0);
-                    click_choice(ui, track, device, click.is_some(), session);
-                });
-                click_preview(ui, track, device, &samples);
+            let response = block(ui, SIDE_W, |form| {
+                form.heading("Click");
+                form.line(|ui| click_choice(ui, track, device, click.is_some(), session));
+                form.area(|ui| click_preview(ui, track, device, &samples));
                 if value(track, device, kick::CLICK_TYPE, session.transport.playhead).round() as usize == kick::SAMPLE_CLICK {
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Load…").clicked()
+                    form.line(|ui| {
+                        if widgets::segment(ui, false, "Load…").clicked()
                             && let Some(path) = pick_sample()
                         {
                             load_click(track, device, path);
                             session.action_label = Some("Load Click Sample".into());
                         }
                         let name = click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("Drop a sample here".to_string(), |n| n.to_string_lossy().into_owned());
+                        ui.add_space(8.0);
                         ui.add(egui::Label::new(RichText::new(name).size(11.0).color(theme::text_dim())).truncate());
                     });
                 }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (i, label) in [(kick::CLICK_LEVEL, "Level"), (kick::CLICK_DECAY, "Decay"), (kick::CLICK_TONE, "Tone")] {
-                        knob(ui, track, device, i, label, theme::arm(), session);
-                    }
-                });
+                let knobs = [(kick::CLICK_LEVEL, "Level"), (kick::CLICK_DECAY, "Decay"), (kick::CLICK_TONE, "Tone")];
+                form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, theme::arm(), session));
             });
             if response.dnd_hover_payload::<FileDrag>().is_some() {
                 ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, theme::arm()), egui::StrokeKind::Inside);
@@ -344,24 +342,18 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                 load_click(track, device, file.0.clone());
                 session.action_label = Some("Load Click Sample".into());
             }
-            panel(ui, 290.0, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("EFFECTS").strong().size(12.0).color(theme::text()));
-                    ui.add_space(ui.available_width() - 130.0);
+            block(ui, SIDE_W, |form| {
+                form.heading_with("Effects", |ui| {
                     choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, theme::violet());
                 });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (i, label) in [(kick::DRIVE, "Drive"), (kick::CRUSH, "Crush"), (kick::TONE, "Tone")] {
-                        knob(ui, track, device, i, label, theme::violet(), session);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (i, label) in [(kick::VELOCITY, "Velocity"), (kick::OUTPUT, "Output")] {
-                        knob(ui, track, device, i, label, theme::text_dim(), session);
-                    }
-                });
+                let knobs = [
+                    (kick::DRIVE, "Drive", theme::violet()),
+                    (kick::CRUSH, "Crush", theme::violet()),
+                    (kick::TONE, "Tone", theme::violet()),
+                    (kick::VELOCITY, "Velocity", theme::text_dim()),
+                    (kick::OUTPUT, "Output", theme::text_dim()),
+                ];
+                form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, knobs[k].2, session));
             });
         });
     });

@@ -430,6 +430,117 @@ pub fn form(ui: &mut Ui, add: impl FnOnce(&mut Form<'_>)) {
     });
 }
 
+/// The room a knob takes in a table: its dial and its name under it.
+pub const KNOB_CELL: egui::Vec2 = vec2(64.0, 72.0);
+
+/// A block of a table `width` wide: a form whose rows `add` puts one under another, with a line
+/// round it. Blocks side by side or above one another (with an item spacing of -1) share their
+/// lines, as a form's rows do.
+pub fn block(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Form<'_>)) -> Response {
+    block_at_least(ui, width, 0.0, add).0
+}
+
+/// A `block` as tall as the tallest sharing its `row`, so a row of them lines up. egui lays out
+/// in one pass, so each records its own height and the row takes last pass's tallest.
+pub fn block_in_row(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce(&mut Form<'_>)) -> Response {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (mut seen, mut tallest, mut settled) = ui.data(|d| d.get_temp::<(u64, f32, f32)>(row)).unwrap_or((pass, 0.0, 0.0));
+    if seen != pass {
+        if (settled - tallest).abs() > 0.5 {
+            ui.ctx().request_repaint();
+        }
+        (seen, settled, tallest) = (pass, tallest, 0.0);
+    }
+    let (response, natural) = block_at_least(ui, width, settled, add);
+    tallest = tallest.max(natural);
+    ui.data_mut(|d| d.insert_temp(row, (seen, tallest, settled)));
+    response
+}
+
+/// A block at least `height` tall, and how tall its rows are.
+fn block_at_least(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Form<'_>)) -> (Response, f32) {
+    let label_w = (width * 0.42).clamp(64.0, LABEL_W);
+    let inner = ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(width);
+        // From the top: egui measures a minimum height from where the next widget would go.
+        ui.set_min_height(height);
+        ui.spacing_mut().item_spacing.y = -1.0;
+        ui.scope(|ui| add(&mut Form { ui, label_w })).response.rect.height()
+    });
+    ui.painter().rect_stroke(inner.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    (inner.response, inner.inner)
+}
+
+/// A table's heading row across `ui`: its title in small capitals, then whatever `add` puts after
+/// it (a choice's cells, a note), at the row's height.
+pub fn heading_row(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width();
+    let row = ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = -1.0;
+        ui.set_min_size(vec2(width, theme::ROW_H));
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, theme::text_dim());
+        let (cell, _) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, theme::ROW_H), Sense::hover());
+        ui.painter().galley(pos2(cell.left() + 8.0, cell.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+        add(ui);
+    });
+    ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+}
+
+/// `count` cells across `ui`, as many to a row as `KNOB_CELL`s fit and stretched to fill it, rows
+/// of them under one another: each cell `add`s its knob (or other control) centred in it.
+pub fn cell_grid(ui: &mut Ui, count: usize, add: impl FnMut(&mut Ui, usize)) {
+    cells_across(ui, count, true, add);
+}
+
+/// `count` cells a `KNOB_CELL` wide from the start of a row across `ui`, the rest of it blank.
+pub fn cell_strip(ui: &mut Ui, count: usize, add: impl FnMut(&mut Ui, usize)) {
+    cells_across(ui, count, false, add);
+}
+
+fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&mut Ui, usize)) {
+    if count == 0 {
+        return;
+    }
+    let width = ui.available_width();
+    let fit = (((width + 1.0) / KNOB_CELL.x).floor().max(1.0) as usize).min(count);
+    // A full row is stretched to fill the width; a short one only so far, the rest left blank.
+    let (cols, cell_w) = match stretch {
+        true if count >= fit => (fit, width / fit as f32),
+        true => (fit, (width / fit as f32).min(KNOB_CELL.x * 1.75)),
+        false => (((width + 1.0) / (KNOB_CELL.x - 1.0)).floor().max(1.0) as usize, KNOB_CELL.x - 1.0),
+    };
+    let fills = stretch && count >= fit;
+    let line = Stroke::new(1.0_f32, theme::separator());
+    for start in (0..count).step_by(cols) {
+        let (row, _) = ui.allocate_exact_size(vec2(width, KNOB_CELL.y), Sense::hover());
+        ui.painter().rect_stroke(row, 0.0, line, egui::StrokeKind::Inside);
+        for c in 0..cols {
+            // Past the last, the row's room is left blank.
+            if start + c >= count {
+                break;
+            }
+            // Neighbouring cells overlap by their line, so they share it.
+            let x0 = (row.left() + c as f32 * cell_w).round();
+            let x1 = if c + 1 == cols && fills { row.right() } else { (row.left() + (c + 1) as f32 * cell_w).round() + 1.0 };
+            let cell = Rect::from_x_y_ranges(x0..=x1, row.y_range());
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink2(vec2(1.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Center)));
+            add(&mut child, start + c);
+            ui.painter().rect_stroke(cell, 0.0, line, egui::StrokeKind::Inside);
+        }
+    }
+}
+
+/// A row of text across `ui` that wraps onto as many lines as it needs, outlined like a row.
+pub fn note_row(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
+    let width = ui.available_width();
+    let block = egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 5)).show(ui, |ui| {
+        ui.set_width(width - 18.0);
+        ui.add(egui::Label::new(text).wrap());
+    });
+    ui.painter().rect_stroke(block.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+}
+
 pub struct Form<'a> {
     ui: &'a mut Ui,
     label_w: f32,
@@ -465,6 +576,33 @@ impl Form<'_> {
         row.inner
     }
 
+    /// A heading with controls after it in the same row (a choice's cells), at the row's height.
+    pub fn heading_with(&mut self, text: &str, add: impl FnOnce(&mut Ui)) {
+        heading_row(self.ui, text, add);
+    }
+
+    /// `count` knobs (or other controls) in cells: see `cell_grid`.
+    pub fn grid(&mut self, count: usize, add: impl FnMut(&mut Ui, usize)) {
+        cell_grid(self.ui, count, add);
+    }
+
+    /// A cell across the whole form as tall as what `add` puts in it (a graph, a grid of steps),
+    /// outlined like a row.
+    pub fn area<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let width = self.ui.available_width();
+        let inner = self.ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(width);
+            add(ui)
+        });
+        self.ui.painter().rect_stroke(inner.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+        inner.inner
+    }
+
+    /// The form's own `Ui`, for what has no row of its own.
+    pub fn ui(&mut self) -> &mut Ui {
+        self.ui
+    }
+
     /// A heading over the rows that follow: a row of dim small capitals across the whole form.
     pub fn heading(&mut self, text: &str) {
         let width = self.ui.available_width();
@@ -476,12 +614,7 @@ impl Form<'_> {
 
     /// A row of text across the whole form that wraps onto as many lines as it needs.
     pub fn paragraph(&mut self, text: impl Into<egui::WidgetText>) {
-        let width = self.ui.available_width();
-        let block = egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 5)).show(self.ui, |ui| {
-            ui.set_width(width - 18.0);
-            ui.add(egui::Label::new(text).wrap());
-        });
-        self.ui.painter().rect_stroke(block.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+        note_row(self.ui, text);
     }
 
     /// A line of buttons sharing its width equally. Says which was clicked; the first is marked

@@ -13,6 +13,8 @@ mod time;
 pub use snapshot::Snapshot;
 pub mod stretch;
 #[cfg(test)]
+mod audition;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};

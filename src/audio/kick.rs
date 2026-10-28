@@ -339,6 +339,39 @@ mod tests {
     }
 
     #[test]
+    fn the_presets_punch_in_their_first_moments() {
+        use rustfft::FftPlanner;
+        use rustfft::num_complex::Complex;
+        let rate = 48000.0;
+        // The share of the power in the first 100 ms between 60 and 250 Hz, where a kick's punch
+        // is: below it most speakers play little, so a kick all sub has no weight on them.
+        let punch = |params: &[f32]| {
+            let out = preview(params, &[], 0.1, rate);
+            let n = out.len().next_power_of_two();
+            let mut spectrum: Vec<Complex<f32>> = (0..n).map(|i| Complex::new(out.get(i).copied().unwrap_or(0.0), 0.0)).collect();
+            FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
+            let (mut band, mut total) = (0.0, 0.0);
+            for (k, c) in spectrum[1..n / 2].iter().enumerate() {
+                let hz = (k + 1) as f32 * rate / n as f32;
+                total += c.norm_sqr();
+                if (60.0..250.0).contains(&hz) {
+                    band += c.norm_sqr();
+                }
+            }
+            band / total
+        };
+        for preset in crate::presets::built_in("Kick Synth") {
+            let mut device = crate::model::Device::create("Kick Synth", crate::model::Uid(1)).unwrap();
+            preset.apply(&mut device);
+            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let share = punch(&params);
+            assert!(share > 0.3, "{} has {:.0}% of its first moments in the punch", preset.name, share * 100.0);
+            let peak = preview(&params, &[], 1.0, rate).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(peak > 0.7 && peak <= 1.0, "{} peaks at {peak}", preset.name);
+        }
+    }
+
+    #[test]
     fn a_loaded_sample_becomes_the_click() {
         let rate = 48000.0;
         let blip: Vec<f32> = (0..480).map(|i| if i < 240 { 0.8 } else { -0.8 }).collect();

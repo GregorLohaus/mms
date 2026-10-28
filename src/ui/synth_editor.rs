@@ -273,6 +273,9 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
             form.heading("Output");
             let knobs = [(poly::VOLUME, "Volume"), (poly::VELOCITY, "Velocity"), (poly::GLIDE, "Glide")];
             form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, out, session));
+            form.heading("Chorus");
+            let knobs = [(poly::CHORUS, "Amount"), (poly::CHORUS_RATE, "Rate")];
+            form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, out, session));
             // How much each note's pressure and timbre (CC 74) move it, from an MPE controller or
             // the curves drawn over the notes in the note editor.
             for (source, knobs) in [

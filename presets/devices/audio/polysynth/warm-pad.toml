@@ -3,7 +3,7 @@ device = "Polysynth"
 
 # Two detuned saw stacks and a sub, opening slowly under a soft filter.
 [params]
-Volume = -2.0
+Volume = 2.0
 Cutoff = 1400.0
 Resonance = 10.0
 Attack = 600.0
@@ -34,3 +34,5 @@ Velocity = 40.0
 "Osc3 Wave" = "Sine"
 "Osc3 Octave" = -1.0
 "Osc3 Level" = 30.0
+Chorus = 50.0
+"Chorus Rate" = 0.35

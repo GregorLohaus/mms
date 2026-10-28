@@ -507,6 +507,9 @@ pub mod drum {
     pub const RELEASE: usize = 27;
     pub const VELOCITY: usize = 28;
     pub const OUTPUT: usize = 29;
+    /// How far apart the noise and the metal are on the two sides; the tone and click stay in the
+    /// middle.
+    pub const WIDTH: usize = 30;
     pub const WAVES: [&str; 2] = ["Sine", "Triangle"];
     pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
     /// The note that plays the drum at its own pitch.
@@ -631,7 +634,10 @@ pub mod poly {
     pub const TIMBRE_CUTOFF: usize = 18;
     pub const TIMBRE_POSITION: usize = 19;
     pub const TIMBRE_WARP: usize = 20;
-    pub const OSC_BASE: usize = 21;
+    /// The chorus over the voices: how much, and how fast it sweeps.
+    pub const CHORUS: usize = 21;
+    pub const CHORUS_RATE: usize = 22;
+    pub const OSC_BASE: usize = 23;
     pub const OSC_COUNT: usize = 3;
     pub const ON: usize = 0;
     pub const MODE: usize = 1;
@@ -963,6 +969,7 @@ fn drum_params() -> Vec<Param> {
         Param::with_curve("Release", 5.0, 1000.0, 40.0, "ms", Curve::Square),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+        Param::new("Width", 0.0, 100.0, 30.0, "%"),
     ]
 }
 
@@ -1069,6 +1076,8 @@ fn polysynth_params() -> Vec<Param> {
         Param::new("Timbre → Cutoff", -100.0, 100.0, 100.0, "%"),
         Param::new("Timbre → Position", -100.0, 100.0, 0.0, "%"),
         Param::new("Timbre → Warp", -100.0, 100.0, 0.0, "%"),
+        Param::new("Chorus", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Chorus Rate", 0.1, 5.0, 0.6, "Hz", Curve::Log),
     ];
     let defaults = [(true, 0, 2, 0.0, 80.0), (false, 0, 3, 0.0, 60.0), (false, 1, 0, -1.0, 50.0)];
     for (i, (on, mode, wave, octave, level)) in defaults.into_iter().enumerate() {
@@ -1110,6 +1119,7 @@ mod tests {
         assert_eq!(d.params[poly::osc(2, poly::TABLE)].format(poly::SAMPLE_TABLE as f32 / 6.0), "Sample");
         assert_eq!(d.params[poly::CUTOFF].name, "Cutoff");
         assert_eq!(d.params[poly::RELEASE].name, "Release");
+        assert_eq!((d.params[poly::CHORUS].name.as_str(), d.params[poly::CHORUS_RATE].name.as_str()), ("Chorus", "Chorus Rate"));
         assert_eq!(d.params[poly::osc(1, poly::LOOP)].name, "Osc2 Loop");
         assert_eq!(d.params[poly::osc(2, poly::OCTAVE)].format(d.params[poly::osc(2, poly::OCTAVE)].value), "-1");
         assert_eq!(d.samples.len(), poly::OSC_COUNT);

@@ -3,7 +3,7 @@ device = "Polysynth"
 
 # Ten saws spread wide, an octave stacked on top: for big chords.
 [params]
-Volume = -3.0
+Volume = 0.0
 Cutoff = 6000.0
 Resonance = 10.0
 Attack = 10.0
@@ -24,3 +24,5 @@ Velocity = 40.0
 "Osc2 Level" = 35.0
 "Osc2 Unison" = 5.0
 "Osc2 Detune" = 25.0
+Chorus = 20.0
+"Chorus Rate" = 0.4

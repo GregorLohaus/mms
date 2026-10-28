@@ -3,7 +3,7 @@ device = "Polysynth"
 
 # A bright saw over a square, gliding between held notes.
 [params]
-Volume = -1.0
+Volume = 1.0
 Cutoff = 3500.0
 Resonance = 25.0
 Attack = 5.0
@@ -26,3 +26,5 @@ Glide = 60.0
 "Osc2 Wave" = "Square"
 "Osc2 Fine" = -6.0
 "Osc2 Level" = 40.0
+Chorus = 25.0
+"Chorus Rate" = 0.6

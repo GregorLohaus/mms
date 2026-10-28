@@ -24,3 +24,4 @@ Choke = "Off"
 Gate = "Off"
 Velocity = 70.0
 Output = -3.0
+Width = 75.0

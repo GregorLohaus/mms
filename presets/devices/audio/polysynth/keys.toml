@@ -1,9 +1,10 @@
 name = "Keys"
 device = "Polysynth"
 
-# Triangle and a sine an octave up, fading like an electric piano; velocity matters.
+# Triangle, a sine an octave up and a touch of saw, fading like an electric piano, chorused;
+# velocity matters.
 [params]
-Volume = 1.0
+Volume = 4.0
 Cutoff = 3000.0
 Resonance = 5.0
 Attack = 2.0
@@ -19,8 +20,15 @@ Filter = "Low-pass"
 Velocity = 85.0
 "Osc1 On" = "On"
 "Osc1 Wave" = "Triangle"
-"Osc1 Level" = 80.0
+"Osc1 Level" = 60.0
 "Osc2 On" = "On"
 "Osc2 Wave" = "Sine"
 "Osc2 Octave" = 1.0
-"Osc2 Level" = 30.0
+"Osc2 Level" = 32.0
+Chorus = 55.0
+"Chorus Rate" = 0.5
+"Osc3 On" = "On"
+"Osc3 Mode" = "Classic"
+"Osc3 Wave" = "Saw"
+"Osc3 Octave" = 0.0
+"Osc3 Level" = 20.0

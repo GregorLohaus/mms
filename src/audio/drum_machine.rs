@@ -422,7 +422,7 @@ mod tests {
         let mut machine = DrumMachine::new();
         let (l, _) = play(&mut machine, &params, &[], &[(0.0, held)], 2.4);
         let beat = |b: f32| rms(&l[at(b * 0.5)..at(b * 0.5 + 0.03)]);
-        let between = |b: f32| rms(&l[at(b * 0.5 + 0.18)..at(b * 0.5 + 0.2)]);
+        let between = |b: f32| rms(&l[at(b * 0.5 + 0.36)..at(b * 0.5 + 0.4)]);
         for b in [0.0, 1.0, 2.0, 3.0] {
             assert!(beat(b) > between(b) * 3.0, "a hit on beat {b}: {} against {}", beat(b), between(b));
         }

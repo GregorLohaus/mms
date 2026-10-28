@@ -3,7 +3,7 @@ device = "Polysynth"
 
 # Detuned saws with a filter that swells in a moment, then settles.
 [params]
-Volume = -1.0
+Volume = 0.0
 Cutoff = 900.0
 Resonance = 15.0
 Attack = 10.0
@@ -27,3 +27,5 @@ Velocity = 70.0
 "Osc2 Wave" = "Saw"
 "Osc2 Fine" = 8.0
 "Osc2 Level" = 60.0
+Chorus = 30.0
+"Chorus Rate" = 0.5

@@ -3,7 +3,7 @@ device = "Polysynth"
 
 # A clean sine with a touch of square for the harmonics small speakers need.
 [params]
-Volume = -2.0
+Volume = 2.0
 Cutoff = 600.0
 Resonance = 0.0
 Attack = 2.0

@@ -3,7 +3,7 @@ device = "Polysynth"
 
 # One saw through a resonant filter that snaps shut; louder notes bite harder, and it slides.
 [params]
-Volume = -4.0
+Volume = 0.0
 Cutoff = 400.0
 Resonance = 75.0
 Attack = 1.0

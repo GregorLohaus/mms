@@ -148,7 +148,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         });
         block_in_row(ui, CARD_W, row(1), |form| {
             form.heading("Output");
-            knobs(form, track, device, session, color, &[(drum::DRIVE, "Drive"), (drum::OUTPUT, "Output")]);
+            knobs(form, track, device, session, color, &[(drum::DRIVE, "Drive"), (drum::WIDTH, "Width"), (drum::OUTPUT, "Output")]);
             for (index, label) in [(drum::CHOKE, "Choke"), (drum::GATE, "Gate")] {
                 form.row(label, |ui| {
                     choice(ui, track, device, index, &["Off", "On"], theme::accent());

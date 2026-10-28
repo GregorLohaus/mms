@@ -55,7 +55,7 @@ use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::pattern::{Play, note_name, parse_note};
 use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, Pattern, Step};
 
-const BUILT_IN: &[&str] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
+pub(crate) const BUILT_IN: &[&str] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Preset {

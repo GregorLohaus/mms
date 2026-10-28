@@ -20,4 +20,5 @@ Drive = 25.0
 Choke = "Off"
 Gate = "Off"
 Velocity = 70.0
-Output = 0.0
+Output = 1.0
+Width = 70.0

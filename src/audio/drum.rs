@@ -1,5 +1,6 @@
 //! The Drum Synth: one drum, from a tuned tone, filtered noise, the metal of six square waves and a
-//! click, each falling over its own decay.
+//! click, each falling over its own decay. The tone and the click sound in the middle; Width spreads
+//! the noise and the metal, each side its own.
 
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
@@ -18,6 +19,8 @@ const ATTACK: f32 = 0.0003;
 const CURVE: f32 = 0.45;
 /// The six square waves of the metal, as ratios of its pitch: the 808's.
 const METAL: [f32; 6] = [1.0, 1.4826, 1.8004, 2.5459, 2.6303, 3.8968];
+/// How far apart the two sides' metal is tuned at full width, as a fraction of its pitch.
+const METAL_SPREAD: f32 = 0.006;
 
 #[derive(Clone, Copy)]
 struct Settings {
@@ -45,6 +48,7 @@ struct Settings {
     click_level: f32,
     click_tone: f32,
     drive: f32,
+    width: f32,
     choke: bool,
     gate: bool,
     release: f32,
@@ -82,6 +86,7 @@ impl Settings {
             click_level: p(drum::CLICK_LEVEL, 35.0) / 100.0,
             click_tone: p(drum::CLICK_TONE, 6000.0),
             drive: p(drum::DRIVE, 20.0) / 100.0,
+            width: p(drum::WIDTH, 30.0) / 100.0,
             choke: p(drum::CHOKE, 0.0) >= 0.5,
             gate: p(drum::GATE, 0.0) >= 0.5,
             release: ms(drum::RELEASE, 40.0),
@@ -176,20 +181,23 @@ struct Voice {
     fade: f32,
     fading: bool,
     tone: [f32; 2],
-    metal: [f32; 6],
-    noise_filter: Svf,
-    metal_filter: [Svf; 3],
+    /// The metal's squares and filters, and the noise's filter, for each side.
+    metal: [[f32; 6]; 2],
+    noise_filter: [Svf; 2],
+    metal_filter: [[Svf; 3]; 2],
 }
 
 pub struct DrumSynth {
     voices: [Voice; VOICES],
     counter: u64,
+    /// The noise both sides share, and the noise that sets them apart.
     noise: u32,
+    side: u32,
 }
 
 impl DrumSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0, noise: 0x1234_5678 }
+        Self { voices: [Voice::default(); VOICES], counter: 0, noise: 0x1234_5678, side: 0x8765_4321 }
     }
 }
 
@@ -202,7 +210,7 @@ fn white(state: &mut u32) -> f32 {
 }
 
 fn wave(phase: f32, triangle: bool) -> f32 {
-    if triangle { 1.0 - 4.0 * (phase - 0.5).abs() } else { (TAU * phase).sin() }
+    if triangle { super::synth::triangle(phase) } else { (TAU * phase).sin() }
 }
 
 impl Instrument for DrumSynth {
@@ -281,9 +289,13 @@ impl Instrument for DrumSynth {
             let metal_g = coefficient(s.metal_tone * v.scale, rate);
             // The metal is a band from its tone up: the squares' highest partials are left out.
             let metal_top = coefficient(s.metal_tone * v.scale * 2.5, rate);
+            // The noise on each side: what they share and, by the width, what sets them apart, at
+            // the level one alone has.
+            let spread = 1.0 / (1.0 + s.width * s.width).sqrt();
             for i in 0..ctx.len {
                 let t = v.t;
                 let mut x = 0.0;
+                let mut sides = [0.0f32; 2];
                 if s.tone_level > 0.0 {
                     let freq = s.pitch * v.scale * 2f32.powf(s.sweep * sweep_at(t, s.sweep_time, 0.4) / 12.0);
                     v.tone[0] = (v.tone[0] + freq * dt).fract();
@@ -294,21 +306,30 @@ impl Instrument for DrumSynth {
                     x += body / (1.0 + s.overtone_level) * env * s.tone_level;
                 }
                 if s.noise_level > 0.0 {
-                    let filtered = v.noise_filter.run(white(&mut self.noise), noise_g, s.noise_k)[s.noise_filter.min(2)];
-                    // A band-pass passes less of the noise the narrower it is.
-                    let filtered = if s.noise_filter == 1 { filtered * (1.0 + s.noise_k) } else { filtered };
-                    x += filtered * s.noise_env(t) * s.noise_level;
+                    let (shared, apart) = (white(&mut self.noise), white(&mut self.side) * s.width);
+                    let env = s.noise_env(t) * s.noise_level * spread;
+                    for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
+                        let filtered = v.noise_filter[side].run(shared + sign * apart, noise_g, s.noise_k)[s.noise_filter.min(2)];
+                        // A band-pass passes less of the noise the narrower it is.
+                        let filtered = if s.noise_filter == 1 { filtered * (1.0 + s.noise_k) } else { filtered };
+                        sides[side] += filtered * env;
+                    }
                 }
                 if s.metal_level > 0.0 {
-                    let mut squares = 0.0;
-                    for (phase, ratio) in v.metal.iter_mut().zip(METAL) {
-                        *phase = (*phase + s.metal_pitch * v.scale * ratio * dt).fract();
-                        squares += if *phase < 0.5 { 1.0 } else { -1.0 };
+                    let env = s.metal_env(t) * s.metal_level;
+                    for (side, sign) in [-1.0, 1.0].into_iter().enumerate() {
+                        let pitch = s.metal_pitch * v.scale * (1.0 + sign * METAL_SPREAD * s.width);
+                        let mut squares = 0.0;
+                        for (phase, ratio) in v.metal[side].iter_mut().zip(METAL) {
+                            *phase = (*phase + pitch * ratio * dt).fract();
+                            squares += if *phase < 0.5 { 1.0 } else { -1.0 };
+                        }
+                        let filters = &mut v.metal_filter[side];
+                        let high = filters[0].run(squares / 6.0, metal_g, 1.2)[2];
+                        let high = filters[1].run(high, metal_g, 1.2)[2];
+                        let band = filters[2].run(high, metal_top, 1.4)[0];
+                        sides[side] += band * 2.2 * env;
                     }
-                    let high = v.metal_filter[0].run(squares / 6.0, metal_g, 1.2)[2];
-                    let high = v.metal_filter[1].run(high, metal_g, 1.2)[2];
-                    let band = v.metal_filter[2].run(high, metal_top, 1.4)[0];
-                    x += band * 2.2 * s.metal_env(t) * s.metal_level;
                 }
                 if s.click_level > 0.0 {
                     let n = t * s.click_tone * v.scale.sqrt();
@@ -322,9 +343,9 @@ impl Instrument for DrumSynth {
                 if v.fading {
                     v.fade -= dt / FADE;
                 }
-                let y = (x * v.gain * drive).tanh() * level * v.gate.max(0.0) * v.fade.max(0.0);
-                out.l[i] += y;
-                out.r[i] += y;
+                let level = level * v.gate.max(0.0) * v.fade.max(0.0);
+                out.l[i] += ((x + sides[0]) * v.gain * drive).tanh() * level;
+                out.r[i] += ((x + sides[1]) * v.gain * drive).tanh() * level;
                 v.t += dt;
                 if v.t > length || v.gate <= 0.0 || v.fade <= 0.0 {
                     v.active = false;
@@ -427,6 +448,44 @@ mod tests {
             out.extend_from_slice(&block.l);
         }
         out
+    }
+
+    /// Both sides of one hit.
+    fn sides(params: &[f32], seconds: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut synth = DrumSynth::new();
+        synth.note_on(NoteOn::held(drum::ROOT, 1.0), params);
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for frame in 0..(seconds * RATE / super::super::dsp::SLICE as f32) as u64 {
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+            let mut block = Block::default();
+            synth.render(&ctx, params, &[], &mut block);
+            l.extend_from_slice(&block.l);
+            r.extend_from_slice(&block.r);
+        }
+        (l, r)
+    }
+
+    #[test]
+    fn width_spreads_the_noise_and_metal_and_leaves_the_tone_in_the_middle() {
+        let with = |name: &str, edits: &[(usize, f32)]| {
+            let mut params = preset(name);
+            for (i, v) in edits {
+                params[*i] = *v;
+            }
+            params
+        };
+        let correlation = |(l, r): (Vec<f32>, Vec<f32>)| {
+            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
+            (dot(&l, &r) / (dot(&l, &l) * dot(&r, &r)).sqrt().max(1e-12)) as f32
+        };
+        let (l, r) = sides(&with("Hi-Hat", &[(drum::WIDTH, 0.0)]), 0.3);
+        assert_eq!(l, r, "no width, no difference");
+        for name in ["Hi-Hat", "Cymbal", "Clap"] {
+            let c = correlation(sides(&with(name, &[(drum::WIDTH, 100.0)]), 0.3));
+            assert!(c < 0.6, "{name} spreads: {c}");
+        }
+        let (l, r) = sides(&with("Tom", &[(drum::WIDTH, 100.0), (drum::NOISE_LEVEL, 0.0)]), 0.3);
+        assert_eq!(l, r, "the tone and click stay in the middle");
     }
 
     fn crossings(x: &[f32]) -> f32 {

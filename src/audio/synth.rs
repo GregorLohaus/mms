@@ -197,16 +197,20 @@ pub struct Tables {
     pub tables: [Table; 6],
 }
 
+// Every wave's fundamental is in phase with the sine's, so waves mixed on one note, or morphed into
+// each other along a table, add up instead of cancelling: a rising saw against a square loses most
+// of its fundamental and sounds an octave up and hollow.
+
 fn saw(p: f32) -> f32 {
-    2.0 * p - 1.0
+    1.0 - 2.0 * p
 }
 
 fn square(p: f32) -> f32 {
     if p < 0.5 { 1.0 } else { -1.0 }
 }
 
-fn triangle(p: f32) -> f32 {
-    1.0 - 4.0 * (p - 0.5).abs()
+pub(super) fn triangle(p: f32) -> f32 {
+    1.0 - 4.0 * ((p + 0.25).fract() - 0.5).abs()
 }
 
 fn pulse(width: f32, p: f32) -> f32 {
@@ -533,11 +537,55 @@ pub struct Polysynth {
     tables: &'static Tables,
     /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
     channels: [[f32; 4]; 16],
+    chorus: Chorus,
 }
 
 impl Polysynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16] }
+        Self { voices: [Voice::default(); VOICES], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new() }
+    }
+}
+
+/// Room for the chorus's longest delay at the highest sample rate, a power of two.
+const CHORUS_LINE: usize = 4096;
+
+/// A stereo chorus after the voices, as on a Juno: each side through a short delay swept by one
+/// slow triangle, the two sides in opposite directions, mixed with what went in. Only what is above
+/// the lows goes through it, so the bass stays in the middle and in mono.
+struct Chorus {
+    lines: [Vec<f32>; 2],
+    at: usize,
+    lfo: f32,
+    lows: [f32; 2],
+}
+
+impl Chorus {
+    fn new() -> Self {
+        Self { lines: [vec![0.0; CHORUS_LINE], vec![0.0; CHORUS_LINE]], at: 0, lfo: 0.0, lows: [0.0; 2] }
+    }
+
+    fn run(&mut self, block: &mut Block, len: usize, amount: f32, rate: f32, sr: f32) {
+        let lows = 1.0 - (-TAU * 180.0 / sr).exp();
+        // From 4 to 8 ms, the sides crossing in the middle.
+        let (middle, depth) = ((0.006 * sr).min(CHORUS_LINE as f32 / 3.0), (0.002 * sr).min(CHORUS_LINE as f32 / 6.0));
+        let gain = 1.0 / (1.0 + amount * amount).sqrt();
+        for i in 0..len {
+            self.lfo = (self.lfo + rate / sr).fract();
+            let sweep = 1.0 - 4.0 * (self.lfo - 0.5).abs();
+            for (side, x) in [&mut block.l[i], &mut block.r[i]].into_iter().enumerate() {
+                self.lows[side] += (*x - self.lows[side]) * lows;
+                let high = *x - self.lows[side];
+                let line = &mut self.lines[side];
+                line[self.at] = high;
+                let delay = middle + depth * if side == 0 { sweep } else { -sweep };
+                let pos = (self.at + CHORUS_LINE) as f32 - delay;
+                let back = pos as usize;
+                let frac = pos - back as f32;
+                let (a, b) = (line[back % CHORUS_LINE], line[(back + 1) % CHORUS_LINE]);
+                *x = self.lows[side] + (high + (a + (b - a) * frac) * amount) * gain;
+            }
+            self.at = (self.at + 1) % CHORUS_LINE;
+        }
     }
 }
 
@@ -676,6 +724,8 @@ impl Instrument for Polysynth {
         // Oscillators that sound, and those that FM or sync one that does, heard or not.
         let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2) && osc.source == o));
         let tables = self.tables;
+        // The voices sound into a block of their own, for the chorus to go over before it joins `out`.
+        let mut voices = Block::default();
         let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
             let osc = &oscs[o];
             (runs[o] && osc.mode == 1 && osc.table == poly::SAMPLE_TABLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
@@ -828,14 +878,22 @@ impl Instrument for Polysynth {
                     }
                     let fl = v.filters[0].run(l, g, k, mode);
                     let fr = v.filters[1].run(r, g, k, mode);
-                    out.l[j] += fl * a * gain * loudness * pan_l;
-                    out.r[j] += fr * a * gain * loudness * pan_r;
+                    voices.l[j] += fl * a * gain * loudness * pan_l;
+                    voices.r[j] += fr * a * gain * loudness * pan_r;
                 }
                 i += n;
             }
             if v.amp.stage == 0 {
                 v.active = false;
             }
+        }
+        let amount = param(params, poly::CHORUS, 0.0) / 100.0;
+        if amount > 0.0 {
+            self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr);
+        }
+        for i in 0..ctx.len {
+            out.l[i] += voices.l[i];
+            out.r[i] += voices.r[i];
         }
     }
 }
@@ -899,6 +957,58 @@ mod tests {
 
     fn rms(signal: &[f32]) -> f32 {
         (signal.iter().map(|x| x * x).sum::<f32>() / signal.len() as f32).sqrt()
+    }
+
+    /// The amplitude of `hz` in `signal`.
+    fn level_at(signal: &[f32], hz: f32) -> f32 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, v) in signal.iter().enumerate() {
+            let a = std::f64::consts::TAU * hz as f64 * i as f64 / 48000.0;
+            re += *v as f64 * a.cos();
+            im += *v as f64 * a.sin();
+        }
+        ((re * re + im * im).sqrt() * 2.0 / signal.len() as f64) as f32
+    }
+
+    fn correlation(l: &[f32], r: &[f32]) -> f32 {
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
+        (dot(l, r) / (dot(l, l) * dot(r, r)).sqrt().max(1e-12)) as f32
+    }
+
+    #[test]
+    fn waves_mixed_or_morphed_add_up_rather_than_cancel() {
+        let open = [(poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)];
+        let fundamental = |edits: &[(usize, f32)]| {
+            let mut all = open.to_vec();
+            all.extend_from_slice(edits);
+            let (l, _) = play(&values(&all), &[], 57, 0.5);
+            level_at(&l[12000..], 220.0)
+        };
+        let saw = fundamental(&[(poly::osc(0, poly::WAVE), 2.0)]);
+        let both = fundamental(&[(poly::osc(0, poly::WAVE), 2.0), (poly::osc(1, poly::ON), 1.0), (poly::osc(1, poly::WAVE), 3.0)]);
+        assert!(both > saw * 1.2, "a square on the saw's note adds to its fundamental: {both} against {saw}");
+        for wave in [1.0, 3.0] {
+            let other = fundamental(&[(poly::osc(0, poly::WAVE), wave)]);
+            let mixed = fundamental(&[(poly::osc(0, poly::WAVE), 0.0), (poly::osc(1, poly::ON), 1.0), (poly::osc(1, poly::WAVE), wave)]);
+            assert!(mixed > other, "a sine adds to wave {wave}'s fundamental: {mixed} against {other}");
+        }
+        // Along the basic table, halfway from the saw to the square keeps the fundamental.
+        let table = |position: f32| fundamental(&[(poly::osc(0, poly::MODE), 1.0), (poly::osc(0, poly::TABLE), 0.0), (poly::osc(0, poly::POSITION), position)]);
+        assert!(table(83.3) > table(66.7) * 0.95, "{} against {}", table(83.3), table(66.7));
+    }
+
+    #[test]
+    fn the_chorus_spreads_the_voices_and_keeps_the_bass_in_the_middle() {
+        let chorus = |amount: f32, wave: f32, pitch: u8| play(&values(&[(poly::CHORUS, amount), (poly::osc(0, poly::WAVE), wave), (poly::CUTOFF, 20000.0)]), &[], pitch, 0.6);
+        let (l, r) = chorus(0.0, 2.0, 60);
+        assert_eq!(l, r, "one voice without chorus is in the middle");
+        let (l, r) = chorus(70.0, 2.0, 60);
+        let c = correlation(&l[4800..], &r[4800..]);
+        assert!(c < 0.9, "with the chorus the sides differ: {c}");
+        assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 1.0));
+        let (l, r) = chorus(70.0, 0.0, 28);
+        let c = correlation(&l[4800..], &r[4800..]);
+        assert!(c > 0.95, "a low sine stays in the middle: {c}");
     }
 
     #[test]

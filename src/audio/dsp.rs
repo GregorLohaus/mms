@@ -272,6 +272,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate))),
         "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate))),
         "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate))),
+        "Transient Shaper" => Processor::Effect(Box::<TransientShaper>::default()),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
@@ -964,6 +965,93 @@ impl Effect for Compressor {
     }
 }
 
+/// Brings a hit's attack up or down, and its sustain, on their own. Its level is followed four ways:
+/// quickly and slowly up (a hit's attack is where the quick one is above the slow), and quickly and
+/// slowly down (its sustain is where the slow one is above the quick). Each difference, in dB and
+/// scaled by its amount, is gain; with both at 0 it passes its input as it is.
+#[derive(Default)]
+pub struct TransientShaper {
+    /// Up quickly, up slowly, down quickly, down slowly.
+    env: [f32; 4],
+    last: Option<super::Probe>,
+}
+
+impl TransientShaper {
+    /// How the followers move each sample at `sample_rate`: (up, down) for each.
+    fn rates(sample_rate: f32) -> [(f32, f32); 4] {
+        let coef = |ms: f32| (-1.0 / (ms / 1000.0 * sample_rate).max(1.0)).exp();
+        [(coef(0.5), coef(40.0)), (coef(20.0), coef(40.0)), (coef(0.5), coef(25.0)), (coef(0.5), coef(250.0))]
+    }
+
+    /// The gain in dB for the followers where they are.
+    fn gain_db(&self, attack: f32, sustain: f32) -> f32 {
+        let db = |x: f32| 20.0 * x.max(1e-6).log10();
+        let hit = (db(self.env[0]) - db(self.env[1])).max(0.0);
+        let tail = (db(self.env[3]) - db(self.env[2])).max(0.0);
+        (attack * hit + sustain * tail).clamp(-24.0, 24.0)
+    }
+
+    fn follow(&mut self, level: f32, rates: &[(f32, f32); 4]) {
+        for (env, (up, down)) in self.env.iter_mut().zip(rates) {
+            let coef = if level > *env { *up } else { *down };
+            *env = level + coef * (*env - level);
+        }
+    }
+}
+
+impl Effect for TransientShaper {
+    fn probe(&self) -> Option<super::Probe> {
+        self.last
+    }
+
+    fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        use crate::model::transient as t;
+        let (attack, sustain) = (param(params, t::ATTACK, 0.0) / 100.0, param(params, t::SUSTAIN, 0.0) / 100.0);
+        let output = db_to_gain(param(params, t::OUTPUT, 0.0));
+        let rates = Self::rates(ctx.sample_rate);
+        let input = peak(buf, ctx.len);
+        let mut least = f32::MAX;
+        for i in 0..ctx.len {
+            self.follow(buf.l[i].abs().max(buf.r[i].abs()), &rates);
+            let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
+            least = least.min(gain);
+            buf.l[i] *= gain * output;
+            buf.r[i] *= gain * output;
+        }
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.min(1.0), ..Default::default() });
+    }
+}
+
+/// A hit (a low sine dying away) and what a Transient Shaper set to `params` makes of it, each as its
+/// level over `points` steps of `seconds`, for the editor to draw.
+pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f32>, Vec<f32>) {
+    let rate = 48000.0;
+    let total = (seconds * rate) as usize;
+    let mut shaper = TransientShaper::default();
+    let (mut before, mut after) = (vec![0f32; points], vec![0f32; points]);
+    let mut n = 0;
+    while n < total {
+        let len = SLICE.min(total - n);
+        let mut block = Block::default();
+        for i in 0..len {
+            let t = (n + i) as f32 / rate;
+            let x = (std::f32::consts::TAU * 90.0 * t).sin() * (-t / 0.09).exp() * (t / 0.002).min(1.0);
+            block.l[i] = x;
+            block.r[i] = x;
+        }
+        let dry = block.clone();
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing: Default::default() };
+        shaper.process(&ctx, params, &mut block);
+        for i in 0..len {
+            let p = ((n + i) * points / total).min(points - 1);
+            before[p] = before[p].max(dry.l[i].abs());
+            after[p] = after[p].max(block.l[i].abs());
+        }
+        n += len;
+    }
+    (before, after)
+}
+
 /// Keeps every peak under its ceiling. Each sample asks for the gain that would bring it down to the
 /// ceiling; the least asked for over the lookahead is held, lets go at the release's pace, and is
 /// averaged over the lookahead again, so the gain slides down to meet a peak (rather than jumping)
@@ -1557,5 +1645,38 @@ mod lookahead_tests {
         let (now, ahead) = (late(0.0), late(2.0));
         assert!(now > 0.5, "with no lookahead the hit's start gets through: {now}");
         assert!(ahead < now * 0.5, "5 ms ahead it is turned down as it arrives: {ahead} against {now}");
+    }
+}
+
+#[cfg(test)]
+mod transient_tests {
+    use super::*;
+    use crate::model::transient as t;
+
+    /// A hit's level in its first 8 ms and in its tail (100 to 300 ms), shaped by `params`, against
+    /// as it came in.
+    fn shaped(attack: f32, sustain: f32) -> (f32, f32) {
+        let (before, after) = transient_preview(&[attack, sustain, 0.0], 0.4, 400);
+        let part = |v: &[f32], a: usize, b: usize| v[a..b].iter().sum::<f32>();
+        (part(&after, 0, 8) / part(&before, 0, 8), part(&after, 100, 300) / part(&before, 100, 300))
+    }
+
+    #[test]
+    fn a_transient_shaper_moves_a_hits_attack_and_its_sustain_apart() {
+        let (before, after) = transient_preview(&[0.0, 0.0, 0.0], 0.4, 400);
+        assert_eq!(before, after, "at rest it passes its input as it is");
+        let (hit, tail) = shaped(100.0, 0.0);
+        assert!(hit > 1.5 && (tail - 1.0).abs() < 0.1, "attack up: the hit louder ({hit}), the tail as it was ({tail})");
+        let (hit, _) = shaped(-100.0, 0.0);
+        assert!(hit < 0.7, "attack down: the hit softer ({hit})");
+        let (hit, tail) = shaped(0.0, 100.0);
+        assert!(tail > 1.5 && (hit - 1.0).abs() < 0.15, "sustain up: the tail louder ({tail}), the hit as it was ({hit})");
+        let (_, tail) = shaped(0.0, -100.0);
+        assert!(tail < 0.7, "sustain down: the tail softer ({tail})");
+        let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default() };
+        let mut block = Block::default();
+        block.l[0] = 0.5;
+        TransientShaper::default().process(&ctx, &[0.0, 0.0, -6.0], &mut block);
+        assert!((block.l[0] - 0.5 * db_to_gain(-6.0)).abs() < 1e-6, "and its output level");
     }
 }

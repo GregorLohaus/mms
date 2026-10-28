@@ -10,7 +10,7 @@ use super::synth_editor::{knob, value};
 use super::widgets::{block, cell_grid, heading_row};
 use super::theme;
 use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
-use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb};
+use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, transient};
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
@@ -313,6 +313,40 @@ fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     });
 }
 
+/// The Transient Shaper: a hit as it comes in (dim) and as it goes out, beside its levels.
+fn transient_shaper(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+    let playhead = session.transport.playhead;
+    let color = theme::clip_loop();
+    ui.horizontal_top(|ui| {
+        block(ui, SIDE_W, |form| {
+            let ui = form.ui();
+            title(ui, "HIT", "as it comes in and goes out");
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            let params: Vec<f32> = (0..=transient::OUTPUT).map(|i| value(track, device, i, playhead)).collect();
+            let (before, after) = crate::audio::dsp::transient_preview(&params, 0.4, rect.width() as usize);
+            let most = after.iter().chain(&before).fold(1f32, |m, x| m.max(*x)) * 1.05;
+            let (mid, half) = (rect.center().y, rect.height() / 2.0);
+            for (i, b) in before.iter().enumerate() {
+                let x = rect.left() + i as f32 + 0.5;
+                painter.line_segment([pos2(x, mid - b / most * half), pos2(x, mid + b / most * half)], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.35)));
+            }
+            for side in [-1.0, 1.0] {
+                let edge: Vec<Pos2> = after.iter().enumerate().map(|(i, a)| pos2(rect.left() + i as f32 + 0.5, mid + side * a / most * half)).collect();
+                painter.add(Shape::line(edge, Stroke::new(1.5_f32, color)));
+            }
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("attack {:+.0}%  sustain {:+.0}%", params[transient::ATTACK], params[transient::SUSTAIN]), FontId::monospace(10.0), theme::text_dim());
+        });
+        block(ui, WIDTH - SIDE_W + 1.0, |form| {
+            let ui = form.ui();
+            title(ui, "LEVELS", "input, output and gain");
+            live_scope(ui, device, session, ui.available_width(), true);
+            knobs(ui, track, device, session, &[(transient::ATTACK, "Attack"), (transient::SUSTAIN, "Sustain"), (transient::OUTPUT, "Output")], color);
+        });
+    });
+}
+
 fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let playhead = session.transport.playhead;
     let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
@@ -587,7 +621,7 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 7] = ["EQ", "Compressor", "Multiband", "Limiter", "Distortion", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 8] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Delay", "Reverb"];
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64) {
     match name {
@@ -595,6 +629,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         "Compressor" => compressor(ui, track, device, session),
         "Multiband" => multiband(ui, track, device, session),
         "Limiter" => limiter(ui, track, device, session),
+        "Transient Shaper" => transient_shaper(ui, track, device, session),
         "Delay" => delay(ui, track, device, session, tempo),
         "Reverb" => reverb(ui, track, device, session),
         "Distortion" => distortion(ui, track, device, session),

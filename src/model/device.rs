@@ -678,6 +678,12 @@ pub mod compressor {
     pub const LOOKAHEAD: usize = 5;
 }
 
+pub mod transient {
+    pub const ATTACK: usize = 0;
+    pub const SUSTAIN: usize = 1;
+    pub const OUTPUT: usize = 2;
+}
+
 pub mod limiter {
     pub const GAIN: usize = 0;
     pub const CEILING: usize = 1;
@@ -906,7 +912,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -979,6 +985,14 @@ impl Device {
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
+            "Transient Shaper" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::new("Attack", -100.0, 100.0, 0.0, "%"),
+                    Param::new("Sustain", -100.0, 100.0, 0.0, "%"),
+                    Param::new("Output", -24.0, 24.0, 0.0, "dB"),
+                ],
+            ),
             "Limiter" => (
                 DeviceKind::AudioFx,
                 vec![

@@ -14,32 +14,55 @@ pub struct ParamSource {
     lane: Option<AutomationLane>,
     /// The modulators moving the parameter (their own targets left behind), with their amounts.
     mods: Vec<(Modulator, f32)>,
+    /// The notes' expressions moving it, with their amounts, where its device doesn't play notes
+    /// apart: by the track's latest note's (see `TrackState::expression`).
+    expressions: Vec<(crate::model::ModSource, f32)>,
 }
 
 impl ParamSource {
     fn new(track: &Track, target: ParamTarget) -> Option<Self> {
         let param = track.param(target)?.clone();
         if !track.automatable(target) {
-            return Some(Self { param, lane: None, mods: Vec::new() });
+            return Some(Self { param, lane: None, mods: Vec::new(), expressions: Vec::new() });
         }
         let lane = track
             .automation
             .iter()
             .find(|l| l.target == target && !l.points.is_empty())
             .cloned();
-        // Notes' expressions are their instrument's to apply, note by note (see `DeviceSlot::routes`).
         let mods = track.modulations(target).filter(|(m, _)| !m.source.per_note()).map(|(m, amount)| (Modulator { targets: Vec::new(), ..m.clone() }, amount)).collect();
-        Some(Self { param, lane, mods })
+        // Notes' expressions on their own instrument's parameters it moves note by note are its
+        // to apply (see `DeviceSlot::routes`); any other goes by the latest note's.
+        let expressions = track
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(d, _)| !track.moved_per_note(*d, target))
+            .flat_map(|(_, d)| &d.modulators)
+            .filter(|m| m.source.per_note())
+            .filter_map(|m| Some((m.source, m.amount(target)?)))
+            .collect();
+        Some(Self { param, lane, mods, expressions })
     }
 
-    pub fn at(&self, beat: f64) -> f32 {
+    /// Where it is at `beat`, the track's latest note's `expression` (pitch bend in semitones,
+    /// pressure, and timbre around its middle) moving it as the modulators it follows have it.
+    pub fn at(&self, beat: f64, expression: [f32; 3]) -> f32 {
         let mut value = self
             .lane
             .as_ref()
             .and_then(|l| l.value_at(beat))
             .unwrap_or(self.param.value);
-        if !self.mods.is_empty() {
-            value = (value + self.mods.iter().map(|(m, amount)| amount * m.value_at(beat)).sum::<f32>()).clamp(0.0, 1.0);
+        if !self.mods.is_empty() || !self.expressions.is_empty() {
+            let by = |source: crate::model::ModSource| match source {
+                crate::model::ModSource::Pitch => (expression[0] / 12.0).clamp(-1.0, 1.0),
+                crate::model::ModSource::Pressure => expression[1].clamp(0.0, 1.0),
+                crate::model::ModSource::Timbre => expression[2].clamp(-1.0, 1.0),
+                crate::model::ModSource::Cycle => 0.0,
+            };
+            let cycles: f32 = self.mods.iter().map(|(m, amount)| amount * m.value_at(beat)).sum();
+            let notes: f32 = self.expressions.iter().map(|(source, amount)| amount * by(*source)).sum();
+            value = (value + cycles + notes).clamp(0.0, 1.0);
         }
         self.param.denormalize(value)
     }
@@ -96,6 +119,10 @@ pub struct DeviceSlot {
 pub struct TrackState {
     pub gains: [f32; 2],
     pub peak: [f32; 2],
+    /// The latest note's expression on the track: pitch bend in semitones, pressure, and timbre
+    /// from −1 to 1 around its middle; what moves a device's parameters by it where the device
+    /// doesn't play notes apart.
+    pub expression: [f32; 3],
     pub block: Block,
     pub bus: Block,
     pub out: Block,
@@ -685,6 +712,34 @@ mod compensation_tests {
     }
 
     #[test]
+    fn notes_expressions_move_an_instruments_own_parameters_note_by_note_and_the_rest_by_the_latest() {
+        use crate::model::{Device, ModSource, Modulation, Modulator, ParamTarget, Project, eq, poly};
+        let mut project = Project::empty();
+        let t = project.add_track("Synth");
+        let index = project.track_index(t).unwrap();
+        let (synth, fx) = (project.new_id(), project.new_id());
+        project.tracks[index].devices.push(Device::create("Polysynth", synth).unwrap());
+        project.tracks[index].devices.push(Device::create("EQ", fx).unwrap());
+        // The Polysynth's pressure also moves the EQ's output, and an EQ's own timbre modulator its first band.
+        let output = ParamTarget::Device { device: fx, param: eq::OUTPUT };
+        project.tracks[index].devices[0].modulators[0].set_amount(output, 0.5);
+        let band = ParamTarget::Device { device: fx, param: eq::band(0, eq::GAIN) };
+        project.tracks[index].devices[1].modulators.push(Modulator::expression(ModSource::Timbre, vec![Modulation { target: band, amount: -0.25 }]));
+        let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        let track = snapshot.tracks.iter().find(|x| x.id == t).unwrap();
+        // The Polysynth's own cutoff goes to it note by note, and moves nothing here.
+        assert!(track.devices[0].routes.iter().any(|r| r.param == poly::CUTOFF && r.source == ModSource::Pressure));
+        let cutoff = &track.devices[0].params[poly::CUTOFF];
+        assert_eq!(cutoff.at(0.0, [0.0, 1.0, 0.0]), cutoff.at(0.0, [0.0; 3]), "not by the latest note's");
+        // The EQ's go by the track's latest note's: full pressure half its output's range up (24 dB
+        // of 48), full timbre a quarter of its band's gain down (12 dB of 48).
+        let (out, gain) = (&track.devices[1].params[eq::OUTPUT], &track.devices[1].params[eq::band(0, eq::GAIN)]);
+        assert!((out.at(0.0, [0.0, 1.0, 0.0]) - out.at(0.0, [0.0; 3]) - 24.0).abs() < 1e-3, "{}", out.at(0.0, [0.0, 1.0, 0.0]));
+        assert!((gain.at(0.0, [0.0, 0.0, 1.0]) - gain.at(0.0, [0.0; 3]) + 12.0).abs() < 1e-3, "{}", gain.at(0.0, [0.0, 0.0, 1.0]));
+        assert!(track.devices[1].routes.is_empty(), "an EQ plays no notes apart");
+    }
+
+    #[test]
     fn a_compressor_looking_ahead_makes_its_track_late_and_the_others_wait() {
         use crate::model::{Device, ParamTarget, Project, compressor as c};
         let mut project = Project::empty();
@@ -704,7 +759,7 @@ mod compensation_tests {
         assert_eq!((late.latency, late.delay.len()), (480, 0));
         let dry = snapshot.tracks.iter().find(|t| t.id != a).unwrap();
         assert_eq!(dry.delay.len(), 480, "the other track is held back to meet it");
-        assert_eq!(late.devices[0].params[c::LOOKAHEAD].at(0.0), 3.0, "its lane does nothing");
+        assert_eq!(late.devices[0].params[c::LOOKAHEAD].at(0.0, [0.0; 3]), 3.0, "its lane does nothing");
         project.tracks[index].devices[0].enabled = false;
         let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
         assert_eq!(snapshot.latency, 0, "off, it is not late");

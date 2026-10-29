@@ -2525,11 +2525,7 @@ impl App {
                 let at = self.project.tracks[t].devices.iter().position(|x| x.id == device).unwrap();
                 if args.get(3).map(String::as_str) == Some("source") {
                     let source = args.get(4).and_then(|k| crate::model::ModSource::from_key(k)).ok_or("expected cycle|pressure|timbre|pitch")?;
-                    let track = &mut self.project.tracks[t];
-                    if source.per_note() && !track.devices[at].takes_expression() {
-                        return Err("a note's expression moves only an instrument that plays each note apart (a Polysynth)".into());
-                    }
-                    track.set_mod_source(at, i, source);
+                    self.project.tracks[t].devices[at].modulators[i].source = source;
                     self.session.action_label = Some("Modulator Source".into());
                     return Ok(ok(""));
                 }
@@ -2539,9 +2535,6 @@ impl App {
                 };
                 if args.get(3).map(String::as_str) == Some("map") && target.is_some_and(|(target, _)| !self.project.tracks[t].automatable(target)) {
                     return Err(LATENCY_FIXED.into());
-                }
-                if args.get(3).map(String::as_str) == Some("map") && target.is_some_and(|(target, _)| !self.project.tracks[t].can_modulate(at, i, target)) {
-                    return Err("a note's expression moves only its own instrument's parameters a note can move apart: not its choices or its chorus".into());
                 }
                 let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
                 match args.get(3).map(String::as_str) {

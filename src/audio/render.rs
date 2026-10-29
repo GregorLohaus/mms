@@ -222,20 +222,22 @@ fn reset_track(track: &mut TrackSnapshot, hard: bool) {
 }
 
 fn update_values(track: &mut TrackSnapshot, beat: f64) {
+    let expression = track.state.expression;
     for slot in &mut track.devices {
         for (value, source) in slot.values.iter_mut().zip(&slot.params) {
-            *value = source.at(beat);
+            *value = source.at(beat, expression);
         }
     }
 }
 
 /// Applies a track's volume and pan, as automated at `beat`, and inverts it when it is set to.
 fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
-    let db = track.volume.at(beat);
+    let expression = track.state.expression;
+    let db = track.volume.at(beat, expression);
     let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
-    let pan = (track.pan.at(beat) / 100.0).clamp(-1.0, 1.0);
+    let pan = (track.pan.at(beat, expression) / 100.0).clamp(-1.0, 1.0);
     let angle = (pan + 1.0) * FRAC_PI_4;
     let target = [
         gain * angle.cos() * std::f32::consts::SQRT_2,
@@ -973,6 +975,16 @@ impl Renderer {
                     for e in live.expressions.as_slice() {
                         self.expressions.push(*e);
                     }
+                }
+            }
+            // The latest of each, for what follows it on devices that don't play notes apart (from
+            // the next block).
+            for e in self.expressions.as_slice() {
+                match e.kind {
+                    dsp::ExpressionKind::Pitch => track.state.expression[0] = e.value,
+                    dsp::ExpressionKind::Pressure => track.state.expression[1] = e.value,
+                    dsp::ExpressionKind::Timbre => track.state.expression[2] = (e.value - 0.5) * 2.0,
+                    _ => {}
                 }
             }
             let TrackSnapshot { devices, state, .. } = track;

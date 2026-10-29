@@ -64,7 +64,7 @@ fn amount_owner(track: &Track, target: ParamTarget, session: &Session) -> Option
         .enumerate()
         .flat_map(|(d, dev)| (0..dev.modulators.len()).map(move |m| (d, m)))
         .rfind(|&dm| moves(dm));
-    focused.filter(|&dm| moves(dm)).or(mapped).or(focused.filter(|&(d, m)| track.can_modulate(d, m, target)))
+    focused.filter(|&dm| moves(dm)).or(mapped).or(focused)
 }
 
 /// Map clicks and Alt-drags on a parameter's control. `pixels` is how far a drag goes for the
@@ -74,10 +74,6 @@ pub fn interact(ui: &Ui, response: &egui::Response, track: &mut Track, target: P
         return false;
     }
     if let Some((d, m)) = mapping(track, session) {
-        // A note's expression moves only what its instrument lets each note move.
-        if !track.can_modulate(d, m, target) {
-            return false;
-        }
         let mapped = track.devices[d].modulators[m].amount(target).is_some();
         let painter = ui.painter();
         let tint = color(m);
@@ -160,7 +156,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             let tint = color(m);
             let length = track.devices[index].modulators[m].length;
             let source = track.devices[index].modulators[m].source;
-            let sources: Vec<ModSource> = ModSource::ALL.into_iter().filter(|s| !s.per_note() || track.devices[index].takes_expression()).collect();
+            let note_by_note = track.devices[index].takes_expression();
             let mapping = session.mapping == Some((device, m));
             let targets = track.devices[index].modulators[m].targets.len();
             widgets::form(ui, |form| {
@@ -191,12 +187,12 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
                                 }
                             });
                         }
-                        if sources.len() > 1 {
-                            let response = widgets::segment(ui, false, RichText::new(source.label()).size(10.5)).on_hover_text("What moves it: its cycle, or each note's pressure, timbre or pitch");
+                        {
+                            let response = widgets::segment(ui, false, RichText::new(source.label()).size(10.5)).on_hover_text("What moves it: its cycle, or the notes' pressure, timbre or pitch bend (MPE)");
                             egui::Popup::menu(&response).id(response.id.with("sources")).show(|ui| {
-                                for s in &sources {
-                                    if ui.selectable_label(*s == source, s.label()).clicked() && *s != source {
-                                        track.set_mod_source(index, m, *s);
+                                for s in ModSource::ALL {
+                                    if ui.selectable_label(s == source, s.label()).clicked() && s != source {
+                                        track.devices[index].modulators[m].source = s;
                                         session.modulator = Some((device, m));
                                         session.action_label = Some("Modulator Source".into());
                                         changed = true;
@@ -212,10 +208,15 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             if source == ModSource::Cycle {
                 changed |= cycle_editor(ui, edit, &mut track.devices[index].modulators[m], (device, m), session, bars);
             } else {
-                let what = match source {
-                    ModSource::Pressure => "Each note's pressure moves what this maps, from none to its whole amount, for that note alone",
-                    ModSource::Timbre => "Each note's timbre (slide) moves what this maps either way from its middle, for that note alone",
-                    _ => "Each note's pitch bend moves what this maps, its whole amount an octave up or down, for that note alone",
+                let (what, how) = match source {
+                    ModSource::Pressure => ("pressure", "from none to its whole amount"),
+                    ModSource::Timbre => ("timbre (slide)", "either way from its middle"),
+                    _ => ("pitch bend", "its whole amount an octave up or down"),
+                };
+                let what = if note_by_note {
+                    format!("Each note's {what} moves what this maps {how}: this device's own for that note alone, the rest by the latest note's")
+                } else {
+                    format!("The latest note's {what} on the track moves what this maps, {how}")
                 };
                 ui.painter().rect_filled(edit, 0.0, theme::bg());
                 let galley = ui.painter().layout(what.into(), FontId::proportional(10.5), theme::text_dim(), edit.width() - 16.0);

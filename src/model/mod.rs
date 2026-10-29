@@ -188,20 +188,12 @@ impl Track {
         moved.then_some(value.clamp(0.0, 1.0))
     }
 
-    /// Whether modulator `m` on the device at `d` can move `target`: one a note's expression moves,
-    /// only what its own device lets each note move apart.
-    pub fn can_modulate(&self, d: usize, m: usize, target: ParamTarget) -> bool {
+    /// Whether a note's expression on this track moves `target` for that note alone (a parameter of
+    /// an instrument that plays notes apart, mapped from one of its own modulators), rather than by
+    /// the track's latest note's.
+    pub fn moved_per_note(&self, d: usize, target: ParamTarget) -> bool {
         let device = &self.devices[d];
-        let Some(modulator) = device.modulators.get(m) else { return false };
-        self.automatable(target) && (!modulator.source.per_note() || matches!(target, ParamTarget::Device { device: id, param } if id == device.id && device.moves_per_note(param)))
-    }
-
-    /// Makes `source` move modulator `m` on the device at `d`, unmapping what it then can't move.
-    pub fn set_mod_source(&mut self, d: usize, m: usize, source: ModSource) {
-        self.devices[d].modulators[m].source = source;
-        let keep: Vec<bool> = self.devices[d].modulators[m].targets.iter().map(|t| self.can_modulate(d, m, t.target)).collect();
-        let mut keep = keep.into_iter();
-        self.devices[d].modulators[m].targets.retain(|_| keep.next().unwrap_or(false));
+        matches!(target, ParamTarget::Device { device: id, param } if id == device.id && device.moves_per_note(param))
     }
 
     pub fn insert_device(&mut self, device: Device) {
@@ -1900,7 +1892,7 @@ mod modulation_tests {
     use super::*;
 
     #[test]
-    fn a_notes_expression_maps_only_what_its_instrument_moves_note_by_note() {
+    fn a_notes_expression_moves_its_instruments_parameters_note_by_note_and_the_rest_by_the_latest() {
         let mut p = Project::empty();
         let t = p.add_track("Synth");
         let (synth, eq) = (p.new_id(), p.new_id());
@@ -1910,19 +1902,12 @@ mod modulation_tests {
         // A new Polysynth's pressure and timbre brighten each note.
         assert_eq!(track.devices[0].modulators.iter().map(|m| m.source).collect::<Vec<_>>(), [ModSource::Pressure, ModSource::Timbre]);
         let cutoff = ParamTarget::Device { device: synth, param: poly::CUTOFF };
-        assert!(track.can_modulate(0, 0, cutoff));
-        assert!(!track.can_modulate(0, 0, ParamTarget::Device { device: synth, param: poly::FILTER }), "not a choice");
-        assert!(!track.can_modulate(0, 0, ParamTarget::Device { device: synth, param: poly::CHORUS }), "nor the chorus over every note");
-        assert!(!track.can_modulate(0, 0, ParamTarget::Device { device: eq, param: 0 }), "nor another device's");
-        assert!(!track.can_modulate(0, 0, ParamTarget::Pan), "nor the track's");
-        assert_eq!(track.live_value(cutoff, 0.0), None, "it moves nothing for the song, only its notes");
-        // A cycle maps anything on the track; made a note's, it lets go of what a note can't move.
-        let mut lfo = Modulator::new(4.0);
-        lfo.set_amount(cutoff, 0.3);
-        lfo.set_amount(ParamTarget::Device { device: eq, param: 0 }, 0.3);
-        track.devices[0].modulators.push(lfo);
-        track.set_mod_source(0, 2, ModSource::Pitch);
-        assert_eq!(track.devices[0].modulators[2].targets.iter().map(|m| m.target).collect::<Vec<_>>(), [cutoff]);
+        assert!(track.moved_per_note(0, cutoff));
+        assert!(!track.moved_per_note(0, ParamTarget::Device { device: synth, param: poly::FILTER }), "not a choice");
+        assert!(!track.moved_per_note(0, ParamTarget::Device { device: synth, param: poly::CHORUS }), "nor the chorus over every note");
+        assert!(!track.moved_per_note(0, ParamTarget::Device { device: eq, param: 0 }), "nor another device's");
+        assert!(!track.moved_per_note(1, ParamTarget::Device { device: eq, param: 0 }), "nor an effect's own");
+        assert_eq!(track.live_value(cutoff, 0.0), None, "it moves nothing for the song, only by notes");
     }
 
     #[test]

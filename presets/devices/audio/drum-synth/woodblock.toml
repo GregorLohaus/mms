@@ -1,0 +1,28 @@
+name = "Woodblock"
+device = "Drum Synth"
+
+# A hollowed block of wood, modelled as a bar, struck hard: a dry knock.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 0.0
+"Metal Level" = 0.0
+"Model Level" = 95.0
+"Model Type" = "Bar"
+"Model Pitch" = 820.0
+"Model Decay" = 110.0
+"Model Damping" = 85.0
+"Model Position" = 70.0
+"Model Hardness" = 90.0
+"Model Tension" = 0.0
+"Model Snares" = 0.0
+"Click Level" = 20.0
+"Click Tone" = 5000.0
+Drive = 35.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0
+Width = 0.0

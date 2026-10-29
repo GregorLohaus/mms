@@ -1,13 +1,13 @@
 name = "Tom"
 device = "Drum Synth"
 
-# A round body dropping a little in pitch. It follows the keys: C3 plays it at 140 Hz, notes below
-# make floor toms, notes above higher ones.
+# A round body dropping a little in pitch, with a modelled head's overtones over it. It follows the
+# keys: C3 plays it at 140 Hz, notes below make floor toms, notes above higher ones.
 [params]
 Tune = 0.0
 "Key Track" = 100.0
 Length = 100.0
-"Tone Level" = 90.0
+"Tone Level" = 70.0
 Pitch = 140.0
 Wave = "Sine"
 Overtone = 1.5
@@ -30,3 +30,12 @@ Gate = "Off"
 Velocity = 70.0
 Output = 0.0
 Width = 15.0
+"Model Type" = "Membrane"
+"Model Pitch" = 140.0
+"Model Decay" = 550.0
+"Model Damping" = 55.0
+"Model Position" = 55.0
+"Model Hardness" = 65.0
+"Model Tension" = 15.0
+"Model Snares" = 0.0
+"Model Level" = 45.0

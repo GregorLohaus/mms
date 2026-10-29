@@ -1,12 +1,13 @@
 name = "Snare"
 device = "Drum Synth"
 
-# A tuned body with a slightly higher ring over it, a crack of high noise, and a click.
+# A tuned body with a slightly higher ring over it and a modelled head under it, a crack of high
+# noise, the head's snares rattling, and a click.
 [params]
 Tune = 0.0
 "Key Track" = 0.0
 Length = 100.0
-"Tone Level" = 65.0
+"Tone Level" = 55.0
 Pitch = 190.0
 Wave = "Sine"
 Overtone = 1.59
@@ -30,3 +31,12 @@ Gate = "Off"
 Velocity = 70.0
 Output = 0.0
 Width = 40.0
+"Model Type" = "Membrane"
+"Model Pitch" = 190.0
+"Model Decay" = 220.0
+"Model Damping" = 60.0
+"Model Position" = 40.0
+"Model Hardness" = 80.0
+"Model Tension" = 10.0
+"Model Snares" = 40.0
+"Model Level" = 45.0

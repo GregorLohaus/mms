@@ -288,7 +288,7 @@ impl Kit {
         kick.load(Source::Kick, "House", &[(k::OUTPUT, -2.0)]);
         let pads = vec![
             kick,
-            synth("Rim", 37, "Snare", &[(d::PITCH, 420.0), (d::TONE_DECAY, 30.0), (d::NOISE_LEVEL, 20.0), (d::NOISE_DECAY, 25.0), (d::CLICK_LEVEL, 60.0)]),
+            synth("Side Stick", 37, "Sidestick", &[]),
             synth("Snare", 38, "Snare", &[]),
             synth("Clap", 39, "Clap", &[]),
             hat("Closed Hat", 42, 70.0),

@@ -1,0 +1,28 @@
+name = "Timbale"
+device = "Drum Synth"
+
+# A thin head on a metal shell, modelled, struck hard by a stick: bright, with a ringing edge.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 0.0
+"Metal Level" = 0.0
+"Model Level" = 85.0
+"Model Type" = "Membrane"
+"Model Pitch" = 330.0
+"Model Decay" = 650.0
+"Model Damping" = 30.0
+"Model Position" = 65.0
+"Model Hardness" = 85.0
+"Model Tension" = 8.0
+"Model Snares" = 0.0
+"Click Level" = 25.0
+"Click Tone" = 6000.0
+Drive = 10.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = -1.5
+Width = 0.0

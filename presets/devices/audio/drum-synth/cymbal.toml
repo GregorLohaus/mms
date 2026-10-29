@@ -1,7 +1,8 @@
 name = "Cymbal"
 device = "Drum Synth"
 
-# A crash: lower, longer metal than the hats, with a wash of noise over it.
+# A crash: lower, longer metal than the hats, a modelled plate shimmering under it, and a wash of
+# noise over it.
 [params]
 Tune = 0.0
 "Key Track" = 0.0
@@ -25,3 +26,12 @@ Gate = "Off"
 Velocity = 70.0
 Output = -3.0
 Width = 75.0
+"Model Type" = "Plate"
+"Model Pitch" = 320.0
+"Model Decay" = 3200.0
+"Model Damping" = 15.0
+"Model Position" = 70.0
+"Model Hardness" = 70.0
+"Model Tension" = 4.0
+"Model Snares" = 0.0
+"Model Level" = 35.0

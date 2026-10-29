@@ -1,0 +1,25 @@
+name = "Cowbell"
+device = "Drum Synth"
+
+# Two square waves at 540 and 800 Hz through a band-pass, as an 808's cowbell: the metal's Cowbell
+# type, its pitch the lowest of the six so the pair lands where the 808's does.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 0.0
+"Metal Level" = 90.0
+"Metal Type" = "Cowbell"
+"Metal Pitch" = 205.3
+"Metal Tone" = 1400.0
+"Metal Decay" = 450.0
+"Model Level" = 0.0
+"Click Level" = 10.0
+"Click Tone" = 4000.0
+Drive = 20.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0
+Width = 0.0

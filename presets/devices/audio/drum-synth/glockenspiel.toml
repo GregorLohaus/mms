@@ -1,0 +1,28 @@
+name = "Glockenspiel"
+device = "Drum Synth"
+
+# A steel bar, modelled, struck near its middle with a hard mallet: its overtones 2.76 and 5.4 times
+# its pitch, as a free bar's are. It plays in tune with the keys (C3 is middle C).
+[params]
+Tune = 0.0
+"Key Track" = 100.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 0.0
+"Metal Level" = 0.0
+"Model Level" = 90.0
+"Model Type" = "Bar"
+"Model Pitch" = 261.63
+"Model Decay" = 2500.0
+"Model Damping" = 35.0
+"Model Position" = 15.0
+"Model Hardness" = 85.0
+"Model Tension" = 0.0
+"Model Snares" = 0.0
+"Click Level" = 0.0
+Drive = 5.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0
+Width = 0.0

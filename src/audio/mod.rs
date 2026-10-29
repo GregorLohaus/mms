@@ -6,6 +6,7 @@ pub mod dsp;
 mod denormal;
 pub mod kick;
 mod layer;
+pub mod modal;
 pub mod offline;
 pub mod oversample;
 mod render;

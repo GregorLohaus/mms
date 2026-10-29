@@ -1,5 +1,5 @@
 //! The Drum Synth's editor: the hit drawn with each part's envelope over it, then a card of knobs
-//! for each part.
+//! for each part, the model's with the shape struck and the modes it rings in.
 
 use std::sync::Arc;
 
@@ -8,12 +8,14 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, 
 use super::synth_editor::{choice, knob};
 use super::theme;
 use super::widgets::{Form, block, block_in_row};
-use crate::audio::drum::{envelopes, length, preview};
+use crate::audio::drum::{envelopes, length, model_strike, preview};
+use crate::audio::modal;
 use crate::model::{Track, Uid, drum};
 use crate::session::Session;
 
 const RATE: f32 = 24000.0;
-const GRAPH_W: f32 = CARD_W * 3.0 - 2.0;
+/// Four cards across, each edge shared with the next.
+const GRAPH_W: f32 = CARD_W * 4.0 - 3.0;
 const GRAPH_H: f32 = 140.0;
 const CARD_W: f32 = 222.0;
 
@@ -27,6 +29,10 @@ fn noise_color() -> Color32 {
 
 fn metal_color() -> Color32 {
     theme::violet()
+}
+
+fn model_color() -> Color32 {
+    theme::live()
 }
 
 fn values(track: &Track, device: Uid) -> Vec<f32> {
@@ -79,7 +85,7 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid) {
         painter.line_segment([*p, pos2(p.x, 2.0 * mid - p.y)], Stroke::new(1.0_f32, wave));
     }
     painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_beat()));
-    for (k, color) in [tone_color(), noise_color(), metal_color()].into_iter().enumerate() {
+    for (k, color) in [tone_color(), noise_color(), metal_color(), model_color()].into_iter().enumerate() {
         if envelopes(&params, 0.001)[k] <= 0.0 {
             continue;
         }
@@ -94,13 +100,62 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid) {
         painter.text(pos2(x(t), rect.bottom() - 2.0), Align2::CENTER_BOTTOM, label(t), FontId::proportional(9.5), theme::text_dim());
     }
     painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, "One hit at C3", FontId::proportional(10.0), theme::text_dim());
-    let legend = [("Tone", tone_color()), ("Noise", noise_color()), ("Metal", metal_color())];
+    let legend = [("Tone", tone_color()), ("Noise", noise_color()), ("Metal", metal_color()), ("Model", model_color())];
     let mut at = rect.right_top() + vec2(-6.0, 4.0);
     for (name, color) in legend.iter().rev() {
         let galley = painter.layout_no_wrap(name.to_string(), FontId::proportional(10.0), *color);
         at.x -= galley.size().x;
         painter.galley(at, galley, *color);
         at.x -= 10.0;
+    }
+}
+
+/// The model's shape with where it is struck, and the modes the strike sets ringing: each a line at
+/// its frequency (from 20 Hz to 20 kHz), as tall as it starts out loud (down to 48 dB under the
+/// loudest), fainter the sooner it dies away.
+fn model_picture(ui: &mut Ui, track: &Track, device: Uid) {
+    let params = values(track, device);
+    let strike = model_strike(&params);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::bg());
+    let color = model_color();
+    let outline = Stroke::new(1.2_f32, color.gamma_multiply(0.8));
+    let icon = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(52.0, 52.0));
+    // The shape, and where on it it is struck.
+    let shape = match strike.shape {
+        modal::Shape::Membrane => {
+            painter.circle_stroke(icon.center(), icon.width() / 2.0, outline);
+            icon
+        }
+        modal::Shape::Plate => {
+            let plate = egui::Rect::from_center_size(icon.center(), vec2(icon.width(), icon.width() / 1.618));
+            painter.rect_stroke(plate, 0.0, outline, egui::StrokeKind::Middle);
+            plate
+        }
+        modal::Shape::Bar => {
+            let bar = egui::Rect::from_center_size(icon.center(), vec2(icon.width(), 9.0));
+            painter.rect_stroke(bar, 1.5, outline, egui::StrokeKind::Middle);
+            bar
+        }
+    };
+    let (x, y) = modal::place(strike.shape, strike.position);
+    painter.circle_filled(pos2(shape.left() + x as f32 * shape.width(), shape.top() + y as f32 * shape.height()), 3.0, color);
+    // The modes, on a log scale of frequency.
+    let lines = egui::Rect::from_min_max(pos2(icon.right() + 10.0, rect.top() + 6.0), pos2(rect.right() - 6.0, rect.bottom() - 12.0));
+    let x_of = |hz: f64| lines.left() + ((hz / 20.0).log10() / 3.0) as f32 * lines.width();
+    for hz in [100.0, 1000.0, 10000.0] {
+        painter.line_segment([pos2(x_of(hz), lines.top()), pos2(x_of(hz), lines.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
+        let label = if hz < 1000.0 { format!("{hz:.0}") } else { format!("{:.0}k", hz / 1000.0) };
+        painter.text(pos2(x_of(hz), rect.bottom() - 1.0), Align2::CENTER_BOTTOM, label, FontId::proportional(9.0), theme::text_dim());
+    }
+    for (hz, level, ring) in modal::heard(&strike) {
+        let db = 20.0 * level.max(1e-6).log10();
+        let tall = ((db + 48.0) / 48.0).clamp(0.0, 1.0) as f32;
+        if tall > 0.0 && hz >= 20.0 {
+            let x = x_of(hz);
+            painter.line_segment([pos2(x, lines.bottom()), pos2(x, lines.bottom() - tall * lines.height())], Stroke::new(1.2_f32, color.gamma_multiply(0.2 + 0.8 * ring as f32)));
+        }
     }
 }
 
@@ -121,7 +176,9 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         });
         let color = noise_color();
         block_in_row(ui, CARD_W, row(0), |form| {
-            form.heading("Noise");
+            form.heading_with("Noise", |ui| {
+                choice(ui, track, device, drum::NOISE_TYPE, &drum::NOISES, color);
+            });
             form.line(|ui| {
                 choice(ui, track, device, drum::NOISE_FILTER, &drum::FILTERS, color);
             });
@@ -129,9 +186,26 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         });
         let color = metal_color();
         block_in_row(ui, CARD_W, row(0), |form| {
-            form.heading("Metal");
+            form.heading_with("Metal", |ui| {
+                choice(ui, track, device, drum::METAL_TYPE, &drum::METALS, color);
+            });
             knobs(form, track, device, session, color, &[(drum::METAL_LEVEL, "Level"), (drum::METAL_PITCH, "Pitch"), (drum::METAL_DECAY, "Decay"), (drum::METAL_TONE, "Tone")]);
-            form.paragraph(RichText::new("Six square waves, as an 808's cymbal and hats").size(10.5).color(theme::text_dim()));
+            let kind = super::synth_editor::value(track, device, drum::METAL_TYPE, session.transport.playhead).round() as usize;
+            let about = match kind {
+                1 => "The six squares multiplied in pairs: denser and clangier",
+                2 => "Two of the squares through a band-pass, as an 808's cowbell",
+                _ => "Six square waves, as an 808's cymbal and hats",
+            };
+            form.paragraph(RichText::new(about).size(10.5).color(theme::text_dim()));
+        });
+        let color = model_color();
+        block_in_row(ui, CARD_W, row(0), |form| {
+            form.heading_with("Model", |ui| {
+                choice(ui, track, device, drum::MODEL_TYPE, &drum::MODELS, color);
+            });
+            form.area(|ui| model_picture(ui, track, device));
+            knobs(form, track, device, session, color, &[(drum::MODEL_LEVEL, "Level"), (drum::MODEL_PITCH, "Pitch"), (drum::MODEL_DECAY, "Decay"), (drum::MODEL_DAMPING, "Damping"), (drum::MODEL_POSITION, "Position"), (drum::MODEL_HARDNESS, "Hardness"), (drum::MODEL_TENSION, "Tension"), (drum::MODEL_SNARES, "Snares")]);
+            form.paragraph(RichText::new("Struck from its middle (Position 0) to its edge; fainter lines die sooner").size(10.5).color(theme::text_dim()));
         });
     });
     ui.horizontal_top(|ui| {

@@ -1,0 +1,29 @@
+name = "Acoustic Snare"
+device = "Drum Synth"
+
+# A snare drum, modelled: a head struck by a stick, and the snares under it rattling for as long as
+# the head moves them.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 0.0
+"Metal Level" = 0.0
+"Model Level" = 85.0
+"Model Type" = "Membrane"
+"Model Pitch" = 200.0
+"Model Decay" = 300.0
+"Model Damping" = 60.0
+"Model Position" = 45.0
+"Model Hardness" = 80.0
+"Model Tension" = 15.0
+"Model Snares" = 70.0
+"Click Level" = 25.0
+"Click Tone" = 5000.0
+Drive = 25.0
+Choke = "Off"
+Gate = "Off"
+Velocity = 70.0
+Output = 0.0
+Width = 40.0

@@ -299,9 +299,9 @@ impl Kit {
             synth("High Tom", 48, "Tom", &[(d::KEY_TRACK, 0.0), (d::TUNE, 3.0)]),
             synth("Crash", 49, "Cymbal", &[]),
             synth("Ride", 51, "Cymbal", &[(d::METAL_PITCH, 400.0), (d::METAL_TONE, 6000.0), (d::METAL_DECAY, 1500.0), (d::NOISE_LEVEL, 15.0)]),
-            synth("Cowbell", 56, "Tom", &[(d::KEY_TRACK, 0.0), (d::WAVE, 1.0), (d::PITCH, 560.0), (d::OVERTONE, 1.5), (d::OVERTONE_LEVEL, 80.0), (d::SWEEP, 0.0), (d::TONE_DECAY, 300.0), (d::NOISE_LEVEL, 0.0), (d::CLICK_LEVEL, 20.0)]),
-            synth("Shaker", 70, "Snare", &[(d::TONE_LEVEL, 0.0), (d::NOISE_FILTER, 1.0), (d::NOISE_CUTOFF, 7000.0), (d::NOISE_DECAY, 60.0), (d::NOISE_LEVEL, 60.0), (d::CLICK_LEVEL, 0.0)]),
-            synth("Conga", 63, "Tom", &[(d::KEY_TRACK, 0.0), (d::PITCH, 300.0), (d::TONE_DECAY, 200.0), (d::SWEEP, 3.0)]),
+            synth("Cowbell", 56, "Cowbell", &[]),
+            synth("Shaker", 70, "Shaker", &[(d::NOISE_DECAY, 70.0)]),
+            synth("Conga", 63, "Hand Drum", &[(d::MODEL_PITCH, 300.0)]),
             Pad::new("Sample", 40, Source::Sample),
         ];
         let mut patterns = vec![DrumPattern::new(24), DrumPattern::new(25)];

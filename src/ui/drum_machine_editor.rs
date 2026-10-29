@@ -111,7 +111,7 @@ fn short(name: &str) -> &str {
         "Noise Filter" => "Filter",
         "Drive Mode" => "Mode",
         "Click Type" => "Type",
-        _ => ["Tone ", "Noise ", "Metal ", "Click "].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name),
+        _ => ["Tone ", "Noise ", "Metal ", "Model ", "Click "].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name),
     }
 }
 
@@ -120,8 +120,9 @@ fn groups(source: Source) -> Vec<(&'static str, Vec<usize>)> {
     match source {
         Source::Synth => vec![
             ("Tone", vec![drum::TONE_LEVEL, drum::PITCH, drum::WAVE, drum::TONE_DECAY, drum::OVERTONE, drum::OVERTONE_LEVEL, drum::SWEEP, drum::SWEEP_TIME]),
-            ("Noise", vec![drum::NOISE_LEVEL, drum::NOISE_FILTER, drum::NOISE_CUTOFF, drum::NOISE_RESO, drum::NOISE_DECAY, drum::BURSTS, drum::BURST_GAP]),
-            ("Metal", vec![drum::METAL_LEVEL, drum::METAL_PITCH, drum::METAL_TONE, drum::METAL_DECAY]),
+            ("Noise", vec![drum::NOISE_LEVEL, drum::NOISE_TYPE, drum::NOISE_FILTER, drum::NOISE_CUTOFF, drum::NOISE_RESO, drum::NOISE_DECAY, drum::BURSTS, drum::BURST_GAP]),
+            ("Metal", vec![drum::METAL_LEVEL, drum::METAL_TYPE, drum::METAL_PITCH, drum::METAL_TONE, drum::METAL_DECAY]),
+            ("Model", vec![drum::MODEL_LEVEL, drum::MODEL_TYPE, drum::MODEL_PITCH, drum::MODEL_DECAY, drum::MODEL_DAMPING, drum::MODEL_POSITION, drum::MODEL_HARDNESS, drum::MODEL_TENSION, drum::MODEL_SNARES]),
             ("Click and output", vec![drum::CLICK_LEVEL, drum::CLICK_TONE, drum::TUNE, drum::LENGTH, drum::DRIVE, drum::GATE, drum::RELEASE, drum::VELOCITY, drum::OUTPUT]),
         ],
         Source::Kick => vec![

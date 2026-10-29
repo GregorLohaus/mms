@@ -1,12 +1,14 @@
-//! The Drum Synth: one drum, from a tuned tone, filtered noise, the metal of six square waves and a
-//! click, each falling over its own decay. The tone and the click sound in the middle; Width spreads
-//! the noise and the metal, each side its own.
+//! The Drum Synth: one drum, from a tuned tone, filtered noise, the metal of square waves, a
+//! struck membrane, plate or bar (a physical model) and a click, each falling over its own decay.
+//! The tone, the model and the click sound in the middle; Width spreads the noise, the metal and the
+//! model's snares, each side its own.
 
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param, white};
 use super::kick::{amp_at, sweep_at};
+use super::modal::{Body, Shape, Strike};
 use super::synth::{Level, band_limited_square, square_level};
 use crate::audio_data::AudioBuffer;
 use crate::model::drum;
@@ -22,6 +24,30 @@ const CURVE: f64 = 0.45;
 const METAL: [f64; 6] = [1.0, 1.4826, 1.8004, 2.5459, 2.6303, 3.8968];
 /// How far apart the two sides' metal is tuned at full width, as a fraction of its pitch.
 const METAL_SPREAD: f64 = 0.006;
+/// The two of the six an 808's cowbell sounds, and how loud they are against the six.
+const COWBELL: [usize; 2] = [4, 5];
+const COWBELL_LEVEL: f64 = 0.29;
+/// How loud the six multiplied in pairs are against the six summed, and how high what multiplying
+/// adds reaches.
+const RING_LEVEL: f64 = 0.236;
+const TOP_RING: f64 = 20000.0;
+/// How loud the model is against its modes' own level, and its snares against it.
+const MODEL_LEVEL: f64 = 0.7;
+const SNARE_LEVEL: f64 = 1.0;
+/// The rate noise is as loud at: elsewhere it is scaled so its power per Hz is the same.
+const NOISE_RATE: f64 = 48000.0;
+/// Pink noise's poles and their gains at 44.1 kHz (P. Kellet's), then its level, so it has white's
+/// power between 20 Hz and 20 kHz.
+const PINK_POLES: [f64; 3] = [0.99765, 0.96300, 0.57000];
+const PINK_GAINS: [f64; 3] = [0.0990460, 0.2965164, 1.0526913];
+const PINK_DIRECT: f64 = 0.1848;
+const PINK_LEVEL: f64 = 0.364;
+/// How many grains a second Crackle has at the top of its envelope.
+const GRAINS: f64 = 3000.0;
+/// How quickly the snares stop rattling after the model's head stops moving them.
+const SNARE_FALL: f64 = 0.02;
+/// Where the snares' rattle is loudest: a wide band, about 2 to 8 kHz.
+const SNARE_BAND: f64 = 4000.0;
 
 #[derive(Clone, Copy)]
 struct Settings {
@@ -36,6 +62,7 @@ struct Settings {
     sweep_time: f64,
     tone_decay: f64,
     noise_level: f64,
+    noise_type: usize,
     noise_filter: usize,
     noise_cutoff: f64,
     noise_k: f64,
@@ -43,9 +70,18 @@ struct Settings {
     bursts: usize,
     burst_gap: f64,
     metal_level: f64,
+    metal_type: usize,
     metal_pitch: f64,
     metal_tone: f64,
     metal_decay: f64,
+    model_level: f64,
+    model: Shape,
+    model_pitch: f64,
+    model_decay: f64,
+    model_damping: f64,
+    model_position: f64,
+    model_hardness: f64,
+    model_tension: f64,
     click_tone: f64,
     width: f64,
     choke: bool,
@@ -71,6 +107,7 @@ impl Settings {
             sweep_time: ms(drum::SWEEP_TIME, 25.0),
             tone_decay: ms(drum::TONE_DECAY, 140.0) * length,
             noise_level: p(drum::NOISE_LEVEL, 70.0) / 100.0,
+            noise_type: p(drum::NOISE_TYPE, 0.0).round() as usize,
             noise_filter: p(drum::NOISE_FILTER, 2.0).round() as usize,
             noise_cutoff: p(drum::NOISE_CUTOFF, 1800.0),
             noise_k: 2.0 - 1.9 * (p(drum::NOISE_RESO, 10.0) / 100.0).clamp(0.0, 1.0),
@@ -78,9 +115,18 @@ impl Settings {
             bursts: p(drum::BURSTS, 1.0).round().clamp(1.0, 5.0) as usize,
             burst_gap: ms(drum::BURST_GAP, 10.0),
             metal_level: p(drum::METAL_LEVEL, 0.0) / 100.0,
+            metal_type: p(drum::METAL_TYPE, 0.0).round() as usize,
             metal_pitch: p(drum::METAL_PITCH, 320.0),
             metal_tone: p(drum::METAL_TONE, 7500.0),
             metal_decay: ms(drum::METAL_DECAY, 300.0) * length,
+            model_level: p(drum::MODEL_LEVEL, 0.0) / 100.0,
+            model: Shape::from_index(p(drum::MODEL_TYPE, 0.0).round() as usize),
+            model_pitch: p(drum::MODEL_PITCH, 180.0),
+            model_decay: ms(drum::MODEL_DECAY, 600.0) * length,
+            model_damping: p(drum::MODEL_DAMPING, 40.0) / 100.0,
+            model_position: p(drum::MODEL_POSITION, 30.0) / 100.0,
+            model_hardness: p(drum::MODEL_HARDNESS, 60.0) / 100.0,
+            model_tension: p(drum::MODEL_TENSION, 0.0) / 100.0,
             click_tone: p(drum::CLICK_TONE, 6000.0),
             width: p(drum::WIDTH, 30.0) / 100.0,
             choke: p(drum::CHOKE, 0.0) >= 0.5,
@@ -95,7 +141,28 @@ impl Settings {
         let noise = if self.noise_level > 0.0 { self.lead() + self.noise_decay } else { 0.0 };
         let tone = if self.tone_level > 0.0 { self.tone_decay } else { 0.0 };
         let metal = if self.metal_level > 0.0 { self.metal_decay } else { 0.0 };
-        ATTACK + tone.max(noise).max(metal).max(0.01)
+        let model = if self.model_level > 0.0 { Body::length(&self.strike(1.0, 1.0, 1.0)) } else { 0.0 };
+        ATTACK + tone.max(noise).max(metal).max(model).max(0.01)
+    }
+
+    /// How the model is struck by a note that moves every frequency by `scale`, played `gain` as
+    /// loud as its loudest and `softer` than that (from the velocity).
+    fn strike(&self, scale: f64, gain: f64, softer: f64) -> Strike {
+        Strike {
+            shape: self.model,
+            pitch: self.model_pitch * scale,
+            decay: self.model_decay,
+            damping: self.model_damping,
+            position: self.model_position,
+            hardness: self.model_hardness,
+            softer,
+            bend: self.model_tension * gain,
+        }
+    }
+
+    /// The model's level, roughly: its lowest mode falling 60 dB over the decay.
+    fn model_env(&self, t: f64) -> f64 {
+        if t < ATTACK { t / ATTACK } else { (-(t - ATTACK) * 1000f64.ln() / self.model_decay.max(1e-3)).exp() }
     }
 
     /// The time the bursts before the last take.
@@ -122,11 +189,16 @@ impl Settings {
     }
 }
 
-/// The level of each part `t` seconds into a hit, as the editor draws them: tone, noise, metal.
-pub fn envelopes(params: &[f32], t: f32) -> [f32; 3] {
+/// The level of each part `t` seconds into a hit, as the editor draws them: tone, noise, metal, model.
+pub fn envelopes(params: &[f32], t: f32) -> [f32; 4] {
     let s = Settings::read(params);
     let t = t as f64;
-    [s.tone_env(t) * s.tone_level, s.noise_env(t) * s.noise_level, s.metal_env(t) * s.metal_level].map(|e| e as f32)
+    [s.tone_env(t) * s.tone_level, s.noise_env(t) * s.noise_level, s.metal_env(t) * s.metal_level, s.model_env(t) * s.model_level].map(|e| e as f32)
+}
+
+/// How the model is struck at the drum's own pitch, as hard as can be, for the editor to draw.
+pub fn model_strike(params: &[f32]) -> Strike {
+    Settings::read(params).strike(1.0, 1.0, 0.0)
 }
 
 /// How long a hit lasts, its gate aside.
@@ -159,6 +231,58 @@ fn coefficient(freq: f64, rate: f64) -> f64 {
     (PI * freq.clamp(20.0, rate * 0.45) / rate).tan()
 }
 
+/// The pink filter at a rate: Kellet's poles moved so their frequencies stay where they are at
+/// 44.1 kHz, each gain so its branch is as loud below its pole.
+struct Pinking {
+    pole: [f64; 3],
+    gain: [f64; 3],
+}
+
+impl Pinking {
+    fn at(rate: f64) -> Self {
+        let pole = PINK_POLES.map(|p| p.powf(44100.0 / rate));
+        let gain = std::array::from_fn(|i| PINK_GAINS[i] * (1.0 - pole[i]) / (1.0 - PINK_POLES[i]));
+        Self { pole, gain }
+    }
+}
+
+/// One stream of noise, white from its seed, as the noise's type has it.
+#[derive(Clone, Copy, Default)]
+struct Noise {
+    seed: u32,
+    pink: [f64; 3],
+}
+
+impl Noise {
+    /// The next sample, with white's power per Hz at any rate (`loud` scales it so): `crackle` is the
+    /// chance of a grain this sample, for Crackle.
+    fn next(&mut self, kind: usize, pinking: &Pinking, crackle: f64, loud: f64) -> f64 {
+        match kind {
+            1 => {
+                let w = white(&mut self.seed);
+                let mut sum = PINK_DIRECT * w;
+                for i in 0..3 {
+                    self.pink[i] = pinking.pole[i] * self.pink[i] + pinking.gain[i] * w;
+                    sum += self.pink[i];
+                }
+                sum * PINK_LEVEL * loud
+            }
+            2 => {
+                let roll = 0.5 + 0.5 * white(&mut self.seed);
+                let height = white(&mut self.seed);
+                if roll >= crackle || crackle <= 0.0 {
+                    return 0.0;
+                }
+                // Grains of 0.5 to 1 either way (a mean square of 7/12), as many as the chance has
+                // them: as loud as white noise all told.
+                let size = height.signum() * (0.5 + 0.5 * height.abs());
+                size * loud / (crackle * 7.0 / 4.0).sqrt()
+            }
+            _ => white(&mut self.seed) * loud,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Voice {
     active: bool,
@@ -182,18 +306,30 @@ struct Voice {
     noise_filter: [Svf; 2],
     metal_filter: [[Svf; 3]; 2],
     /// The noise both sides share, and the noise that sets them apart, from its note.
-    noise: [u32; 2],
+    noise: [Noise; 2],
+    /// How much softer than its hardness the model is struck, from the velocity.
+    softer: f64,
+    /// Whether the model has been struck yet (on the first sample it plays, which knows the rate).
+    struck: bool,
+    /// The snares' noise both sides share and what sets them apart, their filters, and how hard the
+    /// model's head is moving them.
+    snare_noise: [u32; 2],
+    snare_filter: [Svf; 2],
+    rattle: f64,
 }
 
 pub struct DrumSynth {
     voices: [Voice; VOICES],
+    /// Each voice's model.
+    bodies: Box<[Body; VOICES]>,
     counter: u64,
     glides: Glides,
 }
 
 impl DrumSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0, glides: Glides::new() }
+        super::modal::prepare();
+        Self { voices: [Voice::default(); VOICES], bodies: Box::new(std::array::from_fn(|_| Body::default())), counter: 0, glides: Glides::new() }
     }
 }
 
@@ -232,7 +368,12 @@ impl Instrument for DrumSynth {
             fade: 1.0,
             noise: {
                 let seed = super::dsp::note_seed(&note);
-                [seed, seed.rotate_left(16) ^ 0x8765_4321 | 1]
+                [Noise { seed, ..Noise::default() }, Noise { seed: seed.rotate_left(16) ^ 0x8765_4321 | 1, ..Noise::default() }]
+            },
+            softer: s.velocity * (1.0 - note.velocity as f64),
+            snare_noise: {
+                let seed = super::dsp::note_seed(&note);
+                [seed.rotate_left(8) ^ 0x2545_F491 | 1, seed.rotate_left(24) ^ 0x9E37_79B9 | 1]
             },
             ..Voice::default()
         };
@@ -273,6 +414,12 @@ impl Instrument for DrumSynth {
         let level_at = |index: usize, i: usize, fallback: f64| knobs.at(index, i, fallback) / 100.0;
         let sounds = |index: usize, fallback: f64| level_at(index, 0, fallback) > 0.0 || param(params, index, fallback) > 0.0;
         let (tone_on, noise_on, metal_on, click_on) = (sounds(drum::TONE_LEVEL, 65.0), sounds(drum::NOISE_LEVEL, 70.0), sounds(drum::METAL_LEVEL, 0.0), sounds(drum::CLICK_LEVEL, 35.0));
+        let model_on = sounds(drum::MODEL_LEVEL, 0.0);
+        let pinking = Pinking::at(rate);
+        // Noise as loud per Hz at any rate: more samples a second, each a little louder.
+        let loud = (rate / NOISE_RATE).sqrt();
+        let snare_g = coefficient(SNARE_BAND, rate);
+        let fall = (-dt / SNARE_FALL).exp();
         for k in 0..VOICES {
             if !self.voices[k].active {
                 continue;
@@ -291,11 +438,19 @@ impl Instrument for DrumSynth {
             // Each side's six squares: how far each moves a sample, and the band-limited table it
             // reads, so their upper partials don't fold back into inharmonic ones that move with
             // the sample rate.
+            // Ring's squares go half as high, so what multiplying them adds stays under 20 kHz (and
+            // the rate's Nyquist frequency) at any rate.
+            let reach = if s.metal_type == 1 { TOP_RING.min(rate * 0.5) } else { rate };
             let squares: [[(f64, Level); 6]; 2] = std::array::from_fn(|side| {
                 let sign = if side == 0 { -1.0 } else { 1.0 };
                 let pitch = s.metal_pitch * v.scale * (1.0 + sign * METAL_SPREAD * s.width);
-                METAL.map(|ratio| (pitch * ratio * dt, square_level(pitch * ratio, rate)))
+                METAL.map(|ratio| (pitch * ratio * dt, square_level(pitch * ratio, reach)))
             });
+            let body = &mut self.bodies[k];
+            if v.t == 0.0 && model_on {
+                body.strike(&s.strike(v.scale, v.gain, v.softer), rate);
+                v.struck = true;
+            }
             for i in 0..ctx.len {
                 let t = v.t;
                 let mut x = 0.0;
@@ -310,8 +465,12 @@ impl Instrument for DrumSynth {
                     x += body / (1.0 + s.overtone_level) * env * level_at(drum::TONE_LEVEL, i, 65.0);
                 }
                 if noise_on {
-                    let (shared, apart) = (white(&mut v.noise[0]), white(&mut v.noise[1]) * s.width);
-                    let env = s.noise_env(t) * level_at(drum::NOISE_LEVEL, i, 70.0) * spread;
+                    let shape = s.noise_env(t);
+                    // Crackle's grains thin out as the noise dies away.
+                    let crackle = GRAINS * shape * dt;
+                    let shared = v.noise[0].next(s.noise_type, &pinking, crackle, loud);
+                    let apart = v.noise[1].next(s.noise_type, &pinking, crackle, loud) * s.width;
+                    let env = shape * level_at(drum::NOISE_LEVEL, i, 70.0) * spread;
                     for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
                         let filtered = v.noise_filter[side].run(shared + sign * apart, noise_g, s.noise_k)[s.noise_filter.min(2)];
                         // A band-pass passes less of the noise the narrower it is.
@@ -322,16 +481,44 @@ impl Instrument for DrumSynth {
                 if metal_on {
                     let env = s.metal_env(t) * level_at(drum::METAL_LEVEL, i, 0.0);
                     for side in 0..2 {
-                        let mut sum = 0.0;
-                        for (phase, (step, level)) in v.metal[side].iter_mut().zip(squares[side]) {
-                            *phase = (*phase + step).fract();
-                            sum += band_limited_square(*phase, level);
+                        let mut square = [0.0; 6];
+                        for (j, (phase, (step, level))) in v.metal[side].iter_mut().zip(squares[side]).enumerate() {
+                            if s.metal_type != 2 || COWBELL.contains(&j) {
+                                *phase = (*phase + step).fract();
+                                square[j] = band_limited_square(*phase, level);
+                            }
                         }
                         let filters = &mut v.metal_filter[side];
-                        let high = filters[0].run(sum / 6.0, metal_g, 1.2)[2];
-                        let high = filters[1].run(high, metal_g, 1.2)[2];
-                        let band = filters[2].run(high, metal_top, 1.4)[0];
-                        sides[side] += band * 2.2 * env;
+                        sides[side] += env * match s.metal_type {
+                            // Two squares through a band-pass, as an 808's cowbell.
+                            2 => filters[0].run((square[COWBELL[0]] + square[COWBELL[1]]) * COWBELL_LEVEL, metal_g, 1.0)[1],
+                            _ => {
+                                // The six summed, or multiplied in pairs (as XOR gates do): a denser,
+                                // clangier spectrum of their sums and differences.
+                                let sum = if s.metal_type == 1 { (square[0] * square[1] + square[2] * square[3] + square[4] * square[5]) * RING_LEVEL } else { square.iter().sum::<f64>() / 6.0 };
+                                let high = filters[0].run(sum, metal_g, 1.2)[2];
+                                let high = filters[1].run(high, metal_g, 1.2)[2];
+                                filters[2].run(high, metal_top, 1.4)[0] * 2.2
+                            }
+                        };
+                    }
+                }
+                if v.struck {
+                    if i % 16 == 0 {
+                        let now = Strike { pitch: knobs.at(drum::MODEL_PITCH, i, 180.0) * v.scale, ..s.strike(v.scale, v.gain, v.softer) };
+                        body.follow(&now, t);
+                    }
+                    let y = body.next(t) * MODEL_LEVEL;
+                    x += y * level_at(drum::MODEL_LEVEL, i, 0.0);
+                    // The snares rattle as long as the head moves them, each side its own.
+                    v.rattle = y.abs().max(v.rattle * fall);
+                    let snares = level_at(drum::MODEL_SNARES, i, 0.0) * level_at(drum::MODEL_LEVEL, i, 0.0);
+                    if snares > 0.0 {
+                        let (shared, apart) = (white(&mut v.snare_noise[0]) * loud, white(&mut v.snare_noise[1]) * loud * s.width);
+                        for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
+                            let rattle = v.snare_filter[side].run(shared + sign * apart, snare_g, 1.5)[1] * 1.5;
+                            sides[side] += rattle * v.rattle * snares * spread * SNARE_LEVEL;
+                        }
                     }
                 }
                 if click_on {
@@ -435,7 +622,7 @@ mod tests {
                 continue;
             }
             let partial = METAL.iter().any(|r| {
-                let f = pitch * *r as f64;
+                let f = pitch * *r;
                 ((((hz / f - 1.0) / 2.0).round().max(0.0) * 2.0 + 1.0) * f - hz).abs() < 5.0 * bin
             });
             let e = c.norm_sqr() / (n * n) as f64;
@@ -459,9 +646,174 @@ mod tests {
         assert!(apart.abs() < 0.3, "48 kHz against 96 kHz: {apart:.2} dB");
     }
 
+    /// The Drum Synth's defaults with `edits`, in their units.
+    fn with(edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut device = crate::model::Device::create("Drum Synth", crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            device.params[*i].value = device.params[*i].normalize(*v);
+        }
+        device.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    /// The mean square of `x` (at `rate`) between each pair of `edges`, in Hz.
+    fn band_power(x: &[f32], rate: f32, edges: &[f32]) -> Vec<f64> {
+        use rustfft::FftPlanner;
+        use rustfft::num_complex::Complex;
+        let n = x.len().next_power_of_two();
+        let mut spectrum: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(x.get(i).copied().unwrap_or(0.0) as f64, 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
+        let hz = |k: usize| k as f32 * rate / n as f32;
+        edges.windows(2).map(|e| spectrum[1..n / 2].iter().enumerate().filter(|(k, _)| (e[0]..e[1]).contains(&hz(k + 1))).map(|(_, c)| 2.0 * c.norm_sqr()).sum::<f64>() / (n as f64 * x.len() as f64)).collect()
+    }
+
+    /// The noise alone, quiet enough that the output's soft clipping leaves even Crackle's grains be.
+    fn noise_only(kind: f32, filter: f32, cutoff: f32) -> Vec<f32> {
+        with(&[(drum::TONE_LEVEL, 0.0), (drum::CLICK_LEVEL, 0.0), (drum::DRIVE, 0.0), (drum::WIDTH, 0.0), (drum::NOISE_LEVEL, 5.0), (drum::NOISE_TYPE, kind), (drum::NOISE_FILTER, filter), (drum::NOISE_CUTOFF, cutoff), (drum::NOISE_RESO, 0.0), (drum::NOISE_DECAY, 3000.0)])
+    }
+
+    #[test]
+    fn noise_is_as_loud_at_any_rate_whatever_its_type() {
+        for (kind, name) in drum::NOISES.iter().enumerate() {
+            let params = noise_only(kind as f32, 0.0, 4000.0);
+            let power = |rate: f32| {
+                let hit = preview(&params, 2.0, rate);
+                band_power(&hit[(0.05 * rate) as usize..], rate, &[20.0, 20000.0])[0]
+            };
+            // White noise as loud per sample at any rate spread its power over twice the band at
+            // 96 kHz: 3 dB less of it under the cutoff.
+            let apart = 10.0 * (power(48000.0) / power(96000.0)).log10();
+            assert!(apart.abs() < 0.5, "{name}: 48 kHz against 96 kHz, {apart:.2} dB");
+        }
+    }
+
+    #[test]
+    fn pink_noise_has_as_much_power_in_each_octave_and_white_doubles_it() {
+        let octaves = [250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
+        let levels = |kind: f32| {
+            let hit = preview(&noise_only(kind, 0.0, 18000.0), 2.0, RATE);
+            band_power(&hit[at(0.05)..], RATE, &octaves).iter().map(|p| 10.0 * p.log10()).collect::<Vec<f64>>()
+        };
+        let pink = levels(1.0);
+        let white = levels(0.0);
+        for (k, (p, w)) in pink.iter().zip(&white).enumerate() {
+            assert!((p - pink[0]).abs() < 1.5, "pink's octave from {} Hz: {:.1} dB against the first", octaves[k], p - pink[0]);
+            assert!((w - white[0] - 3.0 * k as f64).abs() < 1.0, "white's octave from {} Hz: {:.1} dB", octaves[k], w - white[0]);
+        }
+    }
+
+    #[test]
+    fn crackle_is_grains_as_many_as_their_chance_and_as_loud_as_white() {
+        let pinking = Pinking::at(48000.0);
+        for chance in [0.05, 0.002] {
+            let mut noise = Noise { seed: 12345, ..Noise::default() };
+            let n = 2_000_000;
+            let (mut grains, mut square) = (0usize, 0.0);
+            for _ in 0..n {
+                let x = noise.next(2, &pinking, chance, 1.0);
+                grains += (x != 0.0) as usize;
+                square += x * x;
+            }
+            let share = grains as f64 / n as f64;
+            assert!((share / chance - 1.0).abs() < 0.05, "{share} of the samples are grains, for a chance of {chance}");
+            // White noise from −1 to 1 has a mean square of 1/3.
+            assert!((square / n as f64 * 3.0 - 1.0).abs() < 0.05, "mean square {} at {chance}", square / n as f64);
+        }
+        // A Crackle hit as loud as a White one, early and late, its grains thinning as it falls.
+        let rms_at = |kind: f32, from: f32, to: f32| rms(&preview(&noise_only(kind, 2.0, 200.0), to, RATE)[at(from)..]);
+        for (from, to) in [(0.0, 0.2), (1.0, 1.5)] {
+            let apart = 20.0 * (rms_at(2.0, from, to) / rms_at(0.0, from, to)).log10();
+            assert!(apart.abs() < 1.0, "{from}–{to} s: {apart:.2} dB");
+        }
+    }
+
+    /// The metal alone, `kind`, at pitch 600 Hz: quiet, so the output's soft clipping adds nothing
+    /// (it would mix the squares), and long.
+    fn metal_only(kind: f32, pitch: f32, tone: f32) -> Vec<f32> {
+        with(&[(drum::TONE_LEVEL, 0.0), (drum::NOISE_LEVEL, 0.0), (drum::CLICK_LEVEL, 0.0), (drum::METAL_LEVEL, 1.0), (drum::METAL_TYPE, kind), (drum::METAL_PITCH, pitch), (drum::METAL_TONE, tone), (drum::DRIVE, 0.0), (drum::WIDTH, 0.0), (drum::METAL_DECAY, 5000.0), (drum::LENGTH, 400.0)])
+    }
+
+    /// The share of the power of a hit's last 32768 samples (at `rate`) that isn't within 5 bins
+    /// of a frequency `on` takes.
+    fn off_share(params: &[f32], rate: f32, on: impl Fn(f64) -> bool) -> f64 {
+        use rustfft::FftPlanner;
+        use rustfft::num_complex::Complex;
+        let n = 32768;
+        let hit = preview(params, n as f32 / rate + 0.05, rate);
+        // Blackman-Harris, whose leakage is under −90 dB, so it doesn't hide what isn't on a partial.
+        let window = |i: usize| {
+            let t = std::f64::consts::TAU * i as f64 / n as f64;
+            0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos()
+        };
+        let mut spectrum: Vec<Complex<f64>> = hit[hit.len() - n..].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * window(i), 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
+        let bin = rate as f64 / n as f64;
+        let near = |hz: f64| (-5..=5).any(|d| on(hz + d as f64 * bin));
+        let (mut yes, mut no) = (0.0, 0.0);
+        for (k, c) in spectrum[1..n / 2].iter().enumerate() {
+            if near((k + 1) as f64 * bin) { yes += c.norm_sqr() } else { no += c.norm_sqr() }
+        }
+        no / (yes + no)
+    }
+
+    /// Whether `hz` is within half a bin of an odd harmonic of `f`, up to `top`.
+    fn odd_harmonic(hz: f64, f: f64, top: f64, bin: f64) -> bool {
+        let h = ((hz / f - 1.0) / 2.0).round().max(0.0) * 2.0 + 1.0;
+        h * f <= top && (h * f - hz).abs() < 0.5 * bin
+    }
+
+    #[test]
+    fn ring_metal_folds_nothing_back_and_reaches_no_higher_than_20_khz() {
+        let pitch = 600.0;
+        let bin = 48000.0 / 32768.0;
+        // The products of each pair: the sums and differences of their odd harmonics, each up to 10 kHz.
+        let mut lines = Vec::new();
+        for pair in [[0, 1], [2, 3], [4, 5]] {
+            let (a, b) = (pitch * METAL[pair[0]], pitch * METAL[pair[1]]);
+            for i in (1..).step_by(2).take_while(|i| *i as f64 * a <= 10000.0) {
+                for j in (1..).step_by(2).take_while(|j| *j as f64 * b <= 10000.0) {
+                    lines.extend([i as f64 * a + j as f64 * b, (i as f64 * a - j as f64 * b).abs()]);
+                }
+            }
+        }
+        let off = off_share(&metal_only(1.0, pitch as f32, 2000.0), 48000.0, |hz| lines.iter().any(|l| (l - hz).abs() < 0.5 * bin));
+        // Squares as high as the rate allows, multiplied, folded back 24.5 dB under the products.
+        assert!(off < 1e-4, "{:.1} dB off the products", 10.0 * off.log10());
+        let power = |rate: f32| {
+            let hit = preview(&metal_only(1.0, pitch as f32, 2000.0), 0.5, rate);
+            band_power(&hit[(0.05 * rate) as usize..], rate, &[1000.0, 16000.0])[0]
+        };
+        let apart = 10.0 * (power(48000.0) / power(96000.0)).log10();
+        assert!(apart.abs() < 0.3, "48 kHz against 96 kHz: {apart:.2} dB");
+        let over = off_share(&metal_only(1.0, pitch as f32, 2000.0), 96000.0, |hz| hz < 20500.0);
+        assert!(over < 1e-10, "over 20.5 kHz at 96 kHz: {:.1} dB", 10.0 * over.log10());
+    }
+
+    #[test]
+    fn a_cowbell_is_its_two_squares_and_nothing_else() {
+        let pair = COWBELL.map(|k| 205.3 * METAL[k]);
+        let bin = RATE as f64 / 32768.0;
+        let off = off_share(&metal_only(2.0, 205.3, 1400.0), RATE, |hz| pair.iter().any(|f| odd_harmonic(hz, *f, RATE as f64 / 2.0, bin)));
+        assert!(off < 1e-4, "{:.1} dB away from the pair's partials", 10.0 * off.log10());
+        // The pair an 808's cowbell sounds.
+        assert!((pair[0] - 540.0).abs() < 1.0 && (pair[1] - 800.0).abs() < 1.0, "{pair:?}");
+    }
+
+    #[test]
+    fn a_model_plays_the_same_at_any_rate() {
+        for name in ["Glockenspiel", "Gong", "Hand Drum"] {
+            // Its bend follows how much it moves every few samples, fewer at a lower rate.
+            let mut params = preset(name);
+            params[drum::MODEL_TENSION] = 0.0;
+            let low = preview(&params, 0.3, 48000.0);
+            let high = preview(&params, 0.3, 96000.0);
+            let apart = low.iter().zip(high.iter().step_by(2)).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(apart < 1e-5, "{name}: {apart} apart");
+        }
+    }
+
     #[test]
     fn the_presets_sound_like_what_they_are_named() {
-        for name in ["Snare", "Hi-Hat", "Tom", "Cymbal", "Clap"] {
+        for name in ["Snare", "Hi-Hat", "Tom", "Cymbal", "Clap", "Cowbell", "Shaker", "Hand Drum", "Concert Bass Drum", "Gong", "Glockenspiel", "Acoustic Snare"] {
             let out = preview(&preset(name), 2.5, RATE);
             let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{name} clips");
@@ -469,12 +821,14 @@ mod tests {
         }
         let bright = |name: &str| centroid(&preview(&preset(name), 0.05, RATE)[at(0.005)..]);
         // Where the power of each sits, roughly where a real one's does.
-        for (name, low, high) in [("Tom", 80.0, 400.0), ("Clap", 1500.0, 4000.0), ("Snare", 2500.0, 6000.0), ("Cymbal", 5000.0, 11000.0), ("Hi-Hat", 7000.0, 13000.0)] {
+        for (name, low, high) in [("Tom", 80.0, 400.0), ("Concert Bass Drum", 60.0, 400.0), ("Hand Drum", 300.0, 1500.0), ("Cowbell", 600.0, 2000.0), ("Gong", 300.0, 2000.0), ("Glockenspiel", 1000.0, 4000.0), ("Clap", 1500.0, 4000.0), ("Snare", 2500.0, 6000.0), ("Acoustic Snare", 2500.0, 7000.0), ("Cymbal", 5000.0, 11000.0), ("Shaker", 5000.0, 11000.0), ("Hi-Hat", 7000.0, 13000.0)] {
             let b = bright(name);
             assert!(b > low && b < high, "{name} centres at {b} Hz, not {low} to {high}");
         }
-        let cymbal = preview(&preset("Cymbal"), 2.5, RATE);
-        assert!(rms(&cymbal[at(1.0)..at(1.2)]) > 0.02, "a cymbal rings on");
+        for name in ["Cymbal", "Gong"] {
+            let ringing = preview(&preset(name), 2.5, RATE);
+            assert!(rms(&ringing[at(1.0)..at(1.2)]) > 0.02, "{name} rings on");
+        }
         let tom = preview(&preset("Tom"), 1.0, RATE);
         assert!(rms(&tom[at(0.6)..]) < 1e-3, "a tom is done by then");
     }
@@ -534,6 +888,10 @@ mod tests {
         }
         let (l, r) = sides(&with("Tom", &[(drum::WIDTH, 100.0), (drum::NOISE_LEVEL, 0.0)]), 0.3);
         assert_eq!(l, r, "the tone and click stay in the middle");
+        let (l, r) = sides(&with("Hand Drum", &[(drum::WIDTH, 100.0)]), 0.3);
+        assert_eq!(l, r, "and the model");
+        let c = correlation(sides(&with("Acoustic Snare", &[(drum::WIDTH, 100.0)]), 0.3));
+        assert!(c < 0.9, "but not its snares: {c}");
     }
 
     fn crossings(x: &[f32]) -> f32 {

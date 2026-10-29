@@ -536,29 +536,43 @@ pub mod drum {
     pub const SWEEP_TIME: usize = 9;
     pub const TONE_DECAY: usize = 10;
     pub const NOISE_LEVEL: usize = 11;
-    pub const NOISE_FILTER: usize = 12;
-    pub const NOISE_CUTOFF: usize = 13;
-    pub const NOISE_RESO: usize = 14;
-    pub const NOISE_DECAY: usize = 15;
-    pub const BURSTS: usize = 16;
-    pub const BURST_GAP: usize = 17;
-    pub const METAL_LEVEL: usize = 18;
-    pub const METAL_PITCH: usize = 19;
-    pub const METAL_TONE: usize = 20;
-    pub const METAL_DECAY: usize = 21;
-    pub const CLICK_LEVEL: usize = 22;
-    pub const CLICK_TONE: usize = 23;
-    pub const DRIVE: usize = 24;
-    pub const CHOKE: usize = 25;
-    pub const GATE: usize = 26;
-    pub const RELEASE: usize = 27;
-    pub const VELOCITY: usize = 28;
-    pub const OUTPUT: usize = 29;
-    /// How far apart the noise and the metal are on the two sides; the tone and click stay in the
-    /// middle.
-    pub const WIDTH: usize = 30;
+    pub const NOISE_TYPE: usize = 12;
+    pub const NOISE_FILTER: usize = 13;
+    pub const NOISE_CUTOFF: usize = 14;
+    pub const NOISE_RESO: usize = 15;
+    pub const NOISE_DECAY: usize = 16;
+    pub const BURSTS: usize = 17;
+    pub const BURST_GAP: usize = 18;
+    pub const METAL_LEVEL: usize = 19;
+    pub const METAL_TYPE: usize = 20;
+    pub const METAL_PITCH: usize = 21;
+    pub const METAL_TONE: usize = 22;
+    pub const METAL_DECAY: usize = 23;
+    pub const MODEL_LEVEL: usize = 24;
+    pub const MODEL_TYPE: usize = 25;
+    pub const MODEL_PITCH: usize = 26;
+    pub const MODEL_DECAY: usize = 27;
+    pub const MODEL_DAMPING: usize = 28;
+    pub const MODEL_POSITION: usize = 29;
+    pub const MODEL_HARDNESS: usize = 30;
+    pub const MODEL_TENSION: usize = 31;
+    pub const MODEL_SNARES: usize = 32;
+    pub const CLICK_LEVEL: usize = 33;
+    pub const CLICK_TONE: usize = 34;
+    pub const DRIVE: usize = 35;
+    pub const CHOKE: usize = 36;
+    pub const GATE: usize = 37;
+    pub const RELEASE: usize = 38;
+    pub const VELOCITY: usize = 39;
+    pub const OUTPUT: usize = 40;
+    /// How far apart the noise, the metal and the model's snares are on the two sides; the tone,
+    /// the model and the click stay in the middle.
+    pub const WIDTH: usize = 41;
     pub const WAVES: [&str; 2] = ["Sine", "Triangle"];
+    pub const NOISES: [&str; 3] = ["White", "Pink", "Crackle"];
     pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
+    pub const METALS: [&str; 3] = ["808", "Ring", "Cowbell"];
+    pub const MODELS: [&str; 3] = ["Membrane", "Plate", "Bar"];
     /// The note that plays the drum at its own pitch.
     pub const ROOT: u8 = 60;
 }
@@ -1131,7 +1145,7 @@ fn acid_params() -> Vec<Param> {
     ]
 }
 
-/// One drum, a snare to start: a tuned tone, filtered noise, metal and a click.
+/// One drum, a snare to start: a tuned tone, filtered noise, metal, a physical model and a click.
 fn drum_params() -> Vec<Param> {
     vec![
         Param::new("Tune", -24.0, 24.0, 0.0, "st"),
@@ -1146,6 +1160,7 @@ fn drum_params() -> Vec<Param> {
         Param::with_curve("Sweep Time", 1.0, 300.0, 25.0, "ms", Curve::Square),
         Param::with_curve("Tone Decay", 5.0, 3000.0, 140.0, "ms", Curve::Square),
         Param::new("Noise Level", 0.0, 100.0, 70.0, "%"),
+        Param::choice("Noise Type", &drum::NOISES, 0),
         Param::choice("Noise Filter", &drum::FILTERS, 2),
         Param::with_curve("Noise Cutoff", 100.0, 18000.0, 1800.0, "Hz", Curve::Log),
         Param::new("Noise Reso", 0.0, 100.0, 10.0, "%"),
@@ -1153,9 +1168,19 @@ fn drum_params() -> Vec<Param> {
         Param::with_curve("Bursts", 1.0, 5.0, 1.0, "", Curve::Steps),
         Param::new("Burst Gap", 2.0, 40.0, 10.0, "ms"),
         Param::new("Metal Level", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Metal Type", &drum::METALS, 0),
         Param::with_curve("Metal Pitch", 100.0, 1500.0, 320.0, "Hz", Curve::Log),
-        Param::with_curve("Metal Tone", 1000.0, 16000.0, 7500.0, "Hz", Curve::Log),
+        Param::with_curve("Metal Tone", 500.0, 16000.0, 7500.0, "Hz", Curve::Log),
         Param::with_curve("Metal Decay", 5.0, 5000.0, 300.0, "ms", Curve::Square),
+        Param::new("Model Level", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Model Type", &drum::MODELS, 0),
+        Param::with_curve("Model Pitch", 30.0, 2000.0, 180.0, "Hz", Curve::Log),
+        Param::with_curve("Model Decay", 10.0, 10000.0, 600.0, "ms", Curve::Square),
+        Param::new("Model Damping", 0.0, 100.0, 40.0, "%"),
+        Param::new("Model Position", 0.0, 100.0, 30.0, "%"),
+        Param::new("Model Hardness", 0.0, 100.0, 60.0, "%"),
+        Param::new("Model Tension", 0.0, 100.0, 0.0, "%"),
+        Param::new("Model Snares", 0.0, 100.0, 0.0, "%"),
         Param::new("Click Level", 0.0, 100.0, 35.0, "%"),
         Param::with_curve("Click Tone", 500.0, 16000.0, 6000.0, "Hz", Curve::Log),
         Param::new("Drive", 0.0, 100.0, 20.0, "%"),

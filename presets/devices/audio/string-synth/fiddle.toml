@@ -1,0 +1,17 @@
+name = "Fiddle"
+device = "String Synth"
+
+# A violin bowed close to the bridge and pressed harder: grittier, quick to speak.
+[params]
+Exciter = "Bow"
+Position = 9.0
+Pressure = 70.0
+"Bow Attack" = 50.0
+Decay = 0.8
+Damping = 25.0
+Release = 120.0
+Body = "Violin"
+"Body Amount" = 70.0
+Tune = 0.0
+Velocity = 60.0
+Volume = -4.0

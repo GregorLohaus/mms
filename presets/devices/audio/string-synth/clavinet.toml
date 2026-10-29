@@ -1,0 +1,15 @@
+name = "Clavinet"
+device = "String Synth"
+
+# A string struck hard right by its end and damped the moment the key comes up: funky and short.
+[params]
+Exciter = "Strike"
+Position = 6.0
+Hardness = 75.0
+Decay = 1.5
+Damping = 35.0
+Release = 40.0
+Body = "None"
+Tune = 0.0
+Velocity = 70.0
+Volume = -3.0

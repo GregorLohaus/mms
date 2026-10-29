@@ -35,11 +35,12 @@ const TOP: f64 = 16000.0;
 /// How quiet a voice gets before it stops, after it is let go or rung out.
 const SILENT: f64 = 1e-5;
 /// How hard a pluck and a strike push and how fast a bow moves, against what reaches the bridge: a
-/// push is half a sine of this area (in seconds), whatever its length, so a harder one is brighter,
-/// not louder.
+/// push is half a sine of this area (in seconds) at `CONTACT` long, and of as much energy at any
+/// other length, so a harder one is brighter, not louder (nor much taller).
 const PLUCK: f64 = 19.4 / 48000.0;
 const STRIKE: f64 = 6.3 / 48000.0;
 const BOW_SPEED: f64 = 0.25;
+const CONTACT: f64 = 0.00044;
 /// The note a pluck and a strike are as loud as they are set at; others are made up toward it (a
 /// pluck spreads its push over a period of its note, so a low one would come out louder).
 const MIDDLE: f64 = 261.63;
@@ -245,7 +246,7 @@ impl Instrument for StringSynth {
                             if v.bow > 0.0 { slip * bow_table(slip, slope) } else { 0.0 }
                         }
                         _ if v.t < contact => {
-                            let pulse = (PI * v.t / contact).sin() * PI / (2.0 * contact) * gain;
+                            let pulse = (PI * v.t / contact).sin() * PI / (2.0 * contact) * (contact / CONTACT).sqrt() * gain;
                             if exciter == s::STRIKE { pulse * STRIKE * (MIDDLE / freq).powf(0.35) } else { pulse * PLUCK * (MIDDLE / freq).powf(0.7) }
                         }
                         _ => 0.0,
@@ -493,7 +494,7 @@ mod tests {
     #[test]
     fn the_presets_play_and_stay_under_full_scale() {
         let presets = crate::presets::built_in("String Synth");
-        assert_eq!(presets.len(), 6);
+        assert!(presets.len() >= 14, "{}", presets.len());
         for preset in presets {
             let mut device = crate::model::Device::create("String Synth", crate::model::Uid(1)).unwrap();
             preset.apply(&mut device);

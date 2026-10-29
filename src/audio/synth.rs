@@ -358,6 +358,23 @@ pub fn tables() -> &'static Tables {
     })
 }
 
+/// The square table to read for `freq` at `sample_rate` without oversampling: the one holding only
+/// the harmonics under its Nyquist frequency.
+pub(super) fn square_level(freq: f64, sample_rate: f64) -> Level {
+    Level { mip: level_for(freq, sample_rate).mip, fuller: 0.0 }
+}
+
+/// A band-limited square at `phase`, from the table `level` picks (see `square_level`), at the level
+/// a ±1 square has: for instruments that play squares without oversampling, so their upper harmonics
+/// don't fold back.
+pub(super) fn band_limited_square(phase: f64, level: Level) -> f64 {
+    static PLATEAU: OnceLock<f64> = OnceLock::new();
+    let square = &tables().classic[3];
+    // The tables are scaled to peak at 1, the overshoot at each step included; the flat between is lower.
+    let plateau = *PLATEAU.get_or_init(|| square.read(0, 0, 0.25));
+    square.level(0, level, phase) / plateau
+}
+
 fn level_for(freq: f64, sample_rate: f64) -> Level {
     let harmonics = (0.5 * sample_rate / freq.max(1.0)).max(1.0);
     let x = ((SIZE / 2) as f64 / harmonics).log2().clamp(0.0, (MIPS - 1) as f64);

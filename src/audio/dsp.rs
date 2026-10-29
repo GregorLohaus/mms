@@ -321,6 +321,21 @@ pub fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
+/// The correction that takes the step out of a naive saw or square where it jumps: `t` is where the
+/// wave is in its cycle (0 to 1), `dt` how far it moves a sample. Added at the jump up, taken away
+/// at a jump down, it rounds the step over the samples either side, so it doesn't fold back.
+pub(super) fn blep(t: f64, dt: f64) -> f64 {
+    if t < dt {
+        let x = t / dt;
+        2.0 * x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
+    }
+}
+
 pub(super) fn midi_hz(pitch: f64) -> f64 {
     440.0 * 2f64.powf((pitch - 69.0) / 12.0)
 }

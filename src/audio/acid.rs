@@ -6,7 +6,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, SLICE, db_to_gain, midi_hz, param, snap_to_scale};
+use super::dsp::{Block, Context, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param, snap_to_scale};
 use super::oversample::{self, Decimator};
 use crate::audio_data::AudioBuffer;
 use crate::model::pattern::{Pattern, Play};
@@ -63,19 +63,6 @@ impl Settings {
             gate: (p(acid::GATE, 55.0) / 100.0).clamp(0.05, 1.0),
             snap: p(acid::SNAP, 0.0) >= 0.5,
         }
-    }
-}
-
-/// The correction that takes the step out of a naive saw or square where it wraps.
-fn blep(t: f64, dt: f64) -> f64 {
-    if t < dt {
-        let x = t / dt;
-        2.0 * x - x * x - 1.0
-    } else if t > 1.0 - dt {
-        let x = (t - 1.0) / dt;
-        x * x + 2.0 * x + 1.0
-    } else {
-        0.0
     }
 }
 

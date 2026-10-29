@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::dsp::{Block, Context, Instrument, NoteOn, param, white};
 use super::kick::{amp_at, sweep_at};
+use super::synth::{Level, band_limited_square, square_level};
 use crate::audio_data::AudioBuffer;
 use crate::model::drum;
 
@@ -288,6 +289,14 @@ impl Instrument for DrumSynth {
             // The noise on each side: what they share and, by the width, what sets them apart, at
             // the level one alone has.
             let spread = 1.0 / (1.0 + s.width * s.width).sqrt();
+            // Each side's six squares: how far each moves a sample, and the band-limited table it
+            // reads, so their upper partials don't fold back into inharmonic ones that move with
+            // the sample rate.
+            let squares: [[(f64, Level); 6]; 2] = std::array::from_fn(|side| {
+                let sign = if side == 0 { -1.0 } else { 1.0 };
+                let pitch = s.metal_pitch * v.scale * (1.0 + sign * METAL_SPREAD * s.width);
+                METAL.map(|ratio| (pitch * ratio * dt, square_level(pitch * ratio, rate)))
+            });
             for i in 0..ctx.len {
                 let t = v.t;
                 let mut x = 0.0;
@@ -313,15 +322,14 @@ impl Instrument for DrumSynth {
                 }
                 if s.metal_level > 0.0 {
                     let env = s.metal_env(t) * s.metal_level;
-                    for (side, sign) in [-1.0, 1.0].into_iter().enumerate() {
-                        let pitch = s.metal_pitch * v.scale * (1.0 + sign * METAL_SPREAD * s.width);
-                        let mut squares = 0.0;
-                        for (phase, ratio) in v.metal[side].iter_mut().zip(METAL) {
-                            *phase = (*phase + pitch * ratio * dt).fract();
-                            squares += if *phase < 0.5 { 1.0 } else { -1.0 };
+                    for side in 0..2 {
+                        let mut sum = 0.0;
+                        for (phase, (step, level)) in v.metal[side].iter_mut().zip(squares[side]) {
+                            *phase = (*phase + step).fract();
+                            sum += band_limited_square(*phase, level);
                         }
                         let filters = &mut v.metal_filter[side];
-                        let high = filters[0].run(squares / 6.0, metal_g, 1.2)[2];
+                        let high = filters[0].run(sum / 6.0, metal_g, 1.2)[2];
                         let high = filters[1].run(high, metal_g, 1.2)[2];
                         let band = filters[2].run(high, metal_top, 1.4)[0];
                         sides[side] += band * 2.2 * env;
@@ -406,6 +414,49 @@ mod tests {
 
     fn at(seconds: f32) -> usize {
         (seconds * RATE) as usize
+    }
+
+    /// The metal alone at `rate`: its energy between 1 and 16 kHz, and the share of that away from
+    /// its squares' partials (what folded back).
+    fn metal_at(params: &[f32], rate: f32) -> (f64, f64) {
+        use rustfft::FftPlanner;
+        use rustfft::num_complex::Complex;
+        let n = (16384.0 * rate / RATE) as usize;
+        let hit = preview(params, n as f32 / rate + 0.05, rate);
+        let window = |i: usize| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
+        let mut spectrum: Vec<Complex<f64>> = hit[hit.len() - n..].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * window(i), 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
+        let bin = rate as f64 / n as f64;
+        let pitch = params[drum::METAL_PITCH] as f64;
+        let (mut on, mut off) = (0.0, 0.0);
+        for (k, c) in spectrum[..n / 2].iter().enumerate() {
+            let hz = k as f64 * bin;
+            if !(1000.0..16000.0).contains(&hz) {
+                continue;
+            }
+            let partial = METAL.iter().any(|r| {
+                let f = pitch * *r as f64;
+                ((((hz / f - 1.0) / 2.0).round().max(0.0) * 2.0 + 1.0) * f - hz).abs() < 5.0 * bin
+            });
+            let e = c.norm_sqr() / (n * n) as f64;
+            if partial { on += e } else { off += e }
+        }
+        (on + off, off / (on + off))
+    }
+
+    #[test]
+    fn the_metal_folds_nothing_back_and_sounds_alike_at_any_rate() {
+        let mut device = crate::model::Device::create("Drum Synth", crate::model::Uid(1)).unwrap();
+        for (i, v) in [(drum::TONE_LEVEL, 0.0), (drum::NOISE_LEVEL, 0.0), (drum::CLICK_LEVEL, 0.0), (drum::METAL_LEVEL, 100.0), (drum::DRIVE, 0.0), (drum::WIDTH, 0.0), (drum::METAL_DECAY, 2000.0)] {
+            device.params[i].value = device.params[i].normalize(v);
+        }
+        let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let (low, folded) = metal_at(&params, 48000.0);
+        let (high, _) = metal_at(&params, 96000.0);
+        // Squares that jump between samples left 13% of the band folded back at 48 kHz (−8.7 dB).
+        assert!(folded < 1e-3, "{:.1} dB of the band folded back", 10.0 * folded.log10());
+        let apart = 10.0 * (low / high).log10();
+        assert!(apart.abs() < 0.3, "48 kHz against 96 kHz: {apart:.2} dB");
     }
 
     #[test]

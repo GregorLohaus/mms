@@ -1521,7 +1521,9 @@ impl Reverb {
     fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let size = 0.5 + param(params, 0, 50.0) / 100.0;
         let decay = param(params, 1, 2.5).max(0.05);
-        let damp = param(params, 2, 40.0) / 100.0 * 0.6;
+        // The damping's pole as tuned at 44.1 kHz (as the combs' lengths are), moved so its cutoff stays
+        // where it is in Hz: the same Damp is as bright at any sample rate.
+        let damp = (param(params, 2, 40.0) / 100.0 * 0.6).powf(44100.0 / self.sample_rate);
         let mix = (param(params, 3, 20.0) / 100.0).clamp(0.0, 1.0);
         let scale = self.sample_rate / 44100.0;
         for (ch, (combs, allpasses)) in self.combs.iter_mut().zip(self.allpasses.iter_mut()).enumerate() {
@@ -1656,6 +1658,38 @@ mod delay_tests {
             r.extend_from_slice(&buf.r);
         }
         (l, r)
+    }
+
+    #[test]
+    fn a_reverb_is_as_bright_at_any_sample_rate() {
+        // The share of a clap's tail above 4 kHz: its damping, taken a sample at a time, let 96 kHz
+        // ring 7.5 dB brighter than 44.1 kHz.
+        let bright = |rate: f32| {
+            let mut reverb = Reverb::new(rate as f64);
+            let params = [50.0, 2.5, 40.0, 100.0];
+            let mut tail = Vec::new();
+            for frame in 0..(0.7 * rate / SLICE as f32) as u64 {
+                let mut buf = Block::default();
+                if frame == 0 {
+                    (buf.l[0], buf.r[0]) = (1.0, 1.0);
+                }
+                let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+                reverb.process(&ctx, &params, &mut buf);
+                tail.extend_from_slice(&buf.l);
+            }
+            // What a one-pole lowpass at 4 kHz takes away.
+            let tail = &tail[(0.3 * rate) as usize..];
+            let pole = (-std::f64::consts::TAU * 4000.0 / rate as f64).exp();
+            let (mut low, mut all, mut y) = (0.0, 0.0, 0.0);
+            for x in tail {
+                y = *x as f64 * (1.0 - pole) + y * pole;
+                low += y * y;
+                all += (*x as f64).powi(2);
+            }
+            10.0 * ((all - low) / all).log10()
+        };
+        let apart = bright(96000.0) - bright(44100.0);
+        assert!(apart.abs() < 0.6, "96 kHz against 44.1 kHz: {apart:.2} dB");
     }
 
     #[test]

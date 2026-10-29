@@ -53,6 +53,57 @@ pub struct Settings {
     pub device_params: DeviceParams,
     /// How opaque clips' bodies are in the arranger, 0 to 1: below 1 the grid shows through.
     pub clip_opacity: f64,
+    /// How much faster than the output built-in devices may run what they shape while playing.
+    pub oversampling: Oversampling,
+    /// The same when rendering, bouncing and exporting, where time matters less than while playing.
+    pub render_oversampling: Oversampling,
+}
+
+/// How many times faster than the output built-in devices may run what they shape (a synth's
+/// voices, a waveshaper), so what the shaping adds above what the output can hold is filtered away
+/// rather than folding back into what is heard. More is cleaner and costs more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Oversampling {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "2x")]
+    Two,
+    #[default]
+    #[serde(rename = "4x")]
+    Four,
+}
+
+impl Oversampling {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Two, Self::Four];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Two => "2x",
+            Self::Four => "4x",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Two => "2×",
+            Self::Four => "4×",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.key() == key)
+    }
+
+    /// The most times faster than the output a device may run.
+    pub fn factor(self) -> usize {
+        match self {
+            Self::Off => 1,
+            Self::Two => 2,
+            Self::Four => 4,
+        }
+    }
 }
 
 /// How the device panel shows built-in devices' parameters. Plugins always get bars.
@@ -103,6 +154,8 @@ impl Default for Settings {
             isolated_plugins: Vec::new(),
             device_params: DeviceParams::Bars,
             clip_opacity: 1.0,
+            oversampling: Oversampling::Four,
+            render_oversampling: Oversampling::Four,
         }
     }
 }
@@ -192,9 +245,10 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_toml_and_fill_in_missing_keys() {
-        let s = Settings { preview_volume: -12.0, audio_export: AudioExport::Flac, plugin_folders: vec!["/x/plugins".into()], shortcut_hints: false, ..Settings::default() };
+        let s = Settings { preview_volume: -12.0, audio_export: AudioExport::Flac, plugin_folders: vec!["/x/plugins".into()], shortcut_hints: false, render_oversampling: Oversampling::Two, ..Settings::default() };
         let text = toml::to_string(&s).unwrap();
         assert!(text.contains("audio_export = \"flac\""), "{text}");
+        assert!(text.contains("render_oversampling = \"2x\""), "{text}");
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back, s);
         let partial: Settings = toml::from_str("preview_autoplay = false").unwrap();

@@ -841,10 +841,11 @@ impl Instrument for Polysynth {
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
         // Oscillators that sound, and those that FM or sync one that does, heard or not.
         let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2) && osc.source == o));
-        // Every voice runs at twice the output's rate, four times with a warp or drive, so what
-        // waveshaping, FM, sync and drive add above its Nyquist frequency is filtered away coming down.
+        // Every voice runs at twice the output's rate, four times with a warp or drive, as far as the
+        // settings let it, so what waveshaping, FM, sync and drive add above its Nyquist frequency is
+        // filtered away coming down.
         let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && osc.mode < poly::SAMPLE && osc.warp != 0);
-        let os = if warped || drive > 0.0 { 4 } else { 2 };
+        let os = if warped || drive > 0.0 { ctx.oversample } else { ctx.oversample.min(2) };
         let fast = sr * os as f32;
         let amp = (1.0 / ms(param(params, poly::ATTACK, 5.0), fast), (-6.9 / ms(param(params, poly::DECAY, 400.0), fast)).exp(), param(params, poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(param(params, poly::RELEASE, 300.0), fast)).exp());
         let fenv = (
@@ -1108,7 +1109,7 @@ mod tests {
         let rate = 48000.0;
         let (mut l, mut r) = (Vec::new(), Vec::new());
         for frame in 0..(seconds * rate / super::super::dsp::SLICE as f32) as u64 {
-            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
             let mut block = Block::default();
             synth.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -1324,7 +1325,7 @@ mod tests {
             synth.expression(Expression { channel: 2, kind: ExpressionKind::Pressure, value: pressure });
             let mut out = Vec::new();
             for frame in 0..400u64 {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
                 let mut block = Block::default();
                 synth.render(&ctx, &params, &[], &mut block);
                 out.extend_from_slice(&block.l);
@@ -1345,7 +1346,7 @@ mod tests {
             synth.expression(Expression { channel: 3, kind: ExpressionKind::Pan, value: pan });
             let (mut l, mut r) = (Vec::new(), Vec::new());
             for frame in 0..200u64 {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
                 let mut block = Block::default();
                 synth.render(&ctx, &params, &[], &mut block);
                 l.extend_from_slice(&block.l);
@@ -1377,6 +1378,11 @@ mod quality_tests {
 
     /// The left side of `notes` (each with the block it starts in) played for `blocks` blocks.
     fn render(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], notes: &[(u64, u8)], blocks: u64) -> Vec<f32> {
+        render_at(4, params, samples, notes, blocks)
+    }
+
+    /// The same with the settings letting voices run at most `oversample` times the output's rate.
+    fn render_at(oversample: usize, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], notes: &[(u64, u8)], blocks: u64) -> Vec<f32> {
         let mut synth = Polysynth::new();
         let mut l = Vec::new();
         for frame in 0..blocks {
@@ -1385,7 +1391,7 @@ mod quality_tests {
                     synth.note_on(NoteOn::held(*pitch, 0.9), params);
                 }
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample };
             let mut block = Block::default();
             synth.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -1443,6 +1449,21 @@ mod quality_tests {
         let x = render(&values(&base), &[], &[(0, 96)], 200);
         let f = db(folded(&x, midi_hz(96.0)));
         assert!(f < -80.0, "a saw: {f:.1} dB");
+    }
+
+    #[test]
+    fn less_oversampling_folds_back_more_but_sounds_at_the_same_time() {
+        let fold = values(&[(poly::osc(0, poly::WAVE), 2.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::osc(0, poly::WARP), 3.0), (poly::osc(0, poly::WARP_AMOUNT), 60.0)]);
+        let f = [1, 2, 4].map(|os| db(folded(&render_at(os, &fold, &[], &[(0, 72)], 200), midi_hz(72.0))));
+        assert!(f[0] > f[1] + 6.0 && f[1] > f[2] + 6.0, "Fold at C5 off, 2× and 4×: {f:?} dB");
+        // A saw through a lowpass well below the output's Nyquist sounds the same with oversampling
+        // off (at 4× a plain voice runs at 2×), and as late, so changing the setting moves nothing.
+        let saw = values(&[(poly::osc(0, poly::WAVE), 2.0), (poly::CUTOFF, 4000.0), (poly::RESONANCE, 0.0)]);
+        let [off, four] = [1, 4].map(|os| render_at(os, &saw, &[], &[(0, 48)], 40));
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        let apart: Vec<f32> = off.iter().zip(&four).map(|(a, b)| a - b).collect();
+        let share = rms(&apart) / rms(&four);
+        assert!(share < 0.01, "off against 4×: {share}");
     }
 
     #[test]

@@ -107,7 +107,7 @@ settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
-settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|oversampling|render-oversampling (off|2x|4x)|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -1489,12 +1489,14 @@ impl App {
                 let c = crate::config::settings();
                 let s = &self.project.settings;
                 let mut out = format!(
-                    "autoplay={} volume={} audio-export={} video-quality={} auto-stretch={} metronome={} comping={} count-in={} input-quantize={}\n",
+                    "autoplay={} volume={} audio-export={} video-quality={} auto-stretch={} oversampling={} render-oversampling={} metronome={} comping={} count-in={} input-quantize={}\n",
                     c.preview_autoplay,
                     c.preview_volume,
                     c.audio_export.key(),
                     c.video_quality,
                     c.auto_stretch,
+                    c.oversampling.key(),
+                    c.render_oversampling.key(),
                     s.metronome,
                     s.comping,
                     s.count_in,
@@ -1531,6 +1533,11 @@ impl App {
                     Some("auto-stretch") => c.auto_stretch = on,
                     Some("device-params") => c.device_params = crate::config::DeviceParams::from_key(value).ok_or("expected bars|knobs")?,
                     Some("clip-opacity") => c.clip_opacity = (value.parse::<f64>().map_err(|_| "invalid opacity")?.round() / 100.0).clamp(0.0, 1.0),
+                    Some("oversampling") => {
+                        c.oversampling = crate::config::Oversampling::from_key(value).ok_or("expected off|2x|4x")?;
+                        self.audio.set_oversampling(c.oversampling);
+                    }
+                    Some("render-oversampling") => c.render_oversampling = crate::config::Oversampling::from_key(value).ok_or("expected off|2x|4x")?,
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
@@ -1539,7 +1546,7 @@ impl App {
                     Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
                     Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity|oversampling|render-oversampling|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
                 crate::config::set_settings(c);
                 ok("")

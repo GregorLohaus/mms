@@ -374,7 +374,7 @@ mod tests {
                 machine.note_on(*n, params);
             }
             let beat = frame as f64 * SLICE as f64 * bps;
-            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
             let mut block = Block::default();
             machine.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -472,7 +472,7 @@ mod tests {
         let mut step_at = |beats: f64, machine: &mut DrumMachine, frame: &mut u64| {
             while (*frame as f64 * SLICE as f64 * bps) < beats {
                 let beat = start + *frame as f64 * SLICE as f64 * bps;
-                let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: false, frame: *frame * SLICE as u64, scale: 0, swing };
+                let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: false, frame: *frame * SLICE as u64, scale: 0, swing, oversample: 4 };
                 machine.render(&ctx, &params, &[], &mut Block::default());
                 *frame += 1;
             }

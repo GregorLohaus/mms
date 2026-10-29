@@ -25,7 +25,7 @@ fn play(device: &Device, notes: &[(f32, NoteOn)], release: f32, seconds: f32) ->
             released = true;
             synth.release_all();
         }
-        let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
         let mut block = Block::default();
         synth.render(&ctx, &params, &[], &mut block);
         l.extend_from_slice(&block.l[..SLICE]);

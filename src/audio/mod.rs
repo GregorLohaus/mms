@@ -172,9 +172,28 @@ pub struct Shared {
     output_delay: AtomicU64,
     /// Where the preview loop is, in its frames; below 0 while it waits for the next beat.
     preview_frame: std::sync::atomic::AtomicI64,
+    /// The most times faster than the output built-in devices may run, as the settings ask.
+    oversample: Oversample,
+}
+
+/// A factor for `Context::oversample`, the most there is until the settings say otherwise.
+struct Oversample(std::sync::atomic::AtomicUsize);
+
+impl Default for Oversample {
+    fn default() -> Self {
+        Self(crate::config::Oversampling::default().factor().into())
+    }
 }
 
 impl Shared {
+    pub(crate) fn oversample(&self) -> usize {
+        self.oversample.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_oversample(&self, oversampling: crate::config::Oversampling) {
+        self.oversample.0.store(oversampling.factor(), Ordering::Relaxed);
+    }
+
     pub(crate) fn tapped(&self, device: Uid) -> bool {
         self.taps.iter().any(|t| t.load(Ordering::Relaxed) == device.0)
     }
@@ -307,6 +326,7 @@ impl AudioEngine {
             error: None,
             meters: HashMap::new(),
         };
+        engine.set_oversampling(crate::config::settings().oversampling);
         engine.restart();
         engine
     }
@@ -541,6 +561,11 @@ impl AudioEngine {
     }
 
     /// How long the device takes to play what it is given, in samples.
+    /// How much faster than the output built-in devices may run while playing.
+    pub fn set_oversampling(&self, oversampling: crate::config::Oversampling) {
+        self.shared.set_oversample(oversampling);
+    }
+
     pub fn output_delay(&self) -> u64 {
         self.shared.output_delay.load(Ordering::Relaxed)
     }

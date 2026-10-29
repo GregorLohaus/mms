@@ -32,6 +32,7 @@ fn render(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f32, not
             frame,
             scale: 0,
             swing: Default::default(),
+            oversample: 4,
         };
         let notes: Vec<NoteOn> = match note {
             Some(pitch) if i == 0 => vec![NoteOn { pitch, velocity: 0.9, beat: 0.0, end: 1.0, channel: 0 }],
@@ -247,7 +248,7 @@ fn render_events(processor: &mut dyn PluginProcessor, values: &[f32], seconds: f
     let mut peak = 0f32;
     let mut block = Block::default();
     for i in 0..(seconds * SR / SLICE as f32) as usize {
-        let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing, frame: (i * SLICE) as u64, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing, frame: (i * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4 };
         block.clear();
         processor.process(&ctx, if i == 0 { notes } else { &[] }, values, &mut block, None);
         for s in 0..SLICE {

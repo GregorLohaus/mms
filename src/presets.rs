@@ -758,7 +758,7 @@ mod tests {
                 let mut out = Vec::new();
                 for frame in 0..(1.5 * rate / SLICE as f32) as u64 {
                     let beat = frame as f64 * SLICE as f64 / rate as f64 * 2.0;
-                    let ctx = Context { sample_rate: rate, beat, position: beat, beats_per_sample: 2.0 / rate as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default() };
+                    let ctx = Context { sample_rate: rate, beat, position: beat, beats_per_sample: 2.0 / rate as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4 };
                     let mut block = Block::default();
                     synth.render(&ctx, &params, &[], &mut block);
                     assert!(block.l.iter().chain(&block.r).all(|v| v.is_finite()), "{} {chord:?} goes wrong", preset.name);

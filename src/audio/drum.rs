@@ -359,7 +359,7 @@ pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
     let mut out = Vec::new();
     let blocks = (seconds * rate / super::dsp::SLICE as f32).ceil() as u64;
     for frame in 0..blocks {
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
         let mut block = Block::default();
         synth.render(&ctx, params, &[], &mut block);
         out.extend_from_slice(&block.l);
@@ -437,7 +437,7 @@ mod tests {
             for (_, n) in notes.iter().filter(|(t, _)| *t >= time && *t < time + super::super::dsp::SLICE as f32 / RATE) {
                 synth.note_on(*n, params);
             }
-            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: tempo / 60.0 / RATE as f64, len: super::super::dsp::SLICE, tempo, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: tempo / 60.0 / RATE as f64, len: super::super::dsp::SLICE, tempo, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
             let mut block = Block::default();
             synth.render(&ctx, params, &[], &mut block);
             out.extend_from_slice(&block.l);
@@ -451,7 +451,7 @@ mod tests {
         synth.note_on(NoteOn::held(drum::ROOT, 1.0), params);
         let (mut l, mut r) = (Vec::new(), Vec::new());
         for frame in 0..(seconds * RATE / super::super::dsp::SLICE as f32) as u64 {
-            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
             let mut block = Block::default();
             synth.render(&ctx, params, &[], &mut block);
             l.extend_from_slice(&block.l);

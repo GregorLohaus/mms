@@ -813,6 +813,7 @@ impl Renderer {
             frame: self.frame,
             scale: meter.1,
             swing: self.snapshot.swing.at(at),
+            oversample: self.shared.oversample(),
         };
         let advancing = self.playing && self.count_in.is_none();
         self.remember(Heard { frame: self.frame, beat: self.beat, beats_per_sample: if advancing { beats_per_sample } else { 0.0 }, lap: self.lap });

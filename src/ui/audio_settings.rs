@@ -93,6 +93,28 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             }
 
             widgets::form(ui, |form| {
+                use crate::config::Oversampling;
+                form.heading("Quality");
+                let config = crate::config::settings();
+                form.row("Oversampling", |ui| {
+                    for o in Oversampling::ALL {
+                        let hint = "How many times faster than the output built-in instruments and effects may run what they shape, so what the shaping adds above what the output can hold is filtered away instead of folding back as harsh tones. Higher sounds cleaner and costs more DSP load.";
+                        if widgets::segment(ui, config.oversampling == o, o.label()).on_hover_text(hint).clicked() && config.oversampling != o {
+                            crate::config::edit_settings(|c| c.oversampling = o);
+                            engine.set_oversampling(o);
+                        }
+                    }
+                });
+                form.row("When rendering", |ui| {
+                    for o in Oversampling::ALL {
+                        if widgets::segment(ui, config.render_oversampling == o, o.label()).on_hover_text("The same for renders, bounces and exports, which needn't keep up with playing").clicked() {
+                            crate::config::edit_settings(|c| c.render_oversampling = o);
+                        }
+                    }
+                });
+            });
+
+            widgets::form(ui, |form| {
                 form.heading("Engine");
                 match &engine.status {
                     Some(status) => {

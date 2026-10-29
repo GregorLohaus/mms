@@ -108,6 +108,9 @@ pub struct Context {
     /// How the section at the playhead swings: what is written at a beat is heard at
     /// `swing.heard` of it.
     pub swing: crate::model::Groove,
+    /// The most times faster than the output a built-in device may run what it shapes: 1, 2 or 4,
+    /// as the settings ask (see `config::Oversampling`).
+    pub oversample: usize,
 }
 
 pub use crate::model::ExpressionKind;
@@ -1050,7 +1053,7 @@ pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f3
             block.r[i] = x;
         }
         let dry = block.clone();
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing: Default::default(), oversample: 4 };
         shaper.process(&ctx, params, &mut block);
         for i in 0..len {
             let p = ((n + i) * points / total).min(points - 1);
@@ -1448,7 +1451,7 @@ mod editor_dsp_tests {
     use super::*;
 
     fn ctx(len: usize) -> Context {
-        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default() }
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }
     }
 
     fn level_through(effect: &mut dyn Effect, params: &[f32], hz: f32, amplitude: f32) -> f32 {
@@ -1529,7 +1532,7 @@ mod delay_tests {
             if frame == 0 {
                 (buf.l[0], buf.r[0]) = (1.0, 1.0);
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
             delay.process(&ctx, params, &mut buf);
             l.extend_from_slice(&buf.l);
             r.extend_from_slice(&buf.r);
@@ -1578,7 +1581,7 @@ mod lookahead_tests {
     use crate::model::{Device, Uid, compressor as c, multiband as mb};
 
     fn ctx() -> Context {
-        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default() }
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }
     }
 
     fn values(name: &str, edits: &[(usize, f32)]) -> Vec<f32> {
@@ -1683,7 +1686,7 @@ mod transient_tests {
         assert!(tail > 1.5 && (hit - 1.0).abs() < 0.15, "sustain up: the tail louder ({tail}), the hit as it was ({hit})");
         let (_, tail) = shaped(0.0, -100.0);
         assert!(tail < 0.7, "sustain down: the tail softer ({tail})");
-        let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default() };
+        let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 };
         let mut block = Block::default();
         block.l[0] = 0.5;
         TransientShaper::default().process(&ctx, &[0.0, 0.0, -6.0], &mut block);

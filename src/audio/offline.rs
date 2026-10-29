@@ -20,6 +20,7 @@ pub struct Offline {
 impl Offline {
     pub fn new(snapshot: Box<Snapshot>, sample_rate: f32, start: f64) -> Self {
         let shared = Arc::new(Shared::default());
+        shared.set_oversample(crate::config::settings().render_oversampling);
         let (mut commands, commands_rx) = rtrb::RingBuffer::new(8);
         let (garbage_tx, garbage) = rtrb::RingBuffer::new(8);
         let (meters_tx, meters) = rtrb::RingBuffer::new(64);

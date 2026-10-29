@@ -152,7 +152,7 @@ mod tests {
         let mut fx = Distortion::new();
         let mut out = Vec::new();
         for frame in 0..200u64 {
-            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default() };
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
             let mut block = Block::default();
             for i in 0..super::super::dsp::SLICE {
                 let t = (frame as usize * super::super::dsp::SLICE + i) as f32 / RATE;

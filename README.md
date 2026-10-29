@@ -475,7 +475,7 @@ Source: [export implementation](src/export.rs), [export scheduling/status](src/a
 | `comping` | `true`/`on` enables loop-take comping; anything else disables. |
 | `count-in` | Unsigned bar count, clamped to at most 4. Used when recording starts playback. |
 | `input-quantize` | `true`/`on` enables recording note-start quantization; anything else disables. |
-| `oversampling` | `off`, `2x` or `4x` (the default): the most times faster than the output built-in devices may run what they shape while playing. Kept in `config.toml`, not the project. |
+| `oversampling` | `off`, `2x` or `4x` (the default): the most times faster than the output built-in devices may run what they shape while playing: the Polysynth's voices, the Distortion's shaping, the Acid Synth's oscillator, ladder and drive, and the copy the Limiter finds peaks between samples on. Kept in `config.toml`, not the project. |
 | `render-oversampling` | The same for renders, bounces and exports. |
 
 These settings belong to the project and are saved with it. Audio device/host configuration, sample rate, and `auto_warp` are not exposed by this command.

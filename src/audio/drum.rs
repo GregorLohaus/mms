@@ -2,7 +2,7 @@
 //! click, each falling over its own decay. The tone and the click sound in the middle; Width spreads
 //! the noise and the metal, each side its own.
 
-use std::f32::consts::{PI, TAU};
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, Instrument, NoteOn, param, white};
@@ -12,55 +12,55 @@ use crate::model::drum;
 
 const VOICES: usize = 8;
 /// How long a choked or stolen hit takes to fade out.
-const FADE: f32 = 0.004;
+const FADE: f64 = 0.004;
 /// The attack of every part, just long enough not to click.
-const ATTACK: f32 = 0.0003;
+const ATTACK: f64 = 0.0003;
 /// How the parts fall: quickly at first, then a tail.
-const CURVE: f32 = 0.45;
+const CURVE: f64 = 0.45;
 /// The six square waves of the metal, as ratios of its pitch: the 808's.
-const METAL: [f32; 6] = [1.0, 1.4826, 1.8004, 2.5459, 2.6303, 3.8968];
+const METAL: [f64; 6] = [1.0, 1.4826, 1.8004, 2.5459, 2.6303, 3.8968];
 /// How far apart the two sides' metal is tuned at full width, as a fraction of its pitch.
-const METAL_SPREAD: f32 = 0.006;
+const METAL_SPREAD: f64 = 0.006;
 
 #[derive(Clone, Copy)]
 struct Settings {
-    tune: f32,
-    key_track: f32,
-    tone_level: f32,
-    pitch: f32,
+    tune: f64,
+    key_track: f64,
+    tone_level: f64,
+    pitch: f64,
     triangle: bool,
-    overtone: f32,
-    overtone_level: f32,
-    sweep: f32,
-    sweep_time: f32,
-    tone_decay: f32,
-    noise_level: f32,
+    overtone: f64,
+    overtone_level: f64,
+    sweep: f64,
+    sweep_time: f64,
+    tone_decay: f64,
+    noise_level: f64,
     noise_filter: usize,
-    noise_cutoff: f32,
-    noise_k: f32,
-    noise_decay: f32,
+    noise_cutoff: f64,
+    noise_k: f64,
+    noise_decay: f64,
     bursts: usize,
-    burst_gap: f32,
-    metal_level: f32,
-    metal_pitch: f32,
-    metal_tone: f32,
-    metal_decay: f32,
-    click_level: f32,
-    click_tone: f32,
-    drive: f32,
-    width: f32,
+    burst_gap: f64,
+    metal_level: f64,
+    metal_pitch: f64,
+    metal_tone: f64,
+    metal_decay: f64,
+    click_level: f64,
+    click_tone: f64,
+    drive: f64,
+    width: f64,
     choke: bool,
     gate: bool,
-    release: f32,
-    velocity: f32,
-    output: f32,
+    release: f64,
+    velocity: f64,
+    output: f64,
 }
 
 impl Settings {
     fn read(params: &[f32]) -> Self {
-        let p = |i: usize, fallback: f32| param(params, i, fallback);
+        let p = |i: usize, fallback: f64| param(params, i, fallback);
         let length = p(drum::LENGTH, 100.0) / 100.0;
-        let ms = |i: usize, fallback: f32| p(i, fallback).max(1.0) / 1000.0;
+        let ms = |i: usize, fallback: f64| p(i, fallback).max(1.0) / 1000.0;
         Self {
             tune: p(drum::TUNE, 0.0),
             key_track: p(drum::KEY_TRACK, 0.0) / 100.0,
@@ -91,12 +91,12 @@ impl Settings {
             gate: p(drum::GATE, 0.0) >= 0.5,
             release: ms(drum::RELEASE, 40.0),
             velocity: p(drum::VELOCITY, 70.0) / 100.0,
-            output: 10f32.powf(p(drum::OUTPUT, 0.0) / 20.0),
+            output: 10f64.powf(p(drum::OUTPUT, 0.0) / 20.0),
         }
     }
 
     /// How long a hit lasts, its gate aside.
-    fn length(&self) -> f32 {
+    fn length(&self) -> f64 {
         let noise = if self.noise_level > 0.0 { self.lead() + self.noise_decay } else { 0.0 };
         let tone = if self.tone_level > 0.0 { self.tone_decay } else { 0.0 };
         let metal = if self.metal_level > 0.0 { self.metal_decay } else { 0.0 };
@@ -104,16 +104,16 @@ impl Settings {
     }
 
     /// The time the bursts before the last take.
-    fn lead(&self) -> f32 {
-        (self.bursts - 1) as f32 * self.burst_gap
+    fn lead(&self) -> f64 {
+        (self.bursts - 1) as f64 * self.burst_gap
     }
 
-    fn tone_env(&self, t: f32) -> f32 {
+    fn tone_env(&self, t: f64) -> f64 {
         amp_at(t, ATTACK, 0.0, self.tone_decay, CURVE)
     }
 
     /// The noise's level: a short burst each gap, then the last one falling over the decay.
-    fn noise_env(&self, t: f32) -> f32 {
+    fn noise_env(&self, t: f64) -> f64 {
         let lead = self.lead();
         if t < lead {
             let local = t % self.burst_gap;
@@ -122,7 +122,7 @@ impl Settings {
         amp_at(t - lead, ATTACK, 0.0, self.noise_decay, CURVE)
     }
 
-    fn metal_env(&self, t: f32) -> f32 {
+    fn metal_env(&self, t: f64) -> f64 {
         amp_at(t, ATTACK, 0.0, self.metal_decay, CURVE)
     }
 }
@@ -130,23 +130,24 @@ impl Settings {
 /// The level of each part `t` seconds into a hit, as the editor draws them: tone, noise, metal.
 pub fn envelopes(params: &[f32], t: f32) -> [f32; 3] {
     let s = Settings::read(params);
-    [s.tone_env(t) * s.tone_level, s.noise_env(t) * s.noise_level, s.metal_env(t) * s.metal_level]
+    let t = t as f64;
+    [s.tone_env(t) * s.tone_level, s.noise_env(t) * s.noise_level, s.metal_env(t) * s.metal_level].map(|e| e as f32)
 }
 
 /// How long a hit lasts, its gate aside.
 pub fn length(params: &[f32]) -> f32 {
-    Settings::read(params).length()
+    Settings::read(params).length() as f32
 }
 
 /// A state-variable filter giving low-, band- and high-pass at once.
 #[derive(Clone, Copy, Default)]
 struct Svf {
-    s1: f32,
-    s2: f32,
+    s1: f64,
+    s2: f64,
 }
 
 impl Svf {
-    fn run(&mut self, x: f32, g: f32, k: f32) -> [f32; 3] {
+    fn run(&mut self, x: f64, g: f64, k: f64) -> [f64; 3] {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -159,7 +160,7 @@ impl Svf {
     }
 }
 
-fn coefficient(freq: f32, rate: f32) -> f32 {
+fn coefficient(freq: f64, rate: f64) -> f64 {
     (PI * freq.clamp(20.0, rate * 0.45) / rate).tan()
 }
 
@@ -168,21 +169,21 @@ struct Voice {
     active: bool,
     age: u64,
     pitch: u8,
-    t: f32,
-    gain: f32,
+    t: f64,
+    gain: f64,
     /// What the note does to every frequency, from the tune and the key tracking.
-    scale: f32,
+    scale: f64,
     /// The beat its note ends at, for the gate; infinite for a held note.
     end: f64,
     /// 1 until the gate closes, then falling to 0 over the release.
-    gate: f32,
+    gate: f64,
     closing: bool,
     /// 1 until choked or stolen, then falling to 0.
-    fade: f32,
+    fade: f64,
     fading: bool,
-    tone: [f32; 2],
+    tone: [f64; 2],
     /// The metal's squares and filters, and the noise's filter, for each side.
-    metal: [[f32; 6]; 2],
+    metal: [[f64; 6]; 2],
     noise_filter: [Svf; 2],
     metal_filter: [[Svf; 3]; 2],
     /// The noise both sides share, and the noise that sets them apart, from its note.
@@ -200,7 +201,7 @@ impl DrumSynth {
     }
 }
 
-fn wave(phase: f32, triangle: bool) -> f32 {
+fn wave(phase: f64, triangle: bool) -> f64 {
     if triangle { super::synth::triangle(phase) } else { (TAU * phase).sin() }
 }
 
@@ -223,13 +224,13 @@ impl Instrument for DrumSynth {
             None => self.voices.iter().enumerate().min_by_key(|(_, v)| v.age).map_or(0, |(i, _)| i),
         };
         self.counter += 1;
-        let semis = s.tune + s.key_track * (note.pitch as f32 - drum::ROOT as f32);
+        let semis = s.tune + s.key_track * (note.pitch as f64 - drum::ROOT as f64);
         self.voices[slot] = Voice {
             active: true,
             age: self.counter,
             pitch: note.pitch,
-            gain: 1.0 - s.velocity + s.velocity * note.velocity,
-            scale: 2f32.powf(semis / 12.0),
+            gain: 1.0 - s.velocity + s.velocity * note.velocity as f64,
+            scale: 2f64.powf(semis / 12.0),
             end: note.end,
             gate: 1.0,
             fade: 1.0,
@@ -267,7 +268,7 @@ impl Instrument for DrumSynth {
 
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
-        let rate = ctx.sample_rate;
+        let rate = ctx.sample_rate as f64;
         let dt = 1.0 / rate;
         let length = s.length();
         let drive = 1.0 + s.drive * s.drive * 6.0;
@@ -290,9 +291,9 @@ impl Instrument for DrumSynth {
             for i in 0..ctx.len {
                 let t = v.t;
                 let mut x = 0.0;
-                let mut sides = [0.0f32; 2];
+                let mut sides = [0.0f64; 2];
                 if s.tone_level > 0.0 {
-                    let freq = s.pitch * v.scale * 2f32.powf(s.sweep * sweep_at(t, s.sweep_time, 0.4) / 12.0);
+                    let freq = s.pitch * v.scale * 2f64.powf(s.sweep * sweep_at(t, s.sweep_time, 0.4) / 12.0);
                     v.tone[0] = (v.tone[0] + freq * dt).fract();
                     v.tone[1] = (v.tone[1] + freq * s.overtone * dt).fract();
                     let env = s.tone_env(t);
@@ -339,8 +340,8 @@ impl Instrument for DrumSynth {
                     v.fade -= dt / FADE;
                 }
                 let level = level * v.gate.max(0.0) * v.fade.max(0.0);
-                out.l[i] += ((x + sides[0]) * v.gain * drive).tanh() * level;
-                out.r[i] += ((x + sides[1]) * v.gain * drive).tanh() * level;
+                out.l[i] += (((x + sides[0]) * v.gain * drive).tanh() * level) as f32;
+                out.r[i] += (((x + sides[1]) * v.gain * drive).tanh() * level) as f32;
                 v.t += dt;
                 if v.t > length || v.gate <= 0.0 || v.fade <= 0.0 {
                     v.active = false;
@@ -370,6 +371,7 @@ pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     const RATE: f32 = 48000.0;
 

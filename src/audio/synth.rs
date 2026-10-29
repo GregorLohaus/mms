@@ -1,10 +1,10 @@
-use std::f32::consts::{PI, TAU};
+use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
 
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, ExpressionKind, Instrument, NoteOn, midi_hz, param};
+use super::dsp::{Block, Context, Expression, ExpressionKind, Instrument, NoteOn, SLICE, midi_hz, param};
 use super::oversample::{self, Decimator, hermite};
 use crate::audio_data::AudioBuffer;
 use crate::model::poly;
@@ -17,7 +17,7 @@ const VOICES: usize = 16;
 /// Voices taken for new notes fade out in slots of their own.
 const SPARE: usize = 4;
 /// How long a taken voice takes to fade out, in seconds.
-const STEAL_FADE: f32 = 0.005;
+const STEAL_FADE: f64 = 0.005;
 /// Grains sounding at once per oscillator of a voice; a new one takes the place of the oldest.
 const GRAINS: usize = 24;
 
@@ -27,14 +27,15 @@ pub struct Table {
 }
 
 impl Table {
-    fn build(frames: usize, shape: impl Fn(f32, f32) -> f32) -> Self {
-        let mut planner = FftPlanner::<f32>::new();
+    /// Built in 64 bit, kept in 32: what it holds is a recording, read back in 64 bit.
+    fn build(frames: usize, shape: impl Fn(f64, f64) -> f64) -> Self {
+        let mut planner = FftPlanner::<f64>::new();
         let forward = planner.plan_fft_forward(SIZE);
         let inverse = planner.plan_fft_inverse(SIZE);
         let mut data = vec![0.0; frames * MIPS * SIZE];
         for f in 0..frames {
-            let t = if frames > 1 { f as f32 / (frames - 1) as f32 } else { 0.0 };
-            let mut spectrum: Vec<Complex<f32>> = (0..SIZE).map(|i| Complex::new(shape(t, i as f32 / SIZE as f32), 0.0)).collect();
+            let t = if frames > 1 { f as f64 / (frames - 1) as f64 } else { 0.0 };
+            let mut spectrum: Vec<Complex<f64>> = (0..SIZE).map(|i| Complex::new(shape(t, i as f64 / SIZE as f64), 0.0)).collect();
             forward.process(&mut spectrum);
             spectrum[0] = Complex::new(0.0, 0.0);
             let mut peak = 0f32;
@@ -50,7 +51,7 @@ impl Table {
                 inverse.process(&mut bins);
                 let out = &mut data[(f * MIPS + m) * SIZE..(f * MIPS + m + 1) * SIZE];
                 for (o, b) in out.iter_mut().zip(&bins) {
-                    *o = b.re / SIZE as f32;
+                    *o = (b.re / SIZE as f64) as f32;
                 }
                 if m == 0 {
                     peak = out.iter().fold(0f32, |p, v| p.max(v.abs()));
@@ -66,16 +67,16 @@ impl Table {
     }
 
     /// A frame's band-limited cycle at `phase`, by cubic interpolation between its points.
-    fn read(&self, frame: usize, mip: usize, phase: f32) -> f32 {
+    fn read(&self, frame: usize, mip: usize, phase: f64) -> f64 {
         let base = (frame * MIPS + mip) * SIZE;
-        let x = phase.rem_euclid(1.0) * SIZE as f32;
+        let x = phase.rem_euclid(1.0) * SIZE as f64;
         let i = x as usize % SIZE;
-        let at = |k: usize| self.data[base + (i + k) % SIZE];
+        let at = |k: usize| self.data[base + (i + k) % SIZE] as f64;
         hermite(at(SIZE - 1), at(0), at(1), at(2), x - x.floor())
     }
 
     /// At a `level`: the band-limited cycle it reads, crossfaded with the next fuller one.
-    fn level(&self, frame: usize, level: Level, phase: f32) -> f32 {
+    fn level(&self, frame: usize, level: Level, phase: f64) -> f64 {
         let a = self.read(frame, level.mip, phase);
         if level.fuller < 1e-3 {
             return a;
@@ -83,13 +84,13 @@ impl Table {
         a + (self.read(frame, level.mip - 1, phase) - a) * level.fuller
     }
 
-    pub fn sample(&self, position: f32, level: Level, phase: f32) -> f32 {
+    pub fn sample(&self, position: f64, level: Level, phase: f64) -> f64 {
         if self.frames == 1 {
             return self.level(0, level, phase);
         }
-        let p = position.clamp(0.0, 1.0) * (self.frames - 1) as f32;
+        let p = position.clamp(0.0, 1.0) * (self.frames - 1) as f64;
         let f = (p as usize).min(self.frames - 2);
-        let frac = p - f as f32;
+        let frac = p - f as f64;
         let a = self.level(f, level, phase);
         let b = self.level(f + 1, level, phase);
         a + (b - a) * frac
@@ -103,7 +104,7 @@ impl Table {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Level {
     pub mip: usize,
-    pub fuller: f32,
+    pub fuller: f64,
 }
 
 
@@ -118,17 +119,17 @@ fn period(mono: &[f32], rate: u32) -> Option<usize> {
         return None;
     }
     let start = (0..(mono.len() - window) / 1024 + 1).map(|k| k * 1024).max_by(|a, b| {
-        let energy = |s: usize| mono[s..s + window].iter().map(|v| v * v).sum::<f32>();
+        let energy = |s: usize| mono[s..s + window].iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
         energy(*a).total_cmp(&energy(*b))
     })?;
     let x = &mono[start..start + window];
     let (lo, hi) = ((rate / 2000).max(2) as usize, ((rate / 40) as usize).min(window / 2));
-    let energy: f32 = x.iter().map(|v| v * v).sum();
+    let energy: f64 = x.iter().map(|v| (*v as f64).powi(2)).sum();
     if energy < 1e-6 {
         return None;
     }
-    let r = |lag: usize| x[..window - lag].iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy;
-    let correlations: Vec<f32> = (lo..=hi).map(r).collect();
+    let r = |lag: usize| x[..window - lag].iter().zip(&x[lag..]).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>() / energy;
+    let correlations: Vec<f64> = (lo..=hi).map(r).collect();
     let dipped = correlations.iter().position(|c| *c < 0.0)?;
     let best = (dipped..correlations.len()).max_by(|a, b| correlations[*a].total_cmp(&correlations[*b]))?;
     (correlations[best] > 0.5).then_some(lo + best)
@@ -171,11 +172,11 @@ impl Table {
             })
             .collect();
         Self::build(SAMPLE_FRAMES, |t, p| {
-            let frame = &frames[((t * (SAMPLE_FRAMES - 1) as f32).round() as usize).min(SAMPLE_FRAMES - 1)];
-            let x = p * frame.len() as f32;
+            let frame = &frames[((t * (SAMPLE_FRAMES - 1) as f64).round() as usize).min(SAMPLE_FRAMES - 1)];
+            let x = p * frame.len() as f64;
             let i = (x as usize).min(frame.len() - 1);
-            let next = frame[(i + 1) % frame.len()];
-            frame[i] + (next - frame[i]) * (x - i as f32)
+            let (a, b) = (frame[i] as f64, frame[(i + 1) % frame.len()] as f64);
+            a + (b - a) * (x - i as f64)
         })
     }
 
@@ -226,10 +227,10 @@ impl SampleMips {
     /// Both sides at `pos` (in the sample's own frames) when it moves `step` of them a sample: from
     /// the halving that holds no more than a frame a step, crossfaded with the next fuller one so the
     /// choice never jumps.
-    fn read(&self, pos: f64, step: f64) -> (f32, f32) {
-        let x = (step.max(1.0).log2() as f32).min((self.levels.len() - 1) as f32);
+    fn read(&self, pos: f64, step: f64) -> (f64, f64) {
+        let x = step.max(1.0).log2().min((self.levels.len() - 1) as f64);
         let level = x.ceil() as usize;
-        let fuller = (level as f32 - x).clamp(0.0, 1.0);
+        let fuller = (level as f64 - x).clamp(0.0, 1.0);
         let at = |l: usize| read_frames(&self.levels[l], pos / (1u64 << l) as f64);
         let (l, r) = at(level);
         if level == 0 || fuller < 1e-3 {
@@ -241,19 +242,19 @@ impl SampleMips {
 }
 
 /// Both sides of `frames` at `pos`, by cubic interpolation; silence past either end.
-fn read_frames(frames: &[Vec<f32>; 2], pos: f64) -> (f32, f32) {
+fn read_frames(frames: &[Vec<f32>; 2], pos: f64) -> (f64, f64) {
     let i = pos.floor() as isize;
-    let t = (pos - i as f64) as f32;
-    let get = |ch: usize, k: isize| if k < 0 { 0.0 } else { frames[ch].get(k as usize).copied().unwrap_or(0.0) };
+    let t = pos - i as f64;
+    let get = |ch: usize, k: isize| if k < 0 { 0.0 } else { frames[ch].get(k as usize).map_or(0.0, |v| *v as f64) };
     let side = |ch: usize| hermite(get(ch, i - 1), get(ch, i), get(ch, i + 1), get(ch, i + 2), t);
     (side(0), side(1))
 }
 
 /// A sample read directly, for when its halvings aren't ready yet.
-fn read_buffer(buffer: &AudioBuffer, pos: f64) -> (f32, f32) {
+fn read_buffer(buffer: &AudioBuffer, pos: f64) -> (f64, f64) {
     let i = pos.floor() as isize;
-    let t = (pos - i as f64) as f32;
-    let get = |side: &[f32], k: isize| if k < 0 { 0.0 } else { side.get(k as usize).copied().unwrap_or(0.0) };
+    let t = pos - i as f64;
+    let get = |side: &[f32], k: isize| if k < 0 { 0.0 } else { side.get(k as usize).map_or(0.0, |v| *v as f64) };
     let side = |s: &[f32]| hermite(get(s, i - 1), get(s, i), get(s, i + 1), get(s, i + 2), t);
     (side(&buffer.left), side(&buffer.right))
 }
@@ -283,8 +284,8 @@ pub fn sample_mips(buffer: &Arc<AudioBuffer>) -> Option<Arc<SampleMips>> {
 pub fn table_frames(table: &Table, rows: usize, points: usize) -> Vec<Vec<f32>> {
     (0..rows)
         .map(|r| {
-            let position = if rows > 1 { r as f32 / (rows - 1) as f32 } else { 0.0 };
-            (0..points).map(|i| table.sample(position, Level { mip: 2, fuller: 0.0 }, i as f32 / points as f32)).collect()
+            let position = if rows > 1 { r as f64 / (rows - 1) as f64 } else { 0.0 };
+            (0..points).map(|i| table.sample(position, Level { mip: 2, fuller: 0.0 }, i as f64 / points as f64) as f32).collect()
         })
         .collect()
 }
@@ -298,33 +299,33 @@ pub struct Tables {
 // each other along a table, add up instead of cancelling: a rising saw against a square loses most
 // of its fundamental and sounds an octave up and hollow.
 
-fn saw(p: f32) -> f32 {
+fn saw(p: f64) -> f64 {
     1.0 - 2.0 * p
 }
 
-fn square(p: f32) -> f32 {
+fn square(p: f64) -> f64 {
     if p < 0.5 { 1.0 } else { -1.0 }
 }
 
-pub(super) fn triangle(p: f32) -> f32 {
+pub(super) fn triangle(p: f64) -> f64 {
     1.0 - 4.0 * ((p + 0.25).fract() - 0.5).abs()
 }
 
-fn pulse(width: f32, p: f32) -> f32 {
+fn pulse(width: f64, p: f64) -> f64 {
     if p < width { 1.0 } else { -1.0 }
 }
 
-fn formant(t: f32, p: f32) -> f32 {
+fn formant(t: f64, p: f64) -> f64 {
     let vowels = [[800.0, 1150.0, 2900.0], [400.0, 1600.0, 2700.0], [300.0, 2300.0, 3000.0], [450.0, 800.0, 2830.0], [325.0, 700.0, 2530.0]];
-    let x = t * (vowels.len() - 1) as f32;
+    let x = t * (vowels.len() - 1) as f64;
     let i = (x as usize).min(vowels.len() - 2);
-    let frac = x - i as f32;
-    let f: Vec<f32> = (0..3).map(|k| vowels[i][k] + (vowels[i + 1][k] - vowels[i][k]) * frac).collect();
+    let frac = x - i as f64;
+    let f: Vec<f64> = (0..3).map(|k| vowels[i][k] + (vowels[i + 1][k] - vowels[i][k]) * frac).collect();
     let mut v = 0.0;
     for h in 1..=60 {
-        let hz = h as f32 * 110.0;
-        let amp: f32 = f.iter().zip([1.0, 0.7, 0.35]).map(|(c, g)| g * (-((hz - c) / (c * 0.12)).powi(2)).exp()).sum();
-        v += (TAU * h as f32 * p).sin() * (amp + 0.02) / (h as f32).sqrt();
+        let hz = h as f64 * 110.0;
+        let amp: f64 = f.iter().zip([1.0, 0.7, 0.35]).map(|(c, g)| g * (-((hz - c) / (c * 0.12)).powi(2)).exp()).sum();
+        v += (TAU * h as f64 * p).sin() * (amp + 0.02) / (h as f64).sqrt();
     }
     v
 }
@@ -343,12 +344,12 @@ pub fn tables() -> &'static Tables {
                 let x = t * 3.0;
                 let shapes = [(TAU * p).sin(), triangle(p), saw(p), square(p)];
                 let i = (x as usize).min(2);
-                shapes[i] + (shapes[i + 1] - shapes[i]) * (x - i as f32)
+                shapes[i] + (shapes[i + 1] - shapes[i]) * (x - i as f64)
             }),
             Table::build(FRAMES, |t, p| pulse(0.5 - 0.46 * t, p)),
             Table::build(FRAMES, |t, p| {
                 let count = 1 + (t * 31.0) as usize;
-                (1..=count).map(|h| (TAU * h as f32 * p).sin() / (h as f32).powf(0.8)).sum()
+                (1..=count).map(|h| (TAU * h as f64 * p).sin() / (h as f64).powf(0.8)).sum()
             }),
             Table::build(FRAMES, formant),
             Table::build(FRAMES, |t, p| saw((p * (1.0 + 4.0 * t)).fract())),
@@ -357,16 +358,16 @@ pub fn tables() -> &'static Tables {
     })
 }
 
-fn level_for(freq: f32, sample_rate: f32) -> Level {
+fn level_for(freq: f64, sample_rate: f64) -> Level {
     let harmonics = (0.5 * sample_rate / freq.max(1.0)).max(1.0);
-    let x = ((SIZE / 2) as f32 / harmonics).log2().clamp(0.0, (MIPS - 1) as f32);
+    let x = ((SIZE / 2) as f64 / harmonics).log2().clamp(0.0, (MIPS - 1) as f64);
     let mip = x.ceil() as usize;
-    Level { mip, fuller: if mip == 0 { 0.0 } else { (mip as f32 - x).clamp(0.0, 1.0) } }
+    Level { mip, fuller: if mip == 0 { 0.0 } else { (mip as f64 - x).clamp(0.0, 1.0) } }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Envelope {
-    level: f32,
+    level: f64,
     stage: u8,
 }
 
@@ -381,7 +382,7 @@ impl Envelope {
         }
     }
 
-    fn next(&mut self, attack: f32, decay: f32, sustain: f32, release: f32) -> f32 {
+    fn next(&mut self, attack: f64, decay: f64, sustain: f64, release: f64) -> f64 {
         match self.stage {
             1 => {
                 self.level += attack;
@@ -413,12 +414,12 @@ impl Envelope {
 
 #[derive(Clone, Copy, Default)]
 struct Filter {
-    ic1: f32,
-    ic2: f32,
+    ic1: f64,
+    ic2: f64,
 }
 
 impl Filter {
-    fn run(&mut self, x: f32, g: f32, k: f32, mode: usize) -> f32 {
+    fn run(&mut self, x: f64, g: f64, k: f64, mode: usize) -> f64 {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -439,12 +440,12 @@ impl Filter {
 struct Voice {
     active: bool,
     releasing: bool,
-    pitch: f32,
-    target: f32,
-    velocity: f32,
+    pitch: f64,
+    target: f64,
+    velocity: f64,
     end: f64,
     age: u64,
-    phases: [[f32; UNISON]; poly::OSC_COUNT],
+    phases: [[f64; UNISON]; poly::OSC_COUNT],
     positions: [[f64; UNISON]; poly::OSC_COUNT],
     amp: Envelope,
     env: Envelope,
@@ -454,19 +455,19 @@ struct Voice {
     decimator: Decimator,
     /// Taken for a new note: it fades out over a few milliseconds, `fade` of its level left.
     stolen: bool,
-    fade: f32,
+    fade: f64,
     noise: u32,
     /// The member channel the note came on (0 for none) and its expression: semitones of bend,
     /// pressure, and timbre relative to centre.
     channel: u8,
-    expression: [f32; 4],
+    expression: [f64; 4],
     /// Each oscillator's latest sample and whether its cycle just began again, for the
     /// oscillators that FM or sync to it.
-    outputs: [f32; poly::OSC_COUNT],
+    outputs: [f64; poly::OSC_COUNT],
     wrapped: [bool; poly::OSC_COUNT],
     /// When it began again, how much of the sample lay past the moment it did: a synced oscillator
     /// starts its cycle that far in, so it begins between samples where its master did.
-    after: [f32; poly::OSC_COUNT],
+    after: [f64; poly::OSC_COUNT],
     grains: [Granulator; poly::OSC_COUNT],
 }
 
@@ -478,8 +479,8 @@ struct Grain {
     /// Output samples played and to play.
     age: u32,
     length: u32,
-    left: f32,
-    right: f32,
+    left: f64,
+    right: f64,
 }
 
 /// The grains of one oscillator of a voice, and where in the sample they are taken from.
@@ -490,7 +491,7 @@ struct Granulator {
     scan: f64,
     started: bool,
     /// Output samples until the next grain.
-    wait: f32,
+    wait: f64,
     next: usize,
 }
 
@@ -503,19 +504,19 @@ impl Default for Granulator {
 /// The settings a Granular oscillator plays with, read once per block.
 #[derive(Clone, Copy)]
 struct GrainSettings {
-    size: f32,
-    density: f32,
-    spray: f32,
-    scan: f32,
-    jitter: f32,
+    size: f64,
+    density: f64,
+    spray: f64,
+    scan: f64,
+    jitter: f64,
 }
 
 /// A random number from 0 to 1, moving `seed` on.
-fn random(seed: &mut u32) -> f32 {
+fn random(seed: &mut u32) -> f64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 17;
     *seed ^= *seed << 5;
-    *seed as f32 / u32::MAX as f32
+    *seed as f64 / u32::MAX as f64
 }
 
 impl Granulator {
@@ -523,29 +524,29 @@ impl Granulator {
     /// rate of the sample, `position` where grains come from (0 to 1), `spread` how many unison
     /// voices to spread them over, with `detune` semitones and `width` of pan between them.
     #[allow(clippy::too_many_arguments)]
-    fn next(&mut self, buffer: &AudioBuffer, mips: Option<&SampleMips>, settings: GrainSettings, ratio: f64, position: f32, spread: usize, detune: f32, sr: f32, seed: &mut u32) -> (f32, f32) {
+    fn next(&mut self, buffer: &AudioBuffer, mips: Option<&SampleMips>, settings: GrainSettings, ratio: f64, position: f64, spread: usize, detune: f64, sr: f64, seed: &mut u32) -> (f64, f64) {
         let frames = buffer.left.len();
         if frames < 2 {
             return (0.0, 0.0);
         }
         if !self.started {
             self.started = true;
-            self.scan = position as f64;
+            self.scan = position;
         }
         let seconds = frames as f64 / buffer.rate as f64;
-        self.scan = (self.scan + settings.scan as f64 / seconds / sr as f64).rem_euclid(1.0);
+        self.scan = (self.scan + settings.scan / seconds / sr).rem_euclid(1.0);
         self.wait -= 1.0;
         if self.wait <= 0.0 {
             self.wait += sr / settings.density.max(0.1);
             let length = (settings.size / 1000.0 * sr).max(16.0) as u32;
-            let start = (self.scan + (random(seed) as f64 * 2.0 - 1.0) * settings.spray as f64).rem_euclid(1.0);
-            let unison = if spread > 1 { (random(seed) * spread as f32) as usize % spread } else { 0 };
-            let place = if spread > 1 { unison as f32 / (spread - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
+            let start = (self.scan + (random(seed) * 2.0 - 1.0) * settings.spray).rem_euclid(1.0);
+            let unison = if spread > 1 { (random(seed) * spread as f64) as usize % spread } else { 0 };
+            let place = if spread > 1 { unison as f64 / (spread - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
             let cents = (random(seed) * 2.0 - 1.0) * settings.jitter + place * detune * 100.0;
             let (left, right) = pan_gains(place * 0.7);
             self.grains[self.next] = Grain {
                 at: start * (frames - 1) as f64,
-                step: ratio * 2f64.powf(cents as f64 / 1200.0) * buffer.rate as f64 / sr as f64,
+                step: ratio * 2f64.powf(cents / 1200.0) * buffer.rate as f64 / sr,
                 age: 0,
                 length,
                 left,
@@ -553,14 +554,14 @@ impl Granulator {
             };
             self.next = (self.next + 1) % GRAINS;
         }
-        let (mut l, mut r) = (0f32, 0f32);
+        let (mut l, mut r) = (0f64, 0f64);
         for g in self.grains.iter_mut().filter(|g| g.age < g.length) {
             if g.at as usize + 1 >= frames {
                 g.age = g.length;
                 continue;
             }
             // A raised-cosine window, so grains fade in and out without clicks.
-            let window = 0.5 - 0.5 * (TAU * g.age as f32 / g.length as f32).cos();
+            let window = 0.5 - 0.5 * (TAU * g.age as f64 / g.length as f64).cos();
             let (sl, sr2) = match mips {
                 Some(m) => m.read(g.at, g.step),
                 None => read_buffer(buffer, g.at),
@@ -580,27 +581,27 @@ impl Granulator {
 /// How far MPE pressure and timbre move a note: its loudness, its cutoff, its wavetable or grain
 /// position, and its oscillators' warp.
 struct Mpe {
-    volume: f32,
-    cutoff_pressure: f32,
-    cutoff_timbre: f32,
-    position: f32,
-    warp: f32,
+    volume: f64,
+    cutoff_pressure: f64,
+    cutoff_timbre: f64,
+    position: f64,
+    warp: f64,
 }
 
 /// Folds a sample back on itself when driven past full scale: a triangle fold.
-fn fold(x: f32) -> f32 {
+fn fold(x: f64) -> f64 {
     1.0 - ((x + 1.0).rem_euclid(4.0) - 2.0).abs()
 }
 
 /// Phase distortion: the first half of the cycle squeezed into less of it.
-fn phase_bend(phase: f32, amount: f32) -> f32 {
+fn phase_bend(phase: f64, amount: f64) -> f64 {
     let knee = 0.5 - amount * 0.48;
     if phase < knee { phase * 0.5 / knee } else { 0.5 + (phase - knee) * 0.5 / (1.0 - knee) }
 }
 
 /// Fewer levels the more `amount`: transparent at none, a handful by the top of the range.
-fn crush(x: f32, amount: f32) -> f32 {
-    let levels = 2f32.powf(16.0 * (1.0 - amount).powi(2) + 1.0);
+fn crush(x: f64, amount: f64) -> f64 {
+    let levels = 2f64.powf(16.0 * (1.0 - amount).powi(2) + 1.0);
     (x * levels).round() / levels
 }
 
@@ -613,8 +614,9 @@ fn expression_slot(kind: ExpressionKind) -> usize {
     }
 }
 
-fn expression_value(e: Expression) -> f32 {
-    if e.kind == ExpressionKind::Timbre { e.value - 0.5 } else { e.value }
+fn expression_value(e: Expression) -> f64 {
+    let v = e.value as f64;
+    if e.kind == ExpressionKind::Timbre { v - 0.5 } else { v }
 }
 
 #[derive(Clone, Copy)]
@@ -623,16 +625,16 @@ struct Osc {
     mode: usize,
     wave: usize,
     table: usize,
-    position: f32,
-    transpose: f32,
-    level: f32,
-    pan: f32,
+    position: f64,
+    transpose: f64,
+    level: f64,
+    pan: f64,
     unison: usize,
-    detune: f32,
-    root: f32,
+    detune: f64,
+    root: f64,
     looping: bool,
     warp: usize,
-    warp_amount: f32,
+    warp_amount: f64,
     source: usize,
     grain: GrainSettings,
 }
@@ -641,10 +643,10 @@ pub struct Polysynth {
     /// The voices that play, and room for as many as can be fading out after being taken.
     voices: [Voice; VOICES + SPARE],
     counter: u64,
-    last: Option<f32>,
+    last: Option<f64>,
     tables: &'static Tables,
     /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
-    channels: [[f32; 4]; 16],
+    channels: [[f64; 4]; 16],
     chorus: Chorus,
 }
 
@@ -661,9 +663,9 @@ const CHORUS_LINE: usize = 4096;
 /// slow triangle, the two sides in opposite directions, mixed with what went in. Only what is above
 /// the lows goes through it, so the bass stays in the middle and in mono.
 struct Chorus {
-    lines: [Vec<f32>; 2],
+    lines: [Vec<f64>; 2],
     at: usize,
-    lows: [f32; 2],
+    lows: [f64; 2],
 }
 
 impl Chorus {
@@ -673,23 +675,24 @@ impl Chorus {
 
     /// Its sweep is where the renderer's frames have it at the rate, so every copy sweeps alike
     /// (a change of rate jumps it).
-    fn run(&mut self, block: &mut Block, len: usize, amount: f32, rate: f32, sr: f32, frame: u64) {
+    fn run(&mut self, block: &mut [[f64; SLICE]; 2], len: usize, amount: f64, rate: f64, sr: f64, frame: u64) {
         let lows = 1.0 - (-TAU * 180.0 / sr).exp();
         // From 4 to 8 ms, the sides crossing in the middle.
-        let (middle, depth) = ((0.006 * sr).min(CHORUS_LINE as f32 / 3.0), (0.002 * sr).min(CHORUS_LINE as f32 / 6.0));
+        let (middle, depth) = ((0.006 * sr).min(CHORUS_LINE as f64 / 3.0), (0.002 * sr).min(CHORUS_LINE as f64 / 6.0));
         let gain = 1.0 / (1.0 + amount * amount).sqrt();
         for i in 0..len {
-            let lfo = ((frame + i as u64) as f64 * rate as f64 / sr as f64).fract() as f32;
+            let lfo = ((frame + i as u64) as f64 * rate / sr).fract();
             let sweep = 1.0 - 4.0 * (lfo - 0.5).abs();
-            for (side, x) in [&mut block.l[i], &mut block.r[i]].into_iter().enumerate() {
+            let [left, right] = &mut *block;
+            for (side, x) in [&mut left[i], &mut right[i]].into_iter().enumerate() {
                 self.lows[side] += (*x - self.lows[side]) * lows;
                 let high = *x - self.lows[side];
                 let line = &mut self.lines[side];
                 line[self.at] = high;
                 let delay = middle + depth * if side == 0 { sweep } else { -sweep };
-                let pos = (self.at + CHORUS_LINE) as f32 - delay;
+                let pos = (self.at + CHORUS_LINE) as f64 - delay;
                 let back = pos as usize;
-                let frac = pos - back as f32;
+                let frac = pos - back as f64;
                 let (a, b) = (line[back % CHORUS_LINE], line[(back + 1) % CHORUS_LINE]);
                 *x = self.lows[side] + (high + (a + (b - a) * frac) * amount) * gain;
             }
@@ -699,7 +702,7 @@ impl Chorus {
 }
 
 fn read_osc(params: &[f32], i: usize) -> Osc {
-    let p = |field: usize, fallback: f32| param(params, poly::osc(i, field), fallback);
+    let p = |field: usize, fallback: f64| param(params, poly::osc(i, field), fallback);
     Osc {
         on: p(poly::ON, if i == 0 { 1.0 } else { 0.0 }) >= 0.5,
         mode: p(poly::MODE, 0.0).round() as usize,
@@ -715,7 +718,7 @@ fn read_osc(params: &[f32], i: usize) -> Osc {
         looping: p(poly::LOOP, 0.0) >= 0.5,
         warp: p(poly::WARP, 0.0).round() as usize,
         warp_amount: p(poly::WARP_AMOUNT, 0.0) / 100.0,
-        source: (p(poly::WARP_SOURCE, ((i + 1) % poly::OSC_COUNT) as f32).round() as usize).min(poly::OSC_COUNT - 1),
+        source: (p(poly::WARP_SOURCE, ((i + 1) % poly::OSC_COUNT) as f64).round() as usize).min(poly::OSC_COUNT - 1),
         grain: GrainSettings {
             size: p(poly::GRAIN_SIZE, 80.0),
             density: p(poly::GRAIN_DENSITY, 30.0),
@@ -726,19 +729,19 @@ fn read_osc(params: &[f32], i: usize) -> Osc {
     }
 }
 
-fn pan_gains(pan: f32) -> (f32, f32) {
+fn pan_gains(pan: f64) -> (f64, f64) {
     let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
-    (a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2)
+    (a.cos() * std::f64::consts::SQRT_2, a.sin() * std::f64::consts::SQRT_2)
 }
 
-fn ms(ms: f32, sample_rate: f32) -> f32 {
+fn ms(ms: f64, sample_rate: f64) -> f64 {
     (ms / 1000.0 * sample_rate).max(1.0)
 }
 
 impl Instrument for Polysynth {
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
         if note.is_off() {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.target == note.pitch as f32 && v.end.is_infinite()) {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.target == note.pitch as f64 && v.end.is_infinite()) {
                 v.releasing = true;
             }
             return;
@@ -755,13 +758,13 @@ impl Instrument for Polysynth {
             // Every slot busy fading: the one furthest faded.
             self.voices.iter().enumerate().filter(|(_, v)| v.stolen).min_by(|a, b| a.1.fade.total_cmp(&b.1.fade)).map_or(0, |(i, _)| i)
         });
-        let pitch = note.pitch as f32;
+        let pitch = note.pitch as f64;
         let glide = param(params, poly::GLIDE, 0.0) > 0.5;
         let mut voice = Voice {
             active: true,
             pitch: if glide { self.last.unwrap_or(pitch) } else { pitch },
             target: pitch,
-            velocity: note.velocity,
+            velocity: note.velocity as f64,
             end: note.end,
             age: self.counter,
             noise: super::dsp::note_seed(&note),
@@ -774,7 +777,7 @@ impl Instrument for Polysynth {
                 voice.noise ^= voice.noise << 13;
                 voice.noise ^= voice.noise >> 17;
                 voice.noise ^= voice.noise << 5;
-                voice.phases[o][u] = if u == 0 { 0.0 } else { voice.noise as f32 / u32::MAX as f32 };
+                voice.phases[o][u] = if u == 0 { 0.0 } else { voice.noise as f64 / u32::MAX as f64 };
             }
         }
         voice.amp.start();
@@ -813,8 +816,8 @@ impl Instrument for Polysynth {
 
     #[allow(clippy::needless_range_loop)]
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
-        let sr = ctx.sample_rate;
-        let volume = 10f32.powf(param(params, poly::VOLUME, 0.0) / 20.0);
+        let sr = ctx.sample_rate as f64;
+        let volume = 10f64.powf(param(params, poly::VOLUME, 0.0) / 20.0);
         let cutoff = param(params, poly::CUTOFF, 2400.0);
         let resonance = (param(params, poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0);
         let filter = param(params, poly::FILTER, 0.0).round() as usize;
@@ -846,7 +849,7 @@ impl Instrument for Polysynth {
         // filtered away coming down.
         let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && osc.mode < poly::SAMPLE && osc.warp != 0);
         let os = if warped || drive > 0.0 { ctx.oversample } else { ctx.oversample.min(2) };
-        let fast = sr * os as f32;
+        let fast = sr * os as f64;
         let amp = (1.0 / ms(param(params, poly::ATTACK, 5.0), fast), (-6.9 / ms(param(params, poly::DECAY, 400.0), fast)).exp(), param(params, poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(param(params, poly::RELEASE, 300.0), fast)).exp());
         let fenv = (
             1.0 / ms(param(params, poly::F_ATTACK, 5.0), fast),
@@ -857,7 +860,7 @@ impl Instrument for Polysynth {
         let fade_step = 1.0 / (STEAL_FADE * fast);
         let tables = self.tables;
         // The voices sound into a block of their own, for the chorus to go over before it joins `out`.
-        let mut voices = Block::default();
+        let mut voices = [[0f64; SLICE]; 2];
         let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
             let osc = &oscs[o];
             (runs[o] && osc.mode == 1 && osc.table == poly::SAMPLE_TABLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
@@ -869,7 +872,7 @@ impl Instrument for Polysynth {
         let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
         for v in self.voices.iter_mut().filter(|v| v.active) {
             v.decimator.set(os);
-            let gain = 0.3 * volume * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f32).sqrt();
+            let gain = 0.3 * volume * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
             let mut i = 0;
             while i < ctx.len {
                 let n = (ctx.len - i).min(16);
@@ -894,10 +897,10 @@ impl Instrument for Polysynth {
                 let push = timbre * mpe.warp;
                 // Pan places the whole voice, oscillators and their unison spread together.
                 let (pan_l, pan_r) = pan_gains(v.expression[3] + global[3]);
-                let hz = cutoff * 2f32.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
+                let hz = cutoff * 2f64.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
                 let g = (PI * hz.clamp(20.0, fast * 0.45) / fast).tan();
-                let mut plans = [[(0f32, 0f32, 0f32, Level::default()); UNISON]; poly::OSC_COUNT];
-                let mut centers = [0f32; poly::OSC_COUNT];
+                let mut plans = [[(0f64, 0f64, 0f64, Level::default()); UNISON]; poly::OSC_COUNT];
+                let mut centers = [0f64; poly::OSC_COUNT];
                 for (o, osc) in oscs.iter().enumerate() {
                     if !runs[o] {
                         continue;
@@ -906,20 +909,20 @@ impl Instrument for Polysynth {
                     // Sync raises the synced oscillator's own pitch: the classic sweep.
                     let raise = if osc.warp == 2 { 1.0 + (osc.warp_amount + push).clamp(0.0, 1.0) * 7.0 } else { 1.0 };
                     for u in 0..osc.unison {
-                        let spread = if osc.unison > 1 { u as f32 / (osc.unison - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
+                        let spread = if osc.unison > 1 { u as f64 / (osc.unison - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
                         let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune) * raise;
                         let (l, r) = pan_gains(osc.pan + spread * 0.7);
                         // One switched off runs unheard, for the oscillators it modulates.
-                        let level = if osc.on { osc.level / (osc.unison as f32).sqrt() } else { 0.0 };
+                        let level = if osc.on { osc.level / (osc.unison as f64).sqrt() } else { 0.0 };
                         plans[o][u] = (freq, l * level, r * level, level_for(freq, sr));
                     }
                 }
                 let m = n * os;
-                let (mut fast_l, mut fast_r) = ([0f32; oversample::MOST], [0f32; oversample::MOST]);
+                let (mut fast_l, mut fast_r) = ([0f64; oversample::MOST], [0f64; oversample::MOST]);
                 for j in 0..m {
                     let a = v.amp.next(amp.0, amp.1, amp.2, amp.3);
                     v.env.next(fenv.0, fenv.1, fenv.2, fenv.3);
-                    let (mut l, mut r) = (0f32, 0f32);
+                    let (mut l, mut r) = (0f64, 0f64);
                     for (o, osc) in oscs.iter().enumerate() {
                         if !runs[o] {
                             continue;
@@ -936,7 +939,7 @@ impl Instrument for Polysynth {
                                 v.wrapped[o] = false;
                                 for u in 0..osc.unison {
                                     let (freq, gl, gr, _) = plans[o][u];
-                                    let start = osc.position.clamp(0.0, 0.99) as f64 * len as f64;
+                                    let start = osc.position.clamp(0.0, 0.99) * len as f64;
                                     let pos = &mut v.positions[o][u];
                                     if *pos < start {
                                         *pos = start;
@@ -949,7 +952,7 @@ impl Instrument for Polysynth {
                                             continue;
                                         }
                                     }
-                                    let step = (freq / midi_hz(osc.root)) as f64 * buffer.rate as f64 / fast as f64;
+                                    let step = (freq / midi_hz(osc.root)) * buffer.rate as f64 / fast as f64;
                                     let (sl, sr2) = match &halvings[o] {
                                         Some(h) => h.read(*pos, step),
                                         None => read_buffer(buffer, *pos),
@@ -964,7 +967,7 @@ impl Instrument for Polysynth {
                             }
                             poly::GRANULAR => {
                                 let Some(Some(buffer)) = samples.get(o) else { continue };
-                                let ratio = (centers[o] / midi_hz(osc.root)) as f64;
+                                let ratio = centers[o] / midi_hz(osc.root);
                                 let (gl, gr) = pan_gains(osc.pan);
                                 let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
                                 v.outputs[o] = (sl + sr2) * 0.5;
@@ -976,9 +979,9 @@ impl Instrument for Polysynth {
                                 let amount = (osc.warp_amount + push).clamp(0.0, 1.0);
                                 let (fm, synced) = (v.outputs[osc.source], v.wrapped[osc.source] && osc.source != o);
                                 let past = v.after[osc.source];
-                                let mut first = 0f32;
+                                let mut first = 0f64;
                                 let mut wrapped = false;
-                                let mut after = 0f32;
+                                let mut after = 0f64;
                                 for u in 0..osc.unison {
                                     let (freq, gl, gr, level) = plans[o][u];
                                     let phase = &mut v.phases[o][u];
@@ -1045,7 +1048,8 @@ impl Instrument for Polysynth {
                     fast_l[j] = fl * level * pan_l;
                     fast_r[j] = fr * level * pan_r;
                 }
-                v.decimator.run([&fast_l[..m], &fast_r[..m]], [&mut voices.l[i..i + n], &mut voices.r[i..i + n]]);
+                let [left, right] = &mut voices;
+                v.decimator.run([&fast_l[..m], &fast_r[..m]], [&mut left[i..i + n], &mut right[i..i + n]]);
                 i += n;
             }
             if v.amp.stage == 0 || (v.stolen && v.fade <= 0.0) {
@@ -1057,8 +1061,8 @@ impl Instrument for Polysynth {
             self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr, ctx.frame);
         }
         for i in 0..ctx.len {
-            out.l[i] += voices.l[i];
-            out.r[i] += voices.r[i];
+            out.l[i] += voices[0][i] as f32;
+            out.r[i] += voices[1][i] as f32;
         }
     }
 }
@@ -1070,23 +1074,25 @@ const PICTURE: Level = Level { mip: 2, fuller: 0.0 };
 /// (Fold, Bend, Crush); FM and Sync depend on another oscillator, so the plain wave stands for them.
 pub fn preview(mode: usize, wave: usize, table: usize, position: f32, (warp, amount): (usize, f32), points: usize) -> Vec<f32> {
     let tables = tables();
+    let (position, amount) = (position as f64, amount as f64);
     (0..points)
         .map(|i| {
-            let mut phase = i as f32 / points as f32;
+            let mut phase = i as f64 / points as f64;
             if warp == 4 {
                 phase = phase_bend(phase, amount);
             }
             let s = match (mode, wave) {
                 (1, _) => tables.tables.get(table).map_or(0.0, |t| t.sample(position, PICTURE, phase)),
-                (_, 5) => ((i as f32 * 12.9898).sin() * 43758.545).fract() * 2.0 - 1.0,
+                (_, 5) => ((i as f64 * 12.9898).sin() * 43758.545).fract() * 2.0 - 1.0,
                 (_, 4) => tables.tables[1].sample(position, PICTURE, phase),
                 (_, w) => tables.classic[w.min(3)].sample(0.0, PICTURE, phase),
             };
-            match warp {
+            let s = match warp {
                 3 => fold(s * (1.0 + amount * 8.0)),
                 5 => crush(s, amount),
                 _ => s,
-            }
+            };
+            s as f32
         })
         .collect()
 }
@@ -1094,6 +1100,7 @@ pub fn preview(mode: usize, wave: usize, table: usize, position: f32, (warp, amo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
         let mut d = crate::model::Device::create("Polysynth", crate::model::Uid(1)).unwrap();
@@ -1221,7 +1228,7 @@ mod tests {
         let table = ensure_sample_table(&buffer);
         assert!(Arc::ptr_eq(&table, &sample_table(&buffer).unwrap()), "built once, then found");
         assert_eq!(table.frames(), SAMPLE_FRAMES);
-        let roughness = |position: f32| (0..512).map(|i| (table.sample(position, Level::default(), (i + 1) as f32 / 512.0) - table.sample(position, Level::default(), i as f32 / 512.0)).abs()).fold(0f32, f32::max);
+        let roughness = |position: f64| (0..512).map(|i| (table.sample(position, Level::default(), (i + 1) as f64 / 512.0) - table.sample(position, Level::default(), i as f64 / 512.0)).abs()).fold(0f64, f64::max);
         assert!(roughness(1.0) > roughness(0.0) * 3.0, "the frames move from the sine toward the saw: {} vs {}", roughness(0.0), roughness(1.0));
         let params = values(&[(poly::osc(0, poly::MODE), 1.0), (poly::osc(0, poly::TABLE), poly::SAMPLE_TABLE as f32), (poly::osc(0, poly::POSITION), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
         let (l, _) = play(&params, &[Some(buffer), None, None], 69, 0.4);
@@ -1233,21 +1240,21 @@ mod tests {
         let t = tables();
         for table in t.tables.iter().chain(&t.classic) {
             for f in 0..table.frames {
-                let peak = (0..SIZE).map(|i| table.read(f, 0, i as f32 / SIZE as f32).abs()).fold(0f32, f32::max);
+                let peak = (0..SIZE).map(|i| table.read(f, 0, i as f64 / SIZE as f64).abs()).fold(0f64, f64::max);
                 assert!((peak - 1.0).abs() < 1e-3 || peak < 1e-3, "{peak}");
             }
         }
         let top = &t.classic[2];
-        let mut spectrum: Vec<Complex<f32>> = (0..SIZE).map(|i| Complex::new(top.read(0, MIPS - 1, i as f32 / SIZE as f32), 0.0)).collect();
+        let mut spectrum: Vec<Complex<f64>> = (0..SIZE).map(|i| Complex::new(top.read(0, MIPS - 1, i as f64 / SIZE as f64), 0.0)).collect();
         FftPlanner::new().plan_fft_forward(SIZE).process(&mut spectrum);
-        let above: f32 = spectrum[4..SIZE / 2].iter().map(|c| c.norm()).sum();
+        let above: f64 = spectrum[4..SIZE / 2].iter().map(|c| c.norm()).sum();
         assert!(above < 1e-2, "{above}");
         assert_eq!(level_for(20.0, 48000.0).mip, 0);
         assert_eq!(level_for(12000.0, 48000.0).mip, MIPS - 1);
         // A sweep moves smoothly: just past a step to a thinner cycle, it is mostly still the fuller.
-        let below = level_for(440.0 * 2f32.powf(-0.001), 48000.0);
-        let above = level_for(440.0 * 2f32.powf(0.001), 48000.0);
-        let mixed = |l: Level| (l.mip as f32 - l.fuller).max(0.0);
+        let below = level_for(440.0 * 2f64.powf(-0.001), 48000.0);
+        let above = level_for(440.0 * 2f64.powf(0.001), 48000.0);
+        let mixed = |l: Level| (l.mip as f64 - l.fuller).max(0.0);
         assert!((mixed(below) - mixed(above)).abs() < 0.01, "{below:?} {above:?}");
     }
 
@@ -1366,6 +1373,7 @@ mod tests {
 #[cfg(test)]
 mod quality_tests {
     use super::*;
+    use std::f32::consts::TAU;
     use crate::model::poly;
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
@@ -1442,19 +1450,19 @@ mod quality_tests {
         for (name, edits) in cases {
             let params = values(&[base.to_vec(), edits].concat());
             let x = render(&params, &[], &[(0, 72)], 200);
-            let f = db(folded(&x, midi_hz(72.0)));
+            let f = db(folded(&x, midi_hz(72.0) as f32));
             assert!(f < -40.0, "{name}: {f:.1} dB folds back");
         }
         // A plain saw, as high as C7, folds back nothing that can be heard.
         let x = render(&values(&base), &[], &[(0, 96)], 200);
-        let f = db(folded(&x, midi_hz(96.0)));
+        let f = db(folded(&x, midi_hz(96.0) as f32));
         assert!(f < -80.0, "a saw: {f:.1} dB");
     }
 
     #[test]
     fn less_oversampling_folds_back_more_but_sounds_at_the_same_time() {
         let fold = values(&[(poly::osc(0, poly::WAVE), 2.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::osc(0, poly::WARP), 3.0), (poly::osc(0, poly::WARP_AMOUNT), 60.0)]);
-        let f = [1, 2, 4].map(|os| db(folded(&render_at(os, &fold, &[], &[(0, 72)], 200), midi_hz(72.0))));
+        let f = [1, 2, 4].map(|os| db(folded(&render_at(os, &fold, &[], &[(0, 72)], 200), midi_hz(72.0) as f32)));
         assert!(f[0] > f[1] + 6.0 && f[1] > f[2] + 6.0, "Fold at C5 off, 2× and 4×: {f:?} dB");
         // A saw through a lowpass well below the output's Nyquist sounds the same with oversampling
         // off (at 4× a plain voice runs at 2×), and as late, so changing the setting moves nothing.

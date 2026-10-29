@@ -9,7 +9,7 @@ use super::dsp::{Block, Context, Effect, param};
 use crate::model::{AutomationPoint, Cycle, time};
 
 /// Seconds of input kept: two cycles of four bars at 96 BPM.
-const KEPT: f32 = 20.0;
+const KEPT: f64 = 20.0;
 /// Most points a shape is followed with.
 const POINTS: usize = 512;
 /// A read that lands this many samples away from where the last one was heading is a jump, and
@@ -17,6 +17,7 @@ const POINTS: usize = 512;
 const JUMP: f64 = 32.0;
 
 pub struct Time {
+    /// What it heard, as it came (32 bit, so kept as it was).
     buffer: [Vec<f32>; 2],
     /// Samples written since the device started.
     written: u64,
@@ -34,7 +35,7 @@ pub struct Time {
 }
 
 impl Time {
-    pub fn new(sample_rate: f32) -> Self {
+    pub fn new(sample_rate: f64) -> Self {
         let len = (sample_rate * KEPT) as usize + 4;
         let straight = Cycle::straight(4.0);
         let mut points = Vec::with_capacity(POINTS);
@@ -44,17 +45,17 @@ impl Time {
 
     /// The sample written at `at` (counting from the start, fractions between), or silence when it
     /// was not heard since the song jumped or is not written yet.
-    fn sample(&self, at: f64) -> [f32; 2] {
+    fn sample(&self, at: f64) -> [f64; 2] {
         let newest = self.written as f64 - 1.0;
         let oldest = (self.written - self.heard) as f64;
         if !(oldest..=newest).contains(&at) {
             return [0.0, 0.0];
         }
         let len = self.buffer[0].len() as u64;
-        let (i, frac) = (at.floor() as u64, (at - at.floor()) as f32);
+        let (i, frac) = (at.floor() as u64, at - at.floor());
         let next = (i + 1).min(newest as u64);
         std::array::from_fn(|c| {
-            let (a, b) = (self.buffer[c][(i % len) as usize], self.buffer[c][(next % len) as usize]);
+            let (a, b) = (self.buffer[c][(i % len) as usize] as f64, self.buffer[c][(next % len) as usize] as f64);
             a + (b - a) * frac
         })
     }
@@ -84,13 +85,13 @@ impl Effect for Time {
             self.read = None;
             self.fade = None;
         }
-        let smooth = ((param(params, time::SMOOTH, 6.0) / 1000.0 * ctx.sample_rate) as u32).max(1);
+        let smooth = ((param(params, time::SMOOTH, 6.0) / 1000.0 * ctx.sample_rate as f64) as u32).max(1);
         let mix = (param(params, time::MIX, 100.0) / 100.0).clamp(0.0, 1.0);
         for i in 0..ctx.len {
-            let dry = [buf.l[i], buf.r[i]];
             let w = (self.written % len) as usize;
-            self.buffer[0][w] = dry[0];
-            self.buffer[1][w] = dry[1];
+            self.buffer[0][w] = buf.l[i];
+            self.buffer[1][w] = buf.r[i];
+            let dry = [buf.l[i] as f64, buf.r[i] as f64];
             self.written += 1;
             self.heard = (self.heard + 1).min(len - 4);
             let beat = ctx.beat + i as f64 * ctx.beats_per_sample;
@@ -104,15 +105,15 @@ impl Effect for Time {
             self.read = Some((at, self.read.map_or(1.0, |(last, _)| at - last)));
             let mut wet = self.sample(at);
             if let Some((old, speed, left, all)) = self.fade {
-                let k = left as f32 / all as f32;
+                let k = left as f64 / all as f64;
                 let was = self.sample(old.min(self.written as f64 - 1.0));
                 for c in 0..2 {
                     wet[c] = wet[c] * (1.0 - k) + was[c] * k;
                 }
                 self.fade = (left > 1).then_some((old + speed, speed, left - 1, all));
             }
-            buf.l[i] = dry[0] * (1.0 - mix) + wet[0] * mix;
-            buf.r[i] = dry[1] * (1.0 - mix) + wet[1] * mix;
+            buf.l[i] = (dry[0] * (1.0 - mix) + wet[0] * mix) as f32;
+            buf.r[i] = (dry[1] * (1.0 - mix) + wet[1] * mix) as f32;
         }
         self.expected = Some(ctx.beat + ctx.len as f64 * ctx.beats_per_sample);
         self.last = Some(super::Probe { input, output: super::dsp::peak(buf, ctx.len), gain: 1.0, ..Default::default() });

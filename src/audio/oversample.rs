@@ -11,7 +11,7 @@ pub const DELAY: usize = 12;
 pub const MOST: usize = 4 * 16;
 
 /// 4-point cubic Hermite interpolation at `t` (0 to 1) between `x0` and `x1`.
-pub fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
+pub fn hermite(xm1: f64, x0: f64, x1: f64, x2: f64, t: f64) -> f64 {
     let c = (x1 - xm1) * 0.5;
     let v = x0 - x1;
     let w = c + v;
@@ -30,7 +30,7 @@ fn bessel_i0(x: f64) -> f64 {
 }
 
 /// A linear-phase lowpass `taps` long cutting at `cutoff` (cycles a sample), Kaiser-windowed with `beta`.
-fn lowpass(taps: usize, cutoff: f64, beta: f64) -> Vec<f32> {
+fn lowpass(taps: usize, cutoff: f64, beta: f64) -> Vec<f64> {
     let middle = (taps - 1) as f64 / 2.0;
     let mut h: Vec<f64> = (0..taps)
         .map(|n| {
@@ -44,15 +44,15 @@ fn lowpass(taps: usize, cutoff: f64, beta: f64) -> Vec<f32> {
     for v in &mut h {
         *v /= sum;
     }
-    h.into_iter().map(|v| v as f32).collect()
+    h
 }
 
 /// The lowpass for coming down from `factor` (2 or 4): flat to 0.4 of the output's rate, down about
 /// 80 dB from 0.6. What lies between the output's Nyquist and 0.6 of its rate folds back above 0.4 of
 /// it, past hearing at 44.1 kHz and up.
-fn taps(factor: usize) -> &'static [f32] {
-    static TWO: OnceLock<Vec<f32>> = OnceLock::new();
-    static FOUR: OnceLock<Vec<f32>> = OnceLock::new();
+fn taps(factor: usize) -> &'static [f64] {
+    static TWO: OnceLock<Vec<f64>> = OnceLock::new();
+    static FOUR: OnceLock<Vec<f64>> = OnceLock::new();
     let (cell, f) = if factor >= 4 { (&FOUR, 4) } else { (&TWO, 2) };
     cell.get_or_init(|| lowpass(2 * DELAY * f + 1, 0.5 / f as f64, 7.5))
 }
@@ -62,7 +62,7 @@ fn taps(factor: usize) -> &'static [f32] {
 pub struct Decimator {
     factor: usize,
     /// The last samples in, for the lowpass to reach back over, oldest first.
-    past: [[f32; PAST]; 2],
+    past: [[f64; PAST]; 2],
 }
 
 /// The most samples a decimator keeps: the lowpass's reach at the highest factor, and a period more.
@@ -84,7 +84,7 @@ impl Decimator {
 
     /// Takes `input`, `factor` samples for each of `out`'s, and adds what it makes to `out`. At a
     /// factor of 1 it adds them as they are, `DELAY` samples late like the rest.
-    pub fn run(&mut self, input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+    pub fn run(&mut self, input: [&[f64]; 2], out: [&mut [f64]; 2]) {
         let f = self.factor;
         let taps = if f > 1 { taps(f) } else { &[] };
         let history = 2 * DELAY * f + f;
@@ -97,7 +97,7 @@ impl Decimator {
                 *o += if f == 1 {
                     at(first - DELAY as isize)
                 } else {
-                    taps.iter().enumerate().map(|(t, h)| h * at(first - t as isize)).sum::<f32>()
+                    taps.iter().enumerate().map(|(t, h)| h * at(first - t as isize)).sum::<f64>()
                 };
             }
             // Keep the newest `history` samples.
@@ -114,13 +114,13 @@ impl Decimator {
 
 /// `x` at half its rate: lowpassed below its new Nyquist frequency, every other sample kept.
 pub fn halve(x: &[f32]) -> Vec<f32> {
-    static TAPS: OnceLock<Vec<f32>> = OnceLock::new();
+    static TAPS: OnceLock<Vec<f64>> = OnceLock::new();
     let taps = TAPS.get_or_init(|| lowpass(63, 0.22, 8.0));
     let middle = (taps.len() / 2) as isize;
     (0..x.len().div_ceil(2))
         .map(|j| {
             let centre = (2 * j) as isize;
-            taps.iter().enumerate().map(|(t, h)| h * x.get((centre + middle - t as isize).max(-1) as usize).copied().unwrap_or(0.0)).sum()
+            taps.iter().enumerate().map(|(t, h)| h * x.get((centre + middle - t as isize).max(-1) as usize).map_or(0.0, |v| *v as f64)).sum::<f64>() as f32
         })
         .collect()
 }
@@ -129,11 +129,11 @@ pub fn halve(x: &[f32]) -> Vec<f32> {
 mod tests {
     use super::*;
 
-    fn tone(hz: f32, rate: f32, n: usize) -> Vec<f32> {
-        (0..n).map(|i| (std::f32::consts::TAU * hz * i as f32 / rate).sin()).collect()
+    fn tone(hz: f64, rate: f64, n: usize) -> Vec<f64> {
+        (0..n).map(|i| (std::f64::consts::TAU * hz * i as f64 / rate).sin()).collect()
     }
 
-    fn down(factor: usize, x: &[f32]) -> Vec<f32> {
+    fn down(factor: usize, x: &[f64]) -> Vec<f64> {
         let mut d = Decimator::default();
         d.set(factor);
         let mut out = vec![0.0; x.len() / factor];
@@ -144,14 +144,14 @@ mod tests {
         out
     }
 
-    fn peak(x: &[f32]) -> f32 {
-        x.iter().fold(0f32, |m, v| m.max(v.abs()))
+    fn peak(x: &[f64]) -> f64 {
+        x.iter().fold(0f64, |m, v| m.max(v.abs()))
     }
 
     #[test]
     fn coming_down_keeps_what_is_heard_and_drops_what_would_fold_back() {
         for factor in [2, 4] {
-            let rate = 48000.0 * factor as f32;
+            let rate = 48000.0 * factor as f64;
             // A tone in the band passes at its level, DELAY output samples late.
             let kept = down(factor, &tone(5000.0, rate, 48000 * factor / 10));
             assert!((peak(&kept[200..]) - 1.0).abs() < 0.01, "{factor}×: 5 kHz passes: {}", peak(&kept[200..]));
@@ -171,9 +171,10 @@ mod tests {
 
     #[test]
     fn halving_keeps_the_band_below_its_new_nyquist() {
-        let low = halve(&tone(3000.0, 48000.0, 9600));
+        let thirty_two = |x: Vec<f64>| x.into_iter().map(|v| v as f32).collect::<Vec<f32>>();
+        let low: Vec<f64> = halve(&thirty_two(tone(3000.0, 48000.0, 9600))).into_iter().map(f64::from).collect();
         assert!((peak(&low[100..4700]) - 1.0).abs() < 0.01, "{}", peak(&low[100..4700]));
-        let high = halve(&tone(16000.0, 48000.0, 9600));
+        let high: Vec<f64> = halve(&thirty_two(tone(16000.0, 48000.0, 9600))).into_iter().map(f64::from).collect();
         assert!(peak(&high[100..4700]) < 1e-3, "{}", peak(&high[100..4700]));
     }
 

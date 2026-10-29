@@ -119,10 +119,10 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
         (Handle::Attack, pos2(x(s.attack), amp_y(1.0))),
         (Handle::Hold, pos2(x(s.attack + s.hold), amp_y(1.0))),
         (Handle::Decay, pos2(x(end), amp_y(0.0))),
-        (Handle::Curve, pos2(x(curve_t), amp_y(amp_at(curve_t, s.attack, s.hold, s.decay, s.curve)))),
+        (Handle::Curve, pos2(x(curve_t), amp_y(amp_at(curve_t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32))),
         (Handle::Sweep, pos2(plot.left(), pitch_y(s.sweep))),
         (Handle::SweepTime, pos2(x(s.sweep_time), pitch_y(0.0) - 6.0)),
-        (Handle::SweepCurve, pos2(x(sweep_mid), pitch_y(s.sweep * sweep_at(sweep_mid, s.sweep_time, s.sweep_curve)))),
+        (Handle::SweepCurve, pos2(x(sweep_mid), pitch_y(s.sweep * sweep_at(sweep_mid as f64, s.sweep_time as f64, s.sweep_curve as f64) as f32))),
     ];
     let nearest = |p: Pos2| handles.iter().filter(|(_, h)| h.distance(p) <= HIT).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p))).map(|(k, _)| *k);
     let key = ui.id().with(("kick_handle", device));
@@ -181,7 +181,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
         .map(|i| {
             let px = plot.left() + i as f32 / steps as f32 * plot.width();
             let t = t_at(px);
-            pos2(px, amp_y(amp_at(t, s.attack, s.hold, s.decay, s.curve)))
+            pos2(px, amp_y(amp_at(t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32))
         })
         .collect();
     for pair in amp.windows(2) {
@@ -191,7 +191,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
     let pitch: Vec<Pos2> = (0..=steps)
         .map(|i| {
             let px = plot.left() + i as f32 / steps as f32 * plot.width();
-            pos2(px, pitch_y(s.sweep * sweep_at(t_at(px), s.sweep_time, s.sweep_curve)))
+            pos2(px, pitch_y(s.sweep * sweep_at(t_at(px) as f64, s.sweep_time as f64, s.sweep_curve as f64) as f32))
         })
         .collect();
     painter.add(Shape::dashed_line(&pitch, Stroke::new(1.6_f32, theme::clip_loop()), 6.0, 4.0));

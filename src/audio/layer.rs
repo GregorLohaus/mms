@@ -2,7 +2,7 @@
 //! at its level and pan. The Audio Layer gives every layer its input; the Instrument Layer renders
 //! nothing itself, its chains' instruments playing the track's notes.
 
-use std::f32::consts::{FRAC_PI_4, SQRT_2};
+use std::f64::consts::{FRAC_PI_4, SQRT_2};
 
 use super::dsp::{Block, Context, Effect, Instrument, NoteOn, db_to_gain, param};
 use crate::audio_data::AudioBuffer;
@@ -10,12 +10,12 @@ use crate::model::layer::{self, MOST};
 
 /// The layers' gains, each ramped over a block from the last; none yet, they start where they are.
 struct Mix {
-    gains: [[f32; 2]; MOST],
+    gains: [[f64; 2]; MOST],
 }
 
 impl Default for Mix {
     fn default() -> Self {
-        Self { gains: [[f32::NAN; 2]; MOST] }
+        Self { gains: [[f64::NAN; 2]; MOST] }
     }
 }
 
@@ -26,7 +26,7 @@ impl Mix {
     }
 
     /// Layer `k`'s gain on each side: its level, panned as a track is; nothing past the count.
-    fn target(params: &[f32], k: usize) -> [f32; 2] {
+    fn target(params: &[f32], k: usize) -> [f64; 2] {
         let db = param(params, layer::level(k), 0.0);
         if k >= Self::count(params) || db <= -59.9 {
             return [0.0; 2];
@@ -42,11 +42,11 @@ impl Mix {
         if self.gains[k][0].is_nan() {
             self.gains[k] = target;
         }
-        let n = ctx.len.max(1) as f32;
+        let n = ctx.len.max(1) as f64;
         for (ch, (from, to)) in self.gains[k].iter().zip(target).enumerate() {
             let (input, out) = if ch == 0 { (&input.l, &mut out.l) } else { (&input.r, &mut out.r) };
             for i in 0..ctx.len {
-                out[i] += input[i] * (from + (to - from) * (i + 1) as f32 / n);
+                out[i] += (input[i] as f64 * (from + (to - from) * (i + 1) as f64 / n)) as f32;
             }
         }
         self.gains[k] = target;

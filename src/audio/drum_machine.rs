@@ -84,18 +84,18 @@ impl Compiled {
 struct Sampler {
     active: bool,
     pos: f64,
-    gain: f32,
-    env: f32,
-    fade: f32,
+    gain: f64,
+    env: f64,
+    fade: f64,
     fading: bool,
 }
 
 impl Sampler {
-    fn strike(&mut self, values: &[f32], buffer: Option<&AudioBuffer>, velocity: f32) {
+    fn strike(&mut self, values: &[f32], buffer: Option<&AudioBuffer>, velocity: f64) {
         let Some(buffer) = buffer else { return };
         let sensitivity = param(values, dm::sample::VELOCITY, 70.0) / 100.0;
         let start = param(values, dm::sample::START, 0.0) / 100.0;
-        *self = Self { active: true, pos: start as f64 * buffer.len() as f64, gain: 1.0 - sensitivity + sensitivity * velocity, env: 1.0, fade: 1.0, fading: false };
+        *self = Self { active: true, pos: start * buffer.len() as f64, gain: 1.0 - sensitivity + sensitivity * velocity, env: 1.0, fade: 1.0, fading: false };
     }
 
     fn render(&mut self, ctx: &Context, values: &[f32], buffer: Option<&AudioBuffer>, out: &mut Block) {
@@ -103,8 +103,8 @@ impl Sampler {
             self.active = false;
             return;
         };
-        let step = buffer.rate as f64 / ctx.sample_rate as f64 * 2f64.powf(param(values, dm::sample::TUNE, 0.0) as f64 / 12.0);
-        let fall = (-1.0 / (param(values, dm::sample::DECAY, 2000.0).max(1.0) / 1000.0 * ctx.sample_rate) * 4.6).exp();
+        let step = buffer.rate as f64 / ctx.sample_rate as f64 * 2f64.powf(param(values, dm::sample::TUNE, 0.0) / 12.0);
+        let fall = (-1.0 / (param(values, dm::sample::DECAY, 2000.0).max(1.0) / 1000.0 * ctx.sample_rate as f64) * 4.6).exp();
         let len = buffer.len();
         for i in 0..ctx.len {
             let at = self.pos as usize;
@@ -112,15 +112,15 @@ impl Sampler {
                 self.active = false;
                 return;
             }
-            let frac = (self.pos - at as f64) as f32;
-            let read = |side: &[f32]| side[at] + (side[at + 1] - side[at]) * frac;
+            let frac = self.pos - at as f64;
+            let read = |side: &[f32]| side[at] as f64 + (side[at + 1] - side[at]) as f64 * frac;
             let g = self.gain * self.env * self.fade;
-            out.l[i] += read(&buffer.left) * g;
-            out.r[i] += read(&buffer.right) * g;
+            out.l[i] += (read(&buffer.left) * g) as f32;
+            out.r[i] += (read(&buffer.right) * g) as f32;
             self.pos += step;
             self.env *= fall;
             if self.fading {
-                self.fade -= 1.0 / (0.004 * ctx.sample_rate);
+                self.fade -= 1.0 / (0.004 * ctx.sample_rate as f64);
             }
         }
     }
@@ -180,7 +180,7 @@ impl DrumMachine {
         match p.source {
             Source::Synth => self.synths[pad].note_on(played, v),
             Source::Kick => self.kicks[pad].note_on(played, v),
-            Source::Sample => self.samplers[pad].strike(v, samples, note.velocity),
+            Source::Sample => self.samplers[pad].strike(v, samples, note.velocity as f64),
         }
     }
 
@@ -287,7 +287,7 @@ impl DrumMachine {
             }
         }
         // The patterns held: each starts its own clock at its first block and steps on the grid.
-        let step_beats = crate::model::note_value(param(params, dm::RATE, 4.0), param(params, dm::FEEL, 0.0)).max(1e-3);
+        let step_beats = crate::model::note_value(param(params, dm::RATE, 4.0) as f32, param(params, dm::FEEL, 0.0) as f32).max(1e-3);
         let block_end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
         for r in 0..PATTERNS {
             let Some(mut run) = self.running[r] else { continue };
@@ -341,8 +341,8 @@ impl DrumMachine {
             let split = outs.len() >= PADS;
             let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
             for i in 0..ctx.len {
-                out.l[i] += self.scratch.l[i] * gl;
-                out.r[i] += self.scratch.r[i] * gr;
+                out.l[i] += (self.scratch.l[i] as f64 * gl) as f32;
+                out.r[i] += (self.scratch.r[i] as f64 * gr) as f32;
             }
         }
     }

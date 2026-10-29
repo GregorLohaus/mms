@@ -3,7 +3,7 @@
 //! them pushes the filter further each time. Notes that slide glide into the next without striking
 //! it. It plays its own step pattern, with the song or while a key is held, or the notes it is sent.
 
-use std::f32::consts::TAU;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, midi_hz, param, snap_to_scale};
@@ -12,15 +12,15 @@ use crate::model::pattern::{Pattern, Play};
 use crate::model::{acid, note_value};
 
 /// A filter envelope's decay on an accented note, whatever the Decay knob says, as on a 303.
-const ACCENT_DECAY: f32 = 0.2;
-const ATTACK: f32 = 0.002;
-const RELEASE: f32 = 0.008;
+const ACCENT_DECAY: f64 = 0.2;
+const ATTACK: f64 = 0.002;
+const RELEASE: f64 = 0.008;
 const HELD: usize = 16;
 
 #[derive(Clone, Copy)]
 struct Held {
     pitch: u8,
-    velocity: f32,
+    velocity: f64,
     /// The beat a timed note ends at; infinite for a key held down.
     end: f64,
 }
@@ -28,15 +28,15 @@ struct Held {
 #[derive(Clone, Copy)]
 struct Settings {
     square: bool,
-    tune: f32,
-    cutoff: f32,
-    resonance: f32,
-    env_mod: f32,
-    decay: f32,
-    accent: f32,
-    slide: f32,
-    drive: f32,
-    volume: f32,
+    tune: f64,
+    cutoff: f64,
+    resonance: f64,
+    env_mod: f64,
+    decay: f64,
+    accent: f64,
+    slide: f64,
+    drive: f64,
+    volume: f64,
     sequencer: usize,
     step: f64,
     gate: f64,
@@ -45,7 +45,7 @@ struct Settings {
 
 impl Settings {
     fn read(params: &[f32]) -> Self {
-        let p = |i: usize, fallback: f32| param(params, i, fallback);
+        let p = |i: usize, fallback: f64| param(params, i, fallback);
         Self {
             square: p(acid::WAVE, 0.0) >= 0.5,
             tune: p(acid::TUNE, 0.0),
@@ -57,16 +57,16 @@ impl Settings {
             slide: p(acid::SLIDE, 60.0).max(1.0) / 1000.0,
             drive: p(acid::DRIVE, 15.0) / 100.0,
             volume: db_to_gain(p(acid::VOLUME, -3.0)),
-            sequencer: p(acid::SEQUENCER, acid::SONG as f32).round() as usize,
-            step: note_value(p(acid::RATE, 4.0), p(acid::FEEL, 0.0)).max(1e-3),
-            gate: (p(acid::GATE, 55.0) / 100.0).clamp(0.05, 1.0) as f64,
+            sequencer: p(acid::SEQUENCER, acid::SONG as f64).round() as usize,
+            step: note_value(p(acid::RATE, 4.0) as f32, p(acid::FEEL, 0.0) as f32).max(1e-3),
+            gate: (p(acid::GATE, 55.0) / 100.0).clamp(0.05, 1.0),
             snap: p(acid::SNAP, 0.0) >= 0.5,
         }
     }
 }
 
 /// The correction that takes the step out of a naive saw or square where it wraps.
-fn blep(t: f32, dt: f32) -> f32 {
+fn blep(t: f64, dt: f64) -> f64 {
     if t < dt {
         let x = t / dt;
         2.0 * x - x * x - 1.0
@@ -89,16 +89,16 @@ pub struct AcidSynth {
     /// Where in the pattern's time the gate drops; infinite while it holds into the next step.
     gate_until: f64,
     gate: bool,
-    pitch: f32,
-    target: f32,
+    pitch: f64,
+    target: f64,
     gliding: bool,
-    phase: f32,
-    amp: f32,
-    env: f32,
+    phase: f64,
+    amp: f64,
+    env: f64,
     accented: bool,
     /// The accent circuit's charge: a run of accents builds it up.
-    charge: f32,
-    ladder: [f32; 4],
+    charge: f64,
+    ladder: [f64; 4],
     /// The project's scale where it plays, as the notes in it.
     scale: u16,
 }
@@ -127,9 +127,9 @@ impl AcidSynth {
     }
 
     /// The pitch a note plays at: moved into the scale when it snaps to it.
-    fn played(&self, note: i32, s: &Settings) -> f32 {
+    fn played(&self, note: i32, s: &Settings) -> f64 {
         let note = note.clamp(0, 127) as u8;
-        (if s.snap { snap_to_scale(note, self.scale, 0).unwrap_or(note) } else { note }) as f32
+        (if s.snap { snap_to_scale(note, self.scale, 0).unwrap_or(note) } else { note }) as f64
     }
 
     fn held(&self) -> &[Held] {
@@ -144,7 +144,7 @@ impl AcidSynth {
     }
 
     /// Strikes a note: the envelopes start again, the pitch jumps.
-    fn strike(&mut self, note: f32, accent: bool) {
+    fn strike(&mut self, note: f64, accent: bool) {
         self.gate = true;
         self.pitch = note;
         self.target = note;
@@ -154,7 +154,7 @@ impl AcidSynth {
     }
 
     /// Goes on to a note without striking it.
-    fn glide(&mut self, note: f32, accent: bool) {
+    fn glide(&mut self, note: f64, accent: bool) {
         self.target = note;
         self.gliding = true;
         self.accented = accent;
@@ -227,11 +227,11 @@ impl Instrument for AcidSynth {
             self.held.copy_within(1.., 0);
             self.count -= 1;
         }
-        self.held[self.count] = Held { pitch: note.pitch, velocity: note.velocity, end: note.end };
+        self.held[self.count] = Held { pitch: note.pitch, velocity: note.velocity as f64, end: note.end };
         self.count += 1;
         if s.sequencer == acid::OFF {
             // A note pressed while another is held slides to it, as legato notes do on a 303.
-            let accent = note.velocity > 0.79;
+            let accent = note.velocity as f64 > 0.79;
             let pitch = self.played(note.pitch as i32, &s);
             if self.gate && self.count > 1 { self.glide(pitch, accent) } else { self.strike(pitch, accent) }
         }
@@ -271,7 +271,7 @@ impl Instrument for AcidSynth {
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
         self.scale = ctx.scale;
-        let rate = ctx.sample_rate;
+        let rate = ctx.sample_rate as f64;
         let dt = 1.0 / rate;
         // Timed notes end where their notes do.
         while let Some(i) = self.held().iter().position(|h| ctx.beat >= h.end) {
@@ -325,7 +325,7 @@ impl Instrument for AcidSynth {
             let accent = if self.accented { s.accent } else { 0.0 };
             self.charge += (self.env * accent - self.charge) * charge;
             let octaves = self.env * s.env_mod * (3.5 + accent * 1.5) + self.charge * 2.5;
-            let hz = (s.cutoff * 2f32.powf(octaves)).min(rate * 0.42);
+            let hz = (s.cutoff * 2f64.powf(octaves)).min(rate * 0.42);
             let g = 1.0 - (-TAU * hz * dt).exp();
             // The ladder: four one-pole stages with the last fed back, through a soft limit.
             let u = (osc - k * self.ladder[3]).tanh();
@@ -336,8 +336,8 @@ impl Instrument for AcidSynth {
             let filtered = self.ladder[3] * (1.0 + k * 0.45);
             let loud = 1.0 + accent * 0.9;
             let y = (filtered * self.amp * loud * drive).tanh() * level;
-            out.l[i] += y;
-            out.r[i] += y;
+            out.l[i] += y as f32;
+            out.r[i] += y as f32;
         }
         // An idle ladder can be left ringing; let it settle so silence is silence.
         if !self.gate && self.amp < 1e-5 {
@@ -406,19 +406,19 @@ mod tests {
             let params = values(&[(acid::SNAP, snap)]);
             let mut s = synth(&[Step::note(d)]);
             block(&mut s, &params, pentatonic);
-            assert_eq!(s.target, heard as f32, "snap {snap}");
+            assert_eq!(s.target, heard as f64, "snap {snap}");
         }
         // Without a scale there is nothing to snap to.
         let params = values(&[(acid::SNAP, 1.0)]);
         let mut s = synth(&[Step::note(d)]);
         block(&mut s, &params, 0);
-        assert_eq!(s.target, d as f32);
+        assert_eq!(s.target, d as f64);
         // Notes played on it snap too: with the sequencer off, a key held down plays in the scale.
         let params = values(&[(acid::SNAP, 1.0), (acid::SEQUENCER, acid::OFF as f32)]);
         let mut s = AcidSynth::new();
         block(&mut s, &params, pentatonic);
         s.note_on(NoteOn::held(Pattern::ROOT + 4, 0.5), &params);
-        assert_eq!(s.target, (Pattern::ROOT + 3) as f32, "E to E flat");
+        assert_eq!(s.target, (Pattern::ROOT + 3) as f64, "E to E flat");
     }
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
         let c = Pattern::ROOT;
         let mut s = synth(&[Step::note(c).sliding(), Step::note(c + 12), Step::rest(c), Step::rest(c)]);
         play(&mut s, &params, 0.13, true, Groove::default());
-        assert!(s.gliding && s.target == (c + 12) as f32 && s.pitch < s.target, "the second note is glided to, not struck");
+        assert!(s.gliding && s.target == (c + 12) as f64 && s.pitch < s.target, "the second note is glided to, not struck");
         let loud = |accent: bool| {
             let step = if accent { Step::note(c).accented() } else { Step::note(c) };
             let mut s = synth(&[step, Step::rest(c)]);
@@ -460,7 +460,7 @@ mod tests {
         assert!(play(&mut s, &keys, 0.2, true, Groove::default()).iter().all(|v| *v == 0.0), "Keys waits for a key");
         s.note_on(NoteOn::held(acid::ROOT + 12, 1.0), &keys);
         play(&mut s, &keys, 0.01, true, Groove::default());
-        assert_eq!((s.step, s.target), (Some(0), (c + 12) as f32), "a key an octave up starts it an octave up");
+        assert_eq!((s.step, s.target), (Some(0), (c + 12) as f64), "a key an octave up starts it an octave up");
         let off = values(&[(acid::SEQUENCER, acid::OFF as f32)]);
         let mut mono = AcidSynth::new();
         mono.note_on(NoteOn::held(40, 0.5), &off);

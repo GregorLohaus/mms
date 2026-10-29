@@ -525,7 +525,7 @@ impl AudioEngine {
     /// playing.
     pub fn preview_loop(&mut self, buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, gain_db: f32, from: usize, sync: bool) {
         self.shared.preview_frame.store(-1, Ordering::Relaxed);
-        self.send(Command::PreviewLoop { buffer, frames: frames.max(1), gain: dsp::db_to_gain(gain_db), from, sync });
+        self.send(Command::PreviewLoop { buffer, frames: frames.max(1), gain: dsp::db_to_gain(gain_db as f64) as f32, from, sync });
     }
 
     /// Where the preview loop is, in its frames; None while it waits for the next beat.

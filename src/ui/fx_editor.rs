@@ -597,9 +597,9 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             let mode = value(track, device, d::MODE, playhead).round() as usize;
             let drive_db = value(track, device, d::DRIVE, playhead);
             let (drive, bias, mix) = (10f32.powf(drive_db / 20.0), value(track, device, d::BIAS, playhead) / 100.0, value(track, device, d::MIX, playhead) / 100.0);
-            let steps = crush_steps(drive_db);
+            let steps = crush_steps(drive_db as f64);
             let to = |x: f32, y: f32| pos2(plot.center().x + x * plot.width() * 0.5, plot.center().y - (y * 0.5 * plot.height()).clamp(-plot.height(), plot.height()));
-            let curve: Vec<Pos2> = (0..=200).map(|i| -1.0 + i as f32 / 100.0).map(|x| to(x, x + (shape(x * drive, mode, bias, steps) - x) * mix)).collect();
+            let curve: Vec<Pos2> = (0..=200).map(|i| -1.0 + i as f32 / 100.0).map(|x| to(x, x + (shape((x * drive) as f64, mode, bias as f64, steps) as f32 - x) * mix)).collect();
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
             if let Some(p) = latest(session, device) {
                 let level = p.input.min(1.0);

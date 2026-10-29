@@ -137,7 +137,7 @@ fn audition() {
             let name = format!("{} {} ({take})", device.name, preset.name);
             let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) / 2.0).collect();
             let extra = if device.name == "Polysynth" && take == "note" {
-                let h = harmonics(&mono[(0.1 * RATE) as usize..(0.4 * RATE) as usize], super::dsp::midi_hz(48.0), 6);
+                let h = harmonics(&mono[(0.1 * RATE) as usize..(0.4 * RATE) as usize], super::dsp::midi_hz(48.0) as f32, 6);
                 format!("harmonics {}", h.iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join(" "))
             } else {
                 String::new()

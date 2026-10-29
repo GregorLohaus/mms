@@ -2,14 +2,14 @@
 //! sample rate (so the harmonics it makes alias less), then a tone control, mixed with the dry
 //! signal.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use super::dsp::{Block, Context, Effect, db_to_gain, param};
 use crate::model::distortion as d;
 
 /// What a shape makes of `x`, already driven: `bias` (-1 to 1) makes it lopsided, `steps` is
 /// how many levels Crush keeps each side of zero.
-pub fn shape(x: f32, mode: usize, bias: f32, steps: f32) -> f32 {
+pub fn shape(x: f64, mode: usize, bias: f64, steps: f64) -> f64 {
     let b = bias * 0.5;
     match mode {
         1 => (x + b).clamp(-1.0, 1.0) - b.clamp(-1.0, 1.0),
@@ -17,7 +17,7 @@ pub fn shape(x: f32, mode: usize, bias: f32, steps: f32) -> f32 {
             // Shifted along the curve, so the halves of the wave bend differently: even harmonics.
             // The halves of the wave clip differently, the lower one sooner and lower, so it stays
             // lopsided however hard it is driven: even harmonics.
-            let tube = |v: f32| if v >= 0.0 { v.tanh() } else { (v * 1.6).tanh() * 0.6 };
+            let tube = |v: f64| if v >= 0.0 { v.tanh() } else { (v * 1.6).tanh() * 0.6 };
             tube(x + 0.2 + b) - tube(0.2 + b)
         }
         3 => (FRAC_PI_2 * (x + b)).sin() - (FRAC_PI_2 * b).sin(),
@@ -32,19 +32,19 @@ pub fn shape(x: f32, mode: usize, bias: f32, steps: f32) -> f32 {
 }
 
 /// How many levels Crush keeps at a drive of `drive_db`: 12 bits undriven, 2 at the most.
-pub fn crush_steps(drive_db: f32) -> f32 {
+pub fn crush_steps(drive_db: f64) -> f64 {
     let bits = 12.0 - (drive_db / 48.0).clamp(0.0, 1.0) * 10.0;
-    2f32.powf(bits - 1.0)
+    2f64.powf(bits - 1.0)
 }
 
 #[derive(Clone, Copy, Default)]
 struct Svf {
-    s1: f32,
-    s2: f32,
+    s1: f64,
+    s2: f64,
 }
 
 impl Svf {
-    fn run(&mut self, x: f32, g: f32, k: f32) -> [f32; 3] {
+    fn run(&mut self, x: f64, g: f64, k: f64) -> [f64; 3] {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -57,7 +57,7 @@ impl Svf {
     }
 }
 
-fn coefficient(freq: f32, rate: f32) -> f32 {
+fn coefficient(freq: f64, rate: f64) -> f64 {
     (PI * freq.clamp(10.0, rate * 0.45) / rate).tan()
 }
 
@@ -68,8 +68,8 @@ struct Halfband {
 }
 
 impl Halfband {
-    const G: f32 = 0.8541; // tan(pi * 0.225)
-    fn run(&mut self, x: f32) -> f32 {
+    const G: f64 = 0.8541; // tan(pi * 0.225)
+    fn run(&mut self, x: f64) -> f64 {
         let y = self.stages[0].run(x, Self::G, 0.7654)[0];
         self.stages[1].run(y, Self::G, 1.8478)[0]
     }
@@ -80,9 +80,9 @@ struct Channel {
     low_cut: Svf,
     tone: Svf,
     down: Halfband,
-    last: f32,
-    dc_in: f32,
-    dc_out: f32,
+    last: f64,
+    dc_in: f64,
+    dc_out: f64,
 }
 
 pub struct Distortion {
@@ -102,7 +102,7 @@ fn peak(x: &[f32]) -> f32 {
 
 impl Effect for Distortion {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        let rate = ctx.sample_rate;
+        let rate = ctx.sample_rate as f64;
         let mode = param(params, d::MODE, 0.0).round() as usize;
         let drive_db = param(params, d::DRIVE, 12.0);
         let drive = db_to_gain(drive_db);
@@ -118,8 +118,8 @@ impl Effect for Distortion {
         for (c, data) in [&mut buf.l, &mut buf.r].into_iter().enumerate() {
             let ch = &mut self.channels[c];
             for x in data.iter_mut().take(ctx.len) {
-                let dry = *x;
-                let cleaned = if cut > 21.0 { ch.low_cut.run(dry, cut_g, std::f32::consts::SQRT_2)[2] } else { dry };
+                let dry = *x as f64;
+                let cleaned = if cut > 21.0 { ch.low_cut.run(dry, cut_g, std::f64::consts::SQRT_2)[2] } else { dry };
                 let driven = cleaned * drive;
                 // Twice the rate: the point between this sample and the last, then this one.
                 let middle = shape((ch.last + driven) * 0.5, mode, bias, steps);
@@ -130,8 +130,8 @@ impl Effect for Distortion {
                 let centred = shaped - ch.dc_in + dc * ch.dc_out;
                 ch.dc_in = shaped;
                 ch.dc_out = centred;
-                let wet = ch.tone.run(centred, tone_g, std::f32::consts::SQRT_2)[0];
-                *x = (dry + (wet - dry) * mix) * output;
+                let wet = ch.tone.run(centred, tone_g, std::f64::consts::SQRT_2)[0];
+                *x = ((dry + (wet - dry) * mix) * output) as f32;
             }
         }
         self.last = Some(super::Probe { input, output: peak(&buf.l[..ctx.len]).max(peak(&buf.r[..ctx.len])), gain: 1.0, ..Default::default() });
@@ -145,6 +145,7 @@ impl Effect for Distortion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     const RATE: f32 = 48000.0;
 

@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::f64::consts::TAU;
 
 use crate::model::eq;
 
@@ -273,17 +273,17 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Arpeggiator" => Processor::NoteEffect(Box::new(Arpeggiator::default())),
         "Quantize" => Processor::NoteEffect(Box::new(Quantize::new())),
         "Key Filter" => Processor::NoteEffect(Box::new(KeyFilter::default())),
-        "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate))),
-        "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate))),
-        "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate))),
+        "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate as f64))),
+        "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate as f64))),
+        "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::<TransientShaper>::default()),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
-        "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate))),
-        "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate))),
-        "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate))),
-        "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate))),
-        "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate))),
+        "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate as f64))),
+        "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate as f64))),
+        "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
+        "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate as f64))),
+        "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
         _ => return None,
     })
 }
@@ -302,11 +302,11 @@ pub fn note_seed(note: &NoteOn) -> u32 {
 }
 
 /// The next white noise sample from `state`, from -1 to 1.
-pub fn white(state: &mut u32) -> f32 {
+pub fn white(state: &mut u32) -> f64 {
     *state ^= *state << 13;
     *state ^= *state >> 17;
     *state ^= *state << 5;
-    *state as f32 / u32::MAX as f32 * 2.0 - 1.0
+    *state as f64 / u32::MAX as f64 * 2.0 - 1.0
 }
 
 /// The output's last guard: as it is up to 0.9, then bent smoothly toward 1 rather than cut off there,
@@ -317,16 +317,17 @@ pub fn soft_clip(x: f32) -> f32 {
     if a <= KNEE { x } else { x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh()) }
 }
 
-pub fn db_to_gain(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
+pub fn db_to_gain(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
 }
 
-pub(super) fn midi_hz(pitch: f32) -> f32 {
-    440.0 * 2f32.powf((pitch - 69.0) / 12.0)
+pub(super) fn midi_hz(pitch: f64) -> f64 {
+    440.0 * 2f64.powf((pitch - 69.0) / 12.0)
 }
 
-pub(super) fn param(params: &[f32], index: usize, fallback: f32) -> f32 {
-    params.get(index).copied().unwrap_or(fallback)
+/// Parameter `index` as the device computes with it (64 bit), or `fallback` when there is none.
+pub(super) fn param(params: &[f32], index: usize, fallback: f64) -> f64 {
+    params.get(index).map_or(fallback, |v| *v as f64)
 }
 
 pub struct Transpose;
@@ -353,8 +354,8 @@ pub struct Arpeggiator {
 
 impl NoteEffect for Arpeggiator {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let step_len = crate::model::note_value(param(params, 0, 4.0), param(params, 3, 0.0));
-        let gate = (param(params, 1, 50.0) / 100.0).clamp(0.05, 1.0) as f64;
+        let step_len = crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32);
+        let gate = (param(params, 1, 50.0) / 100.0).clamp(0.05, 1.0);
         let octaves = param(params, 2, 1.0).round().clamp(1.0, 4.0) as usize;
 
         let mut i = 0;
@@ -453,10 +454,10 @@ pub fn snap_length(length: f64, grid: f64, amount: f64) -> f64 {
 
 impl NoteEffect for Quantize {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let grid = crate::model::note_value(param(params, 0, 4.0), param(params, 3, 0.0));
-        let amount = (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0) as f64;
+        let grid = crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32);
+        let amount = (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0);
         let swing = ctx.swing;
-        let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0) as f64;
+        let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0);
         let slice = ctx.len as f64 * ctx.beats_per_sample;
 
         for n in input.as_slice() {
@@ -515,7 +516,7 @@ impl NoteEffect for Quantize {
     fn release_timed(&mut self) {}
 
     fn lookahead(&self, params: &[f32]) -> f64 {
-        if param(params, 1, 100.0) > 0.0 { crate::model::note_value(param(params, 0, 4.0), param(params, 3, 0.0)) } else { 0.0 }
+        if param(params, 1, 100.0) > 0.0 { crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32) } else { 0.0 }
     }
 }
 
@@ -591,17 +592,17 @@ impl NoteEffect for KeyFilter {
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: [f32; 2],
-    z2: [f32; 2],
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: [f64; 2],
+    z2: [f64; 2],
 }
 
 impl Biquad {
-    fn set(&mut self, b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) {
+    fn set(&mut self, b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) {
         self.b0 = b0 / a0;
         self.b1 = b1 / a0;
         self.b2 = b2 / a0;
@@ -609,8 +610,8 @@ impl Biquad {
         self.a2 = a2 / a0;
     }
 
-    fn low_shelf(&mut self, freq: f32, gain_db: f32, q: f32, sr: f32) {
-        let a = 10f32.powf(gain_db / 40.0);
+    fn low_shelf(&mut self, freq: f64, gain_db: f64, q: f64, sr: f64) {
+        let a = 10f64.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
@@ -625,8 +626,8 @@ impl Biquad {
         );
     }
 
-    fn high_shelf(&mut self, freq: f32, gain_db: f32, q: f32, sr: f32) {
-        let a = 10f32.powf(gain_db / 40.0);
+    fn high_shelf(&mut self, freq: f64, gain_db: f64, q: f64, sr: f64) {
+        let a = 10f64.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
@@ -641,8 +642,8 @@ impl Biquad {
         );
     }
 
-    fn peak(&mut self, freq: f32, gain_db: f32, q: f32, sr: f32) {
-        let a = 10f32.powf(gain_db / 40.0);
+    fn peak(&mut self, freq: f64, gain_db: f64, q: f64, sr: f64) {
+        let a = 10f64.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
@@ -656,22 +657,22 @@ impl Biquad {
         );
     }
 
-    pub(super) fn lowpass(&mut self, freq: f32, sr: f32) {
-        self.lowpass_q(freq, std::f32::consts::FRAC_1_SQRT_2, sr);
+    pub(super) fn lowpass(&mut self, freq: f64, sr: f64) {
+        self.lowpass_q(freq, std::f64::consts::FRAC_1_SQRT_2, sr);
     }
 
-    pub(super) fn highpass(&mut self, freq: f32, sr: f32) {
-        self.highpass_q(freq, std::f32::consts::FRAC_1_SQRT_2, sr);
+    pub(super) fn highpass(&mut self, freq: f64, sr: f64) {
+        self.highpass_q(freq, std::f64::consts::FRAC_1_SQRT_2, sr);
     }
 
-    fn lowpass_q(&mut self, freq: f32, q: f32, sr: f32) {
+    fn lowpass_q(&mut self, freq: f64, q: f64, sr: f64) {
         let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
         self.set((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
     }
 
-    fn highpass_q(&mut self, freq: f32, q: f32, sr: f32) {
+    fn highpass_q(&mut self, freq: f64, q: f64, sr: f64) {
         let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
@@ -680,14 +681,14 @@ impl Biquad {
 
     /// Passes every frequency, turning the phase as a Linkwitz-Riley crossover's two halves at
     /// `freq` do when they are added up (a second-order allpass, Q 0.707).
-    pub(super) fn allpass(&mut self, freq: f32, sr: f32) {
+    pub(super) fn allpass(&mut self, freq: f64, sr: f64) {
         let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
         let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let alpha = sin / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
         self.set(1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
     }
 
-    fn notch(&mut self, freq: f32, q: f32, sr: f32) {
+    fn notch(&mut self, freq: f64, q: f64, sr: f64) {
         let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
@@ -695,21 +696,21 @@ impl Biquad {
     }
 
     /// Sets the coefficients for an EQ band, keeping the filter's state.
-    fn eq_band(&mut self, band: &EqBand, sr: f32) {
-        let freq = band.freq.clamp(10.0, sr * 0.45);
-        let q = band.q.max(0.05);
+    fn eq_band(&mut self, band: &EqBand, sr: f64) {
+        let freq = (band.freq as f64).clamp(10.0, sr * 0.45);
+        let (gain, q) = (band.gain as f64, (band.q as f64).max(0.05));
         match band.kind {
-            eq::LOW_SHELF => self.low_shelf(freq, band.gain, q, sr),
-            eq::HIGH_SHELF => self.high_shelf(freq, band.gain, q, sr),
+            eq::LOW_SHELF => self.low_shelf(freq, gain, q, sr),
+            eq::HIGH_SHELF => self.high_shelf(freq, gain, q, sr),
             eq::LOW_CUT => self.highpass_q(freq, q, sr),
             eq::HIGH_CUT => self.lowpass_q(freq, q, sr),
             eq::NOTCH => self.notch(freq, q, sr),
-            _ => self.peak(freq, band.gain, q, sr),
+            _ => self.peak(freq, gain, q, sr),
         }
     }
 
     /// Gain in dB at a frequency.
-    fn response(&self, freq: f32, sr: f32) -> f32 {
+    fn response(&self, freq: f64, sr: f64) -> f64 {
         let w = TAU * freq / sr;
         let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
         let (nr, ni) = (self.b0 + self.b1 * c1 + self.b2 * c2, -(self.b1 * s1 + self.b2 * s2));
@@ -717,7 +718,7 @@ impl Biquad {
         10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-12)).max(1e-12).log10()
     }
 
-    pub(super) fn run(&mut self, x: f32, ch: usize) -> f32 {
+    pub(super) fn run(&mut self, x: f64, ch: usize) -> f64 {
         let y = self.b0 * x + self.z1[ch];
         self.z1[ch] = self.b1 * x - self.a1 * y + self.z2[ch];
         self.z2[ch] = self.b2 * x - self.a2 * y;
@@ -738,7 +739,7 @@ impl EqBand {
     /// Each slot's band, when it is switched on, from an EQ's parameter values.
     pub fn read(params: &[f32]) -> [Option<EqBand>; eq::BANDS] {
         std::array::from_fn(|i| {
-            let p = |field: usize, fallback: f32| param(params, eq::band(i, field), fallback);
+            let p = |field: usize, fallback: f64| param(params, eq::band(i, field), fallback) as f32;
             (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7) })
         })
     }
@@ -746,8 +747,8 @@ impl EqBand {
     /// This band's response in dB at each frequency.
     pub fn curve(&self, freqs: &[f32], sample_rate: f32) -> Vec<f32> {
         let mut filter = Biquad::default();
-        filter.eq_band(self, sample_rate);
-        freqs.iter().map(|f| filter.response(*f, sample_rate)).collect()
+        filter.eq_band(self, sample_rate as f64);
+        freqs.iter().map(|f| filter.response(*f as f64, sample_rate as f64) as f32).collect()
     }
 }
 
@@ -763,7 +764,7 @@ pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
 }
 
 pub struct Eq {
-    sample_rate: f32,
+    sample_rate: f64,
     filters: [Biquad; eq::BANDS],
     bands: [Option<EqBand>; eq::BANDS],
     last: Option<super::Probe>,
@@ -775,7 +776,7 @@ pub(super) fn peak(buf: &Block, len: usize) -> f32 {
 }
 
 impl Eq {
-    fn new(sample_rate: f32) -> Self {
+    fn new(sample_rate: f64) -> Self {
         Self { sample_rate, filters: [Biquad::default(); eq::BANDS], bands: [None; eq::BANDS], last: None }
     }
 
@@ -802,35 +803,35 @@ impl Effect for Eq {
         let input = peak(buf, ctx.len);
         let out = db_to_gain(param(params, eq::OUTPUT, 0.0));
         for i in 0..ctx.len {
-            let (mut l, mut r) = (buf.l[i], buf.r[i]);
+            let (mut l, mut r) = (buf.l[i] as f64, buf.r[i] as f64);
             for (filter, _) in self.filters.iter_mut().zip(&self.bands).filter(|(_, b)| b.is_some()) {
                 l = filter.run(l, 0);
                 r = filter.run(r, 1);
             }
-            buf.l[i] = l * out;
-            buf.r[i] = r * out;
+            buf.l[i] = (l * out) as f32;
+            buf.r[i] = (r * out) as f32;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }
 }
 
-pub fn duck_gain(t: f32, attack: f32, length: f32, curve: f32, amount: f32) -> f32 {
+pub fn duck_gain(t: f64, attack: f64, length: f64, curve: f64, amount: f64) -> f64 {
     let depth = if t < attack {
         t / attack.max(1e-6)
     } else {
         let x = ((t - attack) / length.max(1e-6)).min(1.0);
-        (1.0 - x).powf(2f32.powf(curve.clamp(-1.0, 1.0) * 3.0))
+        (1.0 - x).powf(2f64.powf(curve.clamp(-1.0, 1.0) * 3.0))
     };
     1.0 - amount.clamp(0.0, 1.0) * depth
 }
 
 #[derive(Default)]
 pub struct Ducker {
-    fast: f32,
-    slow: f32,
+    fast: f64,
+    slow: f64,
     latched: bool,
-    t: Option<f32>,
-    gain: f32,
+    t: Option<f64>,
+    gain: f64,
     last: Option<super::Probe>,
 }
 
@@ -847,12 +848,12 @@ impl Effect for Ducker {
         let length = param(params, crate::model::duck::LENGTH, 220.0) / 1000.0;
         let curve = param(params, crate::model::duck::CURVE, 40.0) / 100.0;
         let attack = param(params, crate::model::duck::ATTACK, 2.0) / 1000.0;
-        let threshold = 10f32.powf(param(params, crate::model::duck::THRESHOLD, -30.0) / 20.0);
-        let dt = 1.0 / ctx.sample_rate;
+        let threshold = 10f64.powf(param(params, crate::model::duck::THRESHOLD, -30.0) / 20.0);
+        let dt = 1.0 / ctx.sample_rate as f64;
         let release = (-dt / 0.005).exp();
         let follow = 1.0 - (-dt / 0.06).exp();
         for i in 0..ctx.len {
-            let peak = key.l[i].abs().max(key.r[i].abs());
+            let peak = key.l[i].abs().max(key.r[i].abs()) as f64;
             self.fast = if peak > self.fast { peak } else { self.fast * release };
             self.slow += (self.fast - self.slow) * follow;
             if !self.latched && self.fast >= threshold && self.fast > self.slow * 2.0 + 1e-5 {
@@ -876,12 +877,12 @@ impl Effect for Ducker {
                 self.gain = 1.0;
             }
             self.gain += (target - self.gain) * 0.25;
-            probe.key = probe.key.max(peak);
+            probe.key = probe.key.max(peak as f32);
             probe.input = probe.input.max(buf.l[i].abs().max(buf.r[i].abs()));
-            buf.l[i] *= self.gain;
-            buf.r[i] *= self.gain;
+            buf.l[i] = (buf.l[i] as f64 * self.gain) as f32;
+            buf.r[i] = (buf.r[i] as f64 * self.gain) as f32;
             probe.output = probe.output.max(buf.l[i].abs().max(buf.r[i].abs()));
-            probe.gain = probe.gain.min(self.gain);
+            probe.gain = probe.gain.min(self.gain as f32);
         }
         self.last = Some(probe);
     }
@@ -892,13 +893,13 @@ impl Effect for Ducker {
 }
 
 pub struct Compressor {
-    env: f32,
+    env: f64,
     last: Option<super::Probe>,
-    ahead: Lookahead<[f32; 2]>,
+    ahead: Lookahead<[f64; 2]>,
 }
 
 impl Compressor {
-    fn new(sample_rate: f32) -> Self {
+    fn new(sample_rate: f64) -> Self {
         Self { env: 0.0, last: None, ahead: Lookahead::new(sample_rate) }
     }
 }
@@ -912,14 +913,14 @@ struct Lookahead<T> {
 }
 
 impl<T: Copy + Default> Lookahead<T> {
-    fn new(sample_rate: f32) -> Self {
-        let len = (crate::model::lookahead::MOST * sample_rate).ceil() as usize + 1;
+    fn new(sample_rate: f64) -> Self {
+        let len = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
         Self { frames: vec![T::default(); len], write: 0, delay: 0 }
     }
 
     /// Sets the lookahead from the device's choice; a change starts it again from silence.
-    fn set(&mut self, choice: f32, sample_rate: f32) {
-        let delay = crate::model::lookahead::samples(choice, sample_rate).min(self.frames.len() - 1);
+    fn set(&mut self, choice: f64, sample_rate: f64) {
+        let delay = crate::model::lookahead::samples(choice as f32, sample_rate as f32).min(self.frames.len() - 1);
         if delay != self.delay {
             self.delay = delay;
             self.frames.fill(T::default());
@@ -953,16 +954,16 @@ impl Effect for Compressor {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::compressor as c;
         let input = peak(buf, ctx.len);
-        let mut least = 1f32;
+        let mut least = 1f64;
         let threshold = param(params, c::THRESHOLD, -12.0);
         let ratio = param(params, c::RATIO, 4.0).max(1.0);
-        let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
-        let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
+        let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let makeup = param(params, c::MAKEUP, 0.0);
-        self.ahead.set(param(params, c::LOOKAHEAD, 0.0), ctx.sample_rate);
+        self.ahead.set(param(params, c::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
         for i in 0..ctx.len {
             // Heard now, turned down as it comes out, the lookahead later.
-            let level = buf.l[i].abs().max(buf.r[i].abs());
+            let level = buf.l[i].abs().max(buf.r[i].abs()) as f64;
             let coef = if level > self.env { attack } else { release };
             self.env = level + coef * (self.env - level);
             let env_db = 20.0 * self.env.max(1e-6).log10();
@@ -970,11 +971,11 @@ impl Effect for Compressor {
             let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
             least = least.min(reduction);
             let gain = reduction * db_to_gain(makeup);
-            let [l, r] = self.ahead.pass([buf.l[i], buf.r[i]]);
-            buf.l[i] = l * gain;
-            buf.r[i] = r * gain;
+            let [l, r] = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
+            buf.l[i] = (l * gain) as f32;
+            buf.r[i] = (r * gain) as f32;
         }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least, ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, ..Default::default() });
     }
 }
 
@@ -985,26 +986,26 @@ impl Effect for Compressor {
 #[derive(Default)]
 pub struct TransientShaper {
     /// Up quickly, up slowly, down quickly, down slowly.
-    env: [f32; 4],
+    env: [f64; 4],
     last: Option<super::Probe>,
 }
 
 impl TransientShaper {
     /// How the followers move each sample at `sample_rate`: (up, down) for each.
-    fn rates(sample_rate: f32) -> [(f32, f32); 4] {
-        let coef = |ms: f32| (-1.0 / (ms / 1000.0 * sample_rate).max(1.0)).exp();
+    fn rates(sample_rate: f64) -> [(f64, f64); 4] {
+        let coef = |ms: f64| (-1.0 / (ms / 1000.0 * sample_rate).max(1.0)).exp();
         [(coef(0.5), coef(40.0)), (coef(20.0), coef(40.0)), (coef(0.5), coef(25.0)), (coef(0.5), coef(250.0))]
     }
 
     /// The gain in dB for the followers where they are.
-    fn gain_db(&self, attack: f32, sustain: f32) -> f32 {
-        let db = |x: f32| 20.0 * x.max(1e-6).log10();
+    fn gain_db(&self, attack: f64, sustain: f64) -> f64 {
+        let db = |x: f64| 20.0 * x.max(1e-6).log10();
         let hit = (db(self.env[0]) - db(self.env[1])).max(0.0);
         let tail = (db(self.env[3]) - db(self.env[2])).max(0.0);
         (attack * hit + sustain * tail).clamp(-24.0, 24.0)
     }
 
-    fn follow(&mut self, level: f32, rates: &[(f32, f32); 4]) {
+    fn follow(&mut self, level: f64, rates: &[(f64, f64); 4]) {
         for (env, (up, down)) in self.env.iter_mut().zip(rates) {
             let coef = if level > *env { *up } else { *down };
             *env = level + coef * (*env - level);
@@ -1021,17 +1022,17 @@ impl Effect for TransientShaper {
         use crate::model::transient as t;
         let (attack, sustain) = (param(params, t::ATTACK, 0.0) / 100.0, param(params, t::SUSTAIN, 0.0) / 100.0);
         let output = db_to_gain(param(params, t::OUTPUT, 0.0));
-        let rates = Self::rates(ctx.sample_rate);
+        let rates = Self::rates(ctx.sample_rate as f64);
         let input = peak(buf, ctx.len);
-        let mut least = f32::MAX;
+        let mut least = f64::MAX;
         for i in 0..ctx.len {
-            self.follow(buf.l[i].abs().max(buf.r[i].abs()), &rates);
+            self.follow(buf.l[i].abs().max(buf.r[i].abs()) as f64, &rates);
             let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
             least = least.min(gain);
-            buf.l[i] *= gain * output;
-            buf.r[i] *= gain * output;
+            buf.l[i] = (buf.l[i] as f64 * gain * output) as f32;
+            buf.r[i] = (buf.r[i] as f64 * gain * output) as f32;
         }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.min(1.0), ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.min(1.0) as f32, ..Default::default() });
     }
 }
 
@@ -1070,22 +1071,22 @@ pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f3
 /// averaged over the lookahead again, so the gain slides down to meet a peak (rather than jumping)
 /// and is there when the peak comes out, the lookahead later.
 pub struct Limiter {
-    ahead: Lookahead<[f32; 2]>,
+    ahead: Lookahead<[f64; 2]>,
     /// The gains asked for over the lookahead, least first: (sample, gain), each later and larger.
-    held: std::collections::VecDeque<(u64, f32)>,
+    held: std::collections::VecDeque<(u64, f64)>,
     /// The gains to average, a lookahead's worth, and their sum.
-    smooth: Vec<f32>,
+    smooth: Vec<f64>,
     sum: f64,
     at: usize,
     /// Where the gain is, letting go.
-    released: f32,
+    released: f64,
     sample: u64,
     last: Option<super::Probe>,
 }
 
 impl Limiter {
-    fn new(sample_rate: f32) -> Self {
-        let most = (crate::model::lookahead::MOST * sample_rate).ceil() as usize + 1;
+    fn new(sample_rate: f64) -> Self {
+        let most = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
         Self {
             ahead: Lookahead::new(sample_rate),
             held: std::collections::VecDeque::with_capacity(most + 1),
@@ -1118,17 +1119,17 @@ impl Effect for Limiter {
         use crate::model::limiter as l;
         let gain = db_to_gain(param(params, l::GAIN, 0.0));
         let ceiling = db_to_gain(param(params, l::CEILING, -0.3));
-        let release = (-1.0 / (param(params, l::RELEASE, 100.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
+        let release = (-1.0 / (param(params, l::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let delay = self.ahead.delay;
-        self.ahead.set(param(params, l::LOOKAHEAD, 1.0), ctx.sample_rate);
+        self.ahead.set(param(params, l::LOOKAHEAD, 1.0), ctx.sample_rate as f64);
         if self.ahead.delay != delay || self.smooth.is_empty() {
             self.reset(self.ahead.delay);
         }
         let window = self.smooth.len() as u64;
-        let input = peak(buf, ctx.len) * gain;
-        let mut least = 1f32;
+        let input = peak(buf, ctx.len) * gain as f32;
+        let mut least = 1f64;
         for i in 0..ctx.len {
-            let frame = [buf.l[i] * gain, buf.r[i] * gain];
+            let frame = [buf.l[i] as f64 * gain, buf.r[i] as f64 * gain];
             let level = frame[0].abs().max(frame[1].abs());
             let asked = if level > ceiling { ceiling / level } else { 1.0 };
             while self.held.back().is_some_and(|b| b.1 >= asked) {
@@ -1140,30 +1141,30 @@ impl Effect for Limiter {
             }
             let hold = self.held.front().map_or(1.0, |f| f.1);
             self.released = if hold < self.released { hold } else { hold + release * (self.released - hold) };
-            self.sum += (self.released - self.smooth[self.at]) as f64;
+            self.sum += self.released - self.smooth[self.at];
             self.smooth[self.at] = self.released;
             self.at = (self.at + 1) % self.smooth.len();
-            let g = (self.sum / window as f64).min(1.0) as f32;
+            let g = (self.sum / window as f64).min(1.0);
             least = least.min(g);
             let [left, right] = self.ahead.pass(frame);
-            buf.l[i] = left * g;
-            buf.r[i] = right * g;
+            buf.l[i] = (left * g) as f32;
+            buf.r[i] = (right * g) as f32;
             self.sample += 1;
         }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least, ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, ..Default::default() });
     }
 }
 
 pub struct Delay {
-    buffer: [Vec<f32>; 2],
+    buffer: [Vec<f64>; 2],
     write: usize,
-    time: f32,
+    time: f64,
     last: Option<super::Probe>,
 }
 
 impl Delay {
-    fn new(sample_rate: f32) -> Self {
-        let len = (sample_rate * (crate::model::delay::MAX_SECONDS + 0.1)) as usize + 4;
+    fn new(sample_rate: f64) -> Self {
+        let len = (sample_rate * (crate::model::delay::MAX_SECONDS as f64 + 0.1)) as usize + 4;
         Self {
             buffer: [vec![0.0; len], vec![0.0; len]],
             write: 0,
@@ -1189,7 +1190,7 @@ impl Delay {
     fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::delay as d;
         let len = self.buffer[0].len();
-        let target = (d::seconds(params, ctx.tempo) * ctx.sample_rate).clamp(1.0, (len - 3) as f32);
+        let target = (d::seconds(params, ctx.tempo) as f64 * ctx.sample_rate as f64).clamp(1.0, (len - 3) as f64);
         if self.time < 0.0 {
             self.time = target;
         }
@@ -1199,15 +1200,15 @@ impl Delay {
         let width = (param(params, d::WIDTH, 100.0) / 100.0).clamp(0.0, 1.0);
         for i in 0..ctx.len {
             self.time += (target - self.time) * 0.001;
-            let read = self.write as f32 - self.time + len as f32;
+            let read = self.write as f64 - self.time + len as f64;
             let index = read as usize;
             let frac = read.fract();
-            let tap = |line: &[f32]| {
+            let tap = |line: &[f64]| {
                 let (a, b) = (line[index % len], line[(index + 1) % len]);
                 a + (b - a) * frac
             };
             let (wet_l, wet_r) = (tap(&self.buffer[0]), tap(&self.buffer[1]));
-            let (dry_l, dry_r) = (buf.l[i], buf.r[i]);
+            let (dry_l, dry_r) = (buf.l[i] as f64, buf.r[i] as f64);
             if ping_pong {
                 // The input goes in on the left; each side's echo comes back on the other.
                 self.buffer[0][self.write] = (dry_l + dry_r) * 0.5 + wet_r * feedback;
@@ -1218,21 +1219,21 @@ impl Delay {
             }
             // Width narrows the echoes towards the middle.
             let (mid, side) = ((wet_l + wet_r) * 0.5, (wet_l - wet_r) * 0.5 * width);
-            buf.l[i] = dry_l * (1.0 - mix) + (mid + side) * mix;
-            buf.r[i] = dry_r * (1.0 - mix) + (mid - side) * mix;
+            buf.l[i] = (dry_l * (1.0 - mix) + (mid + side) * mix) as f32;
+            buf.r[i] = (dry_r * (1.0 - mix) + (mid - side) * mix) as f32;
             self.write = (self.write + 1) % len;
         }
     }
 }
 
 struct Comb {
-    buffer: Vec<f32>,
+    buffer: Vec<f64>,
     index: usize,
-    store: f32,
+    store: f64,
 }
 
 impl Comb {
-    fn run(&mut self, x: f32, len: usize, feedback: f32, damp: f32) -> f32 {
+    fn run(&mut self, x: f64, len: usize, feedback: f64, damp: f64) -> f64 {
         let len = len.clamp(1, self.buffer.len());
         if self.index >= len {
             self.index = 0;
@@ -1246,12 +1247,12 @@ impl Comb {
 }
 
 struct Allpass {
-    buffer: Vec<f32>,
+    buffer: Vec<f64>,
     index: usize,
 }
 
 impl Allpass {
-    fn run(&mut self, x: f32) -> f32 {
+    fn run(&mut self, x: f64) -> f64 {
         let delayed = self.buffer[self.index];
         let out = delayed - x;
         self.buffer[self.index] = x + delayed * 0.5;
@@ -1263,23 +1264,23 @@ impl Allpass {
 /// A three-band compressor: Linkwitz-Riley crossovers split the signal, each band compresses on its
 /// own, and the bands are summed again.
 pub struct Multiband {
-    sample_rate: f32,
-    crossovers: [f32; 2],
+    sample_rate: f64,
+    crossovers: [f64; 2],
     low: [Biquad; 2],
     rest: [Biquad; 2],
     mid: [Biquad; 2],
     high: [Biquad; 2],
-    env: [f32; 3],
+    env: [f64; 3],
     last: Option<super::Probe>,
     /// Each band on each side, held back by the lookahead.
-    ahead: Lookahead<[[f32; 3]; 2]>,
+    ahead: Lookahead<[[f64; 3]; 2]>,
 }
 
 impl Multiband {
-    fn new(sample_rate: f32) -> Self {
+    fn new(sample_rate: f64) -> Self {
         Self {
             sample_rate,
-            crossovers: [f32::NAN; 2],
+            crossovers: [f64::NAN; 2],
             low: [Biquad::default(); 2],
             rest: [Biquad::default(); 2],
             mid: [Biquad::default(); 2],
@@ -1290,7 +1291,7 @@ impl Multiband {
         }
     }
 
-    fn update(&mut self, crossovers: [f32; 2]) {
+    fn update(&mut self, crossovers: [f64; 2]) {
         if crossovers == self.crossovers {
             return;
         }
@@ -1320,17 +1321,17 @@ impl Effect for Multiband {
         use crate::model::multiband as mb;
         let low_cross = param(params, mb::LOW_CROSS, 200.0);
         self.update([low_cross, param(params, mb::HIGH_CROSS, 2500.0).max(low_cross * 1.5)]);
-        let attack = (-1.0 / (param(params, mb::ATTACK, 10.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
-        let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate).max(1.0)).exp();
-        let bands: [(f32, f32, f32); 3] = std::array::from_fn(|b| (param(params, mb::band(b, mb::THRESHOLD), -18.0), param(params, mb::band(b, mb::RATIO), 3.0).max(1.0), db_to_gain(param(params, mb::band(b, mb::GAIN), 0.0))));
+        let attack = (-1.0 / (param(params, mb::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
+        let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
+        let bands: [(f64, f64, f64); 3] = std::array::from_fn(|b| (param(params, mb::band(b, mb::THRESHOLD), -18.0), param(params, mb::band(b, mb::RATIO), 3.0).max(1.0), db_to_gain(param(params, mb::band(b, mb::GAIN), 0.0))));
         let output = db_to_gain(param(params, mb::OUTPUT, 0.0));
-        self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), ctx.sample_rate);
+        self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
         let input = peak(buf, ctx.len);
-        let mut least = [1f32; 3];
+        let mut least = [1f64; 3];
         for i in 0..ctx.len {
-            let mut split = [[0f32; 3]; 2];
-            for (ch, x) in [buf.l[i], buf.r[i]].into_iter().enumerate() {
-                let twice = |pair: &mut [Biquad; 2], x: f32| {
+            let mut split = [[0f64; 3]; 2];
+            for (ch, x) in [buf.l[i] as f64, buf.r[i] as f64].into_iter().enumerate() {
+                let twice = |pair: &mut [Biquad; 2], x: f64| {
                     let once = pair[0].run(x, ch);
                     pair[1].run(once, ch)
                 };
@@ -1340,7 +1341,7 @@ impl Effect for Multiband {
                 let high = twice(&mut self.high, rest);
                 split[ch] = [low, mid, high];
             }
-            let (mut l, mut r) = (0f32, 0f32);
+            let (mut l, mut r) = (0f64, 0f64);
             let late = self.ahead.pass(split);
             for b in 0..3 {
                 let level = split[0][b].abs().max(split[1][b].abs());
@@ -1353,15 +1354,15 @@ impl Effect for Multiband {
                 l += late[0][b] * reduction * gain;
                 r += late[1][b] * reduction * gain;
             }
-            buf.l[i] = l * output;
-            buf.r[i] = r * output;
+            buf.l[i] = (l * output) as f32;
+            buf.r[i] = (r * output) as f32;
         }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.iter().copied().fold(1.0, f32::min), bands: least, ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.iter().copied().fold(1.0, f64::min) as f32, bands: least.map(|g| g as f32), ..Default::default() });
     }
 }
 
 pub struct Reverb {
-    sample_rate: f32,
+    sample_rate: f64,
     combs: [Vec<Comb>; 2],
     allpasses: [Vec<Allpass>; 2],
     last: Option<super::Probe>,
@@ -1371,14 +1372,14 @@ const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617]
 const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
 
 impl Reverb {
-    fn new(sample_rate: f32) -> Self {
+    fn new(sample_rate: f64) -> Self {
         let scale = sample_rate / 44100.0;
         let make = |spread: usize| {
             (
                 COMB_TUNING
                     .iter()
                     .map(|t| Comb {
-                        buffer: vec![0.0; (((t + spread) as f32) * scale * 1.5) as usize + 1],
+                        buffer: vec![0.0; (((t + spread) as f64) * scale * 1.5) as usize + 1],
                         index: 0,
                         store: 0.0,
                     })
@@ -1386,7 +1387,7 @@ impl Reverb {
                 ALLPASS_TUNING
                     .iter()
                     .map(|t| Allpass {
-                        buffer: vec![0.0; (((t + spread) as f32) * scale) as usize + 1],
+                        buffer: vec![0.0; (((t + spread) as f64) * scale) as usize + 1],
                         index: 0,
                     })
                     .collect(),
@@ -1424,15 +1425,16 @@ impl Reverb {
         let scale = self.sample_rate / 44100.0;
         for (ch, (combs, allpasses)) in self.combs.iter_mut().zip(self.allpasses.iter_mut()).enumerate() {
             let spread = if ch == 0 { 0 } else { 23 };
-            let mut settings = [(0usize, 0f32); 8];
+            let mut settings = [(0usize, 0f64); 8];
             for (i, t) in COMB_TUNING.iter().enumerate() {
-                let len = ((t + spread) as f32 * scale * size) as usize;
-                let feedback = 10f32.powf(-3.0 * len as f32 / (decay * self.sample_rate)).min(0.98);
+                let len = ((t + spread) as f64 * scale * size) as usize;
+                let feedback = 10f64.powf(-3.0 * len as f64 / (decay * self.sample_rate)).min(0.98);
                 settings[i] = (len, feedback);
             }
             let data = if ch == 0 { &mut buf.l } else { &mut buf.r };
             for x in data.iter_mut().take(ctx.len) {
-                let input = *x * 0.015;
+                let dry = *x as f64;
+                let input = dry * 0.015;
                 let mut wet = 0.0;
                 for (comb, (len, fb)) in combs.iter_mut().zip(settings.iter()) {
                     wet += comb.run(input, *len, *fb, damp);
@@ -1440,7 +1442,7 @@ impl Reverb {
                 for ap in allpasses.iter_mut() {
                     wet = ap.run(wet);
                 }
-                *x = *x * (1.0 - mix) + wet * mix * 3.0;
+                *x = (dry * (1.0 - mix) + wet * mix * 3.0) as f32;
             }
         }
     }
@@ -1633,8 +1635,8 @@ mod lookahead_tests {
             let params = values("Limiter", &[(l::GAIN, 6.0), (l::CEILING, -1.0), (l::LOOKAHEAD, ahead)]);
             let out = run(&mut Limiter::new(48000.0), &params, &input);
             let most = out.iter().fold(0f32, |m, x| m.max(x.abs()));
-            assert!(most <= db_to_gain(-1.0) + 1e-4, "lookahead {ahead}: a peak of {most} got past");
-            assert!(most > db_to_gain(-1.0) * 0.95, "and it limits to the ceiling, not below: {most}");
+            assert!(most <= db_to_gain(-1.0) as f32 + 1e-4, "lookahead {ahead}: a peak of {most} got past");
+            assert!(most > db_to_gain(-1.0) as f32 * 0.95, "and it limits to the ceiling, not below: {most}");
         }
         let params = values("Limiter", &[]);
         let quiet: Vec<f32> = (0..1024).map(|i| if i == 100 { 0.1 } else { 0.0 }).collect();
@@ -1690,6 +1692,6 @@ mod transient_tests {
         let mut block = Block::default();
         block.l[0] = 0.5;
         TransientShaper::default().process(&ctx, &[0.0, 0.0, -6.0], &mut block);
-        assert!((block.l[0] - 0.5 * db_to_gain(-6.0)).abs() < 1e-6, "and its output level");
+        assert!((block.l[0] - 0.5 * db_to_gain(-6.0) as f32).abs() < 1e-6, "and its output level");
     }
 }

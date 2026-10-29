@@ -211,6 +211,8 @@ Devices are inserted in kind order: note effects, instruments, audio effects, vi
 
 ### Built-in catalog and parameter order
 
+Built-in devices compute in 64 bit: their filters, envelopes, oscillators and delay lines keep their state and do their arithmetic in double precision, taking and giving the 32-bit blocks passed between devices (which plugins take too). A 40 Hz EQ bell at 96 kHz adds nothing measurable (more than 94 dB under the signal; in 32 bit it added noise 59 dB under).
+
 Each numbered parameter below is the index accepted by `set-param`. Ranges are physical values before normalization. Unless labeled otherwise, normalization is linear.
 
 | Device | Parameters (index: name, range) |

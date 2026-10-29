@@ -230,7 +230,7 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
 /// Applies a track's volume and pan, as automated at `beat`, and inverts it when it is set to.
 fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
     let db = track.volume.at(beat);
-    let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db) };
+    let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
     let pan = (track.pan.at(beat) / 100.0).clamp(-1.0, 1.0);

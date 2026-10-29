@@ -7,9 +7,9 @@ use super::dsp::{Biquad, Block, Context, Effect, param};
 use crate::model::split::{self, MOST};
 
 pub struct BandSplit {
-    sample_rate: f32,
+    sample_rate: f64,
     /// The crossovers the filters are set for; NaN before they are.
-    freqs: [f32; MOST - 1],
+    freqs: [f64; MOST - 1],
     /// At each crossover, the two halves: two Butterworth sections in a row each.
     low: [[Biquad; 2]; MOST - 1],
     high: [[Biquad; 2]; MOST - 1],
@@ -19,10 +19,10 @@ pub struct BandSplit {
 }
 
 impl BandSplit {
-    pub fn new(sample_rate: f32) -> Self {
+    pub fn new(sample_rate: f64) -> Self {
         Self {
             sample_rate,
-            freqs: [f32::NAN; MOST - 1],
+            freqs: [f64::NAN; MOST - 1],
             low: [[Biquad::default(); 2]; MOST - 1],
             high: [[Biquad::default(); 2]; MOST - 1],
             allpass: [[Biquad::default(); MOST - 1]; MOST],
@@ -31,17 +31,17 @@ impl BandSplit {
     }
 
     /// The crossovers `params` give for `bands`, each at least a fifth above the one below.
-    fn crossovers(params: &[f32], bands: usize) -> [f32; MOST - 1] {
-        let mut freqs = [f32::INFINITY; MOST - 1];
-        let mut below = 0.0f32;
+    fn crossovers(params: &[f32], bands: usize) -> [f64; MOST - 1] {
+        let mut freqs = [f64::INFINITY; MOST - 1];
+        let mut below = 0.0f64;
         for (k, f) in freqs.iter_mut().enumerate().take(bands - 1) {
-            *f = param(params, split::crossover(k), split::DEFAULTS[k]).max(below * 1.5);
+            *f = param(params, split::crossover(k), split::DEFAULTS[k] as f64).max(below * 1.5);
             below = *f;
         }
         freqs
     }
 
-    fn update(&mut self, freqs: [f32; MOST - 1]) {
+    fn update(&mut self, freqs: [f64; MOST - 1]) {
         if freqs == self.freqs {
             return;
         }
@@ -69,7 +69,7 @@ impl BandSplit {
         }
         let crossovers = bands - 1;
         for i in 0..ctx.len {
-            for (ch, x) in [input.l[i], input.r[i]].into_iter().enumerate() {
+            for (ch, x) in [input.l[i] as f64, input.r[i] as f64].into_iter().enumerate() {
                 let mut rest = x;
                 for k in 0..bands {
                     let mut band = if k < crossovers {
@@ -84,9 +84,9 @@ impl BandSplit {
                     }
                     let Some(out) = outs.get_mut(k) else { continue };
                     if ch == 0 {
-                        out.l[i] = band;
+                        out.l[i] = band as f32;
                     } else {
-                        out.r[i] = band;
+                        out.r[i] = band as f32;
                     }
                 }
             }
@@ -132,7 +132,7 @@ mod tests {
 
     /// The level of a sine at `hz` in each band, once it has settled, and of the bands added up.
     fn levels(params: &[f32], hz: f32) -> (Vec<f32>, f32) {
-        let mut fx = BandSplit::new(RATE);
+        let mut fx = BandSplit::new(RATE as f64);
         let mut outs: Vec<Block> = (0..MOST).map(|_| Block::default()).collect();
         let (mut peaks, mut sum) = (vec![0f32; MOST], 0f32);
         let blocks = (0.4 * RATE) as usize / SLICE;

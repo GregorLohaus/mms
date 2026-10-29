@@ -152,7 +152,7 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
     let y = |g: f32| plot.top() + (1.0 - g) * plot.height();
     let mid = attack + length * 0.5;
     let depth = pos2(x(attack), y(1.0 - amount));
-    let bend = pos2(x(mid), y(crate::audio::dsp::duck_gain(mid, attack, length, curve, amount)));
+    let bend = pos2(x(mid), y(crate::audio::dsp::duck_gain(mid as f64, attack as f64, length as f64, curve as f64, amount as f64) as f32));
     let key = ui.id().with(("duck_handle", device));
     if response.drag_started()
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -183,7 +183,7 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
     let points: Vec<egui::Pos2> = (0..=64)
         .map(|i| {
             let t = i as f32 / 64.0 * span;
-            pos2(x(t), y(crate::audio::dsp::duck_gain(t, attack, length, curve, amount)))
+            pos2(x(t), y(crate::audio::dsp::duck_gain(t as f64, attack as f64, length as f64, curve as f64, amount as f64) as f32))
         })
         .collect();
     for pair in points.windows(2) {

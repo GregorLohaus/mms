@@ -136,7 +136,6 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
     let device = track.devices[index].id;
     let mut changed = false;
     let mut remove = None;
-    ui.painter().vline(rect.left() + 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     ui.spacing_mut().item_spacing.y = 0.0;

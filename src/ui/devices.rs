@@ -909,7 +909,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 // On the card's own lines, as its rows are.
                                 let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
                                 super::modulators::column(ui, column, track, index, session, &meter, beats_per_bar);
-                                Rect::from_min_max(rect.min, pos2(column.left(), rect.bottom()))
+                                // A point over the column, so the card's edge and the column's are one line.
+                                Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
                             };
                             let mut ui = inner(ui, rect, flow);
                             card_row(&mut ui, |ui| {

@@ -1262,7 +1262,9 @@ impl Allpass {
 }
 
 /// A three-band compressor: Linkwitz-Riley crossovers split the signal, each band compresses on its
-/// own, and the bands are summed again.
+/// own, and the bands are summed again. The low band also goes through an allpass at the high
+/// crossover, turning its phase as that crossover turns the bands above it, so with nothing
+/// compressed the bands add up to the input with its level at every frequency as it was.
 pub struct Multiband {
     sample_rate: f64,
     crossovers: [f64; 2],
@@ -1270,6 +1272,7 @@ pub struct Multiband {
     rest: [Biquad; 2],
     mid: [Biquad; 2],
     high: [Biquad; 2],
+    align: Biquad,
     env: [f64; 3],
     last: Option<super::Probe>,
     /// Each band on each side, held back by the lookahead.
@@ -1285,6 +1288,7 @@ impl Multiband {
             rest: [Biquad::default(); 2],
             mid: [Biquad::default(); 2],
             high: [Biquad::default(); 2],
+            align: Biquad::default(),
             env: [0.0; 3],
             last: None,
             ahead: Lookahead::new(sample_rate),
@@ -1309,6 +1313,7 @@ impl Multiband {
         for f in &mut self.high {
             f.highpass(crossovers[1], sr);
         }
+        self.align.allpass(crossovers[1], sr);
     }
 }
 
@@ -1335,7 +1340,7 @@ impl Effect for Multiband {
                     let once = pair[0].run(x, ch);
                     pair[1].run(once, ch)
                 };
-                let low = twice(&mut self.low, x);
+                let low = self.align.run(twice(&mut self.low, x), ch);
                 let rest = twice(&mut self.rest, x);
                 let mid = twice(&mut self.mid, rest);
                 let high = twice(&mut self.high, rest);
@@ -1509,6 +1514,21 @@ mod editor_dsp_tests {
         assert!(fx.probe().unwrap().bands[0] < 0.5 && fx.probe().unwrap().bands[2] > 0.99, "and only the low band reports reduction");
         let treble = level_through(&mut Multiband::new(48000.0), &squash, 8000.0, 0.5);
         assert!(treble > 0.4, "the highs pass untouched: {treble}");
+    }
+
+    #[test]
+    fn multiband_bands_add_back_flat_however_close_its_crossovers() {
+        use crate::model::multiband as mb;
+        let mut edits = vec![(mb::LOW_CROSS, 1000.0), (mb::HIGH_CROSS, 1500.0)];
+        for b in 0..3 {
+            edits.extend([(mb::band(b, mb::THRESHOLD), 0.0), (mb::band(b, mb::RATIO), 1.0)]);
+        }
+        let flat = multiband(&edits);
+        for hz in [300.0, 800.0, 1000.0, 1200.0, 1500.0, 2000.0, 5000.0] {
+            let out = level_through(&mut Multiband::new(48000.0), &flat, hz, 0.1);
+            // 0.05 dB: it dipped 6.9 dB at 1200 Hz with the low band's phase left unturned.
+            assert!((out / 0.1 - 1.0).abs() < 0.006, "{hz} Hz comes out at its level: {out}");
+        }
     }
 }
 

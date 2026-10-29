@@ -661,6 +661,8 @@ pub struct Session {
     pub probes_heard: HashMap<Uid, std::time::Instant>,
     /// The recent input and output of the effects whose editors show a spectrum.
     pub taps: HashMap<Uid, crate::audio::Tap>,
+    /// What each open Polysynth's Granular oscillators were last doing, and when it came.
+    pub grains: HashMap<(Uid, usize), (crate::audio::synth::GrainView, std::time::Instant)>,
     /// The sample rate the taps were recorded at.
     pub tap_rate: f32,
     /// Each track's plugin latency and how long it is held back for slower ones, and how late the
@@ -846,6 +848,7 @@ impl Default for Session {
             probes_seen: HashMap::new(),
             probes_heard: HashMap::new(),
             taps: HashMap::new(),
+            grains: HashMap::new(),
             tap_rate: 48000.0,
             latency: HashMap::new(),
             mix_latency: 0,

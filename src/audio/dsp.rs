@@ -202,6 +202,11 @@ pub trait Instrument: Send {
     /// Weighs `output` as it comes out of its parallel chain, before the outputs are mixed: a
     /// layer's level and pan; most leave it as it is.
     fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
+
+    /// What oscillator `osc`'s grains are doing, for its picture, when it plays grains.
+    fn grains(&self, _osc: usize) -> Option<super::synth::GrainView> {
+        None
+    }
 }
 
 pub trait Effect: Send {

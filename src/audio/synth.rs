@@ -507,6 +507,8 @@ struct Granulator {
     /// Where the next grain starts, as a fraction of the sample; moved by Scan.
     scan: f64,
     started: bool,
+    /// How many frames the sample it plays has.
+    frames: usize,
     /// Output samples until the next grain.
     wait: f64,
     next: usize,
@@ -514,7 +516,42 @@ struct Granulator {
 
 impl Default for Granulator {
     fn default() -> Self {
-        Self { grains: [Grain::default(); GRAINS], scan: 0.0, started: false, wait: 0.0, next: 0 }
+        Self { grains: [Grain::default(); GRAINS], scan: 0.0, started: false, frames: 0, wait: 0.0, next: 0 }
+    }
+}
+
+/// The most grains a picture of an oscillator shows at once, from all its voices.
+pub const SHOWN_GRAINS: usize = 64;
+
+/// A grain as its picture shows it, in fractions of the sample: the stretch it reads over its life,
+/// where it is now, and how loud its window is there.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ShownGrain {
+    pub from: f32,
+    pub to: f32,
+    pub at: f32,
+    pub level: f32,
+}
+
+/// What a Granular oscillator is doing, for its picture: the grains sounding in all its voices, and
+/// where the newest voice's scan has got to.
+#[derive(Clone, Copy, Debug)]
+pub struct GrainView {
+    pub grains: [ShownGrain; SHOWN_GRAINS],
+    pub count: usize,
+    pub scan: f32,
+}
+
+impl Granulator {
+    /// Its grains sounding, as their picture shows them.
+    fn shown(&self) -> impl Iterator<Item = ShownGrain> + '_ {
+        let frames = self.frames.max(1) as f64;
+        self.grains.iter().filter(|g| g.age < g.length).map(move |g| ShownGrain {
+            from: ((g.at - g.age as f64 * g.step) / frames) as f32,
+            to: ((g.at + (g.length - g.age) as f64 * g.step) / frames) as f32,
+            at: (g.at / frames) as f32,
+            level: (0.5 - 0.5 * (TAU * g.age as f64 / g.length as f64).cos()) as f32,
+        })
     }
 }
 
@@ -546,6 +583,7 @@ impl Granulator {
         if frames < 2 {
             return (0.0, 0.0);
         }
+        self.frames = frames;
         if !self.started {
             self.started = true;
             self.scan = position;
@@ -666,11 +704,13 @@ pub struct Polysynth {
     channels: [[f64; 4]; 16],
     chorus: Chorus,
     glides: Glides,
+    /// Which oscillators played grains in the last block.
+    granular: [bool; poly::OSC_COUNT],
 }
 
 impl Polysynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new(), glides: Glides::new() }
+        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new(), glides: Glides::new(), granular: [false; poly::OSC_COUNT] }
     }
 }
 
@@ -758,6 +798,20 @@ fn ms(ms: f64, sample_rate: f64) -> f64 {
 }
 
 impl Instrument for Polysynth {
+    fn grains(&self, osc: usize) -> Option<GrainView> {
+        if !self.granular.get(osc).copied().unwrap_or(false) {
+            return None;
+        }
+        let playing = || self.voices.iter().filter(move |v| v.active && v.grains[osc].started);
+        let newest = playing().max_by_key(|v| v.age)?;
+        let mut view = GrainView { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan: newest.grains[osc].scan as f32 };
+        for grain in playing().flat_map(|v| v.grains[osc].shown()).take(SHOWN_GRAINS) {
+            view.grains[view.count] = grain;
+            view.count += 1;
+        }
+        Some(view)
+    }
+
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
         if note.is_off() {
             for v in self.voices.iter_mut().filter(|v| v.active && v.target == note.pitch as f64 && v.end.is_infinite()) {
@@ -861,6 +915,7 @@ impl Instrument for Polysynth {
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
         // Oscillators that sound, and those that FM or sync one that does, heard or not.
         let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2) && osc.source == o));
+        self.granular = std::array::from_fn(|o| runs[o] && oscs[o].mode == poly::GRANULAR);
         // Every voice runs at twice the output's rate, four times with a warp or drive, as far as the
         // settings let it, so what waveshaping, FM, sync and drive add above its Nyquist frequency is
         // filtered away coming down.
@@ -1351,6 +1406,34 @@ mod tests {
         assert!(rms(&l) > 0.02, "grains sound: {}", rms(&l));
         assert!((pitch_of(&l) - 440.0).abs() < 25.0, "an octave above the sample's root: {}", pitch_of(&l));
         assert!(rms(&play(&grains, &[None, None, None], 69, 0.2).0) < 1e-6, "no sample, no grains");
+    }
+
+    #[test]
+    fn a_granular_oscillator_shows_its_grains_where_it_takes_them_from() {
+        let tone: Vec<f32> = (0..96000).map(|i| (TAU * 220.0 * i as f32 / 48000.0).sin() * 0.8).collect();
+        let samples = [Some(Arc::new(AudioBuffer::new(48000, tone.clone(), tone))), None, None];
+        let edits = [(poly::osc(0, poly::MODE), poly::GRANULAR as f32), (poly::osc(0, poly::ROOT), 69.0), (poly::osc(0, poly::POSITION), 30.0), (poly::osc(0, poly::GRAIN_SIZE), 100.0), (poly::osc(0, poly::GRAIN_DENSITY), 40.0), (poly::osc(0, poly::GRAIN_SPRAY), 5.0)];
+        let params = values(&edits);
+        let mut synth = Polysynth::new();
+        synth.note_on(NoteOn::held(69, 0.9), &params);
+        let mut block = Block::default();
+        for frame in 0..200u64 {
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            synth.render(&ctx, &params, &samples, &mut block);
+        }
+        let view = synth.grains(0).expect("grains to show");
+        // 40 a second, 100 ms long: about four at once.
+        assert!((3..=6).contains(&view.count), "{} grains", view.count);
+        for g in &view.grains[..view.count] {
+            // Taken from 30% ± 5% of the sample, each reads 100 ms of it (of two seconds) at its pitch.
+            assert!((0.24..=0.36).contains(&g.from), "from {}", g.from);
+            assert!((g.to - g.from - 0.05).abs() < 0.002, "{} to {}", g.from, g.to);
+            assert!(g.from <= g.at && g.at <= g.to && (0.0..=1.0).contains(&g.level));
+        }
+        assert!(synth.grains(1).is_none(), "an oscillator not playing grains shows none");
+        let classic = values(&[(poly::osc(0, poly::MODE), 0.0)]);
+        synth.render(&Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }, &classic, &samples, &mut block);
+        assert!(synth.grains(0).is_none(), "nor one switched away from them");
     }
 
     #[test]

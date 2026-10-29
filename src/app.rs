@@ -900,16 +900,23 @@ impl App {
         if self.session.probes_seen.values().sum::<u64>() != probes {
             ctx.request_repaint();
         }
-        let spectral: Vec<crate::model::Uid> = self
+        // Devices whose editors show what they hear (a spectrum), or their grains (a Polysynth).
+        let watched: Vec<crate::model::Uid> = self
             .session
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && crate::ui::spectrum::shown_for(&d.name)))
+            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || d.name == "Polysynth")))
             .collect();
-        self.audio.watch(&spectral);
-        self.session.taps.retain(|id, _| spectral.contains(id));
+        self.audio.watch(&watched);
+        self.session.taps.retain(|id, _| watched.contains(id));
         self.audio.take_taps(&mut self.session.taps, crate::ui::spectrum::SIZE);
+        self.session.grains.retain(|(id, _), (_, when)| watched.contains(id) && when.elapsed().as_secs_f32() < 1.0);
+        self.audio.take_grains(&mut self.session.grains);
+        // Grains move while they play.
+        if self.session.grains.values().any(|(_, when)| when.elapsed().as_secs_f32() < 0.3) {
+            ctx.request_repaint();
+        }
         self.session.tap_rate = self.audio.running_rate().unwrap_or(self.session.tap_rate);
         if self.session.latency != self.audio.latency {
             self.session.latency.clone_from(&self.audio.latency);

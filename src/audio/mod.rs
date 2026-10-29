@@ -264,6 +264,7 @@ struct Running {
     scopes: rtrb::Consumer<scope::Point>,
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<(Uid, f32, f32)>,
+    grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
     sample_rate: f32,
 }
 
@@ -446,6 +447,8 @@ impl AudioEngine {
         renderer.connect_probes(probes_tx);
         let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
         renderer.connect_taps(taps_tx);
+        let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
+        renderer.connect_grains(grains_tx);
         let stream = match format {
             SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
             SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
@@ -477,6 +480,7 @@ impl AudioEngine {
             scopes: scopes_rx,
             probes: probes_rx,
             taps: taps_rx,
+            grains: grains_rx,
             sample_rate: config.sample_rate as f32,
         });
         if let Ok(mut slot) = self.live.0.lock() {
@@ -612,6 +616,16 @@ impl AudioEngine {
     }
 
     /// Moves the watched devices' sound into `out`, keeping the last `keep` samples of each.
+    /// The watched instruments' grains since last asked, each oscillator's latest into `out` with
+    /// when it came.
+    pub fn take_grains(&mut self, out: &mut HashMap<(Uid, usize), (synth::GrainView, std::time::Instant)>) {
+        if let Some(running) = &mut self.running {
+            while let Ok((id, osc, view)) = running.grains.pop() {
+                out.insert((id, osc), (view, std::time::Instant::now()));
+            }
+        }
+    }
+
     pub fn take_taps(&mut self, out: &mut HashMap<Uid, Tap>, keep: usize) {
         if let Some(running) = &mut self.running {
             while let Ok((id, input, output)) = running.taps.pop() {

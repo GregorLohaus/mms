@@ -78,6 +78,8 @@ pub struct Renderer {
     scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
     taps: Option<Producer<(Uid, f32, f32)>>,
+    /// Where watched instruments' grains go, for their oscillators' pictures.
+    grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -286,6 +288,7 @@ const HEARING: f32 = 0.5;
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
     taps: &'a mut Option<Producer<(Uid, f32, f32)>>,
+    grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
     scopes: &'a mut super::scope::Tap,
@@ -307,6 +310,17 @@ impl Effects<'_> {
             Some(Processor::Instrument(inst)) => {
                 self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref());
                 self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
+                // A watched instrument's grains, every fourth block: plenty for a picture.
+                if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
+                    && self.shared.tapped(slot.id)
+                    && let Some(tx) = self.grains.as_mut()
+                {
+                    for osc in 0..crate::model::poly::OSC_COUNT {
+                        if let Some(view) = inst.grains(osc) {
+                            let _ = tx.push((slot.id, osc, view));
+                        }
+                    }
+                }
             }
             Some(Processor::Effect(fx)) => {
                 let watched = self.taps.is_some() && self.shared.tapped(slot.id);
@@ -476,6 +490,7 @@ impl Renderer {
             scopes: Default::default(),
             probes: None,
             taps: None,
+            grains: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -533,6 +548,10 @@ impl Renderer {
 
     pub fn connect_probes(&mut self, probes: Producer<(Uid, super::Probe)>) {
         self.probes = Some(probes);
+    }
+
+    pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
+        self.grains = Some(grains);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<(Uid, f32, f32)>) {
@@ -965,6 +984,7 @@ impl Renderer {
             }
             let mut effects = Effects {
                 taps: &mut self.taps,
+                grains: &mut self.grains,
                 scratch: &mut self.between[..],
                 scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,

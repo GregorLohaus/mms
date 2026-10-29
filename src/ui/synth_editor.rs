@@ -66,10 +66,11 @@ fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, t
     line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, warp, 160), Stroke::new(1.8_f32, color));
 }
 
-fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
+/// A sample's waveform across `rect`, a pixel column at a time; or, without one, how to give it one.
+fn waveform(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, color: Color32) -> bool {
     let Some(b) = buffer else {
         painter.text(rect.center(), Align2::CENTER_CENTER, "Drop a sample here or load one", FontId::proportional(11.0), theme::text_dim());
-        return;
+        return false;
     };
     let len = b.len() as f64;
     let mid = rect.center().y;
@@ -78,12 +79,80 @@ fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::au
         let e = (x + 1) as f64 / rect.width() as f64 * len;
         if let Some([lo, hi]) = b.range(a, e) {
             let px = rect.left() + x as f32 + 0.5;
-            painter.line_segment([pos2(px, mid - hi * rect.height() * 0.45), pos2(px, mid - lo * rect.height() * 0.45)], Stroke::new(1.0_f32, color.gamma_multiply(0.8)));
+            painter.line_segment([pos2(px, mid - hi * rect.height() * 0.45), pos2(px, mid - lo * rect.height() * 0.45)], Stroke::new(1.0_f32, color));
         }
+    }
+    true
+}
+
+fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
+    if !waveform(painter, rect, buffer, color.gamma_multiply(0.8)) {
+        return;
     }
     let x = rect.left() + start * rect.width();
     painter.rect_filled(Rect::from_min_max(rect.min, pos2(x, rect.bottom())), 0.0, Color32::from_black_alpha(120));
     painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::select()));
+}
+
+/// What a Granular oscillator does, over its sample: where its grains are taken from (Spray either
+/// side of the Position, or of where Scan has moved it to while it plays, wrapping round), and, while
+/// it plays, each grain sounding as the stretch it reads, shaped by its window and as bright as its
+/// window is loud, with where it has got to. Silent, one grain's length shows at the Position, and
+/// how many overlap.
+#[allow(clippy::too_many_arguments)]
+fn granular_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, position: f32, spray: f32, size_ms: f32, density: f32, view: Option<&crate::audio::synth::GrainView>, color: Color32) {
+    if !waveform(painter, rect, buffer, color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 })) {
+        return;
+    }
+    let x = |f: f32| rect.left() + f * rect.width();
+    // Where grains come from: Spray either side of the Position, or of where the scan has got to.
+    let centre = view.map_or(position, |v| v.scan);
+    let (from, to) = (centre - spray, centre + spray);
+    let band = |a: f32, b: f32| painter.rect_filled(Rect::from_min_max(pos2(x(a.max(0.0)), rect.top()), pos2(x(b.min(1.0)), rect.bottom())), 0.0, color.gamma_multiply(0.12));
+    band(from, to);
+    if from < 0.0 {
+        band(from + 1.0, 1.0);
+    }
+    if to > 1.0 {
+        band(0.0, to - 1.0);
+    }
+    painter.line_segment([pos2(x(position), rect.top()), pos2(x(position), rect.bottom())], Stroke::new(1.5_f32, theme::select()));
+    // A grain: its window over the stretch it reads, standing on the bottom.
+    let hump = |a: f32, b: f32, height: f32, fill: Color32, stroke: Stroke| {
+        let points: Vec<_> = (0..=24)
+            .map(|k| {
+                let t = k as f32 / 24.0;
+                let w = 0.5 - 0.5 * (std::f32::consts::TAU * t).cos();
+                pos2(x(a + (b - a) * t).clamp(rect.left(), rect.right()), rect.bottom() - w * height)
+            })
+            .collect();
+        painter.add(Shape::convex_polygon(points.clone(), fill, Stroke::NONE));
+        painter.add(Shape::line(points, stroke));
+    };
+    let tall = rect.height() * 0.8;
+    match view {
+        Some(view) => {
+            for g in &view.grains[..view.count] {
+                hump(g.from, g.to, tall * (0.35 + 0.65 * g.level), color.gamma_multiply(0.05 + 0.25 * g.level), Stroke::new(1.0_f32, color.gamma_multiply(0.3 + 0.7 * g.level)));
+                let head = x(g.at);
+                if (rect.left()..=rect.right()).contains(&head) {
+                    painter.line_segment([pos2(head, rect.bottom()), pos2(head, rect.bottom() - tall * g.level)], Stroke::new(1.5_f32, color));
+                }
+            }
+            let scan = x(view.scan);
+            painter.line_segment([pos2(scan, rect.top()), pos2(scan, rect.bottom())], Stroke::new(1.0_f32, color.gamma_multiply(0.8)));
+            painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, format!("{} sounding", view.count), FontId::proportional(10.0), theme::text_dim());
+        }
+        None => {
+            // One grain's length at the sample's own pitch, and how many sound at once.
+            if let Some(b) = buffer {
+                let length = size_ms / 1000.0 * b.rate as f32 / b.len().max(1) as f32;
+                hump(position, position + length, tall * 0.6, color.gamma_multiply(0.15), Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
+            }
+            let overlap = (density * size_ms / 1000.0).max(1.0);
+            painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, format!("{overlap:.0} at once"), FontId::proportional(10.0), theme::text_dim());
+        }
+    }
 }
 
 fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32, color: Color32) {
@@ -141,12 +210,19 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let from_sample = v(track, poly::TABLE).round() as usize == poly::SAMPLE_TABLE;
         form.area(|ui| {
             let height = if mode == 1 { TABLE_H } else { PREVIEW_H };
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            let (rect, area) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            if mode == poly::GRANULAR {
+                area.on_hover_text("Grains are taken from the shaded stretch: Spray either side of the Position (the bright line), moving with Scan while it plays. Each grain sounding is drawn over the stretch of the sample it reads, as bright as it is loud, with a line where it has got to.");
+            }
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, theme::bg());
             let shade = if on { color } else { color.gamma_multiply(0.35) };
             match mode {
-                poly::SAMPLE | poly::GRANULAR => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade),
+                poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, shade),
+                poly::GRANULAR => {
+                    let view = session.grains.get(&(device, osc)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| view);
+                    granular_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, v(track, poly::GRAIN_SPRAY) / 100.0, v(track, poly::GRAIN_SIZE), v(track, poly::GRAIN_DENSITY), view, shade);
+                }
                 1 => {
                     let frames = match buffer.as_ref().filter(|_| from_sample) {
                         Some(b) => {

@@ -180,6 +180,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         block_in_row(ui, CARD_W, row, |form| {
             form.heading("Play");
             knobs(form, track, device, session, play, &[(s::TUNE, "Tune"), (s::VELOCITY, "Velocity"), (s::VOLUME, "Volume")]);
+            super::synth_editor::mpe(form, track, device, session);
         });
     });
 }

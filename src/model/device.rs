@@ -440,13 +440,19 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && self.name == "Polysynth"
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "String Synth" | "Wind Synth")
     }
 
-    /// Whether a note's expression can move its parameter `param` for that note alone: any of a
-    /// Polysynth's but its choices and its chorus, which goes over all its notes together.
+    /// Whether a note's expression can move its parameter `param` for that note alone: any of its
+    /// own but a choice and what goes over all its notes together (a Polysynth's chorus; a String
+    /// Synth's body, mics and volume; a Wind Synth's volume).
     pub fn moves_per_note(&self, param: usize) -> bool {
-        self.takes_expression() && self.params.get(param).is_some_and(|p| p.labels.is_empty()) && !matches!(param, poly::CHORUS | poly::CHORUS_RATE)
+        let together: &[usize] = match self.name.as_str() {
+            "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE],
+            "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME],
+            _ => &[winds::VOLUME],
+        };
+        self.takes_expression() && self.params.get(param).is_some_and(|p| p.labels.is_empty()) && !together.contains(&param)
     }
 }
 

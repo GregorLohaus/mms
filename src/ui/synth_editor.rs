@@ -319,6 +319,35 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
     }
 }
 
+/// What each note's pressure, timbre (CC 74) and pitch bend move, from an MPE controller or the
+/// curves drawn over the notes in the note editor: a modulator of each, mapped as any, its button
+/// starting it mapping (adding it the first time).
+pub(super) fn mpe(form: &mut Form<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+    form.heading("MPE");
+    form.line(|ui| {
+        widgets::segments(ui, |ui| {
+            for source in [ModSource::Pressure, ModSource::Timbre, ModSource::Pitch] {
+                let Some(d) = track.devices.iter().position(|d| d.id == device) else { return };
+                let found = track.devices[d].modulators.iter().position(|m| m.source == source);
+                let m = found.unwrap_or(track.devices[d].modulators.len());
+                let mapping = session.mapping == Some((device, m));
+                let count = found.map_or(0, |m| track.devices[d].modulators[m].targets.len());
+                let label = if count > 0 { format!("{} · {count}", source.label()) } else { source.label().to_string() };
+                let hover = format!("Map what each note's {} moves: click knobs to map or unmap them, Alt-drag one to set how far", source.label().to_lowercase());
+                if widgets::segment_in(ui, mapping, RichText::new(label).size(10.5), super::modulators::color(m)).on_hover_text(hover).clicked() {
+                    if found.is_none() {
+                        track.devices[d].modulators.push(Modulator::expression(source, Vec::new()));
+                        session.action_label = Some("Add Modulator".into());
+                    }
+                    session.mapping = if mapping { None } else { Some((device, m)) };
+                    session.modulator = Some((device, m));
+                }
+            }
+        });
+    });
+    form.paragraph(RichText::new("Each moves what it maps for its own note alone; they show among the modulators").size(10.5).color(theme::text_dim()));
+}
+
 pub fn has_editor(device: &crate::model::Device) -> bool {
     device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
@@ -368,31 +397,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
             form.heading("Chorus");
             let knobs = [(poly::CHORUS, "Amount"), (poly::CHORUS_RATE, "Rate")];
             form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, out, session));
-            // What each note's pressure, timbre (CC 74) and pitch bend move, from an MPE controller or
-            // the curves drawn over the notes in the note editor: a modulator of each, mapped as any.
-            form.heading("MPE");
-            form.line(|ui| {
-                widgets::segments(ui, |ui| {
-                    for source in [ModSource::Pressure, ModSource::Timbre, ModSource::Pitch] {
-                        let Some(d) = track.devices.iter().position(|d| d.id == device) else { return };
-                        let found = track.devices[d].modulators.iter().position(|m| m.source == source);
-                        let m = found.unwrap_or(track.devices[d].modulators.len());
-                        let mapping = session.mapping == Some((device, m));
-                        let count = found.map_or(0, |m| track.devices[d].modulators[m].targets.len());
-                        let label = if count > 0 { format!("{} · {count}", source.label()) } else { source.label().to_string() };
-                        let hover = format!("Map what each note's {} moves: click knobs to map or unmap them, Alt-drag one to set how far", source.label().to_lowercase());
-                        if widgets::segment_in(ui, mapping, RichText::new(label).size(10.5), super::modulators::color(m)).on_hover_text(hover).clicked() {
-                            if found.is_none() {
-                                track.devices[d].modulators.push(Modulator::expression(source, Vec::new()));
-                                session.action_label = Some("Add Modulator".into());
-                            }
-                            session.mapping = if mapping { None } else { Some((device, m)) };
-                            session.modulator = Some((device, m));
-                        }
-                    }
-                });
-            });
-            form.paragraph(RichText::new("Each moves what it maps for its own note alone; they show among the modulators").size(10.5).color(theme::text_dim()));
+            mpe(form, track, device, session);
             form.paragraph(RichText::new("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.").size(10.5).color(theme::text_dim()));
         });
     });

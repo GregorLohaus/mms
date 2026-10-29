@@ -9,12 +9,14 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, db_to_gain, midi_hz, param};
+use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, Routes, db_to_gain, midi_hz, param};
 use super::oversample::hermite;
 use crate::audio_data::AudioBuffer;
 use crate::model::strings as s;
 
 const VOICES: usize = 16;
+/// The most parameters notes' expressions move.
+const ROUTES: usize = 64;
 /// Room for voices taken by new notes to fade out in.
 const SPARE: usize = 4;
 /// The lowest a string is tuned, for how long its delay lines are.
@@ -135,7 +137,10 @@ pub struct StringSynth {
     voices: Vec<Voice>,
     counter: u64,
     /// Each member channel's pitch bend and pressure.
-    channels: [[f64; 2]; 16],
+    /// Each member channel's pitch bend, pressure and timbre.
+    channels: [[f64; 3]; 16],
+    /// The parameters each note's expressions move (room kept, so taking them allocates nothing).
+    routes: Vec<Route>,
     /// Each side's body resonances, and which body and width they are for.
     body: [[Biquad; 5]; 2],
     body_kind: (usize, u32),
@@ -148,7 +153,7 @@ impl StringSynth {
     pub fn new(sample_rate: f32) -> Self {
         let rate = sample_rate as f64;
         let len = ((rate / LOWEST) as usize + 8).next_power_of_two();
-        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 2]; 16], body: [[Biquad::default(); 5]; 2], body_kind: (usize::MAX, 0), dc: [0.0; 2], glides: Glides::new() }
+        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 3]; 16], routes: Vec::with_capacity(ROUTES), body: [[Biquad::default(); 5]; 2], body_kind: (usize::MAX, 0), dc: [0.0; 2], glides: Glides::new() }
     }
 }
 
@@ -172,13 +177,20 @@ impl Instrument for StringSynth {
         self.start(slot, note);
     }
 
+    fn express(&mut self, routes: &[Route]) {
+        self.routes.clear();
+        self.routes.extend(routes.iter().take(ROUTES));
+    }
+
     fn expression(&mut self, e: Expression) {
-        let slot = match e.kind {
-            ExpressionKind::Pitch => 0,
-            ExpressionKind::Pressure => 1,
+        let (slot, value) = match e.kind {
+            ExpressionKind::Pitch => (0, e.value as f64),
+            ExpressionKind::Pressure => (1, e.value as f64),
+            // Around its middle.
+            ExpressionKind::Timbre => (2, e.value as f64 - 0.5),
             _ => return,
         };
-        self.channels[e.channel as usize & 15][slot] = e.value as f64;
+        self.channels[e.channel as usize & 15][slot] = value;
         if slot == 0 && e.channel > 0 {
             for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
                 v.bend = e.value as f64;
@@ -212,28 +224,33 @@ impl Instrument for StringSynth {
         let width = (param(params, s::MIC_WIDTH, 50.0) / 100.0).clamp(0.0, 1.0);
         let mic = (param(params, s::MIC_POSITION, 30.0) / 100.0).clamp(0.02, 0.5);
         let mics = [mic * (1.0 - MIC_SPREAD * width), (mic * (1.0 + MIC_SPREAD * width)).min(0.95)];
-        let hardness = param(params, s::HARDNESS, 60.0) / 100.0;
-        let slope = 5.0 - 4.0 * (param(params, s::PRESSURE, 50.0) / 100.0).clamp(0.0, 1.0);
-        let attack = param(params, s::BOW_ATTACK, 120.0).max(1.0) / 1000.0;
-        let decay = param(params, s::DECAY, 4.0).max(0.01);
-        let damping = (param(params, s::DAMPING, 40.0) / 100.0).clamp(0.0, 1.0);
-        let release = param(params, s::RELEASE, 200.0).max(1.0) / 1000.0;
-        let tune = param(params, s::TUNE, 0.0);
-        let sensitivity = param(params, s::VELOCITY, 70.0) / 100.0;
+        let routes = Routes::new(&self.routes);
         let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
         // What reaches the bridge, and what each microphone hears.
         let mut mix = [0f64; super::dsp::SLICE];
         let mut heard = [[0f64; super::dsp::SLICE]; 2];
         let global = self.channels[0];
         for v in self.voices.iter_mut().filter(|v| v.active) {
-            let gain = 1.0 - sensitivity + sensitivity * v.velocity;
-            // A softer note pushes for longer, so it is darker as well as quieter.
-            let contact = SOFT * (HARD / SOFT).powf(hardness) * (1.0 + 1.5 * sensitivity * (1.0 - v.velocity));
-            let pressure = (self.channels[v.channel as usize & 15][1] + global[1]).clamp(0.0, 1.0);
+            let channel = self.channels[v.channel as usize & 15];
+            let pressure = (channel[1] + global[1]).clamp(0.0, 1.0);
             let mut i = 0;
             while i < ctx.len {
                 let n = (ctx.len - i).min(16);
-                let position = (knobs.at(s::POSITION, i + n - 1, 13.0) / 100.0).clamp(0.02, 0.5);
+                // Each setting for this note, moved by its expressions.
+                let shift = routes.note(pressure, (channel[2] + global[2]) * 2.0, v.bend + global[0]);
+                let p = |index: usize, fallback: f64| shift.value(index, param(params, index, fallback));
+                let position = (shift.value(s::POSITION, knobs.at(s::POSITION, i + n - 1, 13.0)) / 100.0).clamp(0.02, 0.5);
+                let hardness = p(s::HARDNESS, 60.0) / 100.0;
+                let slope = 5.0 - 4.0 * (p(s::PRESSURE, 50.0) / 100.0).clamp(0.0, 1.0);
+                let attack = p(s::BOW_ATTACK, 120.0).max(1.0) / 1000.0;
+                let decay = p(s::DECAY, 4.0).max(0.01);
+                let damping = (p(s::DAMPING, 40.0) / 100.0).clamp(0.0, 1.0);
+                let release = p(s::RELEASE, 200.0).max(1.0) / 1000.0;
+                let tune = p(s::TUNE, 0.0);
+                let sensitivity = p(s::VELOCITY, 70.0) / 100.0;
+                let gain = 1.0 - sensitivity + sensitivity * v.velocity;
+                // A softer note pushes for longer, so it is darker as well as quieter.
+                let contact = SOFT * (HARD / SOFT).powf(hardness) * (1.0 + 1.5 * sensitivity * (1.0 - v.velocity));
                 if ctx.beat + i as f64 * bps >= v.end {
                     v.released = true;
                 }
@@ -626,6 +643,34 @@ mod tests {
                 assert!(jump < 10.0, "{} {note}: the highs jump {jump:.1} dB at {:.3} s", s::EXCITERS[exciter], at + 0.1);
             }
         }
+    }
+
+
+    #[test]
+    fn a_notes_timbre_moves_what_it_maps_for_that_note_alone() {
+        use crate::model::ModSource;
+        let device = crate::model::Device::create("String Synth", crate::model::Uid(1)).unwrap();
+        // Timbre at its top takes a note up an octave (Tune's range is four).
+        let routes = [Route { param: s::TUNE, source: ModSource::Timbre, amount: 0.25, scale: device.params[s::TUNE].scale() }];
+        let params = values(&[(s::EXCITER, s::BOW as f32), (s::BODY, 0.0)]);
+        let note = |timbre: f32| {
+            let mut synth = StringSynth::new(48000.0);
+            synth.express(&routes);
+            synth.note_on(NoteOn::held(57, 1.0).on_channel(2), &params);
+            synth.expression(Expression { channel: 2, kind: ExpressionKind::Timbre, value: timbre });
+            let mut out = Vec::new();
+            for frame in 0..(1.2 * 48000.0 / 64.0) as u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            out
+        };
+        let (up, middle) = (note(1.0), note(0.5));
+        let hz = |x: &[f32], near: f64| frequency(&x[(0.4 * 48000.0) as usize..], near, 48000.0);
+        assert!((hz(&middle, 220.0) - 220.0).abs() < 2.0, "in the middle it stays: {}", hz(&middle, 220.0));
+        assert!((hz(&up, 440.0) - 440.0).abs() < 4.0, "at the top an octave up: {}", hz(&up, 440.0));
     }
 
     #[test]

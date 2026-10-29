@@ -185,6 +185,66 @@ pub struct Route {
     pub scale: crate::model::ParamScale,
 }
 
+/// The routes an instrument was given, ready for its notes: how each parameter they move runs
+/// over its knob.
+pub struct Routes<'a> {
+    list: &'a [Route],
+    scales: [Option<crate::model::ParamScale>; MOST_PARAMS],
+}
+
+impl<'a> Routes<'a> {
+    pub fn new(list: &'a [Route]) -> Self {
+        let mut scales = [None; MOST_PARAMS];
+        for r in list.iter().filter(|r| r.param < MOST_PARAMS) {
+            scales[r.param] = Some(r.scale);
+        }
+        Self { list, scales }
+    }
+
+    /// What one note's expressions do: its pressure (0 to 1), timbre (−1 to 1 around its middle)
+    /// and pitch bend in semitones.
+    pub fn note(&self, pressure: f64, timbre: f64, bend: f64) -> NoteShift<'_> {
+        let mut shift = [0f32; MOST_PARAMS];
+        for r in self.list.iter().filter(|r| r.param < MOST_PARAMS) {
+            let by = match r.source {
+                crate::model::ModSource::Pressure => pressure.clamp(0.0, 1.0),
+                crate::model::ModSource::Timbre => timbre.clamp(-1.0, 1.0),
+                crate::model::ModSource::Pitch => (bend / 12.0).clamp(-1.0, 1.0),
+                crate::model::ModSource::Cycle => 0.0,
+            };
+            shift[r.param] += r.amount * by as f32;
+        }
+        let moved = self.list.iter().any(|r| r.param < MOST_PARAMS && shift[r.param] != 0.0);
+        NoteShift { routes: self, shift, moved }
+    }
+
+    pub fn moves(&self, param: usize) -> bool {
+        self.list.iter().any(|r| r.param == param)
+    }
+}
+
+/// How far one note's expressions move each parameter, as a share of its range.
+pub struct NoteShift<'a> {
+    routes: &'a Routes<'a>,
+    shift: [f32; MOST_PARAMS],
+    moved: bool,
+}
+
+impl NoteShift<'_> {
+    /// Parameter `index` for this note: `knob`, where its knob is, moved by the note's expressions.
+    pub fn value(&self, index: usize, knob: f64) -> f64 {
+        match self.routes.scales.get(index).copied().flatten() {
+            Some(scale) if self.shift[index] != 0.0 => scale.denormalize((scale.normalize(knob as f32) + self.shift[index]).clamp(0.0, 1.0)) as f64,
+            _ => knob,
+        }
+    }
+
+    /// Whether the note's expressions move anything.
+    pub fn moved(&self) -> bool {
+        self.moved
+    }
+}
+
 pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
     /// The parameters each note's expressions move, for an instrument that plays them note by

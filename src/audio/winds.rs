@@ -8,12 +8,14 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, db_to_gain, midi_hz, param, white};
+use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, Routes, db_to_gain, midi_hz, param, white};
 use super::strings::Line;
 use crate::audio_data::AudioBuffer;
 use crate::model::winds as w;
 
 const VOICES: usize = 8;
+/// The most parameters notes' expressions move.
+const ROUTES: usize = 64;
 const SPARE: usize = 2;
 const LOWEST: f64 = 20.0;
 const SHORTEST: f64 = 2.5;
@@ -74,7 +76,10 @@ pub struct WindSynth {
     rate: f64,
     voices: Vec<Voice>,
     counter: u64,
-    channels: [[f64; 2]; 16],
+    /// Each member channel's pitch bend, pressure and timbre.
+    channels: [[f64; 3]; 16],
+    /// The parameters each note's expressions move (room kept, so taking them allocates nothing).
+    routes: Vec<Route>,
     /// Holds back the offset a bore's pressure has.
     dc: f64,
     glides: Glides,
@@ -84,7 +89,7 @@ impl WindSynth {
     pub fn new(sample_rate: f32) -> Self {
         let rate = sample_rate as f64;
         let len = ((2.0 * rate / LOWEST) as usize + 8).next_power_of_two();
-        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 2]; 16], dc: 0.0, glides: Glides::new() }
+        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 3]; 16], routes: Vec::with_capacity(ROUTES), dc: 0.0, glides: Glides::new() }
     }
 
     fn start(&mut self, slot: usize, note: NoteOn) {
@@ -136,13 +141,20 @@ impl Instrument for WindSynth {
         self.start(slot, note);
     }
 
+    fn express(&mut self, routes: &[Route]) {
+        self.routes.clear();
+        self.routes.extend(routes.iter().take(ROUTES));
+    }
+
     fn expression(&mut self, e: Expression) {
-        let slot = match e.kind {
-            ExpressionKind::Pitch => 0,
-            ExpressionKind::Pressure => 1,
+        let (slot, value) = match e.kind {
+            ExpressionKind::Pitch => (0, e.value as f64),
+            ExpressionKind::Pressure => (1, e.value as f64),
+            // Around its middle.
+            ExpressionKind::Timbre => (2, e.value as f64 - 0.5),
             _ => return,
         };
-        self.channels[e.channel as usize & 15][slot] = e.value as f64;
+        self.channels[e.channel as usize & 15][slot] = value;
         if slot == 0 && e.channel > 0 {
             for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
                 v.bend = e.value as f64;
@@ -173,26 +185,33 @@ impl Instrument for WindSynth {
         let dt = 1.0 / rate;
         let knobs = self.glides.begin(params, ctx.len);
         let kind = param(params, w::INSTRUMENT, 0.0).round() as usize;
-        let blow = (param(params, w::BREATH, 70.0) / 100.0).clamp(0.0, 1.0);
-        let embouchure = (param(params, w::EMBOUCHURE, 50.0) / 100.0).clamp(0.0, 1.0);
-        let tone = (param(params, w::TONE, 50.0) / 100.0).clamp(0.0, 1.0);
-        let hiss = param(params, w::NOISE, 15.0) / 100.0;
-        let attack = param(params, w::ATTACK, 40.0).max(0.5) / 1000.0;
-        let release = param(params, w::RELEASE, 120.0).max(1.0) / 1000.0;
-        let vibrato = param(params, w::VIBRATO, 0.0) / 100.0;
-        let vibrato_rate = param(params, w::VIBRATO_RATE, 5.0);
-        let tune = param(params, w::TUNE, 0.0);
-        let sensitivity = param(params, w::VELOCITY, 70.0) / 100.0;
+        let routes = Routes::new(&self.routes);
         let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
-        // The open end keeps more of the highs the brighter the tone: from 1.5 to 10 kHz.
-        let end_cutoff = 1500.0 * (10000.0f64 / 1500.0).powf(tone);
         let global = self.channels[0];
         let mut mix = [0f64; super::dsp::SLICE];
         for v in self.voices.iter_mut().filter(|v| v.active) {
-            let gain = (1.0 - sensitivity + sensitivity * v.velocity) * (0.75 + 0.5 * (self.channels[v.channel as usize & 15][1] + global[1]).clamp(0.0, 1.0));
+            let channel = self.channels[v.channel as usize & 15];
+            let pressure = (channel[1] + global[1]).clamp(0.0, 1.0);
             let mut i = 0;
             while i < ctx.len {
                 let n = (ctx.len - i).min(16);
+                // Each setting for this note, moved by its expressions.
+                let shift = routes.note(pressure, (channel[2] + global[2]) * 2.0, v.bend + global[0]);
+                let p = |index: usize, fallback: f64| shift.value(index, param(params, index, fallback));
+                let blow = (p(w::BREATH, 70.0) / 100.0).clamp(0.0, 1.0);
+                let embouchure = (p(w::EMBOUCHURE, 50.0) / 100.0).clamp(0.0, 1.0);
+                let tone = (p(w::TONE, 50.0) / 100.0).clamp(0.0, 1.0);
+                let hiss = p(w::NOISE, 15.0) / 100.0;
+                let attack = p(w::ATTACK, 40.0).max(0.5) / 1000.0;
+                let release = p(w::RELEASE, 120.0).max(1.0) / 1000.0;
+                let vibrato = p(w::VIBRATO, 0.0) / 100.0;
+                let vibrato_rate = p(w::VIBRATO_RATE, 5.0);
+                let tune = p(w::TUNE, 0.0);
+                let sensitivity = p(w::VELOCITY, 70.0) / 100.0;
+                // A note's pressure blows harder, besides what it is mapped to.
+                let gain = (1.0 - sensitivity + sensitivity * v.velocity) * (0.75 + 0.5 * pressure);
+                // The open end keeps more of the highs the brighter the tone: from 1.5 to 10 kHz.
+                let end_cutoff = 1500.0 * (10000.0f64 / 1500.0).powf(tone);
                 if ctx.beat + i as f64 * bps >= v.end {
                     v.released = true;
                 }
@@ -417,6 +436,34 @@ mod tests {
                 assert!(peak < 1.0 && level > 0.02, "{} at {note}: peak {peak}, {level}", preset.name);
             }
         }
+    }
+
+
+    #[test]
+    fn a_notes_timbre_moves_what_it_maps_for_that_note_alone() {
+        use crate::model::ModSource;
+        let device = crate::model::Device::create("Wind Synth", crate::model::Uid(1)).unwrap();
+        // Timbre at its top takes a note up an octave (Tune's range is four).
+        let routes = [Route { param: w::TUNE, source: ModSource::Timbre, amount: 0.25, scale: device.params[w::TUNE].scale() }];
+        let params = values(&[(w::NOISE, 0.0)]);
+        let note = |timbre: f32| {
+            let mut synth = WindSynth::new(48000.0);
+            synth.express(&routes);
+            synth.note_on(NoteOn::held(57, 1.0).on_channel(2), &params);
+            synth.expression(Expression { channel: 2, kind: ExpressionKind::Timbre, value: timbre });
+            let mut out = Vec::new();
+            for frame in 0..(1.2 * 48000.0 / 64.0) as u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            out
+        };
+        let (up, middle) = (note(1.0), note(0.5));
+        let hz = |x: &[f32], near: f64| frequency(&x[(0.4 * 48000.0) as usize..], near, 48000.0);
+        assert!((hz(&middle, 220.0) - 220.0).abs() < 2.0, "in the middle it stays: {}", hz(&middle, 220.0));
+        assert!((hz(&up, 440.0) - 440.0).abs() < 4.0, "at the top an octave up: {}", hz(&up, 440.0));
     }
 
     #[test]

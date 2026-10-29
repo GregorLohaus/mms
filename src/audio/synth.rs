@@ -7,7 +7,7 @@ use rustfft::num_complex::Complex;
 use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, SLICE, midi_hz, param};
 use super::oversample::{self, Decimator, hermite};
 use crate::audio_data::AudioBuffer;
-use crate::model::{ModSource, poly};
+use crate::model::poly;
 
 const SIZE: usize = 2048;
 const FRAMES: usize = 16;
@@ -897,14 +897,9 @@ impl Instrument for Polysynth {
         let (kind, steep) = (filter % 3, filter >= 3);
         // Drive pushes the voice into a soft saturation before the filter, made up for in part.
         let drive_at = |i: usize| (knobs.at(poly::DRIVE, i, 0.0) / 100.0).clamp(0.0, 1.0);
+        let routes = super::dsp::Routes::new(&self.routes);
         // A note's expression can drive it however it is set.
-        let routes = &self.routes;
-        let driven = drive_at(0) > 0.0 || drive_at(ctx.len - 1) > 0.0 || routes.iter().any(|r| r.param == poly::DRIVE);
-        // How each parameter a note's expression moves runs over its knob.
-        let mut scales: [Option<crate::model::ParamScale>; PARAMS] = [None; PARAMS];
-        for r in routes {
-            scales[r.param] = Some(r.scale);
-        }
+        let driven = drive_at(0) > 0.0 || drive_at(ctx.len - 1) > 0.0 || routes.moves(poly::DRIVE);
         let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&|i, fallback| param(params, i, fallback), o));
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
         // Oscillators that sound, and those that FM or sync one that does, heard or not.
@@ -949,26 +944,11 @@ impl Instrument for Polysynth {
                 // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
                 let pressure = (v.expression[1] + global[1]).clamp(0.0, 1.0);
                 let timbre = (v.expression[2] + global[2]).clamp(-0.5, 0.5);
-                // How far this note's expressions move each parameter, as a share of its range.
-                let mut shift = [0f32; PARAMS];
-                for r in routes {
-                    let by = match r.source {
-                        ModSource::Pressure => pressure,
-                        ModSource::Timbre => timbre * 2.0,
-                        ModSource::Pitch => (bend / 12.0).clamp(-1.0, 1.0),
-                        ModSource::Cycle => 0.0,
-                    };
-                    shift[r.param] += r.amount * by as f32;
-                }
-                let moved = routes.iter().any(|r| shift[r.param] != 0.0);
+                // How far this note's expressions move each parameter.
+                let shift = routes.note(pressure, timbre * 2.0, bend);
+                let moved = shift.moved();
                 // A parameter for this note: where the knob is, moved by its expressions.
-                let value = |i: usize, fallback: f64| {
-                    let knob = if glides(i) { knobs.at(i, at, fallback) } else { param(params, i, fallback) };
-                    match scales.get(i).copied().flatten() {
-                        Some(scale) if shift[i] != 0.0 => scale.denormalize((scale.normalize(knob as f32) + shift[i]).clamp(0.0, 1.0)) as f64,
-                        _ => knob,
-                    }
-                };
+                let value = |i: usize, fallback: f64| shift.value(i, if glides(i) { knobs.at(i, at, fallback) } else { param(params, i, fallback) });
                 // The gain glides from where it was to where this stretch has it.
                 let sensitivity = value(poly::VELOCITY, 70.0) / 100.0;
                 let to_gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
@@ -1558,6 +1538,8 @@ mod tests {
         synth.render(&Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }, &classic, &samples, &mut block);
         assert!(synth.grains(0).is_none(), "nor one switched away from them");
     }
+
+    use crate::model::ModSource;
 
     /// A route of a note's `source` moving `param` by `amount`.
     fn route(param: usize, source: ModSource, amount: f32) -> Route {

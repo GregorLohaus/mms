@@ -167,6 +167,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         block_in_row(ui, CARD_W, row, |form| {
             form.heading("Play");
             knobs(form, track, device, session, play, &[(w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
+            super::synth_editor::mpe(form, track, device, session);
         });
     });
 }

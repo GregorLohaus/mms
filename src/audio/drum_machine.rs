@@ -112,11 +112,12 @@ impl Sampler {
                 self.active = false;
                 return;
             }
-            let frac = self.pos - at as f64;
-            let read = |side: &[f32]| side[at] as f64 + (side[at + 1] - side[at]) as f64 * frac;
+            // Between its samples as clips are read, lowpassed when tuned up, so neither its top end
+            // nor what it holds above the output's Nyquist frequency is lost or folds back.
+            let [l, r] = super::stretch::sinc(self.pos, step, |k| super::stretch::frame(buffer, k));
             let g = self.gain * self.env * self.fade;
-            out.l[i] += (read(&buffer.left) * g) as f32;
-            out.r[i] += (read(&buffer.right) * g) as f32;
+            out.l[i] += (l * g) as f32;
+            out.r[i] += (r * g) as f32;
             self.pos += step;
             self.env *= fall;
             if self.fading {
@@ -494,5 +495,23 @@ mod tests {
         assert!(rms(&l[..at(0.09)]) > 0.1, "the sample plays");
         assert!(r.iter().all(|v| v.abs() < 1e-6), "panned hard left");
         assert!(rms(&l[at(0.12)..]) < 1e-4, "and stops where it ends");
+    }
+
+    #[test]
+    fn a_sample_at_another_rate_keeps_its_top_end_and_adds_nothing() {
+        // A tone in a 44.1 kHz sample, played at 48 kHz: its level, and the share of what comes out that isn't it.
+        let heard = |hz: f64| {
+            let tone: Vec<f32> = (0..44100).map(|i| ((std::f64::consts::TAU * hz * i as f64 / 44100.0).sin() * 0.5) as f32).collect();
+            let mut samples: Vec<Option<Arc<AudioBuffer>>> = vec![None; PADS];
+            samples[15] = Some(Arc::new(AudioBuffer::new(44100, tone.clone(), tone)));
+            let (l, _) = play(&mut DrumMachine::new(), &values(&[]), &samples, &[(0.0, NoteOn::held(40, 1.0))], 0.5);
+            (rms(&l[at(0.2)..at(0.4)]), super::super::measure::folded(&l[..at(0.4)], hz as f32, RATE))
+        };
+        let (low, _) = heard(1000.0);
+        let (high, junk) = heard(15000.0);
+        // Read by straight lines, 15 kHz came out 3.4 dB down with what isn't it 11 dB under it.
+        let lost = 20.0 * (high / low).log10();
+        assert!(lost.abs() < 0.3, "15 kHz against 1 kHz: {lost:.2} dB");
+        assert!(junk < 1e-4, "{:.1} dB isn't the tone", super::super::measure::db(junk));
     }
 }

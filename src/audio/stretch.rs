@@ -66,8 +66,8 @@ fn read(buf: &AudioBuffer, ch: usize, i: i64) -> f32 {
 const ZEROS: usize = 16;
 const TABLE_RES: usize = 512;
 
-fn kernel_table() -> &'static Vec<f32> {
-    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
+fn kernel_table() -> &'static Vec<f64> {
+    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let n = ZEROS * TABLE_RES + 2;
         (0..n)
@@ -80,7 +80,8 @@ fn kernel_table() -> &'static Vec<f32> {
                 let t = x / ZEROS as f64;
                 let a = 0.35875 + 0.48829 * (std::f64::consts::PI * t).cos() + 0.14128 * (2.0 * std::f64::consts::PI * t).cos()
                     + 0.01168 * (3.0 * std::f64::consts::PI * t).cos();
-                (sinc * a) as f32
+                // Kept as clips have always read it, 32 bit.
+                (sinc * a) as f32 as f64
             })
             .collect()
     })
@@ -94,7 +95,45 @@ fn kernel(x: f32) -> f32 {
         return 0.0;
     }
     let f = p - i as f32;
-    table[i] + (table[i + 1] - table[i]) * f
+    table[i] as f32 + (table[i + 1] as f32 - table[i] as f32) * f
+}
+
+fn kernel64(x: f64) -> f64 {
+    let table = kernel_table();
+    let p = x.abs() * TABLE_RES as f64;
+    let i = p as usize;
+    if i + 1 >= table.len() {
+        return 0.0;
+    }
+    table[i] + (table[i + 1] - table[i]) * (p - i as f64)
+}
+
+/// What a sound holds at `pos` (in its samples), between them, read as clips are read but in 64 bit,
+/// for devices: `at` gives both sides of sample `i`. Moving `step` of its samples a sample, faster
+/// than its own rate, it is lowpassed below the new Nyquist frequency, so nothing folds back.
+pub fn sinc(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
+    let base = pos.floor();
+    let frac = pos - base;
+    let i = base as i64;
+    let cutoff = (1.0 / step.max(1e-6)).min(1.0);
+    if frac < 1e-9 && cutoff == 1.0 {
+        return at(i);
+    }
+    let half = ((ZEROS as f64 / cutoff).ceil() as i64).min(64);
+    let mut out = [0.0; 2];
+    for k in -half + 1..=half {
+        let w = kernel64((k as f64 - frac) * cutoff) * cutoff;
+        if w != 0.0 {
+            let [l, r] = at(i + k);
+            out = [out[0] + l * w, out[1] + r * w];
+        }
+    }
+    out
+}
+
+/// Both sides of `buf`'s frame `i`, silence where it has none.
+pub fn frame(buf: &AudioBuffer, i: i64) -> [f64; 2] {
+    [read(buf, 0, i) as f64, read(buf, 1, i) as f64]
 }
 
 pub fn interpolate(buf: &AudioBuffer, pos: f64, rate: f64) -> (f32, f32) {

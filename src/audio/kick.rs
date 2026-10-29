@@ -96,13 +96,14 @@ struct Voice {
 
 /// A sampled click plays in full for a few decay lengths, then fades over one, so short decays still
 /// keep the transient of the sample.
-fn sample_click(buffer: &AudioBuffer, t: f64, decay: f64) -> f64 {
+fn sample_click(buffer: &AudioBuffer, t: f64, decay: f64, sample_rate: f64) -> f64 {
     let pos = t * buffer.rate as f64;
-    let i = pos as usize;
-    if i + 1 >= buffer.len() {
+    if pos as usize + 1 >= buffer.len() {
         return 0.0;
     }
-    let x = buffer.sample(i) as f64 + (buffer.sample(i + 1) - buffer.sample(i)) as f64 * (pos - i as f64);
+    // Between its samples as clips are read, so its top end isn't dulled.
+    let [l, r] = super::stretch::sinc(pos, buffer.rate as f64 / sample_rate, |k| super::stretch::frame(buffer, k));
+    let x = (l + r) * 0.5;
     let hold = decay * 4.0;
     if t < hold { x } else { x * (-(t - hold) / decay).exp() }
 }
@@ -201,7 +202,7 @@ impl Instrument for KickSynth {
                 let env = (-t / s.click_decay).exp();
                 let click = match (sample, s.click) {
                     (Some(buffer), _) => {
-                        v.sample_tone += (sample_click(buffer, t, s.click_decay) - v.sample_tone) * sample_lp;
+                        v.sample_tone += (sample_click(buffer, t, s.click_decay, sr) - v.sample_tone) * sample_lp;
                         v.sample_tone
                     }
                     (None, 0) => {

@@ -1,0 +1,39 @@
+name = "Open Hat Techno"
+device = "Drum Synth"
+
+# A crisp, sizzling open hat: dense metal and a bright plate over high hiss, ringing half a second
+# or so; each hit chokes the one before.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 50.0
+"Noise Type" = "White"
+"Noise Filter" = "High-pass"
+"Noise Cutoff" = 7000.0
+"Noise Reso" = 15.0
+"Noise Decay" = 650.0
+Bursts = 1.0
+"Metal Level" = 75.0
+"Metal Type" = "Ring"
+"Metal Pitch" = 380.0
+"Metal Tone" = 7500.0
+"Metal Decay" = 750.0
+"Model Level" = 30.0
+"Model Type" = "Plate"
+"Model Pitch" = 1250.0
+"Model Decay" = 700.0
+"Model Damping" = 10.0
+"Model Position" = 80.0
+"Model Hardness" = 85.0
+"Model Tension" = 0.0
+"Model Snares" = 0.0
+"Click Level" = 15.0
+"Click Tone" = 12000.0
+Drive = 15.0
+Choke = "On"
+Gate = "Off"
+Velocity = 70.0
+Output = -2.0
+Width = 55.0

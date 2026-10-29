@@ -2,24 +2,36 @@ name = "Hi-Hat"
 device = "Drum Synth"
 
 # Closed or open by the note's length: the gate cuts it off a moment after the note ends, so short
-# notes play a closed hat and long ones let it ring. Each hit chokes the one before, like a real
-# pair of hats.
+# notes play a closed hat and long ones let it ring. Dense metal (the squares multiplied in pairs)
+# over hiss and a bright, hard-struck plate; each hit chokes the one before, like a
+# real pair of hats.
 [params]
 Tune = 0.0
 "Key Track" = 0.0
 Length = 100.0
 "Tone Level" = 0.0
-"Noise Level" = 30.0
+"Noise Level" = 45.0
+"Noise Type" = "White"
 "Noise Filter" = "Band-pass"
 "Noise Cutoff" = 9000.0
-"Noise Reso" = 0.0
-"Noise Decay" = 500.0
+"Noise Reso" = 10.0
+"Noise Decay" = 350.0
 Bursts = 1.0
-"Metal Level" = 85.0
-"Metal Pitch" = 320.0
-"Metal Tone" = 6000.0
-"Metal Decay" = 600.0
-"Click Level" = 15.0
+"Metal Level" = 70.0
+"Metal Type" = "Ring"
+"Metal Pitch" = 420.0
+"Metal Tone" = 7000.0
+"Metal Decay" = 500.0
+"Model Level" = 35.0
+"Model Type" = "Plate"
+"Model Pitch" = 1100.0
+"Model Decay" = 400.0
+"Model Damping" = 15.0
+"Model Position" = 75.0
+"Model Hardness" = 85.0
+"Model Tension" = 0.0
+"Model Snares" = 0.0
+"Click Level" = 20.0
 "Click Tone" = 12000.0
 Drive = 10.0
 Choke = "On"

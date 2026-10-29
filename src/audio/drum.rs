@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn the_presets_sound_like_what_they_are_named() {
-        for name in ["Snare", "Hi-Hat", "Tom", "Cymbal", "Clap", "Cowbell", "Shaker", "Hand Drum", "Concert Bass Drum", "Gong", "Glockenspiel", "Acoustic Snare", "Bongo", "Timbale", "Woodblock", "Claves", "Triangle", "Agogo", "Wood Bar", "Sidestick"] {
+        for name in ["Snare", "Hi-Hat", "Tom", "Cymbal", "Clap", "Cowbell", "Shaker", "Hand Drum", "Concert Bass Drum", "Gong", "Glockenspiel", "Acoustic Snare", "Bongo", "Timbale", "Woodblock", "Claves", "Triangle", "Agogo", "Wood Bar", "Sidestick", "Open Hat Techno", "Open Hat House"] {
             let out = preview(&preset(name), 2.5, RATE);
             let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{name} clips");
@@ -827,13 +827,17 @@ mod tests {
         }
         let bright = |name: &str| centroid(&preview(&preset(name), 0.05, RATE)[at(0.005)..]);
         // Where the power of each sits, roughly where a real one's does.
-        for (name, low, high) in [("Tom", 80.0, 400.0), ("Concert Bass Drum", 60.0, 400.0), ("Hand Drum", 300.0, 1500.0), ("Cowbell", 600.0, 2000.0), ("Gong", 300.0, 2000.0), ("Glockenspiel", 1000.0, 4000.0), ("Clap", 1500.0, 4000.0), ("Snare", 2500.0, 6000.0), ("Acoustic Snare", 2500.0, 7000.0), ("Cymbal", 5000.0, 11000.0), ("Shaker", 5000.0, 11000.0), ("Hi-Hat", 7000.0, 13000.0), ("Bongo", 500.0, 2000.0), ("Timbale", 1000.0, 3500.0), ("Woodblock", 500.0, 1500.0), ("Claves", 1200.0, 3500.0), ("Triangle", 2500.0, 7000.0), ("Agogo", 1500.0, 6000.0), ("Wood Bar", 200.0, 700.0), ("Sidestick", 300.0, 1500.0)] {
+        for (name, low, high) in [("Tom", 80.0, 400.0), ("Concert Bass Drum", 60.0, 400.0), ("Hand Drum", 300.0, 1500.0), ("Cowbell", 600.0, 2000.0), ("Gong", 300.0, 2000.0), ("Glockenspiel", 1000.0, 4000.0), ("Clap", 1500.0, 4000.0), ("Snare", 2500.0, 6000.0), ("Acoustic Snare", 2500.0, 7000.0), ("Cymbal", 5000.0, 11000.0), ("Shaker", 5000.0, 11000.0), ("Hi-Hat", 7000.0, 13000.0), ("Bongo", 500.0, 2000.0), ("Timbale", 1000.0, 3500.0), ("Woodblock", 500.0, 1500.0), ("Claves", 1200.0, 3500.0), ("Triangle", 2500.0, 7000.0), ("Agogo", 1500.0, 6000.0), ("Wood Bar", 200.0, 700.0), ("Sidestick", 300.0, 1500.0), ("Open Hat Techno", 7000.0, 14000.0), ("Open Hat House", 6000.0, 13000.0)] {
             let b = bright(name);
             assert!(b > low && b < high, "{name} centres at {b} Hz, not {low} to {high}");
         }
         for name in ["Cymbal", "Gong", "Triangle"] {
             let ringing = preview(&preset(name), 2.5, RATE);
             assert!(rms(&ringing[at(1.0)..at(1.2)]) > 0.02, "{name} rings on");
+        }
+        for name in ["Open Hat Techno", "Open Hat House"] {
+            let open = preview(&preset(name), 1.0, RATE);
+            assert!(rms(&open[at(0.3)..at(0.4)]) > 0.005, "{name} is still open at 0.3 s: {}", rms(&open[at(0.3)..at(0.4)]));
         }
         let tom = preview(&preset("Tom"), 1.0, RATE);
         assert!(rms(&tom[at(0.6)..]) < 1e-3, "a tom is done by then");

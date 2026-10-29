@@ -1,0 +1,31 @@
+name = "Open Hat House"
+device = "Drum Synth"
+
+# A softer, airier open hat, more hiss than metal, as the classic drum machines' sampled ones: a
+# wash rather than a ring; each hit chokes the one before.
+[params]
+Tune = 0.0
+"Key Track" = 0.0
+Length = 100.0
+"Tone Level" = 0.0
+"Noise Level" = 65.0
+"Noise Type" = "White"
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 9000.0
+"Noise Reso" = 5.0
+"Noise Decay" = 550.0
+Bursts = 1.0
+"Metal Level" = 50.0
+"Metal Type" = "808"
+"Metal Pitch" = 300.0
+"Metal Tone" = 7000.0
+"Metal Decay" = 500.0
+"Model Level" = 0.0
+"Click Level" = 10.0
+"Click Tone" = 9000.0
+Drive = 10.0
+Choke = "On"
+Gate = "Off"
+Velocity = 70.0
+Output = -1.0
+Width = 50.0

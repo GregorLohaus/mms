@@ -280,7 +280,7 @@ impl Kit {
             pad
         };
         let hat = |name: &str, note: u8, decay: f32| {
-            let mut pad = synth(name, note, "Hi-Hat", &[(d::GATE, 0.0), (d::CHOKE, 0.0), (d::METAL_DECAY, decay), (d::NOISE_DECAY, decay * 0.8)]);
+            let mut pad = synth(name, note, "Hi-Hat", &[(d::GATE, 0.0), (d::CHOKE, 0.0), (d::METAL_DECAY, decay), (d::NOISE_DECAY, decay * 0.8), (d::MODEL_DECAY, decay * 0.8)]);
             pad.choke = 1;
             pad
         };

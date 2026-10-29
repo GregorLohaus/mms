@@ -3,6 +3,7 @@ pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
 pub mod dsp;
+mod denormal;
 pub mod kick;
 mod layer;
 pub mod offline;

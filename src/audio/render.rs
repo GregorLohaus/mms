@@ -1134,6 +1134,7 @@ impl Renderer {
     }
 
     pub fn process<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        super::denormal::flush_to_zero();
         let started = Instant::now();
         self.handle_commands();
         if self.halted {

@@ -25,16 +25,20 @@ const SILENT: f64 = 1e-5;
 const REED_OUT: f64 = 0.35;
 const FLUTE_OUT: f64 = 0.14;
 /// How far off the edge the flute's jet hits it (straight at it, as the STK's, it sounds only odd
-/// harmonics), how hard the softest and hardest notes blow it, and where what it sounds starts to
-/// fall away, in harmonics of the note.
+/// harmonics), how sharply the softest and hardest notes swing it, its bore's round trip in periods
+/// of the note, and where what it sounds starts to fall away, in harmonics of the note.
 const JET_OFFSET: f64 = 0.1;
-const FLUTE_BREATH: (f64, f64) = (0.9, 1.3);
-const FLUTE_TOP: f64 = 3.0;
+const FLUTE_DRIVE: (f64, f64) = (3.0, 6.0);
+const FLUTE_TRIP: f64 = 1.5;
+const FLUTE_TOP: f64 = 2.0;
 const BRASS_OUT: f64 = 3.0;
 /// The lips' resonance: its Q, and how far a steady push opens them, the same at every note and
 /// rate. (The STK's lips are 42 Hz wide at any note with a fixed input gain: two octaves under C4 a
 /// steady push opened them sixteen times as far, holding them wide open, and they never spoke.)
-const LIP_Q: f64 = 12.5;
+/// Damped this much (a Q of 3) they follow the bore: sharper (a Q of 12.5) they rang at their own frequency
+/// and beat against it, the note warbling 30 Hz either side (its off-harmonic energy 10 dB under
+/// it at C4, more than it above C5).
+const LIP_Q: f64 = 3.0;
 const LIP_OPEN: f64 = 3.0;
 /// Brass played harder: its bell lifting the highs over 1.2 kHz from 6 dB down (barely blown) to
 /// 15 dB up (blown as hard as it goes), as the wave steepening in a loud bore brightens it; and
@@ -135,11 +139,11 @@ fn reed(difference: f64, slope: f64) -> f64 {
     (0.7 + slope * difference).clamp(-1.0, 1.0)
 }
 
-/// The jet: how much of it goes into the bore, by where it is pushed (STK's jet table), leveling
-/// off smoothly where the STK's clips: clipped, it squared the tone off into a harsh buzz (its 3rd,
-/// 5th and 7th harmonics 10, 16 and 21 dB under the note, a square wave's).
-fn jet(x: f64) -> f64 {
-    (x * (x * x - 1.0)).tanh()
+/// The jet: how much of it goes into the bore as the bore's sound deflects it, swinging smoothly
+/// from one side of the edge to the other, `drive` how sharply. (The STK's jet table, x³ − x,
+/// turns back on itself past ±1: a wavefolder, and the flute sounded like a folded sine.)
+fn jet(x: f64, drive: f64) -> f64 {
+    (drive * x).tanh()
 }
 
 impl Instrument for WindSynth {
@@ -243,7 +247,7 @@ impl Instrument for WindSynth {
                 // mode).
                 let trip = match kind {
                     w::REED => rate / (2.0 * freq),
-                    w::FLUTE => 1.5 * rate / freq,
+                    w::FLUTE => FLUTE_TRIP * rate / freq,
                     _ => 2.0 * rate / freq,
                 };
                 // Brass has no end filter in its loop (the lips do its filtering); the flute and brass block an
@@ -263,7 +267,7 @@ impl Instrument for WindSynth {
                 let period = rate / freq;
                 let jet_delay = (bore * (0.08 + 0.48 * embouchure)).max(SHORTEST);
                 if kind == w::FLUTE {
-                    // What it sounds falls away past its third harmonic, as a flute's does.
+                    // What it sounds falls away past its second harmonic, as a flute's does.
                     v.radiate.lowpass_q(freq * FLUTE_TOP, std::f64::consts::FRAC_1_SQRT_2, rate);
                 }
                 if kind == w::BRASS {
@@ -297,13 +301,16 @@ impl Instrument for WindSynth {
                             back * REED_OUT
                         }
                         w::FLUTE => {
+                            // Blown harder, the jet carries more air and swings more sharply.
                             let force = (blow * gain / 0.75).clamp(0.0, 1.0);
-                            let breath = (FLUTE_BREATH.0 + (FLUTE_BREATH.1 - FLUTE_BREATH.0) * force) * v.breath * swell;
+                            let drive = FLUTE_DRIVE.0 + (FLUTE_DRIVE.1 - FLUTE_DRIVE.0) * force;
+                            let breath = v.breath * swell;
                             let reflected = -v.end_filter.run(back, 0);
                             v.dc += (reflected - v.dc) * (1.0 - (-TAU * 10.0 / rate).exp());
                             let reflected = reflected - v.dc;
-                            v.jet.write((breath - 0.5 * reflected) * jet_damp);
-                            let pushed = jet(v.jet.read(jet_delay) - JET_OFFSET) + 0.5 * reflected;
+                            // What deflects the jet reaches the edge a moment later.
+                            v.jet.write(-0.5 * reflected * jet_damp);
+                            let pushed = breath * jet(v.jet.read(jet_delay) + JET_OFFSET, drive) + 0.5 * reflected;
                             v.bore.write(pushed * damp);
                             v.radiate.run(back, 0) * FLUTE_OUT * (0.35 + 0.65 * force)
                         }
@@ -546,7 +553,20 @@ mod tests {
             };
             // A jet clipped straight at the edge sounded a square wave's: 10, 16 and 21 dB under.
             let (third, fifth) = (level(3.0) - level(1.0), level(5.0) - level(1.0));
-            assert!(third < -12.0 && fifth < -20.0, "{note}: the third {third:.1} dB, the fifth {fifth:.1} dB under the note");
+            assert!(third < -15.0 && fifth < -28.0, "{note}: the third {third:.1} dB, the fifth {fifth:.1} dB under the note");
+        }
+    }
+
+    #[test]
+    fn flute_and_brass_hold_their_note_without_warbling() {
+        // Brass's lips rang at their own frequency and beat against the bore: 10 dB under the note
+        // at C4 away from its harmonics, more than the note above C5.
+        for (kind, notes) in [(w::FLUTE, [60u8, 72, 84]), (w::BRASS, [48, 60, 72])] {
+            for note in notes {
+                let x = play(&values(&[(w::INSTRUMENT, kind as f32), (w::NOISE, 0.0)]), note, 48000.0, 1.0, 9.0);
+                let off = super::super::measure::db(super::super::measure::folded(&x, midi_hz(note as f64) as f32, 48000.0));
+                assert!(off < -50.0, "{} {note}: {off:.1} dB away from its harmonics", w::INSTRUMENTS[kind]);
+            }
         }
     }
 

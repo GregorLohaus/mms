@@ -276,7 +276,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "EQ" => Processor::Effect(Box::new(Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate as f64))),
-        "Transient Shaper" => Processor::Effect(Box::<TransientShaper>::default()),
+        "Transient Shaper" => Processor::Effect(Box::new(TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate as f64))),
@@ -1004,18 +1004,44 @@ impl Effect for Compressor {
     }
 }
 
-/// Brings a hit's attack up or down, and its sustain, on their own. Its level is followed four ways:
-/// quickly and slowly up (a hit's attack is where the quick one is above the slow), and quickly and
-/// slowly down (its sustain is where the slow one is above the quick). Each difference, in dB and
-/// scaled by its amount, is gain; with both at 0 it passes its input as it is.
-#[derive(Default)]
+/// Brings a hit's attack up or down, and its sustain, on their own. Its level is the highest the input
+/// reached over the last `HOLD`: steady for a steady tone, whose every cycle the followers would
+/// otherwise ride up and down (turning its level and bending its waveform), and up at once when a hit
+/// comes. That is followed four ways: quickly and slowly up (a hit's attack is where the quick one is
+/// above the slow), and quickly and slowly down (its sustain is where the slow one is above the
+/// quick). Each difference, in dB and scaled by its amount, is gain; a steady tone, or both at 0,
+/// passes as it is.
 pub struct TransientShaper {
     /// Up quickly, up slowly, down quickly, down slowly.
     env: [f64; 4],
+    /// The levels over the last `HOLD`, highest first: (sample, level), each later and lower.
+    recent: std::collections::VecDeque<(u64, f64)>,
+    sample: u64,
     last: Option<super::Probe>,
 }
 
+/// How long the level is held: half a cycle of 20 Hz, where a rectified tone peaks again.
+const HOLD: f64 = 0.025;
+
 impl TransientShaper {
+    pub fn new(sample_rate: f64) -> Self {
+        let room = (HOLD * sample_rate.max(192000.0)).ceil() as usize + 1;
+        Self { env: [0.0; 4], recent: std::collections::VecDeque::with_capacity(room), sample: 0, last: None }
+    }
+
+    /// The highest `level` over the last `window` samples, this one's included.
+    fn held(&mut self, level: f64, window: u64) -> f64 {
+        while self.recent.back().is_some_and(|b| b.1 <= level) {
+            self.recent.pop_back();
+        }
+        self.recent.push_back((self.sample, level));
+        while self.recent.front().is_some_and(|f| f.0 + window <= self.sample) {
+            self.recent.pop_front();
+        }
+        self.sample += 1;
+        self.recent.front().map_or(level, |f| f.1)
+    }
+
     /// How the followers move each sample at `sample_rate`: (up, down) for each.
     fn rates(sample_rate: f64) -> [(f64, f64); 4] {
         let coef = |ms: f64| (-1.0 / (ms / 1000.0 * sample_rate).max(1.0)).exp();
@@ -1048,10 +1074,12 @@ impl Effect for TransientShaper {
         let (attack, sustain) = (param(params, t::ATTACK, 0.0) / 100.0, param(params, t::SUSTAIN, 0.0) / 100.0);
         let output = db_to_gain(param(params, t::OUTPUT, 0.0));
         let rates = Self::rates(ctx.sample_rate as f64);
+        let window = (HOLD * ctx.sample_rate as f64).round() as u64;
         let input = peak(buf, ctx.len);
         let mut least = f64::MAX;
         for i in 0..ctx.len {
-            self.follow(buf.l[i].abs().max(buf.r[i].abs()) as f64, &rates);
+            let level = self.held(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
+            self.follow(level, &rates);
             let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
             least = least.min(gain);
             buf.l[i] = (buf.l[i] as f64 * gain * output) as f32;
@@ -1066,7 +1094,7 @@ impl Effect for TransientShaper {
 pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f32>, Vec<f32>) {
     let rate = 48000.0;
     let total = (seconds * rate) as usize;
-    let mut shaper = TransientShaper::default();
+    let mut shaper = TransientShaper::new(rate as f64);
     let (mut before, mut after) = (vec![0f32; points], vec![0f32; points]);
     let mut n = 0;
     while n < total {
@@ -1779,7 +1807,28 @@ mod transient_tests {
         let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 };
         let mut block = Block::default();
         block.l[0] = 0.5;
-        TransientShaper::default().process(&ctx, &[0.0, 0.0, -6.0], &mut block);
+        TransientShaper::new(48000.0).process(&ctx, &[0.0, 0.0, -6.0], &mut block);
         assert!((block.l[0] - 0.5 * db_to_gain(-6.0) as f32).abs() < 1e-6, "and its output level");
+    }
+
+    #[test]
+    fn a_steady_tone_passes_a_transient_shaper_as_it_came() {
+        // Its followers rode each cycle of a low tone: 40 Hz came out 2.4 dB up, its waveform bent
+        // (distortion 34 dB under it).
+        for hz in [40.0, 60.0, 1000.0] {
+            let tone: Vec<f32> = (0..48000).map(|i| (0.5 * (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin()) as f32).collect();
+            let mut shaper = TransientShaper::new(48000.0);
+            let mut out = Vec::new();
+            for (k, chunk) in tone.chunks(SLICE).enumerate() {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: (k * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4 };
+                let mut block = Block::default();
+                block.l[..chunk.len()].copy_from_slice(chunk);
+                block.r[..chunk.len()].copy_from_slice(chunk);
+                shaper.process(&ctx, &[100.0, 100.0, 0.0], &mut block);
+                out.extend_from_slice(&block.l[..chunk.len()]);
+            }
+            let apart = out[24000..].iter().zip(&tone[24000..]).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(apart < 1e-4, "{hz} Hz comes out as it went in: {apart}");
+        }
     }
 }

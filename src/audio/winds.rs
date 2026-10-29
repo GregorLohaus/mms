@@ -1,0 +1,435 @@
+//! The Wind Synth: a bore as a digital waveguide, blown through a reed, across a jet or between the
+//! lips (the STK's clarinet, flute and brass, after J. O. Smith and P. Cook). The pressure in the
+//! bore runs to its open end and back, losing some of its highs there; at the mouthpiece the breath
+//! meets it through something that opens and closes by the difference between them, and that keeps
+//! the bore sounding at its note. Its filters are set in Hz and its delays less what they turn the
+//! phase by at the note, so it plays in tune and alike at any rate.
+
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, db_to_gain, midi_hz, param, white};
+use super::strings::Line;
+use crate::audio_data::AudioBuffer;
+use crate::model::winds as w;
+
+const VOICES: usize = 8;
+const SPARE: usize = 2;
+const LOWEST: f64 = 20.0;
+const SHORTEST: f64 = 2.5;
+const STEAL_FADE: f64 = 0.005;
+const SILENT: f64 = 1e-5;
+/// How much of each instrument reaches the output, and how much its open end reflects.
+const REED_OUT: f64 = 0.35;
+const FLUTE_OUT: f64 = 0.14;
+const BRASS_OUT: f64 = 2.0;
+/// The lips' resonance: its Q, and how far a steady push opens them, the same at every note and
+/// rate. (The STK's lips are 42 Hz wide at any note with a fixed input gain: two octaves under C4 a
+/// steady push opened them sixteen times as far, holding them wide open, and they never spoke.)
+const LIP_Q: f64 = 12.5;
+const LIP_OPEN: f64 = 3.0;
+
+struct Voice {
+    active: bool,
+    age: u64,
+    note: u8,
+    velocity: f64,
+    end: f64,
+    channel: u8,
+    bend: f64,
+    released: bool,
+    stolen: bool,
+    fade: f64,
+    /// The bore, and the flute's jet across its mouth.
+    bore: Line,
+    jet: Line,
+    /// The open end's loss filter, the lips' resonance, and what holds back an offset.
+    end_filter: Biquad,
+    lips: Biquad,
+    dc: f64,
+    /// How much longer than worked out its bore is, so it plays at its note: learned from its own
+    /// period, a player lipping it into tune (a flute's jet and brass lips pull it off by tens of
+    /// cents, more the further from the middle). The fundamental it listens to, the last sample of
+    /// it, and when it last rose through zero, in samples.
+    tuning: f64,
+    listen: [Biquad; 3],
+    heard: f64,
+    rose: f64,
+    /// The period before, so one is only believed when the next agrees with it.
+    measured: f64,
+    /// The breath from 0 to 1, how long it has been blown, and its noise.
+    breath: f64,
+    t: f64,
+    noise: u32,
+    level: f64,
+}
+
+impl Voice {
+    fn new(len: usize) -> Self {
+        Self { active: false, age: 0, note: 0, velocity: 0.0, end: 0.0, channel: 0, bend: 0.0, released: false, stolen: false, fade: 1.0, bore: Line::new(len), jet: Line::new(len), end_filter: Biquad::default(), lips: Biquad::default(), dc: 0.0, tuning: 1.0, listen: [Biquad::default(); 3], heard: 0.0, rose: f64::NAN, measured: 0.0, breath: 0.0, t: 0.0, noise: 1, level: 0.0 }
+    }
+}
+
+pub struct WindSynth {
+    rate: f64,
+    voices: Vec<Voice>,
+    counter: u64,
+    channels: [[f64; 2]; 16],
+    /// Holds back the offset a bore's pressure has.
+    dc: f64,
+    glides: Glides,
+}
+
+impl WindSynth {
+    pub fn new(sample_rate: f32) -> Self {
+        let rate = sample_rate as f64;
+        let len = ((2.0 * rate / LOWEST) as usize + 8).next_power_of_two();
+        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 2]; 16], dc: 0.0, glides: Glides::new() }
+    }
+
+    fn start(&mut self, slot: usize, note: NoteOn) {
+        let v = &mut self.voices[slot];
+        v.bore.clear();
+        v.jet.clear();
+        (v.active, v.age, v.note, v.velocity, v.end, v.channel) = (true, self.counter, note.pitch, note.velocity as f64, note.end, note.channel);
+        v.bend = if note.channel > 0 { self.channels[note.channel as usize & 15][0] } else { 0.0 };
+        (v.released, v.stolen, v.fade, v.end_filter, v.lips, v.dc, v.breath, v.t, v.level) = (false, false, 1.0, Biquad::default(), Biquad::default(), 0.0, 0.0, 0.0, 1.0);
+        (v.tuning, v.listen, v.heard, v.rose, v.measured) = (1.0, [Biquad::default(); 3], 0.0, f64::NAN, 0.0);
+        v.noise = super::dsp::note_seed(&note);
+    }
+}
+
+/// How many samples a one-pole highpass (`x` less a one-pole lowpass of it, `cut` per sample) holds
+/// back a frequency `w` radians a sample: less than none, as it leads.
+fn highpass_delay(cut: f64, w: f64) -> f64 {
+    use rustfft::num_complex::Complex64;
+    let z = Complex64::from_polar(1.0, -w);
+    let h = (1.0 - cut) * (1.0 - z) / (1.0 - (1.0 - cut) * z);
+    -h.arg() / w
+}
+
+/// The reed: how far open it is, by the difference in pressure across it (STK's reed table).
+fn reed(difference: f64, slope: f64) -> f64 {
+    (0.7 + slope * difference).clamp(-1.0, 1.0)
+}
+
+/// The jet: how much of it goes into the bore, by where it is pushed (STK's jet table).
+fn jet(x: f64) -> f64 {
+    (x * (x * x - 1.0)).clamp(-1.0, 1.0)
+}
+
+impl Instrument for WindSynth {
+    fn note_on(&mut self, note: NoteOn, _params: &[f32]) {
+        if note.is_off() {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.note == note.pitch && v.end.is_infinite()) {
+                v.released = true;
+            }
+            return;
+        }
+        self.counter += 1;
+        if self.voices.iter().filter(|v| v.active && !v.stolen).count() >= VOICES
+            && let Some(v) = self.voices.iter_mut().filter(|v| v.active && !v.stolen).min_by_key(|v| v.age)
+        {
+            (v.stolen, v.fade) = (true, 1.0);
+        }
+        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| self.voices.iter().enumerate().filter(|(_, v)| v.stolen).min_by(|a, b| a.1.fade.total_cmp(&b.1.fade)).map_or(0, |(i, _)| i));
+        self.start(slot, note);
+    }
+
+    fn expression(&mut self, e: Expression) {
+        let slot = match e.kind {
+            ExpressionKind::Pitch => 0,
+            ExpressionKind::Pressure => 1,
+            _ => return,
+        };
+        self.channels[e.channel as usize & 15][slot] = e.value as f64;
+        if slot == 0 && e.channel > 0 {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
+                v.bend = e.value as f64;
+            }
+        }
+    }
+
+    fn release_all(&mut self) {
+        for v in &mut self.voices {
+            v.released = true;
+        }
+    }
+
+    fn release_timed(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
+            v.released = true;
+        }
+    }
+
+    fn kill_all(&mut self) {
+        for v in &mut self.voices {
+            v.active = false;
+        }
+    }
+
+    fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
+        let rate = self.rate;
+        let dt = 1.0 / rate;
+        let knobs = self.glides.begin(params, ctx.len);
+        let kind = param(params, w::INSTRUMENT, 0.0).round() as usize;
+        let blow = (param(params, w::BREATH, 70.0) / 100.0).clamp(0.0, 1.0);
+        let embouchure = (param(params, w::EMBOUCHURE, 50.0) / 100.0).clamp(0.0, 1.0);
+        let tone = (param(params, w::TONE, 50.0) / 100.0).clamp(0.0, 1.0);
+        let hiss = param(params, w::NOISE, 15.0) / 100.0;
+        let attack = param(params, w::ATTACK, 40.0).max(0.5) / 1000.0;
+        let release = param(params, w::RELEASE, 120.0).max(1.0) / 1000.0;
+        let vibrato = param(params, w::VIBRATO, 0.0) / 100.0;
+        let vibrato_rate = param(params, w::VIBRATO_RATE, 5.0);
+        let tune = param(params, w::TUNE, 0.0);
+        let sensitivity = param(params, w::VELOCITY, 70.0) / 100.0;
+        let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
+        // The open end keeps more of the highs the brighter the tone: from 1.5 to 10 kHz.
+        let end_cutoff = 1500.0 * (10000.0f64 / 1500.0).powf(tone);
+        let global = self.channels[0];
+        let mut mix = [0f64; super::dsp::SLICE];
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            let gain = (1.0 - sensitivity + sensitivity * v.velocity) * (0.75 + 0.5 * (self.channels[v.channel as usize & 15][1] + global[1]).clamp(0.0, 1.0));
+            let mut i = 0;
+            while i < ctx.len {
+                let n = (ctx.len - i).min(16);
+                if ctx.beat + i as f64 * bps >= v.end {
+                    v.released = true;
+                }
+                let freq = midi_hz(v.note as f64 + tune + v.bend + global[0]).clamp(LOWEST, rate * 0.2);
+                v.end_filter.lowpass_q(end_cutoff.min(rate * 0.45), std::f64::consts::FRAC_1_SQRT_2, rate);
+                let (_, turned) = v.end_filter.at(freq, rate);
+                // The bore's round trip, less what its open end's filter holds back: a reed's half
+                // the note's period (the bore closed at the reed, its odd harmonics), a flute's one
+                // and a half (overblown, as the STK has it), brass's two (the lips sound its second
+                // mode).
+                let trip = match kind {
+                    w::REED => rate / (2.0 * freq),
+                    w::FLUTE => 1.5 * rate / freq,
+                    _ => 2.0 * rate / freq,
+                };
+                // Brass has no end filter in its loop (the lips do its filtering); the flute and brass block an
+                // offset in the loop, which leads the phase at the bore's lowest note.
+                let lowest = rate / trip;
+                let blocked = match kind {
+                    w::FLUTE => highpass_delay(1.0 - (-TAU * 10.0 / rate).exp(), TAU * lowest / rate),
+                    w::BRASS => highpass_delay(1.0 - (-TAU * 70.0 / rate).exp(), TAU * lowest / rate),
+                    _ => 0.0,
+                };
+                let bore = ((trip - blocked - if kind == w::BRASS { 0.0 } else { turned }) * v.tuning).max(SHORTEST);
+                // Its fundamental alone, to time its period by: brass's next harmonics are louder
+                // than it, and its bore's mode an octave down is there too.
+                v.listen[0].highpass(freq * 0.6, rate);
+                v.listen[1].lowpass_q(freq * 1.15, std::f64::consts::FRAC_1_SQRT_2, rate);
+                v.listen[2].lowpass_q(freq * 1.15, std::f64::consts::FRAC_1_SQRT_2, rate);
+                let period = rate / freq;
+                let jet_delay = (bore * (0.08 + 0.48 * embouchure)).max(SHORTEST);
+                if kind == w::BRASS {
+                    // The lips' resonance at the note, a little sharp or flat by their tension, and
+                    // moved with the bore as it is tuned (they pull the note more than it does).
+                    let lip = freq * 2f64.powf((embouchure - 0.5) * 0.5) / v.tuning;
+                    let (radius, theta) = ((-PI * lip / (LIP_Q * rate)).exp(), TAU * lip / rate);
+                    v.lips.resonator(lip, radius, LIP_OPEN * (1.0 - 2.0 * radius * theta.cos() + radius * radius), rate);
+                }
+                // Let go, the bore itself dies away over the Release, whatever its ends keep: as
+                // much lost each trip through it (and through the jet) as that trip takes.
+                let damp = |trip: f64| if v.released { 10f64.powf(-3.0 * trip * dt / release) } else { 1.0 };
+                let (damp, jet_damp) = (damp(bore), damp(jet_delay));
+                for sample in &mut mix[i..i + n] {
+                    v.breath = if v.released { (v.breath - dt / release).max(0.0) } else { (v.breath + dt / attack).min(1.0) };
+                    let swell = 1.0 + vibrato * 0.1 * (TAU * vibrato_rate * v.t).sin() + hiss * 0.2 * white(&mut v.noise);
+                    let back = v.bore.read(bore);
+                    let y = match kind {
+                        w::REED => {
+                            // Blown from 0.5 (barely speaking) to 0.9.
+                            let breath = (0.5 + 0.4 * blow * gain) * v.breath * swell;
+                            let difference = -0.95 * v.end_filter.run(back, 0) - breath;
+                            v.bore.write((breath + difference * reed(difference, -0.44 + 0.26 * embouchure)) * damp);
+                            back * REED_OUT
+                        }
+                        w::FLUTE => {
+                            let breath = (0.9 + 0.4 * blow * gain) * v.breath * swell;
+                            let reflected = -v.end_filter.run(back, 0);
+                            v.dc += (reflected - v.dc) * (1.0 - (-TAU * 10.0 / rate).exp());
+                            let reflected = reflected - v.dc;
+                            v.jet.write((breath - 0.5 * reflected) * jet_damp);
+                            let pushed = jet(v.jet.read(jet_delay)) + 0.5 * reflected;
+                            v.bore.write(pushed * damp);
+                            back * FLUTE_OUT
+                        }
+                        _ => {
+                            // The bell keeps 0.85 of what reaches it, the lips doing the filtering.
+                            let mouth = 0.3 * (0.5 + 0.5 * blow * gain) * v.breath * swell;
+                            let returning = 0.85 * back;
+                            let opening = v.lips.run(mouth - returning, 0).powi(2).min(1.0);
+                            let into = opening * mouth + (1.0 - opening) * returning;
+                            // The mouth's steady pressure kept out of the bore, below 70 Hz (STK's).
+                            v.dc += (into - v.dc) * (1.0 - (-TAU * 70.0 / rate).exp());
+                            v.bore.write((into - v.dc) * damp);
+                            // What leaves the bell, as bright as the tone: outside the loop, so it
+                            // doesn't move the note.
+                            v.end_filter.run(back, 0) * BRASS_OUT
+                        }
+                    };
+                    let fade = if v.stolen {
+                        v.fade = (v.fade - dt / STEAL_FADE).max(0.0);
+                        v.fade
+                    } else {
+                        1.0
+                    };
+                    *sample += y * fade;
+                    v.level = y.abs().max(v.level * (1.0 - dt / 0.05));
+                    // Each time its fundamental rises through zero, the bore goes a tenth of the way
+                    // to the length that would have made that period its note's.
+                    let heard = v.listen.iter_mut().fold(y, |x, f| f.run(x, 0));
+                    let now = v.t * rate;
+                    if v.heard < 0.0 && heard >= 0.0 {
+                        let rose = now - 1.0 + v.heard / (v.heard - heard);
+                        let measured = rose - v.rose;
+                        if !v.released && v.level > 1e-3 && (0.75 * period..1.33 * period).contains(&measured) && (measured / v.measured - 1.0).abs() < 0.05 {
+                            v.tuning = (v.tuning * (period / measured).powf(0.1)).clamp(0.8, 1.25);
+                        }
+                        (v.rose, v.measured) = (rose, measured);
+                    }
+                    v.heard = heard;
+                    v.t += dt;
+                }
+                i += n;
+            }
+            if (v.released && v.breath <= 0.0 && v.level < SILENT) || (v.stolen && v.fade <= 0.0) {
+                v.active = false;
+            }
+        }
+        for (j, x) in mix.iter().take(ctx.len).enumerate() {
+            // The bore's mean pressure isn't heard: below 10 Hz goes.
+            self.dc += (x - self.dc) * (1.0 - (-TAU * 10.0 / rate).exp());
+            let y = (x - self.dc) * db_to_gain(knobs.at(w::VOLUME, j, 0.0));
+            out.l[j] += y as f32;
+            out.r[j] += y as f32;
+        }
+    }
+}
+
+/// One note at C3 blown for a second and let go, `seconds` long at `rate`, both sides: for the
+/// editor to draw.
+pub fn preview(params: &[f32], seconds: f32, rate: f32) -> (Vec<f32>, Vec<f32>) {
+    let mut synth = WindSynth::new(rate);
+    synth.note_on(NoteOn::held(60, 1.0), params);
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    let slice = super::dsp::SLICE;
+    for frame in 0..(seconds * rate / slice as f32).ceil() as u64 {
+        if frame as f32 * slice as f32 / rate >= 1.0 {
+            synth.note_on(NoteOn::off(60), params);
+        }
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: slice, tempo: 120.0, playing: true, frame: frame * slice as u64, scale: 0, swing: Default::default(), oversample: 4 };
+        let mut block = Block::default();
+        synth.render(&ctx, params, &[], &mut block);
+        l.extend_from_slice(&block.l);
+        r.extend_from_slice(&block.r);
+    }
+    (l, r)
+}
+
+/// How long the editor draws a note for: blown a second, then let go.
+pub fn length(params: &[f32]) -> f32 {
+    1.0 + (param(params, w::RELEASE, 120.0) / 1000.0) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex;
+
+    fn values(edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = crate::model::Device::create("Wind Synth", crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            d.params[*i].value = d.params[*i].normalize(*v);
+        }
+        d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    fn play(params: &[f32], note: u8, rate: f32, seconds: f32, release: f32) -> Vec<f32> {
+        let mut synth = WindSynth::new(rate);
+        synth.note_on(NoteOn::held(note, 1.0), params);
+        let mut out = Vec::new();
+        let slice = super::super::dsp::SLICE;
+        for frame in 0..(seconds * rate / slice as f32) as u64 {
+            if frame as f32 * slice as f32 / rate >= release {
+                synth.note_on(NoteOn::off(note), params);
+            }
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: slice, tempo: 120.0, playing: true, frame: frame * slice as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let mut block = Block::default();
+            synth.render(&ctx, params, &[], &mut block);
+            out.extend_from_slice(&block.l);
+        }
+        out
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    /// The strongest frequency in `x` between half and twice `near`, refined between bins.
+    fn frequency(x: &[f32], near: f64, rate: f64) -> f64 {
+        let n = x.len().next_power_of_two() / 2;
+        let mut s: Vec<Complex<f64>> = x[..n].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()), 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut s);
+        let bin = rate / n as f64;
+        let k = ((near * 0.7 / bin) as usize..(near * 1.4 / bin) as usize).max_by(|a, b| s[*a].norm().total_cmp(&s[*b].norm())).unwrap();
+        let (l, c, r) = (s[k - 1].norm().ln(), s[k].norm().ln(), s[k + 1].norm().ln());
+        (k as f64 + 0.5 * (l - r) / (l - 2.0 * c + r)) * bin
+    }
+
+    #[test]
+    fn each_instrument_speaks_in_tune_holds_and_stops() {
+        for (kind, name) in w::INSTRUMENTS.iter().enumerate() {
+            let params = values(&[(w::INSTRUMENT, kind as f32), (w::NOISE, 0.0)]);
+            for rate in [48000.0f32, 96000.0] {
+                for note in [48u8, 60, 72] {
+                    let x = play(&params, note, rate, 2.0, 1.2);
+                    let at = |a: f32, b: f32| rms(&x[(a * rate) as usize..(b * rate) as usize]);
+                    assert!(at(0.6, 0.8) > 0.02, "{name} {note} at {rate} speaks: {}", at(0.6, 0.8));
+                    assert!((at(0.9, 1.1) / at(0.6, 0.8) - 1.0).abs() < 0.25, "{name} {note} holds: {} then {}", at(0.6, 0.8), at(0.9, 1.1));
+                    assert!(at(1.7, 2.0) < 1e-3 * at(0.6, 0.8), "{name} {note} stops once let go: {}", at(1.7, 2.0));
+                    let want = midi_hz(note as f64);
+                    let got = frequency(&x[(0.4 * rate) as usize..(1.15 * rate) as usize], want, rate as f64);
+                    let cents = 1200.0 * (got / want).log2();
+                    assert!(cents.abs() < 10.0, "{name} {note} at {rate}: {cents:.1} cents off ({got:.2} Hz)");
+                    assert!(x.iter().all(|v| v.is_finite() && v.abs() < 1.0), "{name} {note} stays under full scale");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_presets_speak_and_stay_under_full_scale() {
+        let presets = crate::presets::built_in("Wind Synth");
+        assert!(presets.len() >= 8, "{}", presets.len());
+        for preset in presets {
+            let mut device = crate::model::Device::create("Wind Synth", crate::model::Uid(1)).unwrap();
+            preset.apply(&mut device);
+            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            for note in [48u8, 60, 72] {
+                let x = play(&params, note, 48000.0, 1.5, 1.0);
+                let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                let level = rms(&x[24000..48000]);
+                assert!(peak < 1.0 && level > 0.02, "{} at {note}: peak {peak}, {level}", preset.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reed_sounds_its_odd_harmonics() {
+        let rate = 48000.0;
+        let x = play(&values(&[(w::NOISE, 0.0)]), 48, rate, 1.5, 9.0);
+        let n = 32768;
+        let mut s: Vec<Complex<f64>> = x[x.len() - n..].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()), 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut s);
+        let level = |h: f64| {
+            let k = (h * midi_hz(48.0) * n as f64 / rate as f64).round() as usize;
+            s[k - 3..=k + 3].iter().map(|c| c.norm()).fold(0.0, f64::max)
+        };
+        assert!(level(2.0) < 0.2 * level(1.0) && level(3.0) > level(2.0), "the second {} against the first {} and third {}", level(2.0), level(1.0), level(3.0));
+    }
+}

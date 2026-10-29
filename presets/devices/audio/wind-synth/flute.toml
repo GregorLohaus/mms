@@ -1,0 +1,17 @@
+name = "Flute"
+device = "Wind Synth"
+
+# Air across an edge into an open bore: breathy, with a gentle vibrato.
+[params]
+Instrument = "Flute"
+Breath = 65.0
+Embouchure = 50.0
+Tone = 55.0
+Noise = 25.0
+Attack = 60.0
+Release = 120.0
+Vibrato = 25.0
+"Vibrato Rate" = 5.0
+Tune = 0.0
+Velocity = 70.0
+Volume = 0.0

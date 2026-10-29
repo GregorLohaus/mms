@@ -1,0 +1,17 @@
+name = "Pan Flute"
+device = "Wind Synth"
+
+# A cane pipe blown across: more air than note, no vibrato.
+[params]
+Instrument = "Flute"
+Breath = 60.0
+Embouchure = 40.0
+Tone = 40.0
+Noise = 45.0
+Attack = 30.0
+Release = 150.0
+Vibrato = 0.0
+"Vibrato Rate" = 5.0
+Tune = 0.0
+Velocity = 70.0
+Volume = 0.0

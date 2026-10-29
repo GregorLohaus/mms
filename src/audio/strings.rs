@@ -51,30 +51,30 @@ const VIOLIN: [(f64, f64, f64); 5] = [(275.0, 10.0, 0.7), (460.0, 12.0, 1.0), (5
 const CELLO: [(f64, f64, f64); 5] = [(100.0, 8.0, 0.8), (175.0, 10.0, 1.0), (220.0, 10.0, 0.9), (500.0, 5.0, 0.4), (1500.0, 1.5, 0.5)];
 
 /// A delay line: what went in some samples ago, read between samples.
-struct Line {
+pub(super) struct Line {
     buf: Vec<f64>,
     at: usize,
 }
 
 impl Line {
-    fn new(len: usize) -> Self {
+    pub(super) fn new(len: usize) -> Self {
         Self { buf: vec![0.0; len], at: 0 }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.buf.fill(0.0);
     }
 
     /// What went in `delay` samples before what goes in next (at least 2 for the four samples a
     /// cubic reads around it).
-    fn read(&self, delay: f64) -> f64 {
+    pub(super) fn read(&self, delay: f64) -> f64 {
         let len = self.buf.len();
         let whole = delay.floor() as usize;
         let back = |k: usize| self.buf[(self.at + 2 * len - k) % len];
         hermite(back(whole - 1), back(whole), back(whole + 1), back(whole + 2), delay - delay.floor())
     }
 
-    fn write(&mut self, x: f64) {
+    pub(super) fn write(&mut self, x: f64) {
         self.buf[self.at] = x;
         self.at = (self.at + 1) % self.buf.len();
     }

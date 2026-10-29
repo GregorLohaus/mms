@@ -638,6 +638,28 @@ pub mod strings {
     pub const BODIES: [&str; 4] = ["None", "Guitar", "Violin", "Cello"];
 }
 
+/// The Wind Synth: a bore blown through a reed, across a jet, or between the lips.
+pub mod winds {
+    pub const INSTRUMENT: usize = 0;
+    /// How hard it is blown, and how: the reed's stiffness, the jet's length, the lips' tension.
+    pub const BREATH: usize = 1;
+    pub const EMBOUCHURE: usize = 2;
+    /// How much of the highs the bore's open end keeps, and how much air hisses through.
+    pub const TONE: usize = 3;
+    pub const NOISE: usize = 4;
+    pub const ATTACK: usize = 5;
+    pub const RELEASE: usize = 6;
+    pub const VIBRATO: usize = 7;
+    pub const VIBRATO_RATE: usize = 8;
+    pub const TUNE: usize = 9;
+    pub const VELOCITY: usize = 10;
+    pub const VOLUME: usize = 11;
+    pub const INSTRUMENTS: [&str; 3] = ["Reed", "Flute", "Brass"];
+    pub const REED: usize = 0;
+    pub const FLUTE: usize = 1;
+    pub const BRASS: usize = 2;
+}
+
 /// The EQ: `BANDS` band slots, each switched on or off, then the output level. Adding a band in
 /// the editor switches on a free slot.
 pub mod eq {
@@ -1003,7 +1025,7 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
@@ -1017,6 +1039,7 @@ impl Device {
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
             "String Synth" => (DeviceKind::Instrument, string_params()),
+            "Wind Synth" => (DeviceKind::Instrument, wind_params()),
             "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
@@ -1275,6 +1298,24 @@ fn string_params() -> Vec<Param> {
         Param::with_curve("Release", 10.0, 3000.0, 200.0, "ms", Curve::Square),
         Param::choice("Body", &strings::BODIES, 1),
         Param::new("Body Amount", 0.0, 100.0, 60.0, "%"),
+        Param::new("Tune", -24.0, 24.0, 0.0, "st"),
+        Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+        Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
+    ]
+}
+
+/// A clarinet, to start.
+fn wind_params() -> Vec<Param> {
+    vec![
+        Param::choice("Instrument", &winds::INSTRUMENTS, winds::REED),
+        Param::new("Breath", 0.0, 100.0, 70.0, "%"),
+        Param::new("Embouchure", 0.0, 100.0, 50.0, "%"),
+        Param::new("Tone", 0.0, 100.0, 50.0, "%"),
+        Param::new("Noise", 0.0, 100.0, 15.0, "%"),
+        Param::with_curve("Attack", 1.0, 1000.0, 40.0, "ms", Curve::Square),
+        Param::with_curve("Release", 10.0, 2000.0, 120.0, "ms", Curve::Square),
+        Param::new("Vibrato", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Vibrato Rate", 1.0, 10.0, 5.0, "Hz", Curve::Log),
         Param::new("Tune", -24.0, 24.0, 0.0, "st"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Volume", -24.0, 6.0, 0.0, "dB"),

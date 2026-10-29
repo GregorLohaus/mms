@@ -284,6 +284,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
         "String Synth" => Processor::Instrument(Box::new(super::strings::StringSynth::new(sample_rate))),
+        "Wind Synth" => Processor::Instrument(Box::new(super::winds::WindSynth::new(sample_rate))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
@@ -761,6 +762,12 @@ impl Biquad {
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
         self.set((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    /// Two poles `radius` from the centre either side of `freq`, and `gain` in: a resonance.
+    pub(super) fn resonator(&mut self, freq: f64, radius: f64, gain: f64, sr: f64) {
+        let theta = TAU * freq / sr;
+        self.set(gain, 0.0, 0.0, 1.0, -2.0 * radius * theta.cos(), radius * radius);
     }
 
     /// Passes `freq` as it is and less either side, the more so the higher `q`.

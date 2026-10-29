@@ -14,6 +14,7 @@ pub mod scope;
 mod snapshot;
 mod split;
 pub mod strings;
+pub mod winds;
 pub mod synth;
 mod time;
 pub use snapshot::Snapshot;

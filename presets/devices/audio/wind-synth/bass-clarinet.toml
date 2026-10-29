@@ -1,0 +1,17 @@
+name = "Bass Clarinet"
+device = "Wind Synth"
+
+# The clarinet an octave down, its reed softer and its tone darker.
+[params]
+Instrument = "Reed"
+Breath = 75.0
+Embouchure = 40.0
+Tone = 35.0
+Noise = 15.0
+Attack = 60.0
+Release = 140.0
+Vibrato = 0.0
+"Vibrato Rate" = 5.0
+Tune = -12.0
+Velocity = 70.0
+Volume = 0.0

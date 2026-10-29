@@ -1,0 +1,17 @@
+name = "Cello"
+device = "String Synth"
+
+# A bowed string an octave lower, through a cello's body: slower to speak, warmer.
+[params]
+Exciter = "Bow"
+Position = 14.0
+Pressure = 60.0
+"Bow Attack" = 180.0
+Decay = 1.5
+Damping = 45.0
+Release = 250.0
+Body = "Cello"
+"Body Amount" = 75.0
+Tune = -12.0
+Velocity = 60.0
+Volume = 2.0

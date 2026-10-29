@@ -1,0 +1,18 @@
+name = "Violin"
+device = "String Synth"
+
+# A bowed string through a violin's body, its bow coming up to speed over a tenth of a second and
+# lifting as the note ends.
+[params]
+Exciter = "Bow"
+Position = 12.0
+Pressure = 55.0
+"Bow Attack" = 100.0
+Decay = 1.0
+Damping = 35.0
+Release = 150.0
+Body = "Violin"
+"Body Amount" = 75.0
+Tune = 0.0
+Velocity = 60.0
+Volume = -4.0

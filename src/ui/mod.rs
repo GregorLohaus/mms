@@ -17,6 +17,7 @@ pub mod history_panel;
 pub mod inspector;
 pub mod layout;
 pub mod drum_editor;
+pub mod string_editor;
 pub mod drum_machine_editor;
 pub mod kick_editor;
 pub mod media;

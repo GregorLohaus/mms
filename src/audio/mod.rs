@@ -13,6 +13,7 @@ mod render;
 pub mod scope;
 mod snapshot;
 mod split;
+pub mod strings;
 pub mod synth;
 mod time;
 pub use snapshot::Snapshot;

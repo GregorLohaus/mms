@@ -283,6 +283,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
+        "String Synth" => Processor::Instrument(Box::new(super::strings::StringSynth::new(sample_rate))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
@@ -748,7 +749,7 @@ impl Biquad {
         self.highpass_q(freq, std::f64::consts::FRAC_1_SQRT_2, sr);
     }
 
-    fn lowpass_q(&mut self, freq: f64, q: f64, sr: f64) {
+    pub(super) fn lowpass_q(&mut self, freq: f64, q: f64, sr: f64) {
         let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
@@ -760,6 +761,11 @@ impl Biquad {
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
         self.set((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    }
+
+    /// Passes `freq` as it is and less either side, the more so the higher `q`.
+    pub(super) fn bandpass(&mut self, freq: f64, q: f64, sr: f64) {
+        self.analog([0.0, 1.0 / q, 0.0], [1.0, 1.0 / q, 1.0], freq, sr);
     }
 
     /// Passes every frequency, turning the phase as a Linkwitz-Riley crossover's two halves at
@@ -778,6 +784,15 @@ impl Biquad {
         let z = |[c2, c1, c0]: [f64; 3]| (c2 + c1 * k + c0 * k * k, 2.0 * (c0 * k * k - c2), c2 - c1 * k + c0 * k * k);
         let ((b0, b1, b2), (a0, a1, a2)) = (z(b), z(a));
         self.set(b0, b1, b2, a0, a1, a2);
+    }
+
+    /// How much it passes `freq`, and how many samples it holds it back by (its phase delay there).
+    pub(super) fn at(&self, freq: f64, sr: f64) -> (f64, f64) {
+        let w = TAU * freq / sr;
+        let num = rustfft::num_complex::Complex64::new(self.b0 + self.b1 * w.cos() + self.b2 * (2.0 * w).cos(), -(self.b1 * w.sin() + self.b2 * (2.0 * w).sin()));
+        let den = rustfft::num_complex::Complex64::new(1.0 + self.a1 * w.cos() + self.a2 * (2.0 * w).cos(), -(self.a1 * w.sin() + self.a2 * (2.0 * w).sin()));
+        let h = num / den;
+        (h.norm(), -h.arg() / w)
     }
 
     /// Gain in dB at a frequency.

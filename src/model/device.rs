@@ -611,6 +611,33 @@ pub mod drum {
     pub const ROOT: u8 = 60;
 }
 
+/// The String Synth: a string, plucked, struck or bowed at a place along it, through a body.
+pub mod strings {
+    pub const EXCITER: usize = 0;
+    /// Where along the string it is played, from the bridge.
+    pub const POSITION: usize = 1;
+    /// How sharp a pluck or a strike is.
+    pub const HARDNESS: usize = 2;
+    /// How hard the bow presses, and how quickly it comes up to speed.
+    pub const PRESSURE: usize = 3;
+    pub const BOW_ATTACK: usize = 4;
+    /// How long the lowest harmonic rings, and how much sooner the higher ones die.
+    pub const DECAY: usize = 5;
+    pub const DAMPING: usize = 6;
+    /// How quickly a let-go note is damped (a bowed one's bow lifts as quickly).
+    pub const RELEASE: usize = 7;
+    pub const BODY: usize = 8;
+    pub const BODY_AMOUNT: usize = 9;
+    pub const TUNE: usize = 10;
+    pub const VELOCITY: usize = 11;
+    pub const VOLUME: usize = 12;
+    pub const EXCITERS: [&str; 3] = ["Pluck", "Strike", "Bow"];
+    pub const PLUCK: usize = 0;
+    pub const STRIKE: usize = 1;
+    pub const BOW: usize = 2;
+    pub const BODIES: [&str; 4] = ["None", "Guitar", "Violin", "Cello"];
+}
+
 /// The EQ: `BANDS` band slots, each switched on or off, then the output level. Adding a band in
 /// the editor switches on a free slot.
 pub mod eq {
@@ -976,7 +1003,7 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
@@ -989,6 +1016,7 @@ impl Device {
             "Kick Synth" => (DeviceKind::Instrument, kick_params()),
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
+            "String Synth" => (DeviceKind::Instrument, string_params()),
             "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
@@ -1231,6 +1259,25 @@ fn drum_params() -> Vec<Param> {
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
         Param::new("Width", 0.0, 100.0, 30.0, "%"),
+    ]
+}
+
+/// A plucked string through a guitar's body, to start.
+fn string_params() -> Vec<Param> {
+    vec![
+        Param::choice("Exciter", &strings::EXCITERS, strings::PLUCK),
+        Param::new("Position", 2.0, 50.0, 13.0, "%"),
+        Param::new("Hardness", 0.0, 100.0, 60.0, "%"),
+        Param::new("Pressure", 0.0, 100.0, 50.0, "%"),
+        Param::with_curve("Bow Attack", 5.0, 1000.0, 120.0, "ms", Curve::Square),
+        Param::with_curve("Decay", 0.1, 30.0, 4.0, "s", Curve::Square),
+        Param::new("Damping", 0.0, 100.0, 40.0, "%"),
+        Param::with_curve("Release", 10.0, 3000.0, 200.0, "ms", Curve::Square),
+        Param::choice("Body", &strings::BODIES, 1),
+        Param::new("Body Amount", 0.0, 100.0, 60.0, "%"),
+        Param::new("Tune", -24.0, 24.0, 0.0, "st"),
+        Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+        Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
     ]
 }
 

@@ -548,25 +548,31 @@ impl Instrument for DrumSynth {
     }
 }
 
-/// One hit of the drum at its own pitch, for the editor to draw.
-pub fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
+/// One hit of the drum at its own pitch, both sides, for the editor to draw.
+pub fn hit(params: &[f32], seconds: f32, rate: f32) -> (Vec<f32>, Vec<f32>) {
     let mut synth = DrumSynth::new();
     synth.note_on(NoteOn::held(drum::ROOT, 1.0), params);
-    let mut out = Vec::new();
+    let (mut l, mut r) = (Vec::new(), Vec::new());
     let blocks = (seconds * rate / super::dsp::SLICE as f32).ceil() as u64;
     for frame in 0..blocks {
         let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
         let mut block = Block::default();
         synth.render(&ctx, params, &[], &mut block);
-        out.extend_from_slice(&block.l);
+        l.extend_from_slice(&block.l);
+        r.extend_from_slice(&block.r);
     }
-    out
+    (l, r)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::f32::consts::TAU;
+
+    /// One hit's left side.
+    fn preview(params: &[f32], seconds: f32, rate: f32) -> Vec<f32> {
+        super::hit(params, seconds, rate).0
+    }
 
     const RATE: f32 = 48000.0;
 

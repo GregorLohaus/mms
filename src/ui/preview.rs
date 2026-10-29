@@ -462,6 +462,67 @@ fn loudness(energy: f32) -> f32 {
     ((10.0 * energy.log10() + 48.0) / 48.0).clamp(0.0, 1.0)
 }
 
+/// How waveforms are coloured, by the setting: `color` (the track's) or by their spectrum or loudness.
+fn wave_tint(color: Color32) -> super::waveform::Tint {
+    match theme::wave_colors() {
+        theme::WaveColors::Track => super::waveform::Tint::Flat(color),
+        theme::WaveColors::Spectrum => super::waveform::Tint::Spectrum,
+        theme::WaveColors::Loudness => super::waveform::Tint::Loudness,
+    }
+}
+
+/// The weights a column of `tint` carries, from the energy of its bass, mids and highs.
+fn tint_weights(tint: super::waveform::Tint, [low, mid, high]: [f32; 3]) -> (f32, f32) {
+    match tint {
+        super::waveform::Tint::Spectrum => spectrum_weights(low, mid, high),
+        super::waveform::Tint::Loudness => (loudness(low + mid + high), 0.0),
+        super::waveform::Tint::Flat(_) => (0.0, 0.0),
+    }
+}
+
+/// Draws `buffer` across `rect` by the GPU at any zoom, `pos_at` giving the sample each x plays (NaN
+/// where nothing does): a pixel holding less than a sample spans what the line through the samples
+/// crosses there, so a wave whose time is stretched unevenly (closer in at its start) stays one band
+/// in waveforms' colours.
+pub fn paint_columns(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
+    let visible = painter.clip_rect().intersect(rect);
+    if visible.width() <= 0.0 {
+        return;
+    }
+    let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
+    let px = 1.0 / painter.ctx().pixels_per_point();
+    let tint = wave_tint(color);
+    // Both sides between their samples, by straight lines.
+    let at = |p: f64| -> Option<[f32; 2]> {
+        let i = p.floor();
+        if i < 0.0 || i as usize + 1 >= buffer.len() {
+            return None;
+        }
+        let (i, f) = (i as usize, (p - i) as f32);
+        Some([buffer.left[i] + (buffer.left[i + 1] - buffer.left[i]) * f, buffer.right[i] + (buffer.right[i + 1] - buffer.right[i]) * f])
+    };
+    let gap = [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0];
+    let columns = (0..super::waveform::columns_for(painter, band))
+        .map(|k| {
+            let x = band.left() + k as f32 * px;
+            let (p, q) = (pos_at(x), pos_at(x + px));
+            if !p.is_finite() || !q.is_finite() {
+                return gap;
+            }
+            let (a, b) = (p.min(q), p.max(q));
+            let ends = [at(a), at(b)].into_iter().flatten().flatten();
+            let inside = if a.ceil() <= b.floor() { buffer.range(a.ceil(), b.floor() + 1.0) } else { None };
+            let (lo, hi) = ends.chain(inside.into_iter().flatten()).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            if lo > hi {
+                return gap;
+            }
+            let (wa, wb) = tint_weights(tint, buffer.bands(a, b).unwrap_or_default());
+            [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96, wa, wb]
+        })
+        .collect();
+    super::waveform::paint_tinted(painter, band, columns, tint);
+}
+
 /// Draws `buffer` across `rect`, `pos_at` giving the sample each x plays (NaN where nothing does).
 pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
     paint_mix(painter, rect, buffer, &|x| {
@@ -490,11 +551,7 @@ pub fn paint_mix(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, at: 
         // At least a sample per pixel: min/max bands, drawn by the GPU, each stretch sounding there
         // added in at its gain.
         let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
-        let tint = match theme::wave_colors() {
-            theme::WaveColors::Track => super::waveform::Tint::Flat(color),
-            theme::WaveColors::Spectrum => super::waveform::Tint::Spectrum,
-            theme::WaveColors::Loudness => super::waveform::Tint::Loudness,
-        };
+        let tint = wave_tint(color);
         let gap = [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0];
         let columns = (0..super::waveform::columns_for(painter, band))
             .map(|k| {
@@ -515,12 +572,7 @@ pub fn paint_mix(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, at: 
                 if !any {
                     return gap;
                 }
-                let [low, mid, high] = bands;
-                let (wa, wb) = match tint {
-                    super::waveform::Tint::Spectrum => spectrum_weights(low, mid, high),
-                    super::waveform::Tint::Loudness => (loudness(low + mid + high), 0.0),
-                    super::waveform::Tint::Flat(_) => (0.0, 0.0),
-                };
+                let (wa, wb) = tint_weights(tint, bands);
                 [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96, wa, wb]
             })
             .collect();

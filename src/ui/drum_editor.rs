@@ -8,8 +8,9 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, 
 use super::synth_editor::{choice, knob};
 use super::theme;
 use super::widgets::{Form, block, block_in_row};
-use crate::audio::drum::{envelopes, length, model_strike, preview};
+use crate::audio::drum::{envelopes, hit, length, model_strike};
 use crate::audio::modal;
+use crate::audio_data::AudioBuffer;
 use crate::model::{Track, Uid, drum};
 use crate::session::Session;
 
@@ -40,7 +41,7 @@ fn values(track: &Track, device: Uid) -> Vec<f32> {
 }
 
 /// The hit rendered for display, kept until a parameter changes.
-fn cached_hit(ui: &Ui, device: Uid, params: &[f32], seconds: f32) -> Arc<Vec<f32>> {
+fn cached_hit(ui: &Ui, device: Uid, params: &[f32], seconds: f32) -> Arc<AudioBuffer> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     seconds.to_bits().hash(&mut h);
@@ -49,14 +50,15 @@ fn cached_hit(ui: &Ui, device: Uid, params: &[f32], seconds: f32) -> Arc<Vec<f32
     }
     let hash = h.finish();
     let id = egui::Id::new(("drum_hit", device));
-    if let Some((k, hit)) = ui.ctx().data(|d| d.get_temp::<(u64, Arc<Vec<f32>>)>(id))
+    if let Some((k, buffer)) = ui.ctx().data(|d| d.get_temp::<(u64, Arc<AudioBuffer>)>(id))
         && k == hash
     {
-        return hit;
+        return buffer;
     }
-    let hit = Arc::new(preview(params, seconds, RATE));
-    ui.ctx().data_mut(|d| d.insert_temp(id, (hash, hit.clone())));
-    hit
+    let (l, r) = hit(params, seconds, RATE);
+    let buffer = Arc::new(AudioBuffer::new(RATE as u32, l, r));
+    ui.ctx().data_mut(|d| d.insert_temp(id, (hash, buffer.clone())));
+    buffer
 }
 
 /// The hit as it sounds at its own pitch, and each part's envelope over it.
@@ -71,25 +73,17 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid) {
     let x = |t: f32| plot.left() + (t / span).sqrt().min(1.0) * plot.width();
     let t_at = |px: f32| ((px - plot.left()) / plot.width()).powi(2) * span;
     let mid = plot.center().y;
-    let hit = cached_hit(ui, device, &params, span);
-    let columns = plot.width() as usize;
-    let mut upper = Vec::with_capacity(columns);
-    for c in 0..columns {
-        let (a, b) = (t_at(plot.left() + c as f32), t_at(plot.left() + c as f32 + 1.0));
-        let (i, j) = ((a * RATE) as usize, ((b * RATE) as usize).max((a * RATE) as usize + 1));
-        let peak = hit.get(i..j.min(hit.len())).map_or(0.0, |s| s.iter().fold(0.0f32, |m, v| m.max(v.abs())));
-        upper.push(pos2(plot.left() + c as f32, mid - peak.min(1.0) * plot.height() * 0.5));
-    }
-    let wave = theme::text_dim().gamma_multiply(0.35);
-    for p in &upper {
-        painter.line_segment([*p, pos2(p.x, 2.0 * mid - p.y)], Stroke::new(1.0_f32, wave));
-    }
+    let buffer = cached_hit(ui, device, &params, span);
+    // Drawn by the GPU in waveforms' colours, as clips are, at whatever zoom square-root time puts
+    // each part of it.
+    let samples_at = |x: f32| if (plot.left()..=plot.right()).contains(&x) { (t_at(x) * RATE) as f64 } else { f64::NAN };
+    super::preview::paint_columns(&painter, plot, &buffer, &samples_at, track.color);
     painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_beat()));
     for (k, color) in [tone_color(), noise_color(), metal_color(), model_color()].into_iter().enumerate() {
         if envelopes(&params, 0.001)[k] <= 0.0 {
             continue;
         }
-        let line: Vec<Pos2> = (0..=columns).step_by(2).map(|c| {
+        let line: Vec<Pos2> = (0..=plot.width() as usize).step_by(2).map(|c| {
             let px = plot.left() + c as f32;
             pos2(px, plot.bottom() - envelopes(&params, t_at(px))[k].min(1.0) * plot.height())
         }).collect();

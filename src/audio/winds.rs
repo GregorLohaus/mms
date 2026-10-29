@@ -24,12 +24,24 @@ const SILENT: f64 = 1e-5;
 /// How much of each instrument reaches the output, and how much its open end reflects.
 const REED_OUT: f64 = 0.35;
 const FLUTE_OUT: f64 = 0.14;
-const BRASS_OUT: f64 = 2.0;
+/// How far off the edge the flute's jet hits it (straight at it, as the STK's, it sounds only odd
+/// harmonics), how hard the softest and hardest notes blow it, and where what it sounds starts to
+/// fall away, in harmonics of the note.
+const JET_OFFSET: f64 = 0.1;
+const FLUTE_BREATH: (f64, f64) = (0.9, 1.3);
+const FLUTE_TOP: f64 = 3.0;
+const BRASS_OUT: f64 = 3.0;
 /// The lips' resonance: its Q, and how far a steady push opens them, the same at every note and
 /// rate. (The STK's lips are 42 Hz wide at any note with a fixed input gain: two octaves under C4 a
 /// steady push opened them sixteen times as far, holding them wide open, and they never spoke.)
 const LIP_Q: f64 = 12.5;
 const LIP_OPEN: f64 = 3.0;
+/// Brass played harder: its bell lifting the highs over 1.2 kHz from 6 dB down (barely blown) to
+/// 15 dB up (blown as hard as it goes), as the wave steepening in a loud bore brightens it; and
+/// louder, by its force to this power.
+const BRASSY_AT: f64 = 1200.0;
+const BRASSY: (f64, f64) = (-6.0, 15.0);
+const LOUDER: f64 = 1.2;
 
 struct Voice {
     active: bool,
@@ -48,6 +60,10 @@ struct Voice {
     /// The open end's loss filter, the lips' resonance, and what holds back an offset.
     end_filter: Biquad,
     lips: Biquad,
+    /// Brass's bell: what it radiates better the higher (a first-order highpass at twice the note),
+    /// and how much brighter it is blown harder.
+    radiate: Biquad,
+    brassy: Biquad,
     dc: f64,
     /// How much longer than worked out its bore is, so it plays at its note: learned from its own
     /// period, a player lipping it into tune (a flute's jet and brass lips pull it off by tens of
@@ -68,7 +84,7 @@ struct Voice {
 
 impl Voice {
     fn new(len: usize) -> Self {
-        Self { active: false, age: 0, note: 0, velocity: 0.0, end: 0.0, channel: 0, bend: 0.0, released: false, stolen: false, fade: 1.0, bore: Line::new(len), jet: Line::new(len), end_filter: Biquad::default(), lips: Biquad::default(), dc: 0.0, tuning: 1.0, listen: [Biquad::default(); 3], heard: 0.0, rose: f64::NAN, measured: 0.0, breath: 0.0, t: 0.0, noise: 1, level: 0.0 }
+        Self { active: false, age: 0, note: 0, velocity: 0.0, end: 0.0, channel: 0, bend: 0.0, released: false, stolen: false, fade: 1.0, bore: Line::new(len), jet: Line::new(len), end_filter: Biquad::default(), lips: Biquad::default(), radiate: Biquad::default(), brassy: Biquad::default(), dc: 0.0, tuning: 1.0, listen: [Biquad::default(); 3], heard: 0.0, rose: f64::NAN, measured: 0.0, breath: 0.0, t: 0.0, noise: 1, level: 0.0 }
     }
 }
 
@@ -99,6 +115,7 @@ impl WindSynth {
         (v.active, v.age, v.note, v.velocity, v.end, v.channel) = (true, self.counter, note.pitch, note.velocity as f64, note.end, note.channel);
         v.bend = if note.channel > 0 { self.channels[note.channel as usize & 15][0] } else { 0.0 };
         (v.released, v.stolen, v.fade, v.end_filter, v.lips, v.dc, v.breath, v.t, v.level) = (false, false, 1.0, Biquad::default(), Biquad::default(), 0.0, 0.0, 0.0, 1.0);
+        (v.radiate, v.brassy) = (Biquad::default(), Biquad::default());
         (v.tuning, v.listen, v.heard, v.rose, v.measured) = (1.0, [Biquad::default(); 3], 0.0, f64::NAN, 0.0);
         v.noise = super::dsp::note_seed(&note);
     }
@@ -118,9 +135,11 @@ fn reed(difference: f64, slope: f64) -> f64 {
     (0.7 + slope * difference).clamp(-1.0, 1.0)
 }
 
-/// The jet: how much of it goes into the bore, by where it is pushed (STK's jet table).
+/// The jet: how much of it goes into the bore, by where it is pushed (STK's jet table), leveling
+/// off smoothly where the STK's clips: clipped, it squared the tone off into a harsh buzz (its 3rd,
+/// 5th and 7th harmonics 10, 16 and 21 dB under the note, a square wave's).
 fn jet(x: f64) -> f64 {
-    (x * (x * x - 1.0)).clamp(-1.0, 1.0)
+    (x * (x * x - 1.0)).tanh()
 }
 
 impl Instrument for WindSynth {
@@ -243,12 +262,23 @@ impl Instrument for WindSynth {
                 v.listen[2].lowpass_q(freq * 1.15, std::f64::consts::FRAC_1_SQRT_2, rate);
                 let period = rate / freq;
                 let jet_delay = (bore * (0.08 + 0.48 * embouchure)).max(SHORTEST);
+                if kind == w::FLUTE {
+                    // What it sounds falls away past its third harmonic, as a flute's does.
+                    v.radiate.lowpass_q(freq * FLUTE_TOP, std::f64::consts::FRAC_1_SQRT_2, rate);
+                }
                 if kind == w::BRASS {
                     // The lips' resonance at the note, a little sharp or flat by their tension, and
                     // moved with the bore as it is tuned (they pull the note more than it does).
                     let lip = freq * 2f64.powf((embouchure - 0.5) * 0.5) / v.tuning;
                     let (radius, theta) = ((-PI * lip / (LIP_Q * rate)).exp(), TAU * lip / rate);
                     v.lips.resonator(lip, radius, LIP_OPEN * (1.0 - 2.0 * radius * theta.cos() + radius * radius), rate);
+                    // The bell: rising 6 dB an octave to twice the note, then flat; and a shelf
+                    // over 1.2 kHz as bright as it is blown hard.
+                    v.radiate.analog([0.0, 1.0, 0.0], [0.0, 1.0, 1.0], 2.0 * freq, rate);
+                    // As hard as it is blown, a full note with no pressure on it all of it.
+                    let force = (blow * gain / 0.75).clamp(0.0, 1.0);
+                    let shelf = 10f64.powf((BRASSY.0 + (BRASSY.1 - BRASSY.0) * force * force) / 20.0);
+                    v.brassy.analog([0.0, shelf, 1.0], [0.0, 1.0, 1.0], BRASSY_AT, rate);
                 }
                 // Let go, the bore itself dies away over the Release, whatever its ends keep: as
                 // much lost each trip through it (and through the jet) as that trip takes.
@@ -267,14 +297,15 @@ impl Instrument for WindSynth {
                             back * REED_OUT
                         }
                         w::FLUTE => {
-                            let breath = (0.9 + 0.4 * blow * gain) * v.breath * swell;
+                            let force = (blow * gain / 0.75).clamp(0.0, 1.0);
+                            let breath = (FLUTE_BREATH.0 + (FLUTE_BREATH.1 - FLUTE_BREATH.0) * force) * v.breath * swell;
                             let reflected = -v.end_filter.run(back, 0);
                             v.dc += (reflected - v.dc) * (1.0 - (-TAU * 10.0 / rate).exp());
                             let reflected = reflected - v.dc;
                             v.jet.write((breath - 0.5 * reflected) * jet_damp);
-                            let pushed = jet(v.jet.read(jet_delay)) + 0.5 * reflected;
+                            let pushed = jet(v.jet.read(jet_delay) - JET_OFFSET) + 0.5 * reflected;
                             v.bore.write(pushed * damp);
-                            back * FLUTE_OUT
+                            v.radiate.run(back, 0) * FLUTE_OUT * (0.35 + 0.65 * force)
                         }
                         _ => {
                             // The bell keeps 0.85 of what reaches it, the lips doing the filtering.
@@ -287,7 +318,9 @@ impl Instrument for WindSynth {
                             v.bore.write((into - v.dc) * damp);
                             // What leaves the bell, as bright as the tone: outside the loop, so it
                             // doesn't move the note.
-                            v.end_filter.run(back, 0) * BRASS_OUT
+                            let force = (blow * gain / 0.75).clamp(0.0, 1.0);
+                            let bell = v.brassy.run(v.radiate.run(v.end_filter.run(back, 0), 0), 0);
+                            bell * BRASS_OUT * force.powf(LOUDER)
                         }
                     };
                     let fade = if v.stolen {
@@ -300,12 +333,13 @@ impl Instrument for WindSynth {
                     v.level = y.abs().max(v.level * (1.0 - dt / 0.05));
                     // Each time its fundamental rises through zero, the bore goes a tenth of the way
                     // to the length that would have made that period its note's.
-                    let heard = v.listen.iter_mut().fold(y, |x, f| f.run(x, 0));
+                    // The bore itself, before any bell takes its fundamental down.
+                    let heard = v.listen.iter_mut().fold(back, |x, f| f.run(x, 0));
                     let now = v.t * rate;
                     if v.heard < 0.0 && heard >= 0.0 {
                         let rose = now - 1.0 + v.heard / (v.heard - heard);
                         let measured = rose - v.rose;
-                        if !v.released && v.level > 1e-3 && (0.75 * period..1.33 * period).contains(&measured) && (measured / v.measured - 1.0).abs() < 0.05 {
+                        if !v.released && back.abs().max(v.level) > 1e-3 && (0.75 * period..1.33 * period).contains(&measured) && (measured / v.measured - 1.0).abs() < 0.05 {
                             v.tuning = (v.tuning * (period / measured).powf(0.1)).clamp(0.8, 1.25);
                         }
                         (v.rose, v.measured) = (rose, measured);
@@ -464,6 +498,56 @@ mod tests {
         let hz = |x: &[f32], near: f64| frequency(&x[(0.4 * 48000.0) as usize..], near, 48000.0);
         assert!((hz(&middle, 220.0) - 220.0).abs() < 2.0, "in the middle it stays: {}", hz(&middle, 220.0));
         assert!((hz(&up, 440.0) - 440.0).abs() < 4.0, "at the top an octave up: {}", hz(&up, 440.0));
+    }
+
+    #[test]
+    fn brass_blown_harder_is_louder_and_brighter() {
+        use rustfft::FftPlanner;
+        use rustfft::num_complex::Complex;
+        let preset = crate::presets::built_in("Wind Synth").into_iter().find(|p| p.name == "Trumpet").unwrap();
+        let mut device = crate::model::Device::create("Wind Synth", crate::model::Uid(1)).unwrap();
+        preset.apply(&mut device);
+        let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let blown = |velocity: f32| {
+            let mut synth = WindSynth::new(48000.0);
+            synth.note_on(NoteOn::held(60, velocity), &params);
+            let mut out = Vec::new();
+            for frame in 0..(48000 / 64) as u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            let x = out[16384..32768].to_vec();
+            let n = x.len();
+            let mut s: Vec<Complex<f64>> = x.iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()), 0.0)).collect();
+            FftPlanner::new().plan_fft_forward(n).process(&mut s);
+            let (w, t) = s[1..n / 2].iter().enumerate().fold((0.0, 0.0), |(w, t), (k, c)| (w + c.norm_sqr() * (k + 1) as f64, t + c.norm_sqr()));
+            (rms(&x), w / t * 48000.0 / n as f64)
+        };
+        let ((soft, dull), (loud, bright)) = (blown(0.3), blown(1.0));
+        // It was 1.6 dB louder and 10% brighter.
+        assert!(20.0 * (loud / soft).log10() > 9.0, "{:.1} dB louder", 20.0 * (loud / soft).log10());
+        assert!(bright > 1.3 * dull, "{bright:.0} Hz against {dull:.0} Hz");
+    }
+
+    #[test]
+    fn a_flute_is_round_not_a_square_buzz() {
+        use rustfft::FftPlanner;
+        use rustfft::num_complex::Complex;
+        for note in [48u8, 60, 72] {
+            let x = play(&values(&[(w::INSTRUMENT, 1.0), (w::NOISE, 0.0)]), note, 48000.0, 1.0, 9.0);
+            let n = 16384;
+            let mut s: Vec<Complex<f64>> = x[16384..16384 + n].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()), 0.0)).collect();
+            FftPlanner::new().plan_fft_forward(n).process(&mut s);
+            let level = |h: f64| {
+                let k = (h * midi_hz(note as f64) * n as f64 / 48000.0).round() as usize;
+                20.0 * s[k - 2..=k + 2].iter().map(|c| c.norm()).fold(0.0, f64::max).log10()
+            };
+            // A jet clipped straight at the edge sounded a square wave's: 10, 16 and 21 dB under.
+            let (third, fifth) = (level(3.0) - level(1.0), level(5.0) - level(1.0));
+            assert!(third < -12.0 && fifth < -20.0, "{note}: the third {third:.1} dB, the fifth {fifth:.1} dB under the note");
+        }
     }
 
     #[test]

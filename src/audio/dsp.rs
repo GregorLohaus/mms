@@ -846,7 +846,7 @@ impl Biquad {
 
     /// An analog section, (b2 s² + b1 s + b0) / (a2 s² + a1 s + a0) with its frequencies as
     /// multiples of `freq`, made digital by the bilinear transform with `freq` where it belongs.
-    fn analog(&mut self, b: [f64; 3], a: [f64; 3], freq: f64, sr: f64) {
+    pub(super) fn analog(&mut self, b: [f64; 3], a: [f64; 3], freq: f64, sr: f64) {
         let k = (PI * freq.clamp(10.0, sr * 0.45) / sr).tan();
         let z = |[c2, c1, c0]: [f64; 3]| (c2 + c1 * k + c0 * k * k, 2.0 * (c0 * k * k - c2), c2 - c1 * k + c0 * k * k);
         let ((b0, b1, b2), (a0, a1, a2)) = (z(b), z(a));

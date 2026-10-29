@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
@@ -60,10 +61,13 @@ fn line(painter: &egui::Painter, rect: Rect, values: &[f32], stroke: Stroke) {
     painter.add(Shape::line(points, stroke));
 }
 
-#[allow(clippy::too_many_arguments)]
-fn wave_preview(painter: &egui::Painter, rect: Rect, mode: usize, wave: usize, table: usize, position: f32, warp: (usize, f32), color: Color32) {
+/// An oscillator's cycle as its warp makes it; Sync's spans its source's cycle, which it says.
+fn wave_preview(painter: &egui::Painter, rect: Rect, picture: &crate::audio::synth::Picture, osc: usize, position: f32, color: Color32) {
     painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::grid_beat()));
-    line(painter, rect.shrink2(vec2(10.0, 6.0)), &crate::audio::synth::preview(mode, wave, table, position, warp, 160), Stroke::new(1.8_f32, color));
+    line(painter, rect.shrink2(vec2(10.0, 6.0)), &picture.cycle(osc, position as f64, 400), Stroke::new(1.8_f32, color));
+    if let Some(source) = picture.synced_to(osc) {
+        painter.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, format!("a cycle of Osc {}", source + 1), FontId::proportional(9.5), theme::text_dim());
+    }
 }
 
 /// A sample's waveform across `rect`, a pixel column at a time; or, without one, how to give it one.
@@ -208,6 +212,20 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(osc).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
         let from_sample = v(track, poly::TABLE).round() as usize == poly::SAMPLE_TABLE;
+        // Every oscillator as the picture reads it, since a warp draws another's wave into this one.
+        let count = track.devices.iter().find(|d| d.id == device).map_or(0, |d| d.params.len());
+        let params: Vec<f32> = (0..count).map(|i| value(track, device, i, playhead)).collect();
+        let sampled: Vec<Option<Arc<crate::audio::synth::Table>>> = (0..poly::OSC_COUNT)
+            .map(|o| {
+                let field = |f: usize| params.get(poly::osc(o, f)).map_or(0, |v| v.round() as usize);
+                if field(poly::MODE) != 1 || field(poly::TABLE) != poly::SAMPLE_TABLE {
+                    return None;
+                }
+                let media_file = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(o).cloned().flatten());
+                media_file.and_then(|m| m.path.as_deref().and_then(|p| media.audio(p))).map(|b| crate::audio::synth::ensure_sample_table(&b))
+            })
+            .collect();
+        let picture = crate::audio::synth::Picture::new(&params, std::array::from_fn(|o| sampled[o].as_deref()));
         form.area(|ui| {
             let height = if mode == 1 { TABLE_H } else { PREVIEW_H };
             let (rect, area) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -224,12 +242,10 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
                     granular_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, v(track, poly::GRAIN_SPRAY) / 100.0, v(track, poly::GRAIN_SIZE), v(track, poly::GRAIN_DENSITY), view, shade);
                 }
                 1 => {
-                    let frames = match buffer.as_ref().filter(|_| from_sample) {
-                        Some(b) => {
-                            let t = crate::audio::synth::ensure_sample_table(b);
-                            crate::audio::synth::table_frames(&t, t.frames(), 128)
-                        }
-                        None => crate::audio::synth::tables().tables.get(v(track, poly::TABLE).round() as usize).map_or_else(Vec::new, |t| crate::audio::synth::table_frames(t, 16, 128)),
+                    let frames = match (&sampled[osc], from_sample) {
+                        (Some(t), _) => picture.frames(osc, t.frames(), 128),
+                        (None, true) => Vec::new(),
+                        (None, false) => picture.frames(osc, 16, 128),
                     };
                     if frames.is_empty() {
                         painter.text(rect.center(), Align2::CENTER_CENTER, "Drop a sample here or load one to build a wavetable", FontId::proportional(11.0), theme::text_dim());
@@ -237,7 +253,7 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
                         super::wavetable::paint(&painter, rect.shrink(2.0), frames, v(track, poly::POSITION) / 100.0, shade);
                     }
                 }
-                _ => wave_preview(&painter, rect, mode, v(track, poly::WAVE).round() as usize, v(track, poly::TABLE).round() as usize, v(track, poly::POSITION) / 100.0, (v(track, poly::WARP).round() as usize, v(track, poly::WARP_AMOUNT) / 100.0), shade),
+                _ => wave_preview(&painter, rect, &picture, osc, v(track, poly::POSITION) / 100.0, shade),
             }
         });
         match mode {

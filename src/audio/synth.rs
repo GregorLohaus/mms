@@ -280,16 +280,6 @@ pub fn sample_mips(buffer: &Arc<AudioBuffer>) -> Option<Arc<SampleMips>> {
     cache.iter().find(|(b, _)| Arc::ptr_eq(b, buffer)).map(|(_, m)| m.clone())
 }
 
-/// Points along every frame of a built-in table or a sample table, for display.
-pub fn table_frames(table: &Table, rows: usize, points: usize) -> Vec<Vec<f32>> {
-    (0..rows)
-        .map(|r| {
-            let position = if rows > 1 { r as f64 / (rows - 1) as f64 } else { 0.0 };
-            (0..points).map(|i| table.sample(position, Level { mip: 2, fuller: 0.0 }, i as f64 / points as f64) as f32).collect()
-        })
-        .collect()
-}
-
 pub struct Tables {
     pub classic: [Table; 4],
     pub tables: [Table; 6],
@@ -1155,31 +1145,111 @@ impl Instrument for Polysynth {
 /// The cycle a picture of a wave reads: its first harmonics, drawn smooth.
 const PICTURE: Level = Level { mip: 2, fuller: 0.0 };
 
-/// One cycle of an oscillator's wave for its picture, with the warps that shape it on their own
-/// (Fold, Bend, Crush); FM and Sync depend on another oscillator, so the plain wave stands for them.
-pub fn preview(mode: usize, wave: usize, table: usize, position: f32, (warp, amount): (usize, f32), points: usize) -> Vec<f32> {
-    let tables = tables();
-    let (position, amount) = (position as f64, amount as f64);
-    (0..points)
-        .map(|i| {
-            let mut phase = i as f64 / points as f64;
-            if warp == 4 {
-                phase = phase_bend(phase, amount);
+/// A Polysynth's oscillators as their pictures draw them: each one's cycle as its warp makes it.
+pub struct Picture<'a> {
+    oscs: [Osc; poly::OSC_COUNT],
+    /// Each oscillator's table when it plays one: its sample's when it has built one, else the
+    /// built-in one it picks.
+    tables: [Option<&'a Table>; poly::OSC_COUNT],
+}
+
+impl<'a> Picture<'a> {
+    /// From the synth's parameter values and each oscillator's table built from its sample (if any).
+    pub fn new(params: &[f32], sampled: [Option<&'a Table>; poly::OSC_COUNT]) -> Self {
+        let oscs = std::array::from_fn(|o| read_osc(params, o));
+        let tables = std::array::from_fn(|o| {
+            let osc: Osc = read_osc(params, o);
+            match osc.mode {
+                1 if osc.table == poly::SAMPLE_TABLE => sampled[o],
+                1 => tables().tables.get(osc.table),
+                _ => None,
             }
-            let s = match (mode, wave) {
-                (1, _) => tables.tables.get(table).map_or(0.0, |t| t.sample(position, PICTURE, phase)),
-                (_, 5) => ((i as f64 * 12.9898).sin() * 43758.545).fract() * 2.0 - 1.0,
-                (_, 4) => tables.tables[1].sample(position, PICTURE, phase),
-                (_, w) => tables.classic[w.min(3)].sample(0.0, PICTURE, phase),
-            };
-            let s = match warp {
-                3 => fold(s * (1.0 + amount * 8.0)),
-                5 => crush(s, amount),
-                _ => s,
-            };
-            s as f32
+        });
+        Self { oscs, tables }
+    }
+
+    /// Oscillator `o`'s plain wave at `phase` (its table at `position`), or None for one playing a
+    /// sample.
+    fn plain(&self, o: usize, phase: f64, position: f64) -> Option<f64> {
+        let tables = tables();
+        let osc = &self.oscs[o];
+        Some(match (osc.mode, osc.wave) {
+            (1, _) => self.tables[o]?.sample(position, PICTURE, phase),
+            (0, 5) => (((phase * 4096.0).floor() * 12.9898).sin() * 43758.545).rem_euclid(1.0) * 2.0 - 1.0,
+            (0, 4) => tables.tables[1].sample(position, PICTURE, phase),
+            (0, w) => tables.classic[w.min(3)].sample(0.0, PICTURE, phase),
+            _ => return None,
         })
-        .collect()
+    }
+
+    /// Oscillator `o`'s wave at `phase` as its own warp reshapes it, without another oscillator's
+    /// part in it: Bend on where it reads, Fold and Crush on what it reads.
+    fn shaped(&self, o: usize, phase: f64, position: f64) -> Option<f64> {
+        let osc = &self.oscs[o];
+        let read = if osc.warp == 4 { phase_bend(phase, osc.warp_amount) } else { phase };
+        let s = self.plain(o, read, position)?;
+        Some(match osc.warp {
+            3 => fold(s * (1.0 + osc.warp_amount * 8.0)),
+            5 => crush(s, osc.warp_amount),
+            _ => s,
+        })
+    }
+
+    /// The other oscillator warping `o` (FM's or Sync's source), when there is one with a wave, and
+    /// its frequency against `o`'s.
+    fn source(&self, o: usize) -> Option<(usize, f64)> {
+        let osc = &self.oscs[o];
+        let src = osc.source;
+        (matches!(osc.warp, 1 | 2) && src != o && self.oscs[src].mode < poly::SAMPLE).then(|| (src, 2f64.powf((self.oscs[src].transpose - osc.transpose) / 12.0)))
+    }
+
+    /// What `o` sounds over its picture, `points` across, its table at `position`: a cycle of it, or
+    /// for Sync a cycle of the oscillator restarting it. FM reads it where its source (at its pitch
+    /// against this one's) pushes it, or where its own last sample does when it is its own source;
+    /// Sync plays it raised as Sync raises it, starting again each time the source's cycle does.
+    pub fn cycle(&self, o: usize, position: f64, points: usize) -> Vec<f32> {
+        let osc = &self.oscs[o];
+        let amount = osc.warp_amount;
+        let at = |i: usize| i as f64 / points as f64;
+        let plain = |phase: f64| self.plain(o, phase, position).unwrap_or(0.0);
+        match (osc.warp, self.source(o)) {
+            (1, Some((src, ratio))) => (0..points)
+                .map(|i| {
+                    let push = self.shaped(src, (at(i) * ratio).fract(), self.oscs[src].position).unwrap_or(0.0);
+                    plain((at(i) + push * amount * 2.0).rem_euclid(1.0)) as f32
+                })
+                .collect(),
+            (1, None) if osc.source == o => {
+                // Its own last sample pushing it: a few cycles in, so it has settled.
+                let mut last = 0.0;
+                let mut out = vec![0f32; points];
+                for lap in 0..4 {
+                    for (i, v) in out.iter_mut().enumerate() {
+                        last = plain((at(i) + last * amount * 2.0).rem_euclid(1.0));
+                        if lap == 3 {
+                            *v = last as f32;
+                        }
+                    }
+                }
+                out
+            }
+            (2, Some((_, ratio))) => {
+                let raised = (1.0 + amount * 7.0) / ratio;
+                (0..points).map(|i| plain((at(i) * raised).fract()) as f32).collect()
+            }
+            _ => (0..points).map(|i| self.shaped(o, at(i), position).unwrap_or(0.0) as f32).collect(),
+        }
+    }
+
+    /// Whether `o`'s picture is a cycle of another oscillator (Sync's source), and which.
+    pub fn synced_to(&self, o: usize) -> Option<usize> {
+        (self.oscs[o].warp == 2).then(|| self.source(o)).flatten().map(|(src, _)| src)
+    }
+
+    /// `o`'s table as `rows` cycles from its start to its end, each as its warp makes it.
+    pub fn frames(&self, o: usize, rows: usize, points: usize) -> Vec<Vec<f32>> {
+        (0..rows).map(|r| self.cycle(o, if rows > 1 { r as f64 / (rows - 1) as f64 } else { 0.0 }, points)).collect()
+    }
 }
 
 #[cfg(test)]
@@ -1341,6 +1411,36 @@ mod tests {
         let above = level_for(440.0 * 2f64.powf(0.001), 48000.0);
         let mixed = |l: Level| (l.mip as f64 - l.fuller).max(0.0);
         assert!((mixed(below) - mixed(above)).abs() < 0.01, "{below:?} {above:?}");
+    }
+
+    #[test]
+    fn an_oscillators_picture_shows_its_warp() {
+        let points = 256;
+        // Osc 1 a sine, warped by osc 2, a sine `octave`s from it.
+        let picture = |warp: usize, amount: f32, octave: f32| {
+            let params = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::osc(0, poly::WARP), warp as f32), (poly::osc(0, poly::WARP_AMOUNT), amount), (poly::osc(0, poly::WARP_SOURCE), 1.0), (poly::osc(1, poly::WAVE), 0.0), (poly::osc(1, poly::OCTAVE), octave)]);
+            Picture::new(&params, [None; poly::OSC_COUNT]).cycle(0, 0.0, points)
+        };
+        let plain = picture(0, 0.0, 0.0);
+        let sine: Vec<f32> = (0..points).map(|i| (TAU * i as f32 / points as f32).sin()).collect();
+        let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(apart(&plain, &sine) < 0.02, "the plain wave is a sine");
+        for (warp, name) in poly::WARPS.iter().enumerate().skip(1) {
+            assert!(apart(&picture(warp, 90.0, 1.0), &plain) > 0.2, "{name} changes the picture");
+        }
+        // FM by a source an octave up pushes it twice a cycle: where the sine is read at its phase
+        // plus the source's (amount × 2 a cycle at its loudest).
+        let fm = picture(1, 50.0, 1.0);
+        let pushed: Vec<f32> = (0..points).map(|i| {
+            let x = i as f32 / points as f32;
+            (TAU * (x + (TAU * 2.0 * x).sin() * 0.5 * 2.0)).sin()
+        }).collect();
+        assert!(apart(&fm, &pushed) < 0.05, "FM reads where its source pushes it");
+        // Sync over a cycle of a source an octave down: two of its own, raised by the amount. A sine
+        // crosses downward once a cycle, halfway through.
+        let cycles = |x: &[f32]| x.windows(2).filter(|w| w[0] > 0.0 && w[1] <= 0.0).count();
+        assert_eq!(cycles(&picture(2, 0.0, -1.0)), 2, "two cycles");
+        assert_eq!(cycles(&picture(2, 100.0 / 7.0, -1.0)), 4, "raised an octave: four");
     }
 
     #[test]

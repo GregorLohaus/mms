@@ -6,6 +6,7 @@ pub mod dsp;
 pub mod kick;
 mod layer;
 pub mod offline;
+pub mod oversample;
 mod render;
 pub mod scope;
 mod snapshot;

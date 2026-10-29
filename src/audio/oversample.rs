@@ -1,0 +1,186 @@
+//! Running a sound faster than the output and bringing it back down, so what a waveshaper, FM or a
+//! hard sync adds above the output's Nyquist frequency is filtered away rather than folding back into
+//! what is heard; and halving a sample's rate, for playing it higher without folding.
+
+use std::sync::OnceLock;
+
+/// How long the lowpass is, in output samples either side of its middle: every factor delays the
+/// sound by this much, so voices at different factors line up.
+pub const DELAY: usize = 12;
+/// The most samples a voice runs at once, at the highest factor.
+pub const MOST: usize = 4 * 16;
+
+/// 4-point cubic Hermite interpolation at `t` (0 to 1) between `x0` and `x1`.
+pub fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
+    let c = (x1 - xm1) * 0.5;
+    let v = x0 - x1;
+    let w = c + v;
+    let a = w + v + (x2 - x0) * 0.5;
+    let b = w + a;
+    ((a * t - b) * t + c) * t + x0
+}
+
+fn bessel_i0(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..40 {
+        term *= (x / 2.0) * (x / 2.0) / (k * k) as f64;
+        sum += term;
+    }
+    sum
+}
+
+/// A linear-phase lowpass `taps` long cutting at `cutoff` (cycles a sample), Kaiser-windowed with `beta`.
+fn lowpass(taps: usize, cutoff: f64, beta: f64) -> Vec<f32> {
+    let middle = (taps - 1) as f64 / 2.0;
+    let mut h: Vec<f64> = (0..taps)
+        .map(|n| {
+            let x = n as f64 - middle;
+            let sinc = if x == 0.0 { 2.0 * cutoff } else { (std::f64::consts::TAU * cutoff * x).sin() / (std::f64::consts::PI * x) };
+            let r = x / middle;
+            sinc * bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(beta)
+        })
+        .collect();
+    let sum: f64 = h.iter().sum();
+    for v in &mut h {
+        *v /= sum;
+    }
+    h.into_iter().map(|v| v as f32).collect()
+}
+
+/// The lowpass for coming down from `factor` (2 or 4): flat to 0.4 of the output's rate, down about
+/// 80 dB from 0.6. What lies between the output's Nyquist and 0.6 of its rate folds back above 0.4 of
+/// it, past hearing at 44.1 kHz and up.
+fn taps(factor: usize) -> &'static [f32] {
+    static TWO: OnceLock<Vec<f32>> = OnceLock::new();
+    static FOUR: OnceLock<Vec<f32>> = OnceLock::new();
+    let (cell, f) = if factor >= 4 { (&FOUR, 4) } else { (&TWO, 2) };
+    cell.get_or_init(|| lowpass(2 * DELAY * f + 1, 0.5 / f as f64, 7.5))
+}
+
+/// Brings a stereo sound down from `factor` times the output's rate, a block of it at a time.
+#[derive(Clone, Copy)]
+pub struct Decimator {
+    factor: usize,
+    /// The last samples in, for the lowpass to reach back over, oldest first.
+    past: [[f32; PAST]; 2],
+}
+
+/// The most samples a decimator keeps: the lowpass's reach at the highest factor, and a period more.
+const PAST: usize = 2 * DELAY * 4 + 4;
+
+impl Default for Decimator {
+    fn default() -> Self {
+        Self { factor: 1, past: [[0.0; PAST]; 2] }
+    }
+}
+
+impl Decimator {
+    /// Sets the factor; a change starts over from silence.
+    pub fn set(&mut self, factor: usize) {
+        if factor != self.factor {
+            *self = Self { factor, ..Self::default() };
+        }
+    }
+
+    /// Takes `input`, `factor` samples for each of `out`'s, and adds what it makes to `out`. At a
+    /// factor of 1 it adds them as they are, `DELAY` samples late like the rest.
+    pub fn run(&mut self, input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+        let f = self.factor;
+        let taps = if f > 1 { taps(f) } else { &[] };
+        let history = 2 * DELAY * f + f;
+        for (ch, (input, out)) in input.into_iter().zip(out).enumerate() {
+            let past = &mut self.past[ch];
+            let at = |k: isize| if k >= 0 { input[k as usize] } else { past[(history as isize + k) as usize] };
+            // Each output sample from the first of its period, so the delay is the same at any factor.
+            for (j, o) in out.iter_mut().enumerate() {
+                let first = (j * f) as isize;
+                *o += if f == 1 {
+                    at(first - DELAY as isize)
+                } else {
+                    taps.iter().enumerate().map(|(t, h)| h * at(first - t as isize)).sum::<f32>()
+                };
+            }
+            // Keep the newest `history` samples.
+            let n = input.len();
+            if n >= history {
+                past[..history].copy_from_slice(&input[n - history..]);
+            } else {
+                past.copy_within(n..history, 0);
+                past[history - n..history].copy_from_slice(input);
+            }
+        }
+    }
+}
+
+/// `x` at half its rate: lowpassed below its new Nyquist frequency, every other sample kept.
+pub fn halve(x: &[f32]) -> Vec<f32> {
+    static TAPS: OnceLock<Vec<f32>> = OnceLock::new();
+    let taps = TAPS.get_or_init(|| lowpass(63, 0.22, 8.0));
+    let middle = (taps.len() / 2) as isize;
+    (0..x.len().div_ceil(2))
+        .map(|j| {
+            let centre = (2 * j) as isize;
+            taps.iter().enumerate().map(|(t, h)| h * x.get((centre + middle - t as isize).max(-1) as usize).copied().unwrap_or(0.0)).sum()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(hz: f32, rate: f32, n: usize) -> Vec<f32> {
+        (0..n).map(|i| (std::f32::consts::TAU * hz * i as f32 / rate).sin()).collect()
+    }
+
+    fn down(factor: usize, x: &[f32]) -> Vec<f32> {
+        let mut d = Decimator::default();
+        d.set(factor);
+        let mut out = vec![0.0; x.len() / factor];
+        for (chunk, o) in x.chunks(16 * factor).zip(out.chunks_mut(16)) {
+            let mut right = vec![0.0; o.len()];
+            d.run([chunk, chunk], [o, &mut right]);
+        }
+        out
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0f32, |m, v| m.max(v.abs()))
+    }
+
+    #[test]
+    fn coming_down_keeps_what_is_heard_and_drops_what_would_fold_back() {
+        for factor in [2, 4] {
+            let rate = 48000.0 * factor as f32;
+            // A tone in the band passes at its level, DELAY output samples late.
+            let kept = down(factor, &tone(5000.0, rate, 48000 * factor / 10));
+            assert!((peak(&kept[200..]) - 1.0).abs() < 0.01, "{factor}×: 5 kHz passes: {}", peak(&kept[200..]));
+            // One past what the output can hold, which would fold to 18 kHz, is gone.
+            let gone = down(factor, &tone(30000.0, rate, 48000 * factor / 10));
+            assert!(peak(&gone[200..]) < 1e-3, "{factor}×: 30 kHz is filtered away: {}", peak(&gone[200..]));
+        }
+        // An impulse comes out DELAY samples late at any factor, so voices line up.
+        for factor in [1, 2, 4] {
+            let mut x = vec![0.0; 64 * factor];
+            x[0] = 1.0;
+            let y = down(factor, &x);
+            let top = y.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+            assert_eq!(top, DELAY, "{factor}×: late by {top}");
+        }
+    }
+
+    #[test]
+    fn halving_keeps_the_band_below_its_new_nyquist() {
+        let low = halve(&tone(3000.0, 48000.0, 9600));
+        assert!((peak(&low[100..4700]) - 1.0).abs() < 0.01, "{}", peak(&low[100..4700]));
+        let high = halve(&tone(16000.0, 48000.0, 9600));
+        assert!(peak(&high[100..4700]) < 1e-3, "{}", peak(&high[100..4700]));
+    }
+
+    #[test]
+    fn hermite_meets_its_points_and_follows_a_curve() {
+        assert_eq!(hermite(0.0, 1.0, 2.0, 3.0, 0.0), 1.0);
+        assert!((hermite(0.0, 1.0, 2.0, 3.0, 1.0) - 2.0).abs() < 1e-6);
+        assert!((hermite(0.0, 1.0, 2.0, 3.0, 0.5) - 1.5).abs() < 1e-6, "a line stays a line");
+    }
+}

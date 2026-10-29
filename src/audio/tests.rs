@@ -730,21 +730,44 @@ fn swing_plays_written_notes_late_on_every_second_unit() {
 }
 
 #[test]
+fn notes_start_on_their_own_sample_not_their_blocks() {
+    // A block is 64 samples; notes between block starts still start where they fall, as late as
+    // the Polysynth's coming down from its oversampling (made up for by the latency compensation).
+    for start in [1.0, 1.003, 1.0071, 1.01] {
+        let mut rig = Rig::new();
+        rig.sync(&quantize_project(&[start], &[]), false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 0.7);
+        let first = out.iter().position(|x| x.abs() > 1e-6).unwrap() as f64;
+        let due = (start * SR as f64 / 2.0).round() + super::oversample::DELAY as f64;
+        assert!((first - due).abs() <= 1.0, "a note at beat {start} starts at sample {first}, due at {due}");
+    }
+}
+
+#[test]
 fn quantize_delays_early_live_notes_to_the_next_grid_line() {
     let (mut project, keys, _) = synth_project();
     let id = project.new_id();
     let mut device = Device::create("Quantize", id).unwrap();
     device.params[0].value = device.params[0].normalize(2.0);
     project.track_mut(keys).unwrap().devices.insert(0, device);
+    // A note written on the grid line after, as a measure.
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 4.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        m.add(crate::model::Note::new(60, 2.0, 0.2, 0.8));
+    }
+    project.track_mut(keys).unwrap().clips.push(clip);
     let mut live = LiveRig::new(&project, Some(keys), false);
     live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     let before = capture(&mut live.rig, 0.4);
     assert!(rms(&before) < 1e-6);
     live.note(60, 0.8);
-    let after = capture(&mut live.rig, 0.6);
+    let mut after = capture(&mut live.rig, 0.25);
+    live.note(60, 0.0);
+    after.extend(capture(&mut live.rig, 0.75));
     let heard = onsets(&after);
-    assert_eq!(heard.len(), 1, "{heard:?}");
-    assert!((0.8 + heard[0] - 1.0).abs() < 0.01, "{heard:?}");
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!((heard[1] - heard[0] - 1.0).abs() < 0.002, "on the grid line, a beat before the written one, to the sample: {heard:?}");
 }
 
 #[test]

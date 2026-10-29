@@ -245,7 +245,7 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
             form.heading_with("Filter", |ui| {
                 choice(ui, track, device, poly::FILTER, &poly::FILTERS, filter);
             });
-            let knobs = [(poly::CUTOFF, "Cutoff"), (poly::RESONANCE, "Reso"), (poly::KEY_TRACK, "Key Track"), (poly::FILTER_ENV, "Env Amt")];
+            let knobs = [(poly::CUTOFF, "Cutoff"), (poly::RESONANCE, "Reso"), (poly::DRIVE, "Drive"), (poly::KEY_TRACK, "Key Track"), (poly::FILTER_ENV, "Env Amt")];
             form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, filter, session));
             form.area(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());

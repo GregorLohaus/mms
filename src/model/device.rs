@@ -750,7 +750,9 @@ pub mod poly {
     /// The chorus over the voices: how much, and how fast it sweeps.
     pub const CHORUS: usize = 21;
     pub const CHORUS_RATE: usize = 22;
-    pub const OSC_BASE: usize = 23;
+    /// How hard the voice is pushed into saturation before the filter.
+    pub const DRIVE: usize = 23;
+    pub const OSC_BASE: usize = 24;
     pub const OSC_COUNT: usize = 3;
     pub const ON: usize = 0;
     pub const MODE: usize = 1;
@@ -789,7 +791,8 @@ pub mod poly {
     pub const TABLES: [&str; 7] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM", "Sample"];
     /// The wavetable built from the oscillator's sample; the ones before it are built in.
     pub const SAMPLE_TABLE: usize = 6;
-    pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
+    /// Low, band and high, 12 dB an octave and then 24.
+    pub const FILTERS: [&str; 6] = ["Low-pass", "Band-pass", "High-pass", "Low-pass 24", "Band-pass 24", "High-pass 24"];
 
     pub fn osc(index: usize, field: usize) -> usize {
         OSC_BASE + index * OSC_PARAMS + field
@@ -849,8 +852,12 @@ impl Device {
         }
     }
 
-    /// How late a built-in device makes its sound, in samples at `sample_rate`: its lookahead.
+    /// How late a built-in device makes its sound, in samples at `sample_rate`: a compressor's
+    /// lookahead, the Polysynth's coming down from the rate its voices run at.
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
+        if self.name == "Polysynth" && self.plugin.is_none() {
+            return crate::audio::oversample::DELAY as u32;
+        }
         self.latency_param().and_then(|i| self.params.get(i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32)
     }
 
@@ -1259,6 +1266,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::new("Timbre → Warp", -100.0, 100.0, 0.0, "%"),
         Param::new("Chorus", 0.0, 100.0, 0.0, "%"),
         Param::with_curve("Chorus Rate", 0.1, 5.0, 0.6, "Hz", Curve::Log),
+        Param::new("Drive", 0.0, 100.0, 0.0, "%"),
     ];
     let defaults = [(true, 0, 2, 0.0, 80.0), (false, 0, 3, 0.0, 60.0), (false, 1, 0, -1.0, 50.0)];
     for (i, (on, mode, wave, octave, level)) in defaults.into_iter().enumerate() {

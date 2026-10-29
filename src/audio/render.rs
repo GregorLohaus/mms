@@ -72,6 +72,8 @@ pub struct Renderer {
     wrap_from: Option<f64>,
     live: Option<Live>,
     scope: Option<Producer<[f32; 2]>>,
+    /// Where an instrument renders between its notes: a block for each of the most outputs one has.
+    between: Box<[Block; MOST_OUTPUTS]>,
     /// Where the Scope devices' sound goes for the Scope panel.
     scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
@@ -272,6 +274,9 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::
     }
 }
 
+/// The most outputs an instrument has (a drum machine's pads), for rendering between its notes.
+const MOST_OUTPUTS: usize = 16;
+
 /// Below this a block is silence, for whether a device is hearing anything.
 const SILENT: f32 = 1e-4;
 /// How long, in seconds, a device goes on reporting what it hears after the last sound.
@@ -281,6 +286,8 @@ const HEARING: f32 = 0.5;
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
     taps: &'a mut Option<Producer<(Uid, f32, f32)>>,
+    /// Where an instrument renders the stretches between its notes, one block an output.
+    scratch: &'a mut [Block],
     scopes: &'a mut super::scope::Tap,
     tap_input: &'a mut Block,
     shared: &'a Shared,
@@ -298,8 +305,8 @@ impl Effects<'_> {
         let len = ctx.len;
         match &mut slot.processor {
             Some(Processor::Instrument(inst)) => {
-                self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.values);
-                inst.render(ctx, &slot.values, &slot.samples, block);
+                self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref());
+                self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
             }
             Some(Processor::Effect(fx)) => {
                 let watched = self.taps.is_some() && self.shared.tapped(slot.id);
@@ -354,19 +361,79 @@ impl Effects<'_> {
         }
     }
 
-    /// Gives an instrument its pattern or kit, then the block's notes and expressions.
-    fn feed(&self, inst: &mut dyn dsp::Instrument, pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, values: &[f32]) {
+    /// Gives an instrument its pattern or kit and the block's expressions.
+    fn feed(&self, inst: &mut dyn dsp::Instrument, pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>) {
         if let Some(pattern) = pattern {
             inst.follow_pattern(pattern);
         }
         if let Some(kit) = kit {
             inst.follow_kit(kit);
         }
-        for note in self.notes.as_slice() {
-            inst.note_on(*note, values);
-        }
         for e in self.expressions.as_slice() {
             inst.expression(*e);
+        }
+    }
+
+    /// Plays the block's notes into an instrument, each on the sample it falls on: rendered up to a
+    /// note, the note started, rendered on, into `outs` (its one block, or each of its outputs with
+    /// `multi`). A block whose notes all start it renders straight in.
+    #[allow(clippy::too_many_arguments)]
+    fn play(&mut self, inst: &mut dyn dsp::Instrument, values: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], ctx: &Context, outs: &mut [Block], multi: bool) {
+        let notes = self.notes.as_slice();
+        let len = ctx.len;
+        let at = |n: &NoteOn| if ctx.beats_per_sample > 0.0 { (((n.beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as usize).min(len.saturating_sub(1)) } else { 0 };
+        // In the order they fall; notes on one sample keep theirs (an end before a start). An
+        // insertion sort, so nothing is allocated.
+        let count = notes.len().min(128);
+        let mut order = [(0usize, 0usize); 128];
+        for (k, n) in notes.iter().take(count).enumerate() {
+            let entry = (at(n), k);
+            let mut p = k;
+            while p > 0 && order[p - 1].0 > entry.0 {
+                order[p] = order[p - 1];
+                p -= 1;
+            }
+            order[p] = entry;
+        }
+        let split = count > 0 && order[count - 1].0 > 0 && outs.len() <= self.scratch.len();
+        let render = |inst: &mut dyn dsp::Instrument, ctx: &Context, outs: &mut [Block]| {
+            if multi {
+                inst.render_outputs(ctx, values, samples, outs);
+            } else if let Some(out) = outs.first_mut() {
+                inst.render(ctx, values, samples, out);
+            }
+        };
+        if !split {
+            for &(_, k) in &order[..count] {
+                inst.note_on(notes[k], values);
+            }
+            render(inst, ctx, outs);
+            return;
+        }
+        let (mut pos, mut k) = (0, 0);
+        while pos < len {
+            while k < count && order[k].0 <= pos {
+                inst.note_on(notes[order[k].1], values);
+                k += 1;
+            }
+            let next = if k < count { order[k].0 } else { len };
+            let sub = Context {
+                beat: ctx.beat + pos as f64 * ctx.beats_per_sample,
+                position: if ctx.playing { ctx.position + pos as f64 * ctx.beats_per_sample } else { ctx.position },
+                frame: ctx.frame + pos as u64,
+                len: next - pos,
+                ..*ctx
+            };
+            let scratch = &mut self.scratch[..outs.len()];
+            scratch.iter_mut().for_each(Block::clear);
+            render(inst, &sub, scratch);
+            for (out, part) in outs.iter_mut().zip(scratch.iter()) {
+                for i in 0..sub.len {
+                    out.l[pos + i] += part.l[i];
+                    out.r[pos + i] += part.r[i];
+                }
+            }
+            pos = next;
         }
     }
 }
@@ -405,6 +472,7 @@ impl Renderer {
             wrap_from: None,
             live: None,
             scope: None,
+            between: Box::new(std::array::from_fn(|_| Block::default())),
             scopes: Default::default(),
             probes: None,
             taps: None,
@@ -896,6 +964,7 @@ impl Renderer {
             }
             let mut effects = Effects {
                 taps: &mut self.taps,
+                scratch: &mut self.between[..],
                 scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,
                 shared: &self.shared,
@@ -913,10 +982,10 @@ impl Renderer {
                 let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
-                        effects.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.values);
+                        effects.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref());
                         let mut blocks = std::mem::take(&mut slot.outputs);
                         blocks.iter_mut().for_each(Block::clear);
-                        inst.render_outputs(&ctx, &slot.values, &slot.samples, &mut blocks);
+                        effects.play(inst.as_mut(), &slot.values, &slot.samples, &ctx, &mut blocks, true);
                         outputs = Some(blocks);
                     }
                     // Its input split into its outputs, which come back mixed in its place.
@@ -1092,8 +1161,8 @@ impl Renderer {
                         p.at = 0;
                     }
                 }
-                let l = l.clamp(-1.0, 1.0);
-                let r = r.clamp(-1.0, 1.0);
+                let l = dsp::soft_clip(l);
+                let r = dsp::soft_clip(r);
                 let frame = &mut data[(done + i) * channels..(done + i + 1) * channels];
                 if channels == 1 {
                     frame[0] = T::from_sample((l + r) * 0.5);

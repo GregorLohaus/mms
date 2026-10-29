@@ -455,6 +455,12 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                             {
                                 crate::audio::synth::ensure_sample_table(buffer);
                             }
+                            // Sample and Granular play from its halvings, made here for the same reason.
+                            if let Some(buffer) = buffer
+                                && real(crate::model::poly::MODE) >= crate::model::poly::SAMPLE as f32
+                            {
+                                crate::audio::synth::ensure_sample_mips(buffer);
+                            }
                         }
                     }
                     samples

@@ -90,6 +90,7 @@ impl NoteBuffer {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Context {
     pub sample_rate: f32,
     /// The clock events are timed by: the song's beat while playing; stopped, a clock of its own
@@ -303,6 +304,14 @@ pub fn white(state: &mut u32) -> f32 {
     *state ^= *state >> 17;
     *state ^= *state << 5;
     *state as f32 / u32::MAX as f32 * 2.0 - 1.0
+}
+
+/// The output's last guard: as it is up to 0.9, then bent smoothly toward 1 rather than cut off there,
+/// so what goes over is softened instead of clipped hard.
+pub fn soft_clip(x: f32) -> f32 {
+    const KNEE: f32 = 0.9;
+    let a = x.abs();
+    if a <= KNEE { x } else { x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh()) }
 }
 
 pub fn db_to_gain(db: f32) -> f32 {

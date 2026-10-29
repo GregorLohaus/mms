@@ -1,4 +1,4 @@
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use crate::model::eq;
 
@@ -687,6 +687,8 @@ impl Biquad {
         self.a2 = a2 / a0;
     }
 
+    /// The textbook (RBJ) band an EQ band at 12 dB an octave is, for its tests.
+    #[cfg(test)]
     fn low_shelf(&mut self, freq: f64, gain_db: f64, q: f64, sr: f64) {
         let a = 10f64.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
@@ -703,6 +705,8 @@ impl Biquad {
         );
     }
 
+    /// The textbook (RBJ) band an EQ band at 12 dB an octave is, for its tests.
+    #[cfg(test)]
     fn high_shelf(&mut self, freq: f64, gain_db: f64, q: f64, sr: f64) {
         let a = 10f64.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
@@ -719,6 +723,8 @@ impl Biquad {
         );
     }
 
+    /// The textbook (RBJ) band an EQ band at 12 dB an octave is, for its tests.
+    #[cfg(test)]
     fn peak(&mut self, freq: f64, gain_db: f64, q: f64, sr: f64) {
         let a = 10f64.powf(gain_db / 40.0);
         let w = TAU * freq / sr;
@@ -765,25 +771,13 @@ impl Biquad {
         self.set(1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
     }
 
-    fn notch(&mut self, freq: f64, q: f64, sr: f64) {
-        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
-        let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * q);
-        self.set(1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
-    }
-
-    /// Sets the coefficients for an EQ band, keeping the filter's state.
-    fn eq_band(&mut self, band: &EqBand, sr: f64) {
-        let freq = (band.freq as f64).clamp(10.0, sr * 0.45);
-        let (gain, q) = (band.gain as f64, (band.q as f64).max(0.05));
-        match band.kind {
-            eq::LOW_SHELF => self.low_shelf(freq, gain, q, sr),
-            eq::HIGH_SHELF => self.high_shelf(freq, gain, q, sr),
-            eq::LOW_CUT => self.highpass_q(freq, q, sr),
-            eq::HIGH_CUT => self.lowpass_q(freq, q, sr),
-            eq::NOTCH => self.notch(freq, q, sr),
-            _ => self.peak(freq, gain, q, sr),
-        }
+    /// An analog section, (b2 s² + b1 s + b0) / (a2 s² + a1 s + a0) with its frequencies as
+    /// multiples of `freq`, made digital by the bilinear transform with `freq` where it belongs.
+    fn analog(&mut self, b: [f64; 3], a: [f64; 3], freq: f64, sr: f64) {
+        let k = (PI * freq.clamp(10.0, sr * 0.45) / sr).tan();
+        let z = |[c2, c1, c0]: [f64; 3]| (c2 + c1 * k + c0 * k * k, 2.0 * (c0 * k * k - c2), c2 - c1 * k + c0 * k * k);
+        let ((b0, b1, b2), (a0, a1, a2)) = (z(b), z(a));
+        self.set(b0, b1, b2, a0, a1, a2);
     }
 
     /// Gain in dB at a frequency.
@@ -803,6 +797,133 @@ impl Biquad {
     }
 }
 
+/// The most biquads an EQ band runs: a band-pass or a flat-topped bell at 48 dB an octave.
+const SECTIONS: usize = 8;
+
+/// An EQ band as biquads one after another, designed from analog sections.
+#[derive(Default, Clone, Copy)]
+struct Cascade {
+    sections: [Biquad; SECTIONS],
+    count: usize,
+}
+
+impl Cascade {
+    fn push(&mut self, b: [f64; 3], a: [f64; 3], freq: f64, sr: f64) {
+        if self.count < SECTIONS {
+            self.sections[self.count].analog(b, a, freq, sr);
+            self.count += 1;
+        }
+    }
+
+    /// A Butterworth shelf of `order` at `freq` (its step halfway there, in dB), `gain` dB below
+    /// it for a low shelf, above it for a high one: its poles and zeros on circles either side of
+    /// `freq`, the gain's `order`-th root apart, so the step is as steep as a filter of that order.
+    /// The sharpest section's damping goes as `q` has it (Butterworth at 0.707); at order 2 it is
+    /// the textbook shelf.
+    fn shelf(&mut self, high: bool, freq: f64, gain: f64, q: f64, order: usize, sr: f64) {
+        let g = 10f64.powf(gain / 20.0);
+        let g = if high { 1.0 / g } else { g };
+        let (rz, rp) = (g.powf(0.5 / order as f64), g.powf(-0.5 / order as f64));
+        let first = self.count;
+        for (zeta, second) in butterworth(order, q) {
+            if second {
+                self.push([1.0, 2.0 * zeta * rz, rz * rz], [1.0, 2.0 * zeta * rp, rp * rp], freq, sr);
+            } else {
+                self.push([0.0, 1.0, rz], [0.0, 1.0, rp], freq, sr);
+            }
+        }
+        // A high shelf is a low one of the inverse gain, lifted by the gain.
+        if high && first < self.count {
+            let s = &mut self.sections[first];
+            let lift = 1.0 / g;
+            (s.b0, s.b1, s.b2) = (s.b0 * lift, s.b1 * lift, s.b2 * lift);
+        }
+    }
+
+    /// Sets the band, keeping what its sections hold.
+    fn set(&mut self, band: &EqBand, sr: f64) {
+        let freq = (band.freq as f64).clamp(10.0, sr * 0.45);
+        let (gain, q) = (band.gain as f64, (band.q as f64).max(0.05));
+        let order = ((band.slope / 6.0).round() as usize).clamp(1, SECTIONS);
+        self.count = 0;
+        match band.kind {
+            eq::LOW_SHELF | eq::HIGH_SHELF => self.shelf(band.kind == eq::HIGH_SHELF, freq, gain, q, order, sr),
+            eq::LOW_CUT | eq::HIGH_CUT => {
+                let low = band.kind == eq::HIGH_CUT;
+                for (zeta, second) in butterworth(order, q) {
+                    match (second, low) {
+                        (true, true) => self.push([0.0, 0.0, 1.0], [1.0, 2.0 * zeta, 1.0], freq, sr),
+                        (true, false) => self.push([1.0, 0.0, 0.0], [1.0, 2.0 * zeta, 1.0], freq, sr),
+                        (false, true) => self.push([0.0, 0.0, 1.0], [0.0, 1.0, 1.0], freq, sr),
+                        (false, false) => self.push([0.0, 1.0, 0.0], [0.0, 1.0, 1.0], freq, sr),
+                    }
+                }
+            }
+            eq::BAND_PASS => {
+                // A section falls 6 dB an octave each side; as many as the slope takes, each wider so
+                // they still pass half the power a Q's width apart.
+                let q = q * (2f64.powf(1.0 / order as f64) - 1.0).sqrt();
+                for _ in 0..order {
+                    self.push([0.0, 1.0 / q, 0.0], [1.0, 1.0 / q, 1.0], freq, sr);
+                }
+            }
+            eq::NOTCH => {
+                // Deeper and squarer the steeper: a notch for each 12 dB an octave, each narrower so
+                // they still let through half the power a Q's width apart.
+                let n = order.div_ceil(2);
+                let half = 2f64.powf(-1.0 / n as f64);
+                let q = q * (half / (1.0 - half)).sqrt();
+                for _ in 0..n {
+                    self.push([1.0, 0.0, 1.0], [1.0, 1.0 / q, 1.0], freq, sr);
+                }
+            }
+            _ if order == 2 => {
+                let a = 10f64.powf(gain / 40.0);
+                self.push([1.0, a / q, 1.0], [1.0, 1.0 / (a * q), 1.0], freq, sr);
+            }
+            _ => self.band_shelf(freq, gain, q, order, sr),
+        }
+    }
+
+    /// A bell at another slope than 12: the band a Q's width either side of `freq` lifted or cut
+    /// flat across by two shelves of `order`, made up so `freq` has the whole `gain` though their
+    /// steps overlap.
+    fn band_shelf(&mut self, freq: f64, gain: f64, q: f64, order: usize, sr: f64) {
+        let low = freq * ((1.0 + 0.25 / (q * q)).sqrt() - 0.5 / q);
+        let high = freq * freq / low;
+        let mut shelves = gain;
+        for _ in 0..8 {
+            self.count = 0;
+            self.shelf(false, high, shelves, FRAC_1_SQRT_2, order, sr);
+            self.shelf(false, low, -shelves, FRAC_1_SQRT_2, order, sr);
+            let reached = self.response(freq, sr);
+            if gain == 0.0 || reached.abs() < 1e-9 {
+                break;
+            }
+            shelves = (shelves * gain / reached).clamp(-8.0 * gain.abs(), 8.0 * gain.abs());
+        }
+    }
+
+    fn response(&self, freq: f64, sr: f64) -> f64 {
+        self.sections[..self.count].iter().map(|s| s.response(freq, sr)).sum()
+    }
+
+    fn run(&mut self, x: f64, ch: usize) -> f64 {
+        self.sections[..self.count].iter_mut().fold(x, |x, s| s.run(x, ch))
+    }
+}
+
+/// A Butterworth filter of `order` as its sections: each one's damping and whether it is of the
+/// second order (the first-order one, for an odd order, last). The sharpest, nearest the cutoff,
+/// is damped as `q` has it, Butterworth at 0.707.
+fn butterworth(order: usize, q: f64) -> impl Iterator<Item = (f64, bool)> {
+    let pairs = (1..=order / 2).map(move |k| {
+        let zeta = ((2 * k - 1) as f64 * PI / (2 * order) as f64).sin();
+        (if k == 1 { zeta * FRAC_1_SQRT_2 / q } else { zeta }, true)
+    });
+    pairs.chain((order % 2 == 1).then_some((1.0, false)))
+}
+
 /// One EQ band's settings, as the effect and its editor read them from the parameters.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct EqBand {
@@ -810,6 +931,8 @@ pub struct EqBand {
     pub freq: f32,
     pub gain: f32,
     pub q: f32,
+    /// How steep its sides are, in dB an octave.
+    pub slope: f32,
 }
 
 impl EqBand {
@@ -817,16 +940,21 @@ impl EqBand {
     pub fn read(params: &[f32]) -> [Option<EqBand>; eq::BANDS] {
         std::array::from_fn(|i| {
             let p = |field: usize, fallback: f64| param(params, eq::band(i, field), fallback) as f32;
-            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7) })
+            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)) })
         })
     }
 
     /// This band's response in dB at each frequency.
     pub fn curve(&self, freqs: &[f32], sample_rate: f32) -> Vec<f32> {
-        let mut filter = Biquad::default();
-        filter.eq_band(self, sample_rate as f64);
+        let mut filter = Cascade::default();
+        filter.set(self, sample_rate as f64);
         freqs.iter().map(|f| filter.response(*f as f64, sample_rate as f64) as f32).collect()
     }
+}
+
+/// A slope's dB an octave from its choice.
+fn slope_db(choice: f32) -> f32 {
+    eq::SLOPE_DB[(choice.round().max(0.0) as usize).min(eq::SLOPE_DB.len() - 1)]
 }
 
 /// The EQ's combined response in dB at each frequency, as the editor draws it.
@@ -842,7 +970,7 @@ pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
 
 pub struct Eq {
     sample_rate: f64,
-    filters: [Biquad; eq::BANDS],
+    filters: [Cascade; eq::BANDS],
     /// What each filter is set to.
     bands: [Option<EqBand>; eq::BANDS],
     glides: Glides,
@@ -859,7 +987,7 @@ pub(super) fn peak(buf: &Block, len: usize) -> f32 {
 
 impl Eq {
     fn new(sample_rate: f64) -> Self {
-        Self { sample_rate, filters: [Biquad::default(); eq::BANDS], bands: [None; eq::BANDS], glides: Glides::new(), last: None }
+        Self { sample_rate, filters: [Cascade::default(); eq::BANDS], bands: [None; eq::BANDS], glides: Glides::new(), last: None }
     }
 }
 
@@ -874,7 +1002,7 @@ impl Effect for Eq {
         // Each band as it is at sample `i`: on and its kind as they are, the rest gliding.
         let band_at = |b: usize, i: usize| {
             let at = |field: usize, fallback: f64| glide.at(eq::band(b, field), i, fallback) as f32;
-            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7) })
+            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7), slope: slope_db(param(params, eq::band(b, eq::SLOPE), eq::SLOPE_12 as f64) as f32) })
         };
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
@@ -884,7 +1012,7 @@ impl Effect for Eq {
                 if band != self.bands[b]
                     && let Some(band) = band
                 {
-                    self.filters[b].eq_band(&band, self.sample_rate);
+                    self.filters[b].set(&band, self.sample_rate);
                 }
                 self.bands[b] = band;
             }
@@ -1716,7 +1844,7 @@ mod editor_dsp_tests {
 
     #[test]
     fn eq_and_compressor_curves_match_their_settings() {
-        let band = |kind, freq, gain| EqBand { kind, freq, gain, q: 0.7 };
+        let band = |kind, freq, gain| EqBand { kind, freq, gain, q: 0.7, slope: 12.0 };
         let shelves = [band(eq::LOW_SHELF, 150.0, 6.0), band(eq::HIGH_SHELF, 6000.0, -6.0)];
         let curve = eq_curve(&shelves, &[40.0, 1000.0, 15000.0], 48000.0);
         assert!((curve[0] - 6.0).abs() < 0.7 && curve[1].abs() < 1.0 && (curve[2] + 6.0).abs() < 0.7, "{curve:?}");
@@ -1726,6 +1854,66 @@ mod editor_dsp_tests {
         assert!(cut[0] < -18.0 && cut[1].abs() < 1.0 && cut[2] < -30.0, "a low cut and a notch take out their frequencies: {cut:?}");
         assert_eq!(compressor_curve(-30.0, -12.0, 4.0, 0.0), -30.0);
         assert_eq!(compressor_curve(0.0, -12.0, 4.0, 2.0), -12.0 + 3.0 + 2.0);
+    }
+
+    /// A band's response in dB at each frequency, at 48 kHz.
+    fn band_db(kind: usize, freq: f32, gain: f32, q: f32, slope: f32, at: &[f32]) -> Vec<f64> {
+        EqBand { kind, freq, gain, q, slope }.curve(at, 48000.0).into_iter().map(f64::from).collect()
+    }
+
+    #[test]
+    fn eq_bands_at_12_db_an_octave_are_the_textbook_ones() {
+        let freqs: Vec<f32> = (0..60).map(|i| 20.0 * 1.12f32.powi(i)).collect();
+        for (freq, gain, q) in [(150.0, 9.0, 0.7), (2000.0, -12.0, 3.0), (9000.0, 4.0, 0.3)] {
+            for (kind, set) in [
+                (eq::LOW_SHELF, &(|b: &mut Biquad| b.low_shelf(freq as f64, gain as f64, q as f64, 48000.0)) as &dyn Fn(&mut Biquad)),
+                (eq::HIGH_SHELF, &|b: &mut Biquad| b.high_shelf(freq as f64, gain as f64, q as f64, 48000.0)),
+                (eq::BELL, &|b: &mut Biquad| b.peak(freq as f64, gain as f64, q as f64, 48000.0)),
+                (eq::LOW_CUT, &|b: &mut Biquad| b.highpass_q(freq as f64, q as f64, 48000.0)),
+                (eq::HIGH_CUT, &|b: &mut Biquad| b.lowpass_q(freq as f64, q as f64, 48000.0)),
+            ] {
+                let mut textbook = Biquad::default();
+                set(&mut textbook);
+                for (f, db) in freqs.iter().zip(band_db(kind, freq, gain, q, 12.0, &freqs)) {
+                    let want = textbook.response(*f as f64, 48000.0);
+                    assert!((db - want).abs() < 1e-3 * want.abs().max(1.0), "{} at {f} Hz: {db} against {want}", eq::TYPES[kind]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bands_slope_sets_how_steep_its_sides_are() {
+        for slope in eq::SLOPE_DB {
+            let (s, order) = (slope as f64, slope as f64 / 6.0);
+            // A cut: 3 dB down at its frequency, then falling as a Butterworth filter of its order.
+            let cut = band_db(eq::LOW_CUT, 1000.0, 0.0, FRAC_1_SQRT_2 as f32, slope, &[1000.0, 125.0, 62.5]);
+            assert!((cut[0] + 3.01).abs() < 0.05, "{slope} dB: {:.2} dB at the cutoff", cut[0]);
+            assert!((cut[1] - cut[2] - s).abs() < 0.5, "{slope} dB: {:.1} dB an octave far below", cut[1] - cut[2]);
+            assert!((cut[1] + 10.0 * (1.0 + 8f64.powf(2.0 * order)).log10()).abs() < 0.5, "{slope} dB: {:.1} dB three octaves down", cut[1]);
+            let high = band_db(eq::HIGH_CUT, 1000.0, 0.0, FRAC_1_SQRT_2 as f32, slope, &[1000.0, 8000.0]);
+            assert!((high[0] + 3.01).abs() < 0.05 && high[1] < -15.0 * order + 3.0, "{slope} dB high cut: {high:?}");
+            // A band-pass: all of its frequency, half the power a Q's width apart, then each side falling
+            // as steeply as the slope.
+            let q = 2.0f32;
+            let edge = |up: bool| 1000.0 * ((1.0 + 0.25 / (q * q)).sqrt() + if up { 0.5 / q } else { -0.5 / q });
+            let pass = band_db(eq::BAND_PASS, 1000.0, 0.0, q, slope, &[1000.0, edge(false), edge(true), 1000.0 / 32.0, 1000.0 / 64.0]);
+            assert!(pass[0].abs() < 0.01 && (pass[1] + 3.01).abs() < 0.05 && (pass[2] + 3.01).abs() < 0.05, "{slope} dB band-pass: {pass:?}");
+            assert!((pass[3] - pass[4] - s).abs() < 0.5, "{slope} dB: the band-pass's side falls {:.1} dB an octave", pass[3] - pass[4]);
+            // A notch: nothing at its frequency, half the power at the same edges.
+            let notch = band_db(eq::NOTCH, 1000.0, 0.0, q, slope, &[1000.0, edge(false), edge(true)]);
+            assert!(notch[0] < -60.0 && (notch[1] + 3.01).abs() < 0.05 && (notch[2] + 3.01).abs() < 0.05, "{slope} dB notch: {notch:?}");
+            // A shelf: half its step at its frequency, steeper the higher the slope.
+            let shelf = band_db(eq::LOW_SHELF, 1000.0, 24.0, FRAC_1_SQRT_2 as f32, slope, &[1000.0, 20.0, 20000.0, 840.0, 1190.0]);
+            assert!((shelf[0] - 12.0).abs() < 0.05 && (shelf[1] - 24.0).abs() < 0.5 && shelf[2].abs() < 0.5, "{slope} dB shelf: {shelf:?}");
+            assert!(shelf[3] - shelf[4] > 0.9 * s * 0.5 * 0.5, "{slope} dB: the shelf's step falls {:.1} dB in the half-octave around it", shelf[3] - shelf[4]);
+            // A bell: all its gain at its frequency; at any slope but 12, flat across its band.
+            let bell = band_db(eq::BELL, 1000.0, 12.0, 0.5, slope, &[1000.0, 600.0, 1660.0, 20.0, 20000.0]);
+            assert!((bell[0] - 12.0).abs() < 0.05 && bell[3].abs() < 1.0 && bell[4].abs() < 1.0, "{slope} dB bell: {bell:?}");
+            if slope >= 24.0 {
+                assert!(bell[1] > 10.5 && bell[2] > 10.5, "{slope} dB: flat across its band: {bell:?}");
+            }
+        }
     }
 
     #[test]

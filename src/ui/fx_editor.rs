@@ -82,7 +82,7 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let mut selected: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(selected_key)).flatten().filter(|i| bands[*i].is_some());
     block(ui, WIDTH, |form| {
         let ui = form.ui();
-        title(ui, "EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type");
+        title(ui, "EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type and slope");
         let (rect, plot) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
@@ -145,7 +145,7 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             }
             painter.text(at, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(8.5), theme::contrast_text(color));
             let gain = if eq::has_gain(band.kind) { format!(" · {:+.1} dB", band.gain) } else { String::new() };
-            let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2}", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q));
+            let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2} · {:.0} dB/oct", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q, band.slope));
             response.context_menu(|ui| {
                 for (k, name) in eq::TYPES.iter().enumerate() {
                     if crate::ui::widgets::menu_choice(ui, band.kind == k, *name).clicked() {
@@ -154,6 +154,15 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
                         ui.close();
                     }
                 }
+                ui.separator();
+                for (k, name) in eq::SLOPES.iter().enumerate() {
+                    if crate::ui::widgets::menu_choice(ui, band.slope == eq::SLOPE_DB[k], format!("{name} an octave")).clicked() {
+                        set(track, device, field(i, eq::SLOPE), k as f32);
+                        session.action_label = Some("EQ Band Slope".into());
+                        ui.close();
+                    }
+                }
+                ui.separator();
                 if crate::ui::widgets::menu_item(ui, "Delete Band").clicked() {
                     set(track, device, field(i, eq::ON), 0.0);
                     session.action_label = Some("Delete EQ Band".into());
@@ -183,11 +192,27 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("in {:.1} dB  out {:.1} dB", db(p.input), db(p.output)), FontId::monospace(10.0), theme::text_dim());
         }
         match selected {
-            Some(i) => heading_row(ui, &format!("Band {}", i + 1), |ui| {
-                if super::synth_editor::choice(ui, track, device, field(i, eq::TYPE), &eq::TYPES, band_color(i)) {
-                    session.action_label = Some("EQ Band Type".into());
-                }
-            }),
+            Some(i) => {
+                heading_row(ui, &format!("Band {}", i + 1), |ui| {
+                    if super::synth_editor::choice(ui, track, device, field(i, eq::TYPE), &eq::TYPES, band_color(i)) {
+                        session.action_label = Some("EQ Band Type".into());
+                    }
+                });
+                // How steep its sides are: what that means for its type, as the hover says.
+                let about = match bands[i].map_or(eq::BELL, |b| b.kind) {
+                    eq::LOW_CUT | eq::HIGH_CUT => "How steeply it cuts past its frequency",
+                    eq::LOW_SHELF | eq::HIGH_SHELF => "How steep its step is",
+                    eq::BAND_PASS => "How steeply each side falls",
+                    eq::NOTCH => "How deep and square the notch is",
+                    _ => "A bell at 12; steeper or gentler, its band lifted or cut flat across with sides that steep",
+                };
+                heading_row(ui, "Slope", |ui| {
+                    if super::synth_editor::choice(ui, track, device, field(i, eq::SLOPE), &eq::SLOPES, band_color(i)) {
+                        session.action_label = Some("EQ Band Slope".into());
+                    }
+                    ui.label(RichText::new("an octave").size(10.5).color(theme::text_dim())).on_hover_text(about);
+                });
+            }
             None => heading_row(ui, "Bands", |ui| {
                 ui.label(RichText::new("click one to edit it").size(10.5).color(theme::text_dim()));
             }),

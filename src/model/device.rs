@@ -620,15 +620,24 @@ pub mod eq {
     pub const FREQ: usize = 2;
     pub const GAIN: usize = 3;
     pub const Q: usize = 4;
-    pub const BAND_PARAMS: usize = 5;
+    /// How steep a band's sides are (`SLOPES`, in dB an octave): a cut's or a band-pass's fall, a
+    /// shelf's step, a notch's depth; a bell is the bell it is at 12, a band lifted or cut flat
+    /// across with sides that steep otherwise.
+    pub const SLOPE: usize = 5;
+    pub const BAND_PARAMS: usize = 6;
     pub const OUTPUT: usize = BANDS * BAND_PARAMS;
-    pub const TYPES: [&str; 6] = ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch"];
+    pub const TYPES: [&str; 7] = ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Band-pass", "Notch"];
     pub const BELL: usize = 0;
     pub const LOW_SHELF: usize = 1;
     pub const HIGH_SHELF: usize = 2;
     pub const LOW_CUT: usize = 3;
     pub const HIGH_CUT: usize = 4;
-    pub const NOTCH: usize = 5;
+    pub const BAND_PASS: usize = 5;
+    pub const NOTCH: usize = 6;
+    pub const SLOPES: [&str; 6] = ["6 dB", "12 dB", "18 dB", "24 dB", "36 dB", "48 dB"];
+    /// Each slope in dB an octave, and the one a band starts with.
+    pub const SLOPE_DB: [f32; 6] = [6.0, 12.0, 18.0, 24.0, 36.0, 48.0];
+    pub const SLOPE_12: usize = 1;
 
     pub fn band(index: usize, field: usize) -> usize {
         index * BAND_PARAMS + field
@@ -1262,6 +1271,7 @@ fn eq_params() -> Vec<Param> {
         params.push(Param::with_curve(&n("Freq"), 20.0, 20000.0, freq, "Hz", Curve::Log));
         params.push(Param::new(&n("Gain"), -24.0, 24.0, 0.0, "dB"));
         params.push(Param::with_curve(&n("Q"), 0.1, 18.0, 0.7, "", Curve::Log));
+        params.push(Param::choice(&n("Slope"), &eq::SLOPES, eq::SLOPE_12));
     }
     params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
     params

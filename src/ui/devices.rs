@@ -386,7 +386,7 @@ fn ofx_status(ui: &mut Ui, id: Uid) {
 }
 
 /// A device's parameters as a scrollable list of bars, with a search field when there are many.
-fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, session: &mut Session) {
+fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, session: &mut Session, flow: Flow) {
     let id = track.devices[index].id;
     let search_id = egui::Id::new(("plugin_search", id));
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -428,9 +428,13 @@ fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, ses
         .map(|(i, _)| i)
         .collect();
     let width = ui.available_width();
-    ScrollArea::vertical()
+    // Down a tall panel, the list is as long as its rows, up to a limit past which it scrolls.
+    let scroll = match flow {
+        Flow::Across => ScrollArea::vertical().auto_shrink([false, false]),
+        Flow::Down => ScrollArea::vertical().auto_shrink([false, true]).max_height(LIST_MAX_H),
+    };
+    scroll
         .id_salt(("plugin_params", id))
-        .auto_shrink([false, false])
         .show_rows(ui, theme::ROW_H - 1.0, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = -1.0;
             for &param in &rows[range] {
@@ -444,8 +448,8 @@ fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, ses
 
 const CARD_MIN_H: f32 = 176.0;
 const SLOT_W: f32 = 18.0;
-/// Rows of cards share the line between them, as cards beside one another do.
-const ROW_GAP: f32 = -1.0;
+/// The tallest a plugin's list of parameters gets down a tall panel before it scrolls.
+const LIST_MAX_H: f32 = 360.0;
 /// A knob's cell, less the line it shares with the next.
 const KNOB_W: f32 = widgets::KNOB_CELL.x - 1.0;
 const KNOB_H: f32 = widgets::KNOB_CELL.y - 1.0;
@@ -477,7 +481,7 @@ enum Action {
     Reload(Uid),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Item {
     Track,
     Gap(Slot),
@@ -565,100 +569,85 @@ fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
     cols as f32 * KNOB_W + 1.0
 }
 
+/// How the cards are laid out: across a wide panel in one row, each its whole height, scrolling
+/// sideways; down a tall one in one column, each its whole width, scrolling down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Flow {
+    Across,
+    Down,
+}
+
+impl Flow {
+    fn of(size: egui::Vec2) -> Flow {
+        if size.y > size.x { Flow::Down } else { Flow::Across }
+    }
+}
+
+/// The cards in chain order, each with its width across: a device with its outputs, the chains
+/// unfolded on them (`open`) and where they are mixed, one after another. A chain's + is at its end.
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
-/// `open`: the outputs whose parallel chains are unfolded, each after its device's outputs.
-fn layout(track: &Track, open: &std::collections::BTreeSet<Branch>, width: f32, height: f32, bars: bool) -> (f32, Vec<Vec<(Item, f32)>>, bool) {
+fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
     let devices = &track.devices;
-    let cap = if bars || devices.iter().any(|d| d.plugin.is_some()) {
-        f32::MAX
-    } else {
-        devices.iter().map(|d| HEAD_H + card_params(d).len().div_ceil(KNOB_COLS) as f32 * KNOB_H + 1.0).fold(CARD_MIN_H, f32::max)
-    };
-    let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
-    // The cards in order, each with the group it is kept on one row with when that fits: a device
-    // with its outputs, their unfolded chains and where they are mixed. Devices meet edge to edge;
-    // the line between two is where one is added (see `seam`), and a chain's end has a + of its own.
-    let items = |card_h: f32| -> Vec<(Item, f32, usize)> {
-        let mut out = vec![(Item::Track, TRACK_W, 0)];
-        let main = track.chain(None);
-        for (k, &i) in main.iter().enumerate() {
-            let group = k + 1;
-            out.push((Item::Device(i), card_width(&devices[i], card_h, bars), group));
-            let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
-            if listed.is_empty() {
-                continue;
-            }
-            out.push((Item::Outputs(i), OUTPUTS_W, group));
-            let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && listed.contains(&b.output)).collect();
-            for &branch in &unfolded {
-                out.push((Item::Branch(branch), BRANCH_W, group));
-                let chain = track.chain(Some(branch));
-                for &j in &chain {
-                    out.push((Item::Device(j), card_width(&devices[j], card_h, bars), group));
-                }
-                out.push((Item::Gap((Some(branch), chain.len())), SLOT_W, group));
-            }
-            if !unfolded.is_empty() {
-                out.push((Item::Mix(i), MIX_W, group));
-            }
+    let mut out = vec![(Item::Track, TRACK_W)];
+    let main = track.chain(None);
+    for &i in &main {
+        out.push((Item::Device(i), card_width(&devices[i], card_h, bars)));
+        let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
+        if listed.is_empty() {
+            continue;
         }
-        // The end's + stays with the last card.
-        out.push((Item::Gap((None, main.len())), SLOT_W, main.len()));
-        out
-    };
-    // With `whole`, a group goes onto the next row whole when it fits there and not here; one wider
-    // than a row, or every card without it, breaks before whichever card doesn't fit.
-    let wrap = |list: Vec<(Item, f32, usize)>, limit: f32, whole: bool| -> Vec<Vec<(Item, f32)>> {
-        let mut rows: Vec<Vec<(Item, f32)>> = vec![Vec::new()];
-        let mut used = 0.0;
-        let mut k = 0;
-        while k < list.len() {
-            let group = list[k].2;
-            let end = list[k..].iter().position(|i| i.2 != group).map_or(list.len(), |n| k + n);
-            let width: f32 = list[k..end].iter().map(|i| i.1).sum();
-            if whole && used > 0.0 && used + width > limit && width <= limit {
-                rows.push(Vec::new());
-                used = 0.0;
+        out.push((Item::Outputs(i), OUTPUTS_W));
+        let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && listed.contains(&b.output)).collect();
+        for &branch in &unfolded {
+            out.push((Item::Branch(branch), BRANCH_W));
+            let chain = track.chain(Some(branch));
+            for &j in &chain {
+                out.push((Item::Device(j), card_width(&devices[j], card_h, bars)));
             }
-            for &(item, w, _) in &list[k..end] {
-                if used > 0.0 && used + w > limit {
-                    // A chain's + doesn't start a row: the card it ends goes down with it.
-                    let carried = match item {
-                        Item::Gap(_) if rows.last().is_some_and(|r| r.len() > 1) => rows.last_mut().and_then(|r| r.pop()),
-                        _ => None,
-                    };
-                    rows.push(carried.into_iter().collect());
-                    used = carried.map_or(0.0, |c| c.1);
-                }
-                rows.last_mut().unwrap().push((item, w));
-                used += w;
-            }
-            k = end;
+            out.push((Item::Gap((Some(branch), chain.len())), SLOT_W));
         }
-        rows
-    };
-    // The fewest rows that hold every card, groups kept whole where that takes no more rows.
-    for k in 1..=fit {
-        let card_h = ((height - ROW_GAP * (k - 1) as f32) / k as f32).min(cap).max(CARD_MIN_H);
-        for whole in [true, false] {
-            let rows = wrap(items(card_h), width, whole);
-            if rows.len() <= k {
-                return (card_h, rows, false);
-            }
+        if !unfolded.is_empty() {
+            out.push((Item::Mix(i), MIX_W));
         }
     }
-    let card_h = ((height - ROW_GAP * (fit - 1) as f32) / fit as f32).min(cap).max(CARD_MIN_H);
-    let list = items(card_h);
-    let total: f32 = list.iter().map(|i| i.1).sum();
-    // Rows wider than the panel scroll across, but no more of them than it shows: one wrapped
-    // below the last (the end's + on its own) could not be scrolled to.
-    let mut limit = (total / fit as f32).max(width);
-    let mut rows = wrap(list.clone(), limit, false);
-    while rows.len() > fit {
-        limit += SLOT_W;
-        rows = wrap(list.clone(), limit, false);
+    out.push((Item::Gap((None, main.len())), SLOT_W));
+    out
+}
+
+/// Where each card goes from `origin`, sharing its line with the next: across, each `size.y` tall at
+/// its width; down, each `size.x` wide and as tall as `height` says (a + a row's height).
+fn place(list: &[(Item, f32)], flow: Flow, origin: egui::Pos2, size: egui::Vec2, height: &dyn Fn(Item) -> f32) -> Vec<(Item, Rect)> {
+    let mut at = origin;
+    list.iter()
+        .map(|&(item, w)| {
+            let rect = match flow {
+                Flow::Across => Rect::from_min_size(at, vec2(w, size.y)),
+                Flow::Down => Rect::from_min_size(at, vec2(size.x, if matches!(item, Item::Gap(_)) { theme::ROW_H } else { height(item) })),
+            };
+            match flow {
+                Flow::Across => at.x += rect.width() - 1.0,
+                Flow::Down => at.y += rect.height() - 1.0,
+            }
+            (item, rect)
+        })
+        .collect()
+}
+
+/// A card's height down a tall panel before it has been measured.
+fn first_height(item: Item) -> f32 {
+    match item {
+        Item::Track => HEAD_H + KNOB_H + 1.0,
+        Item::Mix(_) => theme::ROW_H * 2.0,
+        Item::Branch(_) => theme::ROW_H * 3.0,
+        Item::Outputs(_) => theme::ROW_H * 4.0,
+        _ => CARD_MIN_H,
     }
-    (card_h, rows, true)
+}
+
+/// A + drawn as two strokes, so it sits exactly on `center`.
+fn plus(painter: &egui::Painter, center: egui::Pos2, half: f32, width: f32, color: Color32) {
+    painter.line_segment([center - vec2(half, 0.0), center + vec2(half, 0.0)], Stroke::new(width, color));
+    painter.line_segment([center - vec2(0.0, half), center + vec2(0.0, half)], Stroke::new(width, color));
 }
 
 fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
@@ -668,9 +657,14 @@ fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
     painter.line_segment([pos2(rect.left(), rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
 }
 
-/// A card's rows, edge to edge, sharing their lines with each other and the card's.
-fn inner(ui: &mut Ui, rect: Rect) -> Ui {
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+/// A card's rows, edge to edge, sharing their lines with each other and the card's. Down a tall
+/// panel they may run past the card, which is measured by where they end: its height is theirs.
+fn inner(ui: &mut Ui, rect: Rect, flow: Flow) -> Ui {
+    let room = match flow {
+        Flow::Across => rect,
+        Flow::Down => Rect::from_min_size(rect.min, vec2(rect.width(), 1e5)),
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = vec2(-1.0, -1.0);
     child
@@ -752,25 +746,26 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         let Some(track) = project.track_mut(track_id) else { return };
         let area = ui.available_rect_before_wrap();
         let bars = crate::config::settings().device_params == crate::config::DeviceParams::Bars;
-        // The scroll bar, when rows are wider than the panel, floats over the cards: they take the
-        // panel's whole height, and a line more, so their last line is the one under them (the
-        // shortcuts' bar's).
-        let (card_h, rows, scrolls) = layout(track, &session.open_outputs, area.width() - 4.0, area.height() + 1.0, bars);
-        let content_w = rows.iter().map(|r| r.iter().map(|i| i.1).sum::<f32>()).fold(0.0, f32::max);
-        let content_h = rows.len() as f32 * card_h + (rows.len().saturating_sub(1)) as f32 * ROW_GAP;
+        let flow = Flow::of(area.size());
+        // Across, the scroll bar floats over the cards: they take the panel's whole height, and a
+        // line more, so their last line is the one under them (the shortcuts' bar's). Down, each
+        // is as tall as it last measured.
+        let size = vec2(area.width(), area.height() + 1.0);
+        let heights_id = egui::Id::new(("device_heights", track_id));
+        let known: std::collections::HashMap<Item, f32> = ui.data(|d| d.get_temp(heights_id)).unwrap_or_default();
+        let height = |item: Item| known.get(&item).copied().unwrap_or_else(|| first_height(item));
+        let cards = place(&items(track, &session.open_outputs, size.y, bars), flow, pos2(0.0, 0.0), size, &height);
+        let content = cards.iter().fold(Rect::NOTHING, |r, c| r.union(c.1));
+        let mut measured = std::collections::HashMap::new();
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
-        ScrollArea::new([scrolls, false]).auto_shrink([false, false]).show(ui, |ui| {
-            let (frame, _) = ui.allocate_exact_size(vec2(content_w.max(ui.available_width()), content_h), Sense::hover());
+        ScrollArea::new([flow == Flow::Across, flow == Flow::Down]).auto_shrink([false, false]).show(ui, |ui| {
+            let (frame, _) = ui.allocate_exact_size(vec2(content.width().max(ui.available_width()), content.height()), Sense::hover());
             // The lines between devices, each the place to add one there, taken once every card is
             // in place so they come before the cards' own controls along their edges.
             let mut seams: Vec<(Rect, Slot)> = Vec::new();
-            for (r, row) in rows.iter().enumerate() {
-                let mut x = frame.left();
-                let y = frame.top() + r as f32 * (card_h + ROW_GAP);
-                for &(item, w) in row {
-                    let rect = Rect::from_min_size(pos2(x, y), vec2(w, card_h));
-                    // Each card shares its line with the next.
-                    x += w - 1.0;
+            {
+                for &(item, rect) in &cards {
+                    let rect = rect.translate(frame.min.to_vec2());
                     let branch = match item {
                         Item::Branch(b) | Item::Gap((Some(b), _)) => Some(b),
                         Item::Device(i) => track.devices[i].branch,
@@ -781,10 +776,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         let at = track.chain(chain).iter().position(|j| *j == i).unwrap_or(0);
                         seams.push((rect, (chain, at)));
                     }
-                    match item {
+                    // Each card's content, where it ends: down a tall panel, the card is as tall as that.
+                    let bottom = match item {
                         Item::Track => {
                             card_frame(ui, rect, track.color);
-                            let mut ui = inner(ui, rect);
+                            let mut ui = inner(ui, rect, flow);
                             card_row(&mut ui, |ui| {
                                 ui.add_space(8.0);
                                 ui.add(egui::Label::new(RichText::new(&track.name).strong().color(theme::text())).truncate());
@@ -792,6 +788,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             widgets::heading_row(&mut ui, "Track", |_| {});
                             let targets = [ParamTarget::Volume, ParamTarget::Pan];
                             widgets::cell_grid(&mut ui, targets.len(), |ui, k| param_knob(ui, track, targets[k], theme::accent(), session));
+                            Some(ui.min_rect().bottom())
                         }
                         Item::Gap(slot) => {
                             let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot.0, slot.1)), Sense::click());
@@ -803,8 +800,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     (false, true) => Color32::WHITE,
                                     (false, false) => Color32::from_white_alpha(120),
                                 };
-                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), color);
+                                plus(ui.painter(), rect.center(), 4.5, 1.5, color);
                             }
+                            None
                         }
                         Item::Outputs(index) => {
                             let id = track.devices[index].id;
@@ -812,7 +810,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let word = track.devices[index].output_word();
                             let adds = if track.devices[index].chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
                             card_frame(ui, rect, accent);
-                            let mut ui = inner(ui, rect);
+                            let mut ui = inner(ui, rect, flow);
                             widgets::heading_row(&mut ui, &format!("{word}s"), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let open = session.open_outputs.iter().any(|b| b.source == id);
@@ -822,7 +820,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 });
                             });
                             let listed = track.listed_outputs(index);
-                            ScrollArea::vertical().id_salt(("outputs", id)).auto_shrink([false, false]).show(&mut ui, |ui| {
+                            ScrollArea::vertical().id_salt(("outputs", id)).auto_shrink([false, flow == Flow::Down]).show(&mut ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = -1.0;
                                 for (output, name, on) in &listed {
                                     let (output, name) = (*output, if *on { name.clone() } else { format!("{name} (off)") });
@@ -859,12 +857,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     }
                                 }
                             });
+                            Some(ui.min_rect().bottom())
                         }
                         Item::Mix(index) => {
                             card_frame(ui, rect, kind_color(track.devices[index].kind));
-                            let mut ui = inner(ui, rect);
+                            let mut ui = inner(ui, rect, flow);
                             widgets::heading_row(&mut ui, "Mix", |_| {});
                             widgets::note_row(&mut ui, RichText::new("The outputs, mixed, go on through the track's chain").size(10.0).color(theme::text_dim()));
+                            Some(ui.min_rect().bottom())
                         }
                         Item::Branch(branch) => {
                             let source = track.devices.iter().find(|d| d.id == branch.source);
@@ -873,7 +873,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let instruments = source.is_some_and(|d| d.chain_kind() == ChainKind::Instruments);
                             card_frame(ui, rect, accent);
                             let name = track.devices.iter().position(|d| d.id == branch.source).and_then(|i| track.listed_outputs(i).into_iter().find(|o| o.0 == branch.output)).map_or(String::new(), |o| o.1);
-                            let mut ui = inner(ui, rect);
+                            let mut ui = inner(ui, rect, flow);
                             widgets::heading_row(&mut ui, &format!("{word} {}", branch.output + 1), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if widgets::segment(ui, false, "Fold").on_hover_text("Fold this output's chain; its effects keep playing").clicked() {
@@ -894,9 +894,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 (false, 1) => "1 effect, then mixed".to_string(),
                                 (false, n) => format!("{n} effects, then mixed"),
                             }).size(10.0).color(theme::text_dim()));
+                            Some(ui.min_rect().bottom())
                         }
                         Item::Device(index) => {
-                            let rect = Rect::from_min_size(rect.min, vec2(w, card_h));
                             let (id, kind, name, params, format) = {
                                 let d = &track.devices[index];
                                 (d.id, d.kind, d.name.clone(), card_params(d), d.plugin.as_ref().map(|p| p.format))
@@ -911,7 +911,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 super::modulators::column(ui, column, track, index, session, &meter, beats_per_bar);
                                 Rect::from_min_max(rect.min, pos2(column.left(), rect.bottom()))
                             };
-                            let mut ui = inner(ui, rect);
+                            let mut ui = inner(ui, rect, flow);
                             card_row(&mut ui, |ui| {
                                 let mut enabled = track.devices[index].enabled;
                                 if widgets::segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
@@ -1002,7 +1002,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         // The plugin's output arrives late; other tracks are delayed by the same amount so everything stays in time.
                                         widgets::note_row(&mut ui, RichText::new(format!("Latency {samples} samples, compensated")).color(theme::text_dim()).size(10.5));
                                     }
-                                    param_list(&mut ui, track, index, accent, session);
+                                    param_list(&mut ui, track, index, accent, session, flow);
                                 }
                                 None if name == "Ducker" => {
                                     widgets::heading_row(&mut ui, kind.label(), |ui| {
@@ -1022,7 +1022,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
                                     duck_graph(&mut ui, track, id, accent, live, 48.0);
                                     if bars {
-                                        param_list(&mut ui, track, index, accent, session);
+                                        param_list(&mut ui, track, index, accent, session, flow);
                                     } else {
                                         widgets::cell_grid(&mut ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
                                     }
@@ -1057,16 +1057,26 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         });
                                     });
                                     if bars {
-                                        param_list(&mut ui, track, index, accent, session);
+                                        param_list(&mut ui, track, index, accent, session, flow);
                                     } else {
-                                        ScrollArea::vertical().id_salt(("device_knobs", id)).auto_shrink([false, false]).show(&mut ui, |ui| {
+                                        ScrollArea::vertical().id_salt(("device_knobs", id)).auto_shrink([false, flow == Flow::Down]).show(&mut ui, |ui| {
                                             ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
                                             widgets::cell_grid(ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
                                         });
                                     }
                                 }
                             }
+                            Some(ui.min_rect().bottom())
                         }
+                    };
+                    if flow == Flow::Down
+                        && let Some(bottom) = bottom
+                    {
+                        let mods = match item {
+                            Item::Device(i) => super::modulators::natural_height(track.devices[i].modulators.len()),
+                            _ => 0.0,
+                        };
+                        measured.insert(item, (bottom - rect.top() + 1.0).max(mods).max(theme::ROW_H * 2.0).ceil());
                     }
                     // A parallel chain's cards are underlined in the colour of the device it follows,
                     // over each card's last line so it runs unbroken from one to the next.
@@ -1076,26 +1086,45 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                     }
                 }
             }
+            // Across, the line before each card; down, the line above it.
             for (card, slot) in seams {
                 let reach = if dragging.is_some() { SEAM_DRAGGING } else { SEAM };
-                let zone = Rect::from_x_y_ranges(card.left() - reach..=card.left() + reach, card.y_range());
+                let (zone, menu_at) = match flow {
+                    Flow::Across => (Rect::from_x_y_ranges(card.left() - reach..=card.left() + reach, card.y_range()), pos2(card.left() + 10.0, card.center().y + 10.0)),
+                    Flow::Down => (Rect::from_x_y_ranges(card.x_range(), card.top() - reach..=card.top() + reach), pos2(card.center().x + 10.0, card.top() + 10.0)),
+                };
                 let response = ui.interact(zone, ui.id().with(("device_seam", track_id, slot.0, slot.1)), Sense::click());
-                let menu_at = pos2(card.left() + 10.0, card.center().y + 10.0);
                 let Some(hot) = insert_point(ui, track, slot, &response, dragging, menu_at, session, &mut action) else { continue };
                 // The line between the cards marks the place: under the pointer, and while a device
                 // is dragged, every place it can go.
                 if hot || dragging.is_some() {
                     let color = if hot { theme::accent() } else { theme::accent().gamma_multiply(0.45) };
-                    let x = card.left() + 0.5;
-                    ui.painter().vline(x, card.y_range(), Stroke::new(2.0_f32, color));
+                    let center = match flow {
+                        Flow::Across => {
+                            let x = card.left() + 0.5;
+                            ui.painter().vline(x, card.y_range(), Stroke::new(2.0_f32, color));
+                            pos2(x, card.center().y)
+                        }
+                        Flow::Down => {
+                            let y = card.top() + 0.5;
+                            ui.painter().hline(card.x_range(), y, Stroke::new(2.0_f32, color));
+                            pos2(card.center().x, y)
+                        }
+                    };
                     if hot {
-                        let center = pos2(x, card.center().y);
                         ui.painter().circle_filled(center, 8.0, color);
-                        ui.painter().text(center, Align2::CENTER_CENTER, "+", FontId::proportional(14.0), theme::panel_dark());
+                        plus(ui.painter(), center, 4.0, 1.6, theme::panel_dark());
                     }
                 }
             }
         });
+        // Down a tall panel the cards take the heights they measured, from the next frame on.
+        if flow == Flow::Down {
+            if measured.iter().any(|(item, h)| known.get(item).is_none_or(|k| (k - h).abs() > 0.5)) {
+                ui.ctx().request_repaint();
+            }
+            ui.data_mut(|d| d.insert_temp(heights_id, measured));
+        }
     }
     match action {
         Some(Action::Remove(id)) => {
@@ -1151,52 +1180,42 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_full_rack_keeps_the_end_slot_on_a_row_it_shows() {
-        for count in 1..40 {
-            let mut track = Track::new(Uid(1), "Busy", Color32::WHITE);
-            for i in 0..count {
-                track.devices.push(Device::create(if i % 2 == 0 { "EQ" } else { "Compressor" }, Uid(i as u64 + 2)).unwrap());
-            }
-            for height in [CARD_MIN_H, CARD_MIN_H * 2.0 + ROW_GAP] {
-                let fit = (((height + ROW_GAP) / (CARD_MIN_H + ROW_GAP)).floor() as usize).max(1);
-                let (_, rows, _) = layout(&track, &Default::default(), 900.0, height, false);
-                assert!(rows.len() <= fit, "{count} devices in {fit} rows: {} rows", rows.len());
-                assert!(matches!(rows.last().and_then(|r| r.last()), Some((Item::Gap((None, n)), _)) if *n == count), "the end's + comes last");
-            }
-        }
-    }
-
-    #[test]
-    fn devices_meet_edge_to_edge_and_a_device_keeps_its_outputs_on_one_row() {
+    fn kit() -> (Track, std::collections::BTreeSet<Branch>, Branch) {
         let mut track = Track::new(Uid(1), "Kit", Color32::WHITE);
         for (i, name) in ["Arpeggiator", "Drum Machine", "EQ", "Compressor"].into_iter().enumerate() {
             track.devices.push(Device::create(name, Uid(i as u64 + 2)).unwrap());
         }
         let branch = Branch { source: Uid(3), output: 0 };
         track.devices[2].branch = Some(branch);
-        let open = std::collections::BTreeSet::from([branch]);
-        let (_, rows, scrolls) = layout(&track, &open, 1250.0, CARD_MIN_H * 2.0 + ROW_GAP, true);
-        assert!(!scrolls);
-        let items: Vec<Item> = rows.iter().flatten().map(|i| i.0).collect();
-        // A + only at a chain's end: the output's, after its EQ, and the track's, after the Compressor.
-        let gaps: Vec<Slot> = items.iter().filter_map(|i| if let Item::Gap(slot) = i { Some(*slot) } else { None }).collect();
-        assert_eq!(gaps, vec![(Some(branch), 1), (None, 3)]);
-        // The Drum Machine with its outputs, the chain shown and the mix, together on the second row
-        // rather than broken across the two.
-        let second: Vec<Item> = rows[1].iter().map(|i| i.0).collect();
-        assert_eq!(&second[..6], &[Item::Device(1), Item::Outputs(1), Item::Branch(branch), Item::Device(2), Item::Gap((Some(branch), 1)), Item::Mix(1)]);
-        assert_eq!(rows[0].iter().map(|i| i.0).collect::<Vec<_>>(), vec![Item::Track, Item::Device(0)]);
-        // A chain's + never starts a row, away from the chain it ends.
-        for width in (600..1600).step_by(37) {
-            for height in [CARD_MIN_H, CARD_MIN_H * 2.0 + ROW_GAP] {
-                let (_, rows, _) = layout(&track, &open, width as f32, height, true);
-                assert!(rows.iter().skip(1).all(|r| !matches!(r.first(), Some((Item::Gap(_), _)))), "at {width}: {:?}", rows);
-            }
-        }
-        // When keeping it whole would take another row, it breaks instead.
-        let (_, rows, _) = layout(&track, &open, 1000.0, CARD_MIN_H * 2.0 + ROW_GAP, true);
-        assert_eq!(rows.len(), 2);
+        (track, std::collections::BTreeSet::from([branch]), branch)
+    }
+
+    #[test]
+    fn cards_follow_the_chain_each_chain_ending_in_its_plus() {
+        let (track, open, branch) = kit();
+        let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
+        // The Drum Machine with its outputs, the chain shown on one and where they are mixed, then on.
+        assert_eq!(
+            order,
+            vec![Item::Track, Item::Device(0), Item::Device(1), Item::Outputs(1), Item::Branch(branch), Item::Device(2), Item::Gap((Some(branch), 1)), Item::Mix(1), Item::Device(3), Item::Gap((None, 3))]
+        );
+    }
+
+    #[test]
+    fn across_cards_are_the_panels_height_down_its_width() {
+        let (track, open, _) = kit();
+        let list = items(&track, &open, CARD_MIN_H, true);
+        let size = vec2(900.0, 300.0);
+        let across = place(&list, Flow::Across, pos2(0.0, 0.0), size, &|_| 0.0);
+        assert!(across.iter().all(|c| c.1.height() == size.y), "every card the panel's height");
+        assert!(across.windows(2).all(|w| w[1].1.left() == w[0].1.right() - 1.0), "side by side, sharing a line");
+        let down = place(&list, Flow::Down, pos2(0.0, 0.0), size, &|item| if item == Item::Track { 80.0 } else { 150.0 });
+        assert!(down.iter().all(|c| c.1.width() == size.x), "every card the panel's width");
+        assert!(down.windows(2).all(|w| w[1].1.top() == w[0].1.bottom() - 1.0), "one under another, sharing a line");
+        assert_eq!(down[0].1.height(), 80.0, "as tall as it measured");
+        assert!(down.iter().filter(|c| matches!(c.0, Item::Gap(_))).all(|c| c.1.height() == theme::ROW_H), "a chain's + a row");
+        assert_eq!(Flow::of(vec2(900.0, 300.0)), Flow::Across);
+        assert_eq!(Flow::of(vec2(300.0, 900.0)), Flow::Down);
     }
 
     #[test]

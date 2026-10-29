@@ -124,6 +124,12 @@ pub fn interact(ui: &Ui, response: &egui::Response, track: &mut Track, target: P
     false
 }
 
+/// How tall the column of `count` modulators is: its heading, and each one's row and cycle, sharing
+/// their lines.
+pub fn natural_height(count: usize) -> f32 {
+    theme::ROW_H + count as f32 * (theme::ROW_H + EDIT_H - 2.0)
+}
+
 /// The modulators of the track's device at `index`, in `rect`. Says whether any changed.
 pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session: &mut Session, bars: &Bars, beats_per_bar: u32) -> bool {
     let device = track.devices[index].id;

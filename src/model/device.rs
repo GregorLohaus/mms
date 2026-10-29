@@ -859,6 +859,7 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 _ => {}
             }
         }

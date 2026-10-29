@@ -201,38 +201,13 @@ mod tests {
         amp(freq * harmonic) / amp(freq).max(1e-9)
     }
 
-    /// The share of the energy below 20 kHz in `x`'s last 8192 samples that is away from `freq`'s
-    /// harmonics: what folded back.
-    fn folded(x: &[f32], freq: f32) -> f64 {
-        use rustfft::FftPlanner;
-        use rustfft::num_complex::Complex;
-        let n = 8192;
-        let window = |i: usize| {
-            let t = std::f64::consts::TAU * i as f64 / n as f64;
-            0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos()
-        };
-        let mut spectrum: Vec<Complex<f64>> = x[x.len() - n..].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * window(i), 0.0)).collect();
-        FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
-        let bin = RATE / n as f32;
-        let (mut on, mut off) = (0.0, 0.0);
-        for (k, c) in spectrum[1..n / 2].iter().enumerate() {
-            let hz = (k + 1) as f32 * bin;
-            if ((hz / freq).round() * freq - hz).abs() < 6.0 * bin {
-                on += c.norm_sqr();
-            } else if hz < 20000.0 {
-                off += c.norm_sqr();
-            }
-        }
-        off / (on + off)
-    }
-
     #[test]
     fn shaping_folds_back_little_and_the_mix_keeps_the_top_end() {
         // A 5 kHz tone driven 24 dB into the fold: what it makes above the output's Nyquist is
         // filtered away, not folded back (at twice the rate with a gentle filter it was −11.5 dB).
         let fold = values(&[(d::MODE, 3.0), (d::DRIVE, 24.0), (d::TONE, 20000.0)]);
-        let share = folded(&run(&fold, 5000.0, 0.5), 5000.0);
-        assert!(share < 1e-5, "{:.1} dB folds back", 10.0 * share.log10());
+        let share = super::super::measure::folded(&run(&fold, 5000.0, 0.5), 5000.0, RATE);
+        assert!(share < 1e-5, "{:.1} dB folds back", super::super::measure::db(share));
         // Barely driven, half mixed: the dry waits for the wet, so they don't comb (−8.9 dB at 15 kHz
         // before), and the Tone at its top leaves the top end be.
         let half = values(&[(d::DRIVE, 0.0), (d::TONE, 20000.0), (d::MIX, 50.0)]);

@@ -87,29 +87,38 @@ impl Decimator {
     /// Takes `input`, `factor` samples for each of `out`'s, and adds what it makes to `out`. At a
     /// factor of 1 it adds them as they are, `DELAY` samples late like the rest.
     pub fn run(&mut self, input: [&[f64]; 2], out: [&mut [f64]; 2]) {
+        for (ch, (input, out)) in input.into_iter().zip(out).enumerate() {
+            self.channel(ch, input, out);
+        }
+    }
+
+    /// The same for a mono sound.
+    pub fn run_mono(&mut self, input: &[f64], out: &mut [f64]) {
+        self.channel(0, input, out);
+    }
+
+    fn channel(&mut self, ch: usize, input: &[f64], out: &mut [f64]) {
         let f = self.factor;
         let taps = if f > 1 { taps(f) } else { &[] };
         let history = 2 * DELAY * f + f;
-        for (ch, (input, out)) in input.into_iter().zip(out).enumerate() {
-            let past = &mut self.past[ch];
-            let at = |k: isize| if k >= 0 { input[k as usize] } else { past[(history as isize + k) as usize] };
-            // Each output sample from the first of its period, so the delay is the same at any factor.
-            for (j, o) in out.iter_mut().enumerate() {
-                let first = (j * f) as isize;
-                *o += if f == 1 {
-                    at(first - DELAY as isize)
-                } else {
-                    taps.iter().enumerate().map(|(t, h)| h * at(first - t as isize)).sum::<f64>()
-                };
-            }
-            // Keep the newest `history` samples.
-            let n = input.len();
-            if n >= history {
-                past[..history].copy_from_slice(&input[n - history..]);
+        let past = &mut self.past[ch];
+        let at = |k: isize| if k >= 0 { input[k as usize] } else { past[(history as isize + k) as usize] };
+        // Each output sample from the first of its period, so the delay is the same at any factor.
+        for (j, o) in out.iter_mut().enumerate() {
+            let first = (j * f) as isize;
+            *o += if f == 1 {
+                at(first - DELAY as isize)
             } else {
-                past.copy_within(n..history, 0);
-                past[history - n..history].copy_from_slice(input);
-            }
+                taps.iter().enumerate().map(|(t, h)| h * at(first - t as isize)).sum::<f64>()
+            };
+        }
+        // Keep the newest `history` samples.
+        let n = input.len();
+        if n >= history {
+            past[..history].copy_from_slice(&input[n - history..]);
+        } else {
+            past.copy_within(n..history, 0);
+            past[history - n..history].copy_from_slice(input);
         }
     }
 }

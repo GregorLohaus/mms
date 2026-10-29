@@ -6,7 +6,8 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, midi_hz, param, snap_to_scale};
+use super::dsp::{Block, Context, Instrument, NoteOn, SLICE, db_to_gain, midi_hz, param, snap_to_scale};
+use super::oversample::{self, Decimator};
 use crate::audio_data::AudioBuffer;
 use crate::model::pattern::{Pattern, Play};
 use crate::model::{acid, note_value};
@@ -99,6 +100,10 @@ pub struct AcidSynth {
     /// The accent circuit's charge: a run of accents builds it up.
     charge: f64,
     ladder: [f64; 4],
+    /// Brings the oscillator, ladder and drive down from the rate they run at.
+    down: Decimator,
+    /// The last sample in and out of the output's DC blocker.
+    dc: [f64; 2],
     /// The project's scale where it plays, as the notes in it.
     scale: u16,
 }
@@ -122,6 +127,8 @@ impl AcidSynth {
             accented: false,
             charge: 0.0,
             ladder: [0.0; 4],
+            down: Decimator::default(),
+            dc: [0.0; 2],
             scale: 0,
         }
     }
@@ -285,6 +292,13 @@ impl Instrument for AcidSynth {
         let k = s.resonance * 3.9;
         let drive = 1.0 + s.drive * 5.0;
         let level = s.volume * 0.7 / drive.tanh();
+        // The oscillator, the ladder (whose soft limit, with the resonance up, shapes hard) and the
+        // drive run as many times faster than the output as the settings let them, and are filtered
+        // back down, so what they make above the output's Nyquist frequency doesn't fold back.
+        let f = ctx.oversample.clamp(1, oversample::FASTEST);
+        self.down.set(f);
+        let fast_dt = dt / f as f64;
+        let mut fast = [0f64; SLICE * oversample::FASTEST];
         for i in 0..ctx.len {
             let beat = ctx.beat + i as f64 * ctx.beats_per_sample;
             match self.pattern_time(ctx, &s, beat) {
@@ -308,17 +322,7 @@ impl Instrument for AcidSynth {
                 self.pitch += (self.target - self.pitch) * glide;
             }
             let freq = midi_hz(self.pitch + s.tune);
-            let step = (freq * dt).min(0.5);
-            self.phase += step;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
-            let osc = if s.square {
-                let half = (self.phase + 0.5).fract();
-                (if self.phase < 0.5 { 1.0 } else { -1.0 }) + blep(self.phase, step) - blep(half, step)
-            } else {
-                2.0 * self.phase - 1.0 - blep(self.phase, step)
-            };
+            let step = (freq * fast_dt).min(0.5);
             self.amp += ((if self.gate { 1.0 } else { 0.0 }) - self.amp) * if self.gate { attack } else { release };
             let decay = if self.accented { ACCENT_DECAY } else { s.decay };
             self.env *= (-dt / decay).exp();
@@ -326,18 +330,39 @@ impl Instrument for AcidSynth {
             self.charge += (self.env * accent - self.charge) * charge;
             let octaves = self.env * s.env_mod * (3.5 + accent * 1.5) + self.charge * 2.5;
             let hz = (s.cutoff * 2f64.powf(octaves)).min(rate * 0.42);
-            let g = 1.0 - (-TAU * hz * dt).exp();
-            // The ladder: four one-pole stages with the last fed back, through a soft limit.
-            let u = (osc - k * self.ladder[3]).tanh();
-            self.ladder[0] += g * (u - self.ladder[0]);
-            self.ladder[1] += g * (self.ladder[0] - self.ladder[1]);
-            self.ladder[2] += g * (self.ladder[1] - self.ladder[2]);
-            self.ladder[3] += g * (self.ladder[2] - self.ladder[3]);
-            let filtered = self.ladder[3] * (1.0 + k * 0.45);
+            let g = 1.0 - (-TAU * hz * fast_dt).exp();
             let loud = 1.0 + accent * 0.9;
-            let y = (filtered * self.amp * loud * drive).tanh() * level;
-            out.l[i] += y as f32;
-            out.r[i] += y as f32;
+            for y in &mut fast[i * f..(i + 1) * f] {
+                self.phase += step;
+                if self.phase >= 1.0 {
+                    self.phase -= 1.0;
+                }
+                let osc = if s.square {
+                    let half = (self.phase + 0.5).fract();
+                    (if self.phase < 0.5 { 1.0 } else { -1.0 }) + blep(self.phase, step) - blep(half, step)
+                } else {
+                    2.0 * self.phase - 1.0 - blep(self.phase, step)
+                };
+                // The ladder: four one-pole stages with the last fed back, through a soft limit.
+                let u = (osc - k * self.ladder[3]).tanh();
+                self.ladder[0] += g * (u - self.ladder[0]);
+                self.ladder[1] += g * (self.ladder[0] - self.ladder[1]);
+                self.ladder[2] += g * (self.ladder[1] - self.ladder[2]);
+                self.ladder[3] += g * (self.ladder[2] - self.ladder[3]);
+                let filtered = self.ladder[3] * (1.0 + k * 0.45);
+                *y = (filtered * self.amp * loud * drive).tanh() * level;
+            }
+        }
+        let mut voice = [0f64; SLICE];
+        self.down.run_mono(&fast[..ctx.len * f], &mut voice[..ctx.len]);
+        // With the resonance up, the ladder's soft limit leaves an offset that would thump in and out
+        // with every note; below 10 Hz goes, as a 303's output is coupled.
+        let pole = 1.0 - TAU * 10.0 / rate;
+        for (i, y) in voice[..ctx.len].iter().enumerate() {
+            let centred = y - self.dc[0] + pole * self.dc[1];
+            self.dc = [*y, centred];
+            out.l[i] += centred as f32;
+            out.r[i] += centred as f32;
         }
         // An idle ladder can be left ringing; let it settle so silence is silence.
         if !self.gate && self.amp < 1e-5 {
@@ -384,6 +409,38 @@ mod tests {
 
     fn at(seconds: f32) -> usize {
         (seconds * RATE) as usize
+    }
+
+    /// A held C5, unaccented, at most `oversample` times the output's rate.
+    fn held(params: &[f32], oversample: usize) -> Vec<f32> {
+        let mut synth = AcidSynth::new();
+        synth.note_on(NoteOn::held(72, 0.7), params);
+        let mut out = Vec::new();
+        for frame in 0..(0.5 * RATE / SLICE as f32) as u64 {
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: false, frame: frame * SLICE as u64, scale: 0, swing: Groove::default(), oversample };
+            let mut block = Block::default();
+            synth.render(&ctx, params, &[], &mut block);
+            out.extend_from_slice(&block.l);
+        }
+        out
+    }
+
+    #[test]
+    fn resonance_and_drive_fold_back_little_and_leave_no_offset() {
+        // Wide open, all the resonance and drive: what the ladder's soft limit and the drive make
+        // above the output's Nyquist is filtered away (at the output's rate it folded back at −33 dB).
+        let hard = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, 6000.0), (acid::RESONANCE, 100.0), (acid::ENV_MOD, 0.0), (acid::DRIVE, 100.0)]);
+        let f0 = midi_hz(72.0) as f32;
+        let share = super::super::measure::folded(&held(&hard, 4), f0, RATE);
+        assert!(share < 1e-5, "oversampled: {:.1} dB", super::super::measure::db(share));
+        let off = super::super::measure::folded(&held(&hard, 1), f0, RATE);
+        assert!(off > share * 10.0, "and off it folds back more: {:.1} dB", super::super::measure::db(off));
+        // The resonance left an offset 17 dB under the note, which thumped in and out with it.
+        let res = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, 2000.0), (acid::RESONANCE, 90.0), (acid::ENV_MOD, 0.0)]);
+        let x = held(&res, 4);
+        let tail = &x[x.len() - 8192..];
+        let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+        assert!(mean.abs() < rms(tail) * 1e-2, "offset {mean} against {}", rms(tail));
     }
 
     fn synth(steps: &[Step]) -> AcidSynth {

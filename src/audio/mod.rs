@@ -1,4 +1,5 @@
 pub mod acid;
+mod chorus;
 pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
@@ -145,6 +146,8 @@ pub struct Probe {
     pub gain: f32,
     /// Per-band gain for multiband effects (low, mid, high).
     pub bands: [f32; 3],
+    /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
+    pub phase: f32,
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

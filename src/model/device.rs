@@ -560,6 +560,56 @@ pub mod distortion {
     pub const MODES: [&str; 6] = ["Soft", "Hard", "Tube", "Fold", "Rectify", "Crush"];
 }
 
+/// The Chorus: copies of the sound sung with it, each a little late, a slow wave moving how late.
+/// Voice `k` of the copies is a `k`th of the way round the wave from the first; each side has its
+/// own, the right's moved round from the left's by the Spread, at its whole halfway between them.
+pub mod chorus {
+    pub const VOICES: usize = 0;
+    pub const SHAPE: usize = 1;
+    pub const RATE: usize = 2;
+    pub const DEPTH: usize = 3;
+    pub const DELAY: usize = 4;
+    pub const FEEDBACK: usize = 5;
+    pub const SPREAD: usize = 6;
+    pub const LOW_CUT: usize = 7;
+    pub const HIGH_CUT: usize = 8;
+    pub const MIX: usize = 9;
+    pub const COUNTS: [&str; 4] = ["1", "2", "3", "4"];
+    pub const MOST: usize = 4;
+    pub const SHAPES: [&str; 2] = ["Sine", "Triangle"];
+    pub const TRIANGLE: usize = 1;
+    /// The least a copy is late, in milliseconds, however deep the wave swings below the Delay.
+    pub const SOONEST_MS: f64 = 1.0;
+    /// The latest a copy can be, in milliseconds: the longest Delay and the deepest swing.
+    pub const LATEST_MS: f64 = 52.0;
+
+    /// Where voice `voice` of `voices` on `side` (0 left, 1 right) is round the wave, from 0 to 1,
+    /// with the wave's own at `phase`. `voices` can be between two counts, as the chorus goes from
+    /// one to the other: the copies slide round to their new places.
+    pub fn phase(phase: f64, voice: usize, voices: f64, side: usize, spread: f64) -> f64 {
+        let voices = voices.max(1.0);
+        (phase + voice as f64 / voices + side as f64 * spread * 0.5 / voices).rem_euclid(1.0)
+    }
+
+    /// How much of voice `voice` is heard with `voices` of them: between two counts, the one
+    /// joining or leaving partly.
+    pub fn heard(voice: usize, voices: f64) -> f64 {
+        (voices - voice as f64).clamp(0.0, 1.0)
+    }
+
+    /// The wave at `phase` (0 to 1), from -1 to 1: a sine, or a triangle rising and falling
+    /// steadily, which bends the pitch up and down evenly.
+    pub fn wave(phase: f64, shape: usize) -> f64 {
+        if shape == TRIANGLE { 1.0 - 4.0 * ((phase + 0.25).rem_euclid(1.0) - 0.5).abs() } else { (std::f64::consts::TAU * phase).sin() }
+    }
+
+    /// How late a copy is, in milliseconds, at a `delay` and `depth` (both in milliseconds) with the
+    /// wave at `wave`.
+    pub fn late(delay: f64, depth: f64, wave: f64) -> f64 {
+        (delay + depth * wave).clamp(SOONEST_MS, LATEST_MS)
+    }
+}
+
 /// The Drum Synth's parameters. Every note plays the one drum, moved from its pitch by `KEY_TRACK`
 /// of how far the note is from `ROOT`. Each part (tone, noise, metal, click) falls over its own
 /// decay, all of them scaled by `LENGTH`; with `GATE` on, a hit also ends `RELEASE` after its note.
@@ -1038,7 +1088,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1062,6 +1112,21 @@ impl Device {
                     Param::with_curve("Low Cut", 20.0, 1000.0, 20.0, "Hz", Curve::Log),
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                     Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+                ],
+            ),
+            "Chorus" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::choice("Voices", &chorus::COUNTS, 1),
+                    Param::choice("Shape", &chorus::SHAPES, 0),
+                    Param::with_curve("Rate", 0.05, 8.0, 0.6, "Hz", Curve::Log),
+                    Param::with_curve("Depth", 0.0, 12.0, 2.5, "ms", Curve::Square),
+                    Param::with_curve("Delay", 1.0, 40.0, 9.0, "ms", Curve::Log),
+                    Param::new("Feedback", 0.0, 90.0, 0.0, "%"),
+                    Param::new("Spread", 0.0, 100.0, 100.0, "%"),
+                    Param::with_curve("Low Cut", 20.0, 1000.0, 150.0, "Hz", Curve::Log),
+                    Param::with_curve("High Cut", 1000.0, 20000.0, 12000.0, "Hz", Curve::Log),
+                    Param::new("Mix", 0.0, 100.0, 50.0, "%"),
                 ],
             ),
             "Arpeggiator" => (

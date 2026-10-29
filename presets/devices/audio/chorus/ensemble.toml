@@ -1,0 +1,15 @@
+name = "Ensemble"
+device = "Chorus"
+
+# Four copies, late and deep, for strings and pads that sound like many players.
+[params]
+Voices = "4"
+Shape = "Sine"
+Rate = 0.35
+Depth = 3.5
+Delay = 18.0
+Feedback = 0.0
+Spread = 100.0
+"Low Cut" = 180.0
+"High Cut" = 10000.0
+Mix = 55.0

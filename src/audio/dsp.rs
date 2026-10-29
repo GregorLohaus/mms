@@ -359,6 +359,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Transient Shaper" => Processor::Effect(Box::new(TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
+        "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),

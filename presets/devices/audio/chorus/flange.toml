@@ -1,0 +1,15 @@
+name = "Flange"
+device = "Chorus"
+
+# One copy very close, sent round again: the sound sweeps like a jet passing.
+[params]
+Voices = "1"
+Shape = "Triangle"
+Rate = 0.15
+Depth = 1.5
+Delay = 2.5
+Feedback = 70.0
+Spread = 50.0
+"Low Cut" = 60.0
+"High Cut" = 16000.0
+Mix = 50.0

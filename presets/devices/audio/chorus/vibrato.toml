@@ -1,0 +1,15 @@
+name = "Vibrato"
+device = "Chorus"
+
+# One copy and nothing else, its pitch bent quickly up and down: the whole sound, bass and all.
+[params]
+Voices = "1"
+Shape = "Sine"
+Rate = 5.5
+Depth = 0.5
+Delay = 5.0
+Feedback = 0.0
+Spread = 0.0
+"Low Cut" = 20.0
+"High Cut" = 20000.0
+Mix = 100.0

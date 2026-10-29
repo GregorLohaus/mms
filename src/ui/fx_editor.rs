@@ -1,5 +1,5 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Distortion, Delay and Reverb. Each shows
-//! what the effect does (a response or transfer curve, echoes, a room) with handles for its main
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Distortion, Chorus, Delay and Reverb. Each
+//! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.
 
@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichTe
 
 use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{knob, value};
-use super::widgets::{block, cell_grid, heading_row};
+use super::widgets::{block, block_in_row, cell_grid, heading_row};
 use super::theme;
 use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
 use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, transient};
@@ -645,8 +645,188 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
     });
 }
 
+/// Where the Chorus's wave is as it plays, held where it was while it doesn't.
+fn chorus_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
+    let id = egui::Id::new(("chorus_phase", device));
+    match latest(session, device) {
+        Some(p) => {
+            ui.ctx().request_repaint();
+            ui.data_mut(|d| d.insert_temp(id, p.phase as f64));
+            p.phase as f64
+        }
+        None => ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(0.0),
+    }
+}
+
+/// The Chorus's wave as a loop, further out where it makes a copy later, with each copy where it is
+/// round it: the left's filled, the right's ringed, so with no Spread each sits in the other.
+#[allow(clippy::too_many_arguments)]
+fn chorus_loop(painter: &egui::Painter, rect: Rect, shape: usize, depth: f64, voices: usize, spread: f64, phase: f64, sides: [Color32; 2]) {
+    use crate::model::chorus as ch;
+    let centre = rect.center();
+    let base = rect.width().min(rect.height()) * 0.33;
+    let swing = (depth / 12.0).sqrt().clamp(0.0, 1.0) as f32 * 0.38;
+    // Clockwise from the top.
+    let at = |p: f64| {
+        let r = base * (1.0 + swing * ch::wave(p, shape) as f32);
+        let a = (std::f64::consts::TAU * p) as f32 - std::f32::consts::FRAC_PI_2;
+        centre + vec2(a.cos(), a.sin()) * r
+    };
+    painter.circle_stroke(centre, base, Stroke::new(1.0_f32, theme::grid_beat()));
+    let ring: Vec<Pos2> = (0..=144).map(|i| at(i as f64 / 144.0)).collect();
+    painter.add(Shape::line(ring, Stroke::new(1.6_f32, theme::text_dim())));
+    painter.line_segment([centre, at(phase)], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.5)));
+    for voice in 0..voices {
+        painter.circle_filled(at(ch::phase(phase, voice, voices as f64, 0, spread)), 5.0, sides[0]);
+        painter.circle_stroke(at(ch::phase(phase, voice, voices as f64, 1, spread)), 7.0, Stroke::new(1.8_f32, sides[1]));
+    }
+    painter.circle_filled(rect.left_bottom() + vec2(10.0, -10.0), 4.0, sides[0]);
+    painter.text(rect.left_bottom() + vec2(18.0, -10.0), Align2::LEFT_CENTER, "left", FontId::proportional(9.5), theme::text_dim());
+    painter.circle_stroke(rect.right_bottom() + vec2(-34.0, -10.0), 5.0, Stroke::new(1.5_f32, sides[1]));
+    painter.text(rect.right_bottom() + vec2(-26.0, -10.0), Align2::LEFT_CENTER, "right", FontId::proportional(9.5), theme::text_dim());
+}
+
+/// The Chorus: its wave round a loop with every copy on it, how late each copy is over two turns
+/// of it (the Delay and the Depth to drag), and the band the copies sing in (the cuts to drag).
+fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+    use crate::model::chorus as ch;
+    let playhead = session.transport.playhead;
+    let (color, right) = (theme::accent(), theme::violet());
+    let get = |track: &Track, i: usize| value(track, device, i, playhead) as f64;
+    let voices = (get(track, ch::VOICES).round() as usize + 1).clamp(1, ch::MOST);
+    let shape = get(track, ch::SHAPE).round() as usize;
+    let (rate, depth, delay, spread) = (get(track, ch::RATE), get(track, ch::DEPTH), get(track, ch::DELAY), get(track, ch::SPREAD) / 100.0);
+    let phase = chorus_phase(ui, session, device);
+    let row = egui::Id::new(("chorus_row", device));
+    ui.horizontal_top(|ui| {
+        block_in_row(ui, SIDE_W, row, |form| {
+            let ui = form.ui();
+            title(ui, "MOTION", "further out is later");
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            chorus_loop(&painter, rect, shape, depth, voices, spread, phase, [color, right]);
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} · {rate:.2} Hz", ch::SHAPES[shape.min(1)]), FontId::monospace(10.0), theme::text_dim());
+        });
+        block_in_row(ui, WIDTH - SIDE_W + 1.0, row, |form| {
+            let ui = form.ui();
+            title(ui, "COPIES", "how late each is over two turns; drag for the Delay and Depth");
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            let plot = Rect::from_min_max(rect.min + vec2(34.0, 18.0), rect.max - vec2(10.0, 16.0));
+            // The scale holds still while a handle is dragged: it follows the delays, which the drag changes.
+            let (delay_id, depth_id, top_key) = (ui.id().with(("chorus_delay", device)), ui.id().with(("chorus_depth", device)), ui.id().with(("chorus_top", device)));
+            let natural = ((delay + depth) * 1.4).clamp(6.0, ch::LATEST_MS);
+            let dragging = ui.ctx().is_being_dragged(delay_id) || ui.ctx().is_being_dragged(depth_id);
+            let top = if dragging { ui.data(|d| d.get_temp::<f64>(top_key)).unwrap_or(natural) } else { natural };
+            ui.data_mut(|d| d.insert_temp(top_key, top));
+            let to_y = |ms: f64| plot.bottom() - (ms / top).clamp(0.0, 1.05) as f32 * plot.height();
+            let to_x = |turns: f64| plot.left() + (turns / 2.0) as f32 * plot.width();
+            let mut labelled = f32::INFINITY;
+            for ms in [1.0, 2.0, 5.0, 10.0, 20.0, 50.0].into_iter().filter(|ms| *ms < top) {
+                let y = to_y(ms);
+                painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
+                // Only where there is room above the last label.
+                if labelled - y > 14.0 {
+                    painter.text(pos2(plot.left() - 4.0, y), Align2::RIGHT_CENTER, format!("{ms} ms"), FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+                    labelled = y;
+                }
+            }
+            for turn in [0.5, 1.0, 1.5, 2.0] {
+                let x = to_x(turn);
+                painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0_f32, if turn == 1.0 { theme::grid_beat() } else { theme::grid_sub() }));
+                let align = if turn == 2.0 { Align2::RIGHT_BOTTOM } else { Align2::CENTER_BOTTOM };
+                painter.text(pos2(x, rect.bottom() - 2.0), align, format!("{:.2} s", turn / rate.max(1e-3)), FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+            }
+            let (high, low) = (to_y(ch::late(delay, depth, 1.0)), to_y(ch::late(delay, depth, -1.0)));
+            painter.rect_filled(Rect::from_x_y_ranges(plot.x_range(), high..=low), 0.0, color.gamma_multiply(0.08));
+            painter.add(Shape::dashed_line(&[pos2(plot.left(), to_y(delay)), pos2(plot.right(), to_y(delay))], Stroke::new(1.0_f32, theme::text_dim()), 4.0, 3.0));
+            // The right's under the left's, wider, so where they are the same both show.
+            for (side, stroke) in [(1, Stroke::new(3.2_f32, right.gamma_multiply(0.55))), (0, Stroke::new(1.5_f32, color))] {
+                for voice in 0..voices {
+                    let line: Vec<Pos2> = (0..=240).map(|i| {
+                        let turns = i as f64 / 120.0;
+                        pos2(to_x(turns), to_y(ch::late(delay, depth, ch::wave(ch::phase(turns, voice, voices as f64, side, spread), shape))))
+                    }).collect();
+                    painter.add(Shape::line(line, stroke));
+                }
+            }
+            // Where the wave is now, and each copy there.
+            for turn in [phase, phase + 1.0] {
+                painter.line_segment([pos2(to_x(turn), plot.top()), pos2(to_x(turn), plot.bottom())], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.3)));
+            }
+            for side in 0..2 {
+                for voice in 0..voices {
+                    let y = to_y(ch::late(delay, depth, ch::wave(ch::phase(phase, voice, voices as f64, side, spread), shape)));
+                    painter.circle_filled(pos2(to_x(phase), y), 3.0, if side == 0 { color } else { right });
+                }
+            }
+            if let Some(pos) = handle(ui, delay_id, pos2(to_x(0.5), to_y(delay)), theme::text(), &painter) {
+                let ms = (plot.bottom() - pos.y) as f64 / plot.height() as f64 * top;
+                set(track, device, ch::DELAY, ms.clamp(1.0, 40.0) as f32);
+                session.action_label = Some("Chorus".into());
+            }
+            if let Some(pos) = handle(ui, depth_id, pos2(to_x(0.25), high), color, &painter) {
+                let ms = (plot.bottom() - pos.y) as f64 / plot.height() as f64 * top;
+                set(track, device, ch::DEPTH, (ms - delay).clamp(0.0, 12.0) as f32);
+                session.action_label = Some("Chorus".into());
+            }
+            painter.text(rect.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, format!("{delay:.1} ms ± {depth:.1} ms"), FontId::monospace(10.0), theme::text_dim());
+            heading_row(ui, "Voices", |ui| {
+                super::synth_editor::choice(ui, track, device, ch::VOICES, &ch::COUNTS, color);
+            });
+            heading_row(ui, "Shape", |ui| {
+                super::synth_editor::choice(ui, track, device, ch::SHAPE, &ch::SHAPES, color);
+                ui.add_space(8.0);
+                let about = if shape == ch::TRIANGLE { "bends the pitch up and down evenly" } else { "eases in and out of each bend" };
+                ui.label(RichText::new(about).size(10.0).color(theme::text_dim()));
+            });
+        });
+    });
+    block(ui, WIDTH, |form| {
+        let ui = form.ui();
+        title(ui, "TONE", "the band the copies sing in; below the Low Cut the sound stays as it was");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::bg());
+        frequency_grid(&painter, rect);
+        let (low_cut, high_cut, mix) = (get(track, ch::LOW_CUT), get(track, ch::HIGH_CUT), get(track, ch::MIX) / 100.0);
+        // From 0 dB near the top down to -30 at the bottom.
+        let to_y = |gain: f64| rect.top() + 8.0 + ((-20.0 * gain.max(1e-4).log10()) / 30.0).clamp(0.0, 1.0) as f32 * (rect.height() - 20.0);
+        // The crossover's halves (Linkwitz-Riley, fourth order), the High Cut's Butterworth.
+        let below = |f: f64| 1.0 / (1.0 + (f / low_cut).powi(4));
+        let copies = |f: f64| (1.0 - below(f)) / (1.0 + (f / high_cut).powi(4)).sqrt() * (mix * std::f64::consts::FRAC_PI_2).sin();
+        let along = |gain: &dyn Fn(f64) -> f64| -> Vec<Pos2> {
+            (0..=160).map(|i| {
+                let x = rect.left() + i as f32 / 160.0 * rect.width();
+                pos2(x, to_y(gain(x_hz(rect, x) as f64)))
+            }).collect()
+        };
+        let band = along(&copies);
+        for pair in band.windows(2) {
+            painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, rect.bottom() - 12.0), pos2(pair[0].x, rect.bottom() - 12.0)], color.gamma_multiply(0.18), Stroke::NONE));
+        }
+        painter.add(Shape::line(band, Stroke::new(2.0_f32, color)));
+        painter.add(Shape::line(along(&below), Stroke::new(1.4_f32, theme::text_dim())));
+        painter.text(pos2(rect.left() + 6.0, to_y(1.0) + 4.0), Align2::LEFT_TOP, "as it was", FontId::proportional(9.0), theme::text_dim());
+        let (low_id, high_id) = (ui.id().with(("chorus_low", device)), ui.id().with(("chorus_high", device)));
+        if let Some(pos) = handle(ui, low_id, pos2(log_x(rect, low_cut as f32), to_y(below(low_cut))), theme::text(), &painter) {
+            set(track, device, ch::LOW_CUT, x_hz(rect, pos.x).clamp(20.0, 1000.0));
+            session.action_label = Some("Chorus".into());
+        }
+        if let Some(pos) = handle(ui, high_id, pos2(log_x(rect, high_cut as f32), to_y(copies(high_cut).max(1e-4))), color, &painter) {
+            set(track, device, ch::HIGH_CUT, x_hz(rect, pos.x).clamp(1000.0, 20000.0));
+            session.action_label = Some("Chorus".into());
+        }
+        title(ui, "SIGNAL", "the dry input and what comes out with the copies");
+        live_scope(ui, device, session, ui.available_width(), false);
+        knobs(ui, track, device, session, &[(ch::RATE, "Rate"), (ch::DEPTH, "Depth"), (ch::DELAY, "Delay"), (ch::FEEDBACK, "Feedback"), (ch::SPREAD, "Spread"), (ch::LOW_CUT, "Low Cut"), (ch::HIGH_CUT, "High Cut"), (ch::MIX, "Mix")], color);
+    });
+}
+
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 8] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 9] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Chorus", "Delay", "Reverb"];
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64) {
     match name {
@@ -658,6 +838,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         "Delay" => delay(ui, track, device, session, tempo),
         "Reverb" => reverb(ui, track, device, session),
         "Distortion" => distortion(ui, track, device, session),
+        "Chorus" => chorus(ui, track, device, session),
         _ => {}
     }
 }

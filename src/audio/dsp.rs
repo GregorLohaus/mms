@@ -929,13 +929,23 @@ struct Lookahead<T> {
 
 impl<T: Copy + Default> Lookahead<T> {
     fn new(sample_rate: f64) -> Self {
-        let len = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
+        Self::with_room(sample_rate, 0)
+    }
+
+    /// Room for the longest lookahead and `extra` samples more.
+    fn with_room(sample_rate: f64, extra: usize) -> Self {
+        let len = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1 + extra;
         Self { frames: vec![T::default(); len], write: 0, delay: 0 }
     }
 
     /// Sets the lookahead from the device's choice; a change starts it again from silence.
     fn set(&mut self, choice: f64, sample_rate: f64) {
-        let delay = crate::model::lookahead::samples(choice as f32, sample_rate as f32).min(self.frames.len() - 1);
+        self.hold(crate::model::lookahead::samples(choice as f32, sample_rate as f32));
+    }
+
+    /// Holds frames back `delay` samples; a change starts it again from silence.
+    fn hold(&mut self, delay: usize) {
+        let delay = delay.min(self.frames.len() - 1);
         if delay != self.delay {
             self.delay = delay;
             self.frames.fill(T::default());
@@ -1081,12 +1091,16 @@ pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f3
     (before, after)
 }
 
-/// Keeps every peak under its ceiling. Each sample asks for the gain that would bring it down to the
-/// ceiling; the least asked for over the lookahead is held, lets go at the release's pace, and is
-/// averaged over the lookahead again, so the gain slides down to meet a peak (rather than jumping)
-/// and is there when the peak comes out, the lookahead later.
+/// Keeps every peak under its ceiling, between samples too. Each sample asks for the gain that would
+/// bring the highest the sound reaches by the next one down to the ceiling, found on a copy brought
+/// up to as many times the output's rate as the Oversampling setting lets it (a sample peak alone
+/// misses what a converter or a codec makes between them); the least asked for over the lookahead is
+/// held, lets go at the release's pace, and is averaged over the lookahead again, so the gain slides
+/// down to meet a peak (rather than jumping) and is there when the peak comes out, the lookahead
+/// (and the copy's own `oversample::DELAY`) later.
 pub struct Limiter {
     ahead: Lookahead<[f64; 2]>,
+    detect: super::oversample::Interpolator,
     /// The gains asked for over the lookahead, least first: (sample, gain), each later and larger.
     held: std::collections::VecDeque<(u64, f64)>,
     /// The gains to average, a lookahead's worth, and their sum.
@@ -1103,7 +1117,8 @@ impl Limiter {
     fn new(sample_rate: f64) -> Self {
         let most = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
         Self {
-            ahead: Lookahead::new(sample_rate),
+            ahead: Lookahead::with_room(sample_rate, super::oversample::DELAY),
+            detect: Default::default(),
             held: std::collections::VecDeque::with_capacity(most + 1),
             smooth: Vec::with_capacity(most + 1),
             sum: 0.0,
@@ -1135,17 +1150,30 @@ impl Effect for Limiter {
         let gain = db_to_gain(param(params, l::GAIN, 0.0));
         let ceiling = db_to_gain(param(params, l::CEILING, -0.3));
         let release = (-1.0 / (param(params, l::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
-        let delay = self.ahead.delay;
-        self.ahead.set(param(params, l::LOOKAHEAD, 1.0), ctx.sample_rate as f64);
-        if self.ahead.delay != delay || self.smooth.is_empty() {
-            self.reset(self.ahead.delay);
+        let lookahead = crate::model::lookahead::samples(param(params, l::LOOKAHEAD, 1.0) as f32, ctx.sample_rate);
+        let before = self.ahead.delay;
+        self.ahead.hold(lookahead + super::oversample::DELAY);
+        if self.ahead.delay != before || self.smooth.is_empty() {
+            self.reset(lookahead);
         }
         let window = self.smooth.len() as u64;
         let input = peak(buf, ctx.len) * gain as f32;
+        let n = ctx.len;
+        let mut gained = [[0f64; SLICE]; 2];
+        for i in 0..n {
+            gained[0][i] = buf.l[i] as f64 * gain;
+            gained[1][i] = buf.r[i] as f64 * gain;
+        }
+        let f = ctx.oversample.clamp(1, super::oversample::FASTEST);
+        self.detect.set(f);
+        let mut between = [[0f64; SLICE * super::oversample::FASTEST]; 2];
+        let [up_l, up_r] = &mut between;
+        self.detect.run([&gained[0][..n], &gained[1][..n]], [&mut up_l[..n * f], &mut up_r[..n * f]]);
         let mut least = 1f64;
-        for i in 0..ctx.len {
-            let frame = [buf.l[i] as f64 * gain, buf.r[i] as f64 * gain];
-            let level = frame[0].abs().max(frame[1].abs());
+        for i in 0..n {
+            let frame = [gained[0][i], gained[1][i]];
+            // The highest it reaches from a sample to the next, `oversample::DELAY` samples ago.
+            let level = up_l[i * f..(i + 1) * f].iter().chain(&up_r[i * f..(i + 1) * f]).fold(0f64, |m, v| m.max(v.abs()));
             let asked = if level > ceiling { ceiling / level } else { 1.0 };
             while self.held.back().is_some_and(|b| b.1 >= asked) {
                 self.held.pop_back();
@@ -1631,12 +1659,17 @@ mod lookahead_tests {
 
     /// Runs `fx` over `input` (one side; the other the same) a block at a time.
     fn run(fx: &mut dyn Effect, params: &[f32], input: &[f32]) -> Vec<f32> {
+        run_at(4, fx, params, input)
+    }
+
+    /// The same with the settings letting devices oversample `oversample` times.
+    fn run_at(oversample: usize, fx: &mut dyn Effect, params: &[f32], input: &[f32]) -> Vec<f32> {
         let mut out = Vec::new();
         for chunk in input.chunks(SLICE) {
             let mut block = Block::default();
             block.l[..chunk.len()].copy_from_slice(chunk);
             block.r[..chunk.len()].copy_from_slice(chunk);
-            fx.process(&ctx(), params, &mut block);
+            fx.process(&Context { oversample, ..ctx() }, params, &mut block);
             out.extend_from_slice(&block.l[..chunk.len()]);
         }
         out
@@ -1671,14 +1704,34 @@ mod lookahead_tests {
             let out = run(&mut Limiter::new(48000.0), &params, &input);
             let most = out.iter().fold(0f32, |m, x| m.max(x.abs()));
             assert!(most <= db_to_gain(-1.0) as f32 + 1e-4, "lookahead {ahead}: a peak of {most} got past");
-            assert!(most > db_to_gain(-1.0) as f32 * 0.95, "and it limits to the ceiling, not below: {most}");
+            // A burst's sudden start overshoots between its samples, which it turns down too.
+            assert!(most > db_to_gain(-1.0) as f32 * 0.9, "and it limits to the ceiling, not far below: {most}");
         }
         let params = values("Limiter", &[]);
         let quiet: Vec<f32> = (0..1024).map(|i| if i == 100 { 0.1 } else { 0.0 }).collect();
         let out = run(&mut Limiter::new(48000.0), &params, &quiet);
-        assert_eq!(out.iter().position(|x| x.abs() > 1e-6), Some(148), "under its ceiling it passes, 1 ms late");
-        assert!((out[148] - 0.1).abs() < 1e-6);
-        assert_eq!(Device::create("Limiter", Uid(1)).unwrap().builtin_latency(48000.0), 48, "and says so");
+        let late = 48 + super::super::oversample::DELAY;
+        assert_eq!(out.iter().position(|x| x.abs() > 1e-6), Some(100 + late), "under its ceiling it passes, 1 ms late and as long as finding peaks between samples takes");
+        assert!((out[100 + late] - 0.1).abs() < 1e-6);
+        assert_eq!(Device::create("Limiter", Uid(1)).unwrap().builtin_latency(48000.0), late as u32, "and says so");
+    }
+
+    #[test]
+    fn a_limiter_keeps_peaks_between_samples_under_its_ceiling() {
+        use crate::model::limiter as l;
+        // A tone at a quarter of the rate whose samples fall either side of its peaks, which lie
+        // 3 dB above them.
+        let input: Vec<f32> = (0..32768).map(|i| 0.9 * (std::f32::consts::FRAC_PI_2 * i as f32 + std::f32::consts::FRAC_PI_4).sin()).collect();
+        let params = values("Limiter", &[(l::GAIN, 6.0), (l::CEILING, -0.3)]);
+        let peak_at = |oversample: usize| {
+            let out = run_at(oversample, &mut Limiter::new(48000.0), &params, &input);
+            20.0 * super::super::measure::true_peak(&out[out.len() - 8192..]).log10()
+        };
+        // Sample peaks alone, it let them out 2.9 dB over.
+        let peak = peak_at(4);
+        assert!(peak < -0.2, "{peak:.2} dBTP");
+        assert!(peak > -0.6, "and not much under: {peak:.2} dBTP");
+        assert!(peak_at(1) > 2.0, "with oversampling off, it hears sample peaks alone");
     }
 
     #[test]

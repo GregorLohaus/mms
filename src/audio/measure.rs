@@ -30,3 +30,17 @@ pub fn folded(x: &[f32], f0: f32, rate: f32) -> f64 {
 pub fn db(share: f64) -> f64 {
     10.0 * share.max(1e-20).log10()
 }
+
+/// The highest `x` reaches between its samples too: its spectrum zero-padded to eight times the
+/// rate, so `x` should be a whole number of its periods (its length a power of two).
+pub fn true_peak(x: &[f32]) -> f32 {
+    let n = x.len();
+    let mut s: Vec<Complex<f64>> = x.iter().map(|v| Complex::new(*v as f64, 0.0)).collect();
+    FftPlanner::new().plan_fft_forward(n).process(&mut s);
+    let m = n * 8;
+    let mut up = vec![Complex::new(0.0, 0.0); m];
+    up[..n / 2].copy_from_slice(&s[..n / 2]);
+    up[m - n / 2..].copy_from_slice(&s[n / 2..]);
+    FftPlanner::new().plan_fft_inverse(m).process(&mut up);
+    up.iter().fold(0f64, |a, c| a.max(c.re.abs() / n as f64)) as f32
+}

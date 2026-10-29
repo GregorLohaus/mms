@@ -863,7 +863,10 @@ impl Device {
                 _ => {}
             }
         }
-        self.latency_param().and_then(|i| self.params.get(i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32)
+        let lookahead = self.latency_param().and_then(|i| self.params.get(i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32);
+        // The Limiter finds its peaks between samples on a copy at a higher rate, which takes this long.
+        let between = if self.name == "Limiter" && self.plugin.is_none() { crate::audio::oversample::DELAY as u32 } else { 0 };
+        lookahead + between
     }
 
     /// What its outputs are called: a layer device's layers, others' outputs.

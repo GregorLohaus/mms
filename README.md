@@ -213,6 +213,8 @@ Devices are inserted in kind order: note effects, instruments, audio effects, vi
 
 Built-in devices compute in 64 bit: their filters, envelopes, oscillators and delay lines keep their state and do their arithmetic in double precision, taking and giving the 32-bit blocks passed between devices (which plugins take too). A 40 Hz EQ bell at 96 kHz adds nothing measurable (more than 94 dB under the signal; in 32 bit it added noise 59 dB under).
 
+The **Distortion** shapes at up to four times the output's rate, as the Oversampling setting lets it, so the harmonics a shape makes above what the output holds are filtered away instead of folding back (Fold driven 24 dB on a 5 kHz tone folds back 66 dB under it); going up and back down makes it 24 samples late at any setting, which the latency compensation makes up for, and its dry signal waits as long, so a Mix between 0 and 100% doesn't comb. Its Tone at 20000 Hz is open.
+
 Each numbered parameter below is the index accepted by `set-param`. Ranges are physical values before normalization. Unless labeled otherwise, normalization is linear.
 
 | Device | Parameters (index: name, range) |

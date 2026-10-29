@@ -7,8 +7,10 @@ use std::sync::OnceLock;
 /// How long the lowpass is, in output samples either side of its middle: every factor delays the
 /// sound by this much, so voices at different factors line up.
 pub const DELAY: usize = 12;
+/// The highest factor.
+pub const FASTEST: usize = 4;
 /// The most samples a voice runs at once, at the highest factor.
-pub const MOST: usize = 4 * 16;
+pub const MOST: usize = FASTEST * 16;
 
 /// 4-point cubic Hermite interpolation at `t` (0 to 1) between `x0` and `x1`.
 pub fn hermite(xm1: f64, x0: f64, x1: f64, x2: f64, t: f64) -> f64 {
@@ -112,6 +114,64 @@ impl Decimator {
     }
 }
 
+/// Takes a stereo sound up to `factor` times its rate, a block of it at a time, for shaping there
+/// and bringing back down with a `Decimator`: the samples between are filled in by the same lowpass,
+/// so nothing above the sound's own Nyquist frequency (the copies of it zeros between would make)
+/// is left for the shaping to fold back. Its output is `DELAY` samples (of the slow rate) late at any
+/// factor, so up and down again are `2 * DELAY` late however far up they go.
+#[derive(Clone, Copy)]
+pub struct Interpolator {
+    factor: usize,
+    /// The last samples in, oldest first: as far back as the lowpass reaches.
+    past: [[f64; REACH]; 2],
+}
+
+/// How many slow samples the lowpass reaches back over: its taps at the highest factor, a period each.
+const REACH: usize = 2 * DELAY + 1;
+
+impl Default for Interpolator {
+    fn default() -> Self {
+        Self { factor: 1, past: [[0.0; REACH]; 2] }
+    }
+}
+
+impl Interpolator {
+    /// Sets the factor; a change starts over from silence.
+    pub fn set(&mut self, factor: usize) {
+        if factor != self.factor {
+            *self = Self { factor, ..Self::default() };
+        }
+    }
+
+    /// Takes `input` and writes `factor` samples for each of them into `out`.
+    pub fn run(&mut self, input: [&[f64]; 2], out: [&mut [f64]; 2]) {
+        let f = self.factor;
+        let taps = if f > 1 { taps(f) } else { &[] };
+        for (ch, (input, out)) in input.into_iter().zip(out).enumerate() {
+            let past = &mut self.past[ch];
+            let at = |k: isize| if k >= 0 { input[k as usize] } else { past[(REACH as isize + k) as usize] };
+            for (n, period) in out.chunks_mut(f).enumerate() {
+                if f == 1 {
+                    period[0] = at(n as isize - DELAY as isize);
+                    continue;
+                }
+                // Sample `p` of the period from every `f`th tap from the `p`th, each on a sample in;
+                // the zeros between them weigh nothing. Times `f`, for the level the zeros took away.
+                for (p, o) in period.iter_mut().enumerate() {
+                    *o = f as f64 * taps.iter().skip(p).step_by(f).enumerate().map(|(k, h)| h * at(n as isize - k as isize)).sum::<f64>();
+                }
+            }
+            let n = input.len();
+            if n >= REACH {
+                past.copy_from_slice(&input[n - REACH..]);
+            } else {
+                past.copy_within(n.., 0);
+                past[REACH - n..].copy_from_slice(input);
+            }
+        }
+    }
+}
+
 /// `x` at half its rate: lowpassed below its new Nyquist frequency, every other sample kept.
 pub fn halve(x: &[f32]) -> Vec<f32> {
     static TAPS: OnceLock<Vec<f64>> = OnceLock::new();
@@ -146,6 +206,52 @@ mod tests {
 
     fn peak(x: &[f64]) -> f64 {
         x.iter().fold(0f64, |m, v| m.max(v.abs()))
+    }
+
+    fn up(factor: usize, x: &[f64]) -> Vec<f64> {
+        let mut u = Interpolator::default();
+        u.set(factor);
+        let mut out = vec![0.0; x.len() * factor];
+        for (chunk, o) in x.chunks(16).zip(out.chunks_mut(16 * factor)) {
+            let mut right = vec![0.0; o.len()];
+            u.run([chunk, chunk], [o, &mut right]);
+        }
+        out
+    }
+
+    /// How strong `hz` is in `x`, Hann-windowed.
+    fn level(x: &[f64], hz: f64, rate: f64) -> f64 {
+        let n = x.len();
+        let (mut re, mut im, mut sum) = (0.0, 0.0, 0.0);
+        for (i, v) in x.iter().enumerate() {
+            let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
+            let a = std::f64::consts::TAU * hz * i as f64 / rate;
+            (re, im, sum) = (re + v * w * a.cos(), im + v * w * a.sin(), sum + w);
+        }
+        2.0 * (re * re + im * im).sqrt() / sum
+    }
+
+    #[test]
+    fn going_up_fills_in_the_tone_and_leaves_no_copies_above_it() {
+        for factor in [2, 4] {
+            let rate = 48000.0 * factor as f64;
+            let y = up(factor, &tone(5000.0, 48000.0, 9600));
+            let steady = &y[400 * factor..];
+            assert!((level(steady, 5000.0, rate) - 1.0).abs() < 0.01, "{factor}×: the tone at its level");
+            // Zeros between the samples would leave copies around the slow rate, 43 and 53 kHz.
+            for copy in [43000.0, 53000.0].into_iter().filter(|c| *c < rate / 2.0) {
+                assert!(level(steady, copy, rate) < 1e-4, "{factor}×: {copy} Hz left: {}", level(steady, copy, rate));
+            }
+        }
+        // Up and down again, an impulse comes out 2 × DELAY late at any factor.
+        for factor in [1, 2, 4] {
+            let mut x = vec![0.0; 128];
+            x[0] = 1.0;
+            let y = down(factor, &up(factor, &x));
+            let top = y.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+            assert_eq!(top, 2 * DELAY, "{factor}×: late by {top}");
+            assert!((y.iter().sum::<f64>() - 1.0).abs() < 1e-3, "{factor}×: at its level: {}", y.iter().sum::<f64>());
+        }
     }
 
     #[test]

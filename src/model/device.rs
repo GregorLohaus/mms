@@ -855,8 +855,12 @@ impl Device {
     /// How late a built-in device makes its sound, in samples at `sample_rate`: a compressor's
     /// lookahead, the Polysynth's coming down from the rate its voices run at.
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
-        if self.name == "Polysynth" && self.plugin.is_none() {
-            return crate::audio::oversample::DELAY as u32;
+        if self.plugin.is_none() {
+            match self.name.as_str() {
+                "Polysynth" => return crate::audio::oversample::DELAY as u32,
+                "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                _ => {}
+            }
         }
         self.latency_param().and_then(|i| self.params.get(i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32)
     }

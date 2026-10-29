@@ -74,10 +74,11 @@ impl Line {
         self.buf.fill(0.0);
     }
 
-    /// What went in `delay` samples before what goes in next (at least 2 for the four samples a
-    /// cubic reads around it).
+    /// What went in `delay` samples before what goes in next: kept to between 2 (for the four
+    /// samples a cubic reads around it) and the line's length, whatever asks.
     pub(super) fn read(&self, delay: f64) -> f64 {
         let len = self.buf.len();
+        let delay = if delay.is_finite() { delay.clamp(2.0, (len - 3) as f64) } else { 2.0 };
         let whole = delay.floor() as usize;
         let back = |k: usize| self.buf[(self.at + 2 * len - k) % len];
         hermite(back(whole - 1), back(whole), back(whole + 1), back(whole + 2), delay - delay.floor())
@@ -290,10 +291,11 @@ impl Instrument for StringSynth {
                     let [left, right] = mics.map(|at| {
                         let at = at * (out_bridge + out_nut);
                         if at <= out_bridge {
-                            let at = at.min(out_bridge - SHORTEST);
+                            // No nearer the bridge than the string's stretch to it lets it be heard.
+                            let at = at.min(out_bridge - SHORTEST).max(0.0);
                             v.bridge.read(out_bridge - at) - v.keep.max(0.0) * v.bridge.read(out_bridge + at)
                         } else {
-                            let from = (at - out_bridge).clamp(SHORTEST, to_nut - SHORTEST);
+                            let from = (at - out_bridge).clamp(SHORTEST, (to_nut - SHORTEST).max(SHORTEST));
                             v.neck.read(from) - v.neck.read(to_nut - from)
                         }
                     });
@@ -671,6 +673,23 @@ mod tests {
         let hz = |x: &[f32], near: f64| frequency(&x[(0.4 * 48000.0) as usize..], near, 48000.0);
         assert!((hz(&middle, 220.0) - 220.0).abs() < 2.0, "in the middle it stays: {}", hz(&middle, 220.0));
         assert!((hz(&up, 440.0) - 440.0).abs() < 4.0, "at the top an octave up: {}", hz(&up, 440.0));
+    }
+
+    #[test]
+    fn its_extremes_play_without_a_fault() {
+        // At the top of the keys, played and heard at the bridge or the middle, wide or not: the
+        // stretch to the bridge at its shortest once had a mic read a sample less than none back.
+        for exciter in [s::PLUCK, s::BOW] {
+            for (position, mic, width) in [(2.0, 2.0, 100.0), (2.0, 50.0, 100.0), (50.0, 2.0, 0.0), (50.0, 50.0, 100.0)] {
+                let params = values(&[(s::EXCITER, exciter as f32), (s::POSITION, position), (s::MIC_POSITION, mic), (s::MIC_WIDTH, width), (s::MIC_MIX, 100.0), (s::TUNE, 24.0)]);
+                for note in [0u8, 60, 108, 127] {
+                    for rate in [22050.0f32, 48000.0, 192000.0] {
+                        let x = play(&params, note, rate, 0.05, 9.0);
+                        assert!(x.iter().all(|v| v.is_finite()), "{} at {note}, {rate}", s::EXCITERS[exciter]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

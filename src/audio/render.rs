@@ -308,7 +308,7 @@ impl Effects<'_> {
         let len = ctx.len;
         match &mut slot.processor {
             Some(Processor::Instrument(inst)) => {
-                self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref());
+                self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.routes);
                 self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
                 // A watched instrument's grains, every fourth block: plenty for a picture.
                 if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
@@ -376,7 +376,8 @@ impl Effects<'_> {
     }
 
     /// Gives an instrument its pattern or kit and the block's expressions.
-    fn feed(&self, inst: &mut dyn dsp::Instrument, pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>) {
+    fn feed(&self, inst: &mut dyn dsp::Instrument, pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, routes: &[dsp::Route]) {
+        inst.express(routes);
         if let Some(pattern) = pattern {
             inst.follow_pattern(pattern);
         }
@@ -1003,7 +1004,7 @@ impl Renderer {
                 let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
-                        effects.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref());
+                        effects.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.routes);
                         let mut blocks = std::mem::take(&mut slot.outputs);
                         blocks.iter_mut().for_each(Block::clear);
                         effects.play(inst.as_mut(), &slot.values, &slot.samples, &ctx, &mut blocks, true);

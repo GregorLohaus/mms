@@ -5,9 +5,9 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, S
 
 use super::devices::param_knob_labeled;
 use super::theme;
-use super::widgets::{Form, block_in_row};
+use super::widgets::{self, Form, block_in_row};
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Project, Track, Uid, poly};
+use crate::model::{ModSource, Modulator, ParamTarget, Project, Track, Uid, poly};
 use crate::session::{FileDrag, Session};
 
 const OSC_W: f32 = 300.0;
@@ -368,15 +368,31 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
             form.heading("Chorus");
             let knobs = [(poly::CHORUS, "Amount"), (poly::CHORUS_RATE, "Rate")];
             form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, out, session));
-            // How much each note's pressure and timbre (CC 74) move it, from an MPE controller or
-            // the curves drawn over the notes in the note editor.
-            for (source, knobs) in [
-                ("MPE pressure", &[(poly::PRESSURE_VOLUME, "Volume"), (poly::PRESSURE_CUTOFF, "Cutoff")][..]),
-                ("MPE timbre", &[(poly::TIMBRE_CUTOFF, "Cutoff"), (poly::TIMBRE_POSITION, "Position"), (poly::TIMBRE_WARP, "Warp")][..]),
-            ] {
-                form.heading(source);
-                form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, out, session));
-            }
+            // What each note's pressure, timbre (CC 74) and pitch bend move, from an MPE controller or
+            // the curves drawn over the notes in the note editor: a modulator of each, mapped as any.
+            form.heading("MPE");
+            form.line(|ui| {
+                widgets::segments(ui, |ui| {
+                    for source in [ModSource::Pressure, ModSource::Timbre, ModSource::Pitch] {
+                        let Some(d) = track.devices.iter().position(|d| d.id == device) else { return };
+                        let found = track.devices[d].modulators.iter().position(|m| m.source == source);
+                        let m = found.unwrap_or(track.devices[d].modulators.len());
+                        let mapping = session.mapping == Some((device, m));
+                        let count = found.map_or(0, |m| track.devices[d].modulators[m].targets.len());
+                        let label = if count > 0 { format!("{} · {count}", source.label()) } else { source.label().to_string() };
+                        let hover = format!("Map what each note's {} moves: click knobs to map or unmap them, Alt-drag one to set how far", source.label().to_lowercase());
+                        if widgets::segment_in(ui, mapping, RichText::new(label).size(10.5), super::modulators::color(m)).on_hover_text(hover).clicked() {
+                            if found.is_none() {
+                                track.devices[d].modulators.push(Modulator::expression(source, Vec::new()));
+                                session.action_label = Some("Add Modulator".into());
+                            }
+                            session.mapping = if mapping { None } else { Some((device, m)) };
+                            session.modulator = Some((device, m));
+                        }
+                    }
+                });
+            });
+            form.paragraph(RichText::new("Each moves what it maps for its own note alone; they show among the modulators").size(10.5).color(theme::text_dim()));
             form.paragraph(RichText::new("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.").size(10.5).color(theme::text_dim()));
         });
     });

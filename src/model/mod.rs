@@ -15,11 +15,11 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part};
-pub use device::{fits, Branch, ChainKind, Cycle, Device, DeviceKind, Param, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, note_value, split, time, transient, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, note_value, split, time, transient, Sidechain};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
-pub use modulator::{MAP_AMOUNT, Modulation, Modulator, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
+pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
 pub use slices::{Segment, Slice, Slices, Voice};
@@ -180,11 +180,28 @@ impl Track {
         let automated = self.automated_value(target, beat);
         let mut moved = automated.is_some();
         let mut value = automated.or_else(|| self.param(target).map(|p| p.value))?;
-        for (m, amount) in self.modulations(target) {
+        // Notes' expressions move it note by note, in their instrument, not here.
+        for (m, amount) in self.modulations(target).filter(|(m, _)| !m.source.per_note()) {
             value += amount * m.value_at(beat);
             moved = true;
         }
         moved.then_some(value.clamp(0.0, 1.0))
+    }
+
+    /// Whether modulator `m` on the device at `d` can move `target`: one a note's expression moves,
+    /// only what its own device lets each note move apart.
+    pub fn can_modulate(&self, d: usize, m: usize, target: ParamTarget) -> bool {
+        let device = &self.devices[d];
+        let Some(modulator) = device.modulators.get(m) else { return false };
+        self.automatable(target) && (!modulator.source.per_note() || matches!(target, ParamTarget::Device { device: id, param } if id == device.id && device.moves_per_note(param)))
+    }
+
+    /// Makes `source` move modulator `m` on the device at `d`, unmapping what it then can't move.
+    pub fn set_mod_source(&mut self, d: usize, m: usize, source: ModSource) {
+        self.devices[d].modulators[m].source = source;
+        let keep: Vec<bool> = self.devices[d].modulators[m].targets.iter().map(|t| self.can_modulate(d, m, t.target)).collect();
+        let mut keep = keep.into_iter();
+        self.devices[d].modulators[m].targets.retain(|_| keep.next().unwrap_or(false));
     }
 
     pub fn insert_device(&mut self, device: Device) {
@@ -1881,6 +1898,32 @@ mod slice_tests {
 #[cfg(test)]
 mod modulation_tests {
     use super::*;
+
+    #[test]
+    fn a_notes_expression_maps_only_what_its_instrument_moves_note_by_note() {
+        let mut p = Project::empty();
+        let t = p.add_track("Synth");
+        let (synth, eq) = (p.new_id(), p.new_id());
+        let track = p.track_mut(t).unwrap();
+        track.insert_device(Device::create("Polysynth", synth).unwrap());
+        track.insert_device(Device::create("EQ", eq).unwrap());
+        // A new Polysynth's pressure and timbre brighten each note.
+        assert_eq!(track.devices[0].modulators.iter().map(|m| m.source).collect::<Vec<_>>(), [ModSource::Pressure, ModSource::Timbre]);
+        let cutoff = ParamTarget::Device { device: synth, param: poly::CUTOFF };
+        assert!(track.can_modulate(0, 0, cutoff));
+        assert!(!track.can_modulate(0, 0, ParamTarget::Device { device: synth, param: poly::FILTER }), "not a choice");
+        assert!(!track.can_modulate(0, 0, ParamTarget::Device { device: synth, param: poly::CHORUS }), "nor the chorus over every note");
+        assert!(!track.can_modulate(0, 0, ParamTarget::Device { device: eq, param: 0 }), "nor another device's");
+        assert!(!track.can_modulate(0, 0, ParamTarget::Pan), "nor the track's");
+        assert_eq!(track.live_value(cutoff, 0.0), None, "it moves nothing for the song, only its notes");
+        // A cycle maps anything on the track; made a note's, it lets go of what a note can't move.
+        let mut lfo = Modulator::new(4.0);
+        lfo.set_amount(cutoff, 0.3);
+        lfo.set_amount(ParamTarget::Device { device: eq, param: 0 }, 0.3);
+        track.devices[0].modulators.push(lfo);
+        track.set_mod_source(0, 2, ModSource::Pitch);
+        assert_eq!(track.devices[0].modulators[2].targets.iter().map(|m| m.target).collect::<Vec<_>>(), [cutoff]);
+    }
 
     #[test]
     fn modulators_move_parameters_from_where_automation_has_them() {

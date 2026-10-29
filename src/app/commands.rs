@@ -100,7 +100,7 @@ param-value <track> volume|pan|<device> <param index> [beat]   (where automation
 modulators <device>
 cycle <device> [length <1/4|1 bar|...> | preset normal|reverse|half speed|tape stop|stutter|freeze | point add <beat> <value 0..1> | point remove <i>]   (the Time device's map: 0.5 is the cycle's start, 1 its end, 0 the cycle before's start)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
-modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
+modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
 settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
@@ -2449,7 +2449,7 @@ impl App {
                 let mut out = String::new();
                 for (i, m) in d.modulators.iter().enumerate() {
                     let mapping = if self.session.mapping == Some((d.id, i)) { " mapping" } else { "" };
-                    let _ = writeln!(out, "mod {i} length={} ({}){mapping}", m.length, crate::model::mod_length_label(m.length, self.project.beats_per_bar));
+                    let _ = writeln!(out, "mod {i} source={} length={} ({}){mapping}", m.source.key(), m.length, crate::model::mod_length_label(m.length, self.project.beats_per_bar));
                     for (j, p) in m.points.iter().enumerate() {
                         let _ = writeln!(out, "{}", point_line(j, p));
                     }
@@ -2522,12 +2522,26 @@ impl App {
                     return Ok(ok((modulators.len() - 1).to_string()));
                 }
                 let i = index(args)?;
+                let at = self.project.tracks[t].devices.iter().position(|x| x.id == device).unwrap();
+                if args.get(3).map(String::as_str) == Some("source") {
+                    let source = args.get(4).and_then(|k| crate::model::ModSource::from_key(k)).ok_or("expected cycle|pressure|timbre|pitch")?;
+                    let track = &mut self.project.tracks[t];
+                    if source.per_note() && !track.devices[at].takes_expression() {
+                        return Err("a note's expression moves only an instrument that plays each note apart (a Polysynth)".into());
+                    }
+                    track.set_mod_source(at, i, source);
+                    self.session.action_label = Some("Modulator Source".into());
+                    return Ok(ok(""));
+                }
                 let target = match args.get(3).map(String::as_str) {
                     Some("map" | "unmap") => Some(self.target(args, 4)?),
                     _ => None,
                 };
                 if args.get(3).map(String::as_str) == Some("map") && target.is_some_and(|(target, _)| !self.project.tracks[t].automatable(target)) {
                     return Err(LATENCY_FIXED.into());
+                }
+                if args.get(3).map(String::as_str) == Some("map") && target.is_some_and(|(target, _)| !self.project.tracks[t].can_modulate(at, i, target)) {
+                    return Err("a note's expression moves only its own instrument's parameters a note can move apart: not its choices or its chorus".into());
                 }
                 let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
                 match args.get(3).map(String::as_str) {

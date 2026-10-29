@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::Uid;
+use super::{ParamTarget, Uid};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -72,6 +72,38 @@ pub enum Curve {
     Steps,
 }
 
+/// How a parameter's value runs over its knob, from 0 to 1: what it takes to move it by a share of
+/// its range where no `Param` can go (the audio thread).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ParamScale {
+    pub min: f32,
+    pub max: f32,
+    pub curve: Curve,
+}
+
+impl ParamScale {
+    pub fn normalize(&self, value: f32) -> f32 {
+        if self.max <= self.min || !value.is_finite() {
+            return 0.0;
+        }
+        let linear = ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
+        match self.curve {
+            Curve::Linear | Curve::Steps => linear,
+            Curve::Square => linear.sqrt(),
+            Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn denormalize(&self, value: f32) -> f32 {
+        match self.curve {
+            Curve::Linear => self.min + value * (self.max - self.min),
+            Curve::Steps => (self.min + value * (self.max - self.min)).round(),
+            Curve::Square => self.min + value * value * (self.max - self.min),
+            Curve::Log => self.min * (self.max / self.min).powf(value),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Param {
     pub id: u32,
@@ -120,25 +152,16 @@ impl Param {
         param
     }
 
+    pub fn scale(&self) -> ParamScale {
+        ParamScale { min: self.min, max: self.max, curve: self.curve }
+    }
+
     pub fn normalize(&self, value: f32) -> f32 {
-        if self.max <= self.min || !value.is_finite() {
-            return 0.0;
-        }
-        let linear = ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
-        match self.curve {
-            Curve::Linear | Curve::Steps => linear,
-            Curve::Square => linear.sqrt(),
-            Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
-        }
+        self.scale().normalize(value)
     }
 
     pub fn denormalize(&self, value: f32) -> f32 {
-        match self.curve {
-            Curve::Linear => self.min + value * (self.max - self.min),
-            Curve::Steps => (self.min + value * (self.max - self.min)).round(),
-            Curve::Square => self.min + value * value * (self.max - self.min),
-            Curve::Log => self.min * (self.max / self.min).powf(value),
-        }
+        self.scale().denormalize(value)
     }
 
     pub fn format(&self, value: f32) -> String {
@@ -413,6 +436,17 @@ impl Device {
             return Some("Source");
         }
         self.inputs.iter().find(|i| i.main).map(|i| i.clip.as_str())
+    }
+
+    /// Whether it plays each note's MPE expressions into its own parameters, note by note.
+    pub fn takes_expression(&self) -> bool {
+        self.plugin.is_none() && self.name == "Polysynth"
+    }
+
+    /// Whether a note's expression can move its parameter `param` for that note alone: any of a
+    /// Polysynth's but its choices and its chorus, which goes over all its notes together.
+    pub fn moves_per_note(&self, param: usize) -> bool {
+        self.takes_expression() && self.params.get(param).is_some_and(|p| p.labels.is_empty()) && !matches!(param, poly::CHORUS | poly::CHORUS_RATE)
     }
 }
 
@@ -755,18 +789,12 @@ pub mod poly {
     pub const KEY_TRACK: usize = 13;
     pub const VELOCITY: usize = 14;
     pub const GLIDE: usize = 15;
-    /// How much MPE pressure and timbre (CC 74) move the sound, per note.
-    pub const PRESSURE_VOLUME: usize = 16;
-    pub const PRESSURE_CUTOFF: usize = 17;
-    pub const TIMBRE_CUTOFF: usize = 18;
-    pub const TIMBRE_POSITION: usize = 19;
-    pub const TIMBRE_WARP: usize = 20;
     /// The chorus over the voices: how much, and how fast it sweeps.
-    pub const CHORUS: usize = 21;
-    pub const CHORUS_RATE: usize = 22;
+    pub const CHORUS: usize = 16;
+    pub const CHORUS_RATE: usize = 17;
     /// How hard the voice is pushed into saturation before the filter.
-    pub const DRIVE: usize = 23;
-    pub const OSC_BASE: usize = 24;
+    pub const DRIVE: usize = 18;
+    pub const OSC_BASE: usize = 19;
     pub const OSC_COUNT: usize = 3;
     pub const ON: usize = 0;
     pub const MODE: usize = 1;
@@ -1112,7 +1140,11 @@ impl Device {
             sidechain: None,
             inputs: Vec::new(),
             extras: Vec::new(),
-            modulators: Vec::new(),
+            // Each note's pressure and timbre brighten it, as an MPE controller is played.
+            modulators: match name {
+                "Polysynth" => [super::ModSource::Pressure, super::ModSource::Timbre].map(|source| super::Modulator::expression(source, vec![super::Modulation { target: ParamTarget::Device { device: id, param: poly::CUTOFF }, amount: 0.2 }])).into(),
+                _ => Vec::new(),
+            },
             cycle: (name == "Time").then(|| Cycle::straight(4.0)),
             pattern: (name == "Acid Synth").then(super::Pattern::starter),
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
@@ -1292,11 +1324,6 @@ fn polysynth_params() -> Vec<Param> {
         Param::new("Key Track", 0.0, 100.0, 50.0, "%"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::with_curve("Glide", 0.0, 1000.0, 0.0, "ms", Curve::Square),
-        Param::new("Pressure → Volume", 0.0, 100.0, 0.0, "%"),
-        Param::new("Pressure → Cutoff", 0.0, 100.0, 50.0, "%"),
-        Param::new("Timbre → Cutoff", -100.0, 100.0, 100.0, "%"),
-        Param::new("Timbre → Position", -100.0, 100.0, 0.0, "%"),
-        Param::new("Timbre → Warp", -100.0, 100.0, 0.0, "%"),
         Param::new("Chorus", 0.0, 100.0, 0.0, "%"),
         Param::with_curve("Chorus Rate", 0.1, 5.0, 0.6, "Hz", Curve::Log),
         Param::new("Drive", 0.0, 100.0, 0.0, "%"),

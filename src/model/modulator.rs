@@ -1,5 +1,7 @@
 //! Modulators: shapes drawn with automation's points that repeat forever, a cycle every `length`
-//! beats from the song's start, each moving any number of parameters of its track by an amount.
+//! beats from the song's start, each moving any number of parameters of its track by an amount; or,
+//! on an instrument that plays each note apart, one of a note's MPE expressions moving that
+//! instrument's parameters for that note alone.
 
 use super::automation::{self, AutomationPoint};
 use super::ParamTarget;
@@ -12,8 +14,54 @@ pub struct Modulation {
     pub amount: f32,
 }
 
+/// What moves a modulator's parameters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// Its drawn cycle, repeating with the song.
+    Cycle,
+    /// A note's pressure (aftertouch), 0 to 1.
+    Pressure,
+    /// A note's timbre (slide, CC 74), −1 to 1 around its middle.
+    Timbre,
+    /// A note's own pitch bend: the whole amount an octave up, the whole the other way an octave down.
+    Pitch,
+}
+
+impl Source {
+    pub const ALL: [Source; 4] = [Source::Cycle, Source::Pressure, Source::Timbre, Source::Pitch];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::Cycle => "cycle",
+            Source::Pressure => "pressure",
+            Source::Timbre => "timbre",
+            Source::Pitch => "pitch",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Cycle => "Cycle",
+            Source::Pressure => "Pressure",
+            Source::Timbre => "Timbre",
+            Source::Pitch => "Pitch",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key().eq_ignore_ascii_case(key) || s.label().eq_ignore_ascii_case(key))
+    }
+
+    /// Whether each note moves the parameters apart, rather than the song's time moving them all.
+    pub fn per_note(self) -> bool {
+        self != Source::Cycle
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Modulator {
+    /// What moves it; its cycle is kept while an expression does, for when it is a cycle again.
+    pub source: Source,
     /// Beats in a cycle.
     pub length: f64,
     /// The shape over one cycle, from 0 to `length`: 0 leaves a parameter where it is, 1 moves it
@@ -48,12 +96,18 @@ impl Modulator {
     /// Up and back down once a cycle.
     pub fn new(length: f64) -> Self {
         let points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(length / 2.0, 1.0), AutomationPoint::new(length, 0.0)];
-        Self { length, points, targets: Vec::new() }
+        Self { source: Source::Cycle, length, points, targets: Vec::new() }
     }
 
-    /// Where the shape is at `beat` of the song.
+    /// One moved by a note's `source`, with a cycle a bar of four long for if it becomes one.
+    pub fn expression(source: Source, targets: Vec<Modulation>) -> Self {
+        Self { source, targets, ..Self::new(4.0) }
+    }
+
+    /// Where the shape is at `beat` of the song: nothing for one a note's expression moves, which
+    /// its instrument applies to each note.
     pub fn value_at(&self, beat: f64) -> f32 {
-        if self.length <= 0.0 {
+        if self.length <= 0.0 || self.source.per_note() {
             return 0.0;
         }
         automation::value_at(&self.points, beat.rem_euclid(self.length)).unwrap_or(0.0)
@@ -107,6 +161,16 @@ mod tests {
         assert!((m.value_at(9.0) - m.value_at(1.0)).abs() < 1e-6, "cycle after cycle");
         assert!((m.value_at(-3.0) - m.value_at(1.0)).abs() < 1e-6, "before the start too");
         assert!((m.phase(5.0) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn one_an_expression_moves_moves_nothing_on_its_own() {
+        let mut m = Modulator::new(4.0);
+        m.source = Source::Pressure;
+        assert_eq!(m.value_at(2.0), 0.0, "each note moves it, not the song");
+        m.source = Source::Cycle;
+        assert!((m.value_at(2.0) - 1.0).abs() < 1e-6, "its cycle kept");
+        assert_eq!(Source::from_key("Timbre"), Some(Source::Timbre));
     }
 
     #[test]

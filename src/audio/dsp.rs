@@ -175,8 +175,21 @@ impl ExpressionBuffer {
     }
 }
 
+/// A parameter a note's expression moves for that note alone: which, by which expression, how far
+/// at the expression's full (a share of its whole range, either way), and how its knob runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Route {
+    pub param: usize,
+    pub source: crate::model::ModSource,
+    pub amount: f32,
+    pub scale: crate::model::ParamScale,
+}
+
 pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
+    /// The parameters each note's expressions move, for an instrument that plays them note by
+    /// note; given before each block.
+    fn express(&mut self, _routes: &[Route]) {}
     /// The device's step pattern, for an instrument that plays one; given before each block.
     fn follow_pattern(&mut self, _pattern: &crate::model::Pattern) {}
     /// The device's kit, for a drum machine; given before each block.
@@ -387,14 +400,6 @@ pub(super) struct Glide<'a> {
 impl Glide<'_> {
     /// Parameter `index` at sample `i` of the block (where it is asked to be by the block's last),
     /// or `fallback` when the device has none.
-    /// Parameter `index` where it was at the last block's end, or `fallback` when the device has none.
-    pub(super) fn start(&self, index: usize, fallback: f64) -> f64 {
-        if self.to.get(index).is_none() || index >= MOST_PARAMS {
-            return fallback;
-        }
-        self.from[index]
-    }
-
     pub(super) fn at(&self, index: usize, i: usize, fallback: f64) -> f64 {
         let Some(to) = self.to.get(index).filter(|_| index < MOST_PARAMS).map(|v| *v as f64) else { return fallback };
         let from = self.from[index];

@@ -475,6 +475,7 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .child(Element::new("devices").children(track.devices.iter().map(|d| {
             device_element(d, with_state).children(d.modulators.iter().map(|m| {
                 Element::new("modulator")
+                    .attr_opt("source", m.source.per_note().then(|| m.source.key()))
                     .attr("length", m.length)
                     .children(m.points.iter().map(point_element))
                     .children(m.targets.iter().map(|t| target_element("target", track, t.target).attr("amount", t.amount)))
@@ -765,7 +766,11 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         let id = Uid(d.parse("id")?);
         let mut modulators = Vec::new();
         for m in d.all("modulator") {
-            let mut modulator = crate::model::Modulator { length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, targets: Vec::new() };
+            let source = match m.get("source") {
+                Some(key) => crate::model::ModSource::from_key(key).ok_or_else(|| format!("unknown modulator source {key}"))?,
+                None => crate::model::ModSource::Cycle,
+            };
+            let mut modulator = crate::model::Modulator { source, length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, targets: Vec::new() };
             crate::model::sort_points(&mut modulator.points);
             for t in m.all("target") {
                 if let Some(target) = read_target(t, &track)? {
@@ -1243,7 +1248,8 @@ mod tests {
         lfo.set_amount(ParamTarget::Device { device: id, param: 1 }, -0.5);
         lfo.set_amount(ParamTarget::Device { device: synth, param: 0 }, 0.25);
         lfo.set_amount(ParamTarget::Pan, 1.0);
-        project.tracks[1].devices[0].modulators = vec![lfo, crate::model::Modulator::new(16.0)];
+        let timbre = crate::model::Modulator::expression(crate::model::ModSource::Timbre, vec![crate::model::Modulation { target: ParamTarget::Device { device: synth, param: 1 }, amount: -0.3 }]);
+        project.tracks[1].devices[0].modulators = vec![lfo, crate::model::Modulator::new(16.0), timbre];
         let mut time = Device::create("Time", project.new_id()).unwrap();
         let cycle = time.cycle.as_mut().unwrap();
         cycle.set_length(2.0);

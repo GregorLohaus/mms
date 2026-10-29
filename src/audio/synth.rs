@@ -4,10 +4,10 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, SLICE, midi_hz, param};
+use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, SLICE, midi_hz, param};
 use super::oversample::{self, Decimator, hermite};
 use crate::audio_data::AudioBuffer;
-use crate::model::poly;
+use crate::model::{ModSource, poly};
 
 const SIZE: usize = 2048;
 const FRAMES: usize = 16;
@@ -20,6 +20,9 @@ const SPARE: usize = 4;
 const STEAL_FADE: f64 = 0.005;
 /// Grains sounding at once per oscillator of a voice; a new one takes the place of the oldest.
 const GRAINS: usize = 24;
+/// The most parameters notes' expressions move, and the most parameters there are to move.
+const ROUTES: usize = 64;
+const PARAMS: usize = 128;
 
 pub struct Table {
     frames: usize,
@@ -468,6 +471,10 @@ struct Voice {
     /// pressure, and timbre relative to centre.
     channel: u8,
     expression: [f64; 4],
+    /// The gain it reached at the end of its last stretch, once it has played one: the next glides
+    /// on from it.
+    gain: f64,
+    gained: bool,
     /// Each oscillator's latest sample and whether its cycle just began again, for the
     /// oscillators that FM or sync to it.
     outputs: [f64; poly::OSC_COUNT],
@@ -623,16 +630,6 @@ impl Granulator {
     }
 }
 
-/// How far MPE pressure and timbre move a note: its loudness, its cutoff, its wavetable or grain
-/// position, and its oscillators' warp.
-struct Mpe {
-    volume: f64,
-    cutoff_pressure: f64,
-    cutoff_timbre: f64,
-    position: f64,
-    warp: f64,
-}
-
 /// Folds a sample back on itself when driven past full scale: a triangle fold.
 fn fold(x: f64) -> f64 {
     1.0 - ((x + 1.0).rem_euclid(4.0) - 2.0).abs()
@@ -696,11 +693,14 @@ pub struct Polysynth {
     glides: Glides,
     /// Which oscillators played grains in the last block.
     granular: [bool; poly::OSC_COUNT],
+    /// The parameters each note's expressions move (room kept for `ROUTES`, so taking them
+    /// allocates nothing).
+    routes: Vec<Route>,
 }
 
 impl Polysynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new(), glides: Glides::new(), granular: [false; poly::OSC_COUNT] }
+        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new(), glides: Glides::new(), granular: [false; poly::OSC_COUNT], routes: Vec::with_capacity(ROUTES) }
     }
 }
 
@@ -750,8 +750,9 @@ impl Chorus {
     }
 }
 
-fn read_osc(params: &[f32], i: usize) -> Osc {
-    let p = |field: usize, fallback: f64| param(params, poly::osc(i, field), fallback);
+/// Oscillator `i`'s settings, each parameter (by its index in the synth's) from `value`.
+fn read_osc(value: &dyn Fn(usize, f64) -> f64, i: usize) -> Osc {
+    let p = |field: usize, fallback: f64| value(poly::osc(i, field), fallback);
     Osc {
         on: p(poly::ON, if i == 0 { 1.0 } else { 0.0 }) >= 0.5,
         mode: p(poly::MODE, 0.0).round() as usize,
@@ -849,6 +850,11 @@ impl Instrument for Polysynth {
         self.voices[slot] = voice;
     }
 
+    fn express(&mut self, routes: &[Route]) {
+        self.routes.clear();
+        self.routes.extend(routes.iter().filter(|r| r.param < PARAMS).take(ROUTES));
+    }
+
     fn expression(&mut self, e: Expression) {
         let (slot, value) = (expression_slot(e.kind), expression_value(e));
         self.channels[e.channel as usize & 15][slot] = value;
@@ -883,25 +889,23 @@ impl Instrument for Polysynth {
         // The knobs that move a voice's sound glide from where they were, a stretch of 16 samples at
         // a time (the volume a sample at a time), rather than stepping every block.
         let knobs = self.glides.begin(params, ctx.len);
-        // At sample `i` of the block, or where it was before it.
-        let volume = |i: Option<usize>| 10f64.powf(i.map_or(knobs.start(poly::VOLUME, 0.0), |i| knobs.at(poly::VOLUME, i, 0.0)) / 20.0);
+        // In dB, at sample `i` of the block.
+        let volume = |i: usize| knobs.at(poly::VOLUME, i, 0.0);
         let filter = param(params, poly::FILTER, 0.0).round() as usize;
         // Low, band or high, and 24 dB an octave from the fourth choice on: two stages, Butterworth
         // when the resonance is down, its peak on the second.
         let (kind, steep) = (filter % 3, filter >= 3);
         // Drive pushes the voice into a soft saturation before the filter, made up for in part.
         let drive_at = |i: usize| (knobs.at(poly::DRIVE, i, 0.0) / 100.0).clamp(0.0, 1.0);
-        let driven = drive_at(0) > 0.0 || drive_at(ctx.len - 1) > 0.0;
-        let sensitivity = param(params, poly::VELOCITY, 70.0) / 100.0;
-        let glide = (-6.9 / ms(param(params, poly::GLIDE, 0.0), sr)).exp();
-        let mpe = Mpe {
-            volume: param(params, poly::PRESSURE_VOLUME, 0.0) / 100.0,
-            cutoff_pressure: param(params, poly::PRESSURE_CUTOFF, 50.0) / 100.0,
-            cutoff_timbre: param(params, poly::TIMBRE_CUTOFF, 100.0) / 100.0,
-            position: param(params, poly::TIMBRE_POSITION, 0.0) / 100.0,
-            warp: param(params, poly::TIMBRE_WARP, 0.0) / 100.0,
-        };
-        let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|i| read_osc(params, i));
+        // A note's expression can drive it however it is set.
+        let routes = &self.routes;
+        let driven = drive_at(0) > 0.0 || drive_at(ctx.len - 1) > 0.0 || routes.iter().any(|r| r.param == poly::DRIVE);
+        // How each parameter a note's expression moves runs over its knob.
+        let mut scales: [Option<crate::model::ParamScale>; PARAMS] = [None; PARAMS];
+        for r in routes {
+            scales[r.param] = Some(r.scale);
+        }
+        let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&|i, fallback| param(params, i, fallback), o));
         let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
         // Oscillators that sound, and those that FM or sync one that does, heard or not.
         let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2) && osc.source == o));
@@ -912,13 +916,14 @@ impl Instrument for Polysynth {
         let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && osc.mode < poly::SAMPLE && osc.warp != 0);
         let os = if warped || driven { ctx.oversample } else { ctx.oversample.min(2) };
         let fast = sr * os as f64;
-        let amp = (1.0 / ms(param(params, poly::ATTACK, 5.0), fast), (-6.9 / ms(param(params, poly::DECAY, 400.0), fast)).exp(), param(params, poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(param(params, poly::RELEASE, 300.0), fast)).exp());
-        let fenv = (
-            1.0 / ms(param(params, poly::F_ATTACK, 5.0), fast),
-            (-6.9 / ms(param(params, poly::F_DECAY, 300.0), fast)).exp(),
-            param(params, poly::F_SUSTAIN, 0.0) / 100.0,
-            (-6.9 / ms(param(params, poly::F_RELEASE, 300.0), fast)).exp(),
-        );
+        // The envelopes' steps, from their settings.
+        let amp_of = |p: &dyn Fn(usize, f64) -> f64| (1.0 / ms(p(poly::ATTACK, 5.0), fast), (-6.9 / ms(p(poly::DECAY, 400.0), fast)).exp(), p(poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(p(poly::RELEASE, 300.0), fast)).exp());
+        let fenv_of = |p: &dyn Fn(usize, f64) -> f64| (1.0 / ms(p(poly::F_ATTACK, 5.0), fast), (-6.9 / ms(p(poly::F_DECAY, 300.0), fast)).exp(), p(poly::F_SUSTAIN, 0.0) / 100.0, (-6.9 / ms(p(poly::F_RELEASE, 300.0), fast)).exp());
+        let unmoved = |i: usize, fallback: f64| param(params, i, fallback);
+        let (amp, fenv) = (amp_of(&unmoved), fenv_of(&unmoved));
+        // The knobs that glide across the block; the rest are where the block has them.
+        let glides = |i: usize| (poly::OSC_BASE..PARAMS).contains(&i) && matches!((i - poly::OSC_BASE) % poly::OSC_PARAMS, poly::LEVEL | poly::POSITION | poly::WARP_AMOUNT | poly::PAN)
+            || matches!(i, poly::VOLUME | poly::CUTOFF | poly::RESONANCE | poly::DRIVE | poly::FILTER_ENV | poly::KEY_TRACK);
         let fade_step = 1.0 / (STEAL_FADE * fast);
         let tables = self.tables;
         // The voices sound into a block of their own, for the chorus to go over before it joins `out`.
@@ -934,22 +939,49 @@ impl Instrument for Polysynth {
         let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
         for v in self.voices.iter_mut().filter(|v| v.active) {
             v.decimator.set(os);
-            let gain = |i: Option<usize>| 0.3 * volume(i) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
             let mut i = 0;
             while i < ctx.len {
                 let n = (ctx.len - i).min(16);
-                // Where the knobs are by the end of this stretch, the gain gliding across it.
+                // Where the knobs are by the end of this stretch.
                 let at = i + n - 1;
-                let (from_gain, to_gain) = (gain(i.checked_sub(1)), gain(Some(at)));
-                let resonance = (knobs.at(poly::RESONANCE, at, 20.0) / 100.0).clamp(0.0, 1.0);
+                let global = self.channels[0];
+                let bend = v.expression[0] + global[0];
+                // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
+                let pressure = (v.expression[1] + global[1]).clamp(0.0, 1.0);
+                let timbre = (v.expression[2] + global[2]).clamp(-0.5, 0.5);
+                // How far this note's expressions move each parameter, as a share of its range.
+                let mut shift = [0f32; PARAMS];
+                for r in routes {
+                    let by = match r.source {
+                        ModSource::Pressure => pressure,
+                        ModSource::Timbre => timbre * 2.0,
+                        ModSource::Pitch => (bend / 12.0).clamp(-1.0, 1.0),
+                        ModSource::Cycle => 0.0,
+                    };
+                    shift[r.param] += r.amount * by as f32;
+                }
+                let moved = routes.iter().any(|r| shift[r.param] != 0.0);
+                // A parameter for this note: where the knob is, moved by its expressions.
+                let value = |i: usize, fallback: f64| {
+                    let knob = if glides(i) { knobs.at(i, at, fallback) } else { param(params, i, fallback) };
+                    match scales.get(i).copied().flatten() {
+                        Some(scale) if shift[i] != 0.0 => scale.denormalize((scale.normalize(knob as f32) + shift[i]).clamp(0.0, 1.0)) as f64,
+                        _ => knob,
+                    }
+                };
+                // The gain glides from where it was to where this stretch has it.
+                let sensitivity = value(poly::VELOCITY, 70.0) / 100.0;
+                let to_gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
+                let from_gain = if v.gained { v.gain } else { 0.3 * 10f64.powf(volume(i) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt() };
+                (v.gain, v.gained) = (to_gain, true);
+                let resonance = (value(poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0);
                 let k = 2.0 - 1.95 * resonance;
                 let (k1, k2) = (1.8478, 0.7654 - 0.7154 * resonance);
-                let drive = drive_at(at);
+                let drive = (value(poly::DRIVE, 0.0) / 100.0).clamp(0.0, 1.0);
                 let (drive_gain, drive_makeup) = (1.0 + 15.0 * drive * drive, 1.0 / (1.0 + 15.0 * drive * drive).sqrt());
-                let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| {
-                    let glided = |field: usize, fallback: f64| knobs.at(poly::osc(o, field), at, fallback) / 100.0;
-                    Osc { level: glided(poly::LEVEL, 80.0), position: glided(poly::POSITION, 0.0), warp_amount: glided(poly::WARP_AMOUNT, 0.0), pan: glided(poly::PAN, 0.0), ..oscs[o] }
-                });
+                let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&value, o));
+                let (amp, fenv) = if moved { (amp_of(&value), fenv_of(&value)) } else { (amp, fenv) };
+                let glide = (-6.9 / ms(value(poly::GLIDE, 0.0), sr)).exp();
                 // A note lets go within 16 samples of its end.
                 if ctx.beat + i as f64 * bps >= v.end {
                     v.releasing = true;
@@ -960,19 +992,10 @@ impl Instrument for Polysynth {
                 }
                 v.pitch = v.target + (v.pitch - v.target) * glide.powi(n as i32);
                 let env_level = v.env.level;
-                let global = self.channels[0];
-                let bend = v.expression[0] + global[0];
-                // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
-                let pressure = (v.expression[1] + global[1]).clamp(0.0, 1.0);
-                let timbre = (v.expression[2] + global[2]).clamp(-0.5, 0.5);
-                let brightness = pressure * mpe.cutoff_pressure * 4.0 + timbre * mpe.cutoff_timbre * 4.0;
-                let loudness = 1.0 - mpe.volume + mpe.volume * pressure;
-                let reach = timbre * mpe.position;
-                let push = timbre * mpe.warp;
                 // Pan places the whole voice, oscillators and their unison spread together.
                 let (pan_l, pan_r) = pan_gains(v.expression[3] + global[3]);
-                let (env_amount, track) = (knobs.at(poly::FILTER_ENV, at, 0.0) / 100.0, knobs.at(poly::KEY_TRACK, at, 50.0) / 100.0);
-                let hz = knobs.at(poly::CUTOFF, at, 2400.0) * 2f64.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
+                let (env_amount, track) = (value(poly::FILTER_ENV, 0.0) / 100.0, value(poly::KEY_TRACK, 50.0) / 100.0);
+                let hz = value(poly::CUTOFF, 2400.0) * 2f64.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0);
                 let g = (PI * hz.clamp(20.0, fast * 0.45) / fast).tan();
                 let mut plans = [[(0f64, 0f64, 0f64, Level::default()); UNISON]; poly::OSC_COUNT];
                 let mut centers = [0f64; poly::OSC_COUNT];
@@ -982,7 +1005,7 @@ impl Instrument for Polysynth {
                     }
                     centers[o] = midi_hz(v.pitch + bend + osc.transpose);
                     // Sync raises the synced oscillator's own pitch: the classic sweep.
-                    let raise = if osc.warp == 2 { 1.0 + (osc.warp_amount + push).clamp(0.0, 1.0) * 7.0 } else { 1.0 };
+                    let raise = if osc.warp == 2 { 1.0 + osc.warp_amount.clamp(0.0, 1.0) * 7.0 } else { 1.0 };
                     for u in 0..osc.unison {
                         let spread = if osc.unison > 1 { u as f64 / (osc.unison - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
                         let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune) * raise;
@@ -1002,7 +1025,7 @@ impl Instrument for Polysynth {
                         if !runs[o] {
                             continue;
                         }
-                        let position = (osc.position + reach).clamp(0.0, 1.0);
+                        let position = osc.position.clamp(0.0, 1.0);
                         match osc.mode {
                             poly::SAMPLE => {
                                 let Some(Some(buffer)) = samples.get(o) else { continue };
@@ -1051,7 +1074,7 @@ impl Instrument for Polysynth {
                                 r += sr2 * gr * level;
                             }
                             _ => {
-                                let amount = (osc.warp_amount + push).clamp(0.0, 1.0);
+                                let amount = osc.warp_amount.clamp(0.0, 1.0);
                                 let (fm, synced) = (v.outputs[osc.source], v.wrapped[osc.source] && osc.source != o);
                                 let past = v.after[osc.source];
                                 let mut first = 0f64;
@@ -1119,7 +1142,7 @@ impl Instrument for Polysynth {
                     } else {
                         1.0
                     };
-                    let level = a * (from_gain + (to_gain - from_gain) * (j + 1) as f64 / m as f64) * loudness * fade;
+                    let level = a * (from_gain + (to_gain - from_gain) * (j + 1) as f64 / m as f64) * fade;
                     fast_l[j] = fl * level * pan_l;
                     fast_r[j] = fr * level * pan_r;
                 }
@@ -1156,9 +1179,9 @@ pub struct Picture<'a> {
 impl<'a> Picture<'a> {
     /// From the synth's parameter values and each oscillator's table built from its sample (if any).
     pub fn new(params: &[f32], sampled: [Option<&'a Table>; poly::OSC_COUNT]) -> Self {
-        let oscs = std::array::from_fn(|o| read_osc(params, o));
+        let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&|i, fallback| param(params, i, fallback), o));
         let tables = std::array::from_fn(|o| {
-            let osc: Osc = read_osc(params, o);
+            let osc = oscs[o];
             match osc.mode {
                 1 if osc.table == poly::SAMPLE_TABLE => sampled[o],
                 1 => tables().tables.get(osc.table),
@@ -1536,25 +1559,49 @@ mod tests {
         assert!(synth.grains(0).is_none(), "nor one switched away from them");
     }
 
+    /// A route of a note's `source` moving `param` by `amount`.
+    fn route(param: usize, source: ModSource, amount: f32) -> Route {
+        let device = crate::model::Device::create("Polysynth", crate::model::Uid(1)).unwrap();
+        Route { param, source, amount, scale: device.params[param].scale() }
+    }
+
+    /// `notes` (pitch, member channel, an expression on it) played together with `routes`.
+    fn expressed(params: &[f32], routes: &[Route], notes: &[(u8, u8, ExpressionKind, f32)]) -> Vec<f32> {
+        let mut synth = Polysynth::new();
+        synth.express(routes);
+        for &(pitch, channel, kind, value) in notes {
+            synth.note_on(NoteOn::held(pitch, 0.9).on_channel(channel), params);
+            synth.expression(Expression { channel, kind, value });
+        }
+        let mut out = Vec::new();
+        for frame in 0..400u64 {
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let mut block = Block::default();
+            synth.render(&ctx, params, &[], &mut block);
+            out.extend_from_slice(&block.l);
+        }
+        out[out.len() / 2..].to_vec()
+    }
+
     #[test]
-    fn mpe_pressure_can_carry_a_notes_loudness() {
-        let params = values(&[(poly::PRESSURE_VOLUME, 100.0), (poly::CUTOFF, 20000.0)]);
-        let level = |pressure: f32| {
-            let mut synth = Polysynth::new();
-            synth.note_on(NoteOn::held(60, 0.9).on_channel(2), &params);
-            synth.expression(Expression { channel: 2, kind: ExpressionKind::Pressure, value: pressure });
-            let mut out = Vec::new();
-            for frame in 0..400u64 {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
-                let mut block = Block::default();
-                synth.render(&ctx, &params, &[], &mut block);
-                out.extend_from_slice(&block.l);
-            }
-            rms(&out)
-        };
-        assert!(level(0.0) < 1e-4, "no pressure, no sound: {}", level(0.0));
-        assert!(level(1.0) > 0.02, "full pressure, full sound: {}", level(1.0));
-        assert!((level(0.5) / level(1.0) - 0.5).abs() < 0.1, "and in between");
+    fn a_notes_expressions_move_what_they_map_for_that_note_alone() {
+        // A sine, quiet: pressure brings a note up 24 dB, each by its own.
+        let params = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::VOLUME, -24.0)]);
+        let pressed = expressed(&params, &[route(poly::VOLUME, ModSource::Pressure, 0.8)], &[(60, 2, ExpressionKind::Pressure, 1.0), (67, 3, ExpressionKind::Pressure, 0.0)]);
+        let (c, g) = (level_at(&pressed, midi_hz(60.0) as f32), level_at(&pressed, midi_hz(67.0) as f32));
+        let apart = 20.0 * (c / g).log10();
+        assert!((apart - 24.0).abs() < 1.0, "the pressed note 24 dB over the other: {apart:.1} dB");
+        // Timbre at its top takes a note's oscillator up an octave (Semi's range is two); in the
+        // middle it leaves it be.
+        let routes = [route(poly::osc(0, poly::SEMI), ModSource::Timbre, 0.5)];
+        let up = expressed(&params, &routes, &[(57, 2, ExpressionKind::Timbre, 1.0)]);
+        let still = expressed(&params, &routes, &[(57, 2, ExpressionKind::Timbre, 0.5)]);
+        assert!((pitch_of(&up) / pitch_of(&still) - 2.0).abs() < 0.03, "{} Hz against {} Hz", pitch_of(&up), pitch_of(&still));
+        // A note bent an octave up turns its oscillator's level all the way down.
+        let routes = [route(poly::osc(0, poly::LEVEL), ModSource::Pitch, -1.0)];
+        let bent = expressed(&params, &routes, &[(57, 2, ExpressionKind::Pitch, 12.0)]);
+        let level = expressed(&params, &routes, &[(57, 2, ExpressionKind::Pitch, 0.0)]);
+        assert!(rms(&bent) < 1e-4 * rms(&level), "bent {} against {}", rms(&bent), rms(&level));
     }
 
     #[test]

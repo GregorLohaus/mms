@@ -27,7 +27,8 @@ impl ParamSource {
             .iter()
             .find(|l| l.target == target && !l.points.is_empty())
             .cloned();
-        let mods = track.modulations(target).map(|(m, amount)| (Modulator { targets: Vec::new(), ..m.clone() }, amount)).collect();
+        // Notes' expressions are their instrument's to apply, note by note (see `DeviceSlot::routes`).
+        let mods = track.modulations(target).filter(|(m, _)| !m.source.per_note()).map(|(m, amount)| (Modulator { targets: Vec::new(), ..m.clone() }, amount)).collect();
         Some(Self { param, lane, mods })
     }
 
@@ -86,6 +87,8 @@ pub struct DeviceSlot {
     pub hearing: u32,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
+    /// The parameters each note's expressions move, for an instrument that plays them note by note.
+    pub routes: Vec<dsp::Route>,
     pub processor: Option<Processor>,
 }
 
@@ -466,6 +469,16 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                     samples
                 },
                 values: vec![0.0; params.len()],
+                routes: d
+                    .modulators
+                    .iter()
+                    .filter(|m| m.source.per_note())
+                    .flat_map(|m| m.targets.iter().map(move |t| (m.source, t)))
+                    .filter_map(|(source, t)| match t.target {
+                        ParamTarget::Device { device, param } if device == d.id && d.moves_per_note(param) => Some(dsp::Route { param, source, amount: t.amount, scale: d.params[param].scale() }),
+                        _ => None,
+                    })
+                    .collect(),
                 cycle: d.cycle.clone(),
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),

@@ -9,7 +9,7 @@ use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui, p
 use super::synth_editor::{choice, knob};
 use super::theme;
 use super::widgets::{Form, block, block_in_row};
-use crate::audio::strings::{length, preview};
+use crate::audio::strings::{MIC_SPREAD, length, preview};
 use crate::audio_data::AudioBuffer;
 use crate::model::{Track, Uid, strings as s};
 use crate::session::Session;
@@ -75,8 +75,9 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid) {
     painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, title, FontId::proportional(10.0), theme::text_dim());
 }
 
-/// The string from its nut to its bridge with where it is played, and the first harmonics that
-/// leaves it: a place a harmonic doesn't move at sounds none of it.
+/// The string from its nut to its bridge with where it is played and where its microphones listen,
+/// and the first harmonics where it is played leaves it: a place a harmonic doesn't move at sounds
+/// none of it.
 fn string_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
     let params = values(track, device);
     let (rect, _) = ui.allocate_exact_size(vec2(GRAPH_W, STRING_H), Sense::hover());
@@ -92,6 +93,15 @@ fn string_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
         painter.line_segment([pos2(at, y - 9.0), pos2(at, y + 9.0)], Stroke::new(2.5_f32, theme::text_dim()));
         let gap = if align == Align2::RIGHT_CENTER { -6.0 } else { 6.0 };
         painter.text(pos2(at + gap, y), align, name, FontId::proportional(9.5), theme::text_dim());
+    }
+    // The microphones, left and right, under the string.
+    let width = params.get(s::MIC_WIDTH).map_or(0.5, |w| w / 100.0) as f64;
+    let mic = params.get(s::MIC_POSITION).map_or(0.3, |p| p / 100.0) as f64;
+    for (name, at) in [("L", mic * (1.0 - MIC_SPREAD * width)), ("R", (mic * (1.0 + MIC_SPREAD * width)).min(0.95))] {
+        let x = right - at as f32 * (right - left);
+        painter.line_segment([pos2(x, y + 4.0), pos2(x, y + 12.0)], Stroke::new(1.0_f32, theme::violet()));
+        painter.circle_filled(pos2(x, y + 15.0), 4.0, theme::violet());
+        painter.text(pos2(x, y + 15.0), Align2::CENTER_CENTER, name, FontId::proportional(7.5), theme::contrast_text(theme::violet()));
     }
     let at = right - position * (right - left);
     let stroke = Stroke::new(2.0_f32, color);
@@ -162,6 +172,9 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                 choice(ui, track, device, s::BODY, &s::BODIES, body);
             });
             knobs(form, track, device, session, body, &[(s::BODY_AMOUNT, "Amount")]);
+            form.heading("Mics");
+            knobs(form, track, device, session, body, &[(s::MIC_POSITION, "Position"), (s::MIC_WIDTH, "Width"), (s::MIC_MIX, "Mix")]);
+            form.paragraph(RichText::new("Two on the string, left and right, either side of their Position; Mix is them against the body").size(10.5).color(theme::text_dim()));
         });
         let play = theme::text_dim();
         block_in_row(ui, CARD_W, row, |form| {

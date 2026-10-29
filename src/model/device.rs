@@ -628,9 +628,14 @@ pub mod strings {
     pub const RELEASE: usize = 7;
     pub const BODY: usize = 8;
     pub const BODY_AMOUNT: usize = 9;
-    pub const TUNE: usize = 10;
-    pub const VELOCITY: usize = 11;
-    pub const VOLUME: usize = 12;
+    /// Two microphones on the string: where (from the bridge), how far apart (each side its own),
+    /// and how much of the sound is theirs rather than the body's.
+    pub const MIC_POSITION: usize = 10;
+    pub const MIC_WIDTH: usize = 11;
+    pub const MIC_MIX: usize = 12;
+    pub const TUNE: usize = 13;
+    pub const VELOCITY: usize = 14;
+    pub const VOLUME: usize = 15;
     pub const EXCITERS: [&str; 3] = ["Pluck", "Strike", "Bow"];
     pub const PLUCK: usize = 0;
     pub const STRIKE: usize = 1;
@@ -1298,6 +1303,9 @@ fn string_params() -> Vec<Param> {
         Param::with_curve("Release", 10.0, 3000.0, 200.0, "ms", Curve::Square),
         Param::choice("Body", &strings::BODIES, 1),
         Param::new("Body Amount", 0.0, 100.0, 60.0, "%"),
+        Param::new("Mic Position", 2.0, 50.0, 30.0, "%"),
+        Param::new("Mic Width", 0.0, 100.0, 50.0, "%"),
+        Param::new("Mic Mix", 0.0, 100.0, 40.0, "%"),
         Param::new("Tune", -24.0, 24.0, 0.0, "st"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Volume", -24.0, 6.0, 0.0, "dB"),

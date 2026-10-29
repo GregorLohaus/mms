@@ -45,6 +45,13 @@ const CONTACT: f64 = 0.00044;
 /// pluck spreads its push over a period of its note, so a low one would come out louder).
 const MIDDLE: f64 = 261.63;
 
+/// How loud the microphones on the string are against what reaches the bridge, and how far either
+/// side of the Mic Position they sit at full width, as a share of the string. Each side's body
+/// resonances are as far apart, in frequency, as the mics are wide.
+const MIC_LEVEL: f64 = 0.8;
+pub const MIC_SPREAD: f64 = 0.6;
+const BODY_SPREAD: f64 = 0.04;
+
 /// A body's resonances: frequency, Q and how loud.
 const GUITAR: [(f64, f64, f64); 5] = [(98.0, 6.0, 1.0), (196.0, 8.0, 0.8), (390.0, 7.0, 0.6), (550.0, 6.0, 0.4), (2700.0, 1.5, 0.25)];
 const VIOLIN: [(f64, f64, f64); 5] = [(275.0, 10.0, 0.7), (460.0, 12.0, 1.0), (550.0, 12.0, 1.0), (1100.0, 5.0, 0.4), (2700.0, 1.2, 0.8)];
@@ -100,15 +107,20 @@ struct Voice {
     loss: Biquad,
     tilt: f64,
     t: f64,
-    /// The bow's speed from 0 to 1.
+    /// The bow's speed and grip from 0 to 1.
     bow: f64,
+    /// What each round trip keeps, gliding to where the Decay or Release has it.
+    keep: f64,
+    /// Where the delays were read at the end of the last stretch, so each stretch glides on from
+    /// there sample by sample (a step in where a delay is read is a step in the wave).
+    delays: [f64; 2],
     /// How loud it has been lately, to know when it has rung out.
     level: f64,
 }
 
 impl Voice {
     fn new(len: usize) -> Self {
-        Self { active: false, age: 0, note: 0, velocity: 0.0, end: 0.0, channel: 0, bend: 0.0, released: false, stolen: false, fade: 1.0, neck: Line::new(len), bridge: Line::new(len), loss: Biquad::default(), tilt: 0.0, t: 0.0, bow: 0.0, level: 0.0 }
+        Self { active: false, age: 0, note: 0, velocity: 0.0, end: 0.0, channel: 0, bend: 0.0, released: false, stolen: false, fade: 1.0, neck: Line::new(len), bridge: Line::new(len), loss: Biquad::default(), tilt: 0.0, t: 0.0, bow: 0.0, keep: 0.0, delays: [0.0; 2], level: 0.0 }
     }
 }
 
@@ -124,11 +136,11 @@ pub struct StringSynth {
     counter: u64,
     /// Each member channel's pitch bend and pressure.
     channels: [[f64; 2]; 16],
-    /// The body's resonances, and which body they are for.
-    body: [Biquad; 5],
-    body_kind: usize,
-    /// Holds back any offset a bow leaves.
-    dc: f64,
+    /// Each side's body resonances, and which body and width they are for.
+    body: [[Biquad; 5]; 2],
+    body_kind: (usize, u32),
+    /// Holds back any offset a bow leaves, each side.
+    dc: [f64; 2],
     glides: Glides,
 }
 
@@ -136,7 +148,7 @@ impl StringSynth {
     pub fn new(sample_rate: f32) -> Self {
         let rate = sample_rate as f64;
         let len = ((rate / LOWEST) as usize + 8).next_power_of_two();
-        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 2]; 16], body: [Biquad::default(); 5], body_kind: usize::MAX, dc: 0.0, glides: Glides::new() }
+        Self { rate, voices: (0..VOICES + SPARE).map(|_| Voice::new(len)).collect(), counter: 0, channels: [[0.0; 2]; 16], body: [[Biquad::default(); 5]; 2], body_kind: (usize::MAX, 0), dc: [0.0; 2], glides: Glides::new() }
     }
 }
 
@@ -197,7 +209,9 @@ impl Instrument for StringSynth {
         let dt = 1.0 / rate;
         let knobs = self.glides.begin(params, ctx.len);
         let exciter = param(params, s::EXCITER, 0.0).round() as usize;
-        let position = (param(params, s::POSITION, 13.0) / 100.0).clamp(0.02, 0.5);
+        let width = (param(params, s::MIC_WIDTH, 50.0) / 100.0).clamp(0.0, 1.0);
+        let mic = (param(params, s::MIC_POSITION, 30.0) / 100.0).clamp(0.02, 0.5);
+        let mics = [mic * (1.0 - MIC_SPREAD * width), (mic * (1.0 + MIC_SPREAD * width)).min(0.95)];
         let hardness = param(params, s::HARDNESS, 60.0) / 100.0;
         let slope = 5.0 - 4.0 * (param(params, s::PRESSURE, 50.0) / 100.0).clamp(0.0, 1.0);
         let attack = param(params, s::BOW_ATTACK, 120.0).max(1.0) / 1000.0;
@@ -207,7 +221,9 @@ impl Instrument for StringSynth {
         let tune = param(params, s::TUNE, 0.0);
         let sensitivity = param(params, s::VELOCITY, 70.0) / 100.0;
         let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
+        // What reaches the bridge, and what each microphone hears.
         let mut mix = [0f64; super::dsp::SLICE];
+        let mut heard = [[0f64; super::dsp::SLICE]; 2];
         let global = self.channels[0];
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let gain = 1.0 - sensitivity + sensitivity * v.velocity;
@@ -217,6 +233,7 @@ impl Instrument for StringSynth {
             let mut i = 0;
             while i < ctx.len {
                 let n = (ctx.len - i).min(16);
+                let position = (knobs.at(s::POSITION, i + n - 1, 13.0) / 100.0).clamp(0.02, 0.5);
                 if ctx.beat + i as f64 * bps >= v.end {
                     v.released = true;
                 }
@@ -229,21 +246,56 @@ impl Instrument for StringSynth {
                 let period = rate / freq - turned;
                 let to_bridge = (period * position).max(SHORTEST);
                 let to_nut = (period - to_bridge).max(SHORTEST);
+                if v.delays[0].is_nan() {
+                    v.delays = [to_bridge, to_nut];
+                }
+                let [bridge_from, nut_from] = v.delays;
+                v.delays = [to_bridge, to_nut];
                 // Each round trip loses what makes the note's lowest harmonic fall 60 dB over the
                 // Decay, or the Release once let go; never more than it takes in, or the loop would
                 // grow.
                 let ring = if v.released { decay.min(release) } else { decay };
                 let keep = (10f64.powf(-3.0 / (freq * ring)) / magnitude).min(0.99999);
+                // Gliding there over a few milliseconds: a step in what the bridge reflects is a
+                // step in the wave, a click.
+                if v.keep.is_nan() {
+                    v.keep = keep;
+                }
+                let glide = 1.0 - (-dt / 0.005).exp();
                 let speed = BOW_SPEED * gain * (0.5 + pressure);
-                for sample in &mut mix[i..i + n] {
+                for (k, sample) in mix[i..i + n].iter_mut().enumerate() {
+                    let along = (k + 1) as f64 / n as f64;
+                    let (to_bridge, to_nut) = (bridge_from + (to_bridge - bridge_from) * along, nut_from + (to_nut - nut_from) * along);
+                    // Each microphone hears the string moving where it is: the wave going one way
+                    // there and the one coming back, turned over by the end it came from. Read
+                    // before this sample goes in, as the ends are.
+                    let (out_bridge, out_nut) = (to_bridge / 2.0, to_nut / 2.0);
+                    let [left, right] = mics.map(|at| {
+                        let at = at * (out_bridge + out_nut);
+                        if at <= out_bridge {
+                            let at = at.min(out_bridge - SHORTEST);
+                            v.bridge.read(out_bridge - at) - v.keep.max(0.0) * v.bridge.read(out_bridge + at)
+                        } else {
+                            let from = (at - out_bridge).clamp(SHORTEST, to_nut - SHORTEST);
+                            v.neck.read(from) - v.neck.read(to_nut - from)
+                        }
+                    });
                     let arriving = v.bridge.read(to_bridge);
-                    let from_bridge = -v.loss.run(arriving, 0) * keep;
+                    // What sounds is the wave as it reaches the bridge, now, as the microphones hear
+                    // the string now: the round trip's end is the same wave half a trip later,
+                    // and mixed with them it cancelled their note (half a period apart, plucked in
+                    // the middle).
+                    let at_bridge = v.bridge.read(out_bridge.max(SHORTEST));
+                    v.keep += (keep - v.keep) * glide;
+                    let from_bridge = -v.loss.run(arriving, 0) * v.keep;
                     let from_nut = -v.neck.read(to_nut);
                     let push = match exciter {
                         s::BOW => {
                             v.bow = if v.released { (v.bow - dt / release).max(0.0) } else { (v.bow + dt / attack).min(1.0) };
+                            // Its grip on the string comes and goes with it: a bow lifted at once let
+                            // go of the string at once, a click.
                             let slip = speed * v.bow - (from_bridge + from_nut);
-                            if v.bow > 0.0 { slip * bow_table(slip, slope) } else { 0.0 }
+                            slip * bow_table(slip, slope) * v.bow
                         }
                         _ if v.t < contact => {
                             let pulse = (PI * v.t / contact).sin() * PI / (2.0 * contact) * (contact / CONTACT).sqrt() * gain;
@@ -266,7 +318,9 @@ impl Instrument for StringSynth {
                     } else {
                         1.0
                     };
-                    *sample += arriving * fade;
+                    *sample += at_bridge * fade;
+                    heard[0][i + k] += left * fade;
+                    heard[1][i + k] += right * fade;
                     v.level = arriving.abs().max(v.level * (1.0 - dt / 0.05));
                     v.t += dt;
                 }
@@ -277,35 +331,37 @@ impl Instrument for StringSynth {
                 v.active = false;
             }
         }
-        // The body, the same for every string.
+        // The body, the same for every string, each side's resonances a little apart.
         let body = param(params, s::BODY, 1.0).round() as usize;
-        if body != self.body_kind {
-            self.body_kind = body;
-            let modes = match body {
-                1 => &GUITAR,
-                2 => &VIOLIN,
-                3 => &CELLO,
-                _ => &[(0.0, 1.0, 0.0); 5],
-            };
-            for (filter, (freq, q, _)) in self.body.iter_mut().zip(modes) {
-                filter.bandpass(freq.max(20.0), *q, rate);
-            }
-        }
         let modes = match body {
             1 => GUITAR,
             2 => VIOLIN,
             3 => CELLO,
             _ => [(0.0, 1.0, 0.0); 5],
         };
+        if (body, width.to_bits() as u32) != self.body_kind {
+            self.body_kind = (body, width.to_bits() as u32);
+            for (side, sign) in [-1.0, 1.0].into_iter().enumerate() {
+                for (filter, (freq, q, _)) in self.body[side].iter_mut().zip(&modes) {
+                    filter.bandpass((freq * (1.0 + sign * BODY_SPREAD * width)).max(20.0), *q, rate);
+                }
+            }
+        }
         for (j, x) in mix.iter().take(ctx.len).enumerate() {
-            let resonance: f64 = self.body.iter_mut().zip(&modes).map(|(filter, (_, _, level))| filter.run(*x, 0) * level).sum();
             let amount = if body == 0 { 0.0 } else { (knobs.at(s::BODY_AMOUNT, j, 60.0) / 100.0).clamp(0.0, 1.0) };
-            let y = x * (1.0 - amount) + resonance * amount * 1.6;
-            // Any offset a bow leaves goes, below 10 Hz.
-            self.dc += (y - self.dc) * (1.0 - (-TAU * 10.0 / rate).exp());
-            let y = (y - self.dc) * db_to_gain(knobs.at(s::VOLUME, j, 0.0));
-            out.l[j] += y as f32;
-            out.r[j] += y as f32;
+            let blend = (knobs.at(s::MIC_MIX, j, 40.0) / 100.0).clamp(0.0, 1.0);
+            let volume = db_to_gain(knobs.at(s::VOLUME, j, 0.0));
+            let mut sides = [0.0; 2];
+            for (side, y) in sides.iter_mut().enumerate() {
+                let resonance: f64 = self.body[side].iter_mut().zip(&modes).map(|(filter, (_, _, level))| filter.run(*x, 0) * level).sum();
+                let through_body = x * (1.0 - amount) + resonance * amount * 1.6;
+                let mixed = through_body * (1.0 - blend) + heard[side][j] * MIC_LEVEL * blend;
+                // Any offset a bow leaves goes, below 10 Hz.
+                self.dc[side] += (mixed - self.dc[side]) * (1.0 - (-TAU * 10.0 / rate).exp());
+                *y = (mixed - self.dc[side]) * volume;
+            }
+            out.l[j] += sides[0] as f32;
+            out.r[j] += sides[1] as f32;
         }
     }
 }
@@ -317,7 +373,7 @@ impl StringSynth {
         v.bridge.clear();
         (v.active, v.age, v.note, v.velocity, v.end, v.channel) = (true, self.counter, note.pitch, note.velocity as f64, note.end, note.channel);
         v.bend = if note.channel > 0 { self.channels[note.channel as usize & 15][0] } else { 0.0 };
-        (v.released, v.stolen, v.fade, v.loss, v.tilt, v.t, v.bow, v.level) = (false, false, 1.0, Biquad::default(), 0.0, 0.0, 0.0, 1.0);
+        (v.released, v.stolen, v.fade, v.loss, v.tilt, v.t, v.bow, v.keep, v.delays, v.level) = (false, false, 1.0, Biquad::default(), 0.0, 0.0, 0.0, f64::NAN, [f64::NAN; 2], 1.0);
     }
 }
 
@@ -447,6 +503,50 @@ mod tests {
         assert!(bright(0.0) > bright(90.0) + 15.0, "damping takes the eighth harmonic down: {:.1} against {:.1} dB", bright(0.0), bright(90.0));
     }
 
+    /// Both sides of `note` played for `seconds` at 48 kHz.
+    fn sides(params: &[f32], note: u8, seconds: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut synth = StringSynth::new(48000.0);
+        synth.note_on(NoteOn::held(note, 1.0), params);
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for frame in 0..(seconds * 48000.0 / 64.0) as u64 {
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4 };
+            let mut block = Block::default();
+            synth.render(&ctx, params, &[], &mut block);
+            l.extend_from_slice(&block.l[..64]);
+            r.extend_from_slice(&block.r[..64]);
+        }
+        (l, r)
+    }
+
+    #[test]
+    fn the_mics_spread_it_and_mix_with_the_body_without_cancelling() {
+        let correlation = |(l, r): (Vec<f32>, Vec<f32>)| {
+            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
+            dot(&l, &r) / (dot(&l, &l) * dot(&r, &r)).sqrt()
+        };
+        for exciter in [s::PLUCK, s::BOW] {
+            let with = |edits: &[(usize, f32)]| {
+                let mut all = vec![(s::EXCITER, exciter as f32)];
+                all.extend_from_slice(edits);
+                values(&all)
+            };
+            let (l, r) = sides(&with(&[(s::MIC_WIDTH, 0.0)]), 52, 0.5);
+            assert_eq!(l, r, "{}: no width, no difference", s::EXCITERS[exciter]);
+            let (l, r) = sides(&with(&[(s::MIC_MIX, 0.0), (s::BODY, 0.0)]), 52, 0.5);
+            assert_eq!(l, r, "{}: the body alone in the middle", s::EXCITERS[exciter]);
+            let c = correlation(sides(&with(&[(s::MIC_WIDTH, 100.0), (s::MIC_MIX, 70.0)]), 52, 0.5));
+            assert!(c < 0.95, "{}: wide mics spread it: {c:.3}", s::EXCITERS[exciter]);
+        }
+        // Plucked in the middle, the bridge and the mics a quarter period apart each way once
+        // cancelled its note when mixed.
+        let fundamental = |blend: f32| {
+            let x = play(&values(&[(s::BODY, 0.0), (s::POSITION, 50.0), (s::MIC_MIX, blend), (s::MIC_WIDTH, 0.0)]), 45, 48000.0, 1.0, 9.0);
+            harmonics(&x[14400..], midi_hz(45.0), 48000.0, 1)[0]
+        };
+        let (body, mics, both) = (fundamental(0.0), fundamental(100.0), fundamental(40.0));
+        assert!(both > body.min(mics) - 3.0, "mixed {both:.1} dB, the body {body:.1}, the mics {mics:.1}");
+    }
+
     #[test]
     fn plucked_at_its_middle_it_has_no_even_harmonics() {
         let rate = 48000.0;
@@ -488,6 +588,43 @@ mod tests {
                 assert!(apart.abs() < 6.0, "{} {note}: {apart:.1} dB against C3", s::EXCITERS[exciter]);
             }
             assert!(mid > 0.05 && mid < 0.3, "{} at C3: {mid}", s::EXCITERS[exciter]);
+        }
+    }
+
+    /// The worst jump in the highs (above 8 kHz) of a 20 ms window (longer than a low note's
+    /// period, whose highs come as a pulse each time round) over the median of the 20 around it,
+    /// in dB, among windows loud enough to hear (−80 dB), and when.
+    fn worst_click(x: &[f32], rate: f32) -> (f64, f64) {
+        let mut hp = Biquad::default();
+        hp.highpass(8000.0, rate as f64);
+        let y: Vec<f64> = x.iter().map(|v| hp.run(*v as f64, 0)).collect();
+        let n = (0.02 * rate) as usize;
+        let e: Vec<f64> = y.chunks(n).map(|c| c.iter().map(|v| v * v).sum::<f64>() / c.len() as f64).collect();
+        let mut worst = (f64::MIN, 0.0);
+        for k in 10..e.len().saturating_sub(10) {
+            if e[k] < 1e-8 {
+                continue;
+            }
+            let mut around: Vec<f64> = (k - 10..k + 10).filter(|j| *j != k).map(|j| e[j] + 1e-12).collect();
+            around.sort_by(f64::total_cmp);
+            let jump = 10.0 * (e[k] / around[around.len() / 2]).log10();
+            if jump > worst.0 {
+                worst = (jump, k as f64 * 0.02);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn no_clicks_when_let_go_or_as_the_bow_lifts() {
+        for exciter in [s::PLUCK, s::STRIKE, s::BOW] {
+            for note in [45u8, 60, 76] {
+                let x = play(&values(&[(s::EXCITER, exciter as f32), (s::BODY, 0.0)]), note, 48000.0, 2.0, 1.0);
+                // From 100 ms in, past the attack.
+                let (jump, at) = worst_click(&x[4800..], 48000.0);
+                // The bow let go of the string at once as it lifted: 22 dB at A2.
+                assert!(jump < 10.0, "{} {note}: the highs jump {jump:.1} dB at {:.3} s", s::EXCITERS[exciter], at + 0.1);
+            }
         }
     }
 

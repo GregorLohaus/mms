@@ -907,15 +907,18 @@ impl Effect for Ducker {
     }
 }
 
+/// Turns down what goes over its threshold. Its level is the highest of the last `HOLD`, so a fast
+/// release lets go after a low tone's cycle rather than within it, which would bend its waveform.
 pub struct Compressor {
     env: f64,
+    hold: PeakHold,
     last: Option<super::Probe>,
     ahead: Lookahead<[f64; 2]>,
 }
 
 impl Compressor {
     fn new(sample_rate: f64) -> Self {
-        Self { env: 0.0, last: None, ahead: Lookahead::new(sample_rate) }
+        Self { env: 0.0, hold: PeakHold::new(sample_rate), last: None, ahead: Lookahead::new(sample_rate) }
     }
 }
 
@@ -986,9 +989,10 @@ impl Effect for Compressor {
         let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let makeup = param(params, c::MAKEUP, 0.0);
         self.ahead.set(param(params, c::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
+        let window = (HOLD * ctx.sample_rate as f64).round() as u64;
         for i in 0..ctx.len {
             // Heard now, turned down as it comes out, the lookahead later.
-            let level = buf.l[i].abs().max(buf.r[i].abs()) as f64;
+            let level = self.hold.next(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
             let coef = if level > self.env { attack } else { release };
             self.env = level + coef * (self.env - level);
             let env_db = 20.0 * self.env.max(1e-6).log10();
@@ -1004,6 +1008,38 @@ impl Effect for Compressor {
     }
 }
 
+/// The highest of the levels given it over the last few samples: steady for a steady tone, whose
+/// level a follower would otherwise ride up and down each cycle (turning its gain with the waveform,
+/// which bends it), and up at once when something louder comes.
+struct PeakHold {
+    /// The levels that could still be the highest, highest first: (sample, level), each later and lower.
+    recent: std::collections::VecDeque<(u64, f64)>,
+    sample: u64,
+}
+
+/// Long enough to hold through half a cycle of 20 Hz, where a rectified tone peaks again.
+const HOLD: f64 = 0.025;
+
+impl PeakHold {
+    /// Room for `HOLD` at `sample_rate`, so it never grows on the audio thread.
+    fn new(sample_rate: f64) -> Self {
+        Self { recent: std::collections::VecDeque::with_capacity((HOLD * sample_rate).ceil() as usize + 2), sample: 0 }
+    }
+
+    /// Takes `level` and gives the highest over the last `window` samples, this one's included.
+    fn next(&mut self, level: f64, window: u64) -> f64 {
+        while self.recent.back().is_some_and(|b| b.1 <= level) {
+            self.recent.pop_back();
+        }
+        self.recent.push_back((self.sample, level));
+        while self.recent.front().is_some_and(|f| f.0 + window <= self.sample) {
+            self.recent.pop_front();
+        }
+        self.sample += 1;
+        self.recent.front().map_or(level, |f| f.1)
+    }
+}
+
 /// Brings a hit's attack up or down, and its sustain, on their own. Its level is the highest the input
 /// reached over the last `HOLD`: steady for a steady tone, whose every cycle the followers would
 /// otherwise ride up and down (turning its level and bending its waveform), and up at once when a hit
@@ -1014,32 +1050,13 @@ impl Effect for Compressor {
 pub struct TransientShaper {
     /// Up quickly, up slowly, down quickly, down slowly.
     env: [f64; 4],
-    /// The levels over the last `HOLD`, highest first: (sample, level), each later and lower.
-    recent: std::collections::VecDeque<(u64, f64)>,
-    sample: u64,
+    hold: PeakHold,
     last: Option<super::Probe>,
 }
 
-/// How long the level is held: half a cycle of 20 Hz, where a rectified tone peaks again.
-const HOLD: f64 = 0.025;
-
 impl TransientShaper {
     pub fn new(sample_rate: f64) -> Self {
-        let room = (HOLD * sample_rate.max(192000.0)).ceil() as usize + 1;
-        Self { env: [0.0; 4], recent: std::collections::VecDeque::with_capacity(room), sample: 0, last: None }
-    }
-
-    /// The highest `level` over the last `window` samples, this one's included.
-    fn held(&mut self, level: f64, window: u64) -> f64 {
-        while self.recent.back().is_some_and(|b| b.1 <= level) {
-            self.recent.pop_back();
-        }
-        self.recent.push_back((self.sample, level));
-        while self.recent.front().is_some_and(|f| f.0 + window <= self.sample) {
-            self.recent.pop_front();
-        }
-        self.sample += 1;
-        self.recent.front().map_or(level, |f| f.1)
+        Self { env: [0.0; 4], hold: PeakHold::new(sample_rate), last: None }
     }
 
     /// How the followers move each sample at `sample_rate`: (up, down) for each.
@@ -1078,7 +1095,7 @@ impl Effect for TransientShaper {
         let input = peak(buf, ctx.len);
         let mut least = f64::MAX;
         for i in 0..ctx.len {
-            let level = self.held(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
+            let level = self.hold.next(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
             self.follow(level, &rates);
             let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
             least = least.min(gain);
@@ -1335,7 +1352,9 @@ impl Allpass {
 /// A three-band compressor: Linkwitz-Riley crossovers split the signal, each band compresses on its
 /// own, and the bands are summed again. The low band also goes through an allpass at the high
 /// crossover, turning its phase as that crossover turns the bands above it, so with nothing
-/// compressed the bands add up to the input with its level at every frequency as it was.
+/// compressed the bands add up to the input with its level at every frequency as it was. Each band's
+/// level is the highest over half a cycle of the lowest it holds, so a fast release lets go after a
+/// cycle rather than within it.
 pub struct Multiband {
     sample_rate: f64,
     crossovers: [f64; 2],
@@ -1345,6 +1364,7 @@ pub struct Multiband {
     high: [Biquad; 2],
     align: Biquad,
     env: [f64; 3],
+    holds: [PeakHold; 3],
     last: Option<super::Probe>,
     /// Each band on each side, held back by the lookahead.
     ahead: Lookahead<[[f64; 3]; 2]>,
@@ -1361,6 +1381,7 @@ impl Multiband {
             high: [Biquad::default(); 2],
             align: Biquad::default(),
             env: [0.0; 3],
+            holds: std::array::from_fn(|_| PeakHold::new(sample_rate)),
             last: None,
             ahead: Lookahead::new(sample_rate),
         }
@@ -1396,7 +1417,10 @@ impl Effect for Multiband {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::multiband as mb;
         let low_cross = param(params, mb::LOW_CROSS, 200.0);
-        self.update([low_cross, param(params, mb::HIGH_CROSS, 2500.0).max(low_cross * 1.5)]);
+        let crossovers = [low_cross, param(params, mb::HIGH_CROSS, 2500.0).max(low_cross * 1.5)];
+        self.update(crossovers);
+        // Half a cycle of the lowest each band holds: 20 Hz for the low band, its crossover for each above.
+        let windows = [HOLD, 0.5 / crossovers[0], 0.5 / crossovers[1]].map(|s| (s * ctx.sample_rate as f64).round() as u64);
         let attack = (-1.0 / (param(params, mb::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let bands: [(f64, f64, f64); 3] = std::array::from_fn(|b| (param(params, mb::band(b, mb::THRESHOLD), -18.0), param(params, mb::band(b, mb::RATIO), 3.0).max(1.0), db_to_gain(param(params, mb::band(b, mb::GAIN), 0.0))));
@@ -1420,7 +1444,7 @@ impl Effect for Multiband {
             let (mut l, mut r) = (0f64, 0f64);
             let late = self.ahead.pass(split);
             for b in 0..3 {
-                let level = split[0][b].abs().max(split[1][b].abs());
+                let level = self.holds[b].next(split[0][b].abs().max(split[1][b].abs()), windows[b]);
                 let coef = if level > self.env[b] { attack } else { release };
                 self.env[b] = level + coef * (self.env[b] - level);
                 let (threshold, ratio, gain) = bands[b];
@@ -1701,6 +1725,26 @@ mod lookahead_tests {
             out.extend_from_slice(&block.l[..chunk.len()]);
         }
         out
+    }
+
+    #[test]
+    fn a_fast_compressor_turns_a_low_tone_down_without_bending_it() {
+        // Releasing within a 50 Hz cycle, it rode the waveform: distortion 22 dB under the tone.
+        let tone: Vec<f32> = (0..96000).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / 48000.0).sin()) as f32).collect();
+        let fast = values("Compressor", &[(c::THRESHOLD, -24.0), (c::RATIO, 8.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0)]);
+        let low = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -30.0), (mb::band(0, mb::RATIO), 8.0), (mb::ATTACK, 0.1), (mb::RELEASE, 10.0)]);
+        for (name, out) in [("compressor", run(&mut Compressor::new(48000.0), &fast, &tone)), ("multiband", run(&mut Multiband::new(48000.0), &low, &tone))] {
+            // What comes out is the tone turned down, and nothing else: against the tone at its best
+            // fitting level (and turn, for the multiband's crossovers), what is left over.
+            let (out, tone) = (&out[48000..], &tone[48000..]);
+            let shifted: Vec<f32> = (0..tone.len()).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * (48000 + i) as f64 / 48000.0).cos()) as f32).collect();
+            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum::<f64>();
+            let (a, b) = (dot(out, tone) / dot(tone, tone), dot(out, &shifted) / dot(&shifted, &shifted));
+            let left = out.iter().zip(tone).zip(&shifted).fold(0f64, |m, ((o, s), c)| m.max((*o as f64 - a * *s as f64 - b * *c as f64).abs()));
+            let gain = (a * a + b * b).sqrt();
+            assert!(gain < 0.5, "{name}: it turns the tone down: {gain}");
+            assert!(left < 1e-3 * gain, "{name}: and leaves it a sine: {left} left over");
+        }
     }
 
     #[test]

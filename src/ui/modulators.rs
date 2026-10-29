@@ -219,7 +219,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
                     format!("The latest note's {what} on the track moves what this maps, {how}")
                 };
                 ui.painter().rect_filled(edit, 0.0, theme::bg());
-                let galley = ui.painter().layout(what.into(), FontId::proportional(10.5), theme::text_dim(), edit.width() - 16.0);
+                let galley = ui.painter().layout(what, FontId::proportional(10.5), theme::text_dim(), edit.width() - 16.0);
                 ui.painter().galley(edit.left_top() + vec2(8.0, (edit.height() - galley.size().y) / 2.0), galley, theme::text_dim());
             }
             ui.painter().rect_stroke(edit, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);

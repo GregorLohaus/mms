@@ -14,3 +14,7 @@ Body = "Guitar"
 Tune = 0.0
 Velocity = 70.0
 Volume = 0.0
+
+[mpe]
+pressure = { Damping = -0.25 }
+timbre = { Hardness = 0.3 }

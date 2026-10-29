@@ -13,3 +13,7 @@ Body = "None"
 Tune = 0.0
 Velocity = 70.0
 Volume = 0.0
+
+[mpe]
+pressure = { Damping = -0.3 }
+timbre = { Position = 0.3 }

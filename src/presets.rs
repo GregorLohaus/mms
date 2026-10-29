@@ -32,6 +32,10 @@
 //! [patterns.steps]
 //! 1 = "x...x...x...x..."
 //!
+//! [mpe]                       # what each note's pressure, timbre and pitch bend move, of its own
+//! pressure = { Breath = 0.25 }  # parameters, by name: a share of each one's range at full
+//! timbre = { Tone = 0.3 }
+//!
 //! [cycle]                     # a device's drawn shape over its cycle (the Time device's map)
 //! length = 4.0
 //! points = [
@@ -55,7 +59,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::pattern::{Play, note_name, parse_note};
-use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, Pattern, Step};
+use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Step};
 
 /// Each built-in preset by where it is under `presets/`, and its text.
 pub(crate) const BUILT_IN: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
@@ -73,6 +77,9 @@ pub struct Preset {
     cycle: Option<Cycle>,
     pattern: Option<Pattern>,
     kit: Option<Kit>,
+    /// What each note's expressions move of the device's own parameters, by name, when the preset
+    /// says (one without leaves the device's as they are).
+    mpe: Option<Vec<(ModSource, String, f32)>>,
     /// The file it was read from, for one of yours; built-in ones have none.
     pub path: Option<PathBuf>,
     /// Where a built-in one is under `presets/`.
@@ -88,7 +95,8 @@ impl Preset {
         let cycle = table.get("cycle").and_then(|v| v.as_table()).map(read_cycle).transpose()?;
         let pattern = table.get("pattern").and_then(|v| v.as_table()).map(read_pattern).transpose()?;
         let kit = (table.contains_key("pads") || table.contains_key("patterns")).then(|| read_kit(&table)).transpose()?;
-        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, kit, path: None, built_in: None })
+        let mpe = table.get("mpe").and_then(|v| v.as_table()).map(read_mpe).transpose()?;
+        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, kit, mpe, path: None, built_in: None })
     }
 
     /// A preset of how `device` is set now.
@@ -107,7 +115,19 @@ impl Preset {
             })
             .collect();
         let samples = device.samples.iter().map(|s| s.as_ref().and_then(|m| m.path.clone())).collect();
-        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, kit: device.kit.clone(), path: None, built_in: None }
+        // What the notes' expressions move of its own parameters.
+        let mpe: Vec<(ModSource, String, f32)> = device
+            .modulators
+            .iter()
+            .filter(|m| m.source.per_note())
+            .flat_map(|m| m.targets.iter().map(move |t| (m.source, t)))
+            .filter_map(|(source, t)| match t.target {
+                ParamTarget::Device { device: id, param } if id == device.id => Some((source, device.params.get(param)?.name.clone(), t.amount)),
+                _ => None,
+            })
+            .collect();
+        let mpe = (!mpe.is_empty()).then_some(mpe);
+        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, kit: device.kit.clone(), mpe, path: None, built_in: None }
     }
 
     /// The file, its parameters in the device's order.
@@ -139,6 +159,15 @@ impl Preset {
                 out.push_str(" },\n");
             }
             out.push_str("]\n");
+        }
+        if let Some(mpe) = &self.mpe {
+            out.push_str("\n[mpe]\n");
+            for source in [ModSource::Pressure, ModSource::Timbre, ModSource::Pitch] {
+                let targets: Vec<String> = mpe.iter().filter(|(s, _, _)| *s == source).map(|(_, name, amount)| format!("{} = {}", quote(name), number(*amount as f64))).collect();
+                if !targets.is_empty() {
+                    out.push_str(&format!("{} = {{ {} }}\n", source.key(), targets.join(", ")));
+                }
+            }
         }
         if let Some(kit) = &self.kit {
             write_kit(kit, &mut out);
@@ -220,8 +249,51 @@ impl Preset {
         if device.cycle.is_some() {
             device.cycle = self.cycle.clone().or_else(|| Device::create(&device.name, device.id).and_then(|d| d.cycle));
         }
+        if let Some(mpe) = &self.mpe {
+            apply_mpe(device, mpe);
+        }
         self.params.iter().map(|(k, _)| k).filter(|k| !device.params.iter().any(|p| p.name == **k)).cloned().collect()
     }
+}
+
+/// What the notes' expressions move of `device`'s own parameters becomes `mpe`'s (by their names):
+/// each expression's first modulator takes its mappings (one is added where there is none), keeping
+/// whatever it maps on other devices; one left mapping nothing goes.
+fn apply_mpe(device: &mut Device, mpe: &[(ModSource, String, f32)]) {
+    let id = device.id;
+    let own = |t: &Modulation| matches!(t.target, ParamTarget::Device { device: d, .. } if d == id);
+    for m in device.modulators.iter_mut().filter(|m| m.source.per_note()) {
+        m.targets.retain(|t| !own(t));
+    }
+    for source in [ModSource::Pressure, ModSource::Timbre, ModSource::Pitch] {
+        let targets: Vec<Modulation> = mpe
+            .iter()
+            .filter(|(s, _, _)| *s == source)
+            .filter_map(|(_, name, amount)| Some(Modulation { target: ParamTarget::Device { device: id, param: device.params.iter().position(|p| p.name == *name)? }, amount: amount.clamp(-1.0, 1.0) }))
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        match device.modulators.iter_mut().find(|m| m.source == source) {
+            Some(m) => m.targets.extend(targets),
+            None => device.modulators.push(Modulator::expression(source, targets)),
+        }
+    }
+    device.modulators.retain(|m| !m.source.per_note() || !m.targets.is_empty());
+}
+
+/// An `[mpe]` table: for each expression, the parameters it moves by name, and how far.
+fn read_mpe(table: &toml::Table) -> Result<Vec<(ModSource, String, f32)>, String> {
+    let mut out = Vec::new();
+    for (key, targets) in table {
+        let source = ModSource::from_key(key).filter(|s| s.per_note()).ok_or_else(|| format!("unknown expression {key}: expected pressure, timbre or pitch"))?;
+        let targets = targets.as_table().ok_or_else(|| format!("{key} maps parameter names to amounts"))?;
+        for (name, amount) in targets {
+            let amount = amount.as_float().or_else(|| amount.as_integer().map(|i| i as f64)).ok_or_else(|| format!("{key}.{name} needs an amount"))?;
+            out.push((source, name.clone(), amount as f32));
+        }
+    }
+    Ok(out)
 }
 
 fn media(path: PathBuf) -> MediaRef {
@@ -728,6 +800,46 @@ mod tests {
         let names: Vec<String> = built_in("Drum Synth").into_iter().map(|p| p.name).collect();
         for name in ["Snare", "Hi-Hat", "Tom", "Cymbal", "Clap"] {
             assert!(names.iter().any(|n| n == name), "{name} missing from {names:?}");
+        }
+    }
+
+    #[test]
+    fn a_preset_keeps_what_each_notes_expressions_move() {
+        use crate::model::{ModSource, Modulation, ParamTarget, Uid, strings as st};
+        let mut device = Device::create("String Synth", Uid(1)).unwrap();
+        let other = ParamTarget::Device { device: Uid(9), param: 0 };
+        device.modulators[0].set_amount(other, 0.5);
+        device.modulators[1].set_amount(ParamTarget::Device { device: Uid(1), param: st::HARDNESS }, -0.4);
+        let preset = Preset::parse(&Preset::capture(&device, "Mine").to_toml()).unwrap();
+        // Its own mappings, by name, through the file; another device's isn't the preset's.
+        let mut fresh = Device::create("String Synth", Uid(1)).unwrap();
+        fresh.modulators.clear();
+        preset.apply(&mut fresh);
+        let mapped = |d: &Device, source: ModSource| {
+            let mut all: Vec<(ParamTarget, f32)> = d.modulators.iter().filter(|m| m.source == source).flat_map(|m| m.targets.iter().map(|t| (t.target, (t.amount * 100.0).round()))).collect();
+            all.sort_by_key(|(t, _)| format!("{t:?}"));
+            all
+        };
+        let own = |param| ParamTarget::Device { device: Uid(1), param };
+        assert_eq!(mapped(&fresh, ModSource::Pressure), [(own(st::DAMPING), -30.0)]);
+        assert_eq!(mapped(&fresh, ModSource::Timbre), [(own(st::POSITION), 30.0), (own(st::HARDNESS), -40.0)]);
+        // Loaded over a device whose pressure also moves another device, that stays.
+        preset.apply(&mut device);
+        assert!(device.modulators.iter().any(|m| m.source == ModSource::Pressure && m.targets.contains(&Modulation { target: other, amount: 0.5 })));
+        // One that says nothing of them leaves them be.
+        let plain = Preset::parse("name = \"Plain\"\ndevice = \"String Synth\"\n[params]\n").unwrap();
+        let before = device.modulators.clone();
+        plain.apply(&mut device);
+        assert_eq!(device.modulators, before);
+    }
+
+    #[test]
+    fn the_built_in_presets_map_parameters_their_devices_have() {
+        for preset in all_built_in() {
+            let Some(device) = Device::create(&preset.device, crate::model::Uid(1)) else { continue };
+            for (_, name, _) in preset.mpe.iter().flatten() {
+                assert!(device.params.iter().any(|p| p.name == *name), "{}: {name}", preset.name);
+            }
         }
     }
 

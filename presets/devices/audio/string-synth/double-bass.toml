@@ -15,3 +15,7 @@ Body = "Cello"
 Tune = -24.0
 Velocity = 60.0
 Volume = 2.0
+
+[mpe]
+pressure = { Pressure = 0.3 }
+timbre = { Position = 0.25 }

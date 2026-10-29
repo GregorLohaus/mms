@@ -1211,10 +1211,18 @@ impl Device {
             sidechain: None,
             inputs: Vec::new(),
             extras: Vec::new(),
-            // Each note's pressure and timbre brighten it, as an MPE controller is played.
-            modulators: match name {
-                "Polysynth" => [super::ModSource::Pressure, super::ModSource::Timbre].map(|source| super::Modulator::expression(source, vec![super::Modulation { target: ParamTarget::Device { device: id, param: poly::CUTOFF }, amount: 0.2 }])).into(),
-                _ => Vec::new(),
+            // What each note's pressure and timbre do, as an MPE controller is played.
+            modulators: {
+                let expression = |source, targets: &[(usize, f32)]| super::Modulator::expression(source, targets.iter().map(|&(param, amount)| super::Modulation { target: ParamTarget::Device { device: id, param }, amount }).collect());
+                use super::ModSource::{Pressure, Timbre};
+                match name {
+                    "Polysynth" => vec![expression(Pressure, &[(poly::CUTOFF, 0.2)]), expression(Timbre, &[(poly::CUTOFF, 0.2)])],
+                    // A plucked string: pressing brightens it, sliding moves where it is plucked.
+                    "String Synth" => vec![expression(Pressure, &[(strings::DAMPING, -0.3)]), expression(Timbre, &[(strings::POSITION, 0.3)])],
+                    // A clarinet: pressing blows harder with vibrato, sliding brightens it.
+                    "Wind Synth" => vec![expression(Pressure, &[(winds::BREATH, 0.25), (winds::VIBRATO, 0.3)]), expression(Timbre, &[(winds::TONE, 0.3)])],
+                    _ => Vec::new(),
+                }
             },
             cycle: (name == "Time").then(|| Cycle::straight(4.0)),
             pattern: (name == "Acid Synth").then(super::Pattern::starter),

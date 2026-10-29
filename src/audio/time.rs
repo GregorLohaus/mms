@@ -43,20 +43,22 @@ impl Time {
         Self { buffer: [vec![0.0; len], vec![0.0; len]], written: 0, heard: 0, expected: None, length: straight.length, points, read: None, fade: None, last: None }
     }
 
-    /// The sample written at `at` (counting from the start, fractions between), or silence when it
-    /// was not heard since the song jumped or is not written yet.
-    fn sample(&self, at: f64) -> [f64; 2] {
-        let newest = self.written as f64 - 1.0;
-        let oldest = (self.written - self.heard) as f64;
-        if !(oldest..=newest).contains(&at) {
+    /// What was written at `at` (counting from the start), between samples as clips are read, read
+    /// moving `speed` samples a sample (faster than they came, lowpassed so nothing folds back); or
+    /// silence when it was not heard since the song jumped or is not written yet. Past the newest it
+    /// holds at the newest.
+    fn sample(&self, at: f64, speed: f64) -> [f64; 2] {
+        let (first, last) = (self.written - self.heard, self.written - 1);
+        if !(first as f64..=last as f64).contains(&at) {
             return [0.0, 0.0];
         }
         let len = self.buffer[0].len() as u64;
-        let (i, frac) = (at.floor() as u64, at - at.floor());
-        let next = (i + 1).min(newest as u64);
-        std::array::from_fn(|c| {
-            let (a, b) = (self.buffer[c][(i % len) as usize] as f64, self.buffer[c][(next % len) as usize] as f64);
-            a + (b - a) * frac
+        super::stretch::sinc(at, speed, |k| {
+            if k < first as i64 {
+                return [0.0; 2];
+            }
+            let j = ((k as u64).min(last) % len) as usize;
+            [self.buffer[0][j] as f64, self.buffer[1][j] as f64]
         })
     }
 }
@@ -97,16 +99,24 @@ impl Effect for Time {
             let beat = ctx.beat + i as f64 * ctx.beats_per_sample;
             let delay = time::delay_at(self.length, &self.points, beat) / ctx.beats_per_sample;
             let at = self.written as f64 - 1.0 - delay;
-            if let Some((last, speed)) = self.read
-                && (at - (last + speed)).abs() > JUMP
-            {
-                self.fade = Some((last + speed, speed, smooth, smooth));
-            }
-            self.read = Some((at, self.read.map_or(1.0, |(last, _)| at - last)));
-            let mut wet = self.sample(at);
+            // A jump fades over from where the read was heading, once (a shape's steep line jumps every
+            // sample down it); the read's speed is taken to go on as it was, so where it lands isn't a
+            // jump again.
+            let speed = match self.read {
+                Some((last, speed)) if (at - (last + speed)).abs() > JUMP => {
+                    if self.fade.is_none() {
+                        self.fade = Some((last + speed, speed, smooth, smooth));
+                    }
+                    speed
+                }
+                Some((last, _)) => at - last,
+                None => 1.0,
+            };
+            self.read = Some((at, speed));
+            let mut wet = self.sample(at, speed.abs());
             if let Some((old, speed, left, all)) = self.fade {
                 let k = left as f64 / all as f64;
-                let was = self.sample(old.min(self.written as f64 - 1.0));
+                let was = self.sample(old.min(self.written as f64 - 1.0), speed.abs());
                 for c in 0..2 {
                     wet[c] = wet[c] * (1.0 - k) + was[c] * k;
                 }
@@ -137,17 +147,22 @@ mod tests {
 
     /// `playing`: false runs it on the clock live playing keeps while the song is stopped.
     fn run_on(cycle: &Cycle, beats: f64, playing: bool) -> Vec<f32> {
+        run_input(cycle, beats, playing, 0.0, |n| n as f32)
+    }
+
+    /// The same with jumps faded over `smooth` ms and `input` giving sample `n` of what goes in.
+    fn run_input(cycle: &Cycle, beats: f64, playing: bool, smooth: f32, input: impl Fn(u64) -> f32) -> Vec<f32> {
         let mut time = Time::new(48000.0);
         time.follow(cycle);
-        let params = [0.0, 100.0];
+        let params = [smooth, 100.0];
         let (mut out, mut n) = (Vec::new(), 0u64);
         let mut beat = 0.0;
         while beat < beats {
             let c = Context { playing, ..ctx(beat, n) };
             let mut block = Block::default();
             for i in 0..c.len {
-                block.l[i] = (n + i as u64) as f32;
-                block.r[i] = (n + i as u64) as f32;
+                block.l[i] = input(n + i as u64);
+                block.r[i] = block.l[i];
             }
             time.process(&c, &params, &mut block);
             out.extend_from_slice(&block.l[..c.len]);
@@ -190,6 +205,29 @@ mod tests {
         assert!(odd.is_empty(), "held at the cycle's start: {} then {odd:?}", freeze[50_000]);
         let half = run(&Cycle { length: 4.0, points: time::preset("Half Speed", 4.0) }, 4.0);
         assert!((half[80_000] - 40_000.0).abs() < 2.0, "{}", half[80_000]);
+    }
+
+    #[test]
+    fn half_speed_keeps_the_top_end_and_adds_nothing() {
+        // A 10 kHz tone at half speed is a 5 kHz one at its level. Read by straight lines between
+        // samples, every other one fell halfway and came out 2 dB down, which made copies around it.
+        let tone = |n: u64| (0.5 * (std::f64::consts::TAU * 10000.0 * n as f64 / 48000.0).sin()) as f32;
+        let half = run_input(&Cycle { length: 4.0, points: time::preset("Half Speed", 4.0) }, 4.0, true, 0.0, tone);
+        let part = &half[50_000..58_192];
+        let level = (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt() * std::f32::consts::SQRT_2;
+        assert!((level - 0.5).abs() < 0.005, "at its level: {level}");
+        let other = super::super::measure::folded(part, 5000.0, 48000.0);
+        assert!(other < 1e-4, "{:.1} dB isn't the tone", super::super::measure::db(other));
+    }
+
+    #[test]
+    fn a_jump_fades_over_from_where_the_read_was_heading() {
+        let out = run_input(&Cycle { length: 4.0, points: time::preset("Stutter", 4.0) }, 8.0, true, 6.0, |n| n as f32);
+        // On a ramp, a fade over 6 ms (288 samples) between places at most 72000 apart moves at most
+        // 250 a sample. A jump faded again from where it landed read on at its jump's speed: from
+        // nowhere it had been.
+        let most = out.windows(2).skip(1000).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(most < 300.0, "a step of {most}");
     }
 
     #[test]

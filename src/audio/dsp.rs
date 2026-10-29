@@ -1287,15 +1287,16 @@ impl Delay {
         let ping_pong = param(params, d::MODE, 0.0).round() as usize == d::PING_PONG;
         let width = (param(params, d::WIDTH, 100.0) / 100.0).clamp(0.0, 1.0);
         for i in 0..ctx.len {
+            let before = self.time;
             self.time += (target - self.time) * 0.001;
+            // Between the line's samples as clips are read, so an echo keeps its top end whatever the
+            // time; moving through the line faster as the time shrinks, lowpassed so nothing folds back.
             let read = self.write as f64 - self.time + len as f64;
-            let index = read as usize;
-            let frac = read.fract();
-            let tap = |line: &[f64]| {
-                let (a, b) = (line[index % len], line[(index + 1) % len]);
-                a + (b - a) * frac
-            };
-            let (wet_l, wet_r) = (tap(&self.buffer[0]), tap(&self.buffer[1]));
+            let speed = (1.0 - (self.time - before)).abs();
+            let [wet_l, wet_r] = super::stretch::sinc(read, speed, |k| {
+                let j = k.rem_euclid(len as i64) as usize;
+                [self.buffer[0][j], self.buffer[1][j]]
+            });
             let (dry_l, dry_r) = (buf.l[i] as f64, buf.r[i] as f64);
             if ping_pong {
                 // The input goes in on the left; each side's echo comes back on the other.
@@ -1655,6 +1656,32 @@ mod delay_tests {
             r.extend_from_slice(&buf.r);
         }
         (l, r)
+    }
+
+    #[test]
+    fn an_echo_between_samples_keeps_its_top_end() {
+        // About 12000.5 samples: read by straight lines halfway between two, an echo of 15 kHz came
+        // back 5.1 dB down, and lost as much again on every repeat.
+        let params = values(&[(d::SYNC, 0.0), (d::TIME, 250.0104), (d::FEEDBACK, 0.0), (d::MIX, 100.0)]);
+        let between = params[d::TIME] as f64 / 1000.0 * 48000.0;
+        assert!((between.fract() - 0.5).abs() < 0.05, "{between} samples");
+        let mut delay = Delay::new(48000.0);
+        let mut out = Vec::new();
+        for frame in 0..(1.0 * 48000.0 / SLICE as f32) as u64 {
+            let mut buf = Block::default();
+            for i in 0..SLICE {
+                let n = frame as usize * SLICE + i;
+                buf.l[i] = (0.5 * (std::f64::consts::TAU * 15000.0 * n as f64 / 48000.0).sin()) as f32;
+                buf.r[i] = buf.l[i];
+            }
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            delay.process(&ctx, &params, &mut buf);
+            out.extend_from_slice(&buf.l);
+        }
+        let echo = &out[24000..];
+        let level = (echo.iter().map(|v| v * v).sum::<f32>() / echo.len() as f32).sqrt() * std::f32::consts::SQRT_2;
+        let db = 20.0 * (level / 0.5).log10();
+        assert!(db.abs() < 0.1, "the echo at {db:.2} dB");
     }
 
     /// The sample of the loudest echo between `from` and `to` seconds, and its level.

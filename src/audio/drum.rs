@@ -5,7 +5,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, param, white};
+use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param, white};
 use super::kick::{amp_at, sweep_at};
 use super::synth::{Level, band_limited_square, square_level};
 use crate::audio_data::AudioBuffer;
@@ -46,15 +46,12 @@ struct Settings {
     metal_pitch: f64,
     metal_tone: f64,
     metal_decay: f64,
-    click_level: f64,
     click_tone: f64,
-    drive: f64,
     width: f64,
     choke: bool,
     gate: bool,
     release: f64,
     velocity: f64,
-    output: f64,
 }
 
 impl Settings {
@@ -84,15 +81,12 @@ impl Settings {
             metal_pitch: p(drum::METAL_PITCH, 320.0),
             metal_tone: p(drum::METAL_TONE, 7500.0),
             metal_decay: ms(drum::METAL_DECAY, 300.0) * length,
-            click_level: p(drum::CLICK_LEVEL, 35.0) / 100.0,
             click_tone: p(drum::CLICK_TONE, 6000.0),
-            drive: p(drum::DRIVE, 20.0) / 100.0,
             width: p(drum::WIDTH, 30.0) / 100.0,
             choke: p(drum::CHOKE, 0.0) >= 0.5,
             gate: p(drum::GATE, 0.0) >= 0.5,
             release: ms(drum::RELEASE, 40.0),
             velocity: p(drum::VELOCITY, 70.0) / 100.0,
-            output: 10f64.powf(p(drum::OUTPUT, 0.0) / 20.0),
         }
     }
 
@@ -194,11 +188,12 @@ struct Voice {
 pub struct DrumSynth {
     voices: [Voice; VOICES],
     counter: u64,
+    glides: Glides,
 }
 
 impl DrumSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES], counter: 0 }
+        Self { voices: [Voice::default(); VOICES], counter: 0, glides: Glides::new() }
     }
 }
 
@@ -272,8 +267,12 @@ impl Instrument for DrumSynth {
         let rate = ctx.sample_rate as f64;
         let dt = 1.0 / rate;
         let length = s.length();
-        let drive = 1.0 + s.drive * s.drive * 6.0;
-        let level = s.output * 0.8 / drive.tanh();
+        // The levels and drive glide from where they were; a part sounds while its level is up at
+        // either end of the block.
+        let knobs = self.glides.begin(params, ctx.len);
+        let level_at = |index: usize, i: usize, fallback: f64| knobs.at(index, i, fallback) / 100.0;
+        let sounds = |index: usize, fallback: f64| level_at(index, 0, fallback) > 0.0 || param(params, index, fallback) > 0.0;
+        let (tone_on, noise_on, metal_on, click_on) = (sounds(drum::TONE_LEVEL, 65.0), sounds(drum::NOISE_LEVEL, 70.0), sounds(drum::METAL_LEVEL, 0.0), sounds(drum::CLICK_LEVEL, 35.0));
         for k in 0..VOICES {
             if !self.voices[k].active {
                 continue;
@@ -301,18 +300,18 @@ impl Instrument for DrumSynth {
                 let t = v.t;
                 let mut x = 0.0;
                 let mut sides = [0.0f64; 2];
-                if s.tone_level > 0.0 {
+                if tone_on {
                     let freq = s.pitch * v.scale * 2f64.powf(s.sweep * sweep_at(t, s.sweep_time, 0.4) / 12.0);
                     v.tone[0] = (v.tone[0] + freq * dt).fract();
                     v.tone[1] = (v.tone[1] + freq * s.overtone * dt).fract();
                     let env = s.tone_env(t);
                     // The overtone dies away before the body.
                     let body = wave(v.tone[0], s.triangle) + s.overtone_level * wave(v.tone[1], s.triangle) * env;
-                    x += body / (1.0 + s.overtone_level) * env * s.tone_level;
+                    x += body / (1.0 + s.overtone_level) * env * level_at(drum::TONE_LEVEL, i, 65.0);
                 }
-                if s.noise_level > 0.0 {
+                if noise_on {
                     let (shared, apart) = (white(&mut v.noise[0]), white(&mut v.noise[1]) * s.width);
-                    let env = s.noise_env(t) * s.noise_level * spread;
+                    let env = s.noise_env(t) * level_at(drum::NOISE_LEVEL, i, 70.0) * spread;
                     for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
                         let filtered = v.noise_filter[side].run(shared + sign * apart, noise_g, s.noise_k)[s.noise_filter.min(2)];
                         // A band-pass passes less of the noise the narrower it is.
@@ -320,8 +319,8 @@ impl Instrument for DrumSynth {
                         sides[side] += filtered * env;
                     }
                 }
-                if s.metal_level > 0.0 {
-                    let env = s.metal_env(t) * s.metal_level;
+                if metal_on {
+                    let env = s.metal_env(t) * level_at(drum::METAL_LEVEL, i, 0.0);
                     for side in 0..2 {
                         let mut sum = 0.0;
                         for (phase, (step, level)) in v.metal[side].iter_mut().zip(squares[side]) {
@@ -335,10 +334,10 @@ impl Instrument for DrumSynth {
                         sides[side] += band * 2.2 * env;
                     }
                 }
-                if s.click_level > 0.0 {
+                if click_on {
                     let n = t * s.click_tone * v.scale.sqrt();
                     if n < 1.0 {
-                        x += (1.0 - n) * (PI * n * 2.0).cos() * s.click_level;
+                        x += (1.0 - n) * (PI * n * 2.0).cos() * level_at(drum::CLICK_LEVEL, i, 35.0);
                     }
                 }
                 if v.closing {
@@ -347,7 +346,8 @@ impl Instrument for DrumSynth {
                 if v.fading {
                     v.fade -= dt / FADE;
                 }
-                let level = level * v.gate.max(0.0) * v.fade.max(0.0);
+                let drive = 1.0 + level_at(drum::DRIVE, i, 20.0).powi(2) * 6.0;
+                let level = db_to_gain(knobs.at(drum::OUTPUT, i, 0.0)) * 0.8 / drive.tanh() * v.gate.max(0.0) * v.fade.max(0.0);
                 out.l[i] += (((x + sides[0]) * v.gain * drive).tanh() * level) as f32;
                 out.r[i] += (((x + sides[1]) * v.gain * drive).tanh() * level) as f32;
                 v.t += dt;

@@ -6,7 +6,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param, snap_to_scale};
+use super::dsp::{Block, Context, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param, snap_to_scale};
 use super::oversample::{self, Decimator};
 use crate::audio_data::AudioBuffer;
 use crate::model::pattern::{Pattern, Play};
@@ -29,15 +29,7 @@ struct Held {
 #[derive(Clone, Copy)]
 struct Settings {
     square: bool,
-    tune: f64,
-    cutoff: f64,
-    resonance: f64,
-    env_mod: f64,
-    decay: f64,
-    accent: f64,
     slide: f64,
-    drive: f64,
-    volume: f64,
     sequencer: usize,
     step: f64,
     gate: f64,
@@ -49,15 +41,7 @@ impl Settings {
         let p = |i: usize, fallback: f64| param(params, i, fallback);
         Self {
             square: p(acid::WAVE, 0.0) >= 0.5,
-            tune: p(acid::TUNE, 0.0),
-            cutoff: p(acid::CUTOFF, 420.0),
-            resonance: p(acid::RESONANCE, 70.0) / 100.0,
-            env_mod: p(acid::ENV_MOD, 55.0) / 100.0,
-            decay: p(acid::DECAY, 500.0).max(10.0) / 1000.0,
-            accent: p(acid::ACCENT, 60.0) / 100.0,
             slide: p(acid::SLIDE, 60.0).max(1.0) / 1000.0,
-            drive: p(acid::DRIVE, 15.0) / 100.0,
-            volume: db_to_gain(p(acid::VOLUME, -3.0)),
             sequencer: p(acid::SEQUENCER, acid::SONG as f64).round() as usize,
             step: note_value(p(acid::RATE, 4.0) as f32, p(acid::FEEL, 0.0) as f32).max(1e-3),
             gate: (p(acid::GATE, 55.0) / 100.0).clamp(0.05, 1.0),
@@ -91,6 +75,7 @@ pub struct AcidSynth {
     down: Decimator,
     /// The last sample in and out of the output's DC blocker.
     dc: [f64; 2],
+    glides: Glides,
     /// The project's scale where it plays, as the notes in it.
     scale: u16,
 }
@@ -116,6 +101,7 @@ impl AcidSynth {
             ladder: [0.0; 4],
             down: Decimator::default(),
             dc: [0.0; 2],
+            glides: Glides::new(),
             scale: 0,
         }
     }
@@ -276,9 +262,8 @@ impl Instrument for AcidSynth {
         let release = 1.0 - (-dt / RELEASE).exp();
         let glide = 1.0 - (-dt / s.slide).exp();
         let charge = 1.0 - (-dt / 0.06).exp();
-        let k = s.resonance * 3.9;
-        let drive = 1.0 + s.drive * 5.0;
-        let level = s.volume * 0.7 / drive.tanh();
+        // The knobs a line is played with, gliding from where they were to where they are.
+        let knobs = self.glides.begin(params, ctx.len);
         // The oscillator, the ladder (whose soft limit, with the resonance up, shapes hard) and the
         // drive run as many times faster than the output as the settings let them, and are filtered
         // back down, so what they make above the output's Nyquist frequency doesn't fold back.
@@ -308,15 +293,18 @@ impl Instrument for AcidSynth {
             if self.gliding {
                 self.pitch += (self.target - self.pitch) * glide;
             }
-            let freq = midi_hz(self.pitch + s.tune);
+            let k = knobs.at(acid::RESONANCE, i, 70.0) / 100.0 * 3.9;
+            let drive = 1.0 + knobs.at(acid::DRIVE, i, 15.0) / 100.0 * 5.0;
+            let level = db_to_gain(knobs.at(acid::VOLUME, i, -3.0)) * 0.7 / drive.tanh();
+            let freq = midi_hz(self.pitch + knobs.at(acid::TUNE, i, 0.0));
             let step = (freq * fast_dt).min(0.5);
             self.amp += ((if self.gate { 1.0 } else { 0.0 }) - self.amp) * if self.gate { attack } else { release };
-            let decay = if self.accented { ACCENT_DECAY } else { s.decay };
+            let decay = if self.accented { ACCENT_DECAY } else { knobs.at(acid::DECAY, i, 500.0).max(10.0) / 1000.0 };
             self.env *= (-dt / decay).exp();
-            let accent = if self.accented { s.accent } else { 0.0 };
+            let accent = if self.accented { knobs.at(acid::ACCENT, i, 60.0) / 100.0 } else { 0.0 };
             self.charge += (self.env * accent - self.charge) * charge;
-            let octaves = self.env * s.env_mod * (3.5 + accent * 1.5) + self.charge * 2.5;
-            let hz = (s.cutoff * 2f64.powf(octaves)).min(rate * 0.42);
+            let octaves = self.env * knobs.at(acid::ENV_MOD, i, 55.0) / 100.0 * (3.5 + accent * 1.5) + self.charge * 2.5;
+            let hz = (knobs.at(acid::CUTOFF, i, 420.0) * 2f64.powf(octaves)).min(rate * 0.42);
             let g = 1.0 - (-TAU * hz * fast_dt).exp();
             let loud = 1.0 + accent * 0.9;
             for y in &mut fast[i * f..(i + 1) * f] {

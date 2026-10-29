@@ -3,7 +3,7 @@
 //! turns its phase as those crossovers turn the bands above, so the bands add up to the input with
 //! its level at every frequency as it was.
 
-use super::dsp::{Biquad, Block, Context, Effect, param};
+use super::dsp::{Biquad, Block, Context, Effect, Glides, param};
 use crate::model::split::{self, MOST};
 
 pub struct BandSplit {
@@ -16,6 +16,7 @@ pub struct BandSplit {
     /// Band `k`'s allpass at crossover `m`, for each crossover above it.
     allpass: [[Biquad; MOST - 1]; MOST],
     scratch: [Block; MOST],
+    glides: Glides,
 }
 
 impl BandSplit {
@@ -27,15 +28,17 @@ impl BandSplit {
             high: [[Biquad::default(); 2]; MOST - 1],
             allpass: [[Biquad::default(); MOST - 1]; MOST],
             scratch: std::array::from_fn(|_| Block::default()),
+            glides: Glides::new(),
         }
     }
 
-    /// The crossovers `params` give for `bands`, each at least a fifth above the one below.
-    fn crossovers(params: &[f32], bands: usize) -> [f64; MOST - 1] {
+    /// The crossovers for `bands`, each at least a fifth above the one below, `at` giving each
+    /// crossover's parameter (from its default).
+    fn crossovers(at: impl Fn(usize, f64) -> f64, bands: usize) -> [f64; MOST - 1] {
         let mut freqs = [f64::INFINITY; MOST - 1];
         let mut below = 0.0f64;
         for (k, f) in freqs.iter_mut().enumerate().take(bands - 1) {
-            *f = param(params, split::crossover(k), split::DEFAULTS[k] as f64).max(below * 1.5);
+            *f = at(split::crossover(k), split::DEFAULTS[k] as f64).max(below * 1.5);
             below = *f;
         }
         freqs
@@ -63,12 +66,17 @@ impl BandSplit {
     /// Each band of `input` into `outs`, as many as there are bands (the rest silent).
     fn bands(&mut self, ctx: &Context, params: &[f32], input: &Block, outs: &mut [Block]) {
         let bands = ((param(params, split::BANDS, 1.0).round() as usize) + 2).clamp(2, MOST).min(outs.len().max(1));
-        self.update(Self::crossovers(params, bands));
+        let glide = self.glides.begin(params, ctx.len);
         for out in outs.iter_mut() {
             out.clear();
         }
         let crossovers = bands - 1;
         for i in 0..ctx.len {
+            // The crossovers move as they glide, a stretch of 16 samples at a time.
+            if i % 16 == 0 {
+                let end = (i + 16).min(ctx.len) - 1;
+                self.update(Self::crossovers(|index, fallback| glide.at(index, end, fallback), bands));
+            }
             for (ch, x) in [input.l[i] as f64, input.r[i] as f64].into_iter().enumerate() {
                 let mut rest = x;
                 for k in 0..bands {

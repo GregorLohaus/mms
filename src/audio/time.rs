@@ -5,7 +5,7 @@
 //! Stopped, it keeps to the clock live playing keeps then, so what is played live still goes
 //! through it.
 
-use super::dsp::{Block, Context, Effect, param};
+use super::dsp::{Block, Context, Effect, Glides, param};
 use crate::model::{AutomationPoint, Cycle, time};
 
 /// Seconds of input kept: two cycles of four bars at 96 BPM.
@@ -31,6 +31,7 @@ pub struct Time {
     read: Option<(f64, f64)>,
     /// A jump fading out: where the old place has got to, how fast it moves, samples left and all.
     fade: Option<(f64, f64, u32, u32)>,
+    glides: Glides,
     last: Option<super::Probe>,
 }
 
@@ -40,7 +41,7 @@ impl Time {
         let straight = Cycle::straight(4.0);
         let mut points = Vec::with_capacity(POINTS);
         points.extend_from_slice(&straight.points);
-        Self { buffer: [vec![0.0; len], vec![0.0; len]], written: 0, heard: 0, expected: None, length: straight.length, points, read: None, fade: None, last: None }
+        Self { buffer: [vec![0.0; len], vec![0.0; len]], written: 0, heard: 0, expected: None, length: straight.length, points, read: None, fade: None, glides: Glides::new(), last: None }
     }
 
     /// What was written at `at` (counting from the start), between samples as clips are read, read
@@ -88,7 +89,7 @@ impl Effect for Time {
             self.fade = None;
         }
         let smooth = ((param(params, time::SMOOTH, 6.0) / 1000.0 * ctx.sample_rate as f64) as u32).max(1);
-        let mix = (param(params, time::MIX, 100.0) / 100.0).clamp(0.0, 1.0);
+        let glide = self.glides.begin(params, ctx.len);
         for i in 0..ctx.len {
             let w = (self.written % len) as usize;
             self.buffer[0][w] = buf.l[i];
@@ -122,6 +123,7 @@ impl Effect for Time {
                 }
                 self.fade = (left > 1).then_some((old + speed, speed, left - 1, all));
             }
+            let mix = (glide.at(time::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
             buf.l[i] = (dry[0] * (1.0 - mix) + wet[0] * mix) as f32;
             buf.r[i] = (dry[1] * (1.0 - mix) + wet[1] * mix) as f32;
         }

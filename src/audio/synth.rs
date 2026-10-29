@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, ExpressionKind, Instrument, NoteOn, SLICE, midi_hz, param};
+use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, SLICE, midi_hz, param};
 use super::oversample::{self, Decimator, hermite};
 use crate::audio_data::AudioBuffer;
 use crate::model::poly;
@@ -665,11 +665,12 @@ pub struct Polysynth {
     /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
     channels: [[f64; 4]; 16],
     chorus: Chorus,
+    glides: Glides,
 }
 
 impl Polysynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new() }
+        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new(), glides: Glides::new() }
     }
 }
 
@@ -692,12 +693,13 @@ impl Chorus {
 
     /// Its sweep is where the renderer's frames have it at the rate, so every copy sweeps alike
     /// (a change of rate jumps it).
-    fn run(&mut self, block: &mut [[f64; SLICE]; 2], len: usize, amount: f64, rate: f64, sr: f64, frame: u64) {
+    fn run(&mut self, block: &mut [[f64; SLICE]; 2], len: usize, amount: impl Fn(usize) -> f64, rate: f64, sr: f64, frame: u64) {
         let lows = 1.0 - (-TAU * 180.0 / sr).exp();
         // From 4 to 8 ms, the sides crossing in the middle.
         let (middle, depth) = ((0.006 * sr).min(CHORUS_LINE as f64 / 3.0), (0.002 * sr).min(CHORUS_LINE as f64 / 6.0));
-        let gain = 1.0 / (1.0 + amount * amount).sqrt();
         for i in 0..len {
+            let amount = amount(i);
+            let gain = 1.0 / (1.0 + amount * amount).sqrt();
             let lfo = ((frame + i as u64) as f64 * rate / sr).fract();
             let sweep = 1.0 - 4.0 * (lfo - 0.5).abs();
             let [left, right] = &mut *block;
@@ -834,20 +836,18 @@ impl Instrument for Polysynth {
     #[allow(clippy::needless_range_loop)]
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let sr = ctx.sample_rate as f64;
-        let volume = 10f64.powf(param(params, poly::VOLUME, 0.0) / 20.0);
-        let cutoff = param(params, poly::CUTOFF, 2400.0);
-        let resonance = (param(params, poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0);
+        // The knobs that move a voice's sound glide from where they were, a stretch of 16 samples at
+        // a time (the volume a sample at a time), rather than stepping every block.
+        let knobs = self.glides.begin(params, ctx.len);
+        // At sample `i` of the block, or where it was before it.
+        let volume = |i: Option<usize>| 10f64.powf(i.map_or(knobs.start(poly::VOLUME, 0.0), |i| knobs.at(poly::VOLUME, i, 0.0)) / 20.0);
         let filter = param(params, poly::FILTER, 0.0).round() as usize;
         // Low, band or high, and 24 dB an octave from the fourth choice on: two stages, Butterworth
         // when the resonance is down, its peak on the second.
         let (kind, steep) = (filter % 3, filter >= 3);
-        let k = 2.0 - 1.95 * resonance;
-        let (k1, k2) = (1.8478, 0.7654 - 0.7154 * resonance);
         // Drive pushes the voice into a soft saturation before the filter, made up for in part.
-        let drive = (param(params, poly::DRIVE, 0.0) / 100.0).clamp(0.0, 1.0);
-        let (drive_gain, drive_makeup) = (1.0 + 15.0 * drive * drive, 1.0 / (1.0 + 15.0 * drive * drive).sqrt());
-        let env_amount = param(params, poly::FILTER_ENV, 0.0) / 100.0;
-        let track = param(params, poly::KEY_TRACK, 50.0) / 100.0;
+        let drive_at = |i: usize| (knobs.at(poly::DRIVE, i, 0.0) / 100.0).clamp(0.0, 1.0);
+        let driven = drive_at(0) > 0.0 || drive_at(ctx.len - 1) > 0.0;
         let sensitivity = param(params, poly::VELOCITY, 70.0) / 100.0;
         let glide = (-6.9 / ms(param(params, poly::GLIDE, 0.0), sr)).exp();
         let mpe = Mpe {
@@ -865,7 +865,7 @@ impl Instrument for Polysynth {
         // settings let it, so what waveshaping, FM, sync and drive add above its Nyquist frequency is
         // filtered away coming down.
         let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && osc.mode < poly::SAMPLE && osc.warp != 0);
-        let os = if warped || drive > 0.0 { ctx.oversample } else { ctx.oversample.min(2) };
+        let os = if warped || driven { ctx.oversample } else { ctx.oversample.min(2) };
         let fast = sr * os as f64;
         let amp = (1.0 / ms(param(params, poly::ATTACK, 5.0), fast), (-6.9 / ms(param(params, poly::DECAY, 400.0), fast)).exp(), param(params, poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(param(params, poly::RELEASE, 300.0), fast)).exp());
         let fenv = (
@@ -889,10 +889,22 @@ impl Instrument for Polysynth {
         let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
         for v in self.voices.iter_mut().filter(|v| v.active) {
             v.decimator.set(os);
-            let gain = 0.3 * volume * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
+            let gain = |i: Option<usize>| 0.3 * volume(i) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
             let mut i = 0;
             while i < ctx.len {
                 let n = (ctx.len - i).min(16);
+                // Where the knobs are by the end of this stretch, the gain gliding across it.
+                let at = i + n - 1;
+                let (from_gain, to_gain) = (gain(i.checked_sub(1)), gain(Some(at)));
+                let resonance = (knobs.at(poly::RESONANCE, at, 20.0) / 100.0).clamp(0.0, 1.0);
+                let k = 2.0 - 1.95 * resonance;
+                let (k1, k2) = (1.8478, 0.7654 - 0.7154 * resonance);
+                let drive = drive_at(at);
+                let (drive_gain, drive_makeup) = (1.0 + 15.0 * drive * drive, 1.0 / (1.0 + 15.0 * drive * drive).sqrt());
+                let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| {
+                    let glided = |field: usize, fallback: f64| knobs.at(poly::osc(o, field), at, fallback) / 100.0;
+                    Osc { level: glided(poly::LEVEL, 80.0), position: glided(poly::POSITION, 0.0), warp_amount: glided(poly::WARP_AMOUNT, 0.0), pan: glided(poly::PAN, 0.0), ..oscs[o] }
+                });
                 // A note lets go within 16 samples of its end.
                 if ctx.beat + i as f64 * bps >= v.end {
                     v.releasing = true;
@@ -914,7 +926,8 @@ impl Instrument for Polysynth {
                 let push = timbre * mpe.warp;
                 // Pan places the whole voice, oscillators and their unison spread together.
                 let (pan_l, pan_r) = pan_gains(v.expression[3] + global[3]);
-                let hz = cutoff * 2f64.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
+                let (env_amount, track) = (knobs.at(poly::FILTER_ENV, at, 0.0) / 100.0, knobs.at(poly::KEY_TRACK, at, 50.0) / 100.0);
+                let hz = knobs.at(poly::CUTOFF, at, 2400.0) * 2f64.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0 + brightness);
                 let g = (PI * hz.clamp(20.0, fast * 0.45) / fast).tan();
                 let mut plans = [[(0f64, 0f64, 0f64, Level::default()); UNISON]; poly::OSC_COUNT];
                 let mut centers = [0f64; poly::OSC_COUNT];
@@ -1061,7 +1074,7 @@ impl Instrument for Polysynth {
                     } else {
                         1.0
                     };
-                    let level = a * gain * loudness * fade;
+                    let level = a * (from_gain + (to_gain - from_gain) * (j + 1) as f64 / m as f64) * loudness * fade;
                     fast_l[j] = fl * level * pan_l;
                     fast_r[j] = fr * level * pan_r;
                 }
@@ -1073,8 +1086,8 @@ impl Instrument for Polysynth {
                 v.active = false;
             }
         }
-        let amount = param(params, poly::CHORUS, 0.0) / 100.0;
-        if amount > 0.0 {
+        let amount = |i: usize| knobs.at(poly::CHORUS, i, 0.0) / 100.0;
+        if amount(0) > 0.0 || amount(ctx.len - 1) > 0.0 {
             self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr, ctx.frame);
         }
         for i in 0..ctx.len {

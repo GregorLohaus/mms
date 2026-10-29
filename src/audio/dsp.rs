@@ -345,6 +345,58 @@ pub(super) fn param(params: &[f32], index: usize, fallback: f64) -> f64 {
     params.get(index).map_or(fallback, |v| *v as f64)
 }
 
+/// Each parameter of a device as it was at the end of the last block, so the next can glide from
+/// there to where it is now rather than stepping: an automated or modulated gain or cutoff would
+/// otherwise move every 64 samples, buzzing at the block rate.
+pub(super) struct Glides {
+    /// Each one's value at the last block's end; NaN before there was one.
+    last: [f64; MOST_PARAMS],
+}
+
+/// More parameters than a built-in device has.
+const MOST_PARAMS: usize = 128;
+
+impl Glides {
+    pub(super) fn new() -> Self {
+        Self { last: [f64::NAN; MOST_PARAMS] }
+    }
+
+    /// Starts a block of `len` samples with `params`, gliding from each one's value at the last.
+    pub(super) fn begin<'a>(&mut self, params: &'a [f32], len: usize) -> Glide<'a> {
+        let mut from = [0.0; MOST_PARAMS];
+        for (i, (to, last)) in params.iter().zip(&mut self.last).enumerate() {
+            from[i] = if last.is_nan() { *to as f64 } else { *last };
+            *last = *to as f64;
+        }
+        Glide { from, to: params, len: len.max(1) as f64 }
+    }
+}
+
+/// A block's parameters, each gliding from where it was to where it is.
+pub(super) struct Glide<'a> {
+    from: [f64; MOST_PARAMS],
+    to: &'a [f32],
+    len: f64,
+}
+
+impl Glide<'_> {
+    /// Parameter `index` at sample `i` of the block (where it is asked to be by the block's last),
+    /// or `fallback` when the device has none.
+    /// Parameter `index` where it was at the last block's end, or `fallback` when the device has none.
+    pub(super) fn start(&self, index: usize, fallback: f64) -> f64 {
+        if self.to.get(index).is_none() || index >= MOST_PARAMS {
+            return fallback;
+        }
+        self.from[index]
+    }
+
+    pub(super) fn at(&self, index: usize, i: usize, fallback: f64) -> f64 {
+        let Some(to) = self.to.get(index).filter(|_| index < MOST_PARAMS).map(|v| *v as f64) else { return fallback };
+        let from = self.from[index];
+        from + (to - from) * ((i + 1) as f64 / self.len).min(1.0)
+    }
+}
+
 pub struct Transpose;
 
 impl NoteEffect for Transpose {
@@ -781,9 +833,14 @@ pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
 pub struct Eq {
     sample_rate: f64,
     filters: [Biquad; eq::BANDS],
+    /// What each filter is set to.
     bands: [Option<EqBand>; eq::BANDS],
+    glides: Glides,
     last: Option<super::Probe>,
 }
+
+/// How many samples a filter keeps its coefficients while what sets them glides: a quarter of a block.
+const STRETCH: usize = 16;
 
 /// Peak level of a block, for probes.
 pub(super) fn peak(buf: &Block, len: usize) -> f32 {
@@ -792,19 +849,7 @@ pub(super) fn peak(buf: &Block, len: usize) -> f32 {
 
 impl Eq {
     fn new(sample_rate: f64) -> Self {
-        Self { sample_rate, filters: [Biquad::default(); eq::BANDS], bands: [None; eq::BANDS], last: None }
-    }
-
-    fn update(&mut self, params: &[f32]) {
-        let bands = EqBand::read(params);
-        for (i, band) in bands.iter().enumerate() {
-            if *band != self.bands[i]
-                && let Some(band) = band
-            {
-                self.filters[i].eq_band(band, self.sample_rate);
-            }
-        }
-        self.bands = bands;
+        Self { sample_rate, filters: [Biquad::default(); eq::BANDS], bands: [None; eq::BANDS], glides: Glides::new(), last: None }
     }
 }
 
@@ -814,17 +859,35 @@ impl Effect for Eq {
     }
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        self.update(params);
         let input = peak(buf, ctx.len);
-        let out = db_to_gain(param(params, eq::OUTPUT, 0.0));
-        for i in 0..ctx.len {
-            let (mut l, mut r) = (buf.l[i] as f64, buf.r[i] as f64);
-            for (filter, _) in self.filters.iter_mut().zip(&self.bands).filter(|(_, b)| b.is_some()) {
-                l = filter.run(l, 0);
-                r = filter.run(r, 1);
+        let glide = self.glides.begin(params, ctx.len);
+        // Each band as it is at sample `i`: on and its kind as they are, the rest gliding.
+        let band_at = |b: usize, i: usize| {
+            let at = |field: usize, fallback: f64| glide.at(eq::band(b, field), i, fallback) as f32;
+            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7) })
+        };
+        for start in (0..ctx.len).step_by(STRETCH) {
+            let end = (start + STRETCH).min(ctx.len);
+            // A filter changes (keeping what it holds) where its settings do, a stretch at a time.
+            for b in 0..eq::BANDS {
+                let band = band_at(b, end - 1);
+                if band != self.bands[b]
+                    && let Some(band) = band
+                {
+                    self.filters[b].eq_band(&band, self.sample_rate);
+                }
+                self.bands[b] = band;
             }
-            buf.l[i] = (l * out) as f32;
-            buf.r[i] = (r * out) as f32;
+            for i in start..end {
+                let (mut l, mut r) = (buf.l[i] as f64, buf.r[i] as f64);
+                for (filter, _) in self.filters.iter_mut().zip(&self.bands).filter(|(_, b)| b.is_some()) {
+                    l = filter.run(l, 0);
+                    r = filter.run(r, 1);
+                }
+                let out = db_to_gain(glide.at(eq::OUTPUT, i, 0.0));
+                buf.l[i] = (l * out) as f32;
+                buf.r[i] = (r * out) as f32;
+            }
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }
@@ -912,13 +975,14 @@ impl Effect for Ducker {
 pub struct Compressor {
     env: f64,
     hold: PeakHold,
+    glides: Glides,
     last: Option<super::Probe>,
     ahead: Lookahead<[f64; 2]>,
 }
 
 impl Compressor {
     fn new(sample_rate: f64) -> Self {
-        Self { env: 0.0, hold: PeakHold::new(sample_rate), last: None, ahead: Lookahead::new(sample_rate) }
+        Self { env: 0.0, hold: PeakHold::new(sample_rate), glides: Glides::new(), last: None, ahead: Lookahead::new(sample_rate) }
     }
 }
 
@@ -983,11 +1047,9 @@ impl Effect for Compressor {
         use crate::model::compressor as c;
         let input = peak(buf, ctx.len);
         let mut least = 1f64;
-        let threshold = param(params, c::THRESHOLD, -12.0);
-        let ratio = param(params, c::RATIO, 4.0).max(1.0);
         let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
-        let makeup = param(params, c::MAKEUP, 0.0);
+        let glide = self.glides.begin(params, ctx.len);
         self.ahead.set(param(params, c::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
         let window = (HOLD * ctx.sample_rate as f64).round() as u64;
         for i in 0..ctx.len {
@@ -996,6 +1058,7 @@ impl Effect for Compressor {
             let coef = if level > self.env { attack } else { release };
             self.env = level + coef * (self.env - level);
             let env_db = 20.0 * self.env.max(1e-6).log10();
+            let (threshold, ratio, makeup) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0));
             let over = (env_db - threshold).max(0.0);
             let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
             least = least.min(reduction);
@@ -1051,12 +1114,13 @@ pub struct TransientShaper {
     /// Up quickly, up slowly, down quickly, down slowly.
     env: [f64; 4],
     hold: PeakHold,
+    glides: Glides,
     last: Option<super::Probe>,
 }
 
 impl TransientShaper {
     pub fn new(sample_rate: f64) -> Self {
-        Self { env: [0.0; 4], hold: PeakHold::new(sample_rate), last: None }
+        Self { env: [0.0; 4], hold: PeakHold::new(sample_rate), glides: Glides::new(), last: None }
     }
 
     /// How the followers move each sample at `sample_rate`: (up, down) for each.
@@ -1088,8 +1152,7 @@ impl Effect for TransientShaper {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::transient as t;
-        let (attack, sustain) = (param(params, t::ATTACK, 0.0) / 100.0, param(params, t::SUSTAIN, 0.0) / 100.0);
-        let output = db_to_gain(param(params, t::OUTPUT, 0.0));
+        let glide = self.glides.begin(params, ctx.len);
         let rates = Self::rates(ctx.sample_rate as f64);
         let window = (HOLD * ctx.sample_rate as f64).round() as u64;
         let input = peak(buf, ctx.len);
@@ -1097,6 +1160,8 @@ impl Effect for TransientShaper {
         for i in 0..ctx.len {
             let level = self.hold.next(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
             self.follow(level, &rates);
+            let (attack, sustain) = (glide.at(t::ATTACK, i, 0.0) / 100.0, glide.at(t::SUSTAIN, i, 0.0) / 100.0);
+            let output = db_to_gain(glide.at(t::OUTPUT, i, 0.0));
             let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
             least = least.min(gain);
             buf.l[i] = (buf.l[i] as f64 * gain * output) as f32;
@@ -1145,6 +1210,7 @@ pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f3
 /// (and the copy's own `oversample::DELAY`) later.
 pub struct Limiter {
     ahead: Lookahead<[f64; 2]>,
+    glides: Glides,
     detect: super::oversample::Interpolator,
     /// The gains asked for over the lookahead, least first: (sample, gain), each later and larger.
     held: std::collections::VecDeque<(u64, f64)>,
@@ -1163,6 +1229,7 @@ impl Limiter {
         let most = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
         Self {
             ahead: Lookahead::with_room(sample_rate, super::oversample::DELAY),
+            glides: Glides::new(),
             detect: Default::default(),
             held: std::collections::VecDeque::with_capacity(most + 1),
             smooth: Vec::with_capacity(most + 1),
@@ -1192,8 +1259,7 @@ impl Effect for Limiter {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::limiter as l;
-        let gain = db_to_gain(param(params, l::GAIN, 0.0));
-        let ceiling = db_to_gain(param(params, l::CEILING, -0.3));
+        let glide = self.glides.begin(params, ctx.len);
         let release = (-1.0 / (param(params, l::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let lookahead = crate::model::lookahead::samples(param(params, l::LOOKAHEAD, 1.0) as f32, ctx.sample_rate);
         let before = self.ahead.delay;
@@ -1202,13 +1268,10 @@ impl Effect for Limiter {
             self.reset(lookahead);
         }
         let window = self.smooth.len() as u64;
-        let input = peak(buf, ctx.len) * gain as f32;
         let n = ctx.len;
-        let mut gained = [[0f64; SLICE]; 2];
-        for i in 0..n {
-            gained[0][i] = buf.l[i] as f64 * gain;
-            gained[1][i] = buf.r[i] as f64 * gain;
-        }
+        let gain: [f64; SLICE] = std::array::from_fn(|i| db_to_gain(glide.at(l::GAIN, i, 0.0)));
+        let gained = [&buf.l, &buf.r].map(|side| std::array::from_fn::<f64, SLICE, _>(|i| side[i] as f64 * gain[i]));
+        let input = gained[0][..n].iter().chain(&gained[1][..n]).fold(0f64, |m, v| m.max(v.abs())) as f32;
         let f = ctx.oversample.clamp(1, super::oversample::FASTEST);
         self.detect.set(f);
         let mut between = [[0f64; SLICE * super::oversample::FASTEST]; 2];
@@ -1219,6 +1282,7 @@ impl Effect for Limiter {
             let frame = [gained[0][i], gained[1][i]];
             // The highest it reaches from a sample to the next, `oversample::DELAY` samples ago.
             let level = up_l[i * f..(i + 1) * f].iter().chain(&up_r[i * f..(i + 1) * f]).fold(0f64, |m, v| m.max(v.abs()));
+            let ceiling = db_to_gain(glide.at(l::CEILING, i, -0.3));
             let asked = if level > ceiling { ceiling / level } else { 1.0 };
             while self.held.back().is_some_and(|b| b.1 >= asked) {
                 self.held.pop_back();
@@ -1245,6 +1309,7 @@ impl Effect for Limiter {
 
 pub struct Delay {
     buffer: [Vec<f64>; 2],
+    glides: Glides,
     write: usize,
     time: f64,
     last: Option<super::Probe>,
@@ -1255,6 +1320,7 @@ impl Delay {
         let len = (sample_rate * (crate::model::delay::MAX_SECONDS as f64 + 0.1)) as usize + 4;
         Self {
             buffer: [vec![0.0; len], vec![0.0; len]],
+            glides: Glides::new(),
             write: 0,
             time: -1.0,
             last: None,
@@ -1282,11 +1348,12 @@ impl Delay {
         if self.time < 0.0 {
             self.time = target;
         }
-        let feedback = (param(params, d::FEEDBACK, 35.0) / 100.0).clamp(0.0, 0.98);
-        let mix = (param(params, d::MIX, 25.0) / 100.0).clamp(0.0, 1.0);
         let ping_pong = param(params, d::MODE, 0.0).round() as usize == d::PING_PONG;
-        let width = (param(params, d::WIDTH, 100.0) / 100.0).clamp(0.0, 1.0);
+        let glide = self.glides.begin(params, ctx.len);
         for i in 0..ctx.len {
+            let feedback = (glide.at(d::FEEDBACK, i, 35.0) / 100.0).clamp(0.0, 0.98);
+            let mix = (glide.at(d::MIX, i, 25.0) / 100.0).clamp(0.0, 1.0);
+            let width = (glide.at(d::WIDTH, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let before = self.time;
             self.time += (target - self.time) * 0.001;
             // Between the line's samples as clips are read, so an echo keeps its top end whatever the
@@ -1351,62 +1418,84 @@ impl Allpass {
 }
 
 /// A three-band compressor: Linkwitz-Riley crossovers split the signal, each band compresses on its
-/// own, and the bands are summed again. The low band also goes through an allpass at the high
-/// crossover, turning its phase as that crossover turns the bands above it, so with nothing
-/// compressed the bands add up to the input with its level at every frequency as it was. Each band's
-/// level is the highest over half a cycle of the lowest it holds, so a fast release lets go after a
-/// cycle rather than within it.
+/// own, and the bands are summed again. Each band's level is the highest over half a cycle of the
+/// lowest it holds, so a fast release lets go after a cycle rather than within it.
 pub struct Multiband {
-    sample_rate: f64,
-    crossovers: [f64; 2],
-    low: [Biquad; 2],
-    rest: [Biquad; 2],
-    mid: [Biquad; 2],
-    high: [Biquad; 2],
-    align: Biquad,
+    crossovers: Crossovers,
     env: [f64; 3],
     holds: [PeakHold; 3],
+    glides: Glides,
     last: Option<super::Probe>,
     /// Each band on each side, held back by the lookahead.
     ahead: Lookahead<[[f64; 3]; 2]>,
 }
 
+/// The Multiband's split into three bands. The low band also goes through an allpass at the high
+/// crossover, turning its phase as that crossover turns the bands above it, so with nothing
+/// compressed the bands add up to the input with its level at every frequency as it was.
+struct Crossovers {
+    sample_rate: f64,
+    at: [f64; 2],
+    low: [Biquad; 2],
+    rest: [Biquad; 2],
+    mid: [Biquad; 2],
+    high: [Biquad; 2],
+    align: Biquad,
+}
+
+impl Crossovers {
+    /// Moves the crossovers to `at`; the filters keep what they hold.
+    fn update(&mut self, at: [f64; 2]) {
+        if at == self.at {
+            return;
+        }
+        self.at = at;
+        let sr = self.sample_rate;
+        for f in &mut self.low {
+            f.lowpass(at[0], sr);
+        }
+        for f in &mut self.rest {
+            f.highpass(at[0], sr);
+        }
+        for f in &mut self.mid {
+            f.lowpass(at[1], sr);
+        }
+        for f in &mut self.high {
+            f.highpass(at[1], sr);
+        }
+        self.align.allpass(at[1], sr);
+    }
+
+    /// Side `ch`'s `x` as its low, mid and high bands.
+    fn split(&mut self, x: f64, ch: usize) -> [f64; 3] {
+        let twice = |pair: &mut [Biquad; 2], x: f64| {
+            let once = pair[0].run(x, ch);
+            pair[1].run(once, ch)
+        };
+        let low = self.align.run(twice(&mut self.low, x), ch);
+        let rest = twice(&mut self.rest, x);
+        [low, twice(&mut self.mid, rest), twice(&mut self.high, rest)]
+    }
+}
+
 impl Multiband {
     fn new(sample_rate: f64) -> Self {
         Self {
-            sample_rate,
-            crossovers: [f64::NAN; 2],
-            low: [Biquad::default(); 2],
-            rest: [Biquad::default(); 2],
-            mid: [Biquad::default(); 2],
-            high: [Biquad::default(); 2],
-            align: Biquad::default(),
+            crossovers: Crossovers {
+                sample_rate,
+                at: [f64::NAN; 2],
+                low: [Biquad::default(); 2],
+                rest: [Biquad::default(); 2],
+                mid: [Biquad::default(); 2],
+                high: [Biquad::default(); 2],
+                align: Biquad::default(),
+            },
             env: [0.0; 3],
             holds: std::array::from_fn(|_| PeakHold::new(sample_rate)),
+            glides: Glides::new(),
             last: None,
             ahead: Lookahead::new(sample_rate),
         }
-    }
-
-    fn update(&mut self, crossovers: [f64; 2]) {
-        if crossovers == self.crossovers {
-            return;
-        }
-        self.crossovers = crossovers;
-        let sr = self.sample_rate;
-        for f in &mut self.low {
-            f.lowpass(crossovers[0], sr);
-        }
-        for f in &mut self.rest {
-            f.highpass(crossovers[0], sr);
-        }
-        for f in &mut self.mid {
-            f.lowpass(crossovers[1], sr);
-        }
-        for f in &mut self.high {
-            f.highpass(crossovers[1], sr);
-        }
-        self.align.allpass(crossovers[1], sr);
     }
 }
 
@@ -1417,46 +1506,44 @@ impl Effect for Multiband {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::multiband as mb;
-        let low_cross = param(params, mb::LOW_CROSS, 200.0);
-        let crossovers = [low_cross, param(params, mb::HIGH_CROSS, 2500.0).max(low_cross * 1.5)];
-        self.update(crossovers);
-        // Half a cycle of the lowest each band holds: 20 Hz for the low band, its crossover for each above.
-        let windows = [HOLD, 0.5 / crossovers[0], 0.5 / crossovers[1]].map(|s| (s * ctx.sample_rate as f64).round() as u64);
+        let glide = self.glides.begin(params, ctx.len);
+        let crossovers_at = |i: usize| {
+            let low = glide.at(mb::LOW_CROSS, i, 200.0);
+            [low, glide.at(mb::HIGH_CROSS, i, 2500.0).max(low * 1.5)]
+        };
         let attack = (-1.0 / (param(params, mb::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
         let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
-        let bands: [(f64, f64, f64); 3] = std::array::from_fn(|b| (param(params, mb::band(b, mb::THRESHOLD), -18.0), param(params, mb::band(b, mb::RATIO), 3.0).max(1.0), db_to_gain(param(params, mb::band(b, mb::GAIN), 0.0))));
-        let output = db_to_gain(param(params, mb::OUTPUT, 0.0));
         self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
         let input = peak(buf, ctx.len);
         let mut least = [1f64; 3];
-        for i in 0..ctx.len {
-            let mut split = [[0f64; 3]; 2];
-            for (ch, x) in [buf.l[i] as f64, buf.r[i] as f64].into_iter().enumerate() {
-                let twice = |pair: &mut [Biquad; 2], x: f64| {
-                    let once = pair[0].run(x, ch);
-                    pair[1].run(once, ch)
-                };
-                let low = self.align.run(twice(&mut self.low, x), ch);
-                let rest = twice(&mut self.rest, x);
-                let mid = twice(&mut self.mid, rest);
-                let high = twice(&mut self.high, rest);
-                split[ch] = [low, mid, high];
+        for start in (0..ctx.len).step_by(STRETCH) {
+            let end = (start + STRETCH).min(ctx.len);
+            // The crossovers move a stretch at a time as they glide.
+            let crossovers = crossovers_at(end - 1);
+            self.crossovers.update(crossovers);
+            // Half a cycle of the lowest each band holds: 20 Hz for the low band, its crossover for each above.
+            let windows = [HOLD, 0.5 / crossovers[0], 0.5 / crossovers[1]].map(|s| (s * ctx.sample_rate as f64).round() as u64);
+            for i in start..end {
+                let split = [self.crossovers.split(buf.l[i] as f64, 0), self.crossovers.split(buf.r[i] as f64, 1)];
+                let (mut l, mut r) = (0f64, 0f64);
+                let late = self.ahead.pass(split);
+                for b in 0..3 {
+                    let level = self.holds[b].next(split[0][b].abs().max(split[1][b].abs()), windows[b]);
+                    let coef = if level > self.env[b] { attack } else { release };
+                    self.env[b] = level + coef * (self.env[b] - level);
+                    let threshold = glide.at(mb::band(b, mb::THRESHOLD), i, -18.0);
+                    let ratio = glide.at(mb::band(b, mb::RATIO), i, 3.0).max(1.0);
+                    let gain = db_to_gain(glide.at(mb::band(b, mb::GAIN), i, 0.0));
+                    let over = (20.0 * self.env[b].max(1e-6).log10() - threshold).max(0.0);
+                    let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
+                    least[b] = least[b].min(reduction);
+                    l += late[0][b] * reduction * gain;
+                    r += late[1][b] * reduction * gain;
+                }
+                let output = db_to_gain(glide.at(mb::OUTPUT, i, 0.0));
+                buf.l[i] = (l * output) as f32;
+                buf.r[i] = (r * output) as f32;
             }
-            let (mut l, mut r) = (0f64, 0f64);
-            let late = self.ahead.pass(split);
-            for b in 0..3 {
-                let level = self.holds[b].next(split[0][b].abs().max(split[1][b].abs()), windows[b]);
-                let coef = if level > self.env[b] { attack } else { release };
-                self.env[b] = level + coef * (self.env[b] - level);
-                let (threshold, ratio, gain) = bands[b];
-                let over = (20.0 * self.env[b].max(1e-6).log10() - threshold).max(0.0);
-                let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
-                least[b] = least[b].min(reduction);
-                l += late[0][b] * reduction * gain;
-                r += late[1][b] * reduction * gain;
-            }
-            buf.l[i] = (l * output) as f32;
-            buf.r[i] = (r * output) as f32;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.iter().copied().fold(1.0, f64::min) as f32, bands: least.map(|g| g as f32), ..Default::default() });
     }
@@ -1466,6 +1553,7 @@ pub struct Reverb {
     sample_rate: f64,
     combs: [Vec<Comb>; 2],
     allpasses: [Vec<Allpass>; 2],
+    glides: Glides,
     last: Option<super::Probe>,
 }
 
@@ -1500,6 +1588,7 @@ impl Reverb {
             sample_rate,
             combs: [cl, cr],
             allpasses: [al, ar],
+            glides: Glides::new(),
             last: None,
         }
     }
@@ -1523,8 +1612,9 @@ impl Reverb {
         let decay = param(params, 1, 2.5).max(0.05);
         // The damping's pole as tuned at 44.1 kHz (as the combs' lengths are), moved so its cutoff stays
         // where it is in Hz: the same Damp is as bright at any sample rate.
-        let damp = (param(params, 2, 40.0) / 100.0 * 0.6).powf(44100.0 / self.sample_rate);
-        let mix = (param(params, 3, 20.0) / 100.0).clamp(0.0, 1.0);
+        let glide = self.glides.begin(params, ctx.len);
+        let damp = |i: usize| (glide.at(2, i, 40.0) / 100.0 * 0.6).powf(44100.0 / self.sample_rate);
+        let mix = |i: usize| (glide.at(3, i, 20.0) / 100.0).clamp(0.0, 1.0);
         let scale = self.sample_rate / 44100.0;
         for (ch, (combs, allpasses)) in self.combs.iter_mut().zip(self.allpasses.iter_mut()).enumerate() {
             let spread = if ch == 0 { 0 } else { 23 };
@@ -1535,16 +1625,18 @@ impl Reverb {
                 settings[i] = (len, feedback);
             }
             let data = if ch == 0 { &mut buf.l } else { &mut buf.r };
-            for x in data.iter_mut().take(ctx.len) {
+            for (i, x) in data.iter_mut().take(ctx.len).enumerate() {
                 let dry = *x as f64;
                 let input = dry * 0.015;
                 let mut wet = 0.0;
+                let damp = damp(i);
                 for (comb, (len, fb)) in combs.iter_mut().zip(settings.iter()) {
                     wet += comb.run(input, *len, *fb, damp);
                 }
                 for ap in allpasses.iter_mut() {
                     wet = ap.run(wet);
                 }
+                let mix = mix(i);
                 *x = (dry * (1.0 - mix) + wet * mix * 3.0) as f32;
             }
         }
@@ -1582,6 +1674,34 @@ mod editor_dsp_tests {
             d.params[*i].value = d.params[*i].normalize(*v);
         }
         d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    #[test]
+    fn a_gain_moved_every_block_glides_rather_than_buzzing() {
+        // The EQ's output swung ±6 dB at 6 Hz, as a modulator would, its value given once a block:
+        // stepping every 64 samples, it buzzed at 750 Hz each side of a 1 kHz tone, 46 dB under it.
+        let mut eq = Eq::new(48000.0);
+        let mut params: Vec<f32> = crate::model::Device::create("EQ", crate::model::Uid(1)).unwrap().params.iter().map(|p| p.denormalize(p.value)).collect();
+        let mut out = Vec::new();
+        for block in 0..1500 {
+            params[eq::OUTPUT] = (6.0 * (std::f64::consts::TAU * 6.0 * (block * SLICE) as f64 / 48000.0).sin()) as f32;
+            let mut buf = Block::default();
+            for i in 0..SLICE {
+                let t = (block * SLICE + i) as f64 / 48000.0;
+                let v = (0.1 * (std::f64::consts::TAU * 1000.0 * t).sin()) as f32;
+                (buf.l[i], buf.r[i]) = (v, v);
+            }
+            eq.process(&ctx(SLICE), &params, &mut buf);
+            out.extend_from_slice(&buf.l);
+        }
+        // The buzz lies around 1 kHz ± 750 Hz, spread by the swing; the tone and its swing, within 60 Hz of it.
+        use rustfft::num_complex::Complex;
+        let n = 65536;
+        let mut spectrum: Vec<Complex<f64>> = out[out.len() - n..].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos()), 0.0)).collect();
+        rustfft::FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
+        let energy = |from: f64, to: f64| spectrum[(from * n as f64 / 48000.0) as usize..(to * n as f64 / 48000.0) as usize].iter().map(|c| c.norm_sqr()).sum::<f64>();
+        let buzz = 10.0 * ((energy(200.0, 300.0) + energy(1700.0, 1800.0)) / energy(940.0, 1060.0)).log10();
+        assert!(buzz < -80.0, "the block rate {buzz:.1} dB under the tone");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Instrument, NoteOn, param};
+use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param};
 use crate::audio_data::AudioBuffer;
 use crate::model::kick;
 
@@ -10,26 +10,20 @@ const FADE: f64 = 0.003;
 #[derive(Clone, Copy)]
 struct Settings {
     click: usize,
-    click_level: f64,
     click_decay: f64,
     click_tone: f64,
-    sub_level: f64,
     pitch: f64,
     key_track: bool,
     sweep: f64,
     sweep_time: f64,
     sweep_curve: f64,
-    shape: f64,
     attack: f64,
     hold: f64,
     decay: f64,
     curve: f64,
     drive_mode: usize,
-    drive: f64,
     crush: f64,
-    tone: f64,
     velocity: f64,
-    output: f64,
 }
 
 impl Settings {
@@ -37,26 +31,20 @@ impl Settings {
         let p = |i: usize, fallback: f64| param(params, i, fallback);
         Self {
             click: p(kick::CLICK_TYPE, 1.0).round() as usize,
-            click_level: p(kick::CLICK_LEVEL, 45.0) / 100.0,
             click_decay: p(kick::CLICK_DECAY, 12.0).max(0.5) / 1000.0,
             click_tone: p(kick::CLICK_TONE, 4000.0),
-            sub_level: p(kick::SUB_LEVEL, 90.0) / 100.0,
             pitch: p(kick::PITCH, 48.0),
             key_track: p(kick::KEY_TRACK, 0.0) >= 0.5,
             sweep: p(kick::SWEEP, 30.0),
             sweep_time: p(kick::SWEEP_TIME, 45.0).max(0.5) / 1000.0,
             sweep_curve: p(kick::SWEEP_CURVE, 40.0) / 100.0,
-            shape: p(kick::SHAPE, 0.0) / 100.0,
             attack: p(kick::ATTACK, 0.5) / 1000.0,
             hold: p(kick::HOLD, 40.0) / 1000.0,
             decay: p(kick::DECAY, 380.0).max(1.0) / 1000.0,
             curve: p(kick::CURVE, 30.0) / 100.0,
             drive_mode: p(kick::DRIVE_MODE, 0.0).round() as usize,
-            drive: p(kick::DRIVE, 20.0) / 100.0,
             crush: p(kick::CRUSH, 0.0) / 100.0,
-            tone: p(kick::TONE, 20000.0),
             velocity: p(kick::VELOCITY, 60.0) / 100.0,
-            output: 10f64.powf(p(kick::OUTPUT, 0.0) / 20.0),
         }
     }
 }
@@ -116,11 +104,12 @@ pub struct KickSynth {
     /// The crush's step it last held, counted from the renderer's first frame, so every copy holds
     /// the same samples.
     held_step: u64,
+    glides: Glides,
 }
 
 impl KickSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); 2], current: 0, lowpass: 0.0, held: 0.0, held_step: u64::MAX }
+        Self { voices: [Voice::default(); 2], current: 0, lowpass: 0.0, held: 0.0, held_step: u64::MAX, glides: Glides::new() }
     }
 }
 
@@ -175,7 +164,8 @@ impl Instrument for KickSynth {
         let dt = 1.0 / sr;
         let end = s.attack + s.hold + s.decay;
         let click_g = (PI * s.click_tone.clamp(20.0, sr * 0.45) / sr).tan();
-        let lp = 1.0 - (-TAU * s.tone.min(sr * 0.49) / sr).exp();
+        // The levels, drive and tone glide from where they were.
+        let knobs = self.glides.begin(params, ctx.len);
         let bits = 2f64.powf(16.0 - s.crush * 13.0);
         let step = 1.0 + s.crush * s.crush * 15.0;
         for i in 0..ctx.len {
@@ -197,8 +187,9 @@ impl Instrument for KickSynth {
                 let freq = v.base * 2f64.powf(s.sweep * sweep_at(t, s.sweep_time, s.sweep_curve) / 12.0);
                 v.phase = (v.phase + freq * dt).fract();
                 let sine = (TAU * v.phase).sin();
-                let body = if s.shape > 0.0 { (sine * (1.0 + s.shape * 8.0)).tanh() / (1.0 + s.shape * 8.0).tanh() } else { sine };
-                let sub = body * amp_at(t, s.attack, s.hold, s.decay, s.curve) * s.sub_level;
+                let shape = knobs.at(kick::SHAPE, i, 0.0) / 100.0;
+                let body = if shape > 0.0 { (sine * (1.0 + shape * 8.0)).tanh() / (1.0 + shape * 8.0).tanh() } else { sine };
+                let sub = body * amp_at(t, s.attack, s.hold, s.decay, s.curve) * knobs.at(kick::SUB_LEVEL, i, 90.0) / 100.0;
                 let env = (-t / s.click_decay).exp();
                 let click = match (sample, s.click) {
                     (Some(buffer), _) => {
@@ -232,7 +223,7 @@ impl Instrument for KickSynth {
                         (TAU * v.click_phase).sin() * env
                     }
                 };
-                let mut x = (sub + click * s.click_level) * v.gain;
+                let mut x = (sub + click * knobs.at(kick::CLICK_LEVEL, i, 45.0) / 100.0) * v.gain;
                 if v.fading {
                     x *= v.fade;
                 }
@@ -242,7 +233,7 @@ impl Instrument for KickSynth {
                     v.active = false;
                 }
             }
-            let mut x = drive(mix, s.drive_mode, s.drive);
+            let mut x = drive(mix, s.drive_mode, knobs.at(kick::DRIVE, i, 20.0) / 100.0);
             if s.crush > 0.0 {
                 let at = ((ctx.frame + i as u64) as f64 / step) as u64;
                 // Made in the middle of a step, it held the silence it had at its start.
@@ -255,8 +246,9 @@ impl Instrument for KickSynth {
                 }
                 x = self.held;
             }
+            let lp = 1.0 - (-TAU * knobs.at(kick::TONE, i, 20000.0).min(sr * 0.49) / sr).exp();
             self.lowpass += (x - self.lowpass) * lp;
-            let y = self.lowpass * s.output * 0.8;
+            let y = self.lowpass * db_to_gain(knobs.at(kick::OUTPUT, i, 0.0)) * 0.8;
             out.l[i] += y as f32;
             out.r[i] += y as f32;
         }

@@ -5,7 +5,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use super::dsp::{Block, Context, Effect, SLICE, db_to_gain, param};
+use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
 use super::oversample::{self, Decimator, Interpolator};
 use crate::model::distortion as d;
 
@@ -81,12 +81,13 @@ pub struct Distortion {
     /// What came in, held back as long as the shaping takes, for the mix.
     dry: [[f64; LATENCY]; 2],
     at: usize,
+    glides: Glides,
     last: Option<super::Probe>,
 }
 
 impl Distortion {
     pub fn new() -> Self {
-        Self { channels: [Channel::default(); 2], up: Interpolator::default(), down: Decimator::default(), dry: [[0.0; LATENCY]; 2], at: 0, last: None }
+        Self { channels: [Channel::default(); 2], up: Interpolator::default(), down: Decimator::default(), dry: [[0.0; LATENCY]; 2], at: 0, glides: Glides::new(), last: None }
     }
 }
 
@@ -98,16 +99,7 @@ impl Effect for Distortion {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let rate = ctx.sample_rate as f64;
         let mode = param(params, d::MODE, 0.0).round() as usize;
-        let drive_db = param(params, d::DRIVE, 12.0);
-        let drive = db_to_gain(drive_db);
-        let bias = param(params, d::BIAS, 0.0) / 100.0;
-        let steps = crush_steps(drive_db);
-        let cut = param(params, d::LOW_CUT, 20.0);
-        let cut_g = coefficient(cut, rate);
-        let tone = param(params, d::TONE, 12000.0);
-        let tone_g = coefficient(tone, rate);
-        let mix = param(params, d::MIX, 100.0) / 100.0;
-        let output = db_to_gain(param(params, d::OUTPUT, 0.0));
+        let glide = self.glides.begin(params, ctx.len);
         let dc = 1.0 - TAU * 10.0 / rate;
         let input = peak(&buf.l[..ctx.len]).max(peak(&buf.r[..ctx.len]));
         let n = ctx.len;
@@ -116,19 +108,26 @@ impl Effect for Distortion {
         let f = ctx.oversample.clamp(1, oversample::FASTEST);
         self.up.set(f);
         self.down.set(f);
+        // How it shapes at each sample, gliding.
+        let drive_db: [f64; SLICE] = std::array::from_fn(|i| glide.at(d::DRIVE, i, 12.0));
+        let bias: [f64; SLICE] = std::array::from_fn(|i| glide.at(d::BIAS, i, 0.0) / 100.0);
+        let steps = drive_db.map(crush_steps);
         let mut driven = [[0f64; SLICE]; 2];
         for (c, data) in [&buf.l, &buf.r].into_iter().enumerate() {
             let ch = &mut self.channels[c];
-            for (x, d) in data[..n].iter().zip(&mut driven[c]) {
+            for (i, (x, d)) in data[..n].iter().zip(&mut driven[c]).enumerate() {
                 let x = *x as f64;
-                *d = if cut > 21.0 { ch.low_cut.run(x, cut_g, std::f64::consts::SQRT_2)[2] } else { x } * drive;
+                let cut = glide.at(d::LOW_CUT, i, 20.0);
+                *d = if cut > 21.0 { ch.low_cut.run(x, coefficient(cut, rate), std::f64::consts::SQRT_2)[2] } else { x } * db_to_gain(drive_db[i]);
             }
         }
         let mut fast = [[0f64; SLICE * oversample::FASTEST]; 2];
         let [fast_l, fast_r] = &mut fast;
         self.up.run([&driven[0][..n], &driven[1][..n]], [&mut fast_l[..n * f], &mut fast_r[..n * f]]);
-        for x in fast_l[..n * f].iter_mut().chain(&mut fast_r[..n * f]) {
-            *x = shape(*x, mode, bias, steps);
+        for fast in [&mut fast_l[..n * f], &mut fast_r[..n * f]] {
+            for (j, x) in fast.iter_mut().enumerate() {
+                *x = shape(*x, mode, bias[j / f], steps[j / f]);
+            }
         }
         let mut shaped = [[0f64; SLICE]; 2];
         let [shaped_l, shaped_r] = &mut shaped;
@@ -140,10 +139,12 @@ impl Effect for Distortion {
                 let centred = shaped[c][i] - ch.dc_in + dc * ch.dc_out;
                 ch.dc_in = shaped[c][i];
                 ch.dc_out = centred;
-                let wet = if tone < 19999.0 { ch.tone.run(centred, tone_g, std::f64::consts::SQRT_2)[0] } else { centred };
+                let tone = glide.at(d::TONE, i, 12000.0);
+                let wet = if tone < 19999.0 { ch.tone.run(centred, coefficient(tone, rate), std::f64::consts::SQRT_2)[0] } else { centred };
                 // The dry as late as the wet, so a mix doesn't comb.
                 let k = (self.at + i) % LATENCY;
                 let dry = std::mem::replace(&mut self.dry[c][k], *x as f64);
+                let (mix, output) = (glide.at(d::MIX, i, 100.0) / 100.0, db_to_gain(glide.at(d::OUTPUT, i, 0.0)));
                 *x = ((dry + (wet - dry) * mix) * output) as f32;
             }
         }

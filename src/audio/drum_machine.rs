@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::drum::DrumSynth;
-use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, param};
+use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param};
 use super::kick::KickSynth;
 use crate::audio_data::AudioBuffer;
 use crate::model::drum_machine::{self as dm, Kit, LEVELS, MAX_STEPS, PADS, PATTERNS, Source};
@@ -151,6 +151,7 @@ pub struct DrumMachine {
     /// Pads struck since the last block, played when it starts with the samples it is given.
     pending: [Option<NoteOn>; PADS],
     scratch: Block,
+    glides: Glides,
 }
 
 impl DrumMachine {
@@ -163,6 +164,7 @@ impl DrumMachine {
             running: [None; PATTERNS],
             pending: [None; PADS],
             scratch: Block::default(),
+            glides: Glides::new(),
         }
     }
 
@@ -322,7 +324,8 @@ impl DrumMachine {
             }
             self.running[r] = Some(run);
         }
-        let volume = db_to_gain(param(params, dm::VOLUME, 0.0));
+        // The volume and each pad's level and pan glide from where they were.
+        let knobs = self.glides.begin(params, ctx.len);
         for pad in 0..PADS {
             let p = self.kit.pads[pad];
             if p.len == 0 {
@@ -336,12 +339,12 @@ impl DrumMachine {
                 Source::Kick => self.kicks[pad].render(ctx, &v[..p.len], samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
                 Source::Sample => self.samplers[pad].render(ctx, &v[..p.len], sample(samples, pad), &mut self.scratch),
             }
-            let level = param(params, dm::level(pad), 80.0) / 100.0 * volume;
-            let pan = (param(params, dm::pan(pad), 0.0) / 100.0).clamp(-1.0, 1.0);
-            let (gl, gr) = (level * (1.0 - pan.max(0.0)), level * (1.0 + pan.min(0.0)));
             let split = outs.len() >= PADS;
             let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
             for i in 0..ctx.len {
+                let level = knobs.at(dm::level(pad), i, 80.0) / 100.0 * db_to_gain(knobs.at(dm::VOLUME, i, 0.0));
+                let pan = (knobs.at(dm::pan(pad), i, 0.0) / 100.0).clamp(-1.0, 1.0);
+                let (gl, gr) = (level * (1.0 - pan.max(0.0)), level * (1.0 + pan.min(0.0)));
                 out.l[i] += (self.scratch.l[i] as f64 * gl) as f32;
                 out.r[i] += (self.scratch.r[i] as f64 * gr) as f32;
             }

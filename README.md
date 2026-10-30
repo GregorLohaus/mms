@@ -362,7 +362,7 @@ A time range selected inside clips (the time tool in the editor) works on what p
 | Cmd+D | Duplicates the range as written, right after it, over what was there. |
 | Cmd+Shift+D | Duplicates the range sliced: cuts it into slices and places linked copies right after it, playing the same material. |
 
-`clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]` does the same over the socket, in content beats.
+`clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]` does the same over the socket, in content beats. Copying and pasting clips, time and slices use mms's own clipboard and leave the system's as it was: Cmd+V pastes whatever the system clipboard holds.
 
 Notes' expression curves (MPE: pitch slide, pressure, timbre) are drawn over them in the editor. They are edited only in **MPE** mode: the MPE button in the editor's header, or E in the editor (Escape leaves it). There, clicks on a note add, move and shape the shown curve's points while the notes hold still. Outside it the curves only show, and clicks select, move and resize the notes.
 
@@ -509,7 +509,7 @@ Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src
 | `move <x> <y>` | Injects a pointer-move event. Does not move a clip or the OS cursor. |
 | `click <x> <y> [right] [double] [shift\|ctrl\|alt ...]` | Injects pointer movement followed by button press/release. Defaults to left button; `right` chooses secondary; `double` emits two press/release sequences. Flags may be combined. |
 | `drag <x1> <y1> <x2> <y2> [steps] [shift\|ctrl\|alt ...]` | Injects a left-button drag with interpolated pointer movement. Defaults to 12 steps when missing/unparsable; minimum 1. |
-| `key <name> [shift\|ctrl\|cmd\|alt ...]` | Injects key-down and key-up events with `repeat=false`. Names are parsed by egui's `Key::from_name`. `ctrl` sets both Control and the command modifier; `cmd` sets the command modifier alone (Command on macOS), as the app's Cmd shortcuts expect. |
+| `key <name> [shift\|ctrl\|cmd\|alt ...]` | Injects key-down and key-up events with `repeat=false`. Names are parsed by egui's `Key::from_name`. `ctrl` sets both Control and the command modifier; `cmd` sets the command modifier alone (Command on macOS), as the app's Cmd shortcuts expect. With `cmd`, `C` and `X` arrive as copy and cut, and `V`'s key-down is left out, as macOS sends them when the system clipboard holds no text; the app pastes from its own clipboard all the same. |
 
 Input batches are fed into the app's raw input, one batch per GUI update. The reply is deferred until the input queue has drained; it reports event injection, not that a specific widget action succeeded. Coordinates, focus, scroll position, zoom and current tool determine the result. These are app-internal egui events, not general desktop automation or guaranteed input to native plugin windows.
 

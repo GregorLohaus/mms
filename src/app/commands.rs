@@ -2772,13 +2772,15 @@ impl App {
                     repeat: false,
                     modifiers: m,
                 };
+                // As egui-winit sends them on macOS: Cmd+C and Cmd+X as copy and cut, and Cmd+V's
+                // press dropped, as it is when the system clipboard holds no text.
                 let first = match key {
-                    egui::Key::C if m.command => egui::Event::Copy,
-                    egui::Key::X if m.command => egui::Event::Cut,
-                    egui::Key::V if m.command => egui::Event::Paste("clips".into()),
-                    _ => event(true),
+                    egui::Key::C if m.command => vec![egui::Event::Copy],
+                    egui::Key::X if m.command => vec![egui::Event::Cut],
+                    egui::Key::V if m.command => Vec::new(),
+                    _ => vec![event(true)],
                 };
-                Reply::Input(vec![(m, vec![first]), (m, vec![event(false)]), (m, Vec::new())])
+                Reply::Input(vec![(m, first), (m, vec![event(false)]), (m, Vec::new())])
             }
             "undo" => {
                 self.history.undo(&mut self.project, &mut self.session.selection);

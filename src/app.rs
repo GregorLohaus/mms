@@ -47,6 +47,7 @@ pub struct App {
     screenshots: Vec<(PathBuf, std::sync::mpsc::Sender<String>)>,
     input_queue: std::collections::VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
     withheld: Vec<egui::Event>,
+    paste_key: crate::keymap::PasteKey,
     input_replies: Vec<std::sync::mpsc::Sender<String>>,
     path: Option<PathBuf>,
     saved: Project,
@@ -125,6 +126,7 @@ impl App {
             screenshots: Vec::new(),
             input_queue: Default::default(),
             withheld: Vec::new(),
+            paste_key: Default::default(),
             input_replies: Vec::new(),
             path: None,
             pending: None,
@@ -1022,6 +1024,7 @@ impl eframe::App for App {
             raw_input.modifiers = modifiers;
             raw_input.events.extend(events);
         }
+        self.paste_key.restore(&mut raw_input.events);
         let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));

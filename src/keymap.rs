@@ -491,6 +491,39 @@ fn key_press(e: &Event, held: Modifiers) -> Option<(Key, Modifiers)> {
     }
 }
 
+/// Cmd+V (and Cmd+Shift+V) pastes what mms copied whatever the system clipboard holds. egui-winit
+/// makes a paste of it only when the clipboard holds text; otherwise it drops the press, and egui
+/// hears nothing but V let go. Only a paste is dropped so, so a V let go of with neither its press
+/// nor a paste before it was one: it pastes there.
+#[derive(Default)]
+pub struct PasteKey {
+    pressed: bool,
+    pasted: bool,
+}
+
+impl PasteKey {
+    /// Puts back the pastes dropped from `events`, the input of one frame, in the order of the rest.
+    pub fn restore(&mut self, events: &mut Vec<Event>) {
+        let mut dropped = Vec::new();
+        for (i, e) in events.iter().enumerate() {
+            match e {
+                Event::Paste(_) => self.pasted = true,
+                Event::Key { key: Key::V, pressed: true, .. } => self.pressed = true,
+                Event::Key { key: Key::V, pressed: false, .. } => {
+                    if !self.pressed && !self.pasted {
+                        dropped.push(i);
+                    }
+                    (self.pressed, self.pasted) = (false, false);
+                }
+                _ => {}
+            }
+        }
+        for i in dropped.into_iter().rev() {
+            events.insert(i, Event::Paste(String::new()));
+        }
+    }
+}
+
 pub fn held(mods: Modifiers, action: Action) -> bool {
     current(&state(), action).iter().any(|b| (!b.mods.alt || mods.alt) && (!b.mods.shift || mods.shift) && (!(b.mods.command || b.mods.ctrl) || mods.command || mods.ctrl))
 }
@@ -607,6 +640,35 @@ pub fn process_capture(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn v(pressed: bool, modifiers: Modifiers) -> Event {
+        Event::Key { key: Key::V, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    /// Cmd+V with no text on the clipboard reaches egui as V let go alone: a paste, wherever the
+    /// clipboard's text would have made one; V typed, or pasted with text there, is left as it is.
+    #[test]
+    fn a_paste_dropped_for_want_of_text_is_put_back() {
+        let mut keys = PasteKey::default();
+        let mut dropped = vec![v(false, Modifiers::COMMAND)];
+        keys.restore(&mut dropped);
+        assert!(matches!(dropped[..], [Event::Paste(_), Event::Key { pressed: false, .. }]));
+        // Pressed in one frame and let go in another, with text there.
+        let mut down = vec![Event::Paste("text".into())];
+        let mut up = vec![v(false, Modifiers::COMMAND | Modifiers::SHIFT)];
+        keys.restore(&mut down);
+        keys.restore(&mut up);
+        assert_eq!(down.len() + up.len(), 2);
+        let mut typed = vec![v(true, Modifiers::NONE), Event::Text("v".into()), v(false, Modifiers::NONE)];
+        keys.restore(&mut typed);
+        assert_eq!(typed.len(), 3);
+        // Dropped again after all that: it pastes again.
+        let mut again = vec![v(false, Modifiers::COMMAND)];
+        keys.restore(&mut again);
+        assert!(matches!(again[0], Event::Paste(_)));
+        // What the Cmd+V paste turns into: Paste, or Paste Sliced with Shift held.
+        assert_eq!(key_press(&again[0], Modifiers::COMMAND | Modifiers::SHIFT), Some((Key::V, Modifiers::COMMAND | Modifiers::SHIFT)));
+    }
 
     #[test]
     fn ids_are_unique_and_every_action_has_a_default() {

@@ -1853,15 +1853,12 @@ impl Arranger {
         if pressed(Action::Copy)
             && let Some(board) = crate::ops::copy(project, &session.selection)
         {
-            let text = board.describe();
-            ui.ctx().copy_text(text.clone());
+            session.status = Some((format!("Copied {}", board.describe()), std::time::Instant::now()));
             session.clipboard = Some(board);
-            session.status = Some((format!("Copied {text}"), std::time::Instant::now()));
         }
         if pressed(Action::Cut)
             && let Some(board) = crate::ops::cut(project, &mut session.selection)
         {
-            ui.ctx().copy_text(board.describe());
             session.clipboard = Some(board);
             session.action_label = Some("Cut".into());
             return;

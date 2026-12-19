@@ -1,9 +1,0 @@
-name = "Lengths Too"
-device = "Quantize"
-
-# Starts and lengths both to the grid.
-[params]
-Grid = "1/16"
-Amount = 100.0
-Length = 100.0
-Feel = "Straight"

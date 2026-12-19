@@ -1,6 +1,0 @@
-name = "Dreamy"
-device = "Blur"
-
-# A haze.
-[params]
-Radius = 25.0

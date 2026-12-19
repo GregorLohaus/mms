@@ -1,9 +1,0 @@
-name = "Punchy Drums"
-device = "Transient Shaper"
-
-# Attacks up, tails down.
-[params]
-Attack = 40.0
-Sustain = -20.0
-Output = 0.0
-Mix = 100.0

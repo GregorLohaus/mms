@@ -1,8 +1,0 @@
-name = "Three Way"
-device = "Band Split"
-
-# Lows, mids and highs.
-[params]
-Bands = "3"
-"Crossover 1" = 200.0
-"Crossover 2" = 2500.0

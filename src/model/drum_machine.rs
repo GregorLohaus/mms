@@ -159,18 +159,26 @@ impl Pad {
     /// Takes a built-in Drum Synth or Kick Synth preset as this pad's sound, then `edits` (by
     /// parameter index, in real units) over it.
     pub fn load(&mut self, source: Source, preset: &str, edits: &[(usize, f32)]) {
-        let Some(device) = source_device(source) else { return };
-        let Some(mut synth) = Device::create(device, Uid(0)) else { return };
-        if let Some(p) = crate::presets::built_in_named(device, preset) {
-            p.apply(&mut synth);
+        self.source = source;
+        if let Some(preset) = source_device(source).and_then(|device| crate::presets::built_in_named(device, preset)) {
+            self.take_preset(preset);
         }
+        let mut params = self.params(source);
         for (i, v) in edits {
-            if let Some(p) = synth.params.get_mut(*i) {
+            if let Some(p) = params.get_mut(*i) {
                 p.value = p.normalize(*v);
             }
         }
-        self.source = source;
-        self.set_params(source, &synth.params);
+        self.set_params(source, &params);
+    }
+
+    /// Takes a preset of its synth as its sound. A Kick Synth's sample, for its click, is the
+    /// machine's to keep (`Preset::first_sample`).
+    pub fn take_preset(&mut self, preset: &crate::presets::Preset) {
+        if let Some(mut synth) = self.as_device(Uid(0), None) {
+            preset.apply(&mut synth);
+            self.take_from(&synth);
+        }
     }
 }
 

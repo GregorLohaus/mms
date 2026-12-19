@@ -240,24 +240,22 @@ fn pad_panel(form: &mut Form<'_>, track: &mut Track, device: Uid, kit: &mut Kit,
             }
             let response = widgets::segment(ui, false, "Presets…").on_hover_text(format!("Take one of the {device_name} presets as this pad's sound"));
             egui::Popup::menu(&response).id(response.id.with(("pad_sound", pad))).show(|ui| {
-                for preset in crate::presets::list(device_name, crate::model::DeviceKind::Instrument) {
-                    if widgets::menu_item(ui, &preset.name).clicked() {
-                        if let Some(mut synth) = crate::model::Device::create(device_name, Uid(0)) {
-                            preset.apply(&mut synth);
-                            let source = kit.pads[pad].source;
-                            kit.pads[pad].set_params(source, &synth.params);
+                widgets::long_list(ui, |ui| {
+                    for preset in crate::presets::listed(device_name, crate::model::DeviceKind::Instrument).iter() {
+                        if super::presets::row(ui, preset, kit.pads[pad].preset.as_deref()).clicked() {
+                            kit.pads[pad].take_preset(preset);
                             // A kick's click is the pad's sample.
-                            if source == Source::Kick
+                            if kit.pads[pad].source == Source::Kick
                                 && let Some(slot) = track.devices.iter_mut().find(|d| d.id == device).and_then(|d| d.samples.get_mut(pad))
                             {
                                 *slot = preset.first_sample();
                             }
                             session.action_label = Some("Load Pad Sound".into());
-                            missing_status(session, &preset);
+                            missing_status(session, preset);
+                            ui.close();
                         }
-                        ui.close();
                     }
-                }
+                });
             });
         });
     }

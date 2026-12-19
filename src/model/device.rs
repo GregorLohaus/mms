@@ -185,6 +185,39 @@ impl Param {
         self.scale().denormalize(value)
     }
 
+    /// Its value for a file: a choice by its label, a number in its own units with no more digits
+    /// than `read` needs to come back to it.
+    pub fn written(&self) -> String {
+        let v = self.denormalize(self.value);
+        if let Some(label) = self.labels.get(v.round().max(0.0) as usize) {
+            return label.clone();
+        }
+        (0..8).map(|digits| format!("{v:.digits$}")).find(|text| self.read(text) == Some(self.value)).unwrap_or_else(|| v.to_string())
+    }
+
+    /// The value `text` stands for, as `written` has it; none for a choice there isn't or what is
+    /// no number.
+    pub fn read(&self, text: &str) -> Option<f32> {
+        if self.labels.is_empty() {
+            return text.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| self.normalize(v));
+        }
+        self.labels.iter().position(|l| l == text).map(|i| self.normalize(i as f32))
+    }
+
+    /// Whether it goes from one value to the next with nothing between: a choice, or a count.
+    pub fn stepped(&self) -> bool {
+        !self.labels.is_empty() || self.curve == Curve::Steps
+    }
+
+    /// Whether `a` and `b` are the same setting: the same step, or a number as near as one comes
+    /// back from being written.
+    pub fn same(&self, a: f32, b: f32) -> bool {
+        if self.stepped() {
+            return self.denormalize(a).round() == self.denormalize(b).round();
+        }
+        (a - b).abs() < 1e-5
+    }
+
     pub fn format(&self, value: f32) -> String {
         let v = self.denormalize(value);
         if !self.labels.is_empty() {

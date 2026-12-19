@@ -1,0 +1,187 @@
+//! A device preset's file, a `.mmsd`: a zip like a project's, the preset as XML with the samples it
+//! plays beside it, so the one file goes anywhere.
+//!
+//! ```text
+//! mimetype             application/x-mms-device-preset
+//! preset.xml
+//! media/<id>/<name>    each sample, its id made from what is in it
+//! ```
+//!
+//! ```xml
+//! <mmsd version="1" generator="mms 0.1.0">
+//!   <preset name="Snare" device="Drum Synth" description="A tuned body under a crack of noise.">
+//!     <param name="Pitch" value="190"/>               a number in its own units
+//!     <param name="Noise Filter" value="High-pass"/>  a choice by its label
+//!     <sample slot="0" media="…" file="hit.wav"/>     in the slot of the device that plays it
+//!     <cycle …/> <tuning …/> <pattern …/>             as a project's device has them
+//!     <kit>                                           a drum machine's pads, each its whole sound
+//!       <pad name="Kick" note="36" source="kick" choke="0" preset="House"><param …/></pad>
+//!       <drumPattern …/>
+//!     </kit>
+//!     <expressions>                                   what each note's expressions move of its own
+//!       <target source="pressure" param="Breath" amount="0.25"/>
+//!     </expressions>
+//!   </preset>
+//! </mmsd>
+//! ```
+//!
+//! Values are in the parameters' own units where a project's are shares of their ranges: a preset
+//! sounds the same once a range has changed or a choice has been added. A pad's `preset` only says
+//! where its sound came from.
+
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+use super::xml::Element;
+use super::{Archive, GENERATOR};
+use crate::model::ModSource;
+use crate::model::drum_machine::{CHOKES, Kit, PADS, PATTERNS, Pad, Source};
+use crate::presets::{Expression, Preset, Sample};
+
+pub const EXTENSION: &str = "mmsd";
+const MIMETYPE: &str = "application/x-mms-device-preset";
+const VERSION: u32 = 1;
+
+fn param_element(name: &str, value: &str) -> Element {
+    Element::new("param").attr("name", name).attr("value", value)
+}
+
+fn read_param(el: &Element) -> Result<(&str, &str), String> {
+    Ok((el.req("name")?, el.req("value")?))
+}
+
+fn sample_element(slot: usize, sample: &Sample) -> Element {
+    let el = Element::new("sample").attr("slot", slot);
+    match &sample.id {
+        Some(id) => el.attr("media", id).attr("file", sample.name()),
+        // One that wasn't there to be kept, by where it was.
+        None => el.attr("file", sample.file.display()),
+    }
+}
+
+fn kit_element(kit: &Kit) -> Element {
+    Element::new("kit")
+        .children(kit.pads.iter().map(|pad| {
+            Element::new("pad")
+                .attr("name", &pad.name)
+                .attr("note", pad.note)
+                .attr("source", pad.source.key())
+                .attr("choke", pad.choke)
+                .attr_opt("preset", pad.preset.as_deref())
+                .children(pad.params(pad.source).iter().map(|p| param_element(&p.name, &p.written())))
+        }))
+        .children(kit.patterns.iter().map(super::drum_pattern_element))
+}
+
+fn read_pad(el: &Element) -> Result<Pad, String> {
+    let source = el.get("source").and_then(Source::from_key).ok_or("a pad plays synth, kick or sample")?;
+    let mut pad = Pad::new(el.get("name").unwrap_or_default(), el.parse::<u8>("note")?.min(127), source);
+    pad.choke = el.parse_or("choke", 0u8)?.min(CHOKES.len() as u8 - 1);
+    pad.preset = el.get("preset").map(str::to_string);
+    let mut params = pad.params(source);
+    for p in el.all("param") {
+        let (name, value) = read_param(p)?;
+        if let Some(param) = params.iter_mut().find(|x| x.name == name) {
+            param.value = param.read(value).unwrap_or(param.default);
+        }
+    }
+    pad.set_params(source, &params);
+    Ok(pad)
+}
+
+fn read_kit(el: &Element) -> Result<Kit, String> {
+    let pads = el.all("pad").map(read_pad).collect::<Result<Vec<_>, _>>()?;
+    if pads.len() != PADS {
+        return Err(format!("a kit has {PADS} pads, not {}", pads.len()));
+    }
+    Ok(Kit { pads, patterns: el.all("drumPattern").take(PATTERNS).map(super::read_drum_pattern).collect::<Result<_, _>>()? })
+}
+
+fn read_expression(el: &Element) -> Result<Expression, String> {
+    let source = el.req("source")?;
+    Ok(Expression {
+        source: ModSource::from_key(source).filter(|s| s.per_note()).ok_or_else(|| format!("{source} is not a note's pressure, timbre or pitch"))?,
+        param: el.req("param")?.to_string(),
+        amount: el.parse::<f32>("amount")?.clamp(-1.0, 1.0),
+    })
+}
+
+fn to_element(preset: &Preset) -> Element {
+    let el = Element::new("preset")
+        .attr("name", &preset.name)
+        .attr("device", &preset.device)
+        .attr_opt("description", Some(&preset.description).filter(|d| !d.is_empty()))
+        .children(preset.params.iter().map(|(name, value)| param_element(name, value)))
+        .children(preset.samples.iter().map(|(slot, sample)| sample_element(*slot, sample)))
+        .children(preset.cycle.iter().map(super::cycle_element))
+        .children(preset.tuning.iter().map(super::tuning_element))
+        .children(preset.pattern.iter().map(super::pattern_element))
+        .children(preset.kit.iter().map(kit_element))
+        .children(preset.expressions.iter().map(|all| {
+            Element::new("expressions").children(all.iter().map(|e| Element::new("target").attr("source", e.source.key()).attr("param", &e.param).attr("amount", e.amount)))
+        }));
+    Element::new("mmsd").attr("version", VERSION).attr("generator", GENERATOR).child(el)
+}
+
+fn from_element(root: &Element) -> Result<Preset, String> {
+    if root.name != "mmsd" {
+        return Err("Not a device preset".into());
+    }
+    let version: u32 = root.parse("version")?;
+    if version > VERSION {
+        return Err(format!("Preset was saved by a newer version of mms (format {version})"));
+    }
+    let el = root.find("preset").ok_or("Missing <preset>")?;
+    Ok(Preset {
+        name: el.req("name")?.to_string(),
+        device: el.req("device")?.to_string(),
+        description: el.get("description").unwrap_or_default().to_string(),
+        params: el.all("param").map(|p| read_param(p).map(|(name, value)| (name.to_string(), value.to_string()))).collect::<Result<_, _>>()?,
+        samples: el.all("sample").map(|s| Ok((s.parse("slot")?, Sample { id: s.get("media").map(str::to_string), file: PathBuf::from(s.req("file")?) }))).collect::<Result<_, String>>()?,
+        cycle: el.find("cycle").map(super::read_cycle).transpose()?,
+        tuning: el.find("tuning").and_then(super::read_tuning),
+        pattern: el.find("pattern").map(super::read_pattern).transpose()?,
+        kit: el.find("kit").map(read_kit).transpose()?,
+        expressions: el.find("expressions").map(|all| all.all("target").map(read_expression).collect::<Result<Vec<_>, _>>()).transpose()?.map(crate::presets::in_order),
+        path: None,
+        built_in: None,
+    })
+}
+
+/// Writes a preset as `Preset::capture` made it, its samples taken from where they are.
+pub fn write<W: Write + Seek>(out: W, preset: &Preset) -> Result<W, String> {
+    let mut archive = Archive::new(out, MIMETYPE)?;
+    archive.xml("preset.xml", &to_element(preset))?;
+    let mut kept = std::collections::HashSet::new();
+    for (_, sample) in &preset.samples {
+        if let Some(id) = sample.id.as_ref().filter(|id| kept.insert(*id)) {
+            archive.media(id, &sample.name(), &sample.file)?;
+        }
+    }
+    archive.finish()
+}
+
+/// Reads a preset, leaving its samples in the file.
+pub fn read<R: Read + Seek>(reader: R) -> Result<Preset, String> {
+    let mut archive = super::open_archive(reader, EXTENSION)?;
+    from_element(&super::read_xml(&mut archive, "preset.xml")?.ok_or("Archive has no preset.xml")?)
+}
+
+/// Writes the samples in a preset's file out to the media store, for the media to read as files,
+/// but those there already.
+pub fn extract_samples<R: Read + Seek>(reader: R) -> Result<(), String> {
+    super::extract_media(&mut super::open_archive(reader, EXTENSION)?)
+}
+
+pub fn save(preset: &Preset, path: &Path) -> Result<(), String> {
+    super::replace_file(path, |out| write(out, preset))
+}
+
+pub fn load(path: &Path) -> Result<Preset, String> {
+    let preset = read(open(path)?)?;
+    Ok(Preset { path: Some(path.to_path_buf()), ..preset })
+}
+
+pub fn open(path: &Path) -> Result<std::io::BufReader<std::fs::File>, String> {
+    std::fs::File::open(path).map(std::io::BufReader::new).map_err(|e| format!("{}: {e}", path.display()))
+}

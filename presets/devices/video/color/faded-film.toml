@@ -1,9 +1,0 @@
-name = "Faded Film"
-device = "Color"
-
-# Lifted blacks, flat and pale.
-[params]
-Brightness = 10.0
-Contrast = -20.0
-Saturation = 80.0
-Hue = 0.0

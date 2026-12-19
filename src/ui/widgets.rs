@@ -568,6 +568,15 @@ pub fn menu_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: im
     response
 }
 
+/// Says more about `row`, one of a list in `ui`, while it is pointed at: beside the list, leaving
+/// the rows around it in view.
+pub fn hint_beside(ui: &Ui, row: &Response, text: &str) {
+    let mut hint = egui::Tooltip::for_enabled(row);
+    let across = Rect::from_x_y_ranges(ui.max_rect().x_range(), row.rect.y_range());
+    hint.popup = hint.popup.anchor(across).align(egui::RectAlign::RIGHT_START).align_alternatives(&[egui::RectAlign::LEFT_START]);
+    hint.show(|ui| ui.label(text));
+}
+
 /// A heading over a group of menu rows: a row of dim small text that does nothing.
 pub fn menu_heading(ui: &mut Ui, text: &str) {
     ui.spacing_mut().item_spacing.y = 0.0;

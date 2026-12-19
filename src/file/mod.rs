@@ -1,15 +1,17 @@
+pub mod preset;
 pub mod xml;
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::model::drum_machine::{DrumPattern, LINE, PADS, PATTERNS, Source};
 use crate::model::{
-    AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Device, DeviceKind, Note,
-    Param, ParamTarget, PluginFormat, PluginRef, Project, Settings, Track, Uid,
+    AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Cycle, Device, DeviceKind, MediaRef, Note,
+    Param, ParamTarget, Pattern, PluginFormat, PluginRef, Project, Settings, Step, Track, Tuning, Uid,
 };
 use crate::history::{self, History};
 use crate::session::{Selection, TimeSelection};
@@ -76,6 +78,66 @@ fn read_point(p: &Element) -> Result<AutomationPoint, String> {
     Ok(point)
 }
 
+fn cycle_element(c: &Cycle) -> Element {
+    Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))
+}
+
+fn read_cycle(el: &Element) -> Result<Cycle, String> {
+    let mut points: Vec<AutomationPoint> = el.all("point").map(read_point).collect::<Result<_, _>>()?;
+    crate::model::sort_points(&mut points);
+    Ok(Cycle { length: el.parse::<f64>("length")?.max(1e-3), points })
+}
+
+fn tuning_element(t: &Tuning) -> Element {
+    Element::new("tuning").attr("name", &t.name).attr("cents", t.cents.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))
+}
+
+/// None for one without degrees.
+fn read_tuning(el: &Element) -> Option<Tuning> {
+    let cents: Vec<f64> = el.get("cents")?.split_whitespace().filter_map(|c| c.parse().ok()).collect();
+    (!cents.is_empty()).then(|| Tuning { name: el.get("name").unwrap_or_default().to_string(), cents })
+}
+
+fn pattern_element(p: &Pattern) -> Element {
+    Element::new("pattern")
+        .attr("length", p.length)
+        .children(p.steps.iter().map(|s| Element::new("step").attr("note", s.note).attr("play", s.play.key()).attr("accent", s.accent).attr("slide", s.slide)))
+}
+
+fn read_pattern(el: &Element) -> Result<Pattern, String> {
+    let mut pattern = Pattern { length: 1, steps: [Step::default(); Pattern::MAX] };
+    for (slot, s) in pattern.steps.iter_mut().zip(el.all("step")) {
+        let play = s.get("play").and_then(crate::model::pattern::Play::from_key).ok_or("a step plays as note, tie or rest")?;
+        *slot = Step { note: s.parse::<u8>("note")?.min(127), play, accent: s.parse_or("accent", false)?, slide: s.parse_or("slide", false)? };
+    }
+    pattern.set_length(el.parse("length")?);
+    Ok(pattern)
+}
+
+fn drum_pattern_element(p: &DrumPattern) -> Element {
+    Element::new("drumPattern").attr("note", p.note).attr("length", p.length).children(
+        p.steps.iter().enumerate().filter(|(_, row)| row.iter().any(|l| *l > 0)).map(|(pad, row)| Element::new("row").attr("pad", pad).attr("steps", row.iter().map(|l| LINE[*l as usize % 4]).collect::<String>())),
+    )
+}
+
+fn read_drum_pattern(el: &Element) -> Result<DrumPattern, String> {
+    let mut pattern = DrumPattern::new(el.parse::<u8>("note")?.min(127));
+    pattern.set_length(el.parse("length")?);
+    for row in el.all("row") {
+        let pad: usize = row.parse("pad")?;
+        if pad < PADS {
+            pattern.set_line(pad, row.get("steps").unwrap_or_default());
+        }
+    }
+    Ok(pattern)
+}
+
+/// The media an element says is `id`, where it is here: `file`, its name, for one not known here.
+pub fn media_ref(id: &str, file: Option<&str>) -> MediaRef {
+    let path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(|| file.map(PathBuf::from));
+    MediaRef { id: Some(id.to_string()), path, ..Default::default() }
+}
+
 /// The parameter a `target_element` names; None when its device or parameter is gone.
 fn read_target(l: &Element, track: &Track) -> Result<Option<ParamTarget>, String> {
     Ok(match l.req("target")? {
@@ -133,8 +195,8 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                         .attr("points", c.points.iter().map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(" "))
                 }))
         }))
-        .children(d.cycle.iter().map(|c| Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))))
-        .children(d.tuning.iter().map(|t| Element::new("tuning").attr("name", &t.name).attr("cents", t.cents.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))))
+        .children(d.cycle.iter().map(cycle_element))
+        .children(d.tuning.iter().map(tuning_element))
         .children(d.kit.iter().map(|kit| {
             let values = |v: &[f32]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ");
             Element::new("kit")
@@ -149,19 +211,9 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                         .attr("sample", values(&p.sample))
                         .attr_opt("preset", p.preset.as_deref())
                 }))
-                .children(kit.patterns.iter().map(|p| {
-                    Element::new("drumPattern").attr("note", p.note).attr("length", p.length).children(
-                        p.steps.iter().enumerate().filter(|(_, row)| row.iter().any(|l| *l > 0)).map(|(pad, row)| {
-                            Element::new("row").attr("pad", pad).attr("steps", row.iter().map(|l| crate::model::drum_machine::LINE[*l as usize % 4]).collect::<String>())
-                        }),
-                    )
-                }))
+                .children(kit.patterns.iter().map(drum_pattern_element))
         }))
-        .children(d.pattern.iter().map(|p| {
-            Element::new("pattern").attr("length", p.length).children(
-                p.steps.iter().map(|s| Element::new("step").attr("note", s.note).attr("play", s.play.key()).attr("accent", s.accent).attr("slide", s.slide)),
-            )
-        }));
+        .children(d.pattern.iter().map(pattern_element));
     match &d.plugin {
         None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
             d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
@@ -247,18 +299,10 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         device.inputs = inputs;
         device.extras = extras;
         if let (Some(cycle), Some(c)) = (device.cycle.as_mut(), d.find("cycle")) {
-            cycle.length = c.parse::<f64>("length")?.max(1e-3);
-            cycle.points = c.all("point").map(read_point).collect::<Result<_, _>>()?;
-            crate::model::sort_points(&mut cycle.points);
+            *cycle = read_cycle(c)?;
         }
-        if let Some(t) = d.find("tuning") {
-            let cents: Vec<f64> = t.get("cents").unwrap_or("").split_whitespace().filter_map(|c| c.parse().ok()).collect();
-            if !cents.is_empty() {
-                device.tuning = Some(crate::model::Tuning { name: t.get("name").unwrap_or("").to_string(), cents });
-            }
-        }
+        device.tuning = d.find("tuning").and_then(read_tuning);
         if let (Some(kit), Some(k)) = (device.kit.as_mut(), d.find("kit")) {
-            use crate::model::drum_machine::{self as dm, Source};
             let values = |el: &Element, key: &str, into: &mut Vec<f32>| {
                 for (slot, v) in into.iter_mut().zip(el.get(key).unwrap_or_default().split_whitespace()) {
                     if let Ok(v) = v.parse::<f32>() {
@@ -276,26 +320,10 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 values(el, "sample", &mut pad.sample);
                 pad.preset = el.get("preset").map(str::to_string);
             }
-            kit.patterns.clear();
-            for el in k.all("drumPattern").take(dm::PATTERNS) {
-                let mut pattern = dm::DrumPattern::new(el.parse::<u8>("note")?.min(127));
-                pattern.set_length(el.parse("length")?);
-                for row in el.all("row") {
-                    let pad: usize = row.parse("pad")?;
-                    if pad < dm::PADS {
-                        pattern.set_line(pad, row.get("steps").unwrap_or_default());
-                    }
-                }
-                kit.patterns.push(pattern);
-            }
+            kit.patterns = k.all("drumPattern").take(PATTERNS).map(read_drum_pattern).collect::<Result<_, _>>()?;
         }
         if let (Some(pattern), Some(p)) = (device.pattern.as_mut(), d.find("pattern")) {
-            pattern.clear();
-            pattern.set_length(p.parse("length")?);
-            for (slot, s) in pattern.steps.iter_mut().zip(p.all("step")) {
-                let play = s.get("play").and_then(crate::model::pattern::Play::from_key).ok_or("a step plays as note, tie or rest")?;
-                *slot = crate::model::Step { note: s.parse::<u8>("note")?.min(127), play, accent: s.parse_or("accent", false)?, slide: s.parse_or("slide", false)? };
-            }
+            *pattern = read_pattern(p)?;
         }
         for p in d.all("param") {
             let name = p.req("name")?;
@@ -306,8 +334,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         for sample in d.all("sample") {
             let slot: usize = sample.parse("slot")?;
             if let (Some(target), Some(id)) = (device.samples.get_mut(slot), sample.get("media")) {
-                let path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(|| sample.get("file").map(PathBuf::from));
-                *target = Some(crate::model::MediaRef { id: Some(id.to_string()), path, ..Default::default() });
+                *target = Some(media_ref(id, sample.get("file")));
             }
         }
         return Ok(Some(device));
@@ -853,10 +880,6 @@ pub fn read_document(root: &Element) -> Result<(Project, Selection), String> {
     read_document_with(root, &mut |_| None)
 }
 
-fn from_xml_with(text: &str, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(Project, Selection), String> {
-    read_document_with(&Element::from_xml(text)?, blobs)
-}
-
 fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(Project, Selection), String> {
     if root.name != "mmsp" {
         return Err("Not an mms project".into());
@@ -902,40 +925,98 @@ pub struct Loaded {
     pub history: Option<(Vec<history::Entry>, usize)>,
 }
 
-fn write_archive<W: Write + std::io::Seek>(out: W, project: &Project, selection: &Selection, history: Option<&History>, with_media: bool) -> Result<W, String> {
-    let mut zip = ZipWriter::new(out);
-    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
-    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let err = |e: zip::result::ZipError| e.to_string();
-    zip.start_file("mimetype", stored).map_err(err)?;
-    zip.write_all(MIMETYPE.as_bytes()).map_err(|e| e.to_string())?;
+/// What wrote a file, as its root element says.
+const GENERATOR: &str = concat!("mms ", env!("CARGO_PKG_VERSION"));
+
+/// A zip being written, saying first what kind of file it is: what projects and device presets
+/// are kept in.
+struct Archive<W: Write + Seek>(ZipWriter<W>);
+
+impl<W: Write + Seek> Archive<W> {
+    fn new(out: W, mimetype: &str) -> Result<Self, String> {
+        let mut archive = Self(ZipWriter::new(out));
+        archive.stored("mimetype", mimetype.as_bytes())?;
+        Ok(archive)
+    }
+
+    /// Starts the entry `name`, to be written next.
+    fn start(&mut self, name: &str, method: CompressionMethod) -> Result<(), String> {
+        let large = method == CompressionMethod::Stored;
+        self.0.start_file(name, SimpleFileOptions::default().compression_method(method).large_file(large)).map_err(|e| e.to_string())
+    }
+
+    /// Bytes as they are.
+    fn stored(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.start(name, CompressionMethod::Stored)?;
+        self.0.write_all(bytes).map_err(|e| e.to_string())
+    }
+
+    fn xml(&mut self, name: &str, el: &Element) -> Result<(), String> {
+        self.start(name, CompressionMethod::Deflated)?;
+        self.0.write_all(&el.to_xml()).map_err(|e| e.to_string())
+    }
+
+    /// The file at `path` as the media `id`, under the name `extract_media` gives it back.
+    fn media(&mut self, id: &str, name: &str, path: &Path) -> Result<(), String> {
+        let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.start(&format!("media/{id}/{name}"), CompressionMethod::Stored)?;
+        std::io::copy(&mut file, &mut self.0).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<W, String> {
+        self.0.finish().map_err(|e| e.to_string())
+    }
+}
+
+/// Opens an archive, `extension` saying what it should have been for one that isn't.
+fn open_archive<R: Read + Seek>(reader: R, extension: &str) -> Result<ZipArchive<R>, String> {
+    ZipArchive::new(reader).map_err(|e| format!("Not a valid .{extension} file: {e}"))
+}
+
+/// The XML of the entry `name`; None when the archive has none.
+fn read_xml<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<Option<Element>, String> {
+    let Ok(mut entry) = archive.by_name(name) else { return Ok(None) };
+    let mut text = String::new();
+    entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    Element::from_xml(&text).map(Some)
+}
+
+/// Writes the file at `path` whole or not at all: beside it first, then in its place.
+fn replace_file(path: &Path, write: impl FnOnce(std::io::BufWriter<std::fs::File>) -> Result<std::io::BufWriter<std::fs::File>, String>) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    if let Err(e) = write(std::io::BufWriter::new(file)).and_then(|mut w| w.flush().map_err(|e| e.to_string())) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_archive<W: Write + Seek>(out: W, project: &Project, selection: &Selection, history: Option<&History>, with_media: bool) -> Result<W, String> {
+    let mut archive = Archive::new(out, MIMETYPE)?;
     let doc = document(project, selection, true);
     let mut media = std::collections::BTreeMap::new();
     collect_media(&doc, &mut media);
-    zip.start_file("project.xml", deflated).map_err(err)?;
-    let mut doc = doc;
-    doc.attrs.push(("generator".into(), concat!("mms ", env!("CARGO_PKG_VERSION")).into()));
-    zip.write_all(&doc.to_xml()).map_err(|e| e.to_string())?;
+    archive.xml("project.xml", &doc.attr("generator", GENERATOR))?;
     if let Some(history) = history {
         let el = history::to_element(history);
         collect_media(&el, &mut media);
-        zip.start_file("history.xml", deflated).map_err(err)?;
-        zip.write_all(&el.to_xml()).map_err(|e| e.to_string())?;
+        archive.xml("history.xml", &el)?;
     }
     for device in project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices) {
         if let Some(state) = device.plugin.as_ref().and_then(|p| p.state.as_ref()) {
-            zip.start_file(state_entry(device.id), stored).map_err(err)?;
-            zip.write_all(state).map_err(|e| e.to_string())?;
+            archive.stored(&state_entry(device.id), state)?;
         }
     }
     for (id, fallback) in media.into_iter().filter(|_| with_media) {
         let Some(path) = crate::media_store::resolve(&id) else { continue };
         let name = path.file_name().map_or(fallback, |n| n.to_string_lossy().into_owned());
-        let mut file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        zip.start_file(format!("media/{id}/{name}"), stored).map_err(err)?;
-        std::io::copy(&mut file, &mut zip).map_err(|e| format!("{}: {e}", path.display()))?;
+        archive.media(&id, &name, &path)?;
     }
-    zip.finish().map_err(err)
+    archive.finish()
 }
 
 #[cfg(test)]
@@ -949,12 +1030,15 @@ pub fn without_media(project: &Project, selection: &Selection, history: &History
     Ok(write_archive(std::io::Cursor::new(Vec::new()), project, selection, Some(history), false)?.into_inner())
 }
 
-fn extract_media<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
+/// Writes the media in an archive out to the media store, but what is known where it is here.
+fn extract_media<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
     let names: Vec<String> = archive.file_names().filter_map(|n| n.ok()).filter(|n| n.starts_with("media/")).map(|n| n.to_string()).collect();
     for name in names {
         let mut parts = name.splitn(3, '/').skip(1);
         let (Some(id), Some(file)) = (parts.next(), parts.next()) else { continue };
-        if id.is_empty() || file.is_empty() || crate::media_store::resolve(id).is_some() {
+        // Its id names a folder of the store: one that isn't letters and digits could be another.
+        let named = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric());
+        if !named || file.is_empty() || crate::media_store::resolve(id).is_some() {
             continue;
         }
         let Some(target) = crate::media_store::extract_target(id, file) else { continue };
@@ -974,28 +1058,16 @@ fn extract_media<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Result
     Ok(())
 }
 
-fn read_archive<R: Read + std::io::Seek>(reader: R) -> Result<Loaded, String> {
-    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Not a valid .{EXTENSION} file: {e}"))?;
+fn read_archive<R: Read + Seek>(reader: R) -> Result<Loaded, String> {
+    let mut archive = open_archive(reader, EXTENSION)?;
     extract_media(&mut archive)?;
-    let mut text = String::new();
-    archive
-        .by_name("project.xml")
-        .map_err(|_| "Archive has no project.xml".to_string())?
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
-    let (project, selection) = from_xml_with(&text, &mut |name| {
+    let document = read_xml(&mut archive, "project.xml")?.ok_or("Archive has no project.xml")?;
+    let (project, selection) = read_document_with(&document, &mut |name| {
         let mut data = Vec::new();
         archive.by_name(name).ok()?.read_to_end(&mut data).ok()?;
         Some(data)
     })?;
-    let mut history_text = String::new();
-    let history = match archive.by_name("history.xml") {
-        Ok(mut f) => {
-            f.read_to_string(&mut history_text).map_err(|e| e.to_string())?;
-            Some(history::from_element(&Element::from_xml(&history_text)?)?)
-        }
-        Err(_) => None,
-    };
+    let history = read_xml(&mut archive, "history.xml")?.map(|el| history::from_element(&el)).transpose()?;
     Ok(Loaded { project, selection, history })
 }
 
@@ -1005,15 +1077,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
 }
 
 pub fn save(project: &Project, selection: &Selection, history: Option<&History>, path: &Path) -> Result<(), String> {
-    let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
-    let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let result = write_archive(std::io::BufWriter::new(file), project, selection, history, true)
-        .and_then(|mut w| w.flush().map_err(|e| e.to_string()));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    replace_file(path, |out| write_archive(out, project, selection, history, true))
 }
 
 pub fn load(path: &Path) -> Result<Loaded, String> {
@@ -1324,6 +1388,6 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(from_bytes(b"not a zip").is_err());
-        assert!(from_xml_with("<other/>", &mut |_| None).is_err());
+        assert!(read_document(&Element::new("other")).is_err());
     }
 }

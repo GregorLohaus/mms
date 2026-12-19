@@ -1,9 +1,0 @@
-name = "Long Tail"
-device = "Transient Shaper"
-
-# Tails brought up, as a compressor would.
-[params]
-Attack = 0.0
-Sustain = 40.0
-Output = 0.0
-Mix = 100.0

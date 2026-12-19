@@ -2328,10 +2328,8 @@ impl App {
                             Some("preset") => {
                                 let device = dm::source_device(p.source).ok_or("a sample pad takes a sample, not a preset")?;
                                 let wanted = rest(5)?;
-                                let preset = crate::presets::list(device, crate::model::DeviceKind::Instrument).into_iter().find(|x| x.name.eq_ignore_ascii_case(&wanted)).ok_or_else(|| format!("no {device} preset {wanted}"))?;
-                                let mut synth = crate::model::Device::create(device, crate::model::Uid(0)).ok_or("no such device")?;
-                                preset.apply(&mut synth);
-                                p.set_params(p.source, &synth.params);
+                                let preset = crate::presets::find(device, crate::model::DeviceKind::Instrument, &wanted).ok_or_else(|| format!("no {device} preset {wanted}"))?;
+                                p.take_preset(&preset);
                                 // A kick's click is the pad's sample.
                                 if p.source == Source::Kick
                                     && let Some(slot) = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).and_then(|d| d.samples.get_mut(pad))

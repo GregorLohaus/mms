@@ -1,9 +1,0 @@
-name = "Sixteenths"
-device = "Arpeggiator"
-
-# Sixteenth notes through the chord.
-[params]
-Rate = "1/16"
-Gate = 50.0
-Octaves = 1.0
-Feel = "Straight"

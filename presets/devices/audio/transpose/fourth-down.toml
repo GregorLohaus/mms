@@ -1,6 +1,0 @@
-name = "Fourth Down"
-device = "Transpose"
-
-# Down a fourth.
-[params]
-Semitones = -5.0

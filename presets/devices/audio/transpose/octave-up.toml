@@ -1,6 +1,0 @@
-name = "Octave Up"
-device = "Transpose"
-
-# Up an octave.
-[params]
-Semitones = 12.0

@@ -1,7 +1,0 @@
-name = "Low and High"
-device = "Band Split"
-
-# Two bands at 200 Hz.
-[params]
-Bands = "2"
-"Crossover 1" = 200.0

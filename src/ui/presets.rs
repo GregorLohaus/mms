@@ -7,6 +7,7 @@ use eframe::egui::{self, Ui};
 
 use super::widgets;
 use crate::model::{Track, Uid};
+use crate::presets::Preset;
 use crate::session::Session;
 
 /// A button opening the Presets panel of a built-in device: load one, save how it is set as one of
@@ -72,10 +73,20 @@ pub fn cycler(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
 }
 
 /// Sets `device` from `preset`, as one step to undo.
-fn load(device: &mut crate::model::Device, preset: &crate::presets::Preset, session: &mut Session) {
+fn load(device: &mut crate::model::Device, preset: &Preset, session: &mut Session) {
     preset.apply(device);
     session.action_label = Some(format!("Load Preset {}", preset.name));
     super::drum_machine_editor::missing_status(session, preset);
+}
+
+/// A preset in a list to pick one from, marked when it is the one called `current`; pointed at, it
+/// says what it is.
+pub fn row(ui: &mut Ui, preset: &Preset, current: Option<&str>) -> egui::Response {
+    let row = widgets::menu_choice(ui, current == Some(preset.name.as_str()), &preset.name);
+    if !preset.description.is_empty() {
+        widgets::hint_beside(ui, &row, &preset.description);
+    }
+    row
 }
 
 /// The Presets panel `opener` opens for `device`.
@@ -89,25 +100,25 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
         ui.set_width(PANEL_W);
         let list = crate::presets::listed(&name, kind);
         let current = track.devices.iter().find(|d| d.id == device).and_then(|d| d.preset.clone());
-        let (built_in, yours): (Vec<_>, Vec<_>) = list.iter().cloned().partition(|p| p.path.is_none());
+        let (built_in, yours): (Vec<&Preset>, Vec<&Preset>) = list.iter().partition(|p| p.path.is_none());
         let mut picked = None;
         let mut delete = None;
         // The list scrolls once it is long, the field to save as staying in view under it.
         widgets::long_list(ui, |ui| {
             if !built_in.is_empty() {
                 widgets::menu_heading(ui, "Built in");
-                for p in &built_in {
-                    if widgets::menu_choice(ui, current.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
-                        picked = Some(p.clone());
+                for &p in &built_in {
+                    if row(ui, p, current.as_deref()).clicked() {
+                        picked = Some(p);
                     }
                 }
             }
             if !yours.is_empty() {
                 widgets::menu_heading(ui, "Yours");
-                for p in &yours {
+                for &p in &yours {
                     ui.horizontal(|ui| {
-                        if widgets::menu_choice(ui, current.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
-                            picked = Some(p.clone());
+                        if row(ui, p, current.as_deref()).clicked() {
+                            picked = Some(p);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::button(ui, "×").on_hover_text("Delete this preset").clicked() {
@@ -132,7 +143,7 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
         if let Some(preset) = picked
             && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
         {
-            load(d, &preset, session);
+            load(d, preset, session);
             ui.close();
         }
         if let Some(gone) = delete {

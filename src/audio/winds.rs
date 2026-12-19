@@ -1166,7 +1166,7 @@ mod tests {
         let x = play_notes(&p, &notes, rate, 1.5);
         assert!(20.0 * (at(&x, 0.7, 0.9) / at(&x, 0.4, 0.5)).log10() > 1.5, "poly sounds both");
         // A trombone slides over its glide.
-        let mut p = preset("Trombone");
+        let mut p = preset("Slide Trombone");
         (p[w::VOICES], p[w::GLIDE], p[w::NOISE]) = (w::LEGATO as f32, 300.0, 0.0);
         let x = play_notes(&p, &[(0.0, 1.5, 48, 0.8), (0.5, 1.5, 55, 0.8)], rate, 1.8);
         let mid = hz(&x, 0.65, 85.0);

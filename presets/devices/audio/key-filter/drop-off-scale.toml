@@ -1,6 +1,0 @@
-name = "Drop Off-Scale"
-device = "Key Filter"
-
-# Off-scale notes dropped.
-[params]
-Mode = "Remove"

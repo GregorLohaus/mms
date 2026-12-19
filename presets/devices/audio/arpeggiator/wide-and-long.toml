@@ -1,9 +1,0 @@
-name = "Wide and Long"
-device = "Arpeggiator"
-
-# Three octaves, the notes almost touching.
-[params]
-Rate = "1/8"
-Gate = 95.0
-Octaves = 3.0
-Feel = "Straight"

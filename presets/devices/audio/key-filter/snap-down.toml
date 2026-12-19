@@ -1,6 +1,0 @@
-name = "Snap Down"
-device = "Key Filter"
-
-# Off-scale notes moved down.
-[params]
-Mode = "Down"

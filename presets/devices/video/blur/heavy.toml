@@ -1,6 +1,0 @@
-name = "Heavy"
-device = "Blur"
-
-# A wash of colour.
-[params]
-Radius = 60.0

@@ -1,9 +1,0 @@
-name = "Four Way"
-device = "Band Split"
-
-# Two bands of mids.
-[params]
-Bands = "4"
-"Crossover 1" = 200.0
-"Crossover 2" = 2500.0
-"Crossover 3" = 6000.0

@@ -1,9 +1,0 @@
-name = "Tight Room"
-device = "Transient Shaper"
-
-# The room taken out of a drum recording.
-[params]
-Attack = 0.0
-Sustain = -60.0
-Output = 0.0
-Mix = 100.0

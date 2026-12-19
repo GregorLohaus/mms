@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::file::xml::Element;
 
@@ -69,6 +69,23 @@ fn fresh_id() -> String {
     format!("{:016x}{:016x}", a, h.finish())
 }
 
+/// An id for the file at `path` made from what is in it, so every copy of it has the same; none for
+/// one that can't be read. A file is gone through again only once it has changed.
+pub fn content_id(path: &Path) -> Option<String> {
+    type Seen = HashMap<PathBuf, ((std::time::SystemTime, u64), String)>;
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Default::default);
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let stamp = (meta.modified().ok()?, meta.len());
+    if let Some((_, id)) = SEEN.lock().unwrap().get(path).filter(|(seen, _)| *seen == stamp) {
+        return Some(id.clone());
+    }
+    // FNV-1a over 128 bits.
+    let hash = std::fs::read(path).ok()?.iter().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |h, byte| (h ^ *byte as u128).wrapping_mul(0x0100_0000_0000_0000_0000_013b));
+    let id = format!("{hash:032x}");
+    SEEN.lock().unwrap().insert(path.to_path_buf(), (stamp, id.clone()));
+    Some(id)
+}
+
 pub fn id_for(path: &Path) -> String {
     let mut reg = registry().lock().unwrap();
     ensure_loaded(&mut reg);
@@ -105,6 +122,6 @@ pub fn adopt(id: &str, path: &Path) {
 }
 
 pub fn extract_target(id: &str, name: &str) -> Option<PathBuf> {
-    let clean: String = name.chars().map(|c| if c == '/' || c == '\0' { '_' } else { c }).collect();
+    let clean: String = name.chars().map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c }).collect();
     Some(store_dir()?.join(id).join(if clean.is_empty() { "media".into() } else { clean }))
 }

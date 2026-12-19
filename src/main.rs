@@ -54,7 +54,7 @@ fn main() -> eframe::Result {
         std::process::exit(plugin::scan::run_subcommand(&args[2..]));
     }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: ui::title_bar::viewport(eframe::egui::ViewportBuilder::default())
             .with_title("mms")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0]),

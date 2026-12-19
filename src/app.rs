@@ -57,6 +57,7 @@ pub struct App {
     file_error: Option<String>,
     allow_close: bool,
     title: String,
+    title_bar: crate::ui::title_bar::TitleBar,
     /// The pattern note held for the drum machine editor's Play, as sent: its track, its note,
     /// and whether the song was playing.
     pattern_note: Option<(crate::model::Uid, u8, bool)>,
@@ -138,6 +139,7 @@ impl App {
             allow_close: false,
             pattern_note: None,
             title: String::new(),
+            title_bar: crate::ui::title_bar::TitleBar::new(cc),
             parked: vec![None],
             front: 0,
             #[cfg(feature = "report")]
@@ -1058,6 +1060,7 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.title_bar.release(raw_input);
         if let Some((modifiers, events)) = self.input_queue.pop_front() {
             raw_input.modifiers = modifiers;
             raw_input.events.extend(events);
@@ -1112,14 +1115,15 @@ impl eframe::App for App {
             recorder,
             placed,
             seen_jumps,
+            title_bar,
             ..
         } = self;
         arranger.follow_playhead(session);
 
         egui::TopBottomPanel::top("transport")
-            .exact_height(36.0)
+            .exact_height(transport::HEIGHT)
             .frame(Frame::new().fill(theme::header()).inner_margin(0))
-            .show(ctx, |ui| transport::show(ui, project, session, history, audio));
+            .show(ctx, |ui| transport::show(ui, title_bar, project, session, history, audio));
 
         if crate::keymap::hints() {
             egui::TopBottomPanel::bottom("global_hints")
@@ -1224,6 +1228,7 @@ impl eframe::App for App {
                 .collapsible(false)
                 .default_rect(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)))
                 .min_size(egui::vec2(200.0, 120.0))
+                .constrain_to(crate::ui::window::room(ctx))
                 .frame(crate::ui::window::frame(ctx).fill(theme::panel()))
                 .show(ctx, |ui| {
                     if let Some(request) = layout::window_header(ui, &panel, panel.home(&tabbed)) {

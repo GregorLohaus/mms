@@ -15,6 +15,14 @@ pub fn frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(-1))
 }
 
+/// Where windows may be: the screen below the top bar, which has the system's own buttons for mms's
+/// window on macOS, drawn over anything there.
+pub fn room(ctx: &egui::Context) -> egui::Rect {
+    let mut room = ctx.content_rect();
+    room.min.y += super::transport::HEIGHT;
+    room
+}
+
 /// The header row. `collapsed`, when given, adds a fold arrow; `controls` sit to the left of the
 /// cross. Says whether the cross was clicked.
 pub fn header(ui: &mut Ui, title: &str, collapsed: Option<&mut bool>, controls: impl FnOnce(&mut Ui)) -> bool {
@@ -49,14 +57,14 @@ const DIALOG_W: f32 = 440.0;
 /// still open: false once its cross was clicked.
 pub fn dialog(ctx: &egui::Context, title: &str, controls: impl FnOnce(&mut Ui), add: impl FnOnce(&mut Ui)) -> bool {
     let mut open = true;
-    egui::Window::new(title).title_bar(false).resizable(false).collapsible(false).default_width(DIALOG_W).frame(frame(ctx)).show(ctx, |ui| {
+    egui::Window::new(title).title_bar(false).resizable(false).collapsible(false).default_width(DIALOG_W).constrain_to(room(ctx)).frame(frame(ctx)).show(ctx, |ui| {
         ui.set_width(DIALOG_W);
         if header(ui, title, None, controls) {
             open = false;
         }
         // Everything below the header scrolls, so the window fits the screen.
-        let room = ui.ctx().content_rect().height() - 140.0;
-        egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room.min(640.0)).auto_shrink([false, true]).show(ui, |ui| {
+        let height = room(ui.ctx()).height() - 104.0;
+        egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height.min(640.0)).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             add(ui);
         });
@@ -86,7 +94,7 @@ struct Fit {
 /// header's size.
 pub fn fitted(ctx: &egui::Context, id: egui::Id, title: &str, collapsed: bool) -> egui::Window<'static> {
     let fit = ctx.data(|d| d.get_temp::<Fit>(id.with("fit")));
-    let mut window = egui::Window::new(title).id(id).title_bar(false).frame(frame(ctx)).resizable(!collapsed).min_size(LEAST);
+    let mut window = egui::Window::new(title).id(id).title_bar(false).constrain_to(room(ctx)).frame(frame(ctx)).resizable(!collapsed).min_size(LEAST);
     if let Some(fit) = fit
         && !collapsed
     {
@@ -110,7 +118,7 @@ pub fn fitted_body<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R)
     ui.spacing_mut().scroll.bar_outer_margin = ui.style().interaction.resize_grab_radius_side + 1.0;
     let out = egui::ScrollArea::both().id_salt(key).scroll_source(source).show(ui, add);
     let size = ui.max_rect().size();
-    let cap = ui.ctx().content_rect().shrink(16.0).size();
+    let cap = room(ui.ctx()).shrink(16.0).size();
     let auto = (size + out.content_size - out.inner_rect.size()).min(cap);
     let before = ui.data(|d| d.get_temp::<Fit>(key));
     // While the content changes size (and on the first pass, at egui's default size) the window is

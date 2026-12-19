@@ -134,8 +134,12 @@ impl BarItem {
     }
 }
 
+/// How tall the top bar is.
+pub const HEIGHT: f32 = 36.0;
+
 pub fn show(
     ui: &mut Ui,
+    title_bar: &super::title_bar::TitleBar,
     project: &mut Project,
     session: &mut Session,
     history: &mut History,
@@ -144,7 +148,9 @@ pub fn show(
     // The status and Settings on the right are laid out first; the rest gets the width left over,
     // and scrolls sideways (with the wheel too) when the window is narrower than it.
     let shown = crate::config::settings();
-    let full = ui.available_rect_before_wrap();
+    let full = title_bar.show(ui);
+    // Its labels leave the mouse to the bar, which moves the window, and aren't selected as text.
+    ui.style_mut().interaction.selectable_labels = false;
     let width_key = egui::Id::new("transport_left_width");
     let left_width: f32 = ui.data(|d| d.get_temp(width_key)).unwrap_or(0.0);
     let room = full.width() - left_width > 240.0;
@@ -162,6 +168,8 @@ pub fn show(
             .id_salt("transport_bar")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
+            // Where the bar is the window's title bar, dragging it moves the window.
+            .scroll_source(egui::scroll_area::ScrollSource { drag: !cfg!(target_os = "macos"), ..Default::default() })
             .show(ui, |ui| {
                 ui.set_height(left.height());
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -37,6 +37,7 @@ pub mod slices;
 pub mod spectrum;
 pub mod synth_editor;
 pub mod theme;
+pub mod title_bar;
 pub mod time_tools;
 pub mod clip_editor;
 pub mod transport;

@@ -112,12 +112,14 @@ pub struct Pad {
     pub synth: Vec<f32>,
     pub kick: Vec<f32>,
     pub sample: Vec<f32>,
+    /// The preset of its synth its sound was last set from, by name.
+    pub preset: Option<String>,
 }
 
 impl Pad {
     pub fn new(name: &str, note: u8, source: Source) -> Self {
         let defaults = |s: Source| template(s).iter().map(|p| p.default).collect();
-        Self { name: name.into(), note, source, choke: 0, synth: defaults(Source::Synth), kick: defaults(Source::Kick), sample: defaults(Source::Sample) }
+        Self { name: name.into(), note, source, choke: 0, synth: defaults(Source::Synth), kick: defaults(Source::Kick), sample: defaults(Source::Sample), preset: None }
     }
 
     pub fn values(&self, source: Source) -> &[f32] {
@@ -159,7 +161,7 @@ impl Pad {
     pub fn load(&mut self, source: Source, preset: &str, edits: &[(usize, f32)]) {
         let Some(device) = source_device(source) else { return };
         let Some(mut synth) = Device::create(device, Uid(0)) else { return };
-        if let Some(p) = crate::presets::built_in(device).into_iter().find(|p| p.name == preset) {
+        if let Some(p) = crate::presets::built_in_named(device, preset) {
             p.apply(&mut synth);
         }
         for (i, v) in edits {
@@ -191,12 +193,14 @@ impl Pad {
         if let Some(slot) = device.samples.first_mut() {
             *slot = sample;
         }
+        device.preset = self.preset.clone();
         Some(device)
     }
 
     /// Takes back the sound from the device `as_device` made.
     pub fn take_from(&mut self, device: &Device) {
         self.set_params(self.source, &device.params);
+        self.preset = device.preset.clone();
     }
 }
 

@@ -1,0 +1,29 @@
+name = "Erhu"
+device = "String Synth"
+
+# A two-stringed fiddle bowed close to the bridge and pressed hard, its small body a drum:
+# nasal, reedy, quick.
+[params]
+Exciter = "Bow"
+Position = 8.0
+Pressure = 75.0
+"Bow Attack" = 60.0
+Decay = 0.80
+Damping = 30.0
+Release = 100.0
+Body = "Violin"
+"Body Amount" = 50.0
+"Mic Position" = 20.0
+"Mic Width" = 30.0
+"Mic Mix" = 20.0
+Tune = 0.0
+Velocity = 60.0
+Volume = -3.0
+Noise = 25.0
+Vibrato = 60.0
+Glide = 30.0
+Voices = "Legato"
+
+[mpe]
+pressure = { Pressure = 0.3 }
+timbre = { Position = 0.25 }

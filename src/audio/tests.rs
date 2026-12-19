@@ -771,10 +771,45 @@ fn quantize_delays_early_live_notes_to_the_next_grid_line() {
 }
 
 #[test]
+fn quantize_judges_live_notes_where_they_were_heard_and_waits_past_the_forgiveness() {
+    let (mut project, keys, _) = synth_project();
+    let id = project.new_id();
+    let mut device = Device::create("Quantize", id).unwrap();
+    device.params[0].value = device.params[0].normalize(2.0); // a beat
+    project.track_mut(keys).unwrap().devices.insert(0, device);
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    // The driver plays each buffer 100 ms (a fifth of a beat) after it has it, so what is heard
+    // trails the beat being rendered by that.
+    live.rig.renderer.set_output_delay(4800);
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let beat = |samples: usize| samples as f64 / SR as f64 * 2.0;
+    let mut out = capture(&mut live.rig, 1.125);
+    // Rendering about 2.24, heard about 2.04: just after the line at 2, so played at once.
+    let first = beat(out.len());
+    live.note(60, 0.8);
+    out.extend(capture(&mut live.rig, 0.25));
+    live.note(60, 0.0);
+    out.extend(capture(&mut live.rig, 0.3));
+    // Rendering about 3.34, heard about 3.14: later after the line at 3 than the forgiveness (a
+    // tenth of a beat), so it waits for the one at 4.
+    let second = beat(out.len());
+    assert!((second - 0.2 - 3.0) > 0.1, "{second}");
+    live.note(62, 0.8);
+    out.extend(capture(&mut live.rig, 0.5));
+    live.note(62, 0.0);
+    out.extend(capture(&mut live.rig, 0.75));
+    let heard = onsets(&out);
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!((heard[0] - first).abs() < 0.005, "played at once at {first}: {heard:?}");
+    let due = 4.0 + beat(super::oversample::DELAY);
+    assert!((heard[1] - due).abs() < 0.002, "waited for the line at 4: {heard:?}");
+}
+
+#[test]
 fn key_filter_snaps_notes_to_the_project_scale() {
     use super::dsp::{Context, KeyFilter, NoteBuffer, NoteEffect, NoteOn};
     let scale = crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major };
-    let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: Default::default(), oversample: 4 };
+    let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: Default::default(), oversample: 4, behind: 0.0 };
     let run = |mode: f32, input: &[NoteOn], fx: &mut KeyFilter| {
         let mut buf = NoteBuffer::default();
         for n in input {
@@ -1528,7 +1563,7 @@ fn a_device_reports_what_it_hears_with_the_song_stopped_and_then_falls_quiet() {
     let mut live = LiveRig::new(&project, Some(keys), false);
     let (probes_tx, mut probes) = rtrb::RingBuffer::new(4096);
     live.rig.renderer.connect_probes(probes_tx);
-    let mut count = |probes: &mut rtrb::Consumer<(Uid, super::Probe)>| {
+    let count = |probes: &mut rtrb::Consumer<(Uid, super::Probe)>| {
         let mut n = 0;
         while let Ok((id, _)) = probes.pop() {
             assert_eq!(id, comp);

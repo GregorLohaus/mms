@@ -6,7 +6,7 @@ use eframe::egui::{
 use super::{theme, widgets};
 use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::plugin::{PluginHost, PluginInfo};
-use crate::session::Session;
+use crate::session::{Folded, Session};
 
 fn kind_color(kind: DeviceKind) -> Color32 {
     match kind {
@@ -66,79 +66,65 @@ pub fn key_sources(project: &Project, track: Uid) -> Vec<(Sidechain, String)> {
 }
 
 pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sidechain, String)]) {
-    let current = device.sidechain.and_then(|s| sources.iter().find(|(k, _)| *k == s)).map_or("No sidechain".to_string(), |(_, n)| n.clone());
-    egui::ComboBox::from_id_salt(("sidechain", device.id))
-        .selected_text(RichText::new(current).size(10.5))
-        .width(108.0)
-        .show_ui(ui, |ui| {
-            crate::ui::widgets::menu_value(ui, &mut device.sidechain, None, "No sidechain");
-            for (key, name) in sources {
-                crate::ui::widgets::menu_value(ui, &mut device.sidechain, Some(*key), name);
-            }
-        })
-        .response
+    let choices = std::iter::once((None, "No sidechain".to_string())).chain(sources.iter().map(|(k, n)| (Some(*k), n.clone())));
+    crate::ui::widgets::Dropdown::new(("sidechain", device.id))
+        .show_value(ui, &mut device.sidechain, choices)
         .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
 }
 
 fn extras_editor(ui: &mut Ui, device: &mut Device) -> bool {
     let id = device.id;
     let mut changed = false;
-    for (slot, extra) in device.extras.iter_mut().enumerate() {
-        match extra.mode.as_str() {
-            "curves" => {
-                ui.label(RichText::new(&extra.label).size(10.5).color(theme::text_dim()));
-                changed |= super::curve_editor::show(ui, extra, (id, slot));
-            }
-            "label" => {
-                ui.label(RichText::new(&extra.text).size(10.5).color(theme::text_dim()));
-            }
-            mode => {
-                ui.horizontal(|ui| {
-                    ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(&extra.label).size(10.5).color(theme::text_dim())).truncate());
-                    let browse = matches!(mode, "file" | "folder");
-                    let width = ui.available_width() - if browse { 26.0 } else { 0.0 };
-                    let edit = if mode == "multi" { egui::TextEdit::multiline(&mut extra.text).desired_rows(3) } else { egui::TextEdit::singleline(&mut extra.text) };
-                    changed |= ui.add_sized(vec2(width.max(60.0), 18.0), edit.font(egui::TextStyle::Small)).changed();
-                    if browse && ui.small_button("…").on_hover_text("Browse").clicked() {
-                        let dialog = rfd::FileDialog::new();
-                        let picked = if mode == "file" { dialog.pick_file() } else { dialog.pick_folder() };
-                        if let Some(path) = picked {
-                            extra.text = path.display().to_string();
-                            changed = true;
-                        }
-                    }
-                });
+    widgets::form(ui, |form| {
+        for (slot, extra) in device.extras.iter_mut().enumerate() {
+            match extra.mode.as_str() {
+                "curves" => {
+                    form.heading(&extra.label);
+                    changed |= form.area(|ui| super::curve_editor::show(ui, extra, (id, slot)));
+                }
+                "label" => form.note(&extra.text),
+                mode => {
+                    form.row(&extra.label.clone(), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if matches!(mode, "file" | "folder") && widgets::button(ui, "…").on_hover_text("Browse").clicked() {
+                                let dialog = rfd::FileDialog::new();
+                                let picked = if mode == "file" { dialog.pick_file() } else { dialog.pick_folder() };
+                                if let Some(path) = picked {
+                                    extra.text = path.display().to_string();
+                                    changed = true;
+                                }
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let edit = if mode == "multi" { widgets::text_area(ui, &mut extra.text) } else { widgets::text_field(ui, &mut extra.text, "") };
+                                changed |= edit.changed();
+                            });
+                        });
+                    });
+                }
             }
         }
-    }
+    });
     changed
 }
 
 fn input_pickers(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
     let id = device.id;
-    for (slot, input) in device.inputs.iter_mut().enumerate().filter(|(_, i)| !i.main) {
-        ui.horizontal(|ui| {
+    widgets::form(ui, |form| {
+        for (slot, input) in device.inputs.iter_mut().enumerate().filter(|(_, i)| !i.main) {
             let label = if input.mask && !input.label.to_lowercase().contains("mask") { format!("{} (mask)", input.label) } else { input.label.clone() };
-            ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(label).size(10.5).color(theme::text_dim())).truncate());
-            let none = if input.optional { "None" } else { "None (required)" };
-            let current = input.source.and_then(|s| sources.iter().find(|(t, _)| *t == s)).map_or(none.to_string(), |(_, n)| n.clone());
-            egui::ComboBox::from_id_salt(("video_input", id, slot))
-                .selected_text(RichText::new(current).size(10.5))
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    crate::ui::widgets::menu_value(ui, &mut input.source, None, none);
-                    for (track, name) in sources {
-                        crate::ui::widgets::menu_value(ui, &mut input.source, Some(*track), name);
-                    }
-                })
-                .response
-                .on_hover_text(if input.mask {
-                    "The chosen track's picture drives this mask: its alpha, or its brightness when the picture has no transparency. Mute the track to use it only as a mask."
-                } else {
-                    "The chosen track's picture is fed into this input. Mute the track to use it only as an input."
-                });
-        });
-    }
+            form.row(&label, |ui| {
+                let none = if input.optional { "None" } else { "None (required)" };
+                let choices = std::iter::once((None, none.to_string())).chain(sources.iter().map(|(t, n)| (Some(*t), n.clone())));
+                widgets::Dropdown::new(("video_input", id, slot))
+                    .show_value(ui, &mut input.source, choices)
+                    .on_hover_text(if input.mask {
+                        "The chosen track's picture drives this mask: its alpha, or its brightness when the picture has no transparency. Mute the track to use it only as a mask."
+                    } else {
+                        "The chosen track's picture is fed into this input. Mute the track to use it only as an input."
+                    });
+            });
+        }
+    });
 }
 
 pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Color32, live: Option<crate::audio::Probe>, height: f32) {
@@ -292,21 +278,22 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
         }
         n if n > 2 => {
             painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}  ▾", param.format(shown)), FontId::monospace(10.0), if response.hovered() { theme::text() } else { theme::text_dim() });
+            let tint = if response.hovered() { theme::text() } else { theme::text_dim() };
+            let value_end = widgets::dropdown_arrow(&painter, rect, tint);
+            painter.text(pos2(value_end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), tint);
             let current = param.denormalize(param.value).round() as usize;
             let labels = param.labels.clone();
             let mut picked = None;
-            let choices = egui::Popup::menu(&response).id(response.id.with("choices"));
-            let choices = if modulating { choices.open_memory(Some(egui::SetOpenCommand::Bool(false))) } else { choices };
-            choices.show(|ui| {
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            // While modulators are being mapped, a click maps the parameter instead of opening the list.
+            if !modulating {
+                widgets::Dropdown::new("choices").list(&response, |ui| {
                     for (i, label) in labels.iter().enumerate() {
-                        if crate::ui::widgets::menu_choice(ui, current == i, label).clicked() {
+                        if widgets::menu_choice(ui, current == i, label).clicked() {
                             picked = Some(i);
                         }
                     }
                 });
-            });
+            }
             if let Some(i) = picked
                 && let Some(param) = track.param_mut(target)
             {
@@ -350,7 +337,7 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     if !mods.is_empty() {
         painter.vline(x(base), rect.y_range(), Stroke::new(1.0_f32, theme::text_dim()));
     }
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    widgets::outline(&painter, rect);
     if super::modulators::interact(ui, &response, track, target, session, width) {
         response.mark_changed();
     }
@@ -372,13 +359,13 @@ fn key_picker(ui: &mut Ui, device: &Device, session: &mut Session) {
 fn ofx_status(ui: &mut Ui, id: Uid) {
     match crate::ofx::status(id) {
         crate::ofx::HostStatus::Crashed(why) => {
-            ui.label(RichText::new(format!("The plugin {why}; its video passes through unchanged.")).color(theme::arm()).size(11.0));
-            if ui.small_button("Restart").on_hover_text("Start the plugin again from its saved settings").clicked() {
+            widgets::warning(ui, format!("The plugin {why}; its video passes through unchanged."));
+            if widgets::button(ui, "Restart").on_hover_text("Start the plugin again from its saved settings").clicked() {
                 crate::ofx::restart(id);
             }
         }
         crate::ofx::HostStatus::Unloaded => {
-            ui.label(RichText::new("Unloaded until its video is near the playhead").color(theme::text_dim()).size(10.5))
+            widgets::caption(ui, "Unloaded until its video is near the playhead")
                 .on_hover_text("Each OFX plugin runs in a process of its own, started ahead of the playhead and stopped when idle or disabled");
         }
         _ => {}
@@ -394,23 +381,18 @@ fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, ses
     let inactive_id = egui::Id::new(("plugin_inactive", id));
     let mut show_inactive: bool = ui.data(|d| d.get_temp(inactive_id)).unwrap_or(false);
     if track.devices[index].params.len() > SEARCH_FROM || !disabled.is_empty() {
-        card_row(ui, |ui| {
-            // Set in the rows' own type and inset, so it reads as one of them.
-            ui.add(
-                egui::TextEdit::singleline(&mut search)
-                    .hint_text(RichText::new("Search parameters").size(10.5).color(theme::text_dim()))
-                    .font(FontId::proportional(10.5))
-                    .margin(egui::Margin::symmetric(5, 0))
-                    .frame(false)
-                    .desired_width(ui.available_width() - if disabled.is_empty() { 0.0 } else { 70.0 }),
-            );
-            if !disabled.is_empty()
-                && widgets::segment(ui, show_inactive, RichText::new("Inactive").size(10.5))
-                    .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()))
-                    .clicked()
-            {
-                show_inactive = !show_inactive;
-            }
+        widgets::table_row(ui, |ui| {
+            // The switch at the end of the row, the field filling the rest, as the browser's filter.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !disabled.is_empty()
+                    && widgets::segment(ui, show_inactive, "Inactive")
+                        .on_hover_text(format!("{} parameters are switched off by the plugin in its current mode", disabled.len()))
+                        .clicked()
+                {
+                    show_inactive = !show_inactive;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| widgets::text_field(ui, &mut search, "Search parameters"));
+            });
         });
     }
     ui.data_mut(|d| {
@@ -520,7 +502,7 @@ fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], chain: ChainKind, slot: Slot, 
             continue;
         }
         any = true;
-        ui.menu_button(kind.label(), |ui| {
+        widgets::submenu(ui, kind.label(), |ui| {
             // A parallel chain can't hold a device with chains of its own.
             let nests = |name: &str| slot.0.is_some() && Device::create(name, Uid(0)).is_some_and(|d| d.output_capacity() > 0);
             for name in builtins.iter().filter(|n| !nests(n)) {
@@ -541,23 +523,31 @@ fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], chain: ChainKind, slot: Slot, 
         });
     }
     if !any {
-        ui.label(RichText::new("Nothing fits here").color(theme::text_dim()));
+        widgets::caption(ui, "Nothing fits here");
     }
     ui.separator();
     let rescan = if session.scanning_plugins { "Scanning plugins…" } else { "Rescan Plugins" };
-    if ui.add_enabled(!session.scanning_plugins, egui::Button::new(rescan)).clicked() {
+    if ui.add_enabled_ui(!session.scanning_plugins, |ui| widgets::menu_item(ui, rescan)).inner.clicked() {
         session.rescan_plugins = true;
         ui.close();
     }
 }
 
-/// A card's width: its own, and its modulators' column when it has any.
-fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
-    own_width(device, card_h, bars) + if device.modulators.is_empty() { 0.0 } else { super::modulators::COLUMN_W }
+/// A card's width: its own, and its modulators' column when it has any; folded, a strip's.
+fn card_width(device: &Device, folded: &Folded, card_h: f32, bars: bool) -> f32 {
+    if folded.devices.contains(&device.id) {
+        return widgets::FOLDED_W;
+    }
+    let column = match () {
+        _ if device.modulators.is_empty() => 0.0,
+        _ if folded.modulators.contains(&device.id) => widgets::FOLDED_W,
+        _ => super::modulators::COLUMN_W,
+    };
+    own_width(device, card_h, bars) + column
 }
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
-    if device.name == "Ducker" && device.plugin.is_none() {
+    if matches!(device.name.as_str(), "Ducker" | "Compressor") && device.plugin.is_none() {
         return 350.0;
     }
     if device.plugin.is_some() || bars {
@@ -586,12 +576,12 @@ impl Flow {
 /// The cards in chain order, each with its width across: a device with its outputs, the chains
 /// unfolded on them (`open`) and where they are mixed, one after another. A chain's + is at its end.
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
-fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
+fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, folded: &Folded, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
     let devices = &track.devices;
     let mut out = vec![(Item::Track, TRACK_W)];
     let main = track.chain(None);
     for &i in &main {
-        out.push((Item::Device(i), card_width(&devices[i], card_h, bars)));
+        out.push((Item::Device(i), card_width(&devices[i], folded, card_h, bars)));
         let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
         if listed.is_empty() {
             continue;
@@ -602,7 +592,7 @@ fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, 
             out.push((Item::Branch(branch), BRANCH_W));
             let chain = track.chain(Some(branch));
             for &j in &chain {
-                out.push((Item::Device(j), card_width(&devices[j], card_h, bars)));
+                out.push((Item::Device(j), card_width(&devices[j], folded, card_h, bars)));
             }
             out.push((Item::Gap((Some(branch), chain.len())), SLOT_W));
         }
@@ -670,15 +660,10 @@ fn inner(ui: &mut Ui, rect: Rect, flow: Flow) -> Ui {
     child
 }
 
-/// A row across a card, its controls left to right in cells.
-fn card_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let width = ui.available_width();
-    let row = ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_size(vec2(width, theme::ROW_H));
-        add(ui)
-    });
-    ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-    row.inner
+/// The name a card of the chain is headed with (its track's, a parallel chain's).
+fn card_title(ui: &mut Ui, name: &str) {
+    ui.add_space(8.0);
+    ui.add(egui::Label::new(RichText::new(name).strong().color(theme::text())).truncate());
 }
 
 /// A place a device can be added or dropped (`slot`), by `response`: a device dragged onto it that
@@ -730,15 +715,13 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost) {
     let Some(track_id) = session.selection.track else {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Select a track to see its device chain").color(theme::text_dim()));
-        });
+        widgets::empty_panel(ui, "Select a track to see its device chain");
         return;
     };
     let mut action = None;
     let sources: Vec<(Uid, String)> = project.tracks.iter().filter(|t| t.id != track_id).map(|t| (t.id, t.name.clone())).collect();
     let keys = key_sources(project, track_id);
-    let (meter, beats_per_bar) = (project.bars(), project.beats_per_bar);
+    let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
     if session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         session.mapping = None;
     }
@@ -753,8 +736,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         let size = vec2(area.width(), area.height() + 1.0);
         let heights_id = egui::Id::new(("device_heights", track_id));
         let known: std::collections::HashMap<Item, f32> = ui.data(|d| d.get_temp(heights_id)).unwrap_or_default();
-        let height = |item: Item| known.get(&item).copied().unwrap_or_else(|| first_height(item));
-        let cards = place(&items(track, &session.open_outputs, size.y, bars), flow, pos2(0.0, 0.0), size, &height);
+        let height = |item: Item| match item {
+            // A folded device is its name's row.
+            Item::Device(i) if session.folded.devices.contains(&track.devices[i].id) => theme::ROW_H,
+            _ => known.get(&item).copied().unwrap_or_else(|| first_height(item)),
+        };
+        let cards = place(&items(track, &session.open_outputs, &session.folded, size.y, bars), flow, pos2(0.0, 0.0), size, &height);
         let content = cards.iter().fold(Rect::NOTHING, |r, c| r.union(c.1));
         let mut measured = std::collections::HashMap::new();
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
@@ -781,9 +768,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         Item::Track => {
                             card_frame(ui, rect, track.color);
                             let mut ui = inner(ui, rect, flow);
-                            card_row(&mut ui, |ui| {
-                                ui.add_space(8.0);
-                                ui.add(egui::Label::new(RichText::new(&track.name).strong().color(theme::text())).truncate());
+                            widgets::table_row(&mut ui, |ui| {
+                                card_title(ui, &track.name);
                             });
                             widgets::heading_row(&mut ui, "Track", |_| {});
                             let targets = [ParamTarget::Volume, ParamTarget::Pan];
@@ -792,7 +778,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         }
                         Item::Gap(slot) => {
                             let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot.0, slot.1)), Sense::click());
-                            ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+                            widgets::outline(ui.painter(), rect);
                             if let Some(hot) = insert_point(ui, track, slot, &response, dragging, rect.center() + vec2(10.0, 10.0), session, &mut action) {
                                 let color = match (dragging.is_some(), hot) {
                                     (true, true) => theme::accent(),
@@ -821,27 +807,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             });
                             let listed = track.listed_outputs(index);
                             ScrollArea::vertical().id_salt(("outputs", id)).auto_shrink([false, flow == Flow::Down]).show(&mut ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = -1.0;
                                 for (output, name, on) in &listed {
                                     let (output, name) = (*output, if *on { name.clone() } else { format!("{name} (off)") });
                                     let branch = Branch { source: id, output };
                                     let open = session.open_outputs.contains(&branch);
                                     let count = track.chain(Some(branch)).len();
-                                    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click());
-                                    let painter = ui.painter();
-                                    if open {
-                                        painter.rect_filled(row, 0.0, theme::selection());
-                                        painter.rect_filled(Rect::from_min_max(row.min, pos2(row.left() + 2.0, row.bottom())), 0.0, accent);
-                                    } else if response.hovered() {
-                                        painter.rect_filled(row, 0.0, theme::hover().gamma_multiply(0.6));
-                                    }
-                                    painter.rect_stroke(row, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-                                    let color = if open || count > 0 { theme::text() } else { theme::text_dim() };
-                                    let font = FontId::proportional(10.5);
-                                    painter.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("{} {name}", output + 1), font.clone(), color);
-                                    if count > 0 {
-                                        painter.text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), font, theme::text_dim());
-                                    }
+                                    let label = format!("{} {name}", output + 1);
+                                    let detail = if count > 0 { count.to_string() } else { String::new() };
+                                    let response = widgets::ListRow::new(&label).selected(open).accent(accent).dim(count == 0).detail(detail).show(ui);
                                     let word = word.to_lowercase();
                                     let tip = match (open, count) {
                                         (true, _) => format!("Fold this {word}'s chain"),
@@ -863,7 +836,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             card_frame(ui, rect, kind_color(track.devices[index].kind));
                             let mut ui = inner(ui, rect, flow);
                             widgets::heading_row(&mut ui, "Mix", |_| {});
-                            widgets::note_row(&mut ui, RichText::new("The outputs, mixed, go on through the track's chain").size(10.0).color(theme::text_dim()));
+                            widgets::note_row(&mut ui, "The outputs, mixed, go on through the track's chain");
                             Some(ui.min_rect().bottom())
                         }
                         Item::Branch(branch) => {
@@ -881,19 +854,18 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     }
                                 });
                             });
-                            card_row(&mut ui, |ui| {
-                                ui.add_space(8.0);
-                                ui.add(egui::Label::new(RichText::new(name).strong().color(theme::text())).truncate());
+                            widgets::table_row(&mut ui, |ui| {
+                                card_title(ui, &name);
                             });
                             let count = track.chain(Some(branch)).len();
-                            widgets::note_row(&mut ui, RichText::new(match (instruments, count) {
+                            widgets::note_row(&mut ui, match (instruments, count) {
                                 (true, 0) => "No instrument yet: + adds one".to_string(),
                                 (false, 0) => "No effects yet: + adds one".to_string(),
                                 (true, 1) => "1 device, then mixed".to_string(),
                                 (true, n) => format!("{n} devices, then mixed"),
                                 (false, 1) => "1 effect, then mixed".to_string(),
                                 (false, n) => format!("{n} effects, then mixed"),
-                            }).size(10.0).color(theme::text_dim()));
+                            });
                             Some(ui.min_rect().bottom())
                         }
                         Item::Device(index) => {
@@ -903,181 +875,224 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             };
                             let accent = kind_color(kind);
                             card_frame(ui, rect, if dragging == Some(index) { theme::select() } else { accent });
-                            let rect = if track.devices[index].modulators.is_empty() {
-                                rect
-                            } else {
-                                // On the card's own lines, as its rows are.
-                                let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
-                                super::modulators::column(ui, column, track, index, session, &meter, beats_per_bar);
-                                // A point over the column, so the card's edge and the column's are one line.
-                                Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
-                            };
-                            let mut ui = inner(ui, rect, flow);
-                            card_row(&mut ui, |ui| {
+                            let folded = session.folded.devices.contains(&id);
+                            if folded && flow == Flow::Across {
+                                // A strip: its arrow, its switch and its name, which unfolds it or drags it.
                                 let mut enabled = track.devices[index].enabled;
-                                if widgets::segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
-                                    enabled = !enabled;
-                                }
+                                let (arrow, label) = widgets::folded_strip(ui, ("folded_device", id), rect, &name, !enabled, |ui| {
+                                    if widgets::fill_segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
+                                        enabled = !enabled;
+                                    }
+                                });
                                 track.devices[index].enabled = enabled;
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if widgets::segment(ui, false, "×").on_hover_text("Remove").clicked() {
-                                        action = Some(Action::Remove(id));
+                                label.dnd_set_drag_payload(DeviceDrag(index));
+                                if label.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                                }
+                                if arrow.clicked() || label.on_hover_text("Click to expand; drag to reorder").clicked() {
+                                    session.folded.devices.remove(&id);
+                                }
+                                None
+                            } else {
+                                let rect = if track.devices[index].modulators.is_empty() || folded {
+                                    rect
+                                } else if session.folded.modulators.contains(&id) {
+                                    // Folded to a strip along the card's end, on the card's own lines.
+                                    let column = Rect::from_min_max(pos2(rect.right() - widgets::FOLDED_W, rect.top()), rect.max);
+                                    let count = track.devices[index].modulators.len();
+                                    let (arrow, label) = widgets::folded_strip(ui, ("folded_modulators", id), column, &format!("Modulators · {count}"), false, |_| {});
+                                    if arrow.clicked() || label.on_hover_text("Expand the modulators").clicked() {
+                                        session.folded.modulators.remove(&id);
                                     }
-                                    if track.devices[index].modulators.is_empty()
-                                        && widgets::segment(ui, false, RichText::new("+ Mod").size(10.5)).on_hover_text("Add a modulator: a shape repeating in time with the song that moves parameters").clicked()
-                                    {
-                                        super::modulators::add(track, index, session, beats_per_bar);
-                                    }
-                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                        ui.add_space(8.0);
-                                        let color = if enabled { theme::text() } else { theme::text_dim() };
-                                        let handle = ui.dnd_drag_source(egui::Id::new(("device_drag", id)), DeviceDrag(index), |ui| {
-                                            ui.add(egui::Label::new(RichText::new(&name).strong().color(color)).truncate().selectable(false));
-                                        });
-                                        if handle.response.hovered() {
-                                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                                    Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
+                                } else {
+                                    // On the card's own lines, as its rows are.
+                                    let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
+                                    super::modulators::column(ui, column, track, index, session, &time, beats_per_bar);
+                                    // A point over the column, so the card's edge and the column's are one line.
+                                    Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
+                                };
+                                let mut ui = inner(ui, rect, flow);
+                                widgets::table_row(&mut ui, |ui| {
+                                    if widgets::fold_cell(ui, folded).clicked() {
+                                        if folded {
+                                            session.folded.devices.remove(&id);
+                                        } else {
+                                            session.folded.devices.insert(id);
                                         }
-                                        handle.response.on_hover_text("Drag to reorder");
+                                    }
+                                    let mut enabled = track.devices[index].enabled;
+                                    if widgets::segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
+                                        enabled = !enabled;
+                                    }
+                                    track.devices[index].enabled = enabled;
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if widgets::segment(ui, false, "×").on_hover_text("Remove").clicked() {
+                                            action = Some(Action::Remove(id));
+                                        }
+                                        if track.devices[index].modulators.is_empty()
+                                            && widgets::segment(ui, false, "+ Mod").on_hover_text("Add a modulator: a shape repeating in time with the song that moves parameters").clicked()
+                                        {
+                                            super::modulators::add(track, index, session, beats_per_bar);
+                                        }
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.add_space(8.0);
+                                            let color = if enabled { theme::text() } else { theme::text_dim() };
+                                            let handle = ui.dnd_drag_source(egui::Id::new(("device_drag", id)), DeviceDrag(index), |ui| {
+                                                ui.add(egui::Label::new(RichText::new(&name).strong().color(color)).truncate().selectable(false));
+                                            });
+                                            if handle.response.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                                            }
+                                            handle.response.on_hover_text("Drag to reorder");
+                                        });
                                     });
                                 });
-                            });
-                            match format {
-                                Some(format) => {
-                                    widgets::heading_row(&mut ui, &format!("{} · {}", format.label(), kind.label()), |ui| {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let open = plugins.editor_open(id);
-                                            if plugins.has_editor(id) && widgets::segment(ui, open, "Editor").clicked() {
-                                                action = Some(Action::Editor(id, !open));
-                                            }
-                                            if let Some(plugin) = track.devices[index].plugin.as_ref().filter(|p| cfg!(unix) && p.format != crate::model::PluginFormat::Ofx) {
-                                                if track.own_process {
-                                                    ui.add_enabled_ui(false, |ui| widgets::segment(ui, true, "Track's process"))
-                                                        .response
-                                                        .on_disabled_hover_text("This track runs its plugins in a process of their own (Inspector → Plugins)");
-                                                } else {
-                                                    let own = crate::plugin::isolated(plugin);
-                                                    if widgets::segment(ui, own, "Own process")
-                                                        .on_hover_text(format!("Run every {} in a process of its own: if it crashes, only it stops", track.devices[index].name))
-                                                        .clicked()
-                                                    {
-                                                        crate::plugin::set_isolated(plugin, !own);
+                                if !folded {
+                                    match format {
+                                        Some(format) => {
+                                            widgets::heading_row(&mut ui, &format!("{} · {}", format.label(), kind.label()), |ui| {
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    let open = plugins.editor_open(id);
+                                                    if plugins.has_editor(id) && widgets::segment(ui, open, "Editor").clicked() {
+                                                        action = Some(Action::Editor(id, !open));
                                                     }
-                                                }
-                                            }
-                                        });
-                                    });
-                                    if matches!(kind, DeviceKind::AudioFx | DeviceKind::Instrument) {
-                                        widgets::heading_row(&mut ui, "Sidechain", |ui| sidechain_picker(ui, &mut track.devices[index], &keys));
-                                    }
-                                    if kind == DeviceKind::VideoFx {
-                                        if track.devices[index].generator() {
-                                            ui.label(RichText::new("Generator: draws its own picture where the track has no clip").size(10.5).color(theme::text_dim()));
-                                        }
-                                        input_pickers(&mut ui, &mut track.devices[index], &sources);
-                                        if extras_editor(&mut ui, &mut track.devices[index]) {
-                                            session.action_label = Some("Edit Plugin Setting".into());
-                                        }
-                                    }
-                                    let installed = track.devices[index]
-                                        .plugin
-                                        .as_ref()
-                                        .is_some_and(|p| crate::plugin::locate(p.format, &p.id, &p.path).is_some());
-                                    if !installed && !session.scanning_plugins {
-                                        widgets::note_row(
-                                            &mut ui,
-                                            RichText::new("Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan.")
-                                                .color(theme::arm())
-                                                .size(11.0),
-                                        );
-                                    } else if let Some(error) = plugins.errors.get(&id) {
-                                        card_row(&mut ui, |ui| {
-                                            if plugins.crashed(id) && widgets::segment(ui, false, "Reload").on_hover_text("Start it again, in the state it was last saved in").clicked() {
-                                                action = Some(Action::Reload(id));
-                                            }
-                                            ui.label(RichText::new(error).color(theme::arm()).size(11.0));
-                                        });
-                                    } else if track.devices[index].plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx) && track.devices[index].enabled {
-                                        ofx_status(&mut ui, id);
-                                    } else if plugins.latency(id) > 0 {
-                                        let samples = plugins.latency(id);
-                                        // The plugin's output arrives late; other tracks are delayed by the same amount so everything stays in time.
-                                        widgets::note_row(&mut ui, RichText::new(format!("Latency {samples} samples, compensated")).color(theme::text_dim()).size(10.5));
-                                    }
-                                    param_list(&mut ui, track, index, accent, session, flow);
-                                }
-                                None if name == "Ducker" => {
-                                    widgets::heading_row(&mut ui, kind.label(), |ui| {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let open = session.synth_editors.contains(&id);
-                                            if widgets::segment(ui, open, "Editor").on_hover_text("Live view of the sidechain and the ducked result").clicked() {
-                                                if open {
-                                                    session.synth_editors.remove(&id);
-                                                } else {
-                                                    session.synth_editors.insert(id);
-                                                }
-                                            }
-                                            sidechain_picker(ui, &mut track.devices[index], &keys);
-                                            super::presets::menu(ui, track, id, session);
-                                        });
-                                    });
-                                    let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
-                                    duck_graph(&mut ui, track, id, accent, live, 48.0);
-                                    if bars {
-                                        param_list(&mut ui, track, index, accent, session, flow);
-                                    } else {
-                                        widgets::cell_grid(&mut ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
-                                    }
-                                }
-                                None if name == "Scope" => {
-                                    widgets::heading_row(&mut ui, kind.label(), |ui| {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if widgets::segment(ui, false, "Show").on_hover_text("Show the Scope panel").clicked() {
-                                                session.show_view(crate::ui::layout::View::Scope);
-                                            }
-                                        });
-                                    });
-                                    widgets::note_row(&mut ui, RichText::new("Draws what it hears in the Scope panel, and passes it on as it came").color(theme::text_dim()).size(10.5));
-                                }
-                                None => {
-                                    widgets::heading_row(&mut ui, kind.label(), |ui| {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if name == "Chroma Key" {
-                                                key_picker(ui, &track.devices[index], session);
-                                            }
-                                            if super::synth_editor::has_editor(&track.devices[index]) {
-                                                let open = session.synth_editors.contains(&id);
-                                                if widgets::segment(ui, open, "Editor").on_hover_text("Open the editor window").clicked() {
-                                                    if open {
-                                                        session.synth_editors.remove(&id);
-                                                    } else {
-                                                        session.synth_editors.insert(id);
+                                                    if let Some(plugin) = track.devices[index].plugin.as_ref().filter(|p| cfg!(unix) && p.format != crate::model::PluginFormat::Ofx) {
+                                                        if track.own_process {
+                                                            ui.add_enabled_ui(false, |ui| widgets::segment(ui, true, "Track's process"))
+                                                                .response
+                                                                .on_disabled_hover_text("This track runs its plugins in a process of their own (Inspector → Plugins)");
+                                                        } else {
+                                                            let own = crate::plugin::isolated(plugin);
+                                                            if widgets::segment(ui, own, "Own process")
+                                                                .on_hover_text(format!("Run every {} in a process of its own: if it crashes, only it stops", track.devices[index].name))
+                                                                .clicked()
+                                                            {
+                                                                crate::plugin::set_isolated(plugin, !own);
+                                                            }
+                                                        }
                                                     }
+                                                });
+                                            });
+                                            if matches!(kind, DeviceKind::AudioFx | DeviceKind::Instrument) {
+                                                widgets::heading_row(&mut ui, "Sidechain", |ui| sidechain_picker(ui, &mut track.devices[index], &keys));
+                                            }
+                                            if kind == DeviceKind::VideoFx {
+                                                if track.devices[index].generator() {
+                                                    widgets::caption(&mut ui, "Generator: draws its own picture where the track has no clip");
+                                                }
+                                                input_pickers(&mut ui, &mut track.devices[index], &sources);
+                                                if extras_editor(&mut ui, &mut track.devices[index]) {
+                                                    session.action_label = Some("Edit Plugin Setting".into());
                                                 }
                                             }
-                                            super::presets::menu(ui, track, id, session);
-                                        });
-                                    });
-                                    if bars {
-                                        param_list(&mut ui, track, index, accent, session, flow);
-                                    } else {
-                                        ScrollArea::vertical().id_salt(("device_knobs", id)).auto_shrink([false, flow == Flow::Down]).show(&mut ui, |ui| {
-                                            ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
-                                            widgets::cell_grid(ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
-                                        });
+                                            let installed = track.devices[index]
+                                                .plugin
+                                                .as_ref()
+                                                .is_some_and(|p| crate::plugin::locate(p.format, &p.id, &p.path).is_some());
+                                            if !installed && !session.scanning_plugins {
+                                                widgets::warning_row(&mut ui, "Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan.");
+                                            } else if let Some(error) = plugins.errors.get(&id) {
+                                                widgets::table_row(&mut ui, |ui| {
+                                                    if plugins.crashed(id) && widgets::segment(ui, false, "Reload").on_hover_text("Start it again, in the state it was last saved in").clicked() {
+                                                        action = Some(Action::Reload(id));
+                                                    }
+                                                    widgets::warning(ui, error);
+                                                });
+                                            } else if track.devices[index].plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx) && track.devices[index].enabled {
+                                                ofx_status(&mut ui, id);
+                                            } else if plugins.latency(id) > 0 {
+                                                let samples = plugins.latency(id);
+                                                // The plugin's output arrives late; other tracks are delayed by the same amount so everything stays in time.
+                                                widgets::note_row(&mut ui, format!("Latency {samples} samples, compensated"));
+                                            }
+                                            param_list(&mut ui, track, index, accent, session, flow);
+                                        }
+                                        None if matches!(name.as_str(), "Ducker" | "Compressor") => {
+                                            widgets::heading_row(&mut ui, kind.label(), |ui| {
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    let open = session.synth_editors.contains(&id);
+                                                    if widgets::segment(ui, open, "Editor").on_hover_text("Live view of the sidechain and the ducked result").clicked() {
+                                                        if open {
+                                                            session.synth_editors.remove(&id);
+                                                        } else {
+                                                            session.synth_editors.insert(id);
+                                                        }
+                                                    }
+                                                    sidechain_picker(ui, &mut track.devices[index], &keys);
+                                                    super::presets::menu(ui, track, id, session);
+                                                });
+                                            });
+                                            let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
+                                            duck_graph(&mut ui, track, id, accent, live, 48.0);
+                                            if bars {
+                                                param_list(&mut ui, track, index, accent, session, flow);
+                                            } else {
+                                                widgets::cell_grid(&mut ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
+                                            }
+                                        }
+                                        None if name == "Scope" => {
+                                            widgets::heading_row(&mut ui, kind.label(), |ui| {
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if widgets::segment(ui, false, "Show").on_hover_text("Show the Scope panel").clicked() {
+                                                        session.show_view(crate::ui::layout::View::Scope);
+                                                    }
+                                                });
+                                            });
+                                            widgets::note_row(&mut ui, "Draws what it hears in the Scope panel, and passes it on as it came");
+                                        }
+                                        None => {
+                                            widgets::heading_row(&mut ui, kind.label(), |ui| {
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if name == "Chroma Key" {
+                                                        key_picker(ui, &track.devices[index], session);
+                                                    }
+                                                    if super::synth_editor::has_editor(&track.devices[index]) {
+                                                        let open = session.synth_editors.contains(&id);
+                                                        if widgets::segment(ui, open, "Editor").on_hover_text("Open the editor window").clicked() {
+                                                            if open {
+                                                                session.synth_editors.remove(&id);
+                                                            } else {
+                                                                session.synth_editors.insert(id);
+                                                            }
+                                                        }
+                                                    }
+                                                    super::presets::menu(ui, track, id, session);
+                                                });
+                                            });
+                                            if bars {
+                                                param_list(&mut ui, track, index, accent, session, flow);
+                                            } else {
+                                                ScrollArea::vertical().id_salt(("device_knobs", id)).auto_shrink([false, flow == Flow::Down]).show(&mut ui, |ui| {
+                                                    ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
+                                                    widgets::cell_grid(ui, params.len(), |ui, k| param_knob(ui, track, ParamTarget::Device { device: id, param: params[k] }, accent, session));
+                                                });
+                                            }
+                                        }
                                     }
                                 }
+                                Some(ui.min_rect().bottom())
                             }
-                            Some(ui.min_rect().bottom())
                         }
                     };
                     if flow == Flow::Down
                         && let Some(bottom) = bottom
                     {
-                        let mods = match item {
-                            Item::Device(i) => super::modulators::natural_height(track.devices[i].modulators.len()),
-                            _ => 0.0,
+                        // Folded, a device is its name's row; open, at least two rows, and as tall as its
+                        // modulators' column when that is open.
+                        let (mods, least) = match item {
+                            Item::Device(i) => {
+                                let id = track.devices[i].id;
+                                match (session.folded.devices.contains(&id), session.folded.modulators.contains(&id)) {
+                                    (true, _) => (0.0, theme::ROW_H),
+                                    (false, true) => (0.0, theme::ROW_H * 2.0),
+                                    (false, false) => (super::modulators::natural_height(track.devices[i].modulators.len()), theme::ROW_H * 2.0),
+                                }
+                            }
+                            _ => (0.0, theme::ROW_H * 2.0),
                         };
-                        measured.insert(item, (bottom - rect.top() + 1.0).max(mods).max(theme::ROW_H * 2.0).ceil());
+                        // Its last row's line is its own: the card ends on it.
+                        measured.insert(item, (bottom - rect.top()).max(mods).max(least).ceil());
                     }
                     // A parallel chain's cards are underlined in the colour of the device it follows,
                     // over each card's last line so it runs unbroken from one to the next.
@@ -1194,7 +1209,7 @@ mod tests {
     #[test]
     fn cards_follow_the_chain_each_chain_ending_in_its_plus() {
         let (track, open, branch) = kit();
-        let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
+        let order: Vec<Item> = items(&track, &open, &Folded::default(), CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
         // The Drum Machine with its outputs, the chain shown on one and where they are mixed, then on.
         assert_eq!(
             order,
@@ -1205,7 +1220,7 @@ mod tests {
     #[test]
     fn across_cards_are_the_panels_height_down_its_width() {
         let (track, open, _) = kit();
-        let list = items(&track, &open, CARD_MIN_H, true);
+        let list = items(&track, &open, &Folded::default(), CARD_MIN_H, true);
         let size = vec2(900.0, 300.0);
         let across = place(&list, Flow::Across, pos2(0.0, 0.0), size, &|_| 0.0);
         assert!(across.iter().all(|c| c.1.height() == size.y), "every card the panel's height");
@@ -1217,6 +1232,20 @@ mod tests {
         assert!(down.iter().filter(|c| matches!(c.0, Item::Gap(_))).all(|c| c.1.height() == theme::ROW_H), "a chain's + a row");
         assert_eq!(Flow::of(vec2(900.0, 300.0)), Flow::Across);
         assert_eq!(Flow::of(vec2(300.0, 900.0)), Flow::Down);
+    }
+
+    #[test]
+    fn a_folded_device_is_a_strip_and_folded_modulators_one_beside_it() {
+        let mut device = Device::create("Reverb", Uid(1)).unwrap();
+        let mut folded = Folded::default();
+        let open = card_width(&device, &folded, CARD_MIN_H, true);
+        folded.devices.insert(device.id);
+        assert_eq!(card_width(&device, &folded, CARD_MIN_H, true), widgets::FOLDED_W, "folded, a strip");
+        folded.devices.clear();
+        device.modulators.push(crate::model::Modulator::new(4.0));
+        assert_eq!(card_width(&device, &folded, CARD_MIN_H, true), open + super::super::modulators::COLUMN_W, "its modulators' column beside it");
+        folded.modulators.insert(device.id);
+        assert_eq!(card_width(&device, &folded, CARD_MIN_H, true), open + widgets::FOLDED_W, "folded, a strip beside it");
     }
 
     #[test]

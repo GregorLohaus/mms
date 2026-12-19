@@ -1,0 +1,9 @@
+name = "Octave Eighths"
+device = "Arpeggiator"
+
+# Eighth notes over two octaves.
+[params]
+Rate = "1/8"
+Gate = 50.0
+Octaves = 2.0
+Feel = "Straight"

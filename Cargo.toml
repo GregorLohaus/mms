@@ -22,6 +22,7 @@ vst3 = "0.3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 pollster = "0.4"
 toml = "0.9"
+serde_json = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -50,6 +51,8 @@ pulseaudio = ["cpal/pulseaudio"]
 jack = ["cpal/jack"]
 asio = ["cpal/asio"]
 realtime = ["cpal/realtime-dbus"]
+# For developing mms: a box to tell a Claude Code session what went wrong (src/report.rs).
+report = ["dep:serde_json"]
 
 [profile.dev]
 opt-level = 1

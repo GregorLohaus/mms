@@ -1,0 +1,28 @@
+name = "Overblown Flute"
+device = "Wind Synth"
+
+# A flute forced into its second octave at every note: thin, airy and strained.
+[params]
+Instrument = "Flute"
+Breath = 88.0
+Embouchure = 40.0
+Tone = 60.0
+Noise = 35.0
+Attack = 40.0
+Release = 100.0
+Vibrato = 25.0
+"Vibrato Rate" = 5.5
+Tune = 0.0
+Velocity = 70.0
+Volume = 0.0
+Register = "High"
+Tongue = 50.0
+Flutter = 0.0
+Growl = 0.0
+Mute = "Open"
+Voices = "Legato"
+Glide = 20.0
+
+[mpe]
+pressure = { Breath = 0.25, Vibrato = 0.3 }
+timbre = { Tone = 0.3 }

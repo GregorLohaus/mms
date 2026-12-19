@@ -1,0 +1,32 @@
+name = "Kick Punch"
+device = "EQ"
+
+# Weight at the fundamental, mud out, the click of the beater up.
+[params]
+"Band 1 On" = "On"
+"Band 1 Type" = "Bell"
+"Band 1 Freq" = 60.0
+"Band 1 Gain" = 4.0
+"Band 1 Q" = 1.2
+"Band 1 Slope" = "12 dB"
+"Band 1 Place" = "Stereo"
+"Band 2 On" = "On"
+"Band 2 Type" = "Bell"
+"Band 2 Freq" = 300.0
+"Band 2 Gain" = -3.0
+"Band 2 Q" = 1.5
+"Band 2 Slope" = "12 dB"
+"Band 2 Place" = "Stereo"
+"Band 3 On" = "On"
+"Band 3 Type" = "Bell"
+"Band 3 Freq" = 3500.0
+"Band 3 Gain" = 3.0
+"Band 3 Q" = 1.0
+"Band 3 Slope" = "12 dB"
+"Band 3 Place" = "Stereo"
+"Band 4 On" = "Off"
+"Band 5 On" = "Off"
+"Band 6 On" = "Off"
+"Band 7 On" = "Off"
+"Band 8 On" = "Off"
+Output = 0.0

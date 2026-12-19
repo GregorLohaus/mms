@@ -134,7 +134,7 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     let devices = devices(project);
     if devices.is_empty() {
         let rest = ui.available_rect_before_wrap();
-        ui.painter().text(rest.center(), Align2::CENTER_CENTER, "Add a Scope device to a chain to see its sound here", FontId::proportional(12.0), theme::text_dim());
+        widgets::placeholder(ui.painter(), rest, "Add a Scope device to a chain to see its sound here");
         return;
     }
     // A chip for each device, in its track's colour: a click shows or hides it, Alt-click shows it alone.
@@ -142,7 +142,7 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
         form.line(|ui| {
             for (id, track, color) in &devices {
                 let on = !panel.hidden.contains(id);
-                let response = widgets::segment_in(ui, on, egui::RichText::new(track).color(if on { *color } else { theme::text_dim() }), *color)
+                let response = widgets::segment_in(ui, on, track, *color)
                     .on_hover_text("Click to show or hide it, Alt-click to show it alone");
                 if response.clicked() {
                     if ui.input(|i| i.modifiers.alt) {
@@ -157,7 +157,7 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let ppp = ui.ctx().pixels_per_point();
-    let samples = window * 60.0 / project.tempo * rate;
+    let samples = project.beats_to_seconds(window) * rate;
     panel.buckets = ((rect.width() * ppp).round() as usize).min(samples as usize).clamp(64, MOST);
     // Drawn on the GPU (`scope.wgsl`): the layers' colours, then each layer's stretches and the sum's.
     let layers: Vec<(&Vec<[f32; 2]>, Color32)> = match panel.show {

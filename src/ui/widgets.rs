@@ -9,6 +9,86 @@ use super::theme;
 use crate::model::Param;
 use crate::model::division::{self, Feel, Value};
 
+/// How big text is, by what it is. The widgets below pick these; their callers never size text.
+/// A bar's buttons.
+const BAR_TEXT: f32 = 12.0;
+/// A panel's tabs.
+const TAB_TEXT: f32 = 11.0;
+/// Notes, captions and warnings: what explains or reports rather than what is edited.
+const NOTE_TEXT: f32 = 10.5;
+/// What an empty panel or area says to do to fill it.
+const PLACEHOLDER_TEXT: f32 = 12.0;
+/// The short tag before a list entry saying what kind it is (a file's WAV, MID).
+const BADGE_TEXT: f32 = 9.0;
+
+/// Dim text explaining or describing something.
+fn note_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).size(NOTE_TEXT).color(theme::text_dim())
+}
+
+/// Text saying something is wrong.
+fn warning_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).size(NOTE_TEXT).color(theme::arm())
+}
+
+/// A caption beside a control: dim, small, and cut short with "…" (its whole text on hover)
+/// where there is no room for it.
+pub fn caption(ui: &mut Ui, text: impl Into<String>) -> Response {
+    ui.add(egui::Label::new(note_text(text)).truncate())
+}
+
+/// A `caption` saying something is wrong.
+pub fn warning(ui: &mut Ui, text: impl Into<String>) -> Response {
+    ui.add(egui::Label::new(warning_text(text)).truncate())
+}
+
+/// A value shown in figures beside what sets it (a fader's level, a time): a `caption` whose
+/// digits keep their places as it changes.
+pub fn readout(ui: &mut Ui, text: impl Into<String>) -> Response {
+    readout_in(ui, text, theme::text_dim())
+}
+
+/// A `readout` in `color`, for a value whose colour says something (a peak that clipped).
+pub fn readout_in(ui: &mut Ui, text: impl Into<String>, color: Color32) -> Response {
+    ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(NOTE_TEXT).color(color)).truncate())
+}
+
+/// What an empty area (a drop zone, a graph with nothing in it) says to do to fill it, in the
+/// middle of `rect`.
+pub fn placeholder(painter: &egui::Painter, rect: Rect, text: &str) {
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(PLACEHOLDER_TEXT), theme::text_dim());
+}
+
+/// A table's line round `rect`: one point, inside it, so that cells laid a point over one another
+/// share their lines.
+pub fn outline(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+}
+
+/// Moves what comes next in `ui` up to share the line under what is above it (a form, a canvas),
+/// whatever space `ui` leaves between its items.
+pub fn join_above(ui: &mut Ui) {
+    ui.add_space(-ui.spacing().item_spacing.y - 1.0);
+}
+
+/// How a row (a menu's, a list's) shows it is the one chosen, with a bar of `accent` at its start,
+/// or under the pointer.
+fn row_fill(painter: &egui::Painter, rect: Rect, selected: bool, hovered: bool, accent: Color32) {
+    if selected {
+        painter.rect_filled(rect, 0.0, theme::selection());
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, accent);
+    } else if hovered {
+        painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+}
+
+/// A panel with nothing to show: what to do to fill it, in its middle.
+pub fn empty_panel(ui: &mut Ui, text: &str) {
+    ui.centered_and_justified(|ui| {
+        ui.label(egui::RichText::new(text).size(PLACEHOLDER_TEXT).color(theme::text_dim()));
+    });
+}
+
 fn arc_points(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
     let steps = (((to - from).abs() / (PI / 32.0)).ceil() as usize).max(2);
     (0..=steps)
@@ -217,11 +297,29 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, 
     response
 }
 
-/// A button in a bar (a tab, a tool, a transport control): the bar's full height. Runs of them go
-/// in `bar`.
-pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+/// A button in a bar (a tool, a transport control, a switch): the bar's full height. Runs of them go
+/// in `bar`. Its text may be coloured (a status), never sized.
+pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
     let height = ui.available_height();
+    flat_button(ui, selected, text.into().size(BAR_TEXT).into(), 0.0, height, theme::accent())
+}
+
+/// Text in a bar saying what is shown under it (the track or the clip a panel edits), cut short
+/// with "…" where the bar has no room for it.
+pub fn bar_label(ui: &mut Ui, text: impl Into<String>) -> Response {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(BAR_TEXT).color(theme::text())).truncate())
+}
+
+/// One of a panel's tabs, or of a set of layouts: a bar button with its label in capitals.
+pub fn tab_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    let height = ui.available_height();
+    let text = egui::RichText::new(label.to_uppercase()).size(TAB_TEXT).strong();
     flat_button(ui, selected, text.into(), 0.0, height, theme::accent())
+}
+
+/// A button on its own (Reload, Open Folder, Delete): a segment that is never marked.
+pub fn button(ui: &mut Ui, text: impl Into<String>) -> Response {
+    segment(ui, false, text)
 }
 
 /// Runs `add` with no space between its widgets, for a run of bar buttons, after a full-height line
@@ -271,26 +369,66 @@ pub fn bar_cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// One of a row of choices, or a switch on its own: a bar button at a row's height.
-pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
-    flat_button(ui, selected, text.into(), 0.0, theme::ROW_H, theme::accent())
+pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
+    flat_button(ui, selected, text.into().into(), 0.0, theme::ROW_H, theme::accent())
 }
 
 /// A `segment` whose selection is marked in `accent`, for editors with colours of their own.
-pub fn segment_in(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>, accent: Color32) -> Response {
-    flat_button(ui, selected, text.into(), 0.0, theme::ROW_H, accent)
+pub fn segment_in(ui: &mut Ui, selected: bool, text: impl Into<String>, accent: Color32) -> Response {
+    flat_button(ui, selected, text.into().into(), 0.0, theme::ROW_H, accent)
 }
 
-/// A `segment` at least `width` wide, for the columns of a table.
-pub fn column_segment(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>, width: f32) -> Response {
-    flat_button(ui, selected, text.into(), width, theme::ROW_H, theme::accent())
+/// A `segment` taking the rest of `ui`'s row: a cell of `columns`, or the last of a row's buttons.
+pub fn fill_segment(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
+    flat_button(ui, selected, text.into().into(), ui.available_width(), theme::ROW_H, theme::accent())
 }
 
-/// A cell of dim text `width` wide, centred, like a table's column heading.
-pub fn column_heading(ui: &mut Ui, text: &str, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
+/// A `fill_segment` whose selection is marked in `accent`.
+pub fn fill_segment_in(ui: &mut Ui, selected: bool, text: impl Into<String>, accent: Color32) -> Response {
+    flat_button(ui, selected, text.into().into(), ui.available_width(), theme::ROW_H, accent)
+}
+
+/// A `segment` showing `on_text` while `on` (and marked) and `off_text` otherwise (a play button's
+/// ▶ and ⏸), as wide as the wider so that it keeps its place as it flips.
+pub fn toggle_segment(ui: &mut Ui, on: bool, on_text: &str, off_text: &str) -> Response {
+    let width = text_width(ui, on_text).max(text_width(ui, off_text)) + 20.0;
+    flat_button(ui, on, (if on { on_text } else { off_text }).into(), width, theme::ROW_H, theme::accent())
+}
+
+/// A column's heading: dim small text in the middle of the rest of `ui`'s row (a cell of
+/// `columns`).
+pub fn column_heading(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::hover());
     let painter = ui.painter();
     painter.text(rect.center(), Align2::CENTER_CENTER, text, egui::TextStyle::Small.resolve(ui.style()), theme::text_dim());
     painter.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+}
+
+/// `n` cells of one width across the rest of `ui`'s row, a point over one another so that they
+/// share their lines: `add` fills cell `k` (with a `fill_segment`, a `column_heading`, a menu's
+/// choice). The last takes what rounding leaves.
+pub fn columns(ui: &mut Ui, n: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    let width = ui.available_width();
+    let w = ((width + n as f32 - 1.0) / n as f32).floor();
+    ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = -1.0;
+        for k in 0..n {
+            let w = if k + 1 == n { ui.available_width() } else { w };
+            ui.allocate_ui_with_layout(vec2(w, theme::ROW_H), egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+                ui.set_min_size(vec2(w, theme::ROW_H));
+                add(ui, k);
+            });
+        }
+    });
+}
+
+/// A `readout` in a cell of a row, as wide as its text.
+pub fn readout_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::monospace(NOTE_TEXT), theme::text_dim());
+    let (cell, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, theme::ROW_H), Sense::hover());
+    ui.painter().galley(cell.center() - galley.size() / 2.0, galley, theme::text_dim());
+    ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+    response
 }
 
 /// Picks a length from `values` as a row of segments, then D and T to play it dotted or as a
@@ -348,53 +486,80 @@ pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         add(ui)
     });
-    ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    outline(ui.painter(), row.response.rect);
     row.inner
 }
 
 /// A row of a menu, a dropdown's list or a popup: the menu's full width and one row high, with a
 /// thin line under it and a tint when hovered; when `selected`, tinted with an accent bar at its
 /// start. Rows sit with no space between, so this sets the menu's spacing so.
-fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, shortcut: Option<&str>) -> Response {
+/// What a menu row shows at its end.
+enum MenuEnd<'a> {
+    Nothing,
+    Shortcut(&'a str),
+    /// An arrow: the row opens a submenu, and stays lit while it is open.
+    Submenu,
+}
+
+/// The arrow at the end of a submenu's row.
+const SUBMENU_ARROW: f32 = 8.0;
+
+fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -> Response {
     ui.spacing_mut().item_spacing.y = 0.0;
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
-    let hint = shortcut.map(|s| ui.painter().layout_no_wrap(s.to_string(), egui::TextStyle::Small.resolve(ui.style()), theme::text_dim()));
-    let width = galley.size().x + 24.0 + hint.as_ref().map_or(0.0, |h| h.size().x + 24.0);
+    let hint = match end {
+        MenuEnd::Shortcut(s) => Some(ui.painter().layout_no_wrap(s.to_string(), egui::TextStyle::Small.resolve(ui.style()), theme::text_dim())),
+        _ => None,
+    };
+    let trailing = match (&end, &hint) {
+        (_, Some(h)) => h.size().x + 24.0,
+        (MenuEnd::Submenu, _) => SUBMENU_ARROW + 24.0,
+        _ => 0.0,
+    };
+    let width = galley.size().x + 24.0 + trailing;
     let (rect, response) = ui.allocate_at_least(vec2(width, theme::ROW_H), Sense::click());
     let painter = ui.painter();
     let enabled = ui.is_enabled();
-    if selected {
-        painter.rect_filled(rect, 0.0, theme::selection());
-        painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, theme::accent());
-    } else if response.hovered() && enabled {
-        painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
-    }
-    let color = if !enabled { theme::text_dim().gamma_multiply(0.5) } else if selected || response.hovered() { theme::text() } else { theme::text_dim() };
+    let open = matches!(end, MenuEnd::Submenu) && egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(response.id));
+    let lit = enabled && (response.hovered() || open);
+    row_fill(painter, rect, selected, lit, theme::accent());
+    let color = if !enabled { theme::text_dim().gamma_multiply(0.5) } else if selected || lit { theme::text() } else { theme::text_dim() };
     painter.galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, color);
     if let Some(hint) = hint {
         painter.galley(pos2(rect.right() - 10.0 - hint.size().x, rect.center().y - hint.size().y / 2.0), hint, theme::text_dim());
+    }
+    if matches!(end, MenuEnd::Submenu) {
+        let (x, y, h) = (rect.right() - 10.0, rect.center().y, SUBMENU_ARROW / 2.0);
+        let points = vec![pos2(x - h, y - h), pos2(x, y), pos2(x - h, y + h)];
+        painter.add(egui::Shape::line(points, Stroke::new(1.5_f32, color)));
     }
     painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
     response
 }
 
+/// A row in a menu that opens `content` beside it as a submenu while it is hovered (or clicked).
+pub fn submenu<R>(ui: &mut Ui, text: impl Into<String>, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let response = menu_row(ui, text.into().into(), false, MenuEnd::Submenu);
+    egui::containers::menu::SubMenu::new().show(ui, &response, content).map(|r| r.inner)
+}
+
 /// An action in a menu.
-pub fn menu_item(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
-    menu_row(ui, text.into(), false, None)
+pub fn menu_item(ui: &mut Ui, text: impl Into<String>) -> Response {
+    menu_row(ui, text.into().into(), false, MenuEnd::Nothing)
 }
 
 /// An action in a menu with its shortcut at the end of the row.
-pub fn menu_item_shortcut(ui: &mut Ui, text: impl Into<egui::WidgetText>, shortcut: &str) -> Response {
-    menu_row(ui, text.into(), false, Some(shortcut))
+pub fn menu_item_shortcut(ui: &mut Ui, text: impl Into<String>, shortcut: &str) -> Response {
+    menu_row(ui, text.into().into(), false, MenuEnd::Shortcut(shortcut))
 }
 
 /// An option in a menu or a dropdown's list, marked when it is the one chosen.
-pub fn menu_choice(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
-    menu_row(ui, text.into(), selected, None)
+pub fn menu_choice(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
+    menu_row(ui, text.into().into(), selected, MenuEnd::Nothing)
 }
 
 /// A `menu_choice` that sets `current` to `value` when picked.
-pub fn menu_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: impl Into<egui::WidgetText>) -> Response {
+pub fn menu_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: impl Into<String>) -> Response {
     let mut response = menu_choice(ui, *current == value, text);
     if response.clicked() && *current != value {
         *current = value;
@@ -410,6 +575,320 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
     let font = egui::TextStyle::Small.resolve(ui.style());
     ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), font, theme::text_dim());
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+}
+
+/// What a `ListRow` shows before its label.
+enum Lead<'a> {
+    Nothing,
+    /// A folder's arrow, pointing down when it is open.
+    Fold(bool),
+    /// A tag saying what kind the entry is, in its kind's colour.
+    Badge(&'a str, Color32),
+}
+
+/// An entry of a list in a panel (a track's lanes, the browser's files, the history's steps, a
+/// device's outputs): one row high across the list, outlined as a table's rows are, tinted when
+/// hovered and, when it is the one chosen, with a bar of the accent at its start. Its label may
+/// have a detail at its end (a count, a time) and something before it saying what it is.
+pub struct ListRow<'a> {
+    label: &'a str,
+    detail: String,
+    lead: Lead<'a>,
+    indent: f32,
+    selected: bool,
+    dim: bool,
+    accent: Color32,
+    sense: Sense,
+}
+
+impl<'a> ListRow<'a> {
+    pub fn new(label: &'a str) -> Self {
+        Self { label, detail: String::new(), lead: Lead::Nothing, indent: 0.0, selected: false, dim: false, accent: theme::accent(), sense: Sense::click() }
+    }
+
+    /// Whether it is the one chosen.
+    pub fn selected(self, selected: bool) -> Self {
+        Self { selected, ..self }
+    }
+
+    /// Text at its end saying more about it.
+    pub fn detail(self, detail: impl Into<String>) -> Self {
+        Self { detail: detail.into(), ..self }
+    }
+
+    /// A folder, open or not.
+    pub fn fold(self, open: bool) -> Self {
+        Self { lead: Lead::Fold(open), ..self }
+    }
+
+    /// An entry of the kind `badge` names.
+    pub fn badge(self, badge: &'a str, color: Color32) -> Self {
+        Self { lead: Lead::Badge(badge, color), ..self }
+    }
+
+    /// Room before it, for its depth in a tree or what is drawn there over it.
+    pub fn indent(self, indent: f32) -> Self {
+        Self { indent, ..self }
+    }
+
+    /// Whether it is empty or off to one side (a chain with nothing in it, a step not on the way
+    /// back), its label dim until it is pointed at.
+    pub fn dim(self, dim: bool) -> Self {
+        Self { dim, ..self }
+    }
+
+    /// The accent of an editor with colours of its own.
+    pub fn accent(self, accent: Color32) -> Self {
+        Self { accent, ..self }
+    }
+
+    /// How it is used, when it is dragged as well as clicked.
+    pub fn sense(self, sense: Sense) -> Self {
+        Self { sense, ..self }
+    }
+
+    pub fn show(self, ui: &mut Ui) -> Response {
+        // Rows share their lines.
+        ui.spacing_mut().item_spacing.y = -1.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), self.sense);
+        let painter = ui.painter_at(rect);
+        let hovered = response.hovered();
+        row_fill(&painter, rect, self.selected, hovered, self.accent);
+        outline(&painter, rect);
+        let (x, y) = (rect.left() + 9.0 + self.indent, rect.center().y);
+        let x = match self.lead {
+            Lead::Nothing => x,
+            Lead::Fold(open) => {
+                let c = pos2(x + 4.0, y);
+                let points = if open { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] } else { vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)] };
+                painter.add(Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
+                x + 14.0
+            }
+            Lead::Badge(badge, color) => {
+                painter.text(pos2(x + 2.0, y), Align2::LEFT_CENTER, badge, FontId::monospace(BADGE_TEXT), color);
+                x + 30.0
+            }
+        };
+        let mut end = rect.right() - 8.0;
+        if !self.detail.is_empty() {
+            let galley = painter.layout_no_wrap(self.detail, FontId::proportional(NOTE_TEXT), theme::text_dim());
+            end -= galley.size().x;
+            painter.galley(pos2(end, y - galley.size().y / 2.0), galley, theme::text_dim());
+            end -= 8.0;
+        }
+        let color = if self.dim && !self.selected && !hovered { theme::text_dim() } else { theme::text() };
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(end, rect.bottom())).intersect(painter.clip_rect())).text(pos2(x, y), Align2::LEFT_CENTER, self.label, font, color);
+        response
+    }
+}
+
+/// A drop-down: a button showing the current choice that opens the list of choices, as
+/// `menu_choice` rows. `show_value` picks one of a list of values; `show` takes any rows (headings,
+/// separators, choices that do more than set a value). It looks the same wherever it is: in a form
+/// row, laid out from its start, it takes the rest of the row, as the form's other controls do;
+/// elsewhere (a bar, among a row's trailing buttons) it is as wide as its longest choice.
+pub struct Dropdown {
+    id: egui::Id,
+}
+
+/// How tall a drop-down's list grows before it scrolls.
+const DROPDOWN_LIST_H: f32 = 420.0;
+
+impl Dropdown {
+    pub fn new(id_salt: impl std::hash::Hash) -> Self {
+        Self { id: egui::Id::new(id_salt) }
+    }
+
+    /// The drop-down showing `text`, its list made of the rows `add` puts in it.
+    pub fn show(self, ui: &mut Ui, text: impl Into<String>, add: impl FnOnce(&mut Ui)) -> Response {
+        let text = text.into();
+        let widest = text_width(ui, &text);
+        self.open(ui, text, widest, add)
+    }
+
+    /// Picks `current` from `choices`, each a value and its label. The response is changed when a
+    /// choice was picked.
+    pub fn show_value<T: PartialEq>(self, ui: &mut Ui, current: &mut T, choices: impl IntoIterator<Item = (T, impl Into<String>)>) -> Response {
+        let choices: Vec<(T, String)> = choices.into_iter().map(|(v, l)| (v, l.into())).collect();
+        let text = choices.iter().find(|(v, _)| v == current).map_or(String::new(), |(_, l)| l.clone());
+        let widest = choices.iter().map(|(_, l)| text_width(ui, l)).fold(0.0, f32::max);
+        let mut changed = false;
+        let mut response = self.open(ui, text, widest, |ui| {
+            for (value, label) in choices {
+                changed |= menu_value(ui, current, value, label).changed();
+            }
+        });
+        if changed {
+            response.mark_changed();
+        }
+        response
+    }
+
+    /// The drop-down drawn as a cell of a table at `rect` (beside a lane, in a grid): `text` at its
+    /// start, in the small type of such cells and cut short with "…" where it doesn't fit, and the
+    /// arrow at its end, tinted while hovered, its list opening under it.
+    pub fn show_in(self, ui: &mut Ui, rect: Rect, text: &str, add: impl FnOnce(&mut Ui)) -> Response {
+        let response = ui.interact(rect, ui.make_persistent_id(self.id), Sense::click());
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+        }
+        let color = if response.hovered() { theme::text() } else { theme::text_dim() };
+        let arrow = dropdown_arrow(painter, rect, color);
+        let left = rect.left() + 5.0;
+        // Smaller, down to the size of a heading, to fit the cell before it is cut short.
+        let room = arrow - left;
+        let natural = painter.layout_no_wrap(text.to_string(), FontId::proportional(NOTE_TEXT), color).size().x;
+        let size = if natural > room { (NOTE_TEXT * room / natural).max(9.0) } else { NOTE_TEXT };
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = painter.layout_job(job);
+        painter.galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, color);
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
+        self.list(&response, add);
+        response
+    }
+
+    /// The list of a drop-down whose button is drawn by its caller, as part of something larger (a
+    /// parameter's row, with its name and its value and `dropdown_arrow`): it opens under `button`
+    /// when that is clicked, as tall as any drop-down's before it scrolls.
+    pub fn list(self, button: &Response, add: impl FnOnce(&mut Ui)) {
+        egui::Popup::menu(button).id(button.id.with(self.id)).show(|ui| long_list(ui, add));
+    }
+
+    /// `widest`: how wide the longest choice's text is.
+    fn open(self, ui: &mut Ui, text: String, widest: f32, add: impl FnOnce(&mut Ui)) -> Response {
+        let s = ui.spacing();
+        let fitted = widest + 2.0 * s.button_padding.x + s.item_spacing.x + s.icon_width + 2.0;
+        let width = if fills_row(ui) { ui.available_width() } else { fitted };
+        egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).show_ui(ui, add).response
+    }
+}
+
+/// A list of rows in a popup (a drop-down's choices, a device's presets), scrolling once it is as
+/// tall as a drop-down's list grows.
+pub fn long_list<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::ScrollArea::vertical().max_height(DROPDOWN_LIST_H).show(ui, add).inner
+}
+
+/// A drop-down's arrow, pointing down, at the end of `rect`. Says where it starts, for what is
+/// before it in `rect` to stop at.
+pub fn dropdown_arrow(painter: &egui::Painter, rect: Rect, color: Color32) -> f32 {
+    let (w, h) = (7.0, 4.0);
+    let right = rect.right() - 5.0;
+    let y = rect.center().y;
+    let points = vec![pos2(right - w, y - h / 2.0), pos2(right, y - h / 2.0), pos2(right - w / 2.0, y + h / 2.0)];
+    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    right - w - 3.0
+}
+
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
+}
+
+/// Marks `ui` as a row of a table (a form's, a device card's), whose drop-downs and text fields
+/// take the rest of it. The mark is in the spacing `ui` hands down (egui's own combo width, which
+/// `Dropdown` sets itself and otherwise leaves unused), so the row's nested layouts carry it too.
+pub fn mark_row(ui: &mut Ui) {
+    ui.spacing_mut().combo_width = f32::INFINITY;
+}
+
+/// Whether a drop-down or text field in `ui` takes the rest of the row: in a row `mark_row`
+/// marked, laid out from its start. Among controls laid out from a row's end (the buttons after
+/// a title, a device's Presets and Editor), it takes only its own room.
+fn fills_row(ui: &Ui) -> bool {
+    ui.spacing().combo_width.is_infinite() && ui.layout().main_dir() == egui::Direction::LeftToRight
+}
+
+/// How wide a text field is outside a table's row.
+const FIELD_W: f32 = 120.0;
+
+/// A text field one row high, `hint` showing dim while it is empty: in a table's row it takes the
+/// rest of the row, elsewhere (a bar, a menu) it is a name's width.
+pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
+    let width = if fills_row(ui) { ui.available_width() } else { FIELD_W };
+    let edit = egui::TextEdit::singleline(text).hint_text(hint).vertical_align(egui::Align::Center).margin(vec2(8.0, 0.0));
+    ui.add_sized(vec2(width, theme::ROW_H), edit)
+}
+
+/// A text field of a few lines, across `ui`.
+pub fn text_area(ui: &mut Ui, text: &mut String) -> Response {
+    let width = ui.available_width();
+    ui.add_sized(vec2(width, 3.0 * theme::ROW_H), egui::TextEdit::multiline(text).margin(vec2(8.0, 4.0)))
+}
+
+/// How a `panel` is opened from what it belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Opener {
+    /// A click on it opens the panel under it, and another closes it.
+    Below,
+    /// A click of this button on it opens the panel where the pointer is (or moves it there).
+    AtPointer(egui::PointerButton),
+}
+
+/// Whether a panel is open, and where, kept between passes. Not in egui's memory of popups, which
+/// holds one at a time: a drop-down opening its list in the panel would close it.
+#[derive(Clone, Copy, Default)]
+struct PanelState {
+    open: bool,
+    at: Option<Pos2>,
+}
+
+/// A panel of controls (settings, a form, a list to edit) that `opener` opens, `id` telling it from
+/// others. Unlike a menu it stays open while its controls are used, the drop-down lists and menus
+/// they open over it included, and closes on a click anywhere else, on its opener again (one that
+/// opens below), or Escape. Every popup holding more than one-click choices is one.
+pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let ctx = opener.ctx.clone();
+    let key = id.with("panel");
+    let mut state: PanelState = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    let opened = match opens {
+        Opener::Below if opener.clicked() => {
+            state.open = !state.open;
+            state.open
+        }
+        Opener::AtPointer(button) if opener.clicked_by(button) => {
+            state = PanelState { open: true, at: opener.interact_pointer_pos() };
+            true
+        }
+        _ => false,
+    };
+    let mut shown = None;
+    if state.open {
+        let mut open = true;
+        let mut popup = egui::Popup::menu(opener).id(id).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
+        if let (Opener::AtPointer(_), Some(at)) = (opens, state.at) {
+            popup = popup.at_position(at);
+        }
+        let inner = popup.show(add);
+        // Closed from inside (Escape, a row that closes it), or by a click away from it and from
+        // what it opened over itself; not by the click that opened it.
+        state.open = open && inner.as_ref().is_some_and(|i| opened || !clicked_away(&ctx, i.response.layer_id));
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("panel_shown"), pass));
+        shown = inner.map(|i| i.inner);
+    }
+    ctx.data_mut(|d| d.insert_temp(key, state));
+    shown
+}
+
+/// Whether a popup is open: one of egui's (a menu, a drop-down's list) or a `panel`.
+pub fn popup_open(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    egui::Popup::is_any_open(ctx) || ctx.data(|d| d.get_temp::<u64>(egui::Id::new("panel_shown"))).is_some_and(|pass| pass + 1 >= now)
+}
+
+/// Whether a click this pass landed off the panel on `layer` and off every popup over it (a
+/// drop-down's list, a menu one of its controls opened).
+fn clicked_away(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    let (clicked, at) = ctx.input(|i| (i.pointer.any_click(), i.pointer.interact_pos()));
+    let Some(at) = at.filter(|_| clicked) else { return false };
+    match ctx.layer_id_at(at) {
+        Some(under) => under != layer && under.order != egui::Order::Foreground,
+        None => true,
+    }
 }
 
 /// The inside of a popup that holds more than rows (a form, checkboxes, a grid): with a margin,
@@ -470,24 +949,107 @@ fn block_at_least(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Fo
         ui.spacing_mut().item_spacing.y = -1.0;
         ui.scope(|ui| add(&mut Form { ui, label_w })).response.rect.height()
     });
-    ui.painter().rect_stroke(inner.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    outline(ui.painter(), inner.response.rect);
     (inner.response, inner.inner)
 }
 
 /// A table's heading row across `ui`: its title in small capitals, then whatever `add` puts after
 /// it (a choice's cells, a note), at the row's height.
 pub fn heading_row(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
+    table_row(ui, |ui| {
+        heading_cell(ui, text);
+        add(ui);
+    });
+}
+
+/// A `heading_row` that folds what is under it: a `fold_cell` at its start flips `folded`. Says
+/// whether it was flipped.
+pub fn fold_heading_row(ui: &mut Ui, text: &str, folded: &mut bool, add: impl FnOnce(&mut Ui)) -> bool {
+    table_row(ui, |ui| {
+        let flipped = fold_cell(ui, *folded).clicked();
+        if flipped {
+            *folded = !*folded;
+        }
+        heading_cell(ui, text);
+        add(ui);
+        flipped
+    })
+}
+
+/// A heading's title in small capitals, in a cell as wide as it.
+fn heading_cell(ui: &mut Ui, text: &str) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, theme::text_dim());
+    let (cell, _) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, theme::ROW_H), Sense::hover());
+    ui.painter().galley(pos2(cell.left() + 8.0, cell.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+}
+
+/// A square cell at a row's start with a fold arrow, pointing right when what it folds is folded
+/// and down when it is open, saying so on hover.
+pub fn fold_cell(ui: &mut Ui, folded: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(theme::ROW_H, theme::ROW_H), Sense::click());
+    fold_arrow(ui.painter(), rect, folded, response.hovered());
+    outline(ui.painter(), rect);
+    response.on_hover_text(if folded { "Expand" } else { "Collapse" })
+}
+
+fn fold_arrow(painter: &egui::Painter, rect: Rect, folded: bool, hovered: bool) {
+    if hovered {
+        painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+    let c = rect.center();
+    let points = if folded { vec![c + vec2(-2.0, -3.5), c + vec2(2.5, 0.0), c + vec2(-2.0, 3.5)] } else { vec![c + vec2(-3.5, -2.0), c + vec2(3.5, -2.0), c + vec2(0.0, 2.5)] };
+    painter.add(Shape::convex_polygon(points, if hovered { theme::text() } else { theme::text_dim() }, Stroke::NONE));
+}
+
+/// How wide a `folded_strip` is.
+pub const FOLDED_W: f32 = 26.0;
+
+/// Something folded to a strip `FOLDED_W` wide (a device, its modulators), `id_salt` telling it
+/// from others, filling `rect`: its fold
+/// arrow at the top, then the cells `add` puts under it, one row high, then `text` running down
+/// the rest, dim when `dim` (a device switched off). Says how its arrow and its text were used:
+/// either clicked unfolds it, and its text may be dragged.
+pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text: &str, dim: bool, add: impl FnOnce(&mut Ui)) -> (Response, Response) {
+    let mut strip = ui.new_child(egui::UiBuilder::new().id_salt(id_salt).max_rect(rect).layout(egui::Layout::top_down_justified(egui::Align::Center)));
+    strip.set_clip_rect(rect.intersect(ui.clip_rect()));
+    strip.spacing_mut().item_spacing = vec2(-1.0, -1.0);
+    let (cell, arrow) = strip.allocate_exact_size(vec2(rect.width(), theme::ROW_H), Sense::click());
+    fold_arrow(strip.painter(), cell, true, arrow.hovered());
+    outline(strip.painter(), cell);
+    let arrow = arrow.on_hover_text("Expand");
+    add(&mut strip);
+    let top = strip.min_rect().bottom() - 1.0;
+    let room = Rect::from_min_max(pos2(rect.left(), top), rect.max);
+    let label = strip.interact(room, strip.id().with("folded_label"), Sense::click_and_drag());
+    let painter = strip.painter_at(room);
+    if label.hovered() {
+        painter.rect_filled(room, 0.0, theme::hover().gamma_multiply(0.6));
+    }
+    // Turned a quarter clockwise, reading down, cut short with "…" where it runs out of room.
+    let color = if dim && !label.hovered() { theme::text_dim() } else { theme::text() };
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), egui::TextStyle::Button.resolve(ui.style()), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((room.height() - 16.0).max(0.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let at = pos2(room.center().x + galley.size().y / 2.0, room.top() + 8.0);
+    painter.add(egui::epaint::TextShape::new(at, galley, color).with_angle(PI / 2.0));
+    outline(&painter, room);
+    (arrow, label)
+}
+
+/// A row of a table across `ui`, one `theme::ROW_H` high and outlined: its cells go left to right
+/// a point over one another, sharing their lines, and it is marked (`mark_row`) so that its
+/// drop-downs and text fields take the rest of it.
+pub fn table_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let width = ui.available_width();
     let row = ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = -1.0;
         ui.set_min_size(vec2(width, theme::ROW_H));
-        let font = egui::TextStyle::Small.resolve(ui.style());
-        let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, theme::text_dim());
-        let (cell, _) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, theme::ROW_H), Sense::hover());
-        ui.painter().galley(pos2(cell.left() + 8.0, cell.center().y - galley.size().y / 2.0), galley, theme::text_dim());
-        add(ui);
+        mark_row(ui);
+        add(ui)
     });
-    ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    outline(ui.painter(), row.response.rect);
+    row.inner
 }
 
 /// `count` cells across `ui`, as many to a row as `KNOB_CELL`s fit and stretched to fill it, rows
@@ -515,10 +1077,9 @@ fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&m
         false => (((width + 1.0) / (KNOB_CELL.x - 1.0)).floor().max(1.0) as usize, KNOB_CELL.x - 1.0),
     };
     let fills = stretch && count >= fit;
-    let line = Stroke::new(1.0_f32, theme::separator());
     for start in (0..count).step_by(cols) {
         let (row, _) = ui.allocate_exact_size(vec2(width, KNOB_CELL.y), Sense::hover());
-        ui.painter().rect_stroke(row, 0.0, line, egui::StrokeKind::Inside);
+        outline(ui.painter(), row);
         for c in 0..cols {
             // Past the last, the row's room is left blank.
             if start + c >= count {
@@ -530,19 +1091,29 @@ fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&m
             let cell = Rect::from_x_y_ranges(x0..=x1, row.y_range());
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink2(vec2(1.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Center)));
             add(&mut child, start + c);
-            ui.painter().rect_stroke(cell, 0.0, line, egui::StrokeKind::Inside);
+            outline(ui.painter(), cell);
         }
     }
 }
 
-/// A row of text across `ui` that wraps onto as many lines as it needs, outlined like a row.
-pub fn note_row(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
+/// A row of note text across `ui` (what explains the rows round it) that wraps onto as many lines
+/// as it needs, outlined like a row.
+pub fn note_row(ui: &mut Ui, text: impl Into<String>) {
+    text_row(ui, note_text(text));
+}
+
+/// A `note_row` saying something is wrong.
+pub fn warning_row(ui: &mut Ui, text: impl Into<String>) {
+    text_row(ui, warning_text(text));
+}
+
+fn text_row(ui: &mut Ui, text: egui::RichText) {
     let width = ui.available_width();
     let block = egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 5)).show(ui, |ui| {
         ui.set_width(width - 18.0);
         ui.add(egui::Label::new(text).wrap());
     });
-    ui.painter().rect_stroke(block.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    outline(ui.painter(), block.response.rect);
 }
 
 pub struct Form<'a> {
@@ -563,10 +1134,8 @@ impl Form<'_> {
     }
 
     fn cells<R>(&mut self, label: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let (width, label_w) = (self.ui.available_width(), self.label_w);
-        let row = self.ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = -1.0;
-            ui.set_min_size(vec2(width, theme::ROW_H));
+        let label_w = self.label_w;
+        table_row(self.ui, |ui| {
             if let Some(label) = label {
                 let (cell, _) = ui.allocate_exact_size(vec2(label_w, theme::ROW_H), Sense::hover());
                 let font = egui::TextStyle::Body.resolve(ui.style());
@@ -575,9 +1144,7 @@ impl Form<'_> {
                 ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
             }
             add(ui)
-        });
-        self.ui.painter().rect_stroke(row.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-        row.inner
+        })
     }
 
     /// A heading with controls after it in the same row (a choice's cells), at the row's height.
@@ -598,7 +1165,7 @@ impl Form<'_> {
             ui.set_width(width);
             add(ui)
         });
-        self.ui.painter().rect_stroke(inner.response.rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+        outline(self.ui.painter(), inner.response.rect);
         inner.inner
     }
 
@@ -613,27 +1180,62 @@ impl Form<'_> {
         let (rect, _) = self.ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
         let painter = self.ui.painter();
         painter.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), egui::TextStyle::Small.resolve(self.ui.style()), theme::text_dim());
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+        outline(painter, rect);
     }
 
-    /// A row of text across the whole form that wraps onto as many lines as it needs.
-    pub fn paragraph(&mut self, text: impl Into<egui::WidgetText>) {
+    /// Text across the whole form, as the body of a message (a question, what it is about), that
+    /// wraps onto as many lines as it needs.
+    pub fn paragraph(&mut self, text: impl Into<String>) {
+        text_row(self.ui, egui::RichText::new(text).color(theme::text()));
+    }
+
+    /// A note across the whole form explaining the rows round it: see `note_row`.
+    pub fn note(&mut self, text: impl Into<String>) {
         note_row(self.ui, text);
+    }
+
+    /// A note across the whole form saying something is wrong.
+    pub fn warning(&mut self, text: impl Into<String>) {
+        warning_row(self.ui, text);
+    }
+
+    /// The form's title line, as a list's or a panel's: `heading` in small capitals, then
+    /// `detail` (a count, what is shown) after a dot, and the buttons `buttons` adds at the end of
+    /// the line, from the right (so the first it adds is the last).
+    pub fn title(&mut self, heading: &str, detail: &str, buttons: impl FnOnce(&mut Ui)) -> Response {
+        self.title_in(heading, detail, theme::text_dim(), buttons)
+    }
+
+    /// A `title` with its heading in `accent`, for what has a colour of its own (a modulator's).
+    pub fn title_in(&mut self, heading: &str, detail: &str, accent: Color32, buttons: impl FnOnce(&mut Ui)) -> Response {
+        self.line(|ui| {
+            line_with_buttons(
+                ui,
+                |ui| {
+                    let mut job = egui::text::LayoutJob::default();
+                    let format = |font: FontId, color| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
+                    job.append(&heading.to_uppercase(), 0.0, format(egui::TextStyle::Small.resolve(ui.style()), accent));
+                    if !detail.is_empty() {
+                        job.append(&format!(" · {detail}"), 0.0, format(FontId::proportional(NOTE_TEXT), theme::text_dim()));
+                    }
+                    cell_of(ui, job, 0.0)
+                },
+                buttons,
+            )
+            .0
+        })
     }
 
     /// A line of buttons sharing its width equally. Says which was clicked; the first is marked
     /// as the one Enter picks.
     pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
         self.line(|ui| {
-            let n = labels.len() as f32;
-            let w = ((ui.available_width() + n - 1.0) / n).floor();
             let mut clicked = None;
-            for (i, label) in labels.iter().enumerate() {
-                let width = if i + 1 == labels.len() { ui.available_width() } else { w };
-                if column_segment(ui, i == 0, *label, width).clicked() {
+            columns(ui, labels.len(), |ui, i| {
+                if fill_segment(ui, i == 0, labels[i]).clicked() {
                     clicked = Some(i);
                 }
-            }
+            });
             clicked
         })
     }
@@ -652,47 +1254,58 @@ impl Form<'_> {
     /// A line of choices sharing its width equally, `current` marked. Says which was clicked.
     pub fn choices(&mut self, labels: &[&str], current: Option<usize>) -> Option<usize> {
         self.line(|ui| {
-            let n = labels.len() as f32;
-            let w = ((ui.available_width() + n - 1.0) / n).floor();
             let mut clicked = None;
-            for (i, label) in labels.iter().enumerate() {
-                let width = if i + 1 == labels.len() { ui.available_width() } else { w };
-                if column_segment(ui, current == Some(i), egui::RichText::new(*label).size(10.5), width).clicked() {
+            columns(ui, labels.len(), |ui, i| {
+                if fill_segment(ui, current == Some(i), labels[i]).clicked() {
                     clicked = Some(i);
                 }
-            }
+            });
             clicked
         })
     }
 
     /// A line holding one button across it, greyed out unless `enabled`. Says whether it was clicked.
     pub fn button(&mut self, label: &str, enabled: bool) -> Response {
-        self.line(|ui| ui.add_enabled_ui(enabled, |ui| column_segment(ui, false, label, ui.available_width())).inner)
+        self.line(|ui| ui.add_enabled_ui(enabled, |ui| fill_segment(ui, false, label)).inner)
     }
 
     /// A row showing `value` as text.
-    pub fn text(&mut self, label: &str, value: impl Into<egui::WidgetText>) -> Response {
+    pub fn text(&mut self, label: &str, value: impl Into<String>) -> Response {
         self.row(label, |ui| {
             ui.add_space(9.0);
-            ui.add(egui::Label::new(value).truncate())
+            ui.add(egui::Label::new(value.into()).truncate())
         })
     }
 }
 
 /// A form line with buttons at its end, laid out from the right by `buttons` (so the first one
-/// it adds is the last on the line), and `text` filling the rest of the line.
-pub fn line_with_buttons<R>(ui: &mut Ui, text: impl Into<egui::WidgetText>, buttons: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
+/// it adds is the last on the line), and the cell `cell` adds (a `text_cell`) filling the rest.
+pub fn line_with_buttons<R>(ui: &mut Ui, cell: impl FnOnce(&mut Ui) -> Response, buttons: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let inner = buttons(ui);
-        let response = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| text_cell(ui, text, 0.0)).inner;
+        let response = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), cell).inner;
         (response, inner)
     })
     .inner
 }
 
+/// A `text_cell` of note text: a count, a placeholder, what something is.
+pub fn note_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
+    cell_of(ui, note_text(text), room)
+}
+
+/// A `text_cell` saying something is wrong.
+pub fn warning_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
+    cell_of(ui, warning_text(text), room)
+}
+
 /// Text in a cell of a form row, left-aligned and cut short with "…", leaving `room` at the row's
 /// end for the cells after it.
-pub fn text_cell(ui: &mut Ui, text: impl Into<egui::WidgetText>, room: f32) -> Response {
+pub fn text_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
+    cell_of(ui, text.into(), room)
+}
+
+fn cell_of(ui: &mut Ui, text: impl Into<egui::WidgetText>, room: f32) -> Response {
     let size = vec2((ui.available_width() - room).max(0.0), theme::ROW_H);
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_size(size);

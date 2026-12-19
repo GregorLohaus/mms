@@ -1,0 +1,6 @@
+name = "Snap Nearest"
+device = "Key Filter"
+
+# Off-scale notes moved to the nearest scale note.
+[params]
+Mode = "Nearest"

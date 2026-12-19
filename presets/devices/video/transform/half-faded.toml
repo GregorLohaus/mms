@@ -1,0 +1,13 @@
+name = "Half Faded"
+device = "Transform"
+
+# Half transparent, for layering.
+[params]
+X = 0.0
+Y = 0.0
+Scale = 100.0
+Rotation = 0.0
+Opacity = 50.0
+Z = 0.0
+"Rotation X" = 0.0
+"Rotation Y" = 0.0

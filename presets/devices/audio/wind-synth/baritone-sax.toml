@@ -1,0 +1,28 @@
+name = "Baritone Sax"
+device = "Wind Synth"
+
+# The cone an octave down: fat and slow to speak, honking when pushed.
+[params]
+Instrument = "Conical"
+Breath = 75.0
+Embouchure = 36.0
+Tone = 48.0
+Noise = 12.0
+Attack = 45.0
+Release = 140.0
+Vibrato = 12.0
+"Vibrato Rate" = 4.8
+Tune = -12.0
+Velocity = 70.0
+Volume = 0.0
+Register = "Auto"
+Tongue = 35.0
+Flutter = 0.0
+Growl = 0.0
+Mute = "Open"
+Voices = "Legato"
+Glide = 20.0
+
+[mpe]
+pressure = { Breath = 0.3, Vibrato = 0.2 }
+timbre = { Tone = 0.3 }

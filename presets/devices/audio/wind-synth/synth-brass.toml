@@ -1,0 +1,22 @@
+name = "Synth Brass"
+device = "Wind Synth"
+
+# Blown as hard as it goes with the bell wide open: a bright stabbing brass with a big vibrato,
+# as loud softly as hard.
+[params]
+Instrument = "Brass"
+Breath = 85.0
+Embouchure = 55.0
+Tone = 75.0
+Noise = 0.0
+Attack = 15.0
+Release = 100.0
+Vibrato = 25.0
+"Vibrato Rate" = 6.0
+Tune = 0.0
+Velocity = 40.0
+Volume = -8.0
+
+[mpe]
+pressure = { Tone = 0.3, Vibrato = 0.3 }
+timbre = { Embouchure = 0.3 }

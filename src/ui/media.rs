@@ -67,7 +67,7 @@ pub fn fit_length(project: &mut Project, clip_id: Uid, video: &mut MediaCache) {
     let (ClipContent::Audio(media) | ClipContent::Video(media)) = &clip.content else { return };
     let Some(info) = media.path.as_deref().and_then(|p| video.info_blocking(p)) else { return };
     if info.duration > 0.0 {
-        clip.length = (info.duration * tempo / 60.0 - clip.offset.max(0.0)).max(1.0 / 32.0);
+        clip.length = (crate::model::seconds_to_beats(info.duration, tempo) - clip.offset.max(0.0)).max(1.0 / 32.0);
     }
 }
 

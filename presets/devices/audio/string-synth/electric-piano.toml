@@ -1,0 +1,28 @@
+name = "Electric Piano"
+device = "String Synth"
+
+# A tine struck by a hammer, heard by a pickup close to it: very stiff, so its partials are far from harmonic, and bell-like.
+[params]
+Exciter = "Strike"
+Position = 8.0
+Hardness = 45.0
+Decay = 6.0
+Damping = 60.0
+Release = 120.0
+Body = "None"
+"Body Amount" = 0.0
+"Mic Position" = 8.0
+"Mic Width" = 10.0
+"Mic Mix" = 70.0
+Tune = 0.0
+Velocity = 85.0
+Volume = 0.0
+Stiffness = 92.0
+Strings = 1.0
+Detune = 0.0
+Sympathy = 0.0
+Noise = 0.0
+
+[mpe]
+pressure = { Hardness = 0.4 }
+timbre = { "Mic Position" = 0.3 }

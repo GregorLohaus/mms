@@ -1,0 +1,16 @@
+name = "Ambience"
+device = "Reverb"
+
+# Hardly a room: the first reflections off nearby walls and a tail gone in a third of a second.
+[params]
+Size = 20.0
+Decay = 0.35
+Damping = 60.0
+Mix = 15.0
+Mode = "Hall"
+Pre-delay = 0.0
+"Low Cut" = 100.0
+"High Cut" = 10000.0
+Width = 100.0
+Modulation = 10.0
+Early = 85.0

@@ -334,7 +334,7 @@ impl DrumMachine {
             self.scratch.clear();
             let v = p.values;
             match p.source {
-                Source::Synth => self.synths[pad].render(ctx, &v[..p.len], &[], &mut self.scratch),
+                Source::Synth => self.synths[pad].render(ctx, &v[..p.len], samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
                 // A kick's click can be the pad's sample.
                 Source::Kick => self.kicks[pad].render(ctx, &v[..p.len], samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
                 Source::Sample => self.samplers[pad].render(ctx, &v[..p.len], sample(samples, pad), &mut self.scratch),
@@ -378,7 +378,7 @@ mod tests {
                 machine.note_on(*n, params);
             }
             let beat = frame as f64 * SLICE as f64 * bps;
-            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             let mut block = Block::default();
             machine.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -473,10 +473,10 @@ mod tests {
         // Started off the song's grid, as a key or the editor's Play starts it.
         let start = 0.4;
         machine.note_on(NoteOn::held(24, 1.0), &params);
-        let mut step_at = |beats: f64, machine: &mut DrumMachine, frame: &mut u64| {
+        let step_at = |beats: f64, machine: &mut DrumMachine, frame: &mut u64| {
             while (*frame as f64 * SLICE as f64 * bps) < beats {
                 let beat = start + *frame as f64 * SLICE as f64 * bps;
-                let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: false, frame: *frame * SLICE as u64, scale: 0, swing, oversample: 4 };
+                let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: bps, len: SLICE, tempo: 120.0, playing: false, frame: *frame * SLICE as u64, scale: 0, swing, oversample: 4, behind: 0.0 };
                 machine.render(&ctx, &params, &[], &mut Block::default());
                 *frame += 1;
             }

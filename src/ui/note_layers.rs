@@ -139,8 +139,9 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, layers: &mu
                 ui.close();
             }
         };
-        egui::Popup::menu(&response).id(id.with("settings")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(&mut menu);
-        response.context_menu(&mut menu);
+        // A click opens its settings under it; a right-click, where the pointer is.
+        super::widgets::panel(&response, id.with("settings"), super::widgets::Opener::Below, &mut menu);
+        super::widgets::panel(&response, id.with("settings_here"), super::widgets::Opener::AtPointer(egui::PointerButton::Secondary), &mut menu);
     }
     if let Some(k) = remove {
         layers.remove(k);
@@ -204,7 +205,7 @@ fn switch_row(form: &mut super::widgets::Form<'_>, label: &str, on: &mut bool) -
 
 /// A layer's settings, the ones its kind uses, as a form, and the actions on it as rows.
 fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
-    use crate::model::note_ops::{Direction, beats};
+    use crate::model::note_ops::{Direction, Pattern, beats};
     use super::widgets::{form, menu_heading, menu_item};
     ui.set_width(470.0);
     menu_heading(ui, &format!("{} layer", layer.kind.label()));
@@ -217,10 +218,17 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
         match layer.kind {
             LayerKind::Quantize => {
                 grid_row(form, "Grid", &mut layer.grid, session);
+                let before = s.pattern;
+                form.row("Pattern", |ui| super::widgets::Dropdown::new(("quantize_pattern", layer.id)).show_value(ui, &mut s.pattern, Pattern::ALL.map(|p| (p, p.label()))))
+                    .on_hover_text("The feel notes are pulled to on the grid: straight, its triplets, every second step late (Swing, Shuffle, Dotted) or early (Push)");
+                if s.pattern != before {
+                    changed(session);
+                }
                 percent_row(form, "Strength", &mut s.strength, 0.0..=1.0, session);
                 if switch_row(form, "Note ends", &mut s.ends) {
                     changed(session);
                 }
+                percent_row(form, "Velocity", &mut s.accent, 0.0..=1.0, session);
             }
             LayerKind::Arpeggiate => {
                 grid_row(form, "Rate", &mut layer.grid, session);
@@ -263,6 +271,14 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
                         }
                     }
                 });
+                let slider = egui::Slider::new(&mut s.ramp, -0.5..=0.5).step_by(0.01).custom_formatter(|v, _| match v {
+                    v if v > 1e-9 => format!("+{:.0}% louder", v * 100.0),
+                    v if v < -1e-9 => format!("{:.0}% softer", v * 100.0),
+                    _ => "even".into(),
+                });
+                if form.row("Velocity", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("How much louder (right) or softer (left) each later note of a strum comes, up to this by the last").changed() {
+                    changed(session);
+                }
             }
             LayerKind::Humanize => {
                 percent_row(form, "Velocity", &mut s.velocity, 0.0..=0.5, session);

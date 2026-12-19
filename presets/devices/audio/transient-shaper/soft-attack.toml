@@ -1,0 +1,9 @@
+name = "Soft Attack"
+device = "Transient Shaper"
+
+# Picks and sticks rounded off.
+[params]
+Attack = -50.0
+Sustain = 0.0
+Output = 0.0
+Mix = 100.0

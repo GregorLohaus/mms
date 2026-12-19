@@ -1,0 +1,29 @@
+name = "Brush Snare"
+device = "Drum Synth"
+
+# A brush drawn across the head: a slow attack, soft noise with its snares, barely any crack.
+[params]
+"Tone Level" = 25.0
+Pitch = 185.0
+"Overtone Level" = 20.0
+Sweep = 2.0
+"Tone Decay" = 120.0
+"Noise Level" = 75.0
+"Noise Type" = "Pink"
+"Noise Filter" = "High-pass"
+"Noise Cutoff" = 2500.0
+"Noise Decay" = 160.0
+"Model Level" = 40.0
+"Model Type" = "Membrane"
+"Model Pitch" = 190.0
+"Model Decay" = 150.0
+"Model Damping" = 70.0
+"Model Hardness" = 20.0
+"Model Snares" = 60.0
+"Click Level" = 0.0
+Attack = 22.0
+Drive = 10.0
+Width = 50.0
+"Vel Noise" = 40.0
+"Vel Cutoff" = 60.0
+Variation = 30.0

@@ -1,0 +1,32 @@
+name = "Harmonic Sweep"
+device = "Polysynth"
+
+# The harmonic table swept from a sine to a buzz and back every ten seconds: a pad that breathes.
+[params]
+Volume = 0.0
+Cutoff = 6000.0
+Resonance = 5.0
+Attack = 300.0
+Decay = 1000.0
+Sustain = 90.0
+Release = 1000.0
+Filter = "Low-pass"
+"Key Track" = 50.0
+Velocity = 40.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Triangle"
+"LFO1 Rate" = 0.1
+"LFO1 Position" = 100.0
+"Osc1 On" = "On"
+"Osc1 Mode" = "Wavetable"
+"Osc1 Table" = "Harmonic"
+"Osc1 Position" = 50.0
+"Osc1 Level" = 70.0
+"Osc1 Unison" = 2.0
+"Osc1 Detune" = 8.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Sine"
+"Osc2 Octave" = -1.0
+"Osc2 Level" = 30.0
+Chorus = 35.0
+"Chorus Rate" = 0.3

@@ -939,7 +939,7 @@ impl MediaRef {
     /// stretched, else the song's (`seconds_per_beat`), which plays it as it is.
     pub fn pace(&self, seconds_per_beat: f64) -> f64 {
         match self.tempo {
-            Some(tempo) if self.stretched() => 60.0 / tempo.max(1e-3),
+            Some(tempo) if self.stretched() => super::seconds_per_beat(tempo.max(1e-3)),
             _ => seconds_per_beat,
         }
     }
@@ -1617,7 +1617,7 @@ impl Clip {
                         w.beat *= k;
                     }
                 } else {
-                    let tempo = m.tempo.filter(|_| m.stretched()).unwrap_or(60.0 / seconds_per_beat);
+                    let tempo = m.tempo.filter(|_| m.stretched()).unwrap_or(super::tempo_from_beat(seconds_per_beat));
                     m.tempo = Some(tempo * k);
                 }
                 m.slices.scale(k);

@@ -1,0 +1,34 @@
+name = "Synth Tom"
+device = "Polysynth"
+
+# A sine dropping an octave and a half as it is struck, with a little drive: a drum machine's
+# tom, pitched from the keys.
+[params]
+Volume = 6.0
+Cutoff = 3000.0
+Resonance = 10.0
+Attack = 0.0
+Decay = 380.0
+Sustain = 0.0
+Release = 200.0
+Filter = "Low-pass"
+"Filter Env" = 30.0
+"Filter Attack" = 0.0
+"Filter Decay" = 110.0
+"Filter Sustain" = 0.0
+"Env Pitch" = 18.0
+"Key Track" = 30.0
+Velocity = 60.0
+Drive = 25.0
+Voices = "Mono"
+"Osc1 On" = "On"
+"Osc1 Wave" = "Sine"
+"Osc1 Octave" = -1.0
+"Osc1 Level" = 90.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Noise"
+"Osc2 Level" = 8.0
+
+[mpe]
+pressure = { "Env Pitch" = 0.2 }
+timbre = { Drive = 0.3 }

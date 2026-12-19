@@ -2,7 +2,7 @@
 //! Automation view of a track's lanes.
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui,
+    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
     pos2, vec2,
 };
 
@@ -39,7 +39,7 @@ impl Area {
 }
 
 fn point_pos(area: &Area, axis: &TimeAxis, p: &AutomationPoint) -> Pos2 {
-    pos2(axis.x(p.beat), area.y(p.value))
+    pos2(axis.x_written(p.beat), area.y(p.value))
 }
 
 fn hit(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], pos: Pos2) -> Option<usize> {
@@ -63,7 +63,7 @@ fn handle_at(points: &[AutomationPoint], index: usize, which: usize) -> (f64, f3
 
 fn handle_pos(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], index: usize, which: usize) -> Pos2 {
     let (beat, value) = handle_at(points, index, which);
-    pos2(axis.x(beat), area.y(value))
+    pos2(axis.x_written(beat), area.y(value))
 }
 
 fn bezier_segments(points: &[AutomationPoint]) -> impl Iterator<Item = usize> + '_ {
@@ -101,31 +101,32 @@ fn segment_at(points: &[AutomationPoint], beat: f64) -> Option<usize> {
 
 fn sample(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], index: usize, out: &mut Vec<Pos2>) {
     let (a, b) = (points[index - 1], points[index]);
-    let (xa, xb) = (axis.x(a.beat), axis.x(b.beat));
+    let (xa, xb) = (axis.x_written(a.beat), axis.x_written(b.beat));
     let from = xa.max(area.rect.left() - 2.0);
     let to = xb.min(area.rect.right() + 2.0);
     if to < from {
         return;
     }
-    out.push(pos2(from, area.y(segment(a.value, &b, ((axis.beat(from) - a.beat) / (b.beat - a.beat).max(1e-9)).max(0.0)))));
+    out.push(pos2(from, area.y(segment(a.value, &b, ((axis.written(from) - a.beat) / (b.beat - a.beat).max(1e-9)).max(0.0)))));
     let step = if b.shape == AutomationShape::Curve && b.tension == 0.0 { to - from } else { 1.0 };
     let mut x = from + step;
     while x < to {
-        let t = (axis.beat(x) - a.beat) / (b.beat - a.beat).max(1e-9);
+        let t = (axis.written(x) - a.beat) / (b.beat - a.beat).max(1e-9);
         out.push(pos2(x, area.y(segment(a.value, &b, t))));
         x += step;
     }
     if b.shape == AutomationShape::Hold {
         out.push(pos2(to, area.y(a.value)));
     }
-    out.push(pos2(to, area.y(if xb <= area.rect.right() + 2.0 { b.value } else { segment(a.value, &b, (axis.beat(to) - a.beat) / (b.beat - a.beat).max(1e-9)) })));
+    out.push(pos2(to, area.y(if xb <= area.rect.right() + 2.0 { b.value } else { segment(a.value, &b, (axis.written(to) - a.beat) / (b.beat - a.beat).max(1e-9)) })));
 }
 
 /// How a lane of points is laid out and edited, past what automation needs.
 pub struct Lane<'a> {
     /// The part of the values, 0 to 1, shown bottom to top.
     pub span: (f32, f32),
-    /// The background and grid painted under the line; without them the lane draws over what is there.
+    /// The bars its background and grid are painted with under the line, the axis's swing moving
+    /// the grid as it moves the points; without, the lane draws over what is there.
     pub bars: Option<&'a crate::model::Bars>,
     /// The step values move in unless snapping is bypassed, if they move in steps.
     pub step: Option<f32>,
@@ -181,7 +182,7 @@ pub fn edit_points(
     let alt = keymap::active(ui, Action::Tension);
     let bypass = keymap::active(ui, Action::SnapBypass);
     let (first_beat, last_beat) = lane.beats;
-    let beat_at = |x: f32| snap.apply(axis.beat(x), bypass).clamp(first_beat, last_beat);
+    let beat_at = |x: f32| snap.apply(axis.written(x), bypass).clamp(first_beat, last_beat);
     let value_at = |y: f32| match lane.step {
         Some(step) if !bypass => ((area.value(y) / step).round() * step).clamp(0.0, 1.0),
         _ => area.value(y),
@@ -195,7 +196,7 @@ pub fn edit_points(
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
     {
         let handle = hit_handle(area, axis, points, origin);
-        let drag = match (hit(area, axis, points, origin), segment_at(points, axis.beat(origin.x))) {
+        let drag = match (hit(area, axis, points, origin), segment_at(points, axis.written(origin.x))) {
             (Some(i), _) => Some(LaneDrag::Point { index: i, at: (points[i].beat, points[i].value) }),
             (None, _) if let Some((index, which)) = handle => Some(LaneDrag::Handle { index, which }),
             // Bezier segments bend with their handles, not with tension.
@@ -239,7 +240,7 @@ pub fn edit_points(
             }
             Some(LaneDrag::Handle { index, which }) if index > 0 && index < points.len() => {
                 let (a, b) = (points[index - 1], points[index]);
-                let t = ((axis.beat(pos.x) - a.beat) / (b.beat - a.beat).max(1e-9)).clamp(0.0, 1.0) as f32;
+                let t = ((axis.written(pos.x) - a.beat) / (b.beat - a.beat).max(1e-9)).clamp(0.0, 1.0) as f32;
                 let anchor = if which == 0 { a.value } else { b.value };
                 let handle = [t, area.value(pos.y) - anchor];
                 if points[index].handles[which] != handle {
@@ -326,7 +327,7 @@ pub fn edit_points(
 
     if let Some(bars) = lane.bars {
         painter.rect_filled(rect, 0.0, theme::lane());
-        super::axis::draw_grid(&painter, rect, axis, bars, snap, None);
+        super::axis::draw_grid(&painter, rect, axis, bars, snap);
         let mid = area.y(param.default);
         painter.line_segment([pos2(rect.left(), mid), pos2(rect.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
     }
@@ -341,7 +342,7 @@ pub fn edit_points(
     } else {
         let active = match drag {
             Some(LaneDrag::Tension { index, .. }) => Some(index),
-            _ if alt => pointer.filter(|p| hit(area, axis, points, *p).is_none()).and_then(|p| segment_at(points, axis.beat(p.x))).filter(|i| points[*i].shape != AutomationShape::Bezier),
+            _ if alt => pointer.filter(|p| hit(area, axis, points, *p).is_none()).and_then(|p| segment_at(points, axis.written(p.x))).filter(|i| points[*i].shape != AutomationShape::Bezier),
             _ => None,
         };
         let mut pts: Vec<Pos2> = Vec::with_capacity(rect.width() as usize + points.len() * 2);
@@ -436,12 +437,10 @@ const LIST_W: f32 = 210.0;
 /// The Automation view: the selected track's lanes in a list, and the chosen one under a ruler.
 pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger: &mut Arranger) {
     let Some(track_id) = session.selection.track else {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Select a track to edit its automation").color(theme::text_dim()));
-        });
+        widgets::empty_panel(ui, "Select a track to edit its automation");
         return;
     };
-    let bars = project.bars();
+    let time = axis::SongTime::of(project);
     let snap = session.grid.snap(arranger.axis.px_per_beat);
     let Some(track) = project.track_mut(track_id) else { return };
 
@@ -461,50 +460,30 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     let mut select = None;
     let mut add = None;
     widgets::form(&mut list_ui, |form| {
-        form.line(|ui| {
-            let title = RichText::new(format!("LANES · {}", track.automation.len())).size(10.5).color(theme::text_dim());
-            widgets::line_with_buttons(ui, title, |ui| {
-                let response = widgets::segment(ui, false, "+ Lane").on_hover_text("Automate another parameter");
-                egui::Popup::menu(&response).id(response.id.with("lanes")).show(|ui| {
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
-                        for d in &track.devices {
-                            for p in 0..d.params.len() {
-                                targets.push(ParamTarget::Device { device: d.id, param: p });
-                            }
+        form.title("Lanes", &track.automation.len().to_string(), |ui| {
+            let response = widgets::segment(ui, false, "+ Lane").on_hover_text("Automate another parameter");
+            egui::Popup::menu(&response).id(response.id.with("lanes")).show(|ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
+                    for d in &track.devices {
+                        for p in 0..d.params.len() {
+                            targets.push(ParamTarget::Device { device: d.id, param: p });
                         }
-                        for target in targets {
-                            if track.lane_index(target).is_none() && track.automatable(target) && widgets::menu_item(ui, track.param_label(target)).clicked() {
-                                add = Some(target);
-                                ui.close();
-                            }
+                    }
+                    for target in targets {
+                        if track.lane_index(target).is_none() && track.automatable(target) && widgets::menu_item(ui, track.param_label(target)).clicked() {
+                            add = Some(target);
+                            ui.close();
                         }
-                    });
+                    }
                 });
             });
         });
     });
-    list_ui.add_space(-1.0);
+    widgets::join_above(&mut list_ui);
     egui::ScrollArea::vertical().id_salt("lanes").auto_shrink([false, false]).show(&mut list_ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
         for (i, lane) in track.automation.iter().enumerate() {
-            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click());
-            let painter = ui.painter_at(rect);
-            let selected = shown == Some(i);
-            if selected {
-                painter.rect_filled(rect, 0.0, theme::selection());
-                painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, theme::accent());
-            } else if response.hovered() {
-                painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
-            }
-            painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
-            let count = format!("{} pts", lane.points.len());
-            let count_w = 44.0;
-            let color = if selected || response.hovered() { theme::text() } else { theme::text_dim() };
-            painter
-                .with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - count_w, rect.bottom())))
-                .text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, track.param_label(lane.target), FontId::proportional(12.0), color);
-            painter.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, count, FontId::proportional(10.0), theme::text_dim());
+            let response = widgets::ListRow::new(&track.param_label(lane.target)).selected(shown == Some(i)).detail(format!("{} pts", lane.points.len())).show(ui);
             if response.clicked() {
                 select = Some(i);
             }
@@ -519,7 +498,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     }
     let selected_lane = select.or(shown);
 
-    let mut view = arranger.axis;
+    let mut view = arranger.axis.clone();
     view.left = editor.left();
     let mut dummy = 0.0;
     axis::wheel(ui, Rect::from_min_max(ruler.min, editor.max), &mut view, &mut dummy);
@@ -527,7 +506,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     arranger.axis.px_per_beat = view.px_per_beat;
 
     let painter = ui.painter_at(ruler);
-    axis::draw_ruler(&painter, ruler, &view, &bars, None, false);
+    axis::draw_ruler(&painter, ruler, &view, &time.bars, None, false);
 
     match selected_lane {
         Some(index) => {
@@ -536,7 +515,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
             let color = track.color;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
             child.set_clip_rect(editor);
-            let response = lane_editor(&mut child, editor, ui.id().with(("automation_lane", track_id, index)), &mut track.automation[index].points, &param, &view, snap, color, &bars, session.tool != crate::session::Tool::Time, true);
+            let response = lane_editor(&mut child, editor, ui.id().with(("automation_lane", track_id, index)), &mut track.automation[index].points, &param, &view, snap, color, &time.bars, session.tool != crate::session::Tool::Time, true);
             if response.is_pointer_button_down_on() {
                 session.focus = Focus::Editor;
             }
@@ -552,7 +531,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
             axis::draw_playhead(&painter, editor, &view, session.transport.playhead);
         }
         None => {
-            ui.painter_at(editor).text(editor.center(), egui::Align2::CENTER_CENTER, "No automation lanes. Add one, or right-click a knob.", egui::FontId::proportional(12.0), theme::text_dim());
+            widgets::placeholder(&ui.painter_at(editor), editor, "No automation lanes. Add one, or right-click a knob.");
         }
     }
     ui.painter().line_segment([list.right_top(), list.right_bottom()], Stroke::new(1.0_f32, theme::separator()));

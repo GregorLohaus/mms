@@ -1,0 +1,32 @@
+name = "Punchy House"
+device = "Kick Synth"
+
+# A house kick with a hard punch and a woody knock, the low cut keeping it tight.
+[params]
+"Click Type" = "Noise"
+"Click Level" = 45.0
+"Click Decay" = 8.0
+"Click Tone" = 4500.0
+"Sub Level" = 90.0
+Pitch = 50.0
+Sweep = 20.0
+"Sweep Time" = 40.0
+"Sweep Curve" = 40.0
+Attack = 0.5
+Hold = 35.0
+Decay = 260.0
+Curve = 30.0
+"Knock Level" = 35.0
+"Knock Ratio" = 2.0
+"Knock Decay" = 25.0
+"Knock FM" = 15.0
+"Drive Mode" = "Soft"
+Drive = 35.0
+Punch = 45.0
+Tone = 12000.0
+"Low Cut" = 35.0
+Velocity = 60.0
+"Vel Sweep" = 30.0
+"Vel Click" = 40.0
+Variation = 10.0
+Output = 0.0

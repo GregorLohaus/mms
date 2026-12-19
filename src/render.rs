@@ -318,7 +318,7 @@ impl Worker {
                 return Err(e);
             }
         };
-        let spb = 60.0 / project.tempo;
+        let spb = project.seconds_per_beat();
         let audible = project.audible();
         let mut failure = None;
         for i in 0..frames {
@@ -452,13 +452,13 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     };
     if clip.kind() == ClipKind::Animation {
         // A drawn frame, at the canvas's size, through the track's plugins if it has any.
-        let Some(strokes) = crate::ui::preview::drawn_frame(clip, project.grid_beat(clip, beat)) else { return Ok(None) };
+        let Some(strokes) = crate::ui::preview::drawn_frame(clip, project.written_beat(clip, beat)) else { return Ok(None) };
         let pixels = crate::compositor::rasterize(&strokes, [canvas[0] as u32, canvas[1] as u32])?;
         let pixels = if stages.is_empty() {
             pixels
         } else {
             let fps = crate::ui::preview::GENERATOR_FPS;
-            let time = (project.beats_to_seconds(clip.content_at(project.grid_beat(clip, beat) - clip.start).max(0.0)) * fps).floor();
+            let time = (project.beats_to_seconds(clip.content_at(project.written_beat(clip, beat) - clip.start).max(0.0)) * fps).floor();
             Arc::new(crate::ofx::render_frame(pixels, canvas, time, fps, &stages, images, None)?)
         };
         look.opacity *= clip.fade_gain(beat);
@@ -468,7 +468,7 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     let Some(path) = media.path.clone() else { return Ok(None) };
     let (w, h) = (canvas[0], canvas[1]);
     // Where two slices crossfade, both their frames, mixed by how far the crossfade has gone.
-    let voices = media.slices.voices(clip.content_at(project.grid_beat(clip, beat) - clip.start));
+    let voices = media.slices.voices(clip.content_at(project.written_beat(clip, beat) - clip.start));
     let Some(first) = voices.first() else { return Ok(None) };
     let local = media.source_at(first.source, spb).max(0.0);
     let source = sources.entry((path.clone(), false)).or_insert_with(|| Source::open(&path, w, h).ok());

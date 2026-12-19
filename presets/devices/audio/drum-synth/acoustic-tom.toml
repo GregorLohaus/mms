@@ -1,0 +1,35 @@
+name = "Acoustic Tom"
+device = "Drum Synth"
+
+# A modelled head over a shell, the stick softer and the pitch falling less on a soft hit, every hit a little different.
+[params]
+"Tone Level" = 40.0
+Pitch = 120.0
+Overtone = 1.5
+"Overtone Level" = 25.0
+Sweep = 6.0
+"Sweep Time" = 40.0
+"Tone Decay" = 350.0
+"Noise Level" = 25.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 900.0
+"Noise Decay" = 80.0
+"Model Level" = 70.0
+"Model Type" = "Membrane"
+"Model Pitch" = 120.0
+"Model Decay" = 500.0
+"Model Damping" = 50.0
+"Model Position" = 35.0
+"Model Hardness" = 50.0
+"Model Tension" = 15.0
+"Click Level" = 20.0
+"Click Tone" = 3000.0
+Drive = 15.0
+Width = 30.0
+"Vel Sweep" = 60.0
+"Vel Noise" = 50.0
+"Vel Cutoff" = 50.0
+"Vel Drive" = 40.0
+Variation = 25.0
+Bend = 4.0
+"Bend Time" = 120.0

@@ -1,0 +1,9 @@
+name = "Punchy"
+device = "Color"
+
+# More contrast and colour.
+[params]
+Brightness = 0.0
+Contrast = 30.0
+Saturation = 120.0
+Hue = 0.0

@@ -122,7 +122,7 @@ impl super::App {
             }
         };
         self.previewer.wanted = None;
-        let start = from.map_or(0, |beat| (beat * 60.0 / take.tempo * rate as f64).round() as usize);
+        let start = from.map_or(0, |beat| (crate::model::beats_to_seconds(beat, take.tempo) * rate as f64).round() as usize);
         self.audio.preview_loop(buffer, frames, crate::config::settings().preview_volume, start, from.is_none());
         if let Some(preview) = &mut self.session.preview_file {
             preview.at = from;

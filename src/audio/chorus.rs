@@ -84,6 +84,7 @@ impl Effect for Chorus {
         let voices = (param(params, c::VOICES, 1.0).round() + 1.0).clamp(1.0, c::MOST as f64);
         let shape = param(params, c::SHAPE, 0.0).round() as usize;
         let glide = self.glides.begin(params, ctx.len);
+        let synced = param(params, c::SYNC, 0.0) >= 0.5;
         let ms = sr / 1000.0;
         if self.delay < 0.0 {
             (self.delay, self.depth, self.voices) = (param(params, c::DELAY, 9.0) * ms, param(params, c::DEPTH, 2.5) * ms, voices);
@@ -132,7 +133,8 @@ impl Effect for Chorus {
             buf.l[i] = out[0] as f32;
             buf.r[i] = out[1] as f32;
             self.write = (self.write + 1) % len;
-            self.phase = (self.phase + glide.at(c::RATE, i, 0.6) / sr).rem_euclid(1.0);
+            let rate = if synced { 1.0 / crate::model::beats_to_seconds(crate::model::note_value(param(params, c::DIVISION, 5.0) as f32, param(params, c::FEEL, 0.0) as f32).max(1e-3), ctx.tempo) } else { glide.at(c::RATE, i, 0.6) };
+            self.phase = (self.phase + rate / sr).rem_euclid(1.0);
         }
         // Copies no longer sung start afresh when they are again.
         let sung = self.voices.ceil() as usize;
@@ -167,7 +169,7 @@ mod tests {
         let (mut l, mut r) = (Vec::new(), Vec::new());
         let blocks = (seconds * rate as f64 / SLICE as f64) as u64;
         for frame in 0..blocks {
-            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 1 };
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
             let mut block = Block::default();
             for i in 0..SLICE {
                 let x = input((frame as usize * SLICE + i) as f64 / rate as f64) as f32;
@@ -258,7 +260,7 @@ mod tests {
         let mut fx = Chorus::new(48000.0);
         let mut out = Vec::new();
         for frame in 0..400u64 {
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 1 };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
             let mut block = Block::default();
             for i in 0..SLICE {
                 let x = sine(300.0)((frame as usize * SLICE + i) as f64 / 48000.0) as f32;

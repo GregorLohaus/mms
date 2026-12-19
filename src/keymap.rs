@@ -140,6 +140,8 @@ pub enum Action {
     PaintEraser,
     PaintLine,
     PaintSong,
+    #[cfg(feature = "report")]
+    Report,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -234,7 +236,8 @@ pub fn specs() -> &'static [Spec] {
         // The picked slices, else those in a time range inside clips.
         let joins: &'static [Scope] = &[Scope::Slices, Scope::NoteEditor, Scope::AudioEditor];
         let paint: &'static [Scope] = &[Scope::Paint];
-        vec![
+        #[allow(unused_mut)]
+        let mut specs = vec![
             key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
             key(Action::FrameNext, "paint.next", "Next Frame", paint, &[(none, Key::ArrowRight)]),
             key(Action::DrawnPrevious, "paint.previous-drawn", "Previous Drawn Frame", paint, &[(shift, Key::ArrowLeft)]),
@@ -334,7 +337,10 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor], "Middle-Drag", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
             gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
-        ]
+        ];
+        #[cfg(feature = "report")]
+        specs.push(key(Action::Report, "report", "Report to Claude", global, &[(ctrl_shift, Key::R)]));
+        specs
     })
 }
 
@@ -474,6 +480,8 @@ pub fn pressed(i: &mut InputState, action: Action) -> bool {
     match hit {
         Some(index) => {
             i.events.remove(index);
+            #[cfg(feature = "report")]
+            crate::report::note(format!("  shortcut {} ({})", spec(action).label, spec(action).id));
             true
         }
         None => false,

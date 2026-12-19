@@ -1,0 +1,16 @@
+name = "Plate"
+device = "Reverb"
+
+# A plate: no early reflections, dense from the start, bright, swaying a little, the lows cut.
+[params]
+Size = 30.0
+Decay = 2.20
+Damping = 15.0
+Mix = 25.0
+Mode = "Hall"
+Pre-delay = 0.0
+"Low Cut" = 150.0
+"High Cut" = 16000.0
+Width = 100.0
+Modulation = 60.0
+Early = 0.0

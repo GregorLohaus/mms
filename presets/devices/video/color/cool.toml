@@ -1,0 +1,9 @@
+name = "Cool"
+device = "Color"
+
+# A little toward blue, paler.
+[params]
+Brightness = 0.0
+Contrast = 5.0
+Saturation = 90.0
+Hue = 10.0

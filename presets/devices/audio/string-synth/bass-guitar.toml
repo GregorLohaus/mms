@@ -13,6 +13,7 @@ Body = "None"
 Tune = -24.0
 Velocity = 70.0
 Volume = 4.0
+Tension = 20.0
 
 [mpe]
 pressure = { Damping = -0.3 }

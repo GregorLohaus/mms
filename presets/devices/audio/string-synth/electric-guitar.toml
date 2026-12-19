@@ -1,0 +1,23 @@
+name = "Electric Guitar"
+device = "String Synth"
+
+# A steel string with no body, heard by a pickup near the bridge: clean and ringing.
+[params]
+Exciter = "Pluck"
+Position = 12.0
+Hardness = 70.0
+Decay = 4.00
+Damping = 35.0
+Release = 200.0
+Body = "None"
+"Body Amount" = 0.0
+"Mic Position" = 12.0
+"Mic Width" = 20.0
+"Mic Mix" = 60.0
+Tune = 0.0
+Velocity = 70.0
+Volume = 2.0
+
+[mpe]
+pressure = { Damping = -0.3 }
+timbre = { "Mic Position" = 0.3 }

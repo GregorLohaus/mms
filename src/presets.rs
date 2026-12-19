@@ -23,7 +23,8 @@
 //! note = "C1"
 //! source = "kick"             # synth, kick or sample (the sample is in samples above)
 //! choke = 0
-//! [pads.sound]
+//! preset = "House"            # a built-in preset of the Kick Synth or Drum Synth to start from
+//! [pads.sound]                # and the sound's parameters, the preset's or the defaults otherwise
 //! Pitch = 55.0
 //!
 //! [[patterns]]                # and its patterns: steps by pad number, . o x X for off to accent
@@ -39,8 +40,8 @@
 //! [cycle]                     # a device's drawn shape over its cycle (the Time device's map)
 //! length = 4.0
 //! points = [
-//!     { beat = 0.0, value = 0.5 },
-//!     { beat = 2.0, value = 1.0, shape = "bezier", handles = [[0.2, 0.3], [0.8, 0.0]] },
+//!     { beat = 0.0, value = 1.0 },
+//!     { beat = 2.0, value = 0.75, shape = "bezier", handles = [[0.2, 0.0], [0.8, 0.1]] },
 //! ]
 //! ```
 //!
@@ -59,7 +60,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::pattern::{Play, note_name, parse_note};
-use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Step};
+use crate::model::{AutomationPoint, AutomationShape, Cycle, Device, DeviceKind, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Step, Uid};
 
 /// Each built-in preset by where it is under `presets/`, and its text.
 pub(crate) const BUILT_IN: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
@@ -75,6 +76,8 @@ pub struct Preset {
     /// As the file names them: from where the file is, unless absolute.
     samples: Vec<Option<PathBuf>>,
     cycle: Option<Cycle>,
+    /// A Polysynth's tuning from a scale file: its name and its degrees in cents.
+    tuning: Option<crate::model::Tuning>,
     pattern: Option<Pattern>,
     kit: Option<Kit>,
     /// What each note's expressions move of the device's own parameters, by name, when the preset
@@ -93,10 +96,14 @@ impl Preset {
         let samples = table.get("samples").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| a.iter().map(|v| v.as_str().filter(|p| !p.is_empty()).map(PathBuf::from)).collect());
         let params = table.get("params").and_then(|v| v.as_table()).map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         let cycle = table.get("cycle").and_then(|v| v.as_table()).map(read_cycle).transpose()?;
+        let tuning = table.get("tuning").and_then(|v| v.as_table()).map(|t| {
+            let cents: Vec<f64> = t.get("cents").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| a.iter().filter_map(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64))).collect());
+            crate::model::Tuning { name: t.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(), cents }
+        }).filter(|t| !t.cents.is_empty());
         let pattern = table.get("pattern").and_then(|v| v.as_table()).map(read_pattern).transpose()?;
         let kit = (table.contains_key("pads") || table.contains_key("patterns")).then(|| read_kit(&table)).transpose()?;
         let mpe = table.get("mpe").and_then(|v| v.as_table()).map(read_mpe).transpose()?;
-        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, pattern, kit, mpe, path: None, built_in: None })
+        Ok(Self { name: text("name")?, device: text("device")?, params, samples, cycle, tuning, pattern, kit, mpe, path: None, built_in: None })
     }
 
     /// A preset of how `device` is set now.
@@ -127,7 +134,7 @@ impl Preset {
             })
             .collect();
         let mpe = (!mpe.is_empty()).then_some(mpe);
-        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), pattern: device.pattern, kit: device.kit.clone(), mpe, path: None, built_in: None }
+        Self { name: name.to_string(), device: device.name.clone(), params, samples, cycle: device.cycle.clone(), tuning: device.tuning.clone(), pattern: device.pattern, kit: device.kit.clone(), mpe, path: None, built_in: None }
     }
 
     /// The file, its parameters in the device's order.
@@ -190,6 +197,9 @@ impl Preset {
             }
             out.push_str("]\n");
         }
+        if let Some(tuning) = &self.tuning {
+            out.push_str(&format!("\n[tuning]\nname = {}\ncents = [{}]\n", quote(&tuning.name), tuning.cents.iter().map(|c| number(*c)).collect::<Vec<_>>().join(", ")));
+        }
         out
     }
 
@@ -225,6 +235,7 @@ impl Preset {
     /// Sets every parameter of `device` from the preset, the ones it doesn't name to their
     /// defaults, and its samples. Says which names it has that the device doesn't.
     pub fn apply(&self, device: &mut Device) -> Vec<String> {
+        device.preset = Some(self.name.clone());
         for p in &mut device.params {
             p.value = match self.param(&p.name) {
                 Some(toml::Value::String(label)) => p.labels.iter().position(|l| l == label).map_or(p.default, |i| p.normalize(i as f32)),
@@ -251,6 +262,9 @@ impl Preset {
         }
         if let Some(mpe) = &self.mpe {
             apply_mpe(device, mpe);
+        }
+        if device.name == "Polysynth" {
+            device.tuning = self.tuning.clone();
         }
         self.params.iter().map(|(k, _)| k).filter(|k| !device.params.iter().any(|p| p.name == **k)).cloned().collect()
     }
@@ -317,13 +331,14 @@ fn param_value(p: &crate::model::Param) -> String {
 }
 
 /// Sets `params` from a table of their values by name, the ones it doesn't name to their defaults.
+/// Sets the parameters `table` names, leaving the others as they are.
 fn read_params(params: &mut [crate::model::Param], table: Option<&toml::Table>) {
     for p in params.iter_mut() {
         p.value = match table.and_then(|t| t.get(&p.name)) {
             Some(toml::Value::String(label)) => p.labels.iter().position(|l| l == label).map_or(p.default, |i| p.normalize(i as f32)),
             Some(toml::Value::Float(v)) => p.normalize(*v as f32),
             Some(toml::Value::Integer(v)) => p.normalize(*v as f32),
-            _ => p.default,
+            _ => continue,
         };
     }
 }
@@ -337,6 +352,9 @@ fn write_kit(kit: &Kit, out: &mut String) {
     let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
     for pad in &kit.pads {
         out.push_str(&format!("\n[[pads]]\nname = {}\nnote = {}\nsource = {}\nchoke = {}\n", quote(&pad.name), quote(&note_name(pad.note)), quote(pad.source.key()), pad.choke));
+        if let Some(preset) = &pad.preset {
+            out.push_str(&format!("preset = {}\n", quote(preset)));
+        }
         if pad.source != Source::Sample || pad.sample != dm::template(Source::Sample).iter().map(|p| p.default).collect::<Vec<_>>() {
             out.push_str("[pads.sound]\n");
             for p in pad.params(pad.source) {
@@ -375,7 +393,16 @@ fn read_kit(table: &toml::Table) -> Result<Kit, String> {
         };
         let mut pad = dm::Pad::new(t.get("name").and_then(|v| v.as_str()).unwrap_or("Pad"), note(t)?, source);
         pad.choke = t.get("choke").and_then(|v| v.as_integer()).unwrap_or(0).clamp(0, 4) as u8;
+        // The sound starts from a built-in preset of the pad's synth, if the pad names one.
         let mut params = dm::template(source);
+        if let Some(name) = t.get("preset").and_then(|v| v.as_str()) {
+            let device = dm::source_device(source).ok_or_else(|| format!("{}: a sample pad takes no preset", pad.name))?;
+            let preset = built_in_named(device, name).ok_or_else(|| format!("{}: {name} is not a {device} preset", pad.name))?;
+            let mut synth = Device::create(device, Uid(0)).ok_or_else(|| format!("no {device}"))?;
+            preset.apply(&mut synth);
+            params = synth.params;
+            pad.preset = synth.preset;
+        }
         read_params(&mut params, t.get("sound").and_then(|v| v.as_table()));
         pad.set_params(source, &params);
         *slot = pad;
@@ -498,6 +525,18 @@ pub(crate) fn all_built_in() -> Vec<Preset> {
     BUILT_IN.iter().filter_map(|(at, text)| Preset::parse(text).ok().map(|p| Preset { built_in: Some(at), ..p })).collect()
 }
 
+/// A built-in preset of a device by name, read from the device's own folder alone: a kit's pads
+/// take their sounds from one while the kit itself is read, and reading every preset would read
+/// the kits, whose pads start from a Drum Synth's or Kick Synth's presets again.
+pub(crate) fn built_in_named(device: &str, name: &str) -> Option<Preset> {
+    let folder = slug(device);
+    BUILT_IN
+        .iter()
+        .filter(|(at, _)| Path::new(at).parent().and_then(|p| p.file_name()).is_some_and(|f| f == folder.as_str()))
+        .filter_map(|(at, text)| Preset::parse(text).ok().map(|p| Preset { built_in: Some(at), ..p }))
+        .find(|p| p.name == name)
+}
+
 /// The built-in presets for a device, by name.
 pub fn built_in(device: &str) -> Vec<Preset> {
     let mut list: Vec<Preset> = all_built_in().into_iter().filter(|p| p.device == device).collect();
@@ -534,6 +573,60 @@ pub fn find(device: &str, kind: DeviceKind, name: &str) -> Option<Preset> {
     list(device, kind).into_iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
+/// A device's presets as read, and when.
+type Read = (std::time::Instant, std::sync::Arc<Vec<Preset>>);
+
+/// The presets read last, by device: `list` reads your folder and every built-in one, too slow for
+/// a window's header to do each frame.
+static READ: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Read>>> = std::sync::LazyLock::new(Default::default);
+
+/// How long a device's presets are kept before they are read again, for files added by hand.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `list`, read again at most every couple of seconds and at once after saving or deleting one.
+pub fn listed(device: &str, kind: DeviceKind) -> std::sync::Arc<Vec<Preset>> {
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    match read.get(device) {
+        Some((at, presets)) if at.elapsed() < KEPT => presets.clone(),
+        _ => {
+            let presets = std::sync::Arc::new(list(device, kind));
+            read.insert(device.to_string(), (std::time::Instant::now(), presets.clone()));
+            presets
+        }
+    }
+}
+
+fn forget_listed() {
+    READ.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The preset `by` places on from the one `device` is on, round the list's ends; from none, the
+/// first going on and the last going back.
+pub fn step(device: &Device, by: i32) -> Option<Preset> {
+    let presets = listed(&device.name, device.kind);
+    let count = presets.len() as i32;
+    if count == 0 {
+        return None;
+    }
+    let at = device.preset.as_deref().and_then(|name| presets.iter().position(|p| p.name == name));
+    let index = match at {
+        Some(i) => (i as i32 + by).rem_euclid(count),
+        None if by > 0 => 0,
+        None => count - 1,
+    };
+    presets.get(index as usize).cloned()
+}
+
+/// Whether `device` has been changed from the preset it is on: set from it again, it would differ.
+pub fn edited(device: &Device) -> bool {
+    let Some(name) = device.preset.as_deref() else { return false };
+    let presets = listed(&device.name, device.kind);
+    let Some(preset) = presets.iter().find(|p| p.name == name) else { return true };
+    let mut fresh = device.clone();
+    preset.apply(&mut fresh);
+    fresh != *device
+}
+
 /// Saves how `device` is set now as one of your presets, replacing one of the same name.
 pub fn save(device: &Device, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
@@ -547,6 +640,7 @@ pub fn save(device: &Device, name: &str) -> Result<PathBuf, String> {
     let mut preset = Preset::capture(device, name);
     preset.samples = keep_samples(&path, &preset.samples)?;
     std::fs::write(&path, preset.to_toml()).map_err(|e| e.to_string())?;
+    forget_listed();
     // The samples the preset it replaces had of its own that this one doesn't.
     if let Some(old) = existing {
         let kept: Vec<PathBuf> = preset.sample_paths().into_iter().flatten().filter_map(|p| p.canonicalize().ok()).collect();
@@ -629,6 +723,7 @@ pub fn delete(device: &str, kind: DeviceKind, name: &str) -> Result<(), String> 
     let preset = read_folder(&dir, device).into_iter().find(|p| p.name == name).ok_or_else(|| format!("{name} is not one of your presets"))?;
     let path = preset.path.clone().ok_or("no file")?;
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    forget_listed();
     remove_samples(&path, &preset.sample_paths(), &[]);
     Ok(())
 }
@@ -637,6 +732,34 @@ pub fn delete(device: &str, kind: DeviceKind, name: &str) -> Result<(), String> 
 mod tests {
     use super::*;
     use crate::model::Uid;
+
+    #[test]
+    fn a_device_knows_its_preset_steps_round_them_and_tells_when_it_is_changed() {
+        let mut device = Device::create("Polysynth", Uid(1)).unwrap();
+        assert_eq!(device.preset, None);
+        // Built in, then yours from the config folder: whatever it holds, the order stepped through.
+        let built = listed("Polysynth", device.kind);
+        assert!(built.len() > 2);
+        // From none, on to the first and back to the last.
+        assert_eq!(step(&device, 1).unwrap().name, built[0].name);
+        assert_eq!(step(&device, -1).unwrap().name, built.last().unwrap().name);
+        built[0].apply(&mut device);
+        assert_eq!(device.preset.as_deref(), Some(built[0].name.as_str()));
+        assert!(!edited(&device), "as the preset set it");
+        assert_eq!(step(&device, 1).unwrap().name, built[1].name);
+        assert_eq!(step(&device, -1).unwrap().name, built.last().unwrap().name, "round the start");
+        device.params[0].value = (device.params[0].value + 0.25).fract();
+        assert!(edited(&device), "changed since");
+        // A kit's pads keep the preset their sound was set from.
+        let mut machine = Device::create("Drum Machine", Uid(2)).unwrap();
+        if let Some(kit) = built_in("Drum Machine").first() {
+            kit.apply(&mut machine);
+            let pads = &machine.kit.as_ref().unwrap().pads;
+            assert!(pads.iter().any(|p| p.preset.is_some()), "a kit names its pads' presets");
+            let pad = pads.iter().find(|p| p.preset.is_some()).unwrap();
+            assert_eq!(pad.as_device(Uid(3), None).unwrap().preset, pad.preset, "and the pad's own editor shows it");
+        }
+    }
 
     #[test]
     fn a_preset_round_trips_and_sets_every_parameter() {
@@ -671,7 +794,7 @@ mod tests {
         let mut bent = AutomationPoint { shape: AutomationShape::Bezier, handles: [[0.2, 0.3], [0.8, -0.1]], ..AutomationPoint::new(1.5, 0.75) };
         bent.value = 0.8125;
         let wavy = AutomationPoint { shape: AutomationShape::Sine, tension: 0.25, ..AutomationPoint::new(3.0, 0.25) };
-        device.cycle = Some(Cycle { length: 3.0, points: vec![AutomationPoint::new(0.0, 0.5), bent, wavy] });
+        device.cycle = Some(Cycle { length: 3.0, points: vec![AutomationPoint::new(0.0, 1.0), bent, wavy] });
         let text = Preset::capture(&device, "Bent").to_toml();
         assert!(text.contains("[cycle]") && text.contains("shape = \"bezier\"") && text.contains("handles = [[0.2, 0.3], [0.8, -0.1]]"), "{text}");
         let preset = Preset::parse(&text).unwrap();
@@ -680,7 +803,7 @@ mod tests {
         assert_eq!(fresh.cycle, device.cycle, "the map comes back as drawn");
         // A preset without one puts the map back to playing straight through.
         Preset::parse("name = \"Plain\"\ndevice = \"Time\"\n").unwrap().apply(&mut fresh);
-        assert_eq!(fresh.cycle.as_ref().map(|c| (c.length, c.points.clone())), Some((4.0, time::preset("Normal", 4.0))));
+        assert_eq!(fresh.cycle.as_ref().map(|c| (c.length, c.points.clone())), Some((4.0, time::straight(4.0))));
         // And a device that draws nothing is given no map.
         let mut drum = Device::create("Drum Synth", Uid(3)).unwrap();
         preset.apply(&mut drum);
@@ -859,10 +982,15 @@ mod tests {
             let chords: &[&[u8]] = match preset.device.as_str() {
                 "Polysynth" => &[&[48], &[60, 64, 67]],
                 "Kick Synth" => &[&[36]],
+                // A kit's kick, snare and closed hat.
+                "Drum Machine" => &[&[36], &[38], &[42]],
                 _ => &[&[60]],
             };
             for chord in chords {
                 let Some(Processor::Instrument(mut synth)) = create(&preset.device, rate) else { panic!("{} is not an instrument", preset.device) };
+                if let Some(kit) = &device.kit {
+                    synth.follow_kit(&crate::audio::drum_machine::Compiled::new(kit));
+                }
                 for pitch in *chord {
                     synth.note_on(NoteOn::held(*pitch, 1.0), &params);
                 }
@@ -870,7 +998,7 @@ mod tests {
                 let mut out = Vec::new();
                 for frame in 0..(1.5 * rate / SLICE as f32) as u64 {
                     let beat = frame as f64 * SLICE as f64 / rate as f64 * 2.0;
-                    let ctx = Context { sample_rate: rate, beat, position: beat, beats_per_sample: 2.0 / rate as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4 };
+                    let ctx = Context { sample_rate: rate, beat, position: beat, beats_per_sample: 2.0 / rate as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
                     let mut block = Block::default();
                     synth.render(&ctx, &params, &[], &mut block);
                     assert!(block.l.iter().chain(&block.r).all(|v| v.is_finite()), "{} {chord:?} goes wrong", preset.name);

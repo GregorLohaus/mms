@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use eframe::egui::{
-    self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
 use super::{theme, widgets};
@@ -26,7 +26,7 @@ fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
 
 type SourceFrame = (Arc<Vec<u8>>, [usize; 2], f64, f64, Option<std::path::PathBuf>);
 
-/// An animation clip's frame at `beat` of the song as written (see `Project::grid_beat`): the
+/// An animation clip's frame at `beat` of the song as written (see `Project::written_beat`): the
 /// strokes of the frame showing then.
 pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Stroke>>> {
     let ClipContent::Animation(drawing) = &clip.content else { return None };
@@ -36,7 +36,7 @@ pub fn drawn_frame(clip: &Clip, beat: f64) -> Option<Arc<Vec<crate::model::Strok
 /// An animation clip's frame as pixels, for plugins: drawn at the generators' size and frame rate.
 pub fn drawn_pixels(project: &Project, clip: &Clip, beat: f64) -> Option<SourceFrame> {
     let size = GENERATOR_SIZE;
-    let beat = project.grid_beat(clip, beat);
+    let beat = project.written_beat(clip, beat);
     let pixels = match drawn_frame(clip, beat) {
         Some(strokes) => compositor::rasterize(&strokes, [size[0] as u32, size[1] as u32]).ok()?,
         None => blank(size),
@@ -51,7 +51,7 @@ fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
         return drawn_pixels(project, clip, beat);
     }
     let ClipContent::Video(media) = &clip.content else { return None };
-    let local = media.heard_at(clip.content_at(project.grid_beat(clip, beat) - clip.start), 60.0 / project.tempo)?.max(0.0);
+    let local = media.heard_at(clip.content_at(project.written_beat(clip, beat) - clip.start), project.seconds_per_beat())?.max(0.0);
     let frame = video.frame(ui.ctx(), media.path.as_deref()?, local)?;
     Some((frame.pixels, frame.size, (local * frame.fps).floor(), frame.fps, media.path.clone()))
 }
@@ -114,7 +114,7 @@ fn blank(size: [usize; 2]) -> Arc<Vec<u8>> {
 /// The beat whose frame a track with OFX plugins should be asked for now while playing: as far
 /// past `beat` as its frames take to render.
 fn ahead(project: &Project, track: &Track, beat: f64, video: &MediaCache) -> f64 {
-    beat + video.ofx.lead(track.id) * project.tempo / 60.0
+    beat + project.seconds_to_beats(video.ofx.lead(track.id))
 }
 
 pub const GENERATOR_SIZE: [usize; 2] = [1280, 720];
@@ -196,17 +196,17 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     // ahead (within the clip) and come back about when their moment is heard.
     let processed_track = !ofx_steps(track, beat).is_empty();
     let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
-    let content = clip.content_at(project.grid_beat(clip, at) - clip.start);
+    let content = clip.content_at(project.written_beat(clip, at) - clip.start);
     // Where no slice is nothing shows; where two crossfade, both do.
     let voices = media.slices.voices(content);
     let first = voices.first()?;
-    let local = media.source_at(first.source, 60.0 / project.tempo).max(0.0);
+    let local = media.source_at(first.source, project.seconds_per_beat()).max(0.0);
     let reversed = video.live() && first.reversed;
     if video.live()
         && let Some(path) = media.path.as_deref()
-        && let Some(next) = clip.next_jump(at - clip.start, project.tempo / 60.0)
+        && let Some(next) = clip.next_jump(project.written_beat(clip, at) - clip.start, project.seconds_to_beats(1.0))
     {
-        let target = media.source_of(next, 60.0 / project.tempo).max(0.0);
+        let target = media.source_of(next, project.seconds_per_beat()).max(0.0);
         video.prefetch(path, target, media.slices.reversed_at(next));
     }
     let frame = media.path.as_deref().and_then(|p| match media.picture {
@@ -248,7 +248,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     }
     let ofx = processed.and_then(|p| p.0).and_then(|_| video.ofx.image(track.id));
     let partner = voices.get(1).and_then(|v| {
-        let at = media.source_at(v.source, 60.0 / project.tempo).max(0.0);
+        let at = media.source_at(v.source, project.seconds_per_beat()).max(0.0);
         let f = video.frame_toward(ui.ctx(), media.path.as_deref()?, at, video.live() && v.reversed)?;
         Some((image(track.id, 3, f.pixels.clone(), f.size), v.weight))
     });
@@ -277,7 +277,7 @@ fn animation_layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat:
     let aspect = crate::model::FRAME_ASPECT;
     let stages = ofx_steps(track, beat);
     if stages.is_empty() {
-        let strokes = drawn_frame(clip, project.grid_beat(clip, beat))?;
+        let strokes = drawn_frame(clip, project.written_beat(clip, beat))?;
         let image = compositor::Image { slot: track.id.0 * 4, pixels: compositor::Pixels::Drawn(strokes), size };
         return Some(compositor::Layer { image, blend: None, aspect, effects: look.effects, opacity: look.opacity });
     }
@@ -442,7 +442,7 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             Overlay::Notice(text) => notice(&painter, canvas, &text),
         }
     }
-    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
+    widgets::outline(&painter, canvas);
     shown
 }
 
@@ -650,18 +650,14 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let mut close = false;
     widgets::form(ui, |form| {
-        form.line(|ui| {
-            let mut title = heading("PREVIEW · ");
-            title.append(&name, 0.0, egui::TextFormat { font_id: FontId::proportional(12.0), color: theme::text(), valign: egui::Align::Center, ..Default::default() });
-            let (response, _) = widgets::line_with_buttons(ui, title, |ui| {
-                if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
-                    close = true;
-                }
-            });
-            response.on_hover_text(path.display().to_string());
-        });
+        form.title("Preview", &name, |ui| {
+            if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
+                close = true;
+            }
+        })
+        .on_hover_text(path.display().to_string());
     });
-    ui.add_space(-1.0);
+    widgets::join_above(ui);
     let width = ui.available_width();
     // Leaves room under the picture for the row of controls.
     let height = (width * 9.0 / 16.0).min(ui.available_height() - theme::ROW_H + 1.0).max(40.0);
@@ -704,29 +700,23 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
                 painter.line_segment([pos2(x_at(now), canvas.top()), pos2(x_at(now), canvas.bottom())], Stroke::new(1.0_f32, theme::playhead()));
             }
             None => {
-                painter.text(canvas.center(), Align2::CENTER_CENTER, "Reading audio…", FontId::proportional(12.0), theme::text_dim());
+                super::widgets::placeholder(&painter, canvas, "Reading audio…");
             }
         },
         None => {
             let text = media.error(&path).map_or("Probing…".to_string(), |e| e.lines().next().unwrap_or("Error").to_string());
-            painter.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
+            super::widgets::placeholder(&painter, canvas, &text);
         }
     }
-    painter.rect_stroke(canvas, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
-    ui.add_space(-1.0);
+    widgets::outline(&painter, canvas);
+    widgets::join_above(ui);
     widgets::form(ui, |form| {
         form.line(|ui| {
-            let label = if preview.playing() { "⏸" } else { "▶" };
-            if widgets::column_segment(ui, preview.playing(), label, 36.0).on_hover_text(if preview.playing() { "Pause" } else { "Play, from the song's next beat" }).clicked() {
+            if widgets::toggle_segment(ui, preview.playing(), "⏸", "▶").on_hover_text(if preview.playing() { "Pause" } else { "Play, from the song's next beat" }).clicked() {
                 command = Some(if preview.playing() { preview.pause() } else { preview.play() });
             }
-            // Text in a cell of its own, as wide as it needs.
             let cell = |ui: &mut Ui, text: String, hint: String| {
-                let galley = ui.painter().layout_no_wrap(text, FontId::monospace(11.0), theme::text_dim());
-                let (cell, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, theme::ROW_H), Sense::hover());
-                ui.painter().galley(cell.center() - galley.size() / 2.0, galley, theme::text_dim());
-                ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
-                response.on_hover_text(hint);
+                widgets::readout_cell(ui, text).on_hover_text(hint);
             };
             let (tempo, hint) = match take {
                 None => ("Finding tempo…".to_string(), "Looking for the file's tempo".to_string()),
@@ -770,11 +760,6 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     if command.is_some() {
         session.preview_command = command;
     }
-}
-
-/// The panel's heading, in the dim small capitals of a table's.
-fn heading(text: &str) -> egui::text::LayoutJob {
-    egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat { font_id: FontId::proportional(10.5), color: theme::text_dim(), valign: egui::Align::Center, ..Default::default() })
 }
 
 /// The picture of the song at the playhead, or of the file selected in the browser: a table, its
@@ -823,25 +808,23 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     let playhead = session.transport.playhead;
     let seconds = project.beats_to_seconds(playhead);
     widgets::form(ui, |form| {
-        form.line(|ui| {
-            widgets::line_with_buttons(ui, heading("PREVIEW"), |ui| {
-                ui.add_space(9.0);
-                ui.label(egui::RichText::new(super::axis::format_time(seconds)).monospace().size(11.0).color(theme::text_dim()));
-            });
+        form.title("Preview", "", |ui| {
+            ui.add_space(9.0);
+            widgets::readout(ui, super::axis::format_time(seconds));
         });
     });
-    ui.add_space(-1.0);
+    widgets::join_above(ui);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::click());
     // Black to the panel's edges, the picture letterboxed in it.
     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
     media.set_live(session.transport.playing);
     let shown = composite(ui, rect, project, playhead, None, media);
-    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), StrokeKind::Inside);
+    widgets::outline(ui.painter(), rect);
     if let Some(device) = session.key_pick {
         pick_key(ui, &response, rect, project, session, device, &shown);
     }
-    ui.add_space(-1.0);
+    widgets::join_above(ui);
     let active: Vec<String> = project
         .tracks
         .iter()
@@ -852,7 +835,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     if !active.is_empty() {
         widgets::form(ui, |form| {
             for line in active {
-                form.line(|ui| widgets::text_cell(ui, egui::RichText::new(line).size(11.0).color(theme::text_dim()), 0.0));
+                form.line(|ui| widgets::note_cell(ui, line, 0.0));
             }
         });
     }

@@ -30,13 +30,19 @@ impl Default for Groove {
 }
 
 impl Groove {
-    /// How late the second unit of a pair comes, in beats: a third of a unit at full swing.
+    /// How late the second unit of a pair comes, in beats: a third of a unit at full swing (a
+    /// triplet's feel), half of one at 1.5 (a dotted one's); early, below none.
     fn late(&self) -> f64 {
-        self.amount.clamp(0.0, 1.0) * self.unit / 3.0
+        self.amount.clamp(-1.0, 1.5) * self.unit / 3.0
     }
 
     pub fn straight(&self) -> bool {
-        self.late() <= 1e-12 || self.unit <= 0.0
+        self.late().abs() <= 1e-12 || self.unit <= 0.0
+    }
+
+    /// The step of a `grid` written straight nearest `t`, heard as this swings it.
+    pub fn snap(&self, t: f64, grid: f64) -> f64 {
+        self.heard((self.written(t) / grid).round() * grid)
     }
 
     /// Where `beat` as written is heard.
@@ -78,6 +84,11 @@ impl Swing {
 
     pub fn straight(&self) -> bool {
         self.0.iter().all(Groove::straight)
+    }
+
+    /// One groove throughout: a pattern's, swinging from its first step.
+    pub fn only(groove: Groove) -> Self {
+        Self(vec![groove])
     }
 
     /// The groove of the section `beat` is in (a section starts at the same beat written or heard).

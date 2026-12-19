@@ -1,0 +1,15 @@
+name = "Peak Stop"
+device = "Compressor"
+
+# Nearly a limiter: a hard ratio with a millisecond of lookahead.
+[params]
+Threshold = -6.0
+Ratio = 20.0
+Attack = 0.1
+Release = 50.0
+Makeup = 0.0
+Lookahead = "1 ms"
+Knee = 0.0
+Detect = "Peak"
+"Key Cut" = 20.0
+Mix = 100.0

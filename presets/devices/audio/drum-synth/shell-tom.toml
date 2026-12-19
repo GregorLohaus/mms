@@ -1,0 +1,30 @@
+name = "Shell Tom"
+device = "Drum Synth"
+
+# A shell for a body: an air column under a head, warm and woody.
+[params]
+"Tone Level" = 35.0
+Pitch = 110.0
+"Overtone Level" = 20.0
+Sweep = 5.0
+"Sweep Time" = 40.0
+"Tone Decay" = 300.0
+"Noise Level" = 15.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 800.0
+"Noise Decay" = 70.0
+"Model Level" = 75.0
+"Model Type" = "Shell"
+"Model Pitch" = 110.0
+"Model Decay" = 450.0
+"Model Damping" = 45.0
+"Model Position" = 30.0
+"Model Hardness" = 55.0
+"Click Level" = 20.0
+"Click Tone" = 3000.0
+Drive = 15.0
+Width = 30.0
+"Vel Sweep" = 50.0
+"Vel Noise" = 40.0
+"Vel Cutoff" = 40.0
+Variation = 20.0

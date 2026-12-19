@@ -1,0 +1,9 @@
+name = "Swing Triplets"
+device = "Quantize"
+
+# To the triplet grid.
+[params]
+Grid = "1/8"
+Amount = 100.0
+Length = 0.0
+Feel = "Triplet"

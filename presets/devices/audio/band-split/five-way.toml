@@ -1,0 +1,10 @@
+name = "Five Way"
+device = "Band Split"
+
+# A sub band under the lows, air over the highs.
+[params]
+Bands = "5"
+"Crossover 1" = 120.0
+"Crossover 2" = 500.0
+"Crossover 3" = 2500.0
+"Crossover 4" = 8000.0

@@ -1,0 +1,13 @@
+name = "Tilted"
+device = "Transform"
+
+# Turned a little.
+[params]
+X = 0.0
+Y = 0.0
+Scale = 100.0
+Rotation = 15.0
+Opacity = 100.0
+Z = 0.0
+"Rotation X" = 0.0
+"Rotation Y" = 0.0

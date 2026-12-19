@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Frame, Key, Margin, RichText, ViewportCommand};
+use eframe::egui::{self, Frame, Key, Margin, ViewportCommand};
 
 mod commands;
 mod preview;
 mod projects;
+#[cfg(feature = "report")]
+mod report;
 
 use crate::audio::AudioEngine;
 use crate::control::{Request, Server};
@@ -62,6 +64,8 @@ pub struct App {
     /// the front one is (its state is in the fields above).
     parked: Vec<Option<Box<projects::Parked>>>,
     front: usize,
+    #[cfg(feature = "report")]
+    reporter: report::Reporter,
 }
 
 fn new_project() -> Project {
@@ -136,6 +140,8 @@ impl App {
             title: String::new(),
             parked: vec![None],
             front: 0,
+            #[cfg(feature = "report")]
+            reporter: Default::default(),
         };
         app.session.selection = selection;
         app.placed = app.project.placement();
@@ -309,8 +315,8 @@ impl App {
                 ui.set_width(360.0);
                 widgets::form(ui, |form| {
                     form.heading("Unsaved changes");
-                    form.paragraph(RichText::new(format!("Save changes to \"{name}\"?")).strong());
-                    form.paragraph(RichText::new("Your changes will be lost if you don't save them.").color(theme::text_dim()));
+                    form.paragraph(format!("Save changes to \"{name}\"?"));
+                    form.note("Your changes will be lost if you don't save them.");
                     match form.buttons(&["Save", "Don't Save", "Cancel"]) {
                         Some(0) => choice = Some(true),
                         Some(1) => choice = Some(false),
@@ -340,7 +346,7 @@ impl App {
                 ui.set_width(380.0);
                 widgets::form(ui, |form| {
                     form.heading("Error");
-                    form.paragraph(RichText::new(error).color(theme::arm()));
+                    form.warning(error);
                     if form.buttons(&["OK"]).is_some() {
                         self.file_error = None;
                     }
@@ -675,7 +681,7 @@ impl App {
             let song = self.project.tempo;
             let tempo = crate::model::fit_tempo(found, duration, song);
             let Some(clip) = self.project.clip_mut(id) else { continue };
-            clip.retime(60.0 / song, |m, _| {
+            clip.retime(crate::model::seconds_per_beat(song), |m, _| {
                 m.tempo = Some(tempo);
                 if m.stretch == crate::model::StretchMode::Off {
                     m.stretch = crate::model::StretchMode::Tonal;
@@ -1026,6 +1032,11 @@ impl eframe::App for App {
         }
         self.paste_key.restore(&mut raw_input.events);
         let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        #[cfg(feature = "report")]
+        {
+            crate::report::keys(&raw_input.events, typing);
+            self.report_escape(ctx, &mut raw_input.events);
+        }
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
             raw_input.events = rest;
@@ -1071,6 +1082,7 @@ impl eframe::App for App {
             seen_jumps,
             ..
         } = self;
+        arranger.follow_playhead(session);
 
         egui::TopBottomPanel::top("transport")
             .exact_height(36.0)
@@ -1280,6 +1292,8 @@ impl eframe::App for App {
         self.sync_plugins(ctx);
         self.video.collect();
         self.sync_audio(ctx);
+        #[cfg(feature = "report")]
+        self.report(ctx);
         cursor::paint(ctx);
     }
 }
@@ -1316,6 +1330,10 @@ impl Panels<'_> {
                 (open, def.tabs.clone())
             }
         };
+        #[cfg(feature = "report")]
+        if ui.rect_contains_pointer(rect) {
+            crate::report::over(view.label());
+        }
         // A click anywhere in a panel makes it the one that shows its view, from the next frame on.
         let key = panel.key();
         if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
@@ -1334,8 +1352,7 @@ impl Panels<'_> {
             if tabs.len() > 1 {
                 crate::ui::widgets::bar(&mut row, |ui| {
                     for tab in &tabs {
-                        let text = RichText::new(tab.label().to_uppercase()).size(11.0).strong();
-                        if crate::ui::widgets::bar_button(ui, *tab == view, text).clicked()
+                        if crate::ui::widgets::tab_button(ui, *tab == view, tab.label()).clicked()
                             && let Panel::Tabs(name) = panel
                         {
                             self.session.tabs.insert(name.clone(), *tab);
@@ -1349,7 +1366,7 @@ impl Panels<'_> {
                 if view == View::Editor {
                     self.editor.header(&mut row, self.project, self.session);
                 } else if let Some(track) = self.session.selection.track.and_then(|id| self.project.track(id)) {
-                    row.add(egui::Label::new(RichText::new(&track.name).color(theme::text())).truncate());
+                    crate::ui::widgets::bar_label(&mut row, &track.name);
                 }
             }
             ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::separator()));

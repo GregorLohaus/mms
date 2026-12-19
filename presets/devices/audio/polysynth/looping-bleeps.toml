@@ -1,0 +1,30 @@
+name = "Looping Bleeps"
+device = "Polysynth"
+
+# An envelope that loops its attack and decay on a sine, each cycle a bleep, the pitch
+# jumping to a new random note each time: a modem thinking.
+[params]
+Volume = -2.0
+Cutoff = 8000.0
+Resonance = 10.0
+Attack = 5.0
+Decay = 120.0
+Sustain = 0.0
+Release = 50.0
+Loop = "On"
+Velocity = 30.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Random"
+"LFO1 Rate" = 8.0
+"LFO1 Pitch" = 1200.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Sine"
+"Osc1 Level" = 80.0
+"Delay Division" = "1/8"
+"Delay Feedback" = 40.0
+"Delay Mix" = 25.0
+"Delay Mode" = "Ping-Pong"
+
+[mpe]
+pressure = { "LFO1 Rate" = 0.3 }
+timbre = { "LFO1 Pitch" = 0.3 }

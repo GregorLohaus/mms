@@ -1,0 +1,16 @@
+name = "Dark Space"
+device = "Reverb"
+
+# A wide dark space for pads: a long tail with its highs gone, a little lift from the sway.
+[params]
+Size = 80.0
+Decay = 5.00
+Damping = 80.0
+Mix = 35.0
+Mode = "Hall"
+Pre-delay = 30.0
+"Low Cut" = 60.0
+"High Cut" = 4000.0
+Width = 100.0
+Modulation = 50.0
+Early = 10.0

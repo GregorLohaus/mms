@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::devices::{duck_graph, sidechain_picker};
 use super::synth_editor::knob;
@@ -73,7 +73,7 @@ pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections:
     }
     let Some(history) = history.filter(|h| !h.is_empty()) else {
         let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
-        painter.text(plot.center(), Align2::CENTER_CENTER, hint, FontId::proportional(12.0), theme::text_dim());
+        super::widgets::placeholder(&painter, plot, hint);
         return;
     };
     let id = ui.id().with(("duck_scope", device));
@@ -154,7 +154,7 @@ fn legend(ui: &mut Ui) {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(10.0, 4.0)), 1.0, color);
-                ui.label(RichText::new(label).size(10.5).color(theme::text_dim()));
+                super::widgets::caption(ui, label);
             });
         }
     });
@@ -174,9 +174,9 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), true, true));
         let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
         form.area(|ui| duck_graph(ui, track, device, color, live, 92.0));
-        let knobs = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold")];
+        let knobs = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High")];
         form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
-        form.paragraph(RichText::new("Drag the dot for depth, the ring for the curve").size(10.5).color(theme::text_dim()));
+        form.note("Drag the dot for depth, the ring for the curve");
     });
 }
 

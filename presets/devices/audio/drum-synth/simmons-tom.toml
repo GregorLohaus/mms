@@ -1,0 +1,27 @@
+name = "Simmons Tom"
+device = "Drum Synth"
+
+# The hexagonal pad: a tone whose overtone bends it hard, a sharp noise burst on top, a deep bend down.
+[params]
+"Tone Level" = 85.0
+Pitch = 140.0
+Wave = "Triangle"
+Overtone = 1.5
+"Overtone Level" = 45.0
+FM = 80.0
+Sweep = 24.0
+"Sweep Time" = 60.0
+Bend = 12.0
+"Bend Time" = 400.0
+"Tone Decay" = 700.0
+"Noise Level" = 35.0
+"Noise Filter" = "Band-pass"
+"Noise Cutoff" = 2500.0
+"Noise Decay" = 60.0
+"Click Level" = 40.0
+"Click Tone" = 4000.0
+Drive = 35.0
+"Drive Type" = "Fold"
+Width = 20.0
+"Vel Sweep" = 60.0
+"Vel Noise" = 50.0

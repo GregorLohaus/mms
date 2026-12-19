@@ -1,0 +1,16 @@
+name = "Small Room"
+device = "Reverb"
+
+# A small bright room: close reflections and a short tail.
+[params]
+Size = 25.0
+Decay = 0.60
+Damping = 50.0
+Mix = 20.0
+Mode = "Hall"
+Pre-delay = 5.0
+"Low Cut" = 80.0
+"High Cut" = 12000.0
+Width = 100.0
+Modulation = 20.0
+Early = 60.0

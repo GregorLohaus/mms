@@ -3,63 +3,136 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
-use super::{theme, widgets};
+use super::widgets;
 use crate::model::{Track, Uid};
 use crate::session::Session;
 
+/// A button opening the Presets panel of a built-in device: load one, save how it is set as one of
+/// yours, delete one of yours.
 pub fn menu(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
-    let Some(d) = track.devices.iter().find(|d| d.id == device).filter(|d| crate::presets::supported(d)) else { return };
-    let (name, kind) = (d.name.clone(), d.kind);
+    if !track.devices.iter().any(|d| d.id == device && crate::presets::supported(d)) {
+        return;
+    }
     let response = widgets::segment(ui, false, "Presets").on_hover_text("Load a preset, or keep how this device is set as one of yours");
-    let draft_key = response.id.with("preset_name");
-    egui::Popup::menu(&response).id(response.id.with("presets")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_min_width(200.0);
-        let list = crate::presets::list(&name, kind);
-        let (built_in, yours): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| p.path.is_none());
-        let mut load = None;
+    panel(&response, track, device, session);
+}
+
+/// Where a built-in device's preset is, for a window's header: the one it is on (marked • once it is
+/// changed from it), which opens the Presets panel, between arrows loading the one before and after.
+pub fn cycler(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+    /// How wide the name is: as wide whatever it says, so the arrows stay put while stepping.
+    const NAME_W: f32 = 170.0;
+    /// The most of a name shown; longer ones end "…".
+    const NAME_CHARS: usize = 22;
+    let Some(d) = track.devices.iter().find(|d| d.id == device).filter(|d| crate::presets::supported(d)) else { return };
+    let changed = crate::presets::edited(d);
+    let shown = match &d.preset {
+        Some(name) => {
+            let name = if name.chars().count() > NAME_CHARS { format!("{}…", name.chars().take(NAME_CHARS - 1).collect::<String>()) } else { name.clone() };
+            if changed { format!("{name} •") } else { name }
+        }
+        None => "No Preset".to_string(),
+    };
+    let hint = match &d.preset {
+        Some(name) if changed => format!("Set from {name}, and changed since · click for the presets"),
+        Some(name) => format!("{name} · click for the presets"),
+        None => "Not set from a preset · click for the presets".to_string(),
+    };
+    let mut step = 0;
+    // Laid out from its end in a header, from its start elsewhere: either way ◀ name ▶.
+    let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    let mut name = None;
+    let mut cell = |ui: &mut Ui, k: usize| match k {
+        0 => {
+            if widgets::segment(ui, false, "◀").on_hover_text("The preset before").clicked() {
+                step = -1;
+            }
+        }
+        1 => name = Some(ui.allocate_ui(egui::vec2(NAME_W, crate::ui::theme::ROW_H), |ui| widgets::fill_segment(ui, false, shown.as_str())).inner.on_hover_text(hint.as_str())),
+        _ => {
+            if widgets::segment(ui, false, "▶").on_hover_text("The preset after").clicked() {
+                step = 1;
+            }
+        }
+    };
+    for k in 0..3 {
+        cell(ui, if backwards { 2 - k } else { k });
+    }
+    if let Some(name) = name {
+        panel(&name, track, device, session);
+    }
+    if step != 0
+        && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
+        && let Some(preset) = crate::presets::step(d, step)
+    {
+        load(d, &preset, session);
+    }
+}
+
+/// Sets `device` from `preset`, as one step to undo.
+fn load(device: &mut crate::model::Device, preset: &crate::presets::Preset, session: &mut Session) {
+    preset.apply(device);
+    session.action_label = Some(format!("Load Preset {}", preset.name));
+    super::drum_machine_editor::missing_status(session, preset);
+}
+
+/// The Presets panel `opener` opens for `device`.
+fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut Session) {
+    let Some(d) = track.devices.iter().find(|d| d.id == device) else { return };
+    let (name, kind) = (d.name.clone(), d.kind);
+    let draft_key = opener.id.with("preset_name");
+    widgets::panel(opener, opener.id.with("presets"), widgets::Opener::Below, |ui| {
+        /// How wide the panel is: room for a long name, a delete button and the name to save as.
+        const PANEL_W: f32 = 260.0;
+        ui.set_width(PANEL_W);
+        let list = crate::presets::listed(&name, kind);
+        let current = track.devices.iter().find(|d| d.id == device).and_then(|d| d.preset.clone());
+        let (built_in, yours): (Vec<_>, Vec<_>) = list.iter().cloned().partition(|p| p.path.is_none());
+        let mut picked = None;
         let mut delete = None;
-        if !built_in.is_empty() {
-            widgets::menu_heading(ui, "Built in");
-            for p in &built_in {
-                if widgets::menu_item(ui, &p.name).clicked() {
-                    load = Some(p.clone());
+        // The list scrolls once it is long, the field to save as staying in view under it.
+        widgets::long_list(ui, |ui| {
+            if !built_in.is_empty() {
+                widgets::menu_heading(ui, "Built in");
+                for p in &built_in {
+                    if widgets::menu_choice(ui, current.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
+                        picked = Some(p.clone());
+                    }
                 }
             }
-        }
-        if !yours.is_empty() {
-            widgets::menu_heading(ui, "Yours");
-            for p in &yours {
-                ui.horizontal(|ui| {
-                    if widgets::menu_item(ui, &p.name).clicked() {
-                        load = Some(p.clone());
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").on_hover_text("Delete this preset").clicked() {
-                            delete = Some(p.name.clone());
+            if !yours.is_empty() {
+                widgets::menu_heading(ui, "Yours");
+                for p in &yours {
+                    ui.horizontal(|ui| {
+                        if widgets::menu_choice(ui, current.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
+                            picked = Some(p.clone());
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::button(ui, "×").on_hover_text("Delete this preset").clicked() {
+                                delete = Some(p.name.clone());
+                            }
+                        });
                     });
-                });
+                }
             }
-        }
-        if built_in.is_empty() && yours.is_empty() {
-            ui.label(RichText::new("No presets yet").size(11.0).color(theme::text_dim()));
-        }
+            if built_in.is_empty() && yours.is_empty() {
+                widgets::caption(ui, "No presets yet");
+            }
+        });
         ui.separator();
         let mut draft = ui.data(|d| d.get_temp::<String>(draft_key)).unwrap_or_default();
         let mut save = false;
         ui.horizontal(|ui| {
-            let field = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Name").desired_width(120.0));
+            let field = widgets::text_field(ui, &mut draft, "Name");
             save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            save |= ui.add_enabled(!draft.trim().is_empty(), egui::Button::new("Save")).on_hover_text("Keep how the device is set as a preset of yours").clicked();
+            save |= ui.add_enabled_ui(!draft.trim().is_empty(), |ui| widgets::button(ui, "Save")).inner.on_hover_text("Keep how the device is set as a preset of yours").clicked();
         });
-        if let Some(preset) = load
+        if let Some(preset) = picked
             && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
         {
-            preset.apply(d);
-            session.action_label = Some(format!("Load Preset {}", preset.name));
-            super::drum_machine_editor::missing_status(session, &preset);
+            load(d, &preset, session);
             ui.close();
         }
         if let Some(gone) = delete {
@@ -70,10 +143,14 @@ pub fn menu(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             session.status = Some((message, Instant::now()));
         }
         if save && !draft.trim().is_empty()
-            && let Some(d) = track.devices.iter().find(|d| d.id == device)
+            && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
         {
             let message = match crate::presets::save(d, &draft) {
-                Ok(_) => format!("Saved preset {}", draft.trim()),
+                Ok(_) => {
+                    // It is on the preset it was kept as now.
+                    d.preset = Some(draft.trim().to_string());
+                    format!("Saved preset {}", draft.trim())
+                }
                 Err(e) => format!("Couldn't save the preset: {e}"),
             };
             session.status = Some((message, Instant::now()));

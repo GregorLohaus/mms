@@ -458,6 +458,7 @@ fn serve_slices(segment: &Segment, processor: &Mutex<Option<Box<dyn PluginProces
                 swing: crate::model::Groove { amount: x.swing, ..Default::default() },
                 // Plugins oversample as they see fit.
                 oversample: 1,
+                behind: 0.0,
             };
             let notes = &x.notes[..(x.notes_len as usize).min(MAX_NOTES)];
             let params = &x.params[..(x.params_len as usize).min(MAX_PARAMS)];

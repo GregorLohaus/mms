@@ -1,0 +1,31 @@
+name = "909"
+device = "Kick Synth"
+
+# A 909: a sharp knock on a tight body, the sweep short, a little punch and hard drive.
+[params]
+"Click Type" = "Impulse"
+"Click Level" = 28.0
+"Click Decay" = 6.0
+"Click Tone" = 3500.0
+"Sub Level" = 90.0
+Pitch = 60.0
+Sweep = 18.0
+"Sweep Time" = 45.0
+"Sweep Curve" = 50.0
+Attack = 0.5
+Hold = 30.0
+Decay = 300.0
+Curve = 25.0
+"Knock Level" = 40.0
+"Knock Ratio" = 2.5
+"Knock Decay" = 18.0
+"Knock FM" = 10.0
+"Drive Mode" = "Hard"
+Drive = 25.0
+Punch = 40.0
+Tone = 14000.0
+Velocity = 60.0
+"Vel Sweep" = 40.0
+"Vel Click" = 50.0
+"Vel Drive" = 40.0
+Output = 2.5

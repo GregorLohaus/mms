@@ -269,6 +269,8 @@ pub fn apply(ctx: &egui::Context) {
         &mut visuals.widgets.open,
     ] {
         w.corner_radius = radius;
+        // egui grows a hovered or pressed button a point each way, over the lines round it.
+        w.expansion = 0.0;
     }
     visuals.widgets.inactive.weak_bg_fill = p.header;
     visuals.widgets.inactive.bg_fill = p.header;

@@ -1,0 +1,6 @@
+name = "Soft"
+device = "Blur"
+
+# A little softness.
+[params]
+Radius = 8.0

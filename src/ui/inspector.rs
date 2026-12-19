@@ -33,10 +33,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                     if egui::color_picker::color_edit_button_srgba(ui, &mut shown, Alpha::Opaque).on_hover_text("Clip colour").changed() {
                         clip.color = Some(shown);
                     }
-                    if clip.color.is_some() && ui.button("⟲").on_hover_text("Use the track colour").clicked() {
+                    if clip.color.is_some() && widgets::button(ui, "⟲").on_hover_text("Use the track colour").clicked() {
                         clip.color = None;
                     }
-                    widgets::fill(ui, egui::TextEdit::singleline(&mut clip.name));
+                    widgets::text_field(ui, &mut clip.name, "Name");
                 });
                 form.row("Start", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| bars.format_position(v).trim().to_string())));
                 form.row("Length", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.length).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb))));
@@ -82,7 +82,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 form.heading("Track");
                 form.row("Name", |ui| {
                     egui::color_picker::color_edit_button_srgba(ui, &mut track.color, Alpha::Opaque);
-                    widgets::fill(ui, egui::TextEdit::singleline(&mut track.name));
+                    widgets::text_field(ui, &mut track.name, "Name");
                 });
                 form.row("Height", |ui| widgets::fill(ui, egui::Slider::new(&mut track.height, 32.0..=200.0).show_value(false)));
                 form.row("Play", |ui| {

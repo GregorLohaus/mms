@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Id, LayerId, Order, Rect, RichText, Sense, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+    self, Align2, Color32, CursorIcon, FontId, Id, LayerId, Order, Rect, Sense, Stroke,
+    StrokeKind, Ui, vec2,
 };
 
 use super::theme;
@@ -124,29 +124,19 @@ impl Browser {
         depth: usize,
         actions: &mut Vec<Action>,
     ) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
-        if selected {
-            painter.rect_filled(rect, 0.0, theme::selection());
-            painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, theme::accent());
-        } else if response.hovered() {
-            painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
-        }
-        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
-        let x = rect.left() + 9.0 + depth as f32 * INDENT;
-        let y = rect.center().y;
+        let row = super::widgets::ListRow::new(&entry.name).selected(selected).indent(depth as f32 * INDENT).sense(Sense::click_and_drag());
+        let open = self.expanded.contains(&entry.path);
+        let response = match entry.kind {
+            None => row.fold(open).show(ui),
+            Some(kind) => {
+                let (badge, color) = kind.badge();
+                row.badge(badge, color).show(ui)
+            }
+        };
+        let rect = response.rect;
         match entry.kind {
             None => {
-                let open = self.expanded.contains(&entry.path);
-                let c = pos2(x + 4.0, y);
-                let points = if open {
-                    vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
-                } else {
-                    vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
-                };
-                painter.add(egui::Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
-                painter.text(pos2(x + 14.0, y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.0), theme::text());
                 if response.clicked() {
                     if open {
                         self.expanded.remove(&entry.path);
@@ -158,9 +148,7 @@ impl Browser {
                 self.folder_drop(ui, &response, rect, &entry.path, actions);
             }
             Some(kind) => {
-                let (badge, color) = kind.badge();
-                painter.text(pos2(x + 2.0, y), Align2::LEFT_CENTER, badge, FontId::monospace(9.0), color);
-                painter.text(pos2(x + 30.0, y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.0), theme::text());
+                let (_, color) = kind.badge();
                 if response.clicked() {
                     self.selected = Some(entry.path.clone());
                     actions.push(Action::Preview(entry.path.clone()));
@@ -202,20 +190,18 @@ impl Browser {
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> Vec<Action> {
         let mut actions = Vec::new();
         super::widgets::form(ui, |form| {
-            form.line(|ui| {
-                let title = RichText::new("BROWSER").small().color(theme::text_dim());
-                super::widgets::line_with_buttons(ui, title, |ui| {
-                    if super::widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
-                        self.refresh(None);
-                    }
-                    if super::widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
-                        session.show_settings = true;
-                    }
-                });
+            form.title("Browser", "", |ui| {
+                if super::widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
+                    self.refresh(None);
+                }
+                if super::widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
+                    session.show_settings = true;
+                }
             });
-            form.line(|ui| super::widgets::fill(ui, egui::TextEdit::singleline(&mut self.filter).hint_text("Filter files")));
+            form.line(|ui| super::widgets::text_field(ui, &mut self.filter, "Filter files"));
         });
         let needle = self.filter.to_lowercase();
+        super::widgets::join_above(ui);
         egui::ScrollArea::vertical()
             .id_salt("browser")
             .auto_shrink([false, false])
@@ -224,7 +210,7 @@ impl Browser {
                 let folders = crate::config::settings().browser_folders;
                 if folders.is_empty() {
                     super::widgets::form(ui, |form| {
-                        form.line(|ui| super::widgets::text_cell(ui, RichText::new("No folders yet. Add some in Settings.").color(theme::text_dim()), 0.0));
+                        form.line(|ui| super::widgets::note_cell(ui, "No folders yet. Add some in Settings.", 0.0));
                     });
                 }
                 for root in &folders {
@@ -235,7 +221,7 @@ impl Browser {
                     };
                     if !root.is_dir() {
                         super::widgets::form(ui, |form| {
-                            form.line(|ui| super::widgets::text_cell(ui, RichText::new(format!("{} (missing)", root.display())).color(theme::arm()), 0.0));
+                            form.line(|ui| super::widgets::warning_cell(ui, format!("{} (missing)", root.display()), 0.0));
                         });
                         continue;
                     }

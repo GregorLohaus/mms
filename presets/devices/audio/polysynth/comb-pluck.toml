@@ -1,0 +1,32 @@
+name = "Comb Pluck"
+device = "Polysynth"
+
+# A click of noise through a comb tuned to the key: a plucked string by way of the filter,
+# its resonance how long it rings.
+[params]
+Volume = 6.0
+Filter = "Comb"
+Cutoff = 261.6
+Resonance = 96.0
+"Key Track" = 100.0
+"Filter Env" = 0.0
+Attack = 0.0
+Decay = 1500.0
+Sustain = 0.0
+Release = 300.0
+Velocity = 70.0
+"Filter 2" = "Low-pass"
+"Cutoff 2" = 6000.0
+"Resonance 2" = 0.0
+"Key Track 2" = 50.0
+Routing = "Series"
+"Osc1 On" = "Off"
+"Noise Type" = "White"
+"Noise Level" = 100.0
+"Noise Decay" = 80.0
+"Noise Sustain" = 0.0
+"Noise To" = "Filter 1"
+
+[mpe]
+pressure = { Resonance = 0.05 }
+timbre = { "Cutoff 2" = 0.3 }

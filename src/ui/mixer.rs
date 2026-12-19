@@ -92,13 +92,13 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
         ui.spacing_mut().item_spacing.x = 6.0;
         let row = ui.available_width();
         ui.add_space(((row - 84.0) * 0.5).max(0.0));
-        ui.label(egui::RichText::new(track.volume.format(shown)).monospace().size(10.0).color(theme::text_dim()));
+        widgets::readout(ui, track.volume.format(shown));
         let (text, color) = match peak_db {
             Some(db) if db >= 0.0 => (format!("{db:+.1}"), theme::arm()),
             Some(db) => (format!("{db:.1}"), theme::text()),
             None => ("-inf".to_string(), theme::text_dim()),
         };
-        ui.label(egui::RichText::new(text).monospace().size(10.0).color(color)).on_hover_text("Peak");
+        widgets::readout_in(ui, text, color).on_hover_text("Peak");
     });
     if index.is_some() {
         ui.horizontal(|ui| {

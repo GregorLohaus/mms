@@ -1,0 +1,15 @@
+name = "Green Screen"
+device = "Chroma Key"
+
+# A studio green.
+[params]
+"Key Red" = 0.0
+"Key Green" = 255.0
+"Key Blue" = 0.0
+Strength = 100.0
+Balance = 50.0
+"Clip Black" = 10.0
+"Clip White" = 90.0
+Shrink = 0.0
+Soften = 0.0
+Despill = 100.0

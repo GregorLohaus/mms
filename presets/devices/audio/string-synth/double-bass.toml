@@ -10,11 +10,16 @@ Pressure = 65.0
 Decay = 2.0
 Damping = 50.0
 Release = 300.0
-Body = "Cello"
+Body = "Bass"
 "Body Amount" = 80.0
 Tune = -24.0
 Velocity = 60.0
 Volume = 2.0
+Finger = 20.0
+Noise = 20.0
+Vibrato = 25.0
+Glide = 60.0
+Voices = "Legato"
 
 [mpe]
 pressure = { Pressure = 0.3 }

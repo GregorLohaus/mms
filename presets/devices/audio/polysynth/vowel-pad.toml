@@ -1,0 +1,43 @@
+name = "Vowel Pad"
+device = "Polysynth"
+
+# Saws through a formant filter the mod envelope and an LFO move through the vowels, wide and
+# slow, with the hall behind it.
+[params]
+Volume = -2.0
+Filter = "Formant"
+Cutoff = 200.0
+Resonance = 55.0
+"Key Track" = 0.0
+"Filter Env" = 0.0
+Attack = 600.0
+Decay = 1000.0
+Sustain = 90.0
+Release = 1500.0
+Velocity = 30.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Triangle"
+"LFO1 Rate" = 0.1
+"Mod1 Source" = "LFO 1"
+"Mod1 Target" = "Cutoff 1"
+"Mod1 Amount" = 45.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Saw"
+"Osc1 Level" = 70.0
+"Osc1 Unison" = 4.0
+"Osc1 Detune" = 14.0
+"Osc1 Width" = 90.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Saw"
+"Osc2 Octave" = -1.0
+"Osc2 Level" = 40.0
+"Osc2 To" = "Direct"
+"Reverb Size" = 70.0
+"Reverb Decay" = 4.0
+"Reverb Mix" = 30.0
+Chorus = 30.0
+"Chorus Rate" = 0.3
+
+[mpe]
+pressure = { "Mod1 Amount" = 0.3 }
+timbre = { Cutoff = 0.4 }

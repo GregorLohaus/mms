@@ -310,7 +310,7 @@ impl Effects<'_> {
         let len = ctx.len;
         match &mut slot.processor {
             Some(Processor::Instrument(inst)) => {
-                self.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.routes);
+                self.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                 self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
                 // A watched instrument's grains, every fourth block: plenty for a picture.
                 if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
@@ -334,7 +334,7 @@ impl Effects<'_> {
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle);
                 }
-                fx.process_keyed(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key));
+                fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);
                 }
@@ -378,7 +378,8 @@ impl Effects<'_> {
     }
 
     /// Gives an instrument its pattern or kit and the block's expressions.
-    fn feed(&self, inst: &mut dyn dsp::Instrument, pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, routes: &[dsp::Route]) {
+    #[allow(clippy::too_many_arguments)]
+    fn feed(&self, inst: &mut dyn dsp::Instrument, routes: &[dsp::Route], pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, cycle: Option<&crate::model::Cycle>, tuning: Option<&std::sync::Arc<Vec<f64>>>) {
         inst.express(routes);
         if let Some(pattern) = pattern {
             inst.follow_pattern(pattern);
@@ -386,6 +387,10 @@ impl Effects<'_> {
         if let Some(kit) = kit {
             inst.follow_kit(kit);
         }
+        if let Some(cycle) = cycle {
+            inst.follow_cycle(cycle);
+        }
+        inst.follow_tuning(tuning);
         for e in self.expressions.as_slice() {
             inst.expression(*e);
         }
@@ -807,11 +812,11 @@ impl Renderer {
         if ahead < 1e-6 {
             return 0;
         }
-        (ahead * 60.0 / self.snapshot.tempo * self.sample_rate as f64).round() as i64
+        (crate::model::beats_to_seconds(ahead, self.snapshot.tempo) * self.sample_rate as f64).round() as i64
     }
 
     fn render_slice(&mut self, len: usize) {
-        let beats_per_sample = self.snapshot.tempo / 60.0 / self.sample_rate as f64;
+        let beats_per_sample = crate::model::seconds_to_beats(1.0 / self.sample_rate as f64, self.snapshot.tempo);
         self.gather_live();
         // Stopped, a clock of its own keeps time for what plays live (an arpeggiator's steps), but
         // the song stays where the playhead is: automation and the meter are read there.
@@ -829,6 +834,7 @@ impl Renderer {
             beat: clock,
             position: at,
             beats_per_sample,
+            behind: (self.frame.saturating_sub(self.sounding()) + self.snapshot.latency as u64) as f64 * beats_per_sample,
             len,
             tempo: self.snapshot.tempo,
             playing: self.playing,
@@ -874,8 +880,8 @@ impl Renderer {
                 track.state.block.clear();
             }
             if playing {
-                let samples_per_beat = self.sample_rate as f64 * 60.0 / self.snapshot.tempo;
-                let spb = 60.0 / self.snapshot.tempo;
+                let samples_per_beat = self.sample_rate as f64 * crate::model::seconds_per_beat(self.snapshot.tempo);
+                let spb = crate::model::seconds_per_beat(self.snapshot.tempo);
                 for region in &mut track.regions {
                     if region.end <= ctx.beat || region.start >= end {
                         continue;
@@ -1016,7 +1022,7 @@ impl Renderer {
                 let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
-                        effects.feed(inst.as_mut(), slot.pattern.as_ref(), slot.kit.as_deref(), &slot.routes);
+                        effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                         let mut blocks = std::mem::take(&mut slot.outputs);
                         blocks.iter_mut().for_each(Block::clear);
                         effects.play(inst.as_mut(), &slot.values, &slot.samples, &ctx, &mut blocks, true);
@@ -1147,7 +1153,7 @@ impl Renderer {
         let mut len = remaining.min(SLICE);
         let (start, end) = self.snapshot.loop_range;
         if self.playing && self.snapshot.looping && end > start && self.beat < end {
-            let bps = self.snapshot.tempo / 60.0 / self.sample_rate as f64;
+            let bps = crate::model::seconds_to_beats(1.0 / self.sample_rate as f64, self.snapshot.tempo);
             let to_end = ((end - self.beat) / bps).ceil() as usize;
             len = len.min(to_end.max(1));
         }

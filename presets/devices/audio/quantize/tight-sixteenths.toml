@@ -1,0 +1,9 @@
+name = "Tight Sixteenths"
+device = "Quantize"
+
+# Every note on the sixteenth grid.
+[params]
+Grid = "1/16"
+Amount = 100.0
+Length = 0.0
+Feel = "Straight"

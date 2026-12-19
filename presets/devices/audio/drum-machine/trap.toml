@@ -1,0 +1,165 @@
+name = "Trap"
+device = "Drum Machine"
+
+# A sliding 808, a sharp snare, tight hats that roll, and a bell.
+[params]
+Volume = 0.0
+Rate = "1/16"
+Feel = "Straight"
+
+[[pads]]
+name = "808"
+note = 36
+source = "kick"
+choke = 0
+preset = "Trap 808"
+[pads.sound]
+Output = -2.0
+
+[[pads]]
+name = "Rim"
+note = 37
+source = "synth"
+choke = 0
+preset = "Sidestick"
+
+[[pads]]
+name = "Snare"
+note = 38
+source = "synth"
+choke = 0
+preset = "909 Snare"
+[pads.sound]
+Tune = 3.0
+
+[[pads]]
+name = "Clap"
+note = 39
+source = "synth"
+choke = 0
+preset = "Clap"
+
+[[pads]]
+name = "Closed Hat"
+note = 42
+source = "synth"
+choke = 1
+preset = "Hi-Hat"
+[pads.sound]
+Gate = "Off"
+Choke = "Off"
+"Metal Decay" = 40.0
+"Noise Decay" = 32.0
+"Model Decay" = 32.0
+
+[[pads]]
+name = "Pedal Hat"
+note = 44
+source = "synth"
+choke = 1
+preset = "Hi-Hat"
+[pads.sound]
+Gate = "Off"
+Choke = "Off"
+"Metal Decay" = 80.0
+"Noise Decay" = 64.0
+"Model Decay" = 64.0
+
+[[pads]]
+name = "Open Hat"
+note = 46
+source = "synth"
+choke = 1
+preset = "Open Hat House"
+
+[[pads]]
+name = "Low Tom"
+note = 41
+source = "synth"
+choke = 0
+preset = "Electronic Tom"
+[pads.sound]
+"Key Track" = 0.0
+Tune = -7.0
+
+[[pads]]
+name = "Mid Tom"
+note = 45
+source = "synth"
+choke = 0
+preset = "Electronic Tom"
+[pads.sound]
+"Key Track" = 0.0
+Tune = -2.0
+
+[[pads]]
+name = "High Tom"
+note = 48
+source = "synth"
+choke = 0
+preset = "Electronic Tom"
+[pads.sound]
+"Key Track" = 0.0
+Tune = 3.0
+
+[[pads]]
+name = "Crash"
+note = 49
+source = "synth"
+choke = 0
+preset = "Crash"
+
+[[pads]]
+name = "Ride"
+note = 51
+source = "synth"
+choke = 0
+preset = "Ride"
+
+[[pads]]
+name = "Bell"
+note = 56
+source = "synth"
+choke = 0
+preset = "Glockenspiel"
+
+[[pads]]
+name = "Triangle"
+note = 81
+source = "synth"
+choke = 0
+preset = "Triangle"
+
+[[pads]]
+name = "Shaker"
+note = 70
+source = "synth"
+choke = 0
+preset = "Shaker"
+[pads.sound]
+"Noise Decay" = 50.0
+
+[[pads]]
+name = "Sample"
+note = 40
+source = "sample"
+choke = 0
+
+[[patterns]]
+note = 24
+length = 32
+[patterns.steps]
+1 = "x.........x..x..x...........x..."
+3 = "........x...............x......."
+5 = "x.x.x.x.x.x.xxxxx.x.x.x.x.x.x.x."
+4 = "........x...............x......."
+
+[[patterns]]
+note = 25
+length = 32
+[patterns.steps]
+1 = "x.........x..x..x.......x.x....."
+3 = "........x...............x......."
+5 = "x.x.x.x.xxxxxxxxx.x.x.x.xxxxxxxx"
+4 = "........x...............x......."
+7 = "..............................x."

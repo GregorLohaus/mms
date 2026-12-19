@@ -1,0 +1,30 @@
+name = "Solo Violin"
+device = "String Synth"
+
+# A violin played legato with a singing vibrato, its bow's hair heard.
+[params]
+Exciter = "Bow"
+Position = 11.0
+Pressure = 50.0
+"Bow Attack" = 100.0
+Decay = 4.0
+Damping = 30.0
+Release = 150.0
+Body = "Violin"
+"Body Amount" = 70.0
+"Mic Position" = 30.0
+"Mic Width" = 40.0
+"Mic Mix" = 20.0
+Tune = 0.0
+Velocity = 60.0
+Volume = -3.0
+Voices = "Legato"
+Glide = 30.0
+Vibrato = 55.0
+"Vibrato Rate" = 6.2
+Noise = 25.0
+Finger = 15.0
+
+[mpe]
+pressure = { Pressure = 0.35, Vibrato = 0.3 }
+timbre = { Position = 0.3 }

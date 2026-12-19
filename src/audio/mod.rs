@@ -10,6 +10,7 @@ mod layer;
 pub mod modal;
 pub mod offline;
 pub mod oversample;
+pub mod reverb;
 mod render;
 pub mod scope;
 mod snapshot;

@@ -1,0 +1,31 @@
+name = "Knock"
+device = "Kick Synth"
+
+# All knock: a high, bent beater tone on a short body, for a hard, clicky kick.
+[params]
+"Click Type" = "Impulse"
+"Click Level" = 18.0
+"Click Decay" = 5.0
+"Click Tone" = 6000.0
+"Sub Level" = 85.0
+Pitch = 58.0
+Sweep = 24.0
+"Sweep Time" = 32.0
+"Sweep Curve" = 55.0
+Attack = 0.5
+Hold = 20.0
+Decay = 220.0
+Curve = 35.0
+"Knock Level" = 75.0
+"Knock Ratio" = 3.0
+"Knock Decay" = 35.0
+"Knock FM" = 35.0
+"Drive Mode" = "Fold"
+Drive = 20.0
+Punch = 50.0
+Tone = 14000.0
+Velocity = 65.0
+"Vel Sweep" = 50.0
+"Vel Click" = 50.0
+"Vel Drive" = 40.0
+Output = 2.5

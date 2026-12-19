@@ -1,0 +1,30 @@
+name = "Fretless Bass"
+device = "String Synth"
+
+# A bass with the finger on the wood, not a fret: dull at the nut, sliding between notes with a slow vibrato.
+[params]
+Exciter = "Pluck"
+Position = 20.0
+Hardness = 40.0
+Decay = 5.0
+Damping = 50.0
+Release = 200.0
+Body = "Bass"
+"Body Amount" = 30.0
+"Mic Position" = 15.0
+"Mic Width" = 20.0
+"Mic Mix" = 60.0
+Tune = -24.0
+Velocity = 70.0
+Volume = 0.0
+Voices = "Legato"
+Glide = 80.0
+Vibrato = 20.0
+"Vibrato Rate" = 4.5
+Tension = 25.0
+Finger = 70.0
+Noise = 15.0
+
+[mpe]
+pressure = { Hardness = 0.3, Vibrato = 0.3 }
+timbre = { Position = 0.3 }

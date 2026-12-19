@@ -1,0 +1,9 @@
+name = "Black and White"
+device = "Color"
+
+# No colour, a touch of contrast.
+[params]
+Brightness = 0.0
+Contrast = 15.0
+Saturation = 0.0
+Hue = 0.0

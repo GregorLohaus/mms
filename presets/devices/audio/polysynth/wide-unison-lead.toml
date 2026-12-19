@@ -1,0 +1,47 @@
+name = "Wide Unison Lead"
+device = "Polysynth"
+
+# Eight saws spread edge to edge, the middle one up front, a slow vibrato and a mono slide:
+# a trance lead.
+[params]
+Volume = 0.0
+Cutoff = 4000.0
+Resonance = 15.0
+"Key Track" = 50.0
+"Filter Env" = 25.0
+"Filter Decay" = 400.0
+"Filter Sustain" = 40.0
+Attack = 10.0
+Decay = 400.0
+Sustain = 80.0
+Release = 300.0
+Velocity = 40.0
+Voices = "Legato"
+Glide = 70.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Sine"
+"LFO1 Rate" = 5.0
+"LFO1 Delay" = 500.0
+"LFO1 Pitch" = 14.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Saw"
+"Osc1 Level" = 80.0
+"Osc1 Unison" = 8.0
+"Osc1 Detune" = 22.0
+"Osc1 Width" = 100.0
+"Osc1 Blend" = 70.0
+"Osc1 Drive" = 20.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Square"
+"Osc2 Octave" = -1.0
+"Osc2 Level" = 30.0
+"Delay Division" = "1/8d"
+"Delay Feedback" = 30.0
+"Delay Mix" = 18.0
+"Reverb Size" = 60.0
+"Reverb Decay" = 2.5
+"Reverb Mix" = 15.0
+
+[mpe]
+pressure = { Cutoff = 0.25 }
+timbre = { "Osc1 Detune" = 0.3 }

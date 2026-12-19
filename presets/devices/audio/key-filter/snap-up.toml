@@ -1,0 +1,6 @@
+name = "Snap Up"
+device = "Key Filter"
+
+# Off-scale notes moved up.
+[params]
+Mode = "Up"

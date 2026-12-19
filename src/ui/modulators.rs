@@ -3,12 +3,12 @@
 //! note's pressure, timbre or pitch instead of a cycle. While one maps, clicking a parameter of the
 //! track maps or unmaps it; Alt-dragging a parameter sets how far and which way a modulator moves it.
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 
-use super::axis::TimeAxis;
+use super::axis::{SongTime, TimeAxis};
 use super::{theme, widgets};
 use crate::keymap::{self, Action};
-use crate::model::{Bars, MAP_AMOUNT, ModSource, Modulator, Param, ParamTarget, Track, Uid, mod_length_label, mod_lengths};
+use crate::model::{MAP_AMOUNT, ModSource, Modulator, Param, ParamTarget, Track, Uid, mod_length_label, mod_lengths};
 use crate::session::{Session, Snap};
 
 /// The column's width, beside the card's own.
@@ -132,14 +132,15 @@ pub fn natural_height(count: usize) -> f32 {
 }
 
 /// The modulators of the track's device at `index`, in `rect`. Says whether any changed.
-pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session: &mut Session, bars: &Bars, beats_per_bar: u32) -> bool {
+pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session: &mut Session, time: &SongTime, beats_per_bar: u32) -> bool {
     let device = track.devices[index].id;
     let mut changed = false;
     let mut remove = None;
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     ui.spacing_mut().item_spacing.y = 0.0;
-    widgets::heading_row(&mut ui, &format!("Modulators · {}", track.devices[index].modulators.len()), |ui| {
+    let mut folded = false;
+    widgets::fold_heading_row(&mut ui, &format!("Modulators · {}", track.devices[index].modulators.len()), &mut folded, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::segment(ui, false, "+").on_hover_text("Add a modulator").clicked() {
                 add(track, index, session, beats_per_bar);
@@ -147,7 +148,10 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             }
         });
     });
-    ui.add_space(-1.0);
+    if folded {
+        session.folded.modulators.insert(device);
+    }
+    widgets::join_above(&mut ui);
     ScrollArea::vertical().id_salt(("modulators", device)).auto_shrink([false, false]).show(&mut ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
@@ -159,24 +163,40 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             let mapping = session.mapping == Some((device, m));
             let targets = track.devices[index].modulators[m].targets.len();
             widgets::form(ui, |form| {
+                // Named in its colour, which marks the parameters it moves.
+                form.title_in(&format!("Mod {}", m + 1), "", tint, |ui| {
+                    if widgets::segment(ui, false, "×").on_hover_text("Remove the modulator").clicked() {
+                        remove = Some(m);
+                    }
+                    let map = format!("Map{}", if targets > 0 { format!(" · {targets}") } else { String::new() });
+                    if widgets::segment_in(ui, mapping, map, tint)
+                        .on_hover_text("Click parameters of the track to map or unmap them; Alt-drag a parameter to set how far it moves")
+                        .clicked()
+                    {
+                        session.mapping = if mapping { None } else { Some((device, m)) };
+                        session.modulator = Some((device, m));
+                    }
+                });
+                // What moves it, and for a cycle how long it is, sharing a line.
                 form.line(|ui| {
-                    // Named in its colour, which marks the parameters it moves.
-                    let title = RichText::new(format!("Mod {}", m + 1)).size(11.0).color(tint);
-                    widgets::line_with_buttons(ui, title, |ui| {
-                        if widgets::segment(ui, false, "×").on_hover_text("Remove the modulator").clicked() {
-                            remove = Some(m);
-                        }
-                        let map = format!("Map{}", if targets > 0 { format!(" · {targets}") } else { String::new() });
-                        if widgets::segment_in(ui, mapping, RichText::new(map).size(10.5), tint)
-                            .on_hover_text("Click parameters of the track to map or unmap them; Alt-drag a parameter to set how far it moves")
-                            .clicked()
+                    let half = (ui.available_width() / 2.0).round();
+                    let width = if source == ModSource::Cycle { half } else { ui.available_width() };
+                    ui.allocate_ui(vec2(width, theme::ROW_H), |ui| {
+                        let mut picked = source;
+                        if widgets::Dropdown::new(("mod_source", device, m))
+                            .show_value(ui, &mut picked, ModSource::ALL.map(|s| (s, s.label())))
+                            .on_hover_text("What moves it: its cycle, or the notes' pressure, timbre or pitch bend (MPE)")
+                            .changed()
                         {
-                            session.mapping = if mapping { None } else { Some((device, m)) };
+                            track.devices[index].modulators[m].source = picked;
                             session.modulator = Some((device, m));
+                            session.action_label = Some("Modulator Source".into());
+                            changed = true;
                         }
-                        if source == ModSource::Cycle {
-                            let response = widgets::segment(ui, false, RichText::new(mod_length_label(length, beats_per_bar)).size(10.5)).on_hover_text("How long a cycle is; it repeats from the song's start");
-                            egui::Popup::menu(&response).id(response.id.with("lengths")).show(|ui| {
+                    });
+                    if source == ModSource::Cycle {
+                        widgets::Dropdown::new(("mod_length", device, m))
+                            .show(ui, mod_length_label(length, beats_per_bar), |ui| {
                                 let mut beats = length;
                                 if widgets::division_menu(ui, &mut beats, &mod_lengths(beats_per_bar), true) {
                                     track.devices[index].modulators[m].set_length(beats);
@@ -184,28 +204,15 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
                                     session.action_label = Some("Modulator Length".into());
                                     changed = true;
                                 }
-                            });
-                        }
-                        {
-                            let response = widgets::segment(ui, false, RichText::new(source.label()).size(10.5)).on_hover_text("What moves it: its cycle, or the notes' pressure, timbre or pitch bend (MPE)");
-                            egui::Popup::menu(&response).id(response.id.with("sources")).show(|ui| {
-                                for s in ModSource::ALL {
-                                    if ui.selectable_label(s == source, s.label()).clicked() && s != source {
-                                        track.devices[index].modulators[m].source = s;
-                                        session.modulator = Some((device, m));
-                                        session.action_label = Some("Modulator Source".into());
-                                        changed = true;
-                                    }
-                                }
-                            });
-                        }
-                    });
+                            })
+                            .on_hover_text("How long a cycle is; it repeats from the song's start");
+                    }
                 });
             });
-            ui.add_space(-1.0);
+            widgets::join_above(ui);
             let (edit, _) = ui.allocate_exact_size(vec2(width, EDIT_H), Sense::hover());
             if source == ModSource::Cycle {
-                changed |= cycle_editor(ui, edit, &mut track.devices[index].modulators[m], (device, m), session, bars);
+                changed |= cycle_editor(ui, edit, &mut track.devices[index].modulators[m], (device, m), session, time);
             } else {
                 let (what, how) = match source {
                     ModSource::Pressure => ("pressure", "from none to its whole amount"),
@@ -221,8 +228,8 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
                 let galley = ui.painter().layout(what, FontId::proportional(10.5), theme::text_dim(), edit.width() - 16.0);
                 ui.painter().galley(edit.left_top() + vec2(8.0, (edit.height() - galley.size().y) / 2.0), galley, theme::text_dim());
             }
-            ui.painter().rect_stroke(edit, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-            ui.add_space(-1.0);
+            widgets::outline(ui.painter(), edit);
+            widgets::join_above(ui);
         }
     });
     if let Some(m) = remove {
@@ -251,11 +258,12 @@ pub fn add(track: &mut Track, index: usize, session: &mut Session, beats_per_bar
 }
 
 /// One cycle of a modulator, edited as automation is, with where the song is in it.
-fn cycle_editor(ui: &mut Ui, rect: Rect, modulator: &mut Modulator, (device, m): (Uid, usize), session: &mut Session, bars: &Bars) -> bool {
+fn cycle_editor(ui: &mut Ui, rect: Rect, modulator: &mut Modulator, (device, m): (Uid, usize), session: &mut Session, time: &SongTime) -> bool {
     let length = modulator.length;
     // Edge to edge: the cycle's start and end are the cell's own lines.
-    let mut axis = TimeAxis::new((rect.width() / length as f32).max(1e-3));
-    axis.left = rect.left();
+    let mut axis = TimeAxis::at(rect.left(), 0.0, (rect.width() / length as f32).max(1e-3));
+    // The cycle repeats from the song's start, its points written on the song's grid.
+    axis.swing(time.swing.clone());
     // A grid finer than the cycle, so a short one still takes a shape.
     let snap = match session.grid.snap(axis.px_per_beat) {
         Snap::Off => Snap::Off,
@@ -266,15 +274,16 @@ fn cycle_editor(ui: &mut Ui, rect: Rect, modulator: &mut Modulator, (device, m):
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let id = ui.id().with(("modulator", device, m));
-    let response = super::automation::lane_editor(&mut child, rect, id, &mut modulator.points, &shape, &axis, snap, color(m), bars, true, true);
+    let response = super::automation::lane_editor(&mut child, rect, id, &mut modulator.points, &shape, &axis, snap, color(m), &time.bars, true, true);
     for p in &mut modulator.points {
         p.beat = p.beat.clamp(0.0, length);
     }
     if response.is_pointer_button_down_on() {
         session.modulator = Some((device, m));
     }
-    let playhead = session.transport.playhead;
-    let x = axis.x(modulator.phase(playhead) * length);
+    // Modulators are read where the playhead is written.
+    let playhead = time.swing.written(session.transport.playhead);
+    let x = axis.x_written(modulator.phase(playhead) * length);
     let painter = ui.painter_at(rect);
     painter.vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::playhead()));
     let y = rect.bottom() - 4.0 - modulator.value_at(playhead) * (rect.height() - 8.0);

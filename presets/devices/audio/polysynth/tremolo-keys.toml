@@ -1,0 +1,36 @@
+name = "Tremolo Keys"
+device = "Polysynth"
+
+# Soft keys shaken by a slow tremolo, as a suitcase piano's speaker is.
+[params]
+Volume = 3.0
+Cutoff = 2500.0
+Resonance = 5.0
+Attack = 2.0
+Decay = 1600.0
+Sustain = 25.0
+Release = 400.0
+Filter = "Low-pass"
+"Filter Env" = 25.0
+"Filter Decay" = 500.0
+"Filter Sustain" = 15.0
+"Filter Velocity" = 70.0
+"Key Track" = 60.0
+Velocity = 80.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Sine"
+"LFO1 Rate" = 5.0
+"LFO1 Level" = 45.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Triangle"
+"Osc1 Level" = 65.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Sine"
+"Osc2 Octave" = 1.0
+"Osc2 Level" = 30.0
+Chorus = 40.0
+"Chorus Rate" = 0.5
+
+[mpe]
+pressure = { "LFO1 Rate" = 0.2 }
+timbre = { Cutoff = 0.2 }

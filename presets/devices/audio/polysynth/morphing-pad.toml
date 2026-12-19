@@ -1,0 +1,44 @@
+name = "Morphing Pad"
+device = "Polysynth"
+
+# A wavetable morphing between the harmonic and the formant tables under a slow LFO, its
+# formants lifting with pressure, four voices wide.
+[params]
+Volume = -2.0
+Cutoff = 5000.0
+Resonance = 5.0
+"Key Track" = 40.0
+Attack = 500.0
+Decay = 1000.0
+Sustain = 90.0
+Release = 1200.0
+Velocity = 30.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Triangle"
+"LFO1 Rate" = 0.1
+"Mod1 Source" = "LFO 1"
+"Mod1 Target" = "Osc 1 Morph"
+"Mod1 Amount" = 50.0
+"Osc1 On" = "On"
+"Osc1 Mode" = "Wavetable"
+"Osc1 Table" = "Harmonic"
+"Osc1 Table B" = "Formant"
+"Osc1 Morph" = 50.0
+"Osc1 Position" = 40.0
+"Osc1 Level" = 70.0
+"Osc1 Unison" = 4.0
+"Osc1 Detune" = 10.0
+"Osc1 Width" = 100.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Sine"
+"Osc2 Octave" = -1.0
+"Osc2 Level" = 30.0
+Chorus = 40.0
+"Chorus Rate" = 0.3
+"Reverb Size" = 70.0
+"Reverb Decay" = 4.0
+"Reverb Mix" = 25.0
+
+[mpe]
+pressure = { "Osc1 Formant" = 0.4 }
+timbre = { "Osc1 Morph" = 0.5 }

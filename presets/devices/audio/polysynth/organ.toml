@@ -1,0 +1,39 @@
+name = "Organ"
+device = "Polysynth"
+
+# Three sines, the note, the octave and the twelfth, with a slow waver, on and off at once.
+[params]
+Volume = 0.0
+Cutoff = 12000.0
+Resonance = 0.0
+Attack = 3.0
+Decay = 100.0
+Sustain = 100.0
+Release = 40.0
+Filter = "Low-pass"
+"Key Track" = 0.0
+Velocity = 0.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Sine"
+"LFO1 Rate" = 6.5
+"LFO1 Level" = 18.0
+"LFO1 Pitch" = 3.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Sine"
+"Osc1 Level" = 80.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Sine"
+"Osc2 Octave" = 1.0
+"Osc2 Level" = 55.0
+"Osc3 On" = "On"
+"Osc3 Mode" = "Classic"
+"Osc3 Wave" = "Sine"
+"Osc3 Octave" = 1.0
+"Osc3 Semi" = 7.0
+"Osc3 Level" = 35.0
+Chorus = 30.0
+"Chorus Rate" = 0.8
+
+[mpe]
+pressure = { "LFO1 Level" = 0.3 }
+timbre = { "Osc3 Level" = 0.4 }

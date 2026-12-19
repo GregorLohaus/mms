@@ -69,6 +69,11 @@ struct Channel {
     tone: Svf,
     dc_in: f64,
     dc_out: f64,
+    /// The clean lows' crossover: what goes round the shaper (a Linkwitz-Riley pair, so the two
+    /// add back flat) and the lows held back as long as the shaper's path takes.
+    lows: [super::dsp::Biquad; 2],
+    highs: [super::dsp::Biquad; 2],
+    held: [f64; LATENCY],
 }
 
 /// How late it is, in samples: going up to the shaping's rate and back down again.
@@ -110,13 +115,35 @@ impl Effect for Distortion {
         self.down.set(f);
         // How it shapes at each sample, gliding.
         let drive_db: [f64; SLICE] = std::array::from_fn(|i| glide.at(d::DRIVE, i, 12.0));
+        let clean = param(params, d::CLEAN_LOWS, 20.0);
+        let cleaning = clean > 21.0;
+        if cleaning {
+            for ch in &mut self.channels {
+                for f in &mut ch.lows {
+                    f.lowpass(clean, rate);
+                }
+                for f in &mut ch.highs {
+                    f.highpass(clean, rate);
+                }
+            }
+        }
         let bias: [f64; SLICE] = std::array::from_fn(|i| glide.at(d::BIAS, i, 0.0) / 100.0);
         let steps = drive_db.map(crush_steps);
         let mut driven = [[0f64; SLICE]; 2];
         for (c, data) in [&buf.l, &buf.r].into_iter().enumerate() {
             let ch = &mut self.channels[c];
             for (i, (x, d)) in data[..n].iter().zip(&mut driven[c]).enumerate() {
-                let x = *x as f64;
+                let mut x = *x as f64;
+                if cleaning {
+                    // The lows go round the shaper, held back to meet what comes out of it.
+                    let low = ch.lows[0].run(x, 0);
+                    let low = ch.lows[1].run(low, 0);
+                    let high = ch.highs[0].run(x, 0);
+                    x = ch.highs[1].run(high, 0);
+                    ch.held[(self.at + i) % LATENCY] = low;
+                } else {
+                    ch.held[(self.at + i) % LATENCY] = 0.0;
+                }
                 let cut = glide.at(d::LOW_CUT, i, 20.0);
                 *d = if cut > 21.0 { ch.low_cut.run(x, coefficient(cut, rate), std::f64::consts::SQRT_2)[2] } else { x } * db_to_gain(drive_db[i]);
             }
@@ -141,8 +168,10 @@ impl Effect for Distortion {
                 ch.dc_out = centred;
                 let tone = glide.at(d::TONE, i, 12000.0);
                 let wet = if tone < 19999.0 { ch.tone.run(centred, coefficient(tone, rate), std::f64::consts::SQRT_2)[0] } else { centred };
-                // The dry as late as the wet, so a mix doesn't comb.
+                // The dry as late as the wet, so a mix doesn't comb; the lows held back as long join
+                // the wet, as clean as they went in.
                 let k = (self.at + i) % LATENCY;
+                let wet = wet + ch.held[(k + 1) % LATENCY];
                 let dry = std::mem::replace(&mut self.dry[c][k], *x as f64);
                 let (mix, output) = (glide.at(d::MIX, i, 100.0) / 100.0, db_to_gain(glide.at(d::OUTPUT, i, 0.0)));
                 *x = ((dry + (wet - dry) * mix) * output) as f32;
@@ -168,7 +197,7 @@ mod tests {
         let mut fx = Distortion::new();
         let mut out = Vec::new();
         for frame in 0..200u64 {
-            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             let mut block = Block::default();
             for i in 0..super::super::dsp::SLICE {
                 let t = (frame as usize * super::super::dsp::SLICE + i) as f32 / RATE;

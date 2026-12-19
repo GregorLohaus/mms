@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Popup, Rect, RichText, Sense, Stroke, Ui, pos2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
 use super::theme;
@@ -10,37 +10,34 @@ pub const STRIP_H: f32 = 16.0;
 pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
     let before = *scale;
     let text = scale.map_or("No Scale".to_string(), |s| s.label());
-    let color = if scale.is_some() { theme::text() } else { theme::text_dim() };
-    ui.menu_button(RichText::new(text).color(color), |ui| {
-        ui.set_min_width(180.0);
-        let root = scale.map_or(0, |s| s.root);
-        crate::ui::widgets::menu_heading(ui, "Key");
-        egui::Grid::new("scale_roots").spacing(egui::vec2(0.0, 0.0)).show(ui, |ui| {
-            for (i, name) in NOTE_NAMES.iter().enumerate() {
-                let selected = scale.is_some_and(|s| s.root as usize == i);
-                if crate::ui::widgets::menu_choice(ui, selected, RichText::new(*name).monospace().size(11.0)).clicked() {
-                    let kind = scale.map_or(ScaleKind::Major, |s| s.kind);
-                    *scale = Some(Scale { root: i as u8, kind });
-                }
-                if i % 6 == 5 {
-                    ui.end_row();
-                }
+    crate::ui::widgets::Dropdown::new("scale")
+        .show(ui, text, |ui| {
+            let root = scale.map_or(0, |s| s.root);
+            crate::ui::widgets::menu_heading(ui, "Key");
+            // The twelve keys, two rows of six.
+            for (row, names) in NOTE_NAMES.as_chunks::<6>().0.iter().enumerate() {
+                crate::ui::widgets::columns(ui, names.len(), |ui, k| {
+                    let i = row * 6 + k;
+                    let selected = scale.is_some_and(|s| s.root as usize == i);
+                    if crate::ui::widgets::menu_choice(ui, selected, names[k]).clicked() {
+                        let kind = scale.map_or(ScaleKind::Major, |s| s.kind);
+                        *scale = Some(Scale { root: i as u8, kind });
+                    }
+                });
             }
-        });
-        if crate::ui::widgets::menu_choice(ui, scale.is_none(), "No Scale").clicked() {
-            *scale = None;
-            ui.close();
-        }
-        for kind in ScaleKind::ALL {
-            let selected = scale.is_some_and(|s| s.kind == kind);
-            if crate::ui::widgets::menu_choice(ui, selected, kind.label()).clicked() {
-                *scale = Some(Scale { root, kind });
+            if crate::ui::widgets::menu_choice(ui, scale.is_none(), "No Scale").clicked() {
+                *scale = None;
                 ui.close();
             }
-        }
-    })
-    .response
-    .on_hover_text("Scale: piano roll highlighting and Key Filter devices");
+            for kind in ScaleKind::ALL {
+                let selected = scale.is_some_and(|s| s.kind == kind);
+                if crate::ui::widgets::menu_choice(ui, selected, kind.label()).clicked() {
+                    *scale = Some(Scale { root, kind });
+                    ui.close();
+                }
+            }
+        })
+        .on_hover_text("Scale: piano roll highlighting and Key Filter devices");
     *scale != before
 }
 
@@ -59,21 +56,22 @@ pub fn swing(ui: &mut Ui, meter: &mut Section) -> bool {
     let mut swing = meter.swing * 100.0;
     let units = swing_units();
     let unit = crate::model::division::label(meter.swing_unit, &units);
-    let mut changed = ui
+    let changed = ui
         .add(egui::DragValue::new(&mut swing).range(0.0..=100.0).speed(0.5).fixed_decimals(0).prefix("Swing ").suffix("%"))
         .on_hover_text(format!("Every second {unit} of everything on the grid comes late as it plays: notes, warped audio and video, drawings and automation. 100% is a triplet feel."))
         .changed();
     if changed {
         meter.swing = (swing / 100.0).clamp(0.0, 1.0);
     }
-    egui::ComboBox::from_id_salt("swing_unit").selected_text(unit).width(44.0).show_ui(ui, |ui| {
-        for v in &units {
-            changed |= crate::ui::widgets::menu_value(ui, &mut meter.swing_unit, v.beats, v.name.as_str()).changed();
-        }
-    })
-    .response
-    .on_hover_text("The note value that swings");
-    changed
+    let mut picked = false;
+    crate::ui::widgets::Dropdown::new("swing_unit")
+        .show(ui, unit, |ui| {
+            for v in &units {
+                picked |= crate::ui::widgets::menu_value(ui, &mut meter.swing_unit, v.beats, v.name.as_str()).changed();
+            }
+        })
+        .on_hover_text("The note value that swings");
+    changed || picked
 }
 
 pub fn meter_widgets(ui: &mut Ui, meter: &mut Section) -> bool {
@@ -183,10 +181,7 @@ impl Strip {
         response.clone().on_hover_text("Sections: time signature, swing and scale · click to edit · double-click to add a change · drag a marker to move it");
 
         let Some((start, beat)) = self.menu else { return };
-        Popup::menu(&response)
-            .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
-            .at_pointer_fixed()
-            .show(|ui| {
+        crate::ui::widgets::panel(&response, response.id.with("section"), crate::ui::widgets::Opener::AtPointer(egui::PointerButton::Primary), |ui| {
             let bars = project.bars();
             let label = if start > 0.0 { format!("From bar {}", bars.format_bar(start)) } else { "Song start".to_string() };
             crate::ui::widgets::menu_heading(ui, &label);

@@ -636,25 +636,17 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
     use super::widgets;
     let mut request = None;
     // Every place a panel can go, and Off, as equal columns.
-    let columns: Vec<(Option<Dock>, &str)> = Dock::ALL.into_iter().map(|d| (Some(d), d.label())).chain([(None, "Off")]).collect();
-    let n = columns.len();
-    // Cells overlap by a point so their lines are shared; the last one takes what rounding leaves.
-    let width = |ui: &Ui, k: usize| if k + 1 == n { ui.available_width() } else { ((ui.available_width() + n as f32 - 1.0) / n as f32).floor() };
+    let places: Vec<(Option<Dock>, &str)> = Dock::ALL.into_iter().map(|d| (Some(d), d.label())).chain([(None, "Off")]).collect();
     widgets::form(ui, |form| {
         form.heading("Panels");
-        form.row("", |ui| {
-            let w = width(ui, 0);
-            for (k, (_, label)) in columns.iter().enumerate() {
-                widgets::column_heading(ui, label, if k + 1 == n { width(ui, k) } else { w });
-            }
-        });
+        form.row("", |ui| widgets::columns(ui, places.len(), |ui, k| widgets::column_heading(ui, places[k].1)));
         for panel in Panel::all(tabbed) {
             let place = layout.place_of(&panel);
             form.row(&panel.label(), |ui| {
-                let w = width(ui, 0);
-                for (k, &(dock, label)) in columns.iter().enumerate() {
+                widgets::columns(ui, places.len(), |ui, k| {
+                    let (dock, label) = places[k];
                     let here = place == dock;
-                    let cell = widgets::column_segment(ui, here, "", if k + 1 == n { width(ui, k) } else { w });
+                    let cell = widgets::fill_segment(ui, here, "");
                     if here {
                         ui.painter().circle_filled(cell.rect.center() - vec2(0.0, 1.0), 3.0, theme::accent());
                     }
@@ -664,10 +656,10 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
                             None => Request::Hide(panel.clone()),
                         });
                     }
-                }
+                });
             });
         }
-        form.line(|ui| widgets::text_cell(ui, egui::RichText::new("Drag the lines between panels to resize them.").size(11.0).color(theme::text_dim()), 0.0));
+        form.line(|ui| widgets::note_cell(ui, "Drag the lines between panels to resize them.", 0.0));
     });
     request
 }
@@ -701,7 +693,7 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let key = Id::new(("tabbed_panel_name", i));
                         let mut text: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| panel.name.clone());
-                        let edit = ui.add_sized(vec2(120.0, theme::ROW_H), egui::TextEdit::singleline(&mut text).vertical_align(egui::Align::Center).margin(vec2(8.0, 0.0)));
+                        let edit = widgets::text_field(ui, &mut text, "Name");
                         if edit.changed() {
                             ui.data_mut(|d| d.insert_temp(key, text.clone()));
                         }
@@ -727,7 +719,7 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
                             });
                         }
                         if count == 0 {
-                            widgets::text_cell(ui, egui::RichText::new("No tabs yet").color(theme::text_dim()), 0.0);
+                            widgets::note_cell(ui, "No tabs yet", 0.0);
                         }
                         match moved {
                             Some((k, usize::MAX)) => {
@@ -751,7 +743,7 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
                 changed = true;
             }
         });
-        form.line(|ui| widgets::text_cell(ui, egui::RichText::new("A new panel shows in the table above once it has a tab.").size(11.0).color(theme::text_dim()), 0.0));
+        form.line(|ui| widgets::note_cell(ui, "A new panel shows in the table above once it has a tab.", 0.0));
     });
     if let Some((i, name)) = rename {
         rename_tabbed(session, i, &name);

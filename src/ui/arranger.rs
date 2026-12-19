@@ -261,11 +261,11 @@ pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &cra
     }
 }
 
-/// A clip in the arranger: its notes or wave where they are heard, through the song's `swing` when
+/// A clip in the arranger: its notes or wave where they are heard, through the axis's swing when
 /// the clip is on the grid.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, swing: &crate::model::Swing, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>, opacity: f32) {
-    let swing = if clip.on_grid() { swing } else { &crate::model::Swing::default() };
+pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>, opacity: f32) {
+    let grid = axis.for_clip(clip);
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     let body = theme::clip_body(color, selected, clip.muted, opacity);
     painter.rect_filled(rect, 0.0, body);
@@ -322,8 +322,8 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         if e <= 0.0 || s >= span_beats {
                             continue;
                         }
-                        let x0 = axis.x(swing.heard(piece.start + s.max(0.0)));
-                        let x1 = axis.x(swing.heard(piece.start + e)).max(x0 + 1.0);
+                        let x0 = grid.x_written(piece.start + s.max(0.0));
+                        let x1 = grid.x_written(piece.start + e).max(x0 + 1.0);
                         let frac = (note.pitch - lo) as f32 / span;
                         let y = content.bottom() - frac * content.height() - note_h;
                         painter.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, note_h)), 0.0, ink);
@@ -335,7 +335,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     let rate = w.buffer.rate as f64;
                     // As it sounds: through its slices' fades and crossfades and its own fades.
                     let at = |x: f32| {
-                        let beat = swing.written(axis.beat(x));
+                        let beat = grid.written(x);
                         let gain = clip.fade_gain(beat);
                         media.sounding_at(clip.content_at(beat - clip.start), w.seconds_per_beat).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
                     };
@@ -363,7 +363,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         let f = Rect::from_min_max(pos2(x, content.top() + 1.0), pos2(x + frame_w, content.bottom() - 1.0));
                         if f.right() >= visible.left()
                             && f.left() <= visible.right()
-                            && let Some(source) = media.heard_at(clip.content_at(axis.beat(x + frame_w * 0.5) - clip.start), film.seconds_per_beat)
+                            && let Some(source) = media.heard_at(clip.content_at(grid.written(x + frame_w * 0.5) - clip.start), film.seconds_per_beat)
                         {
                             let index = ((source / film.interval).floor().max(0.0) as usize).min(film.frames.len() - 1);
                             let shown = Rect::from_min_max(f.min, pos2(f.right().min(content.right()), f.bottom()));
@@ -389,7 +389,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
             ClipContent::Animation(drawing) => {
                 for piece in clip.pieces() {
                     let span = (piece.content, piece.content + piece.end - piece.start);
-                    paint_frames(&painter, content, drawing, span, &|c| axis.x(piece.start + c - piece.content), ink);
+                    paint_frames(&painter, content, drawing, span, &|c| grid.x_written(piece.start + c - piece.content), ink);
                 }
                 if drawing.warped() {
                     painter.text(pos2(content.right() - 4.0, content.top() + 2.0), Align2::RIGHT_TOP, "Warped", FontId::proportional(9.5), ink);
@@ -545,6 +545,16 @@ impl Arranger {
         })
     }
 
+    /// While playing with Follow on, keeps the playhead in the middle of the view. Called before
+    /// any panel is drawn, so that the timeline editor, which shows the arranger's time, shows it
+    /// as the arranger does in the same frame rather than as it was the frame before.
+    pub fn follow_playhead(&mut self, session: &Session) {
+        let transport = &session.transport;
+        if transport.playing && transport.follow && self.content_rect.is_positive() && !matches!(self.drag, Drag::Seek) {
+            self.axis.follow(self.content_rect, transport.playhead);
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
         self.lanes_shown = session.show_automation;
         session.arranger_zoom = self.axis.px_per_beat;
@@ -559,8 +569,10 @@ impl Arranger {
         let corner = Rect::from_min_max(full.min, pos2(ruler.left(), strip.bottom()));
         self.content_rect = content;
         self.axis.left = content.left();
+        // What is on the grid is drawn where it is heard, through the song's swing.
+        self.axis.swing(project.swing());
 
-        let before = self.axis;
+        let before = self.axis.clone();
         if !axis::alt_zoom(ui, content.union(headers), content.top(), &mut self.scroll_y, &mut self.vzoom, 0.3, 4.0) {
             axis::wheel(ui, full, &mut self.axis, &mut self.scroll_y);
         }
@@ -573,11 +585,6 @@ impl Arranger {
         if session.transport.playing && sideways && self.axis.px_per_beat == before.px_per_beat && self.axis.scroll != before.scroll {
             session.transport.follow = false;
         }
-        let transport = &session.transport;
-        if transport.playing && transport.follow && !matches!(self.drag, Drag::Seek) {
-            self.axis.follow(content, transport.playhead);
-        }
-
         let rows = self.rows(project, content);
         let bypass = keymap::active(ui, Action::SnapBypass);
 
@@ -608,7 +615,7 @@ impl Arranger {
             }
             ui.painter().vline(lanes.rect.left() + 0.5, lanes.rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                widgets::text_cell(ui, egui::RichText::new(format!("{} tracks", project.tracks.len())).color(theme::text_dim()).size(10.5), 0.0);
+                widgets::note_cell(ui, format!("{} tracks", project.tracks.len()), 0.0);
             });
         });
 
@@ -697,8 +704,8 @@ impl Arranger {
                 painter.rect_filled(*r, 0.0, fill);
             }
         }
-        let swing = project.swing();
-        axis::draw_grid(&painter, rect, &self.axis, &project.bars(), session.grid.snap(self.axis.px_per_beat), Some(&swing));
+        let time = axis::SongTime::of(project);
+        axis::draw_grid(&painter, rect, &self.axis, &time.bars, session.grid.snap(self.axis.px_per_beat));
         for row in rows {
             let Row::Track { index, rect: r } = *row else { continue };
             if !project.tracks[index].group || !r.intersects(rect) {
@@ -870,7 +877,7 @@ impl Arranger {
                 }
                 Drag::Stretch { base } => {
                     let length = (snap.apply(self.axis.beat(pos.x), bypass) - base.start).max(snap.min_length());
-                    let spb = 60.0 / project.tempo;
+                    let spb = project.seconds_per_beat();
                     if let Some(c) = project.clip_mut(base.id) {
                         *c = (**base).clone();
                         c.stretch_to(length, spb);
@@ -1093,7 +1100,7 @@ impl Arranger {
                                 frames,
                                 interval: *interval,
                                 aspect: *aspect,
-                                seconds_per_beat: 60.0 / project.tempo,
+                                seconds_per_beat: project.seconds_per_beat(),
                             });
                             let decoded = match &clip.content {
                                 ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.audio(p)),
@@ -1101,9 +1108,9 @@ impl Arranger {
                             };
                             let wave = decoded.as_deref().map(|buffer| Waveform {
                                 buffer,
-                                seconds_per_beat: 60.0 / project.tempo,
+                                seconds_per_beat: project.seconds_per_beat(),
                             });
-                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, &swing, session.selection.clips.contains(&clip.id), film, wave, opacity);
+                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave, opacity);
                             if session.transport.recording_clip == Some(clip.id) {
                                 painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::arm()), StrokeKind::Inside);
                             }
@@ -1376,7 +1383,7 @@ impl Arranger {
 
     fn lanes(&mut self, ui: &mut Ui, content: Rect, rows: &[Row], project: &mut Project, session: &mut Session) {
         let snap = session.grid.snap(self.axis.px_per_beat);
-        let bars = project.bars();
+        let time = axis::SongTime::of(project);
         for row in rows {
             let Row::Lane { track, lane, rect } = *row else { continue };
             let r = rect.intersect(content);
@@ -1393,7 +1400,7 @@ impl Arranger {
             child.set_clip_rect(r);
             // In the arranger a lane's points move where they are; new ones are drawn with the pen.
             // A click with the select tool opens the lane in the automation editor instead.
-            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &bars, session.tool != Tool::Time, session.tool == Tool::Pen);
+            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &time.bars, session.tool != Tool::Time, session.tool == Tool::Pen);
             axis::click_locate(ui, &response, &self.axis, session, |b| b);
             let track_id = project.tracks[track].id;
             if response.clicked() && session.tool == Tool::Pointer {
@@ -1494,7 +1501,7 @@ impl Arranger {
                                 ui.close();
                             }
                         }
-                        ui.menu_button("Move to Group", |ui| {
+                        crate::ui::widgets::submenu(ui, "Move to Group", |ui| {
                             if ui.add_enabled_ui(parent.is_some(), |ui| crate::ui::widgets::menu_item(ui, "Top Level")).inner.clicked() {
                                 group_action = Some(GroupAction::Move(id, None));
                                 ui.close();

@@ -174,11 +174,6 @@ pub fn show(
     ui.advance_cursor_after_rect(full);
 }
 
-/// A bar button with an icon or a short word at the transport bar's size.
-fn icon(ui: &mut Ui, selected: bool, text: impl Into<RichText>) -> egui::Response {
-    super::widgets::bar_button(ui, selected, text.into().size(12.0))
-}
-
 /// Everything in the transport bar left of the status: the file menu and layouts, undo, the
 /// transport, the time and tempo, the grid and the tools.
 fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: &mut History, settings: &crate::config::Settings) {
@@ -195,7 +190,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         if !on(BarItem::File) {
             return;
         }
-        let file = icon(ui, false, "File");
+        let file = super::widgets::bar_button(ui, false, "File");
         egui::Popup::menu(&file).show(|ui| {
             for (action, label, shortcut) in [
                 (FileAction::New, "New Project", Action::New),
@@ -231,13 +226,13 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             return;
         }
         ui.add_enabled_ui(history.can_undo(), |ui| {
-            if icon(ui, false, "⟲").on_hover_text(keymap::label(Action::Undo)).clicked() {
+            if super::widgets::bar_button(ui, false, "⟲").on_hover_text(keymap::label(Action::Undo)).clicked() {
                 history.undo(project, &mut session.selection);
                 session.selection.prune(project);
             }
         });
         ui.add_enabled_ui(history.can_redo(), |ui| {
-            if icon(ui, false, "⟳").on_hover_text(keymap::label(Action::Redo)).clicked() {
+            if super::widgets::bar_button(ui, false, "⟳").on_hover_text(keymap::label(Action::Redo)).clicked() {
                 history.redo(project, &mut session.selection);
                 session.selection.prune(project);
             }
@@ -246,36 +241,36 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
     bar(ui, |ui| {
         let t = &mut session.transport;
         if on(BarItem::Transport) {
-            if icon(ui, false, "⏹").on_hover_text("Stop").clicked() {
+            if super::widgets::bar_button(ui, false, "⏹").on_hover_text("Stop").clicked() {
                 t.stop();
             }
             let play = RichText::new(if t.playing { "⏸" } else { "▶" }).color(if t.playing { theme::accent() } else { theme::text() });
-            if icon(ui, t.playing, play).on_hover_text(keymap::label(Action::Play)).clicked() {
+            if super::widgets::bar_button(ui, t.playing, play).on_hover_text(keymap::label(Action::Play)).clicked() {
                 t.toggle_from_cue();
             }
             let pulse = t.counting && (ui.input(|i| i.time) * 4.0).fract() < 0.5;
             let record_color = if t.recording && !pulse { theme::arm() } else if t.recording { theme::arm().gamma_multiply(0.4) } else { theme::text_dim() };
-            if icon(ui, t.recording, RichText::new("⏺").color(record_color)).on_hover_text(format!("Record MIDI into the selected track ({})", keymap::text(Action::Record))).clicked() {
+            if super::widgets::bar_button(ui, t.recording, RichText::new("⏺").color(record_color)).on_hover_text(format!("Record MIDI into the selected track ({})", keymap::text(Action::Record))).clicked() {
                 t.toggle_record();
             }
         }
         if t.counting {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         }
-        if on(BarItem::Loop) && icon(ui, t.looping, "🔁").on_hover_text("Loop").clicked() {
+        if on(BarItem::Loop) && super::widgets::bar_button(ui, t.looping, "🔁").on_hover_text("Loop").clicked() {
             t.looping = !t.looping;
         }
-        if on(BarItem::Follow) && icon(ui, t.follow, "⏭").on_hover_text("Follow playhead").clicked() {
+        if on(BarItem::Follow) && super::widgets::bar_button(ui, t.follow, "⏭").on_hover_text("Follow playhead").clicked() {
             t.follow = !t.follow;
         }
-        if on(BarItem::Metronome) && icon(ui, project.settings.metronome, "Click").on_hover_text("Metronome").clicked() {
+        if on(BarItem::Metronome) && super::widgets::bar_button(ui, project.settings.metronome, "Click").on_hover_text("Metronome").clicked() {
             project.settings.metronome = !project.settings.metronome;
         }
         if !on(BarItem::Recording) {
             return;
         }
-        let comp = icon(ui, false, if project.settings.comping { "Comp" } else { "Overdub" }).on_hover_text("Recording options");
-        egui::Popup::menu(&comp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let comp = super::widgets::bar_button(ui, false, if project.settings.comping { "Comp" } else { "Overdub" }).on_hover_text("Recording options");
+        crate::ui::widgets::panel(&comp, comp.id.with("recording"), crate::ui::widgets::Opener::Below, |ui| {
             let settings = &mut project.settings;
             crate::ui::widgets::menu_heading(ui, "Loop recording");
             crate::ui::widgets::menu_value(ui, &mut settings.comping, true, "Comp: one take per loop pass");
@@ -304,7 +299,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             let keys = &mut session.keys;
             let text = if keys.on { format!("Keys {} · {}", crate::ui::piano_roll::note_name(keys.base), keys.velocity) } else { "Keys".into() };
             let hint = format!("{}\n\n{} turns it on and off", crate::keyboard_midi::KeyboardMidi::help(), keymap::text(Action::KeyboardMidi));
-            if icon(ui, keys.on, text).on_hover_text(hint).clicked() {
+            if super::widgets::bar_button(ui, keys.on, text).on_hover_text(hint).clicked() {
                 keys.on = !keys.on;
             }
         });
@@ -349,7 +344,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
             return;
         }
         bar_cell(ui, |ui| {
-            egui::ComboBox::from_id_salt("snap").selected_text(format!("Grid {}", session.grid.label())).width(76.0).show_ui(ui, |ui| {
+            crate::ui::widgets::Dropdown::new("snap").show(ui, format!("Grid {}", session.grid.label()), |ui| {
                 crate::ui::widgets::menu_value(ui, &mut session.grid, Grid::Off, "Off");
                 let auto = matches!(session.grid, Grid::Auto(_));
                 if crate::ui::widgets::menu_choice(ui, auto, "Auto").on_hover_text("The grid follows the zoom in each view; finer and coarser make its lines denser or sparser").clicked() && !auto {
@@ -382,7 +377,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
     bar(ui, |ui| {
         let shortcuts = [Action::ToolSelect, Action::ToolTime, Action::ToolPen, Action::ToolErase, Action::ToolSlice];
         for ((tool, label), shortcut) in Tool::ALL.into_iter().zip(shortcuts) {
-            if icon(ui, session.tool == tool, label).on_hover_text(format!("{label} tool ({})", keymap::text(shortcut))).clicked() {
+            if super::widgets::bar_button(ui, session.tool == tool, label).on_hover_text(format!("{label} tool ({})", keymap::text(shortcut))).clicked() {
                 session.tool = tool;
             }
         }
@@ -393,7 +388,7 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
 /// whose text gives way to just its dot when there is no `room`.
 fn status(ui: &mut Ui, session: &mut Session, audio: &AudioEngine, room: bool, settings: &crate::config::Settings) {
     ui.spacing_mut().item_spacing.x = 0.0;
-    if icon(ui, session.show_settings, "Settings").on_hover_text("Settings shared by every project").clicked() {
+    if super::widgets::bar_button(ui, session.show_settings, "Settings").on_hover_text("Settings shared by every project").clicked() {
         session.show_settings = !session.show_settings;
     }
     if !BarItem::Engine.shown(settings) {
@@ -406,7 +401,7 @@ fn status(ui: &mut Ui, session: &mut Session, audio: &AudioEngine, room: bool, s
         ),
         None => (theme::arm(), "No audio".to_string()),
     };
-    let label = RichText::new(if room { format!("⏺ {text}") } else { "⏺".into() }).size(11.0).color(dot);
+    let label = RichText::new(if room { format!("⏺ {text}") } else { "⏺".into() }).color(dot);
     if super::widgets::bar_button(ui, session.show_audio_settings, label)
         .on_hover_text(audio.error.clone().unwrap_or_else(|| if room { "Audio settings".into() } else { text.clone() }))
         .clicked()
@@ -421,7 +416,7 @@ fn status_message(ui: &mut Ui, session: &mut Session) {
     if let Some((message, at)) = &session.status {
         if at.elapsed().as_secs_f32() < 5.0 {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(message).size(11.0).color(theme::text_dim())).truncate());
+            super::widgets::caption(ui, message);
             ui.add_space(12.0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         } else {
@@ -436,8 +431,8 @@ fn project_tabs(ui: &mut Ui, session: &mut Session) {
     use crate::session::ProjectRequest;
     for (i, tab) in session.projects.iter().enumerate() {
         let front = i == session.front_project;
-        let text = RichText::new(if tab.dirty { format!("{} •", tab.name) } else { tab.name.clone() }).size(11.5);
-        let response = icon(ui, front, text).on_hover_text(tab.path.as_ref().map_or("Not saved yet".into(), |p| p.display().to_string()));
+        let text = if tab.dirty { format!("{} •", tab.name) } else { tab.name.clone() };
+        let response = super::widgets::bar_button(ui, front, text).on_hover_text(tab.path.as_ref().map_or("Not saved yet".into(), |p| p.display().to_string()));
         if response.clicked() {
             session.project_request = Some(ProjectRequest::Show(i));
         }
@@ -450,7 +445,7 @@ fn project_tabs(ui: &mut Ui, session: &mut Session) {
             }
         });
     }
-    if icon(ui, false, "+").on_hover_text(format!("New project ({})", keymap::text(Action::New))).clicked() {
+    if super::widgets::bar_button(ui, false, "+").on_hover_text(format!("New project ({})", keymap::text(Action::New))).clicked() {
         session.file_request = Some(FileAction::New);
     }
 }
@@ -463,7 +458,7 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
     for i in 0..layouts.list.len() {
         let renaming = ui.data(|d| d.get_temp::<usize>(egui::Id::new("layout_rename"))) == Some(i);
         if renaming {
-            let edit = ui.add(egui::TextEdit::singleline(&mut layouts.list[i].name).desired_width(80.0).font(egui::FontId::proportional(11.0)));
+            let edit = super::widgets::text_field(ui, &mut layouts.list[i].name, "Name");
             if !edit.has_focus() && !edit.gained_focus() {
                 edit.request_focus();
             }
@@ -475,7 +470,7 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
             }
             continue;
         }
-        let response = icon(ui, layouts.current == i, RichText::new(layouts.list[i].name.to_uppercase()).size(11.0).strong());
+        let response = super::widgets::tab_button(ui, layouts.current == i, &layouts.list[i].name);
         if response.clicked() {
             layouts.current = i;
         }
@@ -501,7 +496,7 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
     if let Some(i) = remove {
         layouts.remove(i);
     }
-    if icon(ui, false, "+").on_hover_text("New layout from this one").clicked() {
+    if super::widgets::bar_button(ui, false, "+").on_hover_text("New layout from this one").clicked() {
         layouts.duplicate(Some("Layout".into()));
         ui.data_mut(|d| d.insert_temp(egui::Id::new("layout_rename"), session.layouts.current));
     }
@@ -511,9 +506,8 @@ fn layout_tabs(ui: &mut Ui, session: &mut Session) {
 fn panels_menu(ui: &mut Ui, session: &mut Session) {
     use crate::ui::layout;
     let mut request = None;
-    // A popup that only a click outside closes, so it stays open while panels are placed and edited.
-    let button = icon(ui, false, "Panels").on_hover_text("Choose where each panel goes, and make tabbed panels");
-    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    let button = super::widgets::bar_button(ui, false, "Panels").on_hover_text("Choose where each panel goes, and make tabbed panels");
+    super::widgets::panel(&button, button.id.with("panels"), super::widgets::Opener::Below, |ui| {
         ui.set_width(480.0);
         ui.spacing_mut().item_spacing.y = 10.0;
         request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);

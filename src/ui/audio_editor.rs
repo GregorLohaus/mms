@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2,
+    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
 use super::axis::{self, TimeAxis};
@@ -102,6 +102,8 @@ struct Item {
     color: Color32,
     name: String,
     spans: Vec<Span>,
+    /// What its content is laid out on: through the swing when it is on the grid.
+    axis: TimeAxis,
 }
 
 pub struct AudioEditor {
@@ -162,11 +164,11 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
         widgets::form(ui, |form| {
             close = panel_heading(form, "Animation clip", closable);
             if closable {
-                form.text("Name", RichText::new(&clip.name).color(theme::text()));
+                form.text("Name", &clip.name);
             }
             let ClipContent::Animation(drawing) = &mut clip.content else { return };
             let frames = drawing.frames.len();
-            form.text("Frames", RichText::new(frames.to_string()).color(theme::text_dim()));
+            form.text("Frames", frames.to_string());
             let mut looped = clip.loop_region.is_some();
             if form.switch("Loop", &mut looped) {
                 clip.loop_region = looped.then_some((offset, offset + length));
@@ -174,7 +176,7 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
             }
             form.heading("Warp");
             form.row("Markers", |ui| {
-                widgets::text_cell(ui, RichText::new(drawing.markers.len().to_string()).color(theme::text_dim()), 60.0);
+                widgets::note_cell(ui, drawing.markers.len().to_string(), 60.0);
                 if ui.add_enabled_ui(!drawing.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker: the frames come where they were drawn").clicked() {
                     drawing.markers.clear();
                     label = Some("Reset Warp");
@@ -232,7 +234,7 @@ fn original_at(clip: &Clip, c: f64, slice: Option<u32>) -> Option<f64> {
 /// A clip's warp markers as heard: in every slice playing their moment.
 fn paint_markers(painter: &egui::Painter, handles: Rect, wave: Rect, clip: &Clip, s: &Span, local: &TimeAxis, active: Option<u32>) {
     for (w, c) in clip.content.warp_markers().unwrap_or_default().iter().flat_map(|w| heard_in(clip, s, w.beat).into_iter().map(move |(c, _)| (w, c))) {
-        let x = local.x(c);
+        let x = local.x_written(c);
         let active = active == Some(w.id);
         let c = if active { theme::select() } else { theme::mute() };
         painter.line_segment([pos2(x, handles.top()), pos2(x, wave.bottom())], Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, c.gamma_multiply(0.8)));
@@ -328,7 +330,7 @@ impl AudioEditor {
             if b <= a {
                 continue;
             }
-            let r = Rect::from_x_y_ranges(local.x(a)..=local.x(b), wave.y_range());
+            let r = Rect::from_x_y_ranges(local.x_written(a)..=local.x_written(b), wave.y_range());
             painter.rect_filled(r, 0.0, theme::select().gamma_multiply(0.08));
             painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, theme::select().gamma_multiply(0.7)), egui::StrokeKind::Inside);
         }
@@ -339,7 +341,7 @@ impl AudioEditor {
         if a.animation {
             return animation_controls(ui, rect, project, session, a.clip, closable);
         }
-        let spb = 60.0 / project.tempo;
+        let spb = project.seconds_per_beat();
         let project_tempo = project.tempo;
         let bpb = project.beats_per_bar;
         let clip_id = a.clip;
@@ -358,17 +360,16 @@ impl AudioEditor {
             widgets::form(ui, |form| {
                 close = panel_heading(form, if video { "Video clip" } else { "Audio clip" }, closable);
                 if closable {
-                    form.text("Name", RichText::new(clip_name).color(theme::text()));
+                    form.text("Name", clip_name);
                 }
                 let name = m.path.as_ref().and_then(|p| p.file_name()).map_or("No file".into(), |n| n.to_string_lossy().into_owned());
-                form.text("File", RichText::new(name).color(theme::text()));
-                let format = match (&a.buffer, &a.error) {
-                    (Some(b), _) => RichText::new(format!("{} Hz · {}", b.rate, axis::format_time(b.duration()))).color(theme::text_dim()),
-                    (None, _) if !a.has_audio => RichText::new("No audio").color(theme::text_dim()),
-                    (None, Some(e)) => RichText::new(e).color(theme::arm()),
-                    _ => RichText::new("Decoding…").color(theme::text_dim()),
+                form.text("File", name);
+                match (&a.buffer, &a.error) {
+                    (Some(b), _) => form.text("Audio", format!("{} Hz · {}", b.rate, axis::format_time(b.duration()))),
+                    (None, _) if !a.has_audio => form.text("Audio", "No audio"),
+                    (None, Some(e)) => form.row("Audio", |ui| widgets::warning_cell(ui, e, 0.0)),
+                    _ => form.text("Audio", "Decoding…"),
                 };
-                form.text("Audio", format);
                 form.row("Gain", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2)));
                 if form.switch("Loop", &mut looped) {
                     label = Some("Clip Loop");
@@ -384,7 +385,7 @@ impl AudioEditor {
                 }
                 if m.warped() {
                     form.row("Timing", |ui| {
-                        widgets::text_cell(ui, RichText::new("Warped").color(theme::text_dim()), 60.0);
+                        widgets::note_cell(ui, "Warped", 60.0);
                         if widgets::segment(ui, false, "Reset").on_hover_text("Remove every warp marker: back to the stretch").clicked() {
                             m.markers.clear();
                             label = Some("Reset Warp");
@@ -392,15 +393,19 @@ impl AudioEditor {
                     });
                 } else if let Some(mut tempo) = m.tempo.filter(|_| m.stretched()) {
                     form.row("File tempo", |ui| {
-                        let room = ui.available_width() - 90.0;
-                        if ui.add_sized(vec2(room, theme::ROW_H), egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from").changed() {
-                            apply = Some(Apply::Tempo(tempo));
-                            label = Some("Stretch Tempo");
-                        }
-                        if widgets::column_segment(ui, false, "Unstretch", ui.available_width()).on_hover_text("Play the file as it is").clicked() {
-                            apply = Some(Apply::Stretch(None));
-                            label = Some("Unstretch");
-                        }
+                        // The button at the row's end, the tempo filling the rest.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::segment(ui, false, "Unstretch").on_hover_text("Play the file as it is").clicked() {
+                                apply = Some(Apply::Stretch(None));
+                                label = Some("Unstretch");
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                if widgets::fill(ui, egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from").changed() {
+                                    apply = Some(Apply::Tempo(tempo));
+                                    label = Some("Stretch Tempo");
+                                }
+                            });
+                        });
                     });
                 } else {
                     let found = match &a.grid {
@@ -427,14 +432,14 @@ impl AudioEditor {
                     }
                     match &a.flow {
                         Some(Flow::Rendering(p)) => {
-                            form.text("Flow", RichText::new(format!("Rendering {:.0}%", p * 100.0)).color(theme::text_dim()));
+                            form.text("Flow", format!("Rendering {:.0}%", p * 100.0));
                             form.ui().ctx().request_repaint_after(std::time::Duration::from_millis(250));
                         }
                         Some(Flow::Ready(_)) => {
-                            form.text("Flow", RichText::new("Ready").color(theme::live()));
+                            form.text("Flow", "Ready");
                         }
                         Some(Flow::Failed(e)) => {
-                            form.text("Flow", RichText::new(e.to_string()).color(theme::arm()));
+                            form.row("Flow", |ui| widgets::warning_cell(ui, e.to_string(), 0.0));
                         }
                         None => {}
                     }
@@ -462,7 +467,7 @@ impl AudioEditor {
                                 format!("{bpm:.2} BPM {} · {} beats", if g.steady { "steady" } else { "varying" }, beats.len())
                             }
                         };
-                        form.text("Found", RichText::new(detected).color(theme::text_dim()));
+                        form.text("Found", detected);
                         form.row("Tempo", |ui| {
                             for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
                                 if widgets::segment(ui, self.tempo_factor == factor, text).on_hover_text("Fix half- or double-time detection").clicked() {
@@ -474,8 +479,8 @@ impl AudioEditor {
                             if widgets::segment(ui, false, "◀").clicked() {
                                 self.downbeat_shift -= 1;
                             }
-                            widgets::text_cell(ui, RichText::new(format!("{:+}", self.downbeat_shift)).monospace(), 40.0);
-                            if widgets::column_segment(ui, false, "▶", ui.available_width()).clicked() {
+                            widgets::text_cell(ui, format!("{:+}", self.downbeat_shift), 40.0);
+                            if widgets::fill_segment(ui, false, "▶").clicked() {
                                 self.downbeat_shift += 1;
                             }
                         });
@@ -490,11 +495,7 @@ impl AudioEditor {
                     }
                     Groove::Hits => {
                         form.row("Band", |ui| {
-                            egui::ComboBox::from_id_salt("hit_band").width(ui.available_width()).selected_text(self.band.label()).show_ui(ui, |ui| {
-                                for band in Band::ALL {
-                                    crate::ui::widgets::menu_value(ui, &mut self.band, band, band.label());
-                                }
-                            });
+                            widgets::Dropdown::new("hit_band").show_value(ui, &mut self.band, Band::ALL.map(|b| (b, b.label())));
                         });
                         form.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
                         form.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
@@ -504,7 +505,7 @@ impl AudioEditor {
                             (None, true) => "Analysing…".to_string(),
                             (None, false) => "Needs audio".to_string(),
                         };
-                        form.text("Found", RichText::new(found).color(theme::text_dim()));
+                        form.text("Found", found);
                         if form.button("Quantize Hits", a.transients.is_some()).on_hover_text("Move the detected hits toward the grid by the strength").clicked()
                             && let Some(t) = &a.transients
                         {
@@ -515,7 +516,7 @@ impl AudioEditor {
                 }
                 form.switch("Preview", &mut self.preview);
                 form.row("Markers", |ui| {
-                    widgets::text_cell(ui, RichText::new(m.markers.len().to_string()).color(theme::text_dim()), 60.0);
+                    widgets::note_cell(ui, m.markers.len().to_string(), 60.0);
                     if ui.add_enabled_ui(!m.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker").clicked() {
                         m.markers.clear();
                         label = Some("Reset Warp");
@@ -526,7 +527,7 @@ impl AudioEditor {
                 let reversed = m.slices.iter().filter(|s| s.reversed).count();
                 let count = if m.slices.is_empty() { "None".to_string() } else { format!("{}{}", m.slices.len(), if reversed > 0 { " · some reversed" } else { "" }) };
                 form.row("Slices", |ui| {
-                    widgets::text_cell(ui, RichText::new(count).color(theme::text_dim()), 70.0);
+                    widgets::note_cell(ui, count, 70.0);
                     if ui.add_enabled_ui(!m.slices.is_empty(), |ui| widgets::segment(ui, false, "Unslice")).inner.on_hover_text("Take every slice away: the clip plays its original as it is").clicked() {
                         m.slices.clear();
                         label = Some("Clear Slices");
@@ -611,9 +612,9 @@ impl AudioEditor {
     ) {
         let snap = session.grid.snap(axis.px_per_beat);
         self.snap = snap;
-        let spb = 60.0 / project.tempo;
+        let spb = project.seconds_per_beat();
         let bpb = project.beats_per_bar;
-        let bars = project.bars();
+        let time = axis::SongTime::of(project);
         let playhead = session.transport.playhead;
         let bypass = keymap::active(ui, Action::SnapBypass);
         let header_h = if single { 0.0 } else if collapsed { canvas.height() - 1.0 } else { HEADER_H };
@@ -630,7 +631,7 @@ impl AudioEditor {
             .iter()
             .filter_map(|id| {
                 let c = project.clip(*id)?;
-                (c.kind() != crate::model::ClipKind::Midi).then(|| Item { id: *id, start: c.start, end: c.end(), color: c.tint(track_color), name: c.name.clone(), spans: spans(c, single) })
+                (c.kind() != crate::model::ClipKind::Midi).then(|| Item { id: *id, start: c.start, end: c.end(), color: c.tint(track_color), name: c.name.clone(), spans: spans(c, single), axis: axis.for_clip(c) })
             })
             .collect();
         let hit = |x: f32| -> Option<(usize, Span)> {
@@ -649,7 +650,7 @@ impl AudioEditor {
                 let Some(markers) = clip.content.warp_markers() else { continue };
                 for s in &it.spans {
                     for w in markers {
-                        found.extend(heard_in(clip, s, w.beat).into_iter().map(|(c, slice)| (axis.x(c + s.shift), (it.id, w.id, s.shift, slice))));
+                        found.extend(heard_in(clip, s, w.beat).into_iter().map(|(c, slice)| (it.axis.x_written(c + s.shift), (it.id, w.id, s.shift, slice))));
                     }
                 }
             }
@@ -686,10 +687,11 @@ impl AudioEditor {
             && let Some(pos) = response.hover_pos()
             && let Some((i, s)) = hit(pos.x)
         {
-            let beat = axis.beat(pos.x);
+            let grid = &items[i].axis;
+            let beat = grid.written(pos.x);
             let song = to_song(project, beat);
             let content = beat - s.shift + snap.apply(song, bypass) - song;
-            slice_x = Some(axis.x(content + s.shift));
+            slice_x = Some(grid.x_written(content + s.shift));
             ui.ctx().set_cursor_icon(CursorIcon::Cell);
             if response.clicked() {
                 // A cut inside a looped clip repeats in every pass. With the shortcut held, every
@@ -734,7 +736,7 @@ impl AudioEditor {
                     {
                         let id = items[i].id;
                         let end = c.offset + c.length;
-                        let heard = axis.beat(origin.x) - s.shift;
+                        let heard = items[i].axis.written(origin.x) - s.shift;
                         let slice = c.content.slices().at(heard).map(|x| x.id);
                         // A grab near a hit (as heard) warps from the hit.
                         let mut beat = original_at(c, heard, slice);
@@ -744,7 +746,7 @@ impl AudioEditor {
                             && let Some(snapped) = t
                                 .iter()
                                 .map(|t| m.beat_at(*t, spb))
-                                .filter(|b| heard_in(c, &s, *b).iter().any(|(h, _)| (axis.x(h + s.shift) - origin.x).abs() <= 8.0))
+                                .filter(|b| heard_in(c, &s, *b).iter().any(|(h, _)| (items[i].axis.x_written(h + s.shift) - origin.x).abs() <= 8.0))
                                 .min_by(|a, b| (a - heard).abs().total_cmp(&(b - heard).abs()))
                         {
                             beat = Some(snapped);
@@ -786,13 +788,16 @@ impl AudioEditor {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 label = Some("Fade");
             }
-            if let Some((cid, wid, shift, slice)) = self.marker
-                && let Some(c) = project.clip_mut(cid)
-                && let Some(to) = original_at(c, content(shift), slice)
-            {
-                c.content.move_warp_marker(wid, to);
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                label = Some("Warp");
+            if let Some((cid, wid, shift, slice)) = self.marker {
+                // A marker is in the clip's content, laid out on the clip's axis.
+                let at = items.iter().find(|it| it.id == cid).map_or_else(|| content(shift), |it| snap.apply(it.axis.written(pos.x), bypass) - shift);
+                if let Some(c) = project.clip_mut(cid)
+                    && let Some(to) = original_at(c, at, slice)
+                {
+                    c.content.move_warp_marker(wid, to);
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    label = Some("Warp");
+                }
             }
         }
         if response.drag_stopped() {
@@ -815,7 +820,7 @@ impl AudioEditor {
                         && let Some(clip) = project.clip(id)
                     {
                         session.slices = None;
-                        super::slices::pick_at(session, clip, axis.beat(pos.x) - s.shift, keymap::active(ui, Action::AddToSelection));
+                        super::slices::pick_at(session, clip, items[i].axis.written(pos.x) - s.shift, keymap::active(ui, Action::AddToSelection));
                     }
                 }
                 None => session.slices = None,
@@ -832,7 +837,7 @@ impl AudioEditor {
         {
             let end = c.offset + c.length;
             // At the moment of the original heard there.
-            if let Some(beat) = original_at(c, axis.beat(pos.x) - s.shift, None)
+            if let Some(beat) = original_at(c, items[i].axis.written(pos.x) - s.shift, None)
                 && c.content.add_warp_marker(beat, end, spb).is_some()
             {
                 label = Some("Add Stretch Marker");
@@ -866,7 +871,7 @@ impl AudioEditor {
         painter.rect_filled(canvas, 0.0, theme::bg());
         if !collapsed {
             painter.rect_filled(Rect::from_min_max(header.min, handles.max), 0.0, theme::panel_dark());
-            axis::draw_grid(&painter, wave, axis, &bars, snap, None);
+            axis::draw_grid(&painter, wave, axis, &time.bars, snap);
             let covered = items
                 .iter()
                 .filter_map(|it| match single {
@@ -908,15 +913,15 @@ impl AudioEditor {
                         continue;
                     }
                     let inside = painter.with_clip_rect(Rect::from_x_y_ranges(x0..=x1, canvas.y_range()).intersect(canvas));
-                    let local = axis.shifted(s.shift);
+                    let local = item.axis.shifted(s.shift);
                     if !single {
                         inside.rect_filled(Rect::from_x_y_ranges(x0..=x1, wave.y_range()), 0.0, item.color.gamma_multiply(0.12));
                         inside.line_segment([pos2(x0, header.top()), pos2(x0, wave.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
                     }
-                    let (from, to) = if single { (local.beat(canvas.left()), local.beat(canvas.right())) } else { (s.start - s.shift, s.end - s.shift) };
+                    let (from, to) = if single { (local.written(canvas.left()), local.written(canvas.right())) } else { (s.start - s.shift, s.end - s.shift) };
                     let strip = Rect::from_min_max(wave.min, pos2(wave.right(), wave.top() + (wave.height() * 0.6).min(90.0)));
-                    super::arranger::paint_frames(&inside, strip.shrink2(vec2(0.0, 2.0)), drawing, (from, to), &|c| local.x(c), ink);
-                    super::slices::paint_segments(&inside, wave, &drawing.slices, from, to, &|c| local.x(c), ink.gamma_multiply(0.9), true);
+                    super::arranger::paint_frames(&inside, strip.shrink2(vec2(0.0, 2.0)), drawing, (from, to), &|c| local.x_written(c), ink);
+                    super::slices::paint_segments(&inside, wave, &drawing.slices, from, to, &|c| local.x_written(c), ink.gamma_multiply(0.9), true);
                     Self::paint_picked(&inside, session, clip, s, &local, wave);
                     paint_markers(&inside, handles, wave, clip, s, &local, self.marker.filter(|m| m.0 == item.id).map(|m| m.1));
                 }
@@ -942,7 +947,7 @@ impl AudioEditor {
                 }
                 let span = Rect::from_x_y_ranges(x0..=x1, wave.y_range());
                 let inside = painter.with_clip_rect(Rect::from_x_y_ranges(x0..=x1, canvas.y_range()).intersect(canvas));
-                let local = axis.shifted(s.shift);
+                let local = item.axis.shifted(s.shift);
                 if !single {
                     inside.rect_filled(span, 0.0, item.color.gamma_multiply(0.12));
                     inside.line_segment([pos2(x0, header.top()), pos2(x0, wave.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
@@ -954,9 +959,9 @@ impl AudioEditor {
                     wave_rect = Rect::from_min_max(pos2(wave.left(), strip.bottom() + 1.0), wave.max);
                     let w = (strip.height() * aspect).max(8.0);
                     let anchor = if single { clip.offset } else { s.start - s.shift };
-                    let mut x = span.left() - (span.left() - local.x(anchor)).rem_euclid(w);
+                    let mut x = span.left() - (span.left() - local.x_written(anchor)).rem_euclid(w);
                     while x < span.right() {
-                        let source = m.heard_at(local.beat(x + w * 0.5), spb).unwrap_or(-1.0);
+                        let source = m.heard_at(local.written(x + w * 0.5), spb).unwrap_or(-1.0);
                         if source >= 0.0 {
                             let index = ((source / interval).floor() as usize).min(frames.len() - 1);
                             inside.image(frames[index], Rect::from_min_size(pos2(x, strip.top()), vec2(w - 1.0, strip.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -973,7 +978,7 @@ impl AudioEditor {
                     let at = |x: f32| {
                         let beat = axis.beat(x);
                         let gain = if beat >= clip.start && beat <= clip.end() { clip.fade_gain(beat) } else { 1.0 };
-                        m.sounding_at(local.beat(x), spb).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
+                        m.sounding_at(local.written(x), spb).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
                     };
                     super::preview::paint_mix(&inside, wave_rect, b, &at, ink);
                 } else if single && buffer.is_none() {
@@ -983,10 +988,10 @@ impl AudioEditor {
                     } else {
                         error.unwrap_or_else(|| if path.is_some() { "Decoding…".into() } else { "No media".into() })
                     };
-                    painter.text(wave_rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
+                    super::widgets::placeholder(&painter, wave_rect, &text);
                 }
-                let (from, to) = if single { (local.beat(canvas.left()), local.beat(canvas.right())) } else { (s.start - s.shift, s.end - s.shift) };
-                super::slices::paint_segments(&inside, wave, &m.slices, from, to, &|c| local.x(c), ink.gamma_multiply(0.9), true);
+                let (from, to) = if single { (local.written(canvas.left()), local.written(canvas.right())) } else { (s.start - s.shift, s.end - s.shift) };
+                super::slices::paint_segments(&inside, wave, &m.slices, from, to, &|c| local.x_written(c), ink.gamma_multiply(0.9), true);
                 Self::paint_picked(&inside, session, clip, s, &local, wave);
                 if !marks.is_empty() {
                     let tick = match self.groove {
@@ -1005,7 +1010,7 @@ impl AudioEditor {
                         })
                         .collect();
                     for &(now, target, strong) in &heard_marks {
-                        let (x, tx) = (local.x(now), local.x(target));
+                        let (x, tx) = (local.x_written(now), local.x_written(target));
                         if x.max(tx) < wave.left() || x.min(tx) > wave.right() {
                             continue;
                         }

@@ -1,0 +1,10 @@
+name = "Master Ceiling"
+device = "Limiter"
+
+# Just under full scale with five milliseconds of lookahead: nothing clips.
+[params]
+Gain = 0.0
+Ceiling = -0.3
+Release = 100.0
+Lookahead = "5 ms"
+Link = 100.0

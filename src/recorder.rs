@@ -8,7 +8,7 @@ const MIN_LENGTH: f64 = 1.0 / 64.0;
 #[derive(Clone, Copy, Debug)]
 enum Shape {
     Key { mode: usize },
-    Quantize { grid: f64, amount: f64, length: f64 },
+    Quantize { grid: f64, amount: f64, length: f64, forgiveness: f64 },
 }
 
 fn shapes(project: &Project, track: Uid) -> Vec<Shape> {
@@ -25,6 +25,7 @@ fn shapes(project: &Project, track: Uid) -> Vec<Shape> {
                     grid: crate::model::note_value(value(0), value(3)),
                     amount: (value(1) as f64 / 100.0).clamp(0.0, 1.0),
                     length: (value(2) as f64 / 100.0).clamp(0.0, 1.0),
+                    forgiveness: (value(4) as f64 / 100.0).clamp(0.0, 0.5),
                 }),
                 _ => None,
             }
@@ -37,9 +38,9 @@ fn shape(shapes: &[Shape], meters: &[Section], mut pitch: u8, mut start: f64, mu
     for s in shapes {
         match *s {
             Shape::Key { mode } => pitch = crate::audio::dsp::snap_to_scale(pitch, meter.scale.map_or(0, |s| s.mask()), mode)?,
-            // In written time, where the grid is straight.
-            Shape::Quantize { grid, amount, length: snap } => {
-                start += ((start / grid).round() * grid - start) * amount;
+            // In written time, where the grid is straight, on the line the device played it on.
+            Shape::Quantize { grid, amount, length: snap, forgiveness } => {
+                start += (crate::audio::dsp::live_line(start, grid, forgiveness) - start) * amount;
                 if snap > 0.0 {
                     length = crate::audio::dsp::snap_length(length, grid, snap);
                 }
@@ -379,8 +380,12 @@ mod tests {
         let mut rec = Recorder::start(&mut project, track, Options { playhead: 4.0, looping: true, comping: false, lap_base: 0 }).unwrap();
         rec.feed(
             &[
-                played(track, 61, 0.8, 4.3, 0),
+                // Within the forgiveness after the 16th at 4.25, so played at once and meant for it.
+                played(track, 61, 0.8, 4.27, 0),
                 played(track, 61, 0.0, 4.6, 0),
+                // Later than that: it waited for the next.
+                played(track, 64, 0.8, 5.3, 0),
+                played(track, 64, 0.0, 5.6, 0),
                 played(track, 69, 0.8, 7.95, 0),
                 played(track, 69, 0.0, 8.0, 0),
             ],
@@ -389,7 +394,7 @@ mod tests {
         let clip = rec.clip;
         rec.finish(&mut project, 7.99, None).unwrap();
         let notes: Vec<(u8, f64)> = midi(&project, clip).notes.iter().map(|n| (n.pitch, n.start)).collect();
-        assert_eq!(notes, vec![(69, 0.0), (60, 0.25)]);
+        assert_eq!(notes, vec![(69, 0.0), (60, 0.25), (64, 1.5)]);
     }
 
     #[test]

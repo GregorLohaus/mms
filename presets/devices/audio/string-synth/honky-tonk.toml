@@ -1,0 +1,28 @@
+name = "Honky-Tonk"
+device = "String Synth"
+
+# An upright gone out of tune: its three strings well apart, beating hard.
+[params]
+Exciter = "Strike"
+Position = 12.0
+Hardness = 65.0
+Decay = 6.0
+Damping = 50.0
+Release = 150.0
+Body = "Piano"
+"Body Amount" = 55.0
+"Mic Position" = 15.0
+"Mic Width" = 40.0
+"Mic Mix" = 20.0
+Tune = 0.0
+Velocity = 80.0
+Volume = -2.0
+Stiffness = 55.0
+Strings = 3.0
+Detune = 100.0
+Sympathy = 25.0
+Noise = 0.0
+
+[mpe]
+pressure = { Hardness = 0.3 }
+timbre = { Detune = 0.3 }

@@ -1,0 +1,28 @@
+name = "Hammered Piano"
+device = "String Synth"
+
+# A felt hammer striking an eighth of the way along a long string over a soundboard, damped as
+# the key comes up.
+[params]
+Exciter = "Strike"
+Position = 12.0
+Hardness = 50.0
+Decay = 6.00
+Damping = 40.0
+Release = 150.0
+Body = "Piano"
+"Body Amount" = 30.0
+"Mic Position" = 25.0
+"Mic Width" = 60.0
+"Mic Mix" = 30.0
+Tune = 0.0
+Velocity = 75.0
+Volume = 0.0
+Sympathy = 30.0
+Stiffness = 55.0
+Detune = 25.0
+Strings = 3.0
+
+[mpe]
+pressure = { Damping = -0.25 }
+timbre = { Hardness = 0.3 }

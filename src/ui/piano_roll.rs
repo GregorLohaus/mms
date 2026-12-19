@@ -183,8 +183,8 @@ impl PianoRoll {
     pub(super) fn note_rect(&self, grid: Rect, note: &Note) -> Rect {
         let y = self.pitch_y(grid, note.pitch);
         Rect::from_min_max(
-            pos2(self.axis.x(note.start), y + 1.0),
-            pos2(self.axis.x(note.end()).max(self.axis.x(note.start) + 3.0), y + self.note_h),
+            pos2(self.axis.x_written(note.start), y + 1.0),
+            pos2(self.axis.x_written(note.end()).max(self.axis.x_written(note.start) + 3.0), y + self.note_h),
         )
     }
 
@@ -216,7 +216,7 @@ impl PianoRoll {
                 if x < r.left() || x > r.right() {
                     return None;
                 }
-                let beat = snap.apply(self.axis.beat(x), bypass);
+                let beat = snap.apply(self.axis.written(x), bypass);
                 (beat > n.start + 1e-9 && beat < n.end() - 1e-9).then_some((i, beat))
             })
             .collect()
@@ -245,7 +245,7 @@ impl PianoRoll {
             && let Some(pos) = pointer.filter(|_| response.hovered() || response.dragged())
         {
             if slicing_clip {
-                self.slice_hint = Some(snap.apply(self.axis.beat(pos.x), bypass));
+                self.slice_hint = Some(snap.apply(self.axis.written(pos.x), bypass));
             } else {
                 let from = if let Drag::Cut { origin } = self.drag { origin } else { pos };
                 self.cut_marks = self
@@ -253,7 +253,7 @@ impl PianoRoll {
                     .into_iter()
                     .map(|(i, beat)| {
                         let r = self.note_rect(grid, &notes[i]);
-                        (self.axis.x(beat), r.top(), r.bottom())
+                        (self.axis.x_written(beat), r.top(), r.bottom())
                     })
                     .collect();
             }
@@ -263,7 +263,7 @@ impl PianoRoll {
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             {
-                let beat = self.axis.beat(origin.x);
+                let beat = self.axis.written(origin.x);
                 match tool {
                     Tool::Pen if self.hit(grid, notes, origin).is_none() => {
                         let pitch = self.y_pitch(grid, origin.y).clamp(0, 127) as u8;
@@ -295,7 +295,7 @@ impl PianoRoll {
             if response.clicked()
                 && let Some(pos) = pointer
             {
-                let beat = self.axis.beat(pos.x);
+                let beat = self.axis.written(pos.x);
                 let hit = self.hit(grid, notes, pos);
                 match (tool, hit) {
                     (Tool::Pen, None) => {
@@ -346,7 +346,7 @@ impl PianoRoll {
                                 }
                             }
                             Drag::Move {
-                                anchor_beat: self.axis.beat(origin.x),
+                                anchor_beat: self.axis.written(origin.x),
                                 anchor_pitch: self.y_pitch(grid, origin.y),
                                 primary: index,
                                 items: self.selected.iter().map(|i| (*i, notes[*i].start, notes[*i].pitch)).collect(),
@@ -373,7 +373,7 @@ impl PianoRoll {
                 Drag::Move { anchor_beat, anchor_pitch, primary, items } => {
                     let primary_start = items.iter().find(|i| i.0 == *primary).map_or(0.0, |i| i.1);
                     let min_start = items.iter().map(|i| i.1).fold(f64::MAX, f64::min);
-                    let target = snap.apply(primary_start + self.axis.beat(pos.x) - anchor_beat, bypass);
+                    let target = snap.apply(primary_start + self.axis.written(pos.x) - anchor_beat, bypass);
                     let delta = (target - primary_start).max(-min_start);
                     // By rows, so folded the notes only land on the pitches shown.
                     let row = |pitch: u8| self.row_of(pitch as f32).round() as i32;
@@ -390,7 +390,7 @@ impl PianoRoll {
                 Drag::Resize { primary, items, start } => {
                     let min = snap.min_length();
                     let primary_len = items.iter().find(|i| i.0 == *primary).map_or(1.0, |i| i.1);
-                    let new_len = (snap.apply(self.axis.beat(pos.x), bypass) - start).max(min);
+                    let new_len = (snap.apply(self.axis.written(pos.x), bypass) - start).max(min);
                     let delta = new_len - primary_len;
                     for (i, len) in items {
                         notes[*i].length = (len + delta).max(min);
@@ -460,7 +460,7 @@ impl PianoRoll {
                 }
                 None => {
                     let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
-                    let start = snap.floor(self.axis.beat(pos.x), bypass).max(0.0);
+                    let start = snap.floor(self.axis.written(pos.x), bypass).max(0.0);
                     let mut note = Note::new(pitch, start, self.last_length, 0.8);
                     note.id = fresh_note_id(notes);
                     notes.push(note);
@@ -563,7 +563,7 @@ impl PianoRoll {
     pub(super) fn paint_marquee(&self, painter: &egui::Painter, pointer: Option<Pos2>) {
         if let Some(beat) = self.slice_hint {
             let clip = painter.clip_rect();
-            super::time_tools::paint_slice(painter, self.axis.x(beat), clip.top(), clip.bottom());
+            super::time_tools::paint_slice(painter, self.axis.x_written(beat), clip.top(), clip.bottom());
         }
         for (x, top, bottom) in &self.cut_marks {
             super::time_tools::paint_slice(painter, *x, top - 2.0, bottom + 2.0);
@@ -601,7 +601,7 @@ impl PianoRoll {
             }
             let segments: Vec<(f64, f64)> = midi.comp.iter().filter(|c| c.take == take.id).map(|c| (c.start, c.end)).collect();
             for &(a, b) in &segments {
-                let seg = Rect::from_min_max(pos2(axis.x(a).max(lane.left()), lane.top() + 1.0), pos2(axis.x(b).min(lane.right()), lane.bottom() - 1.0));
+                let seg = Rect::from_min_max(pos2(axis.x_written(a).max(lane.left()), lane.top() + 1.0), pos2(axis.x_written(b).min(lane.right()), lane.bottom() - 1.0));
                 if seg.width() > 0.0 {
                     painter.rect_filled(seg, 0.0, color.gamma_multiply(0.28));
                     painter.rect_stroke(seg, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.8)), StrokeKind::Inside);
@@ -610,8 +610,8 @@ impl PianoRoll {
             let (lo, hi) = take.notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
             let span = (hi.saturating_sub(lo) as f32).max(1.0);
             for n in &take.notes {
-                let x0 = axis.x(n.start);
-                let x1 = axis.x(n.end()).max(x0 + 2.0);
+                let x0 = axis.x_written(n.start);
+                let x1 = axis.x_written(n.end()).max(x0 + 2.0);
                 if x1 < lane.left() || x0 > lane.right() {
                     continue;
                 }
@@ -620,7 +620,7 @@ impl PianoRoll {
                 for &(a, b) in &segments {
                     let (from, to) = (n.start.max(a), n.end().min(b));
                     if to > from {
-                        let (fx, tx) = (axis.x(from).max(lane.left()), axis.x(to).max(axis.x(from) + 2.0).min(lane.right()));
+                        let (fx, tx) = (axis.x_written(from).max(lane.left()), axis.x_written(to).max(axis.x_written(from) + 2.0).min(lane.right()));
                         painter.line_segment([pos2(fx, y), pos2(tx, y)], Stroke::new(2.0_f32, color));
                     }
                 }
@@ -649,16 +649,16 @@ impl PianoRoll {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some(take) = take_under(origin.y)
         {
-            self.swipe = Some((take, snap.apply(axis.beat(origin.x), bypass)));
+            self.swipe = Some((take, snap.apply(axis.written(origin.x), bypass)));
         }
         if let Some((take, from)) = self.swipe
             && let Some(pos) = response.interact_pointer_pos().or(response.hover_pos())
         {
-            let to = snap.apply(axis.beat(pos.x), bypass);
+            let to = snap.apply(axis.written(pos.x), bypass);
             let (a, b) = (from.min(to).max(range.0), from.max(to).min(range.1));
             if let Some(i) = midi.takes.iter().position(|t| t.id == take) {
                 let r = row(i);
-                let preview = Rect::from_min_max(pos2(axis.x(a), r.top()), pos2(axis.x(b), r.bottom()));
+                let preview = Rect::from_min_max(pos2(axis.x_written(a), r.top()), pos2(axis.x_written(b), r.bottom()));
                 painter.rect_filled(preview, 0.0, theme::select().gamma_multiply(0.15));
                 painter.rect_stroke(preview, 0.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
             }
@@ -673,7 +673,7 @@ impl PianoRoll {
             && let Some(pos) = response.interact_pointer_pos()
             && let Some(take) = take_under(pos.y)
         {
-            let beat = axis.beat(pos.x);
+            let beat = axis.written(pos.x);
             let (a, b) = match midi.comp.iter().find(|c| beat >= c.start && beat < c.end) {
                 Some(c) => (c.start, c.end),
                 None => {
@@ -763,7 +763,7 @@ impl PianoRoll {
                 if restrict && !self.selected.contains(&i) {
                     continue;
                 }
-                if (self.axis.x(n.start) - pos.x).abs() <= 4.0 {
+                if (self.axis.x_written(n.start) - pos.x).abs() <= 4.0 {
                     n.velocity = value;
                 }
             }
@@ -772,7 +772,7 @@ impl PianoRoll {
         painter.rect_filled(rect, 0.0, theme::panel_dark());
         painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
         for (i, n) in notes.iter().enumerate() {
-            let x = self.axis.x(n.start);
+            let x = self.axis.x_written(n.start);
             if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
                 continue;
             }
@@ -800,7 +800,7 @@ impl PianoRoll {
             let value = if value.abs() < 0.04 { 0.0 } else { value };
             let restrict = !self.selected.is_empty();
             for (i, n) in notes.iter_mut().enumerate() {
-                if (!restrict || self.selected.contains(&i)) && (self.axis.x(n.start) - pos.x).abs() <= 4.0 && n.pan != value {
+                if (!restrict || self.selected.contains(&i)) && (self.axis.x_written(n.start) - pos.x).abs() <= 4.0 && n.pan != value {
                     n.pan = value;
                     changed = true;
                 }
@@ -811,7 +811,7 @@ impl PianoRoll {
         painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
         painter.hline(rect.x_range(), mid, Stroke::new(1.0_f32, theme::separator()));
         for (i, n) in notes.iter().enumerate() {
-            let x = self.axis.x(n.start);
+            let x = self.axis.x_written(n.start);
             if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
                 continue;
             }
@@ -822,7 +822,7 @@ impl PianoRoll {
         }
         super::note_layers::paint_lane_results(&painter, rect, &self.axis, results, &|n| mid - n.pan * reach);
         if let Some(pos) = response.hover_pos()
-            && let Some(n) = notes.iter().find(|n| (self.axis.x(n.start) - pos.x).abs() <= 4.0)
+            && let Some(n) = notes.iter().find(|n| (self.axis.x_written(n.start) - pos.x).abs() <= 4.0)
         {
             let text = match n.pan {
                 p if p.abs() < 1e-4 => "Centre".to_string(),
@@ -907,7 +907,7 @@ impl PianoRoll {
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| grid.contains(*p));
         if !editable {
             self.curve_note = None;
-        } else if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) && !egui::Popup::is_any_open(ui.ctx()) {
+        } else if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) && !super::widgets::popup_open(ui.ctx()) {
             // A point's menu keeps its note's curve while the pointer goes over to it, and a drag
             // keeps it until the lane has seen the button let go, wherever that is.
             let nearest = pointer
@@ -964,7 +964,7 @@ impl PianoRoll {
         if note.curve(kind).is_empty() && ui.input(|i| i.pointer.primary_pressed()) {
             note.curve_mut(kind).push(crate::model::AutomationPoint::new(0.0, rest));
         }
-        let axis = TimeAxis { left: rect.left(), scroll: 0.0, px_per_beat: rect.width() };
+        let axis = TimeAxis::at(rect.left(), 0.0, rect.width());
         // The song's grid, in fractions of the note.
         let snap = match snap {
             crate::session::Snap::Grid(g) => crate::session::Snap::Grid(g / note.length.max(1e-9)),

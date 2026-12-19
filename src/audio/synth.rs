@@ -1,3 +1,9 @@
+//! The Polysynth: up to four oscillators a voice (classic waves, wavetables, samples, grains or
+//! drawn partials), each with its unison, saturation and warp, with noise and a sub under them,
+//! through two filters joined in series or side by side; three envelopes, three LFOs a note and
+//! a modulation matrix; one note at a time or many, chords and an arpeggiator; a chorus, a delay
+//! and a reverb after the voices.
+
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
 
@@ -7,12 +13,13 @@ use rustfft::num_complex::Complex;
 use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, SLICE, midi_hz, param};
 use super::oversample::{self, Decimator, hermite};
 use crate::audio_data::AudioBuffer;
-use crate::model::poly;
+use crate::model::poly::{self, Target};
+use crate::model::{Cycle, ParamScale};
 
 const SIZE: usize = 2048;
 const FRAMES: usize = 16;
 const MIPS: usize = 10;
-const UNISON: usize = 5;
+const UNISON: usize = 8;
 const VOICES: usize = 16;
 /// Voices taken for new notes fade out in slots of their own.
 const SPARE: usize = 4;
@@ -22,7 +29,14 @@ const STEAL_FADE: f64 = 0.005;
 const GRAINS: usize = 24;
 /// The most parameters notes' expressions move, and the most parameters there are to move.
 const ROUTES: usize = 64;
-const PARAMS: usize = 128;
+const PARAMS: usize = 320;
+const PARTIALS: usize = poly::PARTIALS;
+/// The most held keys a mono synth, and the arpeggiator, remember.
+const HELD: usize = 64;
+/// The lowest a comb filter tunes to, in Hz: how long its line is.
+const COMB_LOWEST: f64 = 40.0;
+/// How far the modulation targets' pitches move at full: two octaves.
+const PITCH_RANGE: f64 = 24.0;
 
 pub struct Table {
     frames: usize,
@@ -375,45 +389,96 @@ fn level_for(freq: f64, sample_rate: f64) -> Level {
     Level { mip, fuller: if mip == 0 { 0.0 } else { (mip as f64 - x).clamp(0.0, 1.0) } }
 }
 
+
+/// An envelope: up over the attack from wherever it was, held, down to the sustain over the
+/// decay, and let go over the release; its stages shaped by a curve (fast starts below zero, slow
+/// above), and its attack and decay repeating while the note is held if it loops.
 #[derive(Clone, Copy, Default)]
 struct Envelope {
     level: f64,
     stage: u8,
+    /// Samples into the stage, and the level it started from.
+    t: f64,
+    from: f64,
+}
+
+/// An envelope's settings, its times in samples.
+#[derive(Clone, Copy)]
+struct EnvShape {
+    attack: f64,
+    hold: f64,
+    decay: f64,
+    sustain: f64,
+    release: f64,
+    curve: f64,
+    looping: bool,
+}
+
+/// A rise from 0 to 1 over `x` (0 to 1), bent by `curve`: toward a fast start below zero, a slow
+/// one above.
+fn rise(x: f64, curve: f64) -> f64 {
+    x.clamp(0.0, 1.0).powf(2f64.powf(2.0 * curve))
+}
+
+/// A fall from 1 to 0 over `x`, an exponential (60 dB down, as a decay was) at no curve, steeper
+/// above zero and nearer a straight line below.
+fn fall(x: f64, curve: f64) -> f64 {
+    let a = 6.9 * 2f64.powf(1.5 * curve);
+    let floor = (-a).exp();
+    (((-a * x.clamp(0.0, 1.0)).exp() - floor) / (1.0 - floor)).max(0.0)
 }
 
 impl Envelope {
     fn start(&mut self) {
         self.stage = 1;
+        self.t = 0.0;
+        self.from = self.level;
     }
 
     fn release(&mut self) {
-        if self.stage != 0 {
-            self.stage = 4;
+        if self.stage != 0 && self.stage != 5 {
+            self.stage = 5;
+            self.t = 0.0;
+            self.from = self.level;
         }
     }
 
-    fn next(&mut self, attack: f64, decay: f64, sustain: f64, release: f64) -> f64 {
+    fn next(&mut self, s: &EnvShape) -> f64 {
         match self.stage {
             1 => {
-                self.level += attack;
-                if self.level >= 1.0 {
-                    self.level = 1.0;
-                    self.stage = 2;
+                let x = (self.t / s.attack.max(1.0)).min(1.0);
+                self.level = self.from + (1.0 - self.from) * rise(x, s.curve);
+                self.t += 1.0;
+                if x >= 1.0 {
+                    (self.stage, self.t, self.level) = (2, 0.0, 1.0);
                 }
             }
             2 => {
-                self.level = sustain + (self.level - sustain) * decay;
-                if (self.level - sustain).abs() < 1e-4 {
-                    self.level = sustain;
-                    self.stage = 3;
+                self.level = 1.0;
+                self.t += 1.0;
+                if self.t >= s.hold {
+                    (self.stage, self.t) = (3, 0.0);
                 }
             }
-            3 => self.level = sustain,
-            4 => {
-                self.level *= release;
-                if self.level < 1e-4 {
-                    self.level = 0.0;
-                    self.stage = 0;
+            3 => {
+                let x = (self.t / s.decay.max(1.0)).min(1.0);
+                self.level = s.sustain + (1.0 - s.sustain) * fall(x, s.curve);
+                self.t += 1.0;
+                if x >= 1.0 {
+                    if s.looping {
+                        (self.stage, self.t, self.from) = (1, 0.0, self.level);
+                    } else {
+                        self.stage = 4;
+                    }
+                }
+            }
+            4 => self.level = s.sustain,
+            5 => {
+                let x = (self.t / s.release.max(1.0)).min(1.0);
+                self.level = self.from * fall(x, s.curve);
+                self.t += 1.0;
+                if x >= 1.0 || self.level < 1e-4 {
+                    (self.level, self.stage) = (0.0, 0);
                 }
             }
             _ => self.level = 0.0,
@@ -422,13 +487,14 @@ impl Envelope {
     }
 }
 
+/// A state-variable filter stage (Zavalishin's), low, band or high.
 #[derive(Clone, Copy, Default)]
-struct Filter {
+struct Svf {
     ic1: f64,
     ic2: f64,
 }
 
-impl Filter {
+impl Svf {
     fn run(&mut self, x: f64, g: f64, k: f64, mode: usize) -> f64 {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
@@ -446,7 +512,110 @@ impl Filter {
     }
 }
 
+/// The vowels a Formant filter moves through, each as three formants.
+const VOWELS: [[f64; 3]; 5] = [[800.0, 1150.0, 2900.0], [400.0, 1600.0, 2700.0], [300.0, 2300.0, 3000.0], [450.0, 800.0, 2830.0], [325.0, 700.0, 2530.0]];
+
+/// One filter's state for one side: two stages for the 24 dB kinds, a ladder's four poles, a
+/// comb's line, and a formant's three bands.
+#[derive(Clone, Default)]
+struct FilterState {
+    svf: [Svf; 2],
+    ladder: [f64; 4],
+    formants: [Svf; 3],
+    comb: Vec<f64>,
+    comb_at: usize,
+}
+
+impl FilterState {
+    fn clear(&mut self) {
+        self.svf = [Svf::default(); 2];
+        self.ladder = [0.0; 4];
+        self.formants = [Svf::default(); 3];
+        self.comb.fill(0.0);
+        self.comb_at = 0;
+    }
+
+    /// `x` through the filter of `kind` at `hz` with `resonance` (0 to 1), at the rate `fast`.
+    fn run(&mut self, x: f64, kind: usize, hz: f64, resonance: f64, fast: f64) -> f64 {
+        let hz = hz.clamp(20.0, fast * 0.45);
+        match kind {
+            poly::LADDER => {
+                // A four-pole ladder (Moog's, as Zavalishin has it): the input saturated, the
+                // output fed back round all four poles, singing on its own at full resonance.
+                let g = (PI * hz / fast).tan();
+                let big_g = g / (1.0 + g);
+                let k = resonance * 4.1;
+                let s = &mut self.ladder;
+                let fed = ((big_g * big_g * big_g * s[0] + big_g * big_g * s[1] + big_g * s[2] + s[3]) / (1.0 + g)).tanh();
+                let mut u = (x.tanh() - k * fed) / (1.0 + k * big_g.powi(4));
+                for state in s.iter_mut() {
+                    let v = big_g * (u - *state);
+                    let y = v + *state;
+                    *state = y + v;
+                    u = y;
+                }
+                // The passband drops as the feedback rises: made up for in part.
+                u * (1.0 + 0.5 * k)
+            }
+            poly::COMB => {
+                // A comb tuned to the cutoff, feeding back as much as the resonance.
+                let len = self.comb.len();
+                if len < 4 {
+                    return x;
+                }
+                let delay = (fast / hz).clamp(2.0, (len - 2) as f64);
+                let back = self.comb_at as f64 + len as f64 - delay;
+                let i = back as usize;
+                let frac = back - i as f64;
+                let (a, b) = (self.comb[i % len], self.comb[(i + 1) % len]);
+                let fed = a + (b - a) * frac;
+                let feedback = resonance * 0.98;
+                let y = x + feedback * fed;
+                self.comb[self.comb_at] = y;
+                self.comb_at = (self.comb_at + 1) % len;
+                y * (1.0 - feedback * 0.4)
+            }
+            poly::FORMANT_FILTER => {
+                // The cutoff moves through the vowels, A to U; the resonance narrows them.
+                let t = ((hz / 20.0).ln() / 1000f64.ln()).clamp(0.0, 1.0) * (VOWELS.len() - 1) as f64;
+                let (i, frac) = ((t as usize).min(VOWELS.len() - 2), t - t.floor());
+                let k = 1.0 / (2.0 + resonance * 18.0);
+                let gains = [1.0, 0.7, 0.35];
+                let mut y = 0.0;
+                for (f, (band, gain)) in self.formants.iter_mut().zip(gains).enumerate() {
+                    let freq = VOWELS[i][f] + (VOWELS[i + 1][f] - VOWELS[i][f]) * frac;
+                    let g = (PI * freq.min(fast * 0.45) / fast).tan();
+                    y += band.run(x, g, k, 1) * gain;
+                }
+                // Narrower vowels ring louder: held level.
+                y * 0.8 / (1.0 + 2.0 * resonance)
+            }
+            kind => {
+                let g = (PI * hz / fast).tan();
+                let (mode, steep) = (kind % 3, kind >= 3);
+                if steep {
+                    // Two stages, Butterworth when the resonance is down, its peak on the second.
+                    let (k1, k2) = (1.8478, 0.7654 - 0.7154 * resonance);
+                    let first = self.svf[0].run(x, g, k1, mode);
+                    self.svf[1].run(first, g, k2, mode)
+                } else {
+                    self.svf[0].run(x, g, 2.0 - 1.95 * resonance, mode)
+                }
+            }
+        }
+    }
+}
+
+/// A note's LFO: where in its cycle, how long it has run (for its delay), and the value a Random
+/// one holds for this cycle.
 #[derive(Clone, Copy, Default)]
+struct Lfo {
+    phase: f64,
+    t: f64,
+    held: f64,
+}
+
+#[derive(Clone, Default)]
 struct Voice {
     active: bool,
     releasing: bool,
@@ -455,12 +624,25 @@ struct Voice {
     velocity: f64,
     end: f64,
     age: u64,
+    /// The key that started it (a chord's notes share one), and whether the arpeggiator did.
+    root: u8,
+    arp: bool,
     phases: [[f64; UNISON]; poly::OSC_COUNT],
     positions: [[f64; UNISON]; poly::OSC_COUNT],
+    /// An Additive oscillator's partials turning: each oscillator's, each unison voice's.
+    partials: Vec<[f64; 2]>,
+    sub_phase: f64,
     amp: Envelope,
     env: Envelope,
-    /// The filter's two stages (the second for 24 dB a octave), each side.
-    filters: [[Filter; 2]; 2],
+    menv: Envelope,
+    /// The noise's own decay (1 at the start, falling), its attack's samples, a pink noise's
+    /// state and its colouring's.
+    noise_fall: f64,
+    noise_t: f64,
+    pink: [f64; 3],
+    color: f64,
+    /// Each filter's state, each side.
+    filters: [[FilterState; 2]; 2],
     /// Brings it down from the rate it runs at.
     decimator: Decimator,
     /// Taken for a new note: it fades out over a few milliseconds, `fade` of its level left.
@@ -476,13 +658,25 @@ struct Voice {
     gain: f64,
     gained: bool,
     /// Each oscillator's latest sample and whether its cycle just began again, for the
-    /// oscillators that FM or sync to it.
+    /// oscillators that FM, sync or ring to it.
     outputs: [f64; poly::OSC_COUNT],
     wrapped: [bool; poly::OSC_COUNT],
     /// When it began again, how much of the sample lay past the moment it did: a synced oscillator
     /// starts its cycle that far in, so it begins between samples where its master did.
     after: [f64; poly::OSC_COUNT],
     grains: [Granulator; poly::OSC_COUNT],
+    lfos: [Lfo; poly::LFO_COUNT],
+    /// Its own random number, -1 to 1, for the modulation; how far its pitch drifts, in cents at
+    /// full Drift, and where its slow wander is.
+    random: f64,
+    drift: f64,
+    wander: f64,
+}
+
+impl Voice {
+    fn new() -> Self {
+        Self { partials: vec![[1.0, 0.0]; poly::OSC_COUNT * UNISON * PARTIALS], ..Default::default() }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -630,6 +824,7 @@ impl Granulator {
     }
 }
 
+
 /// Folds a sample back on itself when driven past full scale: a triangle fold.
 fn fold(x: f64) -> f64 {
     1.0 - ((x + 1.0).rem_euclid(4.0) - 2.0).abs()
@@ -661,46 +856,1095 @@ fn expression_value(e: Expression) -> f64 {
     if e.kind == ExpressionKind::Timbre { v - 0.5 } else { v }
 }
 
+
+/// An oscillator's settings, each parameter (by its index in the synth's) from `value`.
 #[derive(Clone, Copy)]
 struct Osc {
     on: bool,
     mode: usize,
     wave: usize,
     table: usize,
+    table_b: usize,
+    morph: f64,
+    formant: f64,
     position: f64,
     transpose: f64,
     level: f64,
     pan: f64,
     unison: usize,
     detune: f64,
+    width: f64,
+    blend: f64,
+    drive: f64,
+    to: usize,
     root: f64,
     looping: bool,
     warp: usize,
     warp_amount: f64,
     source: usize,
     grain: GrainSettings,
+    harmonics: usize,
+    tilt: f64,
+    odd_even: f64,
+    stretch: f64,
+}
+
+fn read_osc(value: &dyn Fn(usize, f64) -> f64, i: usize) -> Osc {
+    let p = |field: usize, fallback: f64| value(poly::osc(i, field), fallback);
+    Osc {
+        on: p(poly::ON, if i == 0 { 1.0 } else { 0.0 }) >= 0.5,
+        mode: p(poly::MODE, 0.0).round() as usize,
+        wave: p(poly::WAVE, 2.0).round() as usize,
+        table: p(poly::TABLE, 0.0).round() as usize,
+        table_b: p(poly::TABLE_B, 0.0).round() as usize,
+        morph: (p(poly::MORPH, 0.0) / 100.0).clamp(0.0, 1.0),
+        formant: (p(poly::FORMANT, 0.0) / 100.0).clamp(0.0, 1.0),
+        position: p(poly::POSITION, 0.0) / 100.0,
+        transpose: p(poly::OCTAVE, 0.0).round() * 12.0 + p(poly::SEMI, 0.0).round() + p(poly::FINE, 0.0) / 100.0,
+        level: p(poly::LEVEL, 80.0) / 100.0,
+        pan: p(poly::PAN, 0.0) / 100.0,
+        unison: (p(poly::UNISON, 1.0).round() as usize).clamp(1, UNISON),
+        detune: p(poly::DETUNE, 15.0) / 100.0,
+        width: (p(poly::WIDTH, 70.0) / 100.0).clamp(0.0, 1.0),
+        blend: (p(poly::BLEND, 100.0) / 100.0).clamp(0.0, 1.0),
+        drive: (p(poly::OSC_DRIVE, 0.0) / 100.0).clamp(0.0, 1.0),
+        to: (p(poly::TO, 0.0).round() as usize).min(poly::TO_DIRECT),
+        root: p(poly::ROOT, 60.0).round(),
+        looping: p(poly::LOOP_SAMPLE, 0.0) >= 0.5,
+        warp: p(poly::WARP, 0.0).round() as usize,
+        warp_amount: p(poly::WARP_AMOUNT, 0.0) / 100.0,
+        source: (p(poly::WARP_SOURCE, ((i + 1) % poly::OSC_COUNT) as f64).round() as usize).min(poly::OSC_COUNT - 1),
+        grain: GrainSettings {
+            size: p(poly::GRAIN_SIZE, 80.0),
+            density: p(poly::GRAIN_DENSITY, 30.0),
+            spray: p(poly::GRAIN_SPRAY, 10.0) / 100.0,
+            scan: p(poly::GRAIN_SCAN, 0.0) / 100.0,
+            jitter: p(poly::GRAIN_JITTER, 0.0),
+        },
+        harmonics: (p(poly::HARMONICS, 16.0).round() as usize).clamp(1, PARTIALS),
+        tilt: p(poly::TILT, 0.0),
+        odd_even: (p(poly::ODD_EVEN, 0.0) / 100.0).clamp(-1.0, 1.0),
+        stretch: (p(poly::STRETCH, 0.0) / 100.0).clamp(0.0, 1.0),
+    }
+}
+
+/// The amplitude of partial `k` (from 1) of an Additive oscillator: the drawn table's, tilted,
+/// odd against even.
+fn partial_level(osc: &Osc, drawn: &[f32; PARTIALS], k: usize) -> f64 {
+    let mut a = drawn[k - 1] as f64 * 10f64.powf(osc.tilt * (k as f64).log2() / 20.0);
+    if k > 1 {
+        a *= if k.is_multiple_of(2) { (1.0 + osc.odd_even).min(1.0) } else { (1.0 - osc.odd_even).min(1.0) };
+    }
+    a
+}
+
+/// How far partial `k` of an Additive oscillator is from `k` times the note, as a stiff string's
+/// is: by `stretch`, up to a piano's bass strings and beyond.
+fn stretched(k: usize, stretch: f64) -> f64 {
+    k as f64 * (1.0 + 0.02 * stretch * (k * k) as f64).sqrt()
+}
+
+/// A wave's picture of a cycle reads a formant shift as the voices do: the cycle read `times`
+/// faster, windowed so it still repeats with the note.
+fn formant_read(phase: f64, formant: f64) -> (f64, f64) {
+    let times = 2f64.powf(2.0 * formant);
+    let window = 1.0 - formant + formant * (0.5 - 0.5 * (TAU * phase).cos());
+    ((phase * times).fract(), window)
+}
+
+/// The arpeggiator: the keys held (each with the key that was pressed for it, a chord's notes
+/// sharing one), which step it is on, its own clock while the song doesn't play, and the notes it
+/// has sounding until when.
+struct Arp {
+    held: [(NoteOn, u8); HELD],
+    count: usize,
+    step: u64,
+    clock: f64,
+    sounding: [u8; HELD],
+    sounding_count: usize,
+    until: f64,
+    /// The beat of the last step played.
+    last_step: f64,
+}
+
+impl Arp {
+    fn new() -> Self {
+        Self { held: [(NoteOn::held(0, 0.0), 0); HELD], count: 0, step: 0, clock: 0.0, sounding: [0; HELD], sounding_count: 0, until: f64::INFINITY, last_step: f64::NEG_INFINITY }
+    }
+
+    fn hold(&mut self, note: NoteOn, root: u8) {
+        if self.held[..self.count].iter().any(|(h, r)| h.pitch == note.pitch && *r == root) {
+            return;
+        }
+        if self.count == HELD {
+            self.held.copy_within(1.., 0);
+            self.count -= 1;
+        }
+        self.held[self.count] = (note, root);
+        self.count += 1;
+    }
+
+    /// Lets go of every held note the key `root` started (the ones a key holds, not a clip's
+    /// timed ones).
+    fn unhold(&mut self, root: u8) {
+        let mut i = 0;
+        while i < self.count {
+            if self.held[i].1 == root && self.held[i].0.end.is_infinite() {
+                self.held.copy_within(i + 1..self.count, i);
+                self.count -= 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Forgets the timed notes that have ended by `beat`.
+    fn prune(&mut self, beat: f64) {
+        let mut i = 0;
+        while i < self.count {
+            if self.held[i].0.end <= beat {
+                self.held.copy_within(i + 1..self.count, i);
+                self.count -= 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
 }
 
 pub struct Polysynth {
+    rate: f64,
     /// The voices that play, and room for as many as can be fading out after being taken.
-    voices: [Voice; VOICES + SPARE],
+    voices: Vec<Voice>,
     counter: u64,
     last: Option<f64>,
     tables: &'static Tables,
     /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
     channels: [[f64; 4]; 16],
     chorus: Chorus,
+    delay: super::dsp::Delay,
+    reverb: super::reverb::Reverb,
     glides: Glides,
     /// Which oscillators played grains in the last block.
     granular: [bool; poly::OSC_COUNT],
     /// The parameters each note's expressions move (room kept for `ROUTES`, so taking them
     /// allocates nothing).
     routes: Vec<Route>,
+    /// Every parameter's range, for the modulation slots to move them by a share of it.
+    scales: Vec<ParamScale>,
+    /// Playing one note at a time: the keys held, oldest first, so a let-go note goes back to the
+    /// last one still held.
+    held: [u8; HELD],
+    held_count: usize,
+    arp: Arp,
+    /// The Additive oscillators' drawn table, and the tuning from a scale file.
+    drawn: [f32; PARTIALS],
+    tuning: Option<Arc<Vec<f64>>>,
+    /// Where the voices sound, before the chorus and the effects.
+    mix: [[f64; SLICE]; 2],
+}
+
+/// An LFO's wave at `phase` (0 to 1), from -1 to 1; a Random one holds `held`.
+fn lfo_wave(shape: usize, phase: f64, held: f64) -> f64 {
+    match shape {
+        0 => (TAU * phase).sin(),
+        1 => triangle(phase),
+        2 => if phase < 0.5 { 1.0 } else { -1.0 },
+        3 => 1.0 - 2.0 * phase,
+        _ => held,
+    }
+}
+
+/// An oscillator's own saturation: none at 0, a soft clip at full.
+fn saturate(s: f64, drive: f64) -> f64 {
+    if drive <= 0.0 { s } else { s + drive * ((s * 3.0).tanh() * 1.05 - s) }
 }
 
 impl Polysynth {
-    pub fn new() -> Self {
-        Self { voices: [Voice::default(); VOICES + SPARE], counter: 0, last: None, tables: tables(), channels: [[0.0; 4]; 16], chorus: Chorus::new(), glides: Glides::new(), granular: [false; poly::OSC_COUNT], routes: Vec::with_capacity(ROUTES) }
+    pub fn new(sample_rate: f64) -> Self {
+        let scales = crate::model::Device::create("Polysynth", crate::model::Uid(0)).map_or_else(Vec::new, |d| d.params.iter().map(|p| p.scale()).collect());
+        let mut drawn = [0f32; PARTIALS];
+        for (k, d) in drawn.iter_mut().enumerate() {
+            *d = 1.0 / (k + 1) as f32;
+        }
+        Self {
+            rate: sample_rate,
+            voices: (0..VOICES + SPARE).map(|_| Voice::new()).collect(),
+            counter: 0,
+            last: None,
+            tables: tables(),
+            channels: [[0.0; 4]; 16],
+            chorus: Chorus::new(),
+            delay: super::dsp::Delay::new(sample_rate),
+            reverb: super::reverb::Reverb::new(sample_rate),
+            glides: Glides::new(),
+            granular: [false; poly::OSC_COUNT],
+            routes: Vec::with_capacity(ROUTES),
+            scales,
+            held: [0; HELD],
+            held_count: 0,
+            arp: Arp::new(),
+            drawn,
+            tuning: None,
+            mix: [[0.0; SLICE]; 2],
+        }
+    }
+
+    /// Remembers `key` as the latest held (once), making room by forgetting the oldest.
+    fn hold(&mut self, key: u8) {
+        self.unhold(key);
+        if self.held_count == HELD {
+            self.held.copy_within(1.., 0);
+            self.held_count -= 1;
+        }
+        self.held[self.held_count] = key;
+        self.held_count += 1;
+    }
+
+    fn unhold(&mut self, key: u8) {
+        if let Some(i) = self.held[..self.held_count].iter().position(|k| *k == key) {
+            self.held.copy_within(i + 1..self.held_count, i);
+            self.held_count -= 1;
+        }
+    }
+
+    /// The last key still held, if any.
+    fn last_held(&self) -> Option<u8> {
+        (self.held_count > 0).then(|| self.held[self.held_count - 1])
+    }
+
+    /// Lets go of the voices the key `root` started (a key's, not a clip's timed ones), or in Mono
+    /// and Legato sends the one playing back to the last key still held.
+    fn release_key(&mut self, root: u8, params: &[f32], arp: bool) {
+        let mode = param(params, poly::VOICES, 0.0).round() as usize;
+        if matches!(mode, poly::MONO | poly::LEGATO) && !arp {
+            self.unhold(root);
+            let back = self.last_held();
+            for v in self.voices.iter_mut().filter(|v| v.active && !v.stolen && v.root == root && v.end.is_infinite() && !v.arp) {
+                match back {
+                    Some(key) => (v.target, v.root) = (key as f64, key),
+                    None => v.releasing = true,
+                }
+            }
+            return;
+        }
+        for v in self.voices.iter_mut().filter(|v| v.active && v.root == root && v.arp == arp && (arp || v.end.is_infinite())) {
+            v.releasing = true;
+        }
+    }
+
+    /// Starts a voice on `pitch` for the key `root`: in Mono and Legato the one playing, started
+    /// again or slid into; otherwise a free one, the oldest taken when none is.
+    fn start_key(&mut self, pitch: u8, root: u8, note: NoteOn, params: &[f32], arp: bool) {
+        self.counter += 1;
+        let mode = param(params, poly::VOICES, 0.0).round() as usize;
+        let pitch_f = pitch as f64;
+        if matches!(mode, poly::MONO | poly::LEGATO) {
+            if note.end.is_infinite() && !arp {
+                self.hold(root);
+            }
+            if let Some(v) = self.voices.iter_mut().filter(|v| v.active && !v.stolen).max_by_key(|v| v.age) {
+                let slides = mode == poly::LEGATO && !v.releasing;
+                (v.target, v.root, v.arp, v.velocity, v.end, v.age, v.releasing, v.channel) = (pitch_f, root, arp, note.velocity as f64, note.end, self.counter, false, note.channel);
+                if note.channel > 0 {
+                    v.expression = self.channels[note.channel as usize & 15];
+                }
+                if !slides {
+                    if param(params, poly::GLIDE, 0.0) <= 0.5 {
+                        v.pitch = pitch_f;
+                    }
+                    v.amp.start();
+                    v.env.start();
+                    v.menv.start();
+                    (v.noise_fall, v.noise_t) = (1.0, 0.0);
+                    v.lfos = [Lfo::default(); poly::LFO_COUNT];
+                }
+                self.last = Some(pitch_f);
+                return;
+            }
+        }
+        // With every voice playing, the oldest (one already let go first) fades out to make room.
+        if self.voices.iter().filter(|v| v.active && !v.stolen).count() >= VOICES
+            && let Some(v) = self.voices.iter_mut().filter(|v| v.active && !v.stolen).min_by_key(|v| (!v.releasing, v.age))
+        {
+            v.stolen = true;
+            v.fade = 1.0;
+        }
+        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
+            // Every slot busy fading: the one furthest faded.
+            self.voices.iter().enumerate().filter(|(_, v)| v.stolen).min_by(|a, b| a.1.fade.total_cmp(&b.1.fade)).map_or(0, |(i, _)| i)
+        });
+        // Legato slides only from a key still held: a note on its own starts at its pitch.
+        let glide = param(params, poly::GLIDE, 0.0) > 0.5 && mode != poly::LEGATO;
+        let from = if glide { self.last.unwrap_or(pitch_f) } else { pitch_f };
+        let expression = if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 4] };
+        let drift = param(params, poly::DRIFT, 0.0);
+        let v = &mut self.voices[slot];
+        let partials = std::mem::take(&mut v.partials);
+        let filters = std::mem::take(&mut v.filters);
+        *v = Voice { partials, filters, ..Voice::default() };
+        for side in v.filters.iter_mut().flatten() {
+            side.clear();
+        }
+        (v.active, v.pitch, v.target, v.root, v.arp, v.velocity, v.end, v.age, v.channel, v.expression) = (true, from, pitch_f, root, arp, note.velocity as f64, note.end, self.counter, note.channel, expression);
+        v.noise = super::dsp::note_seed(&note) ^ ((root as u32) << 24);
+        let mut seed = v.noise;
+        v.random = random(&mut seed) * 2.0 - 1.0;
+        v.drift = (random(&mut seed) * 2.0 - 1.0) * drift;
+        v.wander = random(&mut seed);
+        for o in 0..poly::OSC_COUNT {
+            let reset = param(params, poly::osc(o, poly::PHASE), 0.0) >= 0.5;
+            for u in 0..UNISON {
+                v.phases[o][u] = if reset || u == 0 { 0.0 } else { random(&mut seed) };
+                for k in 0..PARTIALS {
+                    let angle = if reset { 0.0 } else { TAU * random(&mut seed) };
+                    v.partials[(o * UNISON + u) * PARTIALS + k] = [angle.cos(), angle.sin()];
+                }
+            }
+        }
+        (v.noise_fall, v.noise_t) = (1.0, 0.0);
+        v.amp.start();
+        v.env.start();
+        v.menv.start();
+        self.last = Some(pitch_f);
+    }
+
+    /// The keys `note` plays: itself and its chord's notes over it.
+    fn chord_keys(note: u8, params: &[f32]) -> impl Iterator<Item = u8> {
+        let chord = (param(params, poly::CHORD, 0.0).round() as usize).min(poly::CHORDS.len() - 1);
+        std::iter::once(note).chain(poly::CHORD_NOTES[chord].iter().map(move |i| (note as i32 + i).clamp(0, 127) as u8))
+    }
+
+    /// The arpeggiator's step `step` among its `count` held notes over `octaves`: which held note,
+    /// how many octaves up.
+    fn arp_pick(&self, mode: usize, step: u64, octaves: usize, seed: &mut u32) -> (usize, i32) {
+        let count = self.arp.count;
+        let span = count * octaves;
+        let index = match mode {
+            1 => span - 1 - (step as usize % span),
+            2 => {
+                let cycle = (2 * span).saturating_sub(2).max(1);
+                let i = step as usize % cycle;
+                if i < span { i } else { cycle - i }
+            }
+            3 => (random(seed) * span as f64) as usize % span,
+            _ => step as usize % span,
+        };
+        // Up, down and up-and-down go by pitch; As Played by the order the keys came.
+        let order: Vec<usize> = {
+            let mut order: Vec<usize> = (0..count).collect();
+            if mode != 4 {
+                order.sort_by_key(|i| self.arp.held[*i].0.pitch);
+            }
+            order
+        };
+        (order[index % count], (index / count) as i32)
+    }
+}
+
+impl Instrument for Polysynth {
+    fn grains(&self, osc: usize) -> Option<GrainView> {
+        if !self.granular.get(osc).copied().unwrap_or(false) {
+            return None;
+        }
+        let playing = || self.voices.iter().filter(move |v| v.active && v.grains[osc].started);
+        let newest = playing().max_by_key(|v| v.age)?;
+        let mut view = GrainView { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan: newest.grains[osc].scan as f32 };
+        for grain in playing().flat_map(|v| v.grains[osc].shown()).take(SHOWN_GRAINS) {
+            view.grains[view.count] = grain;
+            view.count += 1;
+        }
+        Some(view)
+    }
+
+    fn note_on(&mut self, note: NoteOn, params: &[f32]) {
+        let arp = param(params, poly::ARP, 0.0) >= 0.5;
+        if note.is_off() {
+            if arp {
+                self.arp.unhold(note.pitch);
+            }
+            self.release_key(note.pitch, params, false);
+            return;
+        }
+        let keys: Vec<u8> = Self::chord_keys(note.pitch, params).collect();
+        for key in keys {
+            if arp {
+                self.arp.hold(NoteOn { pitch: key, ..note }, note.pitch);
+            } else {
+                self.start_key(key, note.pitch, note, params, false);
+            }
+        }
+    }
+
+    fn express(&mut self, routes: &[Route]) {
+        self.routes.clear();
+        self.routes.extend(routes.iter().filter(|r| r.param < PARAMS).take(ROUTES));
+    }
+
+    fn follow_cycle(&mut self, cycle: &Cycle) {
+        // Each partial's level from the drawn table, read at the middle of its column.
+        let columns = cycle.length.max(1.0) / PARTIALS as f64;
+        for (k, d) in self.drawn.iter_mut().enumerate() {
+            *d = crate::model::automation_value(&cycle.points, (k as f64 + 0.5) * columns).unwrap_or(0.0).clamp(0.0, 1.0);
+        }
+    }
+
+    fn follow_tuning(&mut self, cents: Option<&Arc<Vec<f64>>>) {
+        if self.tuning.as_ref().map(Arc::as_ptr) != cents.map(Arc::as_ptr) {
+            self.tuning = cents.cloned();
+        }
+    }
+
+    fn expression(&mut self, e: Expression) {
+        let (slot, value) = (expression_slot(e.kind), expression_value(e));
+        self.channels[e.channel as usize & 15][slot] = value;
+        if e.channel > 0 {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
+                v.expression[slot] = value;
+            }
+        }
+    }
+
+    fn release_all(&mut self) {
+        self.held_count = 0;
+        self.arp.count = 0;
+        for v in &mut self.voices {
+            v.releasing = true;
+        }
+    }
+
+    fn release_timed(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
+            v.releasing = true;
+        }
+    }
+
+    fn kill_all(&mut self) {
+        self.held_count = 0;
+        self.arp.count = 0;
+        for v in &mut self.voices {
+            v.active = false;
+        }
+    }
+
+    fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
+        let sr = ctx.sample_rate as f64;
+        self.rate = sr;
+        // The knobs that move a voice's sound glide from where they were, a stretch of 16 samples at
+        // a time (the volume a sample at a time), rather than stepping every block.
+        let knobs = self.glides.begin(params, ctx.len);
+        self.mix = [[0.0; SLICE]; 2];
+        // The arpeggiator steps on the beat, the song's or its own while the song doesn't play:
+        // the block is rendered up to each step, so a step falls on its sample.
+        let arp_on = param(params, poly::ARP, 0.0) >= 0.5;
+        let song = ctx.playing && ctx.beats_per_sample > 0.0;
+        let bps = if song { ctx.beats_per_sample } else { crate::model::seconds_to_beats(1.0 / sr, ctx.tempo) };
+        let beat0 = if song { ctx.beat } else { self.arp.clock };
+        if !arp_on && self.arp.count > 0 {
+            self.arp.count = 0;
+        }
+        if !arp_on || self.arp.sounding_count > 0 && self.arp.count == 0 {
+            // Switched off, or nothing held any more: what it was playing lets go.
+            if self.arp.sounding_count > 0 && (!arp_on || self.arp.count == 0) {
+                for v in self.voices.iter_mut().filter(|v| v.active && v.arp) {
+                    v.releasing = true;
+                }
+                self.arp.sounding_count = 0;
+                self.arp.until = f64::INFINITY;
+            }
+        }
+        let mut from = 0;
+        while from < ctx.len {
+            let mut to = ctx.len;
+            if arp_on {
+                let step_len = crate::model::note_value(param(params, poly::ARP_RATE, 4.0) as f32, 0.0).max(1e-3);
+                let gate = (param(params, poly::ARP_GATE, 50.0) / 100.0).clamp(0.05, 1.0);
+                let beat = beat0 + from as f64 * bps;
+                self.arp.prune(beat);
+                // The sounding notes' gate is up: they let go.
+                if beat + 1e-9 >= self.arp.until {
+                    for v in self.voices.iter_mut().filter(|v| v.active && v.arp) {
+                        v.releasing = true;
+                    }
+                    self.arp.sounding_count = 0;
+                    self.arp.until = f64::INFINITY;
+                }
+                // The steps are on the grid, so they swing as the Arpeggiator's do.
+                let groove = ctx.swing;
+                // A step falls here (within two samples of one not played yet): the next note.
+                let nearest = groove.snap(beat, step_len);
+                if self.arp.count > 0 && (beat - nearest).abs() <= 2.0 * bps && nearest > self.arp.last_step + 0.5 * step_len {
+                    let mode = (param(params, poly::ARP_MODE, 0.0).round() as usize).min(poly::ARP_MODES.len() - 1);
+                    let octaves = (param(params, poly::ARP_OCTAVES, 1.0).round() as usize).clamp(1, 4);
+                    let mut seed = (self.arp.step as u32).wrapping_mul(2654435761) | 1;
+                    let picks: Vec<(NoteOn, i32)> = if mode == 5 {
+                        self.arp.held[..self.arp.count].iter().map(|(n, _)| (*n, 0)).collect()
+                    } else {
+                        let (i, octave) = self.arp_pick(mode, self.arp.step, octaves, &mut seed);
+                        vec![(self.arp.held[i].0, octave)]
+                    };
+                    for (note, octave) in picks {
+                        let pitch = (note.pitch as i32 + 12 * octave).clamp(0, 127) as u8;
+                        self.start_key(pitch, pitch, NoteOn { pitch, end: f64::INFINITY, ..note }, params, true);
+                        if self.arp.sounding_count < HELD {
+                            self.arp.sounding[self.arp.sounding_count] = pitch;
+                            self.arp.sounding_count += 1;
+                        }
+                    }
+                    self.arp.until = super::dsp::steps_on(nearest, step_len * gate, &groove);
+                    self.arp.last_step = nearest;
+                    self.arp.step += 1;
+                }
+                // Up to the next event: the next step (one not played) or the gate's end, a sample
+                // on at least.
+                let mut next_step = super::dsp::step_after(beat, step_len, &groove);
+                if next_step <= self.arp.last_step + 0.5 * step_len {
+                    next_step = super::dsp::steps_on(next_step, step_len, &groove);
+                }
+                let next = if self.arp.count > 0 { next_step.min(self.arp.until) } else { self.arp.until };
+                if next.is_finite() {
+                    let at = ((next - beat) / bps).ceil().max(1.0) as usize;
+                    to = (from + at).min(ctx.len);
+                }
+            }
+            self.render_voices(ctx, params, samples, &knobs, from, to, beat0, bps);
+            from = to;
+        }
+        if !song {
+            self.arp.clock += ctx.len as f64 * bps;
+        }
+        let mut voices = std::mem::replace(&mut self.mix, [[0.0; SLICE]; 2]);
+        let amount = |i: usize| knobs.at(poly::CHORUS, i, 0.0) / 100.0;
+        if amount(0) > 0.0 || amount(ctx.len - 1) > 0.0 {
+            self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr, ctx.frame);
+        }
+        let mut block = Block::default();
+        for (i, (l, r)) in voices[0].iter().zip(&voices[1]).enumerate().take(ctx.len) {
+            block.l[i] = *l as f32;
+            block.r[i] = *r as f32;
+        }
+        // The delay and the reverb, as the Delay and Reverb devices run them, at the settings here.
+        let delay_mix = param(params, poly::DELAY_MIX, 0.0) as f32;
+        if delay_mix > 0.0 {
+            use crate::model::delay as d;
+            let mut settings = [0f32; 8];
+            settings[d::TIME] = 375.0;
+            settings[d::FEEDBACK] = param(params, poly::DELAY_FEEDBACK, 40.0) as f32;
+            settings[d::MIX] = delay_mix;
+            settings[d::SYNC] = 1.0;
+            settings[d::DIVISION] = param(params, poly::DELAY_DIVISION, 3.0) as f32;
+            settings[d::MODE] = param(params, poly::DELAY_MODE, 0.0) as f32;
+            settings[d::WIDTH] = 100.0;
+            super::dsp::Effect::process(&mut self.delay, ctx, &settings, &mut block);
+        }
+        let reverb_mix = param(params, poly::REVERB_MIX, 0.0) as f32;
+        if reverb_mix > 0.0 {
+            use crate::model::reverb as r;
+            let mut settings = [0f32; 12];
+            settings[r::SIZE] = param(params, poly::REVERB_SIZE, 50.0) as f32;
+            settings[r::DECAY] = param(params, poly::REVERB_DECAY, 2.5) as f32;
+            settings[r::DAMPING] = param(params, poly::REVERB_DAMPING, 40.0) as f32;
+            settings[r::MIX] = reverb_mix;
+            settings[r::LOW_CUT] = 80.0;
+            settings[r::HIGH_CUT] = 12000.0;
+            settings[r::WIDTH] = 100.0;
+            settings[r::MODULATION] = 30.0;
+            settings[r::EARLY] = 30.0;
+            settings[r::LENGTH] = 100.0;
+            super::dsp::Effect::process(&mut self.reverb, ctx, &settings, &mut block);
+        }
+        for i in 0..ctx.len {
+            out.l[i] += block.l[i];
+            out.r[i] += block.r[i];
+        }
+    }
+}
+
+impl Polysynth {
+    /// The voices into `self.mix` from sample `from` to `to` of the block.
+    #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+    fn render_voices(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], knobs: &super::dsp::Glide, from: usize, to: usize, beat0: f64, bps: f64) {
+        let sr = self.rate;
+        let volume = |i: usize| knobs.at(poly::VOLUME, i, 0.0);
+        let filters = [(param(params, poly::FILTER, 0.0).round() as usize).min(poly::FILTERS.len() - 1), (param(params, poly::FILTER2, 2.0).round() as usize).min(poly::FILTERS.len() - 1)];
+        let series = param(params, poly::ROUTING, 0.0).round() as usize == poly::SERIES;
+        let drive_at = |i: usize| (knobs.at(poly::DRIVE, i, 0.0) / 100.0).clamp(0.0, 1.0);
+        let routes = super::dsp::Routes::new(&self.routes);
+        let driven = drive_at(from) > 0.0 || drive_at(to - 1) > 0.0 || routes.moves(poly::DRIVE);
+        let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&|i, fallback| param(params, i, fallback), o));
+        let noise_on = param(params, poly::NOISE_LEVEL, 0.0) > 0.0;
+        let sub_on = param(params, poly::SUB_LEVEL, 0.0) > 0.0;
+        let active: usize = (oscs.iter().filter(|o| o.on).count() + noise_on as usize + sub_on as usize).max(1);
+        // Oscillators that sound, and those that FM, sync or ring one that does, heard or not.
+        let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2 | poly::RING) && osc.source == o));
+        self.granular = std::array::from_fn(|o| runs[o] && oscs[o].mode == poly::GRANULAR);
+        // Every voice runs at twice the output's rate, four times with a warp, drive or saturation,
+        // as far as the settings let it, so what they add above its Nyquist frequency is filtered
+        // away coming down.
+        let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && (osc.mode < poly::SAMPLE && osc.warp != 0 || osc.drive > 0.0)) || filters.contains(&poly::LADDER);
+        let os = if warped || driven { ctx.oversample } else { ctx.oversample.min(2) };
+        let fast = sr * os as f64;
+        let comb_len = (fast / COMB_LOWEST) as usize + 4;
+        let shape_of = |p: &dyn Fn(usize, f64) -> f64, a: usize, h: usize, d: usize, s: usize, r: usize, c: usize, l: usize, defaults: (f64, f64, f64)| EnvShape {
+            attack: ms(p(a, defaults.0), fast),
+            hold: p(h, 0.0) / 1000.0 * fast,
+            decay: ms(p(d, defaults.1), fast),
+            sustain: p(s, defaults.2) / 100.0,
+            release: ms(p(r, 300.0), fast),
+            curve: (p(c, 0.0) / 100.0).clamp(-1.0, 1.0),
+            looping: p(l, 0.0) >= 0.5,
+        };
+        let shapes_of = |p: &dyn Fn(usize, f64) -> f64| {
+            (
+                shape_of(p, poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE, poly::LOOP, (5.0, 400.0, 100.0)),
+                shape_of(p, poly::F_ATTACK, poly::F_HOLD, poly::F_DECAY, poly::F_SUSTAIN, poly::F_RELEASE, poly::F_CURVE, poly::F_LOOP, (5.0, 300.0, 0.0)),
+                shape_of(p, poly::M_ATTACK, poly::M_HOLD, poly::M_DECAY, poly::M_SUSTAIN, poly::M_RELEASE, poly::M_CURVE, poly::M_LOOP, (5.0, 300.0, 0.0)),
+            )
+        };
+        let unmoved = |i: usize, fallback: f64| param(params, i, fallback);
+        let still = shapes_of(&unmoved);
+        // The knobs that glide across the block; the rest are where the block has them.
+        let glides = |i: usize| (poly::OSC_BASE..PARAMS).contains(&i) && matches!((i - poly::OSC_BASE) % poly::OSC_PARAMS, poly::LEVEL | poly::POSITION | poly::WARP_AMOUNT | poly::PAN | poly::MORPH | poly::FORMANT)
+            || matches!(i, poly::VOLUME | poly::CUTOFF | poly::RESONANCE | poly::CUTOFF2 | poly::RESONANCE2 | poly::DRIVE | poly::FILTER_ENV | poly::KEY_TRACK | poly::NOISE_LEVEL | poly::SUB_LEVEL)
+            || (poly::MACRO_BASE..poly::MACRO_BASE + poly::MACRO_COUNT).contains(&i);
+        let fade_step = 1.0 / (STEAL_FADE * fast);
+        let tables = self.tables;
+        let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
+            let osc = &oscs[o];
+            (runs[o] && osc.mode == 1 && (osc.table == poly::SAMPLE_TABLE || osc.table_b == poly::SAMPLE_TABLE)).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
+        });
+        let halvings: [Option<Arc<SampleMips>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
+            let osc = &oscs[o];
+            (runs[o] && (osc.mode == poly::SAMPLE || osc.mode == poly::GRANULAR)).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_mips)).flatten()
+        });
+        let tuning = (param(params, poly::TUNING, 0.0).round() as usize).min(poly::TUNINGS.len() - 1);
+        let root = param(params, poly::TUNING_ROOT, 0.0).round();
+        let scale = self.tuning.clone();
+        let drawn = self.drawn;
+        let tempo = ctx.tempo.max(1.0);
+        let global = self.channels[0];
+        let macros: [f64; poly::MACRO_COUNT] = std::array::from_fn(|m| knobs.at(poly::MACRO_BASE + m, to - 1, 0.0) / 100.0);
+        let mut mod_slots = [(0usize, 0usize, 0f64); poly::MOD_COUNT];
+        for (m, slot) in mod_slots.iter_mut().enumerate() {
+            *slot = ((param(params, poly::slot(m, poly::MOD_SOURCE), 0.0).round() as usize).min(poly::MOD_SOURCES.len() - 1), param(params, poly::slot(m, poly::MOD_TARGET), 0.0).round() as usize, param(params, poly::slot(m, poly::MOD_AMOUNT), 0.0) / 100.0);
+        }
+        let scales = &self.scales;
+        let mix = &mut self.mix;
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.decimator.set(os);
+            for side in v.filters.iter_mut().flatten() {
+                if side.comb.len() != comb_len && (filters[0] == poly::COMB || filters[1] == poly::COMB) {
+                    // Room for the comb, taken on the audio thread once a voice at each rate.
+                    side.comb.clear();
+                    side.comb.resize(comb_len, 0.0);
+                    side.comb_at = 0;
+                }
+            }
+            let mut i = from;
+            while i < to {
+                let n = (to - i).min(16);
+                // Where the knobs are by the end of this stretch.
+                let at = i + n - 1;
+                let bend = v.expression[0] + global[0];
+                // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
+                let pressure = (v.expression[1] + global[1]).clamp(0.0, 1.0);
+                let timbre = (v.expression[2] + global[2]).clamp(-0.5, 0.5);
+                // How far this note's expressions move each parameter.
+                let shift = routes.note(pressure, timbre * 2.0, bend);
+                let moved = shift.moved();
+                // The note's LFOs, a stretch on: each coming in over its delay, a Random one drawing
+                // a new value each cycle, synced to a note value or at its rate, following the keys.
+                let mut lfo_values = [0f64; poly::LFO_COUNT];
+                let (mut lfo_pitch, mut lfo_cut, mut lfo_position, mut tremolo) = (0.0, 0.0, 0.0, 1.0);
+                for l in 0..poly::LFO_COUNT {
+                    let p = |f: usize, fallback: f64| param(params, poly::lfo(l, f), fallback);
+                    if p(poly::LFO_ON, 0.0) < 0.5 {
+                        continue;
+                    }
+                    let sync = p(poly::LFO_SYNC, 0.0).round() as usize;
+                    let rate = if sync > 0 { 1.0 / crate::model::beats_to_seconds(crate::model::note_value((sync - 1) as f32, 0.0).max(1e-3), tempo) } else { p(poly::LFO_RATE, 5.0) * 2f64.powf(p(poly::LFO_TRACK, 0.0) / 100.0 * (v.pitch - 60.0) / 12.0) };
+                    let lfo = &mut v.lfos[l];
+                    let was = lfo.phase;
+                    lfo.phase = (lfo.phase + rate * n as f64 / sr).fract();
+                    if lfo.phase < was {
+                        lfo.held = random(&mut v.noise) * 2.0 - 1.0;
+                    }
+                    lfo.t += n as f64 / sr;
+                    let delay = p(poly::LFO_DELAY, 0.0) / 1000.0;
+                    let came_in = if delay > 0.0 { (lfo.t / delay).min(1.0) } else { 1.0 };
+                    let value = lfo_wave(p(poly::LFO_SHAPE, 0.0).round() as usize, lfo.phase, lfo.held) * came_in;
+                    lfo_values[l] = value;
+                    lfo_pitch += value * p(poly::LFO_PITCH, 0.0) / 100.0;
+                    lfo_cut += value * p(poly::LFO_CUTOFF, 0.0) / 100.0 * 3.0;
+                    lfo_position += value * p(poly::LFO_POSITION, 0.0) / 100.0 * 0.5;
+                    tremolo *= 1.0 - p(poly::LFO_LEVEL, 0.0) / 100.0 * (0.5 - 0.5 * value);
+                }
+                // The modulation slots: each source moving its target by its amount, a share of
+                // the target's range (two octaves for a pitch).
+                let mut slot_shift = [0f32; PARAMS];
+                let (mut pitch_shift, mut osc_pitch) = (0.0, [0f64; poly::OSC_COUNT]);
+                let mut any_shift = false;
+                for (source, target, amount) in mod_slots.iter().copied() {
+                    if source == 0 || amount == 0.0 {
+                        continue;
+                    }
+                    let value = match source {
+                        1..=3 => lfo_values[source - 1],
+                        4 => v.env.level,
+                        5 => v.amp.level,
+                        6 => v.menv.level,
+                        7 => v.velocity,
+                        8 => ((v.pitch - 60.0) / 36.0).clamp(-1.0, 1.0),
+                        9 => pressure,
+                        10 => timbre * 2.0,
+                        11 => v.random,
+                        s => macros[(s - 12).min(poly::MACRO_COUNT - 1)],
+                    };
+                    match poly::mod_target(target) {
+                        Target::Pitch => pitch_shift += amount * value * PITCH_RANGE,
+                        Target::OscPitch(o) => osc_pitch[o] += amount * value * PITCH_RANGE,
+                        Target::Param(p) if p < PARAMS => {
+                            slot_shift[p] += (amount * value) as f32;
+                            any_shift = true;
+                        }
+                        _ => {}
+                    }
+                }
+                // A parameter for this note: where the knob is, moved by the note's expressions and
+                // the modulation slots.
+                let value = |i: usize, fallback: f64| {
+                    let base = shift.value(i, if glides(i) { knobs.at(i, at, fallback) } else { param(params, i, fallback) });
+                    match scales.get(i) {
+                        Some(scale) if any_shift && slot_shift[i] != 0.0 => scale.denormalize((scale.normalize(base as f32) + slot_shift[i]).clamp(0.0, 1.0)) as f64,
+                        _ => base,
+                    }
+                };
+                let sensitivity = value(poly::VELOCITY, 70.0) / 100.0;
+                let to_gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt() * tremolo;
+                let from_gain = if v.gained { v.gain } else { 0.3 * 10f64.powf(volume(i) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt() };
+                (v.gain, v.gained) = (to_gain, true);
+                let resonances = [(value(poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0), (value(poly::RESONANCE2, 0.0) / 100.0).clamp(0.0, 1.0)];
+                let drive = (value(poly::DRIVE, 0.0) / 100.0).clamp(0.0, 1.0);
+                let (drive_gain, drive_makeup) = (1.0 + 15.0 * drive * drive, 1.0 / (1.0 + 15.0 * drive * drive).sqrt());
+                let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&value, o));
+                let shapes = if moved || any_shift { shapes_of(&value) } else { still };
+                let glide = (-6.9 / ms(value(poly::GLIDE, 0.0), sr)).exp();
+                // A note lets go within 16 samples of its end.
+                if beat0 + i as f64 * bps >= v.end {
+                    v.releasing = true;
+                }
+                if v.releasing {
+                    v.amp.release();
+                    v.env.release();
+                    v.menv.release();
+                }
+                v.pitch = v.target + (v.pitch - v.target) * glide.powi(n as i32);
+                let env_level = v.env.level;
+                // The filter envelope moves the pitch too, as far as Env Pitch has it; the note
+                // drifts from true by its own random amount, wandering slowly round it.
+                v.wander = (v.wander + 0.3 * n as f64 / sr).fract();
+                let drift = (v.drift + value(poly::DRIFT, 0.0) * 0.5 * (TAU * v.wander).sin()) / 100.0;
+                let env_pitch = value(poly::ENV_PITCH, 0.0) * env_level;
+                // The key in its tuning, bent and moved: what every oscillator plays from.
+                let key = poly::tuned(v.pitch, tuning, root, scale.as_deref().map(|s| s.as_slice())) + bend + env_pitch + lfo_pitch + pitch_shift + drift;
+                // Pan places the whole voice, oscillators and their unison spread together.
+                let (pan_l, pan_r) = pan_gains(v.expression[3] + global[3]);
+                // Played harder, the envelope opens the filters further, as far as Filter Velocity has it.
+                let filter_vel = value(poly::FILTER_VEL, 0.0) / 100.0;
+                let by_velocity = 1.0 - filter_vel + filter_vel * v.velocity;
+                let (env1, track1) = (value(poly::FILTER_ENV, 0.0) / 100.0 * by_velocity, value(poly::KEY_TRACK, 50.0) / 100.0);
+                let (env2, track2) = (value(poly::FILTER_ENV2, 0.0) / 100.0 * by_velocity, value(poly::KEY_TRACK2, 0.0) / 100.0);
+                let hz = [
+                    value(poly::CUTOFF, 2400.0) * 2f64.powf(env1 * env_level * 6.0 + track1 * (v.pitch - 60.0) / 12.0 + lfo_cut),
+                    value(poly::CUTOFF2, 20.0) * 2f64.powf(env2 * env_level * 6.0 + track2 * (v.pitch - 60.0) / 12.0),
+                ];
+                // The noise: its own decay to its sustain, coloured; and the sub under the note.
+                let noise_level = value(poly::NOISE_LEVEL, 0.0) / 100.0;
+                let noise_pink = param(params, poly::NOISE_TYPE, 0.0).round() as usize == 1;
+                let noise_color = (value(poly::NOISE_COLOR, 0.0) / 100.0).clamp(-1.0, 1.0);
+                let noise_fall = (-6.9 / ms(value(poly::NOISE_DECAY, 100.0), fast)).exp();
+                let noise_sustain = (value(poly::NOISE_SUSTAIN, 0.0) / 100.0).clamp(0.0, 1.0);
+                let noise_to = (param(params, poly::NOISE_TO, 0.0).round() as usize).min(poly::TO_DIRECT);
+                let color_coef = 1.0 - (-TAU * 2000.0 / fast).exp();
+                let sub_level = value(poly::SUB_LEVEL, 0.0) / 100.0;
+                let sub_wave = (param(params, poly::SUB_WAVE, 0.0).round() as usize).min(2);
+                let sub_octave = 1.0 + param(params, poly::SUB_OCTAVE, 0.0).round();
+                let sub_hz = midi_hz(key - 12.0 * sub_octave);
+                let sub_level_for = level_for(sub_hz, sr);
+                let mut plans = [[(0f64, 0f64, 0f64, Level::default()); UNISON]; poly::OSC_COUNT];
+                let mut centers = [0f64; poly::OSC_COUNT];
+                // An Additive oscillator's partials: each one's turn a sample and its level, for
+                // each unison voice.
+                let mut turns = [[[0f64; 2]; PARTIALS]; UNISON];
+                let mut levels = [0f64; PARTIALS];
+                let mut additive_norm = 1.0;
+                for (o, osc) in oscs.iter().enumerate() {
+                    if !runs[o] {
+                        continue;
+                    }
+                    let note = key + osc.transpose + osc_pitch[o];
+                    centers[o] = midi_hz(note);
+                    // Sync raises the synced oscillator's own pitch: the classic sweep.
+                    let raise = if osc.warp == 2 { 1.0 + osc.warp_amount.clamp(0.0, 1.0) * 7.0 } else { 1.0 };
+                    // The unison voices: spread by the width, the middle one against the rest by
+                    // the blend, as loud together as one.
+                    let weights: Vec<f64> = (0..osc.unison).map(|u| if osc.unison == 1 || (osc.unison % 2 == 1 && u == osc.unison / 2) { 1.0 } else { osc.blend }).collect();
+                    let norm = 1.0 / weights.iter().map(|w| w * w).sum::<f64>().sqrt().max(1e-6);
+                    for u in 0..osc.unison {
+                        let spread = if osc.unison > 1 { u as f64 / (osc.unison - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
+                        let freq = midi_hz(note + spread * osc.detune) * raise;
+                        let (l, r) = pan_gains(osc.pan + spread * osc.width);
+                        // One switched off runs unheard, for the oscillators it modulates.
+                        let level = if osc.on { osc.level * weights[u] * norm } else { 0.0 };
+                        plans[o][u] = (freq, l * level, r * level, level_for(freq, sr));
+                    }
+                    if osc.mode == poly::ADDITIVE {
+                        let mut energy = 0.0;
+                        for k in 1..=osc.harmonics {
+                            levels[k - 1] = partial_level(osc, &drawn, k);
+                            energy += levels[k - 1] * levels[k - 1];
+                        }
+                        additive_norm = 0.8 / energy.sqrt().max(1e-6);
+                        for u in 0..osc.unison {
+                            for k in 1..=osc.harmonics {
+                                let hz = plans[o][u].0 * stretched(k, osc.stretch);
+                                let w = TAU * hz / fast;
+                                turns[u][k - 1] = if hz < fast * 0.45 { [w.cos(), w.sin()] } else { [0.0, 0.0] };
+                            }
+                        }
+                    }
+                }
+                let m = n * os;
+                let (mut fast_l, mut fast_r) = ([0f64; oversample::MOST], [0f64; oversample::MOST]);
+                for j in 0..m {
+                    let a = v.amp.next(&shapes.0);
+                    v.env.next(&shapes.1);
+                    v.menv.next(&shapes.2);
+                    // What goes into each filter and straight out, each side.
+                    let (mut in1, mut in2, mut direct) = ([0f64; 2], [0f64; 2], [0f64; 2]);
+                    let mut send = |to: usize, l: f64, r: f64| match to {
+                        poly::TO_FILTER1 => {
+                            in1[0] += l;
+                            in1[1] += r;
+                        }
+                        poly::TO_FILTER2 => {
+                            in2[0] += l;
+                            in2[1] += r;
+                        }
+                        poly::TO_BOTH => {
+                            in1[0] += l;
+                            in1[1] += r;
+                            in2[0] += l;
+                            in2[1] += r;
+                        }
+                        _ => {
+                            direct[0] += l;
+                            direct[1] += r;
+                        }
+                    };
+                    for (o, osc) in oscs.iter().enumerate() {
+                        if !runs[o] {
+                            continue;
+                        }
+                        // The LFOs move a Classic or Wavetable oscillator's position (a pulse's width).
+                        let position = (osc.position + if osc.mode < poly::SAMPLE { lfo_position } else { 0.0 }).clamp(0.0, 1.0);
+                        let (mut l, mut r) = (0f64, 0f64);
+                        match osc.mode {
+                            poly::SAMPLE => {
+                                let Some(Some(buffer)) = samples.get(o) else { continue };
+                                let len = buffer.left.len();
+                                if len < 2 {
+                                    continue;
+                                }
+                                v.outputs[o] = 0.0;
+                                v.wrapped[o] = false;
+                                for u in 0..osc.unison {
+                                    let (freq, gl, gr, _) = plans[o][u];
+                                    let start = osc.position.clamp(0.0, 0.99) * len as f64;
+                                    let pos = &mut v.positions[o][u];
+                                    if *pos < start {
+                                        *pos = start;
+                                    }
+                                    if *pos >= (len - 1) as f64 {
+                                        if osc.looping {
+                                            *pos = start + (*pos - start) % ((len - 1) as f64 - start).max(1.0);
+                                            v.wrapped[o] |= u == 0;
+                                        } else {
+                                            continue;
+                                        }
+                                    }
+                                    let step = (freq / midi_hz(osc.root)) * buffer.rate as f64 / fast;
+                                    let (sl, sr2) = match &halvings[o] {
+                                        Some(h) => h.read(*pos, step),
+                                        None => read_buffer(buffer, *pos),
+                                    };
+                                    *pos += step;
+                                    if u == 0 {
+                                        v.outputs[o] = (sl + sr2) * 0.5;
+                                    }
+                                    l += saturate(sl, osc.drive) * gl;
+                                    r += saturate(sr2, osc.drive) * gr;
+                                }
+                            }
+                            poly::GRANULAR => {
+                                let Some(Some(buffer)) = samples.get(o) else { continue };
+                                let ratio = centers[o] / midi_hz(osc.root);
+                                let (gl, gr) = pan_gains(osc.pan);
+                                let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
+                                v.outputs[o] = (sl + sr2) * 0.5;
+                                let level = if osc.on { osc.level } else { 0.0 };
+                                l += saturate(sl, osc.drive) * gl * level;
+                                r += saturate(sr2, osc.drive) * gr * level;
+                            }
+                            poly::ADDITIVE => {
+                                // Each partial a phasor turning its own way, the sines summed.
+                                let mut first = 0.0;
+                                for u in 0..osc.unison {
+                                    let (_, gl, gr, _) = plans[o][u];
+                                    let base = (o * UNISON + u) * PARTIALS;
+                                    let mut s = 0.0;
+                                    for k in 0..osc.harmonics {
+                                        let [c, sn] = turns[u][k];
+                                        let z = &mut v.partials[base + k];
+                                        *z = [z[0] * c - z[1] * sn, z[0] * sn + z[1] * c];
+                                        s += z[1] * levels[k];
+                                    }
+                                    let s = saturate(s * additive_norm, osc.drive);
+                                    if u == 0 {
+                                        first = s;
+                                    }
+                                    l += s * gl;
+                                    r += s * gr;
+                                }
+                                v.outputs[o] = first;
+                                v.wrapped[o] = false;
+                            }
+                            _ => {
+                                let amount = osc.warp_amount.clamp(0.0, 1.0);
+                                let (fm, synced) = (v.outputs[osc.source], v.wrapped[osc.source] && osc.source != o);
+                                let past = v.after[osc.source];
+                                let mut first = 0f64;
+                                let mut wrapped = false;
+                                let mut after = 0f64;
+                                for u in 0..osc.unison {
+                                    let (freq, gl, gr, level) = plans[o][u];
+                                    let phase = &mut v.phases[o][u];
+                                    let read = match osc.warp {
+                                        1 => (*phase + fm * amount * 2.0).rem_euclid(1.0),
+                                        4 => phase_bend(*phase, amount),
+                                        _ => *phase,
+                                    };
+                                    // A formant shift reads the cycle faster under a window that
+                                    // repeats with the note, so the note stays.
+                                    let (read, window) = if osc.mode == 1 && osc.formant > 0.0 { formant_read(read, osc.formant) } else { (read, 1.0) };
+                                    let mut s = match (osc.mode, osc.wave) {
+                                        (1, _) => {
+                                            let from = |table: usize| match table {
+                                                poly::SAMPLE_TABLE => sampled[o].as_ref().map_or(0.0, |t| t.sample(position, level, read)),
+                                                t => tables.tables.get(t).map_or(0.0, |t| t.sample(position, level, read)),
+                                            };
+                                            let a = from(osc.table);
+                                            (if osc.morph > 0.0 { a + (from(osc.table_b) - a) * osc.morph } else { a }) * window
+                                        }
+                                        (_, 5) => random(&mut v.noise) * 2.0 - 1.0,
+                                        (_, 4) => tables.tables[1].sample(position, level, read),
+                                        (_, w) => tables.classic[w.min(3)].sample(0.0, level, read),
+                                    };
+                                    s = match osc.warp {
+                                        3 => fold(s * (1.0 + amount * 8.0)),
+                                        5 => crush(s, amount),
+                                        // Ring: multiplied by its source, as much as the amount.
+                                        poly::RING => s * (1.0 - amount + amount * fm),
+                                        _ => s,
+                                    };
+                                    s = saturate(s, osc.drive);
+                                    let step = freq / fast;
+                                    *phase += step;
+                                    if *phase >= 1.0 {
+                                        *phase -= phase.floor();
+                                        if u == 0 {
+                                            wrapped = true;
+                                            after = (*phase / step).min(1.0);
+                                        }
+                                    }
+                                    if osc.warp == 2 && synced {
+                                        *phase = (past * step).fract();
+                                    }
+                                    if u == 0 {
+                                        first = s;
+                                    }
+                                    l += s * gl;
+                                    r += s * gr;
+                                }
+                                v.outputs[o] = first;
+                                v.wrapped[o] = wrapped;
+                                v.after[o] = after;
+                            }
+                        }
+                        if osc.on {
+                            send(osc.to, l, r);
+                        }
+                    }
+                    if noise_level > 0.0 {
+                        let white = random(&mut v.noise) * 2.0 - 1.0;
+                        let x = if noise_pink {
+                            // Pink, as Paul Kellet has it: three poles on white.
+                            v.pink[0] = 0.99765 * v.pink[0] + white * 0.0990460;
+                            v.pink[1] = 0.96300 * v.pink[1] + white * 0.2965164;
+                            v.pink[2] = 0.57000 * v.pink[2] + white * 1.0526913;
+                            (v.pink[0] + v.pink[1] + v.pink[2] + white * 0.1848) * 0.25
+                        } else {
+                            white
+                        };
+                        // Coloured: toward its lows below zero, its highs above.
+                        v.color += (x - v.color) * color_coef;
+                        let x = if noise_color < 0.0 { x + (v.color - x) * -noise_color } else { x + (x - v.color) * noise_color };
+                        // Its own envelope: in over a millisecond, down to its sustain over its decay.
+                        v.noise_t += 1.0;
+                        let onset = (v.noise_t / (0.001 * fast)).min(1.0);
+                        v.noise_fall *= noise_fall;
+                        let env = onset * (noise_sustain + (1.0 - noise_sustain) * v.noise_fall);
+                        let s = x * noise_level * env;
+                        send(noise_to, s, s);
+                    }
+                    if sub_level > 0.0 {
+                        let s = match sub_wave {
+                            1 => tables.classic[1].sample(0.0, sub_level_for, v.sub_phase),
+                            2 => tables.classic[3].sample(0.0, sub_level_for, v.sub_phase),
+                            _ => (TAU * v.sub_phase).sin(),
+                        } * sub_level;
+                        v.sub_phase = (v.sub_phase + sub_hz / fast).fract();
+                        send(poly::TO_FILTER1, s, s);
+                    }
+                    if drive > 0.0 {
+                        in1[0] = (in1[0] * drive_gain).tanh() * drive_makeup;
+                        in1[1] = (in1[1] * drive_gain).tanh() * drive_makeup;
+                    }
+                    // The filters: the first into the second in series, or side by side.
+                    let mut out = [0f64; 2];
+                    for side in 0..2 {
+                        let f1 = v.filters[0][side].run(in1[side], filters[0], hz[0], resonances[0], fast);
+                        let f2 = v.filters[1][side].run(in2[side] + if series { f1 } else { 0.0 }, filters[1], hz[1], resonances[1], fast);
+                        out[side] = f2 + direct[side] + if series { 0.0 } else { f1 };
+                    }
+                    let fade = if v.stolen {
+                        v.fade = (v.fade - fade_step).max(0.0);
+                        v.fade
+                    } else {
+                        1.0
+                    };
+                    let level = a * (from_gain + (to_gain - from_gain) * (j + 1) as f64 / m as f64) * fade;
+                    fast_l[j] = out[0] * level * pan_l;
+                    fast_r[j] = out[1] * level * pan_r;
+                }
+                let [left, right] = mix;
+                v.decimator.run([&fast_l[..m], &fast_r[..m]], [&mut left[i..i + n], &mut right[i..i + n]]);
+                i += n;
+            }
+            if v.amp.stage == 0 || (v.stolen && v.fade <= 0.0) {
+                v.active = false;
+            }
+        }
     }
 }
 
@@ -750,35 +1994,6 @@ impl Chorus {
     }
 }
 
-/// Oscillator `i`'s settings, each parameter (by its index in the synth's) from `value`.
-fn read_osc(value: &dyn Fn(usize, f64) -> f64, i: usize) -> Osc {
-    let p = |field: usize, fallback: f64| value(poly::osc(i, field), fallback);
-    Osc {
-        on: p(poly::ON, if i == 0 { 1.0 } else { 0.0 }) >= 0.5,
-        mode: p(poly::MODE, 0.0).round() as usize,
-        wave: p(poly::WAVE, 2.0).round() as usize,
-        table: p(poly::TABLE, 0.0).round() as usize,
-        position: p(poly::POSITION, 0.0) / 100.0,
-        transpose: p(poly::OCTAVE, 0.0).round() * 12.0 + p(poly::SEMI, 0.0).round() + p(poly::FINE, 0.0) / 100.0,
-        level: p(poly::LEVEL, 80.0) / 100.0,
-        pan: p(poly::PAN, 0.0) / 100.0,
-        unison: (p(poly::UNISON, 1.0).round() as usize).clamp(1, UNISON),
-        detune: p(poly::DETUNE, 15.0) / 100.0,
-        root: p(poly::ROOT, 60.0).round(),
-        looping: p(poly::LOOP, 0.0) >= 0.5,
-        warp: p(poly::WARP, 0.0).round() as usize,
-        warp_amount: p(poly::WARP_AMOUNT, 0.0) / 100.0,
-        source: (p(poly::WARP_SOURCE, ((i + 1) % poly::OSC_COUNT) as f64).round() as usize).min(poly::OSC_COUNT - 1),
-        grain: GrainSettings {
-            size: p(poly::GRAIN_SIZE, 80.0),
-            density: p(poly::GRAIN_DENSITY, 30.0),
-            spray: p(poly::GRAIN_SPRAY, 10.0) / 100.0,
-            scan: p(poly::GRAIN_SCAN, 0.0) / 100.0,
-            jitter: p(poly::GRAIN_JITTER, 0.0),
-        },
-    }
-}
-
 fn pan_gains(pan: f64) -> (f64, f64) {
     let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
     (a.cos() * std::f64::consts::SQRT_2, a.sin() * std::f64::consts::SQRT_2)
@@ -788,362 +2003,6 @@ fn ms(ms: f64, sample_rate: f64) -> f64 {
     (ms / 1000.0 * sample_rate).max(1.0)
 }
 
-impl Instrument for Polysynth {
-    fn grains(&self, osc: usize) -> Option<GrainView> {
-        if !self.granular.get(osc).copied().unwrap_or(false) {
-            return None;
-        }
-        let playing = || self.voices.iter().filter(move |v| v.active && v.grains[osc].started);
-        let newest = playing().max_by_key(|v| v.age)?;
-        let mut view = GrainView { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan: newest.grains[osc].scan as f32 };
-        for grain in playing().flat_map(|v| v.grains[osc].shown()).take(SHOWN_GRAINS) {
-            view.grains[view.count] = grain;
-            view.count += 1;
-        }
-        Some(view)
-    }
-
-    fn note_on(&mut self, note: NoteOn, params: &[f32]) {
-        if note.is_off() {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.target == note.pitch as f64 && v.end.is_infinite()) {
-                v.releasing = true;
-            }
-            return;
-        }
-        self.counter += 1;
-        // With every voice playing, the oldest (one already let go first) fades out to make room.
-        if self.voices.iter().filter(|v| v.active && !v.stolen).count() >= VOICES
-            && let Some(v) = self.voices.iter_mut().filter(|v| v.active && !v.stolen).min_by_key(|v| (!v.releasing, v.age))
-        {
-            v.stolen = true;
-            v.fade = 1.0;
-        }
-        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
-            // Every slot busy fading: the one furthest faded.
-            self.voices.iter().enumerate().filter(|(_, v)| v.stolen).min_by(|a, b| a.1.fade.total_cmp(&b.1.fade)).map_or(0, |(i, _)| i)
-        });
-        let pitch = note.pitch as f64;
-        let glide = param(params, poly::GLIDE, 0.0) > 0.5;
-        let mut voice = Voice {
-            active: true,
-            pitch: if glide { self.last.unwrap_or(pitch) } else { pitch },
-            target: pitch,
-            velocity: note.velocity as f64,
-            end: note.end,
-            age: self.counter,
-            noise: super::dsp::note_seed(&note),
-            channel: note.channel,
-            expression: if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 4] },
-            ..Voice::default()
-        };
-        for o in 0..poly::OSC_COUNT {
-            for u in 0..UNISON {
-                voice.noise ^= voice.noise << 13;
-                voice.noise ^= voice.noise >> 17;
-                voice.noise ^= voice.noise << 5;
-                voice.phases[o][u] = if u == 0 { 0.0 } else { voice.noise as f64 / u32::MAX as f64 };
-            }
-        }
-        voice.amp.start();
-        voice.env.start();
-        self.last = Some(pitch);
-        self.voices[slot] = voice;
-    }
-
-    fn express(&mut self, routes: &[Route]) {
-        self.routes.clear();
-        self.routes.extend(routes.iter().filter(|r| r.param < PARAMS).take(ROUTES));
-    }
-
-    fn expression(&mut self, e: Expression) {
-        let (slot, value) = (expression_slot(e.kind), expression_value(e));
-        self.channels[e.channel as usize & 15][slot] = value;
-        if e.channel > 0 {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
-                v.expression[slot] = value;
-            }
-        }
-    }
-
-    fn release_all(&mut self) {
-        for v in &mut self.voices {
-            v.releasing = true;
-        }
-    }
-
-    fn release_timed(&mut self) {
-        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
-            v.releasing = true;
-        }
-    }
-
-    fn kill_all(&mut self) {
-        for v in &mut self.voices {
-            v.active = false;
-        }
-    }
-
-    #[allow(clippy::needless_range_loop)]
-    fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
-        let sr = ctx.sample_rate as f64;
-        // The knobs that move a voice's sound glide from where they were, a stretch of 16 samples at
-        // a time (the volume a sample at a time), rather than stepping every block.
-        let knobs = self.glides.begin(params, ctx.len);
-        // In dB, at sample `i` of the block.
-        let volume = |i: usize| knobs.at(poly::VOLUME, i, 0.0);
-        let filter = param(params, poly::FILTER, 0.0).round() as usize;
-        // Low, band or high, and 24 dB an octave from the fourth choice on: two stages, Butterworth
-        // when the resonance is down, its peak on the second.
-        let (kind, steep) = (filter % 3, filter >= 3);
-        // Drive pushes the voice into a soft saturation before the filter, made up for in part.
-        let drive_at = |i: usize| (knobs.at(poly::DRIVE, i, 0.0) / 100.0).clamp(0.0, 1.0);
-        let routes = super::dsp::Routes::new(&self.routes);
-        // A note's expression can drive it however it is set.
-        let driven = drive_at(0) > 0.0 || drive_at(ctx.len - 1) > 0.0 || routes.moves(poly::DRIVE);
-        let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&|i, fallback| param(params, i, fallback), o));
-        let active: usize = oscs.iter().filter(|o| o.on).count().max(1);
-        // Oscillators that sound, and those that FM or sync one that does, heard or not.
-        let runs: [bool; poly::OSC_COUNT] = std::array::from_fn(|o| oscs[o].on || oscs.iter().enumerate().any(|(x, osc)| x != o && osc.on && osc.mode < poly::SAMPLE && matches!(osc.warp, 1 | 2) && osc.source == o));
-        self.granular = std::array::from_fn(|o| runs[o] && oscs[o].mode == poly::GRANULAR);
-        // Every voice runs at twice the output's rate, four times with a warp or drive, as far as the
-        // settings let it, so what waveshaping, FM, sync and drive add above its Nyquist frequency is
-        // filtered away coming down.
-        let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && osc.mode < poly::SAMPLE && osc.warp != 0);
-        let os = if warped || driven { ctx.oversample } else { ctx.oversample.min(2) };
-        let fast = sr * os as f64;
-        // The envelopes' steps, from their settings.
-        let amp_of = |p: &dyn Fn(usize, f64) -> f64| (1.0 / ms(p(poly::ATTACK, 5.0), fast), (-6.9 / ms(p(poly::DECAY, 400.0), fast)).exp(), p(poly::SUSTAIN, 100.0) / 100.0, (-6.9 / ms(p(poly::RELEASE, 300.0), fast)).exp());
-        let fenv_of = |p: &dyn Fn(usize, f64) -> f64| (1.0 / ms(p(poly::F_ATTACK, 5.0), fast), (-6.9 / ms(p(poly::F_DECAY, 300.0), fast)).exp(), p(poly::F_SUSTAIN, 0.0) / 100.0, (-6.9 / ms(p(poly::F_RELEASE, 300.0), fast)).exp());
-        let unmoved = |i: usize, fallback: f64| param(params, i, fallback);
-        let (amp, fenv) = (amp_of(&unmoved), fenv_of(&unmoved));
-        // The knobs that glide across the block; the rest are where the block has them.
-        let glides = |i: usize| (poly::OSC_BASE..PARAMS).contains(&i) && matches!((i - poly::OSC_BASE) % poly::OSC_PARAMS, poly::LEVEL | poly::POSITION | poly::WARP_AMOUNT | poly::PAN)
-            || matches!(i, poly::VOLUME | poly::CUTOFF | poly::RESONANCE | poly::DRIVE | poly::FILTER_ENV | poly::KEY_TRACK);
-        let fade_step = 1.0 / (STEAL_FADE * fast);
-        let tables = self.tables;
-        // The voices sound into a block of their own, for the chorus to go over before it joins `out`.
-        let mut voices = [[0f64; SLICE]; 2];
-        let sampled: [Option<Arc<Table>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
-            let osc = &oscs[o];
-            (runs[o] && osc.mode == 1 && osc.table == poly::SAMPLE_TABLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_table)).flatten()
-        });
-        let halvings: [Option<Arc<SampleMips>>; poly::OSC_COUNT] = std::array::from_fn(|o| {
-            let osc = &oscs[o];
-            (runs[o] && osc.mode >= poly::SAMPLE).then(|| samples.get(o).and_then(|b| b.as_ref()).and_then(sample_mips)).flatten()
-        });
-        let bps = if ctx.playing { ctx.beats_per_sample } else { 0.0 };
-        for v in self.voices.iter_mut().filter(|v| v.active) {
-            v.decimator.set(os);
-            let mut i = 0;
-            while i < ctx.len {
-                let n = (ctx.len - i).min(16);
-                // Where the knobs are by the end of this stretch.
-                let at = i + n - 1;
-                let global = self.channels[0];
-                let bend = v.expression[0] + global[0];
-                // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
-                let pressure = (v.expression[1] + global[1]).clamp(0.0, 1.0);
-                let timbre = (v.expression[2] + global[2]).clamp(-0.5, 0.5);
-                // How far this note's expressions move each parameter.
-                let shift = routes.note(pressure, timbre * 2.0, bend);
-                let moved = shift.moved();
-                // A parameter for this note: where the knob is, moved by its expressions.
-                let value = |i: usize, fallback: f64| shift.value(i, if glides(i) { knobs.at(i, at, fallback) } else { param(params, i, fallback) });
-                // The gain glides from where it was to where this stretch has it.
-                let sensitivity = value(poly::VELOCITY, 70.0) / 100.0;
-                let to_gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt();
-                let from_gain = if v.gained { v.gain } else { 0.3 * 10f64.powf(volume(i) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt() };
-                (v.gain, v.gained) = (to_gain, true);
-                let resonance = (value(poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0);
-                let k = 2.0 - 1.95 * resonance;
-                let (k1, k2) = (1.8478, 0.7654 - 0.7154 * resonance);
-                let drive = (value(poly::DRIVE, 0.0) / 100.0).clamp(0.0, 1.0);
-                let (drive_gain, drive_makeup) = (1.0 + 15.0 * drive * drive, 1.0 / (1.0 + 15.0 * drive * drive).sqrt());
-                let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&value, o));
-                let (amp, fenv) = if moved { (amp_of(&value), fenv_of(&value)) } else { (amp, fenv) };
-                let glide = (-6.9 / ms(value(poly::GLIDE, 0.0), sr)).exp();
-                // A note lets go within 16 samples of its end.
-                if ctx.beat + i as f64 * bps >= v.end {
-                    v.releasing = true;
-                }
-                if v.releasing {
-                    v.amp.release();
-                    v.env.release();
-                }
-                v.pitch = v.target + (v.pitch - v.target) * glide.powi(n as i32);
-                let env_level = v.env.level;
-                // Pan places the whole voice, oscillators and their unison spread together.
-                let (pan_l, pan_r) = pan_gains(v.expression[3] + global[3]);
-                let (env_amount, track) = (value(poly::FILTER_ENV, 0.0) / 100.0, value(poly::KEY_TRACK, 50.0) / 100.0);
-                let hz = value(poly::CUTOFF, 2400.0) * 2f64.powf(env_amount * env_level * 6.0 + track * (v.pitch - 60.0) / 12.0);
-                let g = (PI * hz.clamp(20.0, fast * 0.45) / fast).tan();
-                let mut plans = [[(0f64, 0f64, 0f64, Level::default()); UNISON]; poly::OSC_COUNT];
-                let mut centers = [0f64; poly::OSC_COUNT];
-                for (o, osc) in oscs.iter().enumerate() {
-                    if !runs[o] {
-                        continue;
-                    }
-                    centers[o] = midi_hz(v.pitch + bend + osc.transpose);
-                    // Sync raises the synced oscillator's own pitch: the classic sweep.
-                    let raise = if osc.warp == 2 { 1.0 + osc.warp_amount.clamp(0.0, 1.0) * 7.0 } else { 1.0 };
-                    for u in 0..osc.unison {
-                        let spread = if osc.unison > 1 { u as f64 / (osc.unison - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
-                        let freq = midi_hz(v.pitch + bend + osc.transpose + spread * osc.detune) * raise;
-                        let (l, r) = pan_gains(osc.pan + spread * 0.7);
-                        // One switched off runs unheard, for the oscillators it modulates.
-                        let level = if osc.on { osc.level / (osc.unison as f64).sqrt() } else { 0.0 };
-                        plans[o][u] = (freq, l * level, r * level, level_for(freq, sr));
-                    }
-                }
-                let m = n * os;
-                let (mut fast_l, mut fast_r) = ([0f64; oversample::MOST], [0f64; oversample::MOST]);
-                for j in 0..m {
-                    let a = v.amp.next(amp.0, amp.1, amp.2, amp.3);
-                    v.env.next(fenv.0, fenv.1, fenv.2, fenv.3);
-                    let (mut l, mut r) = (0f64, 0f64);
-                    for (o, osc) in oscs.iter().enumerate() {
-                        if !runs[o] {
-                            continue;
-                        }
-                        let position = osc.position.clamp(0.0, 1.0);
-                        match osc.mode {
-                            poly::SAMPLE => {
-                                let Some(Some(buffer)) = samples.get(o) else { continue };
-                                let len = buffer.left.len();
-                                if len < 2 {
-                                    continue;
-                                }
-                                v.outputs[o] = 0.0;
-                                v.wrapped[o] = false;
-                                for u in 0..osc.unison {
-                                    let (freq, gl, gr, _) = plans[o][u];
-                                    let start = osc.position.clamp(0.0, 0.99) * len as f64;
-                                    let pos = &mut v.positions[o][u];
-                                    if *pos < start {
-                                        *pos = start;
-                                    }
-                                    if *pos >= (len - 1) as f64 {
-                                        if osc.looping {
-                                            *pos = start + (*pos - start) % ((len - 1) as f64 - start).max(1.0);
-                                            v.wrapped[o] |= u == 0;
-                                        } else {
-                                            continue;
-                                        }
-                                    }
-                                    let step = (freq / midi_hz(osc.root)) * buffer.rate as f64 / fast as f64;
-                                    let (sl, sr2) = match &halvings[o] {
-                                        Some(h) => h.read(*pos, step),
-                                        None => read_buffer(buffer, *pos),
-                                    };
-                                    *pos += step;
-                                    if u == 0 {
-                                        v.outputs[o] = (sl + sr2) * 0.5;
-                                    }
-                                    l += sl * gl;
-                                    r += sr2 * gr;
-                                }
-                            }
-                            poly::GRANULAR => {
-                                let Some(Some(buffer)) = samples.get(o) else { continue };
-                                let ratio = centers[o] / midi_hz(osc.root);
-                                let (gl, gr) = pan_gains(osc.pan);
-                                let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
-                                v.outputs[o] = (sl + sr2) * 0.5;
-                                let level = if osc.on { osc.level } else { 0.0 };
-                                l += sl * gl * level;
-                                r += sr2 * gr * level;
-                            }
-                            _ => {
-                                let amount = osc.warp_amount.clamp(0.0, 1.0);
-                                let (fm, synced) = (v.outputs[osc.source], v.wrapped[osc.source] && osc.source != o);
-                                let past = v.after[osc.source];
-                                let mut first = 0f64;
-                                let mut wrapped = false;
-                                let mut after = 0f64;
-                                for u in 0..osc.unison {
-                                    let (freq, gl, gr, level) = plans[o][u];
-                                    let phase = &mut v.phases[o][u];
-                                    let read = match osc.warp {
-                                        1 => (*phase + fm * amount * 2.0).rem_euclid(1.0),
-                                        4 => phase_bend(*phase, amount),
-                                        _ => *phase,
-                                    };
-                                    let mut s = match (osc.mode, osc.wave) {
-                                        (1, _) => match &sampled[o] {
-                                            Some(table) => table.sample(position, level, read),
-                                            None => tables.tables.get(osc.table).map_or(0.0, |t| t.sample(position, level, read)),
-                                        },
-                                        (_, 5) => random(&mut v.noise) * 2.0 - 1.0,
-                                        (_, 4) => tables.tables[1].sample(position, level, read),
-                                        (_, w) => tables.classic[w.min(3)].sample(0.0, level, read),
-                                    };
-                                    s = match osc.warp {
-                                        3 => fold(s * (1.0 + amount * 8.0)),
-                                        5 => crush(s, amount),
-                                        _ => s,
-                                    };
-                                    let step = freq / fast;
-                                    *phase += step;
-                                    if *phase >= 1.0 {
-                                        *phase -= phase.floor();
-                                        if u == 0 {
-                                            wrapped = true;
-                                            after = (*phase / step).min(1.0);
-                                        }
-                                    }
-                                    if osc.warp == 2 && synced {
-                                        *phase = (past * step).fract();
-                                    }
-                                    if u == 0 {
-                                        first = s;
-                                    }
-                                    l += s * gl;
-                                    r += s * gr;
-                                }
-                                v.outputs[o] = first;
-                                v.wrapped[o] = wrapped;
-                                v.after[o] = after;
-                            }
-                        }
-                    }
-                    if drive > 0.0 {
-                        l = (l * drive_gain).tanh() * drive_makeup;
-                        r = (r * drive_gain).tanh() * drive_makeup;
-                    }
-                    let [first, second] = &mut v.filters;
-                    let (fl, fr) = if steep {
-                        (second[0].run(first[0].run(l, g, k1, kind), g, k2, kind), second[1].run(first[1].run(r, g, k1, kind), g, k2, kind))
-                    } else {
-                        (first[0].run(l, g, k, kind), first[1].run(r, g, k, kind))
-                    };
-                    let fade = if v.stolen {
-                        v.fade = (v.fade - fade_step).max(0.0);
-                        v.fade
-                    } else {
-                        1.0
-                    };
-                    let level = a * (from_gain + (to_gain - from_gain) * (j + 1) as f64 / m as f64) * fade;
-                    fast_l[j] = fl * level * pan_l;
-                    fast_r[j] = fr * level * pan_r;
-                }
-                let [left, right] = &mut voices;
-                v.decimator.run([&fast_l[..m], &fast_r[..m]], [&mut left[i..i + n], &mut right[i..i + n]]);
-                i += n;
-            }
-            if v.amp.stage == 0 || (v.stolen && v.fade <= 0.0) {
-                v.active = false;
-            }
-        }
-        let amount = |i: usize| knobs.at(poly::CHORUS, i, 0.0) / 100.0;
-        if amount(0) > 0.0 || amount(ctx.len - 1) > 0.0 {
-            self.chorus.run(&mut voices, ctx.len, amount, param(params, poly::CHORUS_RATE, 0.6), sr, ctx.frame);
-        }
-        for i in 0..ctx.len {
-            out.l[i] += voices[0][i] as f32;
-            out.r[i] += voices[1][i] as f32;
-        }
-    }
-}
 
 /// The cycle a picture of a wave reads: its first harmonics, drawn smooth.
 const PICTURE: Level = Level { mip: 2, fuller: 0.0 };
@@ -1151,33 +2010,48 @@ const PICTURE: Level = Level { mip: 2, fuller: 0.0 };
 /// A Polysynth's oscillators as their pictures draw them: each one's cycle as its warp makes it.
 pub struct Picture<'a> {
     oscs: [Osc; poly::OSC_COUNT],
-    /// Each oscillator's table when it plays one: its sample's when it has built one, else the
-    /// built-in one it picks.
+    /// Each oscillator's table from its sample, when it has built one.
     tables: [Option<&'a Table>; poly::OSC_COUNT],
+    /// The Additive oscillators' drawn partials.
+    drawn: [f32; PARTIALS],
 }
 
 impl<'a> Picture<'a> {
-    /// From the synth's parameter values and each oscillator's table built from its sample (if any).
-    pub fn new(params: &[f32], sampled: [Option<&'a Table>; poly::OSC_COUNT]) -> Self {
+    /// From the synth's parameter values, each oscillator's table built from its sample (if any)
+    /// and the drawn partials (the device's cycle).
+    pub fn new(params: &[f32], sampled: [Option<&'a Table>; poly::OSC_COUNT], cycle: Option<&Cycle>) -> Self {
         let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&|i, fallback| param(params, i, fallback), o));
-        let tables = std::array::from_fn(|o| {
-            let osc = oscs[o];
-            match osc.mode {
-                1 if osc.table == poly::SAMPLE_TABLE => sampled[o],
-                1 => tables().tables.get(osc.table),
-                _ => None,
-            }
-        });
-        Self { oscs, tables }
+        let mut drawn = [0f32; PARTIALS];
+        for (k, d) in drawn.iter_mut().enumerate() {
+            *d = match cycle {
+                Some(c) => crate::model::automation_value(&c.points, (k as f64 + 0.5) * c.length.max(1.0) / PARTIALS as f64).unwrap_or(0.0).clamp(0.0, 1.0),
+                None => 1.0 / (k + 1) as f32,
+            };
+        }
+        Self { oscs, tables: sampled, drawn }
     }
 
-    /// Oscillator `o`'s plain wave at `phase` (its table at `position`), or None for one playing a
-    /// sample.
+    /// Oscillator `o`'s plain wave at `phase` (its table at `position`, morphed toward its
+    /// second and shifted as its formant has it; an Additive one's partials summed), or None for
+    /// one playing a sample.
     fn plain(&self, o: usize, phase: f64, position: f64) -> Option<f64> {
         let tables = tables();
         let osc = &self.oscs[o];
         Some(match (osc.mode, osc.wave) {
-            (1, _) => self.tables[o]?.sample(position, PICTURE, phase),
+            (1, _) => {
+                let (read, window) = if osc.formant > 0.0 { formant_read(phase, osc.formant) } else { (phase, 1.0) };
+                let from = |table: usize| match table {
+                    poly::SAMPLE_TABLE => self.tables[o].map_or(0.0, |t| t.sample(position, PICTURE, read)),
+                    t => tables.tables.get(t).map_or(0.0, |t| t.sample(position, PICTURE, read)),
+                };
+                let a = from(osc.table);
+                (a + (from(osc.table_b) - a) * osc.morph) * window
+            }
+            (poly::ADDITIVE, _) => {
+                let levels: Vec<f64> = (1..=osc.harmonics).map(|k| partial_level(osc, &self.drawn, k)).collect();
+                let norm = 0.8 / levels.iter().map(|a| a * a).sum::<f64>().sqrt().max(1e-6);
+                levels.iter().enumerate().map(|(k, a)| a * (TAU * (k + 1) as f64 * phase).sin()).sum::<f64>() * norm
+            }
             (0, 5) => (((phase * 4096.0).floor() * 12.9898).sin() * 43758.545).rem_euclid(1.0) * 2.0 - 1.0,
             (0, 4) => tables.tables[1].sample(position, PICTURE, phase),
             (0, w) => tables.classic[w.min(3)].sample(0.0, PICTURE, phase),
@@ -1203,13 +2077,14 @@ impl<'a> Picture<'a> {
     fn source(&self, o: usize) -> Option<(usize, f64)> {
         let osc = &self.oscs[o];
         let src = osc.source;
-        (matches!(osc.warp, 1 | 2) && src != o && self.oscs[src].mode < poly::SAMPLE).then(|| (src, 2f64.powf((self.oscs[src].transpose - osc.transpose) / 12.0)))
+        (matches!(osc.warp, 1 | 2 | poly::RING) && src != o && self.oscs[src].mode < poly::SAMPLE).then(|| (src, 2f64.powf((self.oscs[src].transpose - osc.transpose) / 12.0)))
     }
 
     /// What `o` sounds over its picture, `points` across, its table at `position`: a cycle of it, or
     /// for Sync a cycle of the oscillator restarting it. FM reads it where its source (at its pitch
     /// against this one's) pushes it, or where its own last sample does when it is its own source;
-    /// Sync plays it raised as Sync raises it, starting again each time the source's cycle does.
+    /// Sync plays it raised as Sync raises it, starting again each time the source's cycle does;
+    /// Ring multiplies it by its source.
     pub fn cycle(&self, o: usize, position: f64, points: usize) -> Vec<f32> {
         let osc = &self.oscs[o];
         let amount = osc.warp_amount;
@@ -1240,6 +2115,12 @@ impl<'a> Picture<'a> {
                 let raised = (1.0 + amount * 7.0) / ratio;
                 (0..points).map(|i| plain((at(i) * raised).fract()) as f32).collect()
             }
+            (poly::RING, Some((src, ratio))) => (0..points)
+                .map(|i| {
+                    let by = self.shaped(src, (at(i) * ratio).fract(), self.oscs[src].position).unwrap_or(0.0);
+                    (plain(at(i)) * (1.0 - amount + amount * by)) as f32
+                })
+                .collect(),
             _ => (0..points).map(|i| self.shaped(o, at(i), position).unwrap_or(0.0) as f32).collect(),
         }
     }
@@ -1255,6 +2136,7 @@ impl<'a> Picture<'a> {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1269,12 +2151,12 @@ mod tests {
     }
 
     fn play(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], pitch: u8, seconds: f32) -> (Vec<f32>, Vec<f32>) {
-        let mut synth = Polysynth::new();
+        let mut synth = Polysynth::new(48000.0);
         synth.note_on(NoteOn::held(pitch, 0.9), params);
         let rate = 48000.0;
         let (mut l, mut r) = (Vec::new(), Vec::new());
         for frame in 0..(seconds * rate / super::super::dsp::SLICE as f32) as u64 {
-            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             let mut block = Block::default();
             synth.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -1283,9 +2165,43 @@ mod tests {
         (l, r)
     }
 
+    /// `notes` (each at a time in seconds) played for `seconds`, the left side.
+    fn play_notes(params: &[f32], notes: &[(f32, NoteOn)], seconds: f32) -> Vec<f32> {
+        play_swung(params, notes, seconds, crate::model::Groove::default())
+    }
+
+    fn play_swung(params: &[f32], notes: &[(f32, NoteOn)], seconds: f32, swing: crate::model::Groove) -> Vec<f32> {
+        let mut synth = Polysynth::new(48000.0);
+        let rate = 48000.0;
+        let mut out = Vec::new();
+        let slice = super::super::dsp::SLICE;
+        for frame in 0..(seconds * rate / slice as f32) as u64 {
+            let (from, to) = (frame as f32 * slice as f32 / rate, (frame + 1) as f32 * slice as f32 / rate);
+            for (_, note) in notes.iter().filter(|(t, _)| *t >= from && *t < to) {
+                synth.note_on(*note, params);
+            }
+            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: slice, tempo: 120.0, playing: true, frame: frame * slice as u64, scale: 0, swing, oversample: 4, behind: 0.0 };
+            let mut block = Block::default();
+            synth.render(&ctx, params, &[], &mut block);
+            out.extend_from_slice(&block.l);
+        }
+        out
+    }
+
     fn pitch_of(signal: &[f32]) -> f32 {
         let body = &signal[signal.len() / 4..];
         body.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * 48000.0 / body.len() as f32
+    }
+
+    /// The pitch of `signal` from its first rising zero crossing to its last, between samples.
+    fn fine_pitch(signal: &[f32]) -> f32 {
+        // Past the first eighth: a note's onset ripples about zero before it is up.
+        let signal = &signal[signal.len() / 8..];
+        let crossings: Vec<f32> = signal.windows(2).enumerate().filter(|(_, w)| w[0] <= 0.0 && w[1] > 0.0).map(|(i, w)| i as f32 + w[0] / (w[0] - w[1])).collect();
+        if crossings.len() < 2 {
+            return 0.0;
+        }
+        (crossings.len() - 1) as f32 * 48000.0 / (crossings[crossings.len() - 1] - crossings[0])
     }
 
     fn rms(signal: &[f32]) -> f32 {
@@ -1394,6 +2310,334 @@ mod tests {
     }
 
     #[test]
+    fn mono_plays_one_note_at_a_time_and_goes_back_to_the_key_still_held() {
+        let at = |x: &[f32], from: f32, to: f32| x[(from * 48000.0) as usize..(to * 48000.0) as usize].to_vec();
+        let notes = [(0.0, NoteOn::held(60, 0.9)), (0.2, NoteOn::held(67, 0.9)), (0.4, NoteOn::off(67)), (0.6, NoteOn::off(60))];
+        let sine = |mode: usize, edits: &[(usize, f32)]| {
+            let mut all = vec![(poly::VOICES, mode as f32), (poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::RELEASE, 20.0)];
+            all.extend_from_slice(edits);
+            values(&all)
+        };
+        for mode in [poly::MONO, poly::LEGATO] {
+            let x = play_notes(&sine(mode, &[]), &notes, 1.0);
+            assert!((fine_pitch(&at(&x, 0.05, 0.2)) - 261.6).abs() < 3.0, "the first note: {}", fine_pitch(&at(&x, 0.05, 0.2)));
+            // The second takes over: nothing of the first sounds with it.
+            assert!((fine_pitch(&at(&x, 0.25, 0.4)) - 392.0).abs() < 4.0, "the second: {}", fine_pitch(&at(&x, 0.25, 0.4)));
+            assert!(level_at(&at(&x, 0.25, 0.4), 261.6) < 0.1 * level_at(&at(&x, 0.25, 0.4), 392.0), "the first is silent under the second");
+            // Let go, it goes back to the first, still held; then stops.
+            assert!((fine_pitch(&at(&x, 0.45, 0.6)) - 261.6).abs() < 3.0, "back to the held key: {}", fine_pitch(&at(&x, 0.45, 0.6)));
+            assert!(rms(&at(&x, 0.8, 1.0)) < 1e-3, "stops once every key is up");
+        }
+        // Poly plays both at once.
+        let both = play_notes(&sine(poly::POLY, &[]), &notes, 1.0);
+        assert!(level_at(&at(&both, 0.25, 0.4), 261.6) > 0.5 * level_at(&at(&both, 0.25, 0.4), 392.0));
+        // With the amp decaying to a low sustain, Mono starts the envelope again on the second note
+        // and Legato doesn't; Legato slides between the notes over the Glide.
+        let shaped = [(poly::DECAY, 80.0), (poly::SUSTAIN, 20.0), (poly::GLIDE, 150.0)];
+        let mono = play_notes(&sine(poly::MONO, &shaped), &notes, 0.5);
+        let legato = play_notes(&sine(poly::LEGATO, &shaped), &notes, 0.5);
+        let swell = |x: &[f32]| rms(&at(x, 0.2, 0.24)) / rms(&at(x, 0.15, 0.19));
+        assert!(swell(&mono) > 1.8, "Mono starts over: {}", swell(&mono));
+        assert!(swell(&legato) < 1.2, "Legato carries on: {}", swell(&legato));
+        let sliding = fine_pitch(&at(&legato, 0.22, 0.27));
+        assert!(sliding > 275.0 && sliding < 380.0, "halfway through the slide: {sliding}");
+        // A note on its own in Legato starts at its pitch, glide or not.
+        let alone = play_notes(&sine(poly::LEGATO, &[(poly::GLIDE, 500.0)]), &[(0.0, NoteOn::held(60, 0.9)), (0.3, NoteOn::off(60)), (0.4, NoteOn::held(67, 0.9))], 0.6);
+        assert!((fine_pitch(&at(&alone, 0.42, 0.5)) - 392.0).abs() < 4.0, "{}", fine_pitch(&at(&alone, 0.42, 0.5)));
+    }
+
+    #[test]
+    fn the_lfo_wobbles_the_pitch_after_its_delay_and_the_level() {
+        let at = |x: &[f32], from: f32, to: f32| x[(from * 48000.0) as usize..(to * 48000.0) as usize].to_vec();
+        // A square LFO an octave deep at 2 Hz: up for a quarter second, then down.
+        let base = [(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::lfo(0, poly::LFO_ON), 1.0), (poly::lfo(0, poly::LFO_SHAPE), 2.0), (poly::lfo(0, poly::LFO_RATE), 2.0), (poly::lfo(0, poly::LFO_PITCH), 1200.0)];
+        let (l, _) = play(&values(&base), &[], 69, 0.5);
+        assert!((fine_pitch(&at(&l, 0.03, 0.22)) - 880.0).abs() < 8.0, "up: {}", fine_pitch(&at(&l, 0.03, 0.22)));
+        assert!((fine_pitch(&at(&l, 0.28, 0.47)) - 220.0).abs() < 4.0, "down: {}", fine_pitch(&at(&l, 0.28, 0.47)));
+        let mut delayed = base.to_vec();
+        delayed.push((poly::lfo(0, poly::LFO_DELAY), 2000.0));
+        let (l, _) = play(&values(&delayed), &[], 69, 0.5);
+        assert!((fine_pitch(&at(&l, 0.03, 0.12)) - 440.0).abs() < 25.0, "barely in yet: {}", fine_pitch(&at(&l, 0.03, 0.12)));
+        // A tremolo all the way: on for the LFO's first half, off for its second.
+        let tremolo = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::lfo(0, poly::LFO_ON), 1.0), (poly::lfo(0, poly::LFO_SHAPE), 2.0), (poly::lfo(0, poly::LFO_RATE), 4.0), (poly::lfo(0, poly::LFO_LEVEL), 100.0)]);
+        let (l, _) = play(&tremolo, &[], 69, 0.3);
+        assert!(rms(&at(&l, 0.13, 0.24)) < 0.05 * rms(&at(&l, 0.01, 0.12)), "{} then {}", rms(&at(&l, 0.01, 0.12)), rms(&at(&l, 0.13, 0.24)));
+    }
+
+    #[test]
+    fn the_filter_envelope_can_sweep_the_pitch_and_opens_further_played_harder() {
+        let at = |x: &[f32], from: f32, to: f32| x[(from * 48000.0) as usize..(to * 48000.0) as usize].to_vec();
+        // Two octaves down at the envelope's top, back up as it decays.
+        let swept = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::ENV_PITCH, -24.0), (poly::F_ATTACK, 0.0), (poly::F_DECAY, 400.0), (poly::F_SUSTAIN, 0.0)]);
+        let (l, _) = play(&swept, &[], 69, 1.5);
+        assert!(fine_pitch(&at(&l, 0.02, 0.06)) < 300.0, "{}", fine_pitch(&at(&l, 0.02, 0.06)));
+        assert!((fine_pitch(&at(&l, 1.2, 1.5)) - 440.0).abs() < 4.0, "{}", fine_pitch(&at(&l, 0.7, 1.0)));
+        // A saw through a closed filter the envelope opens: with Filter Velocity, a soft note opens
+        // it less and is duller (its amplitude not following velocity, so only the filter differs).
+        let brighter = |velocity: f32, filter_vel: f32| {
+            let params = values(&[(poly::CUTOFF, 150.0), (poly::RESONANCE, 0.0), (poly::FILTER_ENV, 80.0), (poly::F_SUSTAIN, 100.0), (poly::FILTER_VEL, filter_vel), (poly::VELOCITY, 0.0)]);
+            let mut synth = Polysynth::new(48000.0);
+            synth.note_on(NoteOn::held(45, velocity), &params);
+            let mut out = Vec::new();
+            for frame in 0..(0.3 * 48000.0 / 64.0) as u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            level_at(&out[4800..], 110.0 * 8.0)
+        };
+        assert!(brighter(0.2, 100.0) < 0.3 * brighter(1.0, 100.0), "{} against {}", brighter(0.2, 100.0), brighter(1.0, 100.0));
+        assert!((brighter(0.2, 0.0) / brighter(1.0, 0.0) - 1.0).abs() < 0.05, "without it, the same");
+    }
+
+    /// The level of `hz` in the steady part of `signal`, in dB.
+    fn db_at(signal: &[f32], hz: f32) -> f32 {
+        20.0 * level_at(&signal[signal.len() / 3..], hz).max(1e-9).log10()
+    }
+
+    #[test]
+    fn the_ladder_sings_on_its_own_the_comb_rings_at_its_cutoff_and_the_formant_moves_with_it() {
+        // A ladder at full resonance, fed a click: a tone at the cutoff holds.
+        let ladder = values(&[(poly::FILTER, poly::LADDER as f32), (poly::CUTOFF, 1000.0), (poly::RESONANCE, 100.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::ON), 0.0), (poly::NOISE_LEVEL, 30.0), (poly::NOISE_DECAY, 5.0), (poly::NOISE_SUSTAIN, 0.0), (poly::ATTACK, 0.0)]);
+        let (l, _) = play(&ladder, &[], 60, 1.0);
+        let late = &l[24000..];
+        assert!(rms(late) > 0.01 && (fine_pitch(late) - 1000.0).abs() < 30.0, "sings at {} Hz, {}", fine_pitch(late), rms(late));
+        // A comb at the cutoff on noise: its peaks at multiples of the cutoff.
+        let comb = values(&[(poly::FILTER, poly::COMB as f32), (poly::CUTOFF, 500.0), (poly::RESONANCE, 90.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::WAVE), 5.0)]);
+        let (l, _) = play(&comb, &[], 60, 0.5);
+        assert!(db_at(&l, 500.0) > db_at(&l, 750.0) + 10.0 && db_at(&l, 1000.0) > db_at(&l, 1250.0) + 10.0, "{} {} {} {}", db_at(&l, 500.0), db_at(&l, 750.0), db_at(&l, 1000.0), db_at(&l, 1250.0));
+        // A formant filter on a saw: the cutoff low sounds an A (800 Hz up), high an I (2300 Hz).
+        let vowel = |cutoff: f32| play(&values(&[(poly::FILTER, poly::FORMANT_FILTER as f32), (poly::CUTOFF, cutoff), (poly::RESONANCE, 60.0), (poly::KEY_TRACK, 0.0)]), &[], 45, 0.5).0;
+        let (a, i) = (vowel(20.0), vowel(2000.0));
+        assert!(db_at(&a, 770.0) - db_at(&a, 2310.0) > db_at(&i, 770.0) - db_at(&i, 2310.0) + 6.0, "A against I");
+        // Two filters in series cut twice; in parallel a band-pass and a high-pass add.
+        let two = |routing: usize| play(&values(&[(poly::FILTER, 0.0), (poly::CUTOFF, 300.0), (poly::RESONANCE, 0.0), (poly::KEY_TRACK, 0.0), (poly::FILTER2, 0.0), (poly::CUTOFF2, 300.0), (poly::RESONANCE2, 0.0), (poly::ROUTING, routing as f32)]), &[], 45, 0.4).0;
+        let (series, parallel) = (two(poly::SERIES), two(1));
+        assert!(db_at(&series, 2200.0) < db_at(&parallel, 2200.0) - 6.0, "series cuts more: {} against {}", db_at(&series, 2200.0), db_at(&parallel, 2200.0));
+        // An oscillator sent straight out skips the filters.
+        let direct = play(&values(&[(poly::CUTOFF, 100.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::TO), poly::TO_DIRECT as f32)]), &[], 69, 0.3).0;
+        let filtered = play(&values(&[(poly::CUTOFF, 100.0), (poly::KEY_TRACK, 0.0)]), &[], 69, 0.3).0;
+        assert!(rms(&direct) > 5.0 * rms(&filtered));
+    }
+
+    #[test]
+    fn envelopes_hold_curve_and_loop() {
+        let at = |x: &[f32], from: f32, to: f32| rms(&x[(from * 48000.0) as usize..(to * 48000.0) as usize]);
+        // Held at full for 200 ms before a quick decay to nothing.
+        let held = values(&[(poly::ATTACK, 0.0), (poly::HOLD, 200.0), (poly::DECAY, 20.0), (poly::SUSTAIN, 0.0), (poly::CUTOFF, 20000.0)]);
+        let (l, _) = play(&held, &[], 60, 0.5);
+        assert!((at(&l, 0.15, 0.19) / at(&l, 0.01, 0.05) - 1.0).abs() < 0.05, "held: {} then {}", at(&l, 0.01, 0.05), at(&l, 0.15, 0.19));
+        assert!(at(&l, 0.3, 0.4) < 0.01 * at(&l, 0.01, 0.05), "then gone");
+        // A looping attack and decay: loud again after it has died away.
+        let looped = values(&[(poly::ATTACK, 50.0), (poly::DECAY, 50.0), (poly::SUSTAIN, 0.0), (poly::LOOP, 1.0), (poly::CUTOFF, 20000.0)]);
+        let (l, _) = play(&looped, &[], 60, 0.5);
+        assert!(at(&l, 0.3, 0.4) > 0.3 * at(&l, 0.03, 0.1), "keeps coming back: {} against {}", at(&l, 0.3, 0.4), at(&l, 0.03, 0.1));
+        // A slow-starting attack (curve up) is quieter a third of the way in than a fast one.
+        let curved = |curve: f32| play(&values(&[(poly::ATTACK, 300.0), (poly::CURVE, curve), (poly::CUTOFF, 20000.0)]), &[], 60, 0.4).0;
+        let (fast, slow) = (curved(-100.0), curved(100.0));
+        assert!(at(&fast, 0.08, 0.12) > 2.0 * at(&slow, 0.08, 0.12), "{} against {}", at(&fast, 0.08, 0.12), at(&slow, 0.08, 0.12));
+    }
+
+    #[test]
+    fn the_modulation_slots_move_their_targets_and_the_macros_drive_them() {
+        // Macro 1 at full opens the cutoff by half its range.
+        let moved = |macro1: f32| {
+            let params = values(&[(poly::CUTOFF, 200.0), (poly::KEY_TRACK, 0.0), (poly::slot(0, poly::MOD_SOURCE), 12.0), (poly::slot(0, poly::MOD_TARGET), 1.0), (poly::slot(0, poly::MOD_AMOUNT), 50.0), (poly::MACRO_BASE, macro1)]);
+            play(&params, &[], 45, 0.3).0
+        };
+        assert!(db_at(&moved(100.0), 2200.0) > db_at(&moved(0.0), 2200.0) + 20.0, "{} against {}", db_at(&moved(100.0), 2200.0), db_at(&moved(0.0), 2200.0));
+        // The mod envelope pushing the pitch: two octaves up at its top, back down as it decays.
+        let swept = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::M_ATTACK, 0.0), (poly::M_DECAY, 400.0), (poly::M_SUSTAIN, 0.0), (poly::slot(0, poly::MOD_SOURCE), 6.0), (poly::slot(0, poly::MOD_TARGET), 0.0), (poly::slot(0, poly::MOD_AMOUNT), 100.0)]);
+        let (l, _) = play(&swept, &[], 57, 1.5);
+        let early = fine_pitch(&l[500..2000]);
+        assert!(early > 500.0 && early < 900.0, "near two octaves up at first: {early}");
+        assert!((fine_pitch(&l[60000..]) - 220.0).abs() < 3.0, "back to the note: {}", fine_pitch(&l[60000..]));
+        // A per-note random source: two notes on the same key differ in pitch.
+        let random = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::slot(0, poly::MOD_SOURCE), 11.0), (poly::slot(0, poly::MOD_TARGET), 0.0), (poly::slot(0, poly::MOD_AMOUNT), 50.0)]);
+        let notes = [(0.0, NoteOn::held(57, 0.9)), (0.3, NoteOn::off(57)), (0.5, NoteOn { beat: 7.0, ..NoteOn::held(57, 0.9) })];
+        let x = play_notes(&random, &notes, 0.8);
+        assert!((fine_pitch(&x[2000..12000]) - fine_pitch(&x[26000..36000])).abs() > 2.0, "{} and {}", fine_pitch(&x[2000..12000]), fine_pitch(&x[26000..36000]));
+    }
+
+    #[test]
+    fn the_arpeggiator_steps_through_the_held_keys_and_a_chord_plays_its_notes() {
+        let at = |x: &[f32], from: f32, to: f32| x[(from * 48000.0) as usize..(to * 48000.0) as usize].to_vec();
+        // Sixteenths at 120 (an eighth of a second each), up over the held C and G.
+        let arp = values(&[(poly::ARP, 1.0), (poly::ARP_MODE, 0.0), (poly::ARP_RATE, 6.0), (poly::ARP_GATE, 90.0), (poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::ATTACK, 1.0), (poly::RELEASE, 5.0)]);
+        let rate_index = crate::model::Device::create("Polysynth", crate::model::Uid(1)).unwrap().params[poly::ARP_RATE].labels.iter().position(|l| l == "1/16").expect("a sixteenth");
+        let mut arp = arp;
+        arp[poly::ARP_RATE] = rate_index as f32;
+        let notes = [(0.0, NoteOn::held(60, 0.9)), (0.0, NoteOn::held(67, 0.9))];
+        let x = play_notes(&arp, &notes, 1.0);
+        // The first step starts at once (the song at beat 0), the next an eighth of a second on.
+        assert!(rms(&at(&x, 0.0, 0.1)) > 0.02 && rms(&at(&x, 0.3, 0.37)) > 0.02);
+        let (first, second) = (fine_pitch(&at(&x, 0.02, 0.1)), fine_pitch(&at(&x, 0.145, 0.22)));
+        assert!((first - 261.6).abs() < 3.0 && (second - 392.0).abs() < 4.0, "{first} then {second}");
+        assert!((fine_pitch(&at(&x, 0.27, 0.35)) - 261.6).abs() < 3.0, "and round again");
+        // Through full swing on sixteenths, as the Arpeggiator's steps: the second comes a third of
+        // a sixteenth late (at a sixth of a second), the first still sounding where it fell straight.
+        let swung = play_swung(&arp, &notes, 0.5, crate::model::Groove { origin: 0.0, unit: 0.25, amount: 1.0 });
+        assert!((fine_pitch(&at(&swung, 0.13, 0.148)) - 261.6).abs() < 3.0, "the first still: {}", fine_pitch(&at(&swung, 0.13, 0.148)));
+        assert!((fine_pitch(&at(&swung, 0.175, 0.24)) - 392.0).abs() < 4.0, "then the second, late: {}", fine_pitch(&at(&swung, 0.175, 0.24)));
+        // The gate: with it short, the note is gone before the next step.
+        let mut short = arp.clone();
+        short[poly::ARP_GATE] = 20.0;
+        let x = play_notes(&short, &notes, 0.5);
+        assert!(rms(&at(&x, 0.08, 0.12)) < 0.1 * rms(&at(&x, 0.005, 0.02)), "silent between steps: {} against {}", rms(&at(&x, 0.08, 0.12)), rms(&at(&x, 0.005, 0.02)));
+        // A major chord on one key: its third and fifth sound with it.
+        let chord = values(&[(poly::CHORD, 4.0), (poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
+        let (l, _) = play(&chord, &[], 57, 0.4);
+        assert!(db_at(&l, 277.2) > db_at(&l, 250.0) + 20.0 && db_at(&l, 329.6) > db_at(&l, 300.0) + 20.0, "the third and the fifth");
+        // Let go, every note of it stops.
+        let x = play_notes(&chord, &[(0.0, NoteOn::held(57, 0.9)), (0.2, NoteOn::off(57))], 1.0);
+        assert!(rms(&at(&x, 0.8, 1.0)) < 1e-4);
+    }
+
+    #[test]
+    fn additive_oscillators_sum_their_drawn_partials_stretched_apart() {
+        let additive = |edits: &[(usize, f32)]| {
+            let mut all = vec![(poly::osc(0, poly::MODE), poly::ADDITIVE as f32), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::osc(0, poly::HARMONICS), 8.0)];
+            all.extend_from_slice(edits);
+            values(&all)
+        };
+        // The default table, a saw's partials: each about 6 dB under the last.
+        let (l, _) = play(&additive(&[]), &[], 57, 0.4);
+        let (h1, h2, h4) = (db_at(&l, 220.0), db_at(&l, 440.0), db_at(&l, 880.0));
+        assert!((h1 - h2 - 6.0).abs() < 1.5 && (h2 - h4 - 6.0).abs() < 1.5, "{h1} {h2} {h4}");
+        assert!(db_at(&l, 220.0 * 9.0) < h1 - 40.0, "eight partials only");
+        // Odd only takes the second away; a tilt of −12 dB an octave takes the fourth down further.
+        let (l, _) = play(&additive(&[(poly::osc(0, poly::ODD_EVEN), -100.0)]), &[], 57, 0.4);
+        assert!(db_at(&l, 440.0) < db_at(&l, 220.0) - 40.0);
+        let (l, _) = play(&additive(&[(poly::osc(0, poly::TILT), -12.0)]), &[], 57, 0.4);
+        assert!(db_at(&l, 220.0) - db_at(&l, 880.0) > 25.0, "{}", db_at(&l, 220.0) - db_at(&l, 880.0));
+        // Stretched, the fourth partial sits above four times the note.
+        let (l, _) = play(&additive(&[(poly::osc(0, poly::STRETCH), 50.0)]), &[], 57, 0.4);
+        let want = 220.0 * 4.0 * (1.0 + 0.02 * 0.5 * 16.0f32).sqrt();
+        assert!(db_at(&l, want) > db_at(&l, 880.0) + 10.0, "the fourth at {want:.0} Hz, not 880: {} against {}", db_at(&l, want), db_at(&l, 880.0));
+        // Drawn: the table from a cycle with only the third partial up.
+        let mut synth = Polysynth::new(48000.0);
+        let mut points = vec![crate::model::AutomationPoint::new(0.0, 0.0), crate::model::AutomationPoint::new(2.0, 0.0), crate::model::AutomationPoint::new(2.5, 1.0), crate::model::AutomationPoint::new(3.0, 0.0), crate::model::AutomationPoint::new(32.0, 0.0)];
+        points.iter_mut().for_each(|p| p.shape = crate::model::AutomationShape::Hold);
+        synth.follow_cycle(&crate::model::Cycle { length: 32.0, points });
+        let params = additive(&[]);
+        synth.note_on(NoteOn::held(57, 0.9), &params);
+        let mut out = Vec::new();
+        for frame in 0..(0.4 * 48000.0 / 64.0) as u64 {
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+            let mut block = Block::default();
+            synth.render(&ctx, &params, &[], &mut block);
+            out.extend_from_slice(&block.l);
+        }
+        assert!(db_at(&out, 660.0) > db_at(&out, 220.0) + 20.0, "the third alone: {} against {}", db_at(&out, 660.0), db_at(&out, 220.0));
+    }
+
+    #[test]
+    fn tunings_move_the_fifth_and_a_scala_file_reads() {
+        // In just intonation from C, the G over A... from A as root, E is a pure fifth: 701.96 cents.
+        let fifth = |tuning: f32| {
+            let params = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::TUNING, tuning), (poly::TUNING_ROOT, 9.0)]);
+            let (a, _) = play(&params, &[], 57, 0.4);
+            let (e, _) = play(&params, &[], 64, 0.4);
+            1200.0 * (fine_pitch(&e) / fine_pitch(&a)).log2()
+        };
+        assert!((fifth(0.0) - 700.0).abs() < 1.5, "equal: {}", fifth(0.0));
+        assert!((fifth(1.0) - 701.96).abs() < 1.5, "just: {}", fifth(1.0));
+        assert!((fifth(3.0) - 696.58).abs() < 1.5, "meantone: {}", fifth(3.0));
+        // 24-TET: a key is a quarter tone.
+        let quarter = {
+            let params = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::TUNING, 7.0), (poly::TUNING_ROOT, 9.0)]);
+            1200.0 * (fine_pitch(&play(&params, &[], 58, 0.4).0) / fine_pitch(&play(&params, &[], 57, 0.4).0)).log2()
+        };
+        assert!((quarter - 50.0).abs() < 1.5, "{quarter}");
+        let scl = "! test.scl\nFive notes\n 5\n!\n 200.0\n 5/4\n 3/2\n 1000.0\n 2/1\n";
+        let tuning = crate::model::Tuning::parse_scl("test", scl).expect("parses");
+        assert_eq!(tuning.name, "Five notes");
+        assert!((tuning.cents[1] - 386.31).abs() < 0.01 && (tuning.cents[4] - 1200.0).abs() < 1e-9, "{:?}", tuning.cents);
+        assert_eq!(crate::model::Tuning::parse_scl("x", "garbage"), None);
+        // Played in it, the sixth key up is an octave (five degrees round).
+        let mut synth = Polysynth::new(48000.0);
+        synth.follow_tuning(Some(&Arc::new(tuning.cents.clone())));
+        let params = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0), (poly::TUNING, poly::SCALE_FILE as f32), (poly::TUNING_ROOT, 9.0)]);
+        let mut hz = Vec::new();
+        for key in [57u8, 62] {
+            synth.kill_all();
+            synth.note_on(NoteOn::held(key, 0.9), &params);
+            let mut out = Vec::new();
+            for frame in 0..(0.3 * 48000.0 / 64.0) as u64 {
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            hz.push(fine_pitch(&out[4800..]));
+        }
+        assert!((hz[1] / hz[0] - 2.0).abs() < 0.01, "{hz:?}");
+    }
+
+    #[test]
+    fn noise_sub_drift_effects_morph_and_formant_do_what_they_say() {
+        let open = [(poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)];
+        let with = |edits: &[(usize, f32)]| {
+            let mut all = open.to_vec();
+            all.extend_from_slice(edits);
+            values(&all)
+        };
+        // Noise alone, decaying: loud at first, gone by its sustain of nothing.
+        let noise = with(&[(poly::osc(0, poly::ON), 0.0), (poly::NOISE_LEVEL, 100.0), (poly::NOISE_DECAY, 50.0), (poly::NOISE_SUSTAIN, 0.0)]);
+        let (l, _) = play(&noise, &[], 60, 0.5);
+        assert!(rms(&l[200..1200]) > 0.005 && rms(&l[20000..]) < 0.002, "{} then {}", rms(&l[200..1200]), rms(&l[20000..]));
+        // A pink one has more lows than a white one.
+        let pink = play(&with(&[(poly::osc(0, poly::ON), 0.0), (poly::NOISE_LEVEL, 100.0), (poly::NOISE_SUSTAIN, 100.0), (poly::NOISE_TYPE, 1.0)]), &[], 60, 0.5).0;
+        let white = play(&with(&[(poly::osc(0, poly::ON), 0.0), (poly::NOISE_LEVEL, 100.0), (poly::NOISE_SUSTAIN, 100.0)]), &[], 60, 0.5).0;
+        let tilt = |x: &[f32]| db_at(x, 200.0) - db_at(x, 8000.0);
+        assert!(tilt(&pink) > tilt(&white) + 8.0, "{} against {}", tilt(&pink), tilt(&white));
+        // The sub an octave down under a sine: its level at half the note.
+        let sub = with(&[(poly::osc(0, poly::WAVE), 0.0), (poly::SUB_LEVEL, 80.0)]);
+        let (l, _) = play(&sub, &[], 69, 0.4);
+        assert!(db_at(&l, 220.0) > db_at(&l, 440.0) - 6.0, "{} under {}", db_at(&l, 220.0), db_at(&l, 440.0));
+        // Drift takes a note off true, each its own way.
+        let drift = with(&[(poly::osc(0, poly::WAVE), 0.0), (poly::DRIFT, 100.0)]);
+        let notes = [(0.0, NoteOn::held(57, 0.9)), (0.3, NoteOn::off(57)), (0.5, NoteOn { beat: 3.0, ..NoteOn::held(57, 0.9) })];
+        let x = play_notes(&drift, &notes, 0.8);
+        let (a, b) = (fine_pitch(&x[2000..12000]), fine_pitch(&x[26000..36000]));
+        assert!((a - b).abs() > 0.5 && (a - 220.0).abs() < 25.0 && (b - 220.0).abs() < 25.0, "{a} and {b}");
+        // The delay repeats a short note; the reverb rings on after it.
+        let short = [(poly::ATTACK, 0.0), (poly::DECAY, 30.0), (poly::SUSTAIN, 0.0), (poly::RELEASE, 10.0)];
+        let dry = play(&with(&short), &[], 60, 1.5).0;
+        let echoed = play(&with(&[short[0], short[1], short[2], short[3], (poly::DELAY_MIX, 50.0), (poly::DELAY_FEEDBACK, 50.0)]), &[], 60, 1.5).0;
+        let hall = play(&with(&[short[0], short[1], short[2], short[3], (poly::REVERB_MIX, 50.0), (poly::REVERB_DECAY, 3.0)]), &[], 60, 1.5).0;
+        let tail = |x: &[f32]| rms(&x[9600..28800]);
+        assert!(tail(&dry) < 1e-4 && tail(&echoed) > 1e-3 && tail(&hall) > 1e-3, "{} {} {}", tail(&dry), tail(&echoed), tail(&hall));
+        // Morphing the Basic table toward the Harmonic one changes the wave; a formant shift
+        // keeps the note while moving its spectrum up.
+        let table = |edits: &[(usize, f32)]| {
+            let mut all = vec![(poly::osc(0, poly::MODE), 1.0), (poly::osc(0, poly::TABLE), 0.0), (poly::osc(0, poly::POSITION), 60.0)];
+            all.extend_from_slice(edits);
+            play(&with(&all), &[], 57, 0.4).0
+        };
+        let (plain, morphed, shifted) = (table(&[]), table(&[(poly::osc(0, poly::TABLE_B), 2.0), (poly::osc(0, poly::MORPH), 100.0)]), table(&[(poly::osc(0, poly::FORMANT), 60.0)]));
+        let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
+        assert!(apart(&plain, &morphed) > 0.02 * rms(&plain));
+        assert!(db_at(&shifted, 110.0) < db_at(&shifted, 220.0) - 20.0 && db_at(&shifted, 165.0) < db_at(&shifted, 220.0) - 20.0, "the period holds: nothing under the note: {} and {} against {}", db_at(&shifted, 110.0), db_at(&shifted, 165.0), db_at(&shifted, 220.0));
+        let centroid = |x: &[f32]| (1..30).map(|h| (h as f32 * 220.0, 10f32.powf(db_at(x, h as f32 * 220.0) / 10.0))).fold((0.0, 0.0), |(w, t), (f, e)| (w + f * e, t + e));
+        let (p, s) = (centroid(&plain), centroid(&shifted));
+        assert!(s.0 / s.1 > 1.5 * p.0 / p.1, "brighter: {} against {}", s.0 / s.1, p.0 / p.1);
+    }
+
+    #[test]
+    fn every_built_in_preset_names_only_parameters_it_has_and_plays() {
+        for preset in crate::presets::built_in("Polysynth") {
+            let mut device = crate::model::Device::create("Polysynth", crate::model::Uid(1)).unwrap();
+            let unknown = preset.apply(&mut device);
+            assert!(unknown.is_empty(), "{}: {unknown:?}", preset.name);
+            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let (l, r) = play(&params, &[None, None, None, None], 60, 0.5);
+            assert!(l.iter().chain(&r).all(|v| v.is_finite()) && rms(&l) > 1e-4, "{} sounds", preset.name);
+        }
+    }
+
+    #[test]
     fn tables_are_band_limited_and_normalized() {
         let t = tables();
         for table in t.tables.iter().chain(&t.classic) {
@@ -1422,7 +2666,7 @@ mod tests {
         // Osc 1 a sine, warped by osc 2, a sine `octave`s from it.
         let picture = |warp: usize, amount: f32, octave: f32| {
             let params = values(&[(poly::osc(0, poly::WAVE), 0.0), (poly::osc(0, poly::WARP), warp as f32), (poly::osc(0, poly::WARP_AMOUNT), amount), (poly::osc(0, poly::WARP_SOURCE), 1.0), (poly::osc(1, poly::WAVE), 0.0), (poly::osc(1, poly::OCTAVE), octave)]);
-            Picture::new(&params, [None; poly::OSC_COUNT]).cycle(0, 0.0, points)
+            Picture::new(&params, [None; poly::OSC_COUNT], None).cycle(0, 0.0, points)
         };
         let plain = picture(0, 0.0, 0.0);
         let sine: Vec<f32> = (0..points).map(|i| (TAU * i as f32 / points as f32).sin()).collect();
@@ -1517,11 +2761,11 @@ mod tests {
         let samples = [Some(Arc::new(AudioBuffer::new(48000, tone.clone(), tone))), None, None];
         let edits = [(poly::osc(0, poly::MODE), poly::GRANULAR as f32), (poly::osc(0, poly::ROOT), 69.0), (poly::osc(0, poly::POSITION), 30.0), (poly::osc(0, poly::GRAIN_SIZE), 100.0), (poly::osc(0, poly::GRAIN_DENSITY), 40.0), (poly::osc(0, poly::GRAIN_SPRAY), 5.0)];
         let params = values(&edits);
-        let mut synth = Polysynth::new();
+        let mut synth = Polysynth::new(48000.0);
         synth.note_on(NoteOn::held(69, 0.9), &params);
         let mut block = Block::default();
         for frame in 0..200u64 {
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             synth.render(&ctx, &params, &samples, &mut block);
         }
         let view = synth.grains(0).expect("grains to show");
@@ -1535,7 +2779,7 @@ mod tests {
         }
         assert!(synth.grains(1).is_none(), "an oscillator not playing grains shows none");
         let classic = values(&[(poly::osc(0, poly::MODE), 0.0)]);
-        synth.render(&Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }, &classic, &samples, &mut block);
+        synth.render(&Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }, &classic, &samples, &mut block);
         assert!(synth.grains(0).is_none(), "nor one switched away from them");
     }
 
@@ -1549,7 +2793,7 @@ mod tests {
 
     /// `notes` (pitch, member channel, an expression on it) played together with `routes`.
     fn expressed(params: &[f32], routes: &[Route], notes: &[(u8, u8, ExpressionKind, f32)]) -> Vec<f32> {
-        let mut synth = Polysynth::new();
+        let mut synth = Polysynth::new(48000.0);
         synth.express(routes);
         for &(pitch, channel, kind, value) in notes {
             synth.note_on(NoteOn::held(pitch, 0.9).on_channel(channel), params);
@@ -1557,7 +2801,7 @@ mod tests {
         }
         let mut out = Vec::new();
         for frame in 0..400u64 {
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             let mut block = Block::default();
             synth.render(&ctx, params, &[], &mut block);
             out.extend_from_slice(&block.l);
@@ -1590,12 +2834,12 @@ mod tests {
     fn a_notes_pan_places_its_voice() {
         let params = values(&[(poly::CUTOFF, 20000.0)]);
         let sides = |pan: f32| {
-            let mut synth = Polysynth::new();
+            let mut synth = Polysynth::new(48000.0);
             synth.note_on(NoteOn::held(60, 0.9).on_channel(3), &params);
             synth.expression(Expression { channel: 3, kind: ExpressionKind::Pan, value: pan });
             let (mut l, mut r) = (Vec::new(), Vec::new());
             for frame in 0..200u64 {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
                 let mut block = Block::default();
                 synth.render(&ctx, &params, &[], &mut block);
                 l.extend_from_slice(&block.l);
@@ -1633,7 +2877,7 @@ mod quality_tests {
 
     /// The same with the settings letting voices run at most `oversample` times the output's rate.
     fn render_at(oversample: usize, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], notes: &[(u64, u8)], blocks: u64) -> Vec<f32> {
-        let mut synth = Polysynth::new();
+        let mut synth = Polysynth::new(48000.0);
         let mut l = Vec::new();
         for frame in 0..blocks {
             for (at, pitch) in notes {
@@ -1641,7 +2885,7 @@ mod quality_tests {
                     synth.note_on(NoteOn::held(*pitch, 0.9), params);
                 }
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: frame * 64, scale: 0, swing: Default::default(), oversample, behind: 0.0 };
             let mut block = Block::default();
             synth.render(&ctx, params, samples, &mut block);
             l.extend_from_slice(&block.l);
@@ -1777,3 +3021,4 @@ mod quality_tests {
         assert!((soft_clip(0.9001) - 0.9001).abs() < 1e-4, "no corner at the knee");
     }
 }
+

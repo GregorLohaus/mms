@@ -1,0 +1,12 @@
+name = "Hard Gate"
+device = "Ducker"
+
+# All the way down at once, straight back up.
+[params]
+Amount = 100.0
+Length = 120.0
+Curve = -40.0
+Attack = 0.0
+Threshold = -24.0
+"Key Low Cut" = 20.0
+"Key High Cut" = 20000.0

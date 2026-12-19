@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::synth_editor::{choice, knob};
 use super::theme;
@@ -86,12 +86,13 @@ fn bore_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
     let (left, right, y) = (rect.left() + 40.0, rect.left() + rect.width() * 0.55, rect.center().y);
     let half = 6.0;
     let outline = Stroke::new(1.5_f32, theme::text_dim());
-    // The tube, flaring at a brass instrument's bell.
+    // The tube, flaring at a brass instrument's bell, or all along a cone.
     let flare = if kind == w::BRASS { 14.0 } else { 3.0 };
-    painter.line_segment([pos2(left, y - half), pos2(right - 30.0, y - half)], outline);
-    painter.line_segment([pos2(left, y + half), pos2(right - 30.0, y + half)], outline);
-    painter.line_segment([pos2(right - 30.0, y - half), pos2(right, y - half - flare)], outline);
-    painter.line_segment([pos2(right - 30.0, y + half), pos2(right, y + half + flare)], outline);
+    let (half_end, bend) = if kind == w::CONE { (half + 7.0, right - 10.0) } else { (half, right - 30.0) };
+    painter.line_segment([pos2(left, y - half), pos2(bend, y - half_end)], outline);
+    painter.line_segment([pos2(left, y + half), pos2(bend, y + half_end)], outline);
+    painter.line_segment([pos2(bend, y - half_end), pos2(right, y - half_end - flare)], outline);
+    painter.line_segment([pos2(bend, y + half_end), pos2(right, y + half_end + flare)], outline);
     let stroke = Stroke::new(2.0_f32, color);
     match kind {
         w::FLUTE => {
@@ -118,7 +119,12 @@ fn bore_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
         let x0 = bars.left() + (n - 1) as f32 * width;
         painter.rect_filled(egui::Rect::from_min_max(pos2(x0 + 1.0, bars.bottom() - tall * bars.height()), pos2(x0 + width - 1.0, bars.bottom())), 0.0, color.gamma_multiply(0.75));
     }
-    let say = if kind == w::REED { "its odd harmonics: a bore closed at the reed" } else { "every harmonic: open at both ends" };
+    let say = match kind {
+        w::REED => "its odd harmonics: a bore closed at the reed",
+        w::CONE => "every harmonic: a cone's apex turns the wave over",
+        w::BRASS => "every harmonic: the lips pick the bore's partial",
+        _ => "every harmonic: open at both ends",
+    };
     painter.text(pos2(bars.left(), rect.bottom() - 2.0), Align2::LEFT_BOTTOM, say, FontId::proportional(9.0), theme::text_dim());
 }
 
@@ -137,8 +143,12 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
     let kind = super::synth_editor::value(track, device, w::INSTRUMENT, session.transport.playhead).round() as usize;
     ui.horizontal_top(|ui| {
         block_in_row(ui, CARD_W, row, |form| {
-            form.heading_with("Blown", |ui| {
+            form.heading("Blown");
+            form.line(|ui| {
                 choice(ui, track, device, w::INSTRUMENT, &w::INSTRUMENTS, color);
+            });
+            form.row("Register", |ui| {
+                choice(ui, track, device, w::REGISTER, &w::REGISTERS, color);
             });
             let embouchure = match kind {
                 w::FLUTE => "Jet",
@@ -146,27 +156,42 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                 _ => "Reed",
             };
             knobs(form, track, device, session, color, &[(w::EMBOUCHURE, embouchure), (w::TONE, "Tone")]);
+            if kind == w::BRASS {
+                form.row("Mute", |ui| {
+                    choice(ui, track, device, w::MUTE, &w::MUTES, color);
+                });
+            }
             let about = match kind {
-                w::FLUTE => "Jet: how far the air travels to the edge; longer leans to the lower notes",
-                w::BRASS => "Lips: how tight, sharpening or flattening their buzz against the bore",
-                _ => "Reed: how stiff, a softer one speaking sooner and buzzier",
+                w::FLUTE => "Jet: how far the air travels to the edge; longer is brighter and slower to speak. Auto overblows to the second octave from D5",
+                w::BRASS => "Lips: how tight, sharpening or flattening their buzz. Auto picks the bore's partial by the note, as valves and lips do",
+                w::CONE => "Reed: how stiff; a softer one gives more. A cone sounds every harmonic; Auto takes the octave key from F4",
+                _ => "Reed: how stiff; a softer one gives more and speaks sooner. Auto overblows to the twelfth above its break",
             };
-            form.paragraph(RichText::new(about).size(10.5).color(theme::text_dim()));
+            form.note(about);
         });
         block_in_row(ui, CARD_W, row, |form| {
             form.heading("Breath");
-            knobs(form, track, device, session, breath, &[(w::BREATH, "Breath"), (w::NOISE, "Noise"), (w::ATTACK, "Attack"), (w::RELEASE, "Release")]);
-            form.paragraph(RichText::new("A note's pressure blows harder; each note tunes itself as it plays").size(10.5).color(theme::text_dim()));
+            knobs(form, track, device, session, breath, &[(w::BREATH, "Breath"), (w::NOISE, "Noise"), (w::ATTACK, "Attack"), (w::RELEASE, "Release"), (w::TONGUE, "Tongue"), (w::FLUTTER, "Flutter"), (w::GROWL, "Growl")]);
+            form.note("A note's pressure blows harder. Tongue pushes the breath at the onset, harder at higher velocity; Flutter is a flutter tongue, Growl a note sung into the bore");
         });
         let vibrato = theme::violet();
         block_in_row(ui, CARD_W, row, |form| {
             form.heading("Vibrato");
             knobs(form, track, device, session, vibrato, &[(w::VIBRATO, "Depth"), (w::VIBRATO_RATE, "Rate")]);
+            let about = match kind {
+                w::FLUTE => "A flute's vibrato is the breath, swelling the note; it comes in a third of a second after the onset",
+                w::BRASS => "Brass vibrato is the lips, moving the pitch more than the level; it comes in a third of a second after the onset",
+                _ => "Half breath, half pitch, as a reed player's; it comes in a third of a second after the onset",
+            };
+            form.note(about);
         });
         let play = theme::text_dim();
         block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Play");
-            knobs(form, track, device, session, play, &[(w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
+            form.heading_with("Play", |ui| {
+                choice(ui, track, device, w::VOICES, &w::VOICE_MODES, play);
+            });
+            knobs(form, track, device, session, play, &[(w::GLIDE, "Glide"), (w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
+            form.note("Mono and Legato play one note, a new one retuning the bore over the Glide while the breath goes on (Mono tongues it again); the note let go falls back to the key still held");
             super::synth_editor::mpe(form, track, device, session);
         });
     });

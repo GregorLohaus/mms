@@ -859,7 +859,7 @@ mod beat_tests {
     fn song(bpm: f64, end_bpm: f64, bars: usize, intro: f64, jitter: f64) -> Song {
         let rate = 48000u32;
         let count = bars * 4;
-        let spbs: Vec<f64> = (0..count).map(|k| 60.0 / (bpm + (end_bpm - bpm) * k as f64 / (count - 1) as f64)).collect();
+        let spbs: Vec<f64> = (0..count).map(|k| crate::model::seconds_per_beat(bpm + (end_bpm - bpm) * k as f64 / (count - 1) as f64)).collect();
         let total = intro + spbs.iter().sum::<f64>() + 1.0;
         let n = (total * rate as f64) as usize;
         let mut out = vec![0f32; n];

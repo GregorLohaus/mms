@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke as Line, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke as Line, Ui, pos2, vec2};
 
 use super::{theme, widgets};
 use crate::compositor::{self, Effect, Image, Layer, Pixels, Scene};
@@ -51,7 +51,7 @@ pub fn frame_beat(project: &Project, clip: Uid, playhead: f64, snap: Snap) -> Op
     if playhead < c.start || playhead >= c.end() {
         return None;
     }
-    let content = c.content_at(project.grid_beat(c, playhead) - c.start).max(0.0);
+    let content = c.content_at(project.written_beat(c, playhead) - c.start).max(0.0);
     let slices = &drawing.slices;
     let slice = slices.at(content).copied();
     if !slices.is_empty() && slice.is_none() {
@@ -81,7 +81,7 @@ fn gap_at(project: &Project, clip: Uid, playhead: f64) -> Option<f64> {
     if playhead < c.start || playhead >= c.end() || drawing.slices.is_empty() || drawing.warped() {
         return None;
     }
-    let content = c.content_at(playhead - c.start).max(0.0);
+    let content = c.content_at(project.written_beat(c, playhead) - c.start).max(0.0);
     drawing.slices.at(content).is_none().then_some(content)
 }
 
@@ -98,9 +98,10 @@ fn fill_gap(project: &mut Project, clip: Uid, content: f64) -> bool {
 /// is from the one painted, and no further than the clip.
 fn go_to(project: &Project, session: &mut Session, clip: Uid, content: f64) {
     let Some(c) = project.clip(clip) else { return };
-    let playhead = session.transport.playhead;
-    let now = c.content_at(playhead - c.start);
-    session.transport.seek((playhead + content - now).clamp(c.start, c.end() - 1e-6));
+    // In the clip's written time, which the frames are in, heard back through the swing.
+    let written = project.written_beat(c, session.transport.playhead);
+    let now = c.content_at(written - c.start);
+    session.transport.seek(project.heard_beat(c, written + content - now).clamp(c.start, c.end() - 1e-6));
 }
 
 fn paper() -> Arc<Vec<u8>> {
@@ -120,7 +121,7 @@ fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, drawing: &
         _ => STEP,
     };
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
-    let now = c.content_at(project.grid_beat(c, session.transport.playhead) - c.start);
+    let now = c.content_at(project.written_beat(c, session.transport.playhead) - c.start);
     let at = ((now + 1e-6) / step).floor() * step;
     // Where each frame starts showing, as the clip's slices and warp play them.
     let (a, b) = c.visible_content();
@@ -156,7 +157,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
         session.focus = Focus::Paint;
     }
     let Some(id) = target(project, session) else {
-        message(ui, "Select an animation clip to paint it, or add one: right-click a track's lane → New Animation Clip");
+        widgets::empty_panel(ui, "Select an animation clip to paint it, or add one: right-click a track's lane → New Animation Clip");
         return;
     };
     let Some(clip) = project.clip(id) else { return };
@@ -175,40 +176,37 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let tweens = index.is_some_and(|i| drawing.frames[i].tween);
     let mut edit = None;
     widgets::form(ui, |form| {
-        form.line(|ui| {
-            let what = match (beat, index) {
-                (None, _) if gap_at(project, id, session.transport.playhead).is_some() => "a gap between slices".to_string(),
-                (None, _) => "playhead outside the clip".to_string(),
-                (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
-                (Some(_), None) => "new frame".to_string(),
-            };
-            let title = RichText::new(format!("PAINT · {name} · {what}")).size(10.5).color(theme::text_dim());
-            widgets::line_with_buttons(ui, title, |ui| {
-                if index.is_some() && widgets::segment(ui, false, "Delete Frame").on_hover_text("Take this frame away; the one before holds on").clicked() {
-                    edit = Some(Edit::Delete);
-                }
-                let can_tween = index.is_some() && after.is_some();
-                let tween = ui.add_enabled_ui(can_tween, |ui| widgets::segment(ui, tweens, "Tween")).inner;
-                if tween.on_hover_text("Turn this frame into the next on the way there, its strokes paired in the order they were drawn").on_disabled_hover_text("Tween from a drawn frame that has one after it").clicked() {
-                    edit = Some(Edit::Tween(!tweens));
-                }
-                let song = session.brush.backdrop == Backdrop::Song;
-                if song {
-                    let mut opacity = session.brush.song_opacity * 100.0;
-                    ui.add(egui::DragValue::new(&mut opacity).range(0.0..=100.0).speed(0.5).suffix(" %"))
-                        .on_hover_text("How strongly the song shows through the paper");
-                    session.brush.song_opacity = opacity / 100.0;
-                    ui.add_space(6.0);
-                }
-                let hint = format!("Paint over the rest of the song's picture, as strong as the setting beside it. {}", keymap::hint(Action::PaintSong));
-                if widgets::segment(ui, song, "Song").on_hover_text(hint).clicked() {
-                    session.brush.backdrop = if song { Backdrop::Paper } else { Backdrop::Song };
-                }
-            });
+        let what = match (beat, index) {
+            (None, _) if gap_at(project, id, session.transport.playhead).is_some() => "a gap between slices".to_string(),
+            (None, _) => "playhead outside the clip".to_string(),
+            (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
+            (Some(_), None) => "new frame".to_string(),
+        };
+        form.title("Paint", &format!("{name} · {what}"), |ui| {
+            if index.is_some() && widgets::segment(ui, false, "Delete Frame").on_hover_text("Take this frame away; the one before holds on").clicked() {
+                edit = Some(Edit::Delete);
+            }
+            let can_tween = index.is_some() && after.is_some();
+            let tween = ui.add_enabled_ui(can_tween, |ui| widgets::segment(ui, tweens, "Tween")).inner;
+            if tween.on_hover_text("Turn this frame into the next on the way there, its strokes paired in the order they were drawn").on_disabled_hover_text("Tween from a drawn frame that has one after it").clicked() {
+                edit = Some(Edit::Tween(!tweens));
+            }
+            let song = session.brush.backdrop == Backdrop::Song;
+            if song {
+                let mut opacity = session.brush.song_opacity * 100.0;
+                ui.add(egui::DragValue::new(&mut opacity).range(0.0..=100.0).speed(0.5).suffix(" %"))
+                    .on_hover_text("How strongly the song shows through the paper");
+                session.brush.song_opacity = opacity / 100.0;
+                ui.add_space(6.0);
+            }
+            let hint = format!("Paint over the rest of the song's picture, as strong as the setting beside it. {}", keymap::hint(Action::PaintSong));
+            if widgets::segment(ui, song, "Song").on_hover_text(hint).clicked() {
+                session.brush.backdrop = if song { Backdrop::Paper } else { Backdrop::Song };
+            }
         });
         form.line(|ui| brush_controls(ui, session));
     });
-    ui.add_space(-1.0);
+    widgets::join_above(ui);
     if let (Some(edit), Some(b), Some(ClipContent::Animation(drawing))) = (edit, beat, project.clip_mut(id).map(|c| &mut c.content)) {
         match edit {
             Edit::Delete => {
@@ -236,7 +234,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     };
     let Some(beat) = beat else {
         let hint = if gap.is_some() { "No slice plays here: paint to fill the gap with one of its own" } else { "Move the playhead into the clip to paint its frames" };
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, hint, FontId::proportional(12.0), theme::text_dim());
+        super::widgets::placeholder(ui.painter(), area, hint);
         return;
     };
 
@@ -320,11 +318,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
             painter.image(texture, frame, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         None => {
-            painter.text(area.center(), Align2::CENTER_CENTER, "Painting needs a GPU", FontId::proportional(12.0), theme::text_dim());
+            super::widgets::placeholder(&painter, area, "Painting needs a GPU");
             return;
         }
     }
-    painter.rect_stroke(frame, 0.0, Line::new(1.0_f32, theme::separator()), egui::StrokeKind::Outside);
+    super::widgets::outline(&painter, frame.expand(1.0));
     if let Some(p) = response.hover_pos().filter(|p| frame.contains(*p)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         let radius = (brush.size / 1080.0 * frame.height() * 0.5).max(1.0);
@@ -391,11 +389,6 @@ fn fit(rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), size)
 }
 
-fn message(ui: &mut Ui, text: &str) {
-    ui.centered_and_justified(|ui| {
-        ui.label(RichText::new(text).color(theme::text_dim()));
-    });
-}
 
 #[cfg(test)]
 mod tests {

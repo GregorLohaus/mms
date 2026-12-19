@@ -1,0 +1,26 @@
+name = "Harpsichord"
+device = "String Synth"
+
+# A quill plucking right by the bridge, every note as hard as the next, damped the moment the key
+# comes up: a bright jangle.
+[params]
+Exciter = "Pluck"
+Position = 6.0
+Hardness = 100.0
+Decay = 2.50
+Damping = 20.0
+Release = 30.0
+Body = "None"
+"Body Amount" = 0.0
+"Mic Position" = 10.0
+"Mic Width" = 40.0
+"Mic Mix" = 60.0
+Tune = 0.0
+Velocity = 10.0
+Volume = 4.0
+Noise = 25.0
+Stiffness = 20.0
+
+[mpe]
+pressure = { Damping = -0.2 }
+timbre = { "Mic Position" = 0.3 }

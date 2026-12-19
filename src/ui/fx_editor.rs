@@ -3,15 +3,16 @@
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{knob, value};
 use super::widgets::{block, block_in_row, cell_grid, heading_row};
 use super::theme;
 use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
-use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, transient};
-use crate::session::Session;
+use crate::media_cache::MediaCache;
+use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, reverb as r, transient};
+use crate::session::{FileDrag, Session};
 
 const WIDTH: f32 = 640.0;
 const PLOT_H: f32 = 180.0;
@@ -27,7 +28,7 @@ fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
 
 fn title(ui: &mut Ui, text: &str, note: &str) {
     heading_row(ui, text, |ui| {
-        ui.label(RichText::new(note).size(10.5).color(theme::text_dim()));
+        super::widgets::caption(ui, note);
     });
 }
 
@@ -210,11 +211,16 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
                     if super::synth_editor::choice(ui, track, device, field(i, eq::SLOPE), &eq::SLOPES, band_color(i)) {
                         session.action_label = Some("EQ Band Slope".into());
                     }
-                    ui.label(RichText::new("an octave").size(10.5).color(theme::text_dim())).on_hover_text(about);
+                    super::widgets::caption(ui, "an octave").on_hover_text(about);
+                });
+                heading_row(ui, "Place", |ui| {
+                    if super::synth_editor::choice(ui, track, device, field(i, eq::PLACE), &eq::PLACES, band_color(i)) {
+                        session.action_label = Some("EQ Band".into());
+                    }
                 });
             }
             None => heading_row(ui, "Bands", |ui| {
-                ui.label(RichText::new("click one to edit it").size(10.5).color(theme::text_dim()));
+                super::widgets::caption(ui, "click one to edit it");
             }),
         }
         // The chosen band's knobs, then the output's.
@@ -249,15 +255,15 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
                 painter.line_segment([pos2(rect.left(), to_y(db)), pos2(rect.right(), to_y(db))], Stroke::new(1.0_f32, theme::grid_sub()));
             }
             painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
-            let (threshold, ratio, makeup) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::MAKEUP, playhead));
-            let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(compressor_curve(db, threshold, ratio, makeup)))).collect();
+            let (threshold, ratio, makeup, knee_db) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::MAKEUP, playhead), value(track, device, c::KNEE, playhead));
+            let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(compressor_curve(db, threshold, ratio, makeup, knee_db)))).collect();
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
             let knee = pos2(to_x(threshold), to_y(threshold + makeup));
             if let Some(pos) = handle(ui, ui.id().with(("comp_threshold", device)), knee, color, &painter) {
                 set(track, device, c::THRESHOLD, ((pos.x - rect.left()) / rect.width() * 60.0 - 60.0).clamp(-60.0, 0.0));
                 session.action_label = Some("Compressor".into());
             }
-            let top = pos2(to_x(0.0), to_y(compressor_curve(0.0, threshold, ratio, makeup)));
+            let top = pos2(to_x(0.0), to_y(compressor_curve(0.0, threshold, ratio, makeup, knee_db)));
             if let Some(pos) = handle(ui, ui.id().with(("comp_ratio", device)), top, color, &painter) {
                 let out = (rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0 - makeup;
                 let rise = (out - threshold).max(0.05);
@@ -266,7 +272,7 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             }
             if let Some(p) = latest(session, device) {
                 let level = (20.0 * p.input.max(1e-5).log10()).clamp(-60.0, 0.0);
-                painter.circle_filled(pos2(to_x(level), to_y(compressor_curve(level, threshold, ratio, makeup).min(0.0))), 3.5, theme::text());
+                painter.circle_filled(pos2(to_x(level), to_y(compressor_curve(level, threshold, ratio, makeup, knee_db).min(0.0))), 3.5, theme::text());
             }
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{threshold:.1} dB  {ratio:.1}:1"), FontId::monospace(10.0), theme::text_dim());
         });
@@ -274,7 +280,14 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             let ui = form.ui();
             title(ui, "LEVELS", "input, output and gain reduction");
             live_scope(ui, device, session, ui.available_width(), true);
-            knobs(ui, track, device, session, &[(c::THRESHOLD, "Threshold"), (c::RATIO, "Ratio"), (c::ATTACK, "Attack"), (c::RELEASE, "Release"), (c::MAKEUP, "Makeup")], color);
+            knobs(ui, track, device, session, &[(c::THRESHOLD, "Threshold"), (c::RATIO, "Ratio"), (c::KNEE, "Knee"), (c::ATTACK, "Attack"), (c::RELEASE, "Release"), (c::MAKEUP, "Makeup"), (c::KEY_CUT, "Key Cut"), (c::MIX, "Mix")], color);
+            heading_row(ui, "Detect", |ui| {
+                if super::synth_editor::choice(ui, track, device, c::DETECT, &c::DETECTS, color) {
+                    session.action_label = Some("Compressor".into());
+                }
+                ui.add_space(8.0);
+                super::widgets::caption(ui, "peaks, or the RMS over 10 ms; a sidechained key is what it listens to, above the Key Cut");
+            });
             lookahead_row(ui, track, device, c::LOOKAHEAD, session, color);
         });
     });
@@ -332,7 +345,7 @@ fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             let ui = form.ui();
             title(ui, "LEVELS", "input, output and gain reduction");
             live_scope(ui, device, session, ui.available_width(), true);
-            knobs(ui, track, device, session, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release")], color);
+            knobs(ui, track, device, session, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release"), (limiter::LINK, "Link")], color);
             lookahead_row(ui, track, device, limiter::LOOKAHEAD, session, color);
         });
     });
@@ -367,7 +380,7 @@ fn transient_shaper(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut S
             let ui = form.ui();
             title(ui, "LEVELS", "input, output and gain");
             live_scope(ui, device, session, ui.available_width(), true);
-            knobs(ui, track, device, session, &[(transient::ATTACK, "Attack"), (transient::SUSTAIN, "Sustain"), (transient::OUTPUT, "Output")], color);
+            knobs(ui, track, device, session, &[(transient::ATTACK, "Attack"), (transient::SUSTAIN, "Sustain"), (transient::OUTPUT, "Output"), (transient::MIX, "Mix")], color);
         });
     });
 }
@@ -420,7 +433,7 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
     });
     block(ui, WIDTH, |form| {
         let ui = form.ui();
-        knobs(ui, track, device, session, &[(mb::ATTACK, "Attack"), (mb::RELEASE, "Release"), (mb::OUTPUT, "Output")], theme::text_dim());
+        knobs(ui, track, device, session, &[(mb::ATTACK, "Attack"), (mb::RELEASE, "Release"), (mb::KNEE, "Knee"), (mb::MIX, "Mix"), (mb::OUTPUT, "Output")], theme::text_dim());
         lookahead_row(ui, track, device, mb::LOOKAHEAD, session, theme::text_dim());
     });
 }
@@ -486,7 +499,7 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
             if synced {
                 // The note value nearest where it is dropped, straight, dotted or triplet.
                 let values = track.param(ParamTarget::Device { device, param: d::DIVISION }).map_or(1, |p| p.labels.len());
-                let beats = ms as f64 / 1000.0 * tempo / 60.0;
+                let beats = crate::model::seconds_to_beats(ms as f64 / 1000.0, tempo);
                 let nearest = (0..values)
                     .flat_map(|i| (0..3).map(move |f| (i, f)))
                     .min_by(|a, b| {
@@ -525,10 +538,10 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
         heading_row(ui, "Mode", |ui| {
             super::synth_editor::choice(ui, track, device, d::MODE, &d::MODES, color);
             ui.add_space(8.0);
-            ui.label(RichText::new(if ping_pong { "echoes bounce left and right" } else { "each side echoes itself" }).size(10.0).color(theme::text_dim()));
+            super::widgets::caption(ui, if ping_pong { "echoes bounce left and right" } else { "each side echoes itself" });
         });
         let timing: &[(usize, &str)] = if synced { &[(d::DIVISION, "Division"), (d::FEEL, "Feel")] } else { &[(d::TIME, "Time")] };
-        let list: Vec<(usize, &str)> = timing.iter().copied().chain([(d::FEEDBACK, "Feedback"), (d::MIX, "Mix"), (d::WIDTH, "Width")]).collect();
+        let list: Vec<(usize, &str)> = timing.iter().copied().chain([(d::FEEDBACK, "Feedback"), (d::MIX, "Mix"), (d::WIDTH, "Width"), (d::OFFSET, "Offset"), (d::LOW_CUT, "Low Cut"), (d::HIGH_CUT, "High Cut"), (d::SATURATION, "Saturation"), (d::MOD_DEPTH, "Mod Depth"), (d::MOD_RATE, "Mod Rate"), (d::DUCK, "Duck")]).collect();
         knobs(ui, track, device, session, &list, color);
     });
 }
@@ -569,38 +582,104 @@ fn room(painter: &egui::Painter, rect: Rect, size: f32, decay: f32, damping: f32
     painter.circle_filled(project(listener), 5.0, theme::text());
 }
 
-fn reverb(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+/// Gives the reverb an impulse response to convolve with.
+fn load_impulse(track: &mut Track, device: Uid, path: std::path::PathBuf) {
+    if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
+        if d.samples.is_empty() {
+            d.samples.push(None);
+        }
+        let mut media = crate::model::MediaRef::default();
+        media.set_path(path);
+        d.samples[0] = Some(media);
+        if let Some(p) = d.params.get_mut(r::MODE) {
+            p.value = p.normalize(r::CONVOLUTION as f32);
+        }
+    }
+}
+
+fn reverb(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
     let playhead = session.transport.playhead;
     let color = theme::violet();
-    let (size, decay, damping) = (value(track, device, 0, playhead), value(track, device, 1, playhead), value(track, device, 2, playhead));
-    block(ui, WIDTH, |form| {
+    let (size, decay, damping) = (value(track, device, r::SIZE, playhead), value(track, device, r::DECAY, playhead), value(track, device, r::DAMPING, playhead));
+    let mode = value(track, device, r::MODE, playhead).round() as usize;
+    let response = block(ui, WIDTH, |form| {
+        form.heading_with("Reverb", |ui| {
+            super::synth_editor::choice(ui, track, device, r::MODE, &r::MODES, color);
+        });
         let ui = form.ui();
-        title(ui, "ROOM", "size, how long it rings and how much the walls soak up the highs");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::bg());
-        let pulse = latest(session, device).map_or(0.0, |p| p.input.clamp(0.0, 1.0).sqrt());
-        if session.hearing(device) {
-            ui.ctx().request_repaint();
+        if mode == r::CONVOLUTION {
+            title(ui, "IMPULSE RESPONSE", "a space as recorded, played for every sound that goes in");
+            let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
+            let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            if !super::synth_editor::waveform(&painter, rect.shrink(4.0), buffer.as_deref(), color) {
+                super::widgets::placeholder(&painter, rect, "Load an impulse response, or drop an audio file here");
+            } else if let Some(b) = &buffer {
+                // How much of it plays.
+                let length = value(track, device, r::LENGTH, playhead) / 100.0;
+                let at = rect.left() + 4.0 + (rect.width() - 8.0) * length;
+                painter.rect_filled(Rect::from_min_max(pos2(at, rect.top()), rect.right_bottom()), 0.0, theme::bg().gamma_multiply(0.6));
+                painter.line_segment([pos2(at, rect.top()), pos2(at, rect.bottom())], Stroke::new(1.0_f32, color));
+                painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{:.2} s", b.len() as f32 / b.rate as f32), FontId::proportional(10.0), theme::text_dim());
+            }
+            ui.horizontal(|ui| {
+                if super::widgets::segment(ui, false, "Load…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "aif", "aiff", "m4a"]).set_title("Load impulse response").pick_file()
+                {
+                    load_impulse(track, device, path);
+                    session.action_label = Some("Load Impulse Response".into());
+                }
+                let name = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("No impulse response".to_string(), |n| n.to_string_lossy().into_owned());
+                ui.add_space(8.0);
+                super::widgets::caption(ui, name);
+            });
+            knobs(ui, track, device, session, &[(r::LENGTH, "Length")], color);
+        } else {
+            title(ui, "ROOM", "size, how long it rings and how much the walls soak up the highs");
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, theme::bg());
+            let pulse = latest(session, device).map_or(0.0, |p| p.input.clamp(0.0, 1.0).sqrt());
+            if session.hearing(device) {
+                ui.ctx().request_repaint();
+            }
+            room(&painter, Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * 0.6, rect.bottom())), size, decay, damping, pulse, color);
+            let tail = Rect::from_min_max(pos2(rect.left() + rect.width() * 0.62, rect.top() + 16.0), rect.max - vec2(8.0, 16.0));
+            painter.text(tail.left_top() + vec2(0.0, -12.0), Align2::LEFT_TOP, format!("Decay {decay:.1} s"), FontId::monospace(10.0), theme::text_dim());
+            let span = (decay * 1.3).max(0.5);
+            let curve = |cutoff: f32| -> Vec<Pos2> {
+                (0..=60).map(|i| {
+                    let t = i as f32 / 60.0 * span;
+                    let level = 10f32.powf(-3.0 * t / (decay * cutoff).max(0.05));
+                    pos2(tail.left() + i as f32 / 60.0 * tail.width(), tail.bottom() - level * tail.height())
+                }).collect()
+            };
+            painter.add(Shape::line(curve(1.0), Stroke::new(2.0_f32, color)));
+            painter.add(Shape::line(curve(1.0 - damping / 100.0 * 0.6), Stroke::new(1.2_f32, color.gamma_multiply(0.5))));
+            painter.text(tail.right_bottom() + vec2(0.0, 2.0), Align2::RIGHT_TOP, "lows · highs", FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+            knobs(ui, track, device, session, &[(r::SIZE, "Size"), (r::DECAY, "Decay"), (r::DAMPING, "Damping"), (r::DIFFUSION, "Diffusion"), (r::EARLY, "Early"), (r::MODULATION, "Modulation")], color);
+            heading_row(ui, "Freeze", |ui| {
+                if super::synth_editor::choice(ui, track, device, r::FREEZE, &["Off", "On"], color) {
+                    session.action_label = Some("Freeze".into());
+                }
+                ui.add_space(8.0);
+                super::widgets::caption(ui, "holds the hall as it is, nothing more going in");
+            });
         }
-        room(&painter, Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * 0.6, rect.bottom())), size, decay, damping, pulse, color);
-        let tail = Rect::from_min_max(pos2(rect.left() + rect.width() * 0.62, rect.top() + 16.0), rect.max - vec2(8.0, 16.0));
-        painter.text(tail.left_top() + vec2(0.0, -12.0), Align2::LEFT_TOP, format!("Decay {decay:.1} s"), FontId::monospace(10.0), theme::text_dim());
-        let span = (decay * 1.3).max(0.5);
-        let curve = |cutoff: f32| -> Vec<Pos2> {
-            (0..=60).map(|i| {
-                let t = i as f32 / 60.0 * span;
-                let level = 10f32.powf(-3.0 * t / (decay * cutoff).max(0.05));
-                pos2(tail.left() + i as f32 / 60.0 * tail.width(), tail.bottom() - level * tail.height())
-            }).collect()
-        };
-        painter.add(Shape::line(curve(1.0), Stroke::new(2.0_f32, color)));
-        painter.add(Shape::line(curve(1.0 - damping / 100.0 * 0.6), Stroke::new(1.2_f32, color.gamma_multiply(0.5))));
-        painter.text(tail.right_bottom() + vec2(0.0, 2.0), Align2::RIGHT_TOP, "lows · highs", FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
-        knobs(ui, track, device, session, &[(0, "Size"), (1, "Decay"), (2, "Damping"), (3, "Mix")], color);
+        title(ui, "SPACE", "how long before it, what of it is heard, how wide, and how much");
+        knobs(ui, track, device, session, &[(r::PRE_DELAY, "Pre-delay"), (r::LOW_CUT, "Low Cut"), (r::HIGH_CUT, "High Cut"), (r::WIDTH, "Width"), (r::MIX, "Mix")], color);
         title(ui, "SIGNAL", "dry input and the reverb that comes out");
         live_scope(ui, device, session, ui.available_width(), false);
     });
+    if response.dnd_hover_payload::<FileDrag>().is_some() {
+        ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
+    }
+    if let Some(file) = response.dnd_release_payload::<FileDrag>() {
+        load_impulse(track, device, file.0.clone());
+        session.action_label = Some("Load Impulse Response".into());
+    }
 }
 
 fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
@@ -640,7 +719,7 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             heading_row(ui, "Mode", |ui| {
                 super::synth_editor::choice(ui, track, device, d::MODE, &d::MODES, color);
             });
-            knobs(ui, track, device, session, &[(d::DRIVE, "Drive"), (d::BIAS, "Bias"), (d::TONE, "Tone"), (d::LOW_CUT, "Low Cut"), (d::MIX, "Mix"), (d::OUTPUT, "Output")], color);
+            knobs(ui, track, device, session, &[(d::DRIVE, "Drive"), (d::BIAS, "Bias"), (d::TONE, "Tone"), (d::LOW_CUT, "Low Cut"), (d::CLEAN_LOWS, "Clean Lows"), (d::MIX, "Mix"), (d::OUTPUT, "Output")], color);
         });
     });
 }
@@ -780,7 +859,7 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
                 super::synth_editor::choice(ui, track, device, ch::SHAPE, &ch::SHAPES, color);
                 ui.add_space(8.0);
                 let about = if shape == ch::TRIANGLE { "bends the pitch up and down evenly" } else { "eases in and out of each bend" };
-                ui.label(RichText::new(about).size(10.0).color(theme::text_dim()));
+                super::widgets::caption(ui, about);
             });
         });
     });
@@ -821,14 +900,24 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         }
         title(ui, "SIGNAL", "the dry input and what comes out with the copies");
         live_scope(ui, device, session, ui.available_width(), false);
-        knobs(ui, track, device, session, &[(ch::RATE, "Rate"), (ch::DEPTH, "Depth"), (ch::DELAY, "Delay"), (ch::FEEDBACK, "Feedback"), (ch::SPREAD, "Spread"), (ch::LOW_CUT, "Low Cut"), (ch::HIGH_CUT, "High Cut"), (ch::MIX, "Mix")], color);
+        heading_row(ui, "Sync", |ui| {
+            if super::synth_editor::choice(ui, track, device, ch::SYNC, &["Off", "On"], color) {
+                session.action_label = Some("Chorus".into());
+            }
+            ui.add_space(8.0);
+            super::widgets::caption(ui, "the rate as a note value of the tempo");
+        });
+        let synced = value(track, device, ch::SYNC, session.transport.playhead) >= 0.5;
+        let timing: &[(usize, &str)] = if synced { &[(ch::DIVISION, "Division"), (ch::FEEL, "Feel")] } else { &[(ch::RATE, "Rate")] };
+        let list: Vec<(usize, &str)> = timing.iter().copied().chain([(ch::DEPTH, "Depth"), (ch::DELAY, "Delay"), (ch::FEEDBACK, "Feedback"), (ch::SPREAD, "Spread"), (ch::LOW_CUT, "Low Cut"), (ch::HIGH_CUT, "High Cut"), (ch::MIX, "Mix")]).collect();
+        knobs(ui, track, device, session, &list, color);
     });
 }
 
 /// The effects with an editor of theirs here.
 pub const EFFECTS: [&str; 9] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Chorus", "Delay", "Reverb"];
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64) {
+pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache) {
     match name {
         "EQ" => eq(ui, track, device, session),
         "Compressor" => compressor(ui, track, device, session),
@@ -836,7 +925,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
         "Limiter" => limiter(ui, track, device, session),
         "Transient Shaper" => transient_shaper(ui, track, device, session),
         "Delay" => delay(ui, track, device, session, tempo),
-        "Reverb" => reverb(ui, track, device, session),
+        "Reverb" => reverb(ui, track, device, session, media),
         "Distortion" => distortion(ui, track, device, session),
         "Chorus" => chorus(ui, track, device, session),
         _ => {}

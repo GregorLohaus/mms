@@ -1,0 +1,15 @@
+name = "Tape Stop"
+device = "Time"
+
+# On through the first half, then slowing evenly to a stop: a parabola down to an eighth of a cycle back.
+[params]
+Smooth = 6.0
+Mix = 100.0
+
+[cycle]
+length = 4.0
+points = [
+    { beat = 0.0, value = 1.0 },
+    { beat = 2.0, value = 1.0 },
+    { beat = 4.0, value = 0.875, shape = "bezier", handles = [[0.3333333333333333, 0.0], [0.6666666666666666, 0.041666666666666664]] },
+]

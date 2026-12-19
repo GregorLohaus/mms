@@ -1,0 +1,14 @@
+name = "Freeze"
+device = "Time"
+
+# The start of the bar, held: a cycle down over the bar.
+[params]
+Smooth = 6.0
+Mix = 100.0
+
+[cycle]
+length = 4.0
+points = [
+    { beat = 0.0, value = 1.0 },
+    { beat = 4.0, value = 0.5 },
+]

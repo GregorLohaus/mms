@@ -1,0 +1,9 @@
+name = "Triplet Pulse"
+device = "Arpeggiator"
+
+# Short triplets.
+[params]
+Rate = "1/8"
+Gate = 30.0
+Octaves = 1.0
+Feel = "Triplet"

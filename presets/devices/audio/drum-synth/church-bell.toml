@@ -1,0 +1,20 @@
+name = "Church Bell"
+device = "Drum Synth"
+
+# A bell struck by its clapper: hum, prime, tierce, quint and nominal, ringing long.
+[params]
+"Tone Level" = 0.0
+"Noise Level" = 0.0
+"Model Level" = 80.0
+"Model Type" = "Bell"
+"Model Pitch" = 220.0
+"Model Decay" = 5000.0
+"Model Damping" = 25.0
+"Model Position" = 40.0
+"Model Hardness" = 70.0
+"Click Level" = 15.0
+"Click Tone" = 3000.0
+Drive = 10.0
+Width = 40.0
+"Vel Drive" = 30.0
+Variation = 5.0

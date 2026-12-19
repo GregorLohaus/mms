@@ -29,6 +29,13 @@ pub enum Shape {
     Plate,
     /// A bar free at both ends, as a xylophone's or a glockenspiel's.
     Bar,
+    /// A drum's shell and the air in it: an air column's odd harmonics with the wood's modes
+    /// between.
+    Shell,
+    /// A church bell: hum, prime, tierce, quint, nominal and the partials over them.
+    Bell,
+    /// A singing bowl: a few widely spaced partials, ringing long.
+    Bowl,
 }
 
 impl Shape {
@@ -36,10 +43,19 @@ impl Shape {
         match index {
             1 => Shape::Plate,
             2 => Shape::Bar,
+            3 => Shape::Shell,
+            4 => Shape::Bell,
+            5 => Shape::Bowl,
             _ => Shape::Membrane,
         }
     }
 }
+
+/// The shapes given as tables: each mode's frequency over the lowest's, and how far it moves where
+/// it is struck in the middle.
+const SHELL: [(f64, f64); 8] = [(1.0, 1.0), (1.52, 0.6), (2.0, 0.5), (2.48, 0.35), (3.01, 0.3), (3.55, 0.2), (4.1, 0.15), (4.6, 0.1)];
+const BELL: [(f64, f64); 8] = [(1.0, 0.7), (2.0, 1.0), (2.4, 0.8), (3.0, 0.6), (4.0, 0.9), (5.0, 0.4), (6.0, 0.3), (8.0, 0.3)];
+const BOWL: [(f64, f64); 6] = [(1.0, 1.0), (2.71, 0.6), (4.96, 0.4), (7.7, 0.25), (10.9, 0.15), (14.5, 0.1)];
 
 /// How one mode moves.
 #[derive(Clone, Copy)]
@@ -51,6 +67,9 @@ enum Form {
     Plate { across: f64, along: f64 },
     /// Its wavenumber.
     Bar { beta: f64 },
+    /// From a table: how far it moves struck in the middle, and its number (the odd ones move
+    /// less toward the edge).
+    Fixed { peak: f64, index: usize },
 }
 
 /// A mode: its frequency as a multiple of the lowest mode's, and its form.
@@ -70,6 +89,7 @@ impl Mode {
             // From the middle toward a corner, off the lines of symmetry so every mode sounds.
             Form::Plate { across, along } => (across * PI * (0.5 - 0.37 * position)).sin() * (along * PI * (0.5 - 0.29 * position)).sin(),
             Form::Bar { beta } => bar_shape(beta, 0.5 - 0.46 * position) / 2.0,
+            Form::Fixed { peak, index } => peak * (1.0 - 0.6 * position * (index % 2) as f64) * (1.0 + 0.3 * position * ((index + 1) % 2) as f64),
         }
     }
 }
@@ -102,9 +122,13 @@ fn bar_shape(beta: f64, x: f64) -> f64 {
 
 /// The first `MODES` modes of each shape, lowest first.
 fn modes(shape: Shape) -> &'static [Mode] {
-    static TABLES: OnceLock<[Vec<Mode>; 3]> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| [membrane_modes(), plate_modes(), bar_modes()]);
+    static TABLES: OnceLock<[Vec<Mode>; 6]> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| [membrane_modes(), plate_modes(), bar_modes(), fixed_modes(&SHELL), fixed_modes(&BELL), fixed_modes(&BOWL)]);
     &tables[shape as usize]
+}
+
+fn fixed_modes(table: &[(f64, f64)]) -> Vec<Mode> {
+    table.iter().enumerate().map(|(index, (ratio, peak))| Mode { ratio: *ratio, form: Form::Fixed { peak: *peak, index } }).collect()
 }
 
 /// Builds the tables, so the first note doesn't on the audio thread.
@@ -238,7 +262,7 @@ pub fn heard(strike: &Strike) -> Vec<(f64, f64, f64)> {
 pub fn place(shape: Shape, position: f64) -> (f64, f64) {
     let position = position.clamp(0.0, 1.0);
     match shape {
-        Shape::Membrane => (0.5 + 0.45 * position, 0.5),
+        Shape::Membrane | Shape::Shell | Shape::Bell | Shape::Bowl => (0.5 + 0.45 * position, 0.5),
         Shape::Plate => (0.5 - 0.37 * position, 0.5 - 0.29 * position),
         Shape::Bar => (0.5 - 0.46 * position, 0.5),
     }
@@ -396,6 +420,13 @@ impl Body {
     }
 
     /// How long a model struck so rings, down 80 dB.
+    /// Pushes every mode by `x` where the model was struck, as noise driving it does: a wash.
+    pub fn excite(&mut self, x: f64) {
+        for k in 0..self.count {
+            self.z[k].im += x * self.weight[k];
+        }
+    }
+
     pub fn length(strike: &Strike) -> f64 {
         strike.tau(1.0) * 10000f64.ln() + strike.contact()
     }

@@ -15,7 +15,7 @@ mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part};
-pub use device::{fits, Branch, ChainKind, Cycle, Device, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, note_value, split, strings, time, transient, winds, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -958,9 +958,14 @@ impl Project {
     }
 
     /// The beat as `clip` has it written that is heard at `beat`: through the swing when the clip is
-    /// on the grid.
-    pub fn grid_beat(&self, clip: &Clip, beat: f64) -> f64 {
+    /// on the grid, the beat itself when it plays as recorded.
+    pub fn written_beat(&self, clip: &Clip, beat: f64) -> f64 {
         if clip.on_grid() { self.swing().written(beat) } else { beat }
+    }
+
+    /// Where the beat `clip` has written at `beat` is heard: the way back from `written_beat`.
+    pub fn heard_beat(&self, clip: &Clip, beat: f64) -> f64 {
+        if clip.on_grid() { self.swing().heard(beat) } else { beat }
     }
 
     pub fn add_section(&mut self, beat: f64) -> Option<f64> {
@@ -989,8 +994,17 @@ impl Project {
         self.sections.retain(|s| s.start != start);
     }
 
+    /// How long one of the song's beats lasts, in seconds.
+    pub fn seconds_per_beat(&self) -> f64 {
+        seconds_per_beat(self.tempo)
+    }
+
     pub fn beats_to_seconds(&self, beats: f64) -> f64 {
-        beats * 60.0 / self.tempo
+        beats_to_seconds(beats, self.tempo)
+    }
+
+    pub fn seconds_to_beats(&self, seconds: f64) -> f64 {
+        seconds_to_beats(seconds, self.tempo)
     }
 
     pub fn demo() -> Self {
@@ -1633,6 +1647,20 @@ mod warp_tests {
         assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6, "{before:?} {after:?}");
         assert!((clip.length - 4.0 * 0.5 / 0.48).abs() < 0.05, "slice became {} beats", clip.length);
         assert_eq!(clip.start - clip.offset, 4.0);
+    }
+
+    #[test]
+    fn what_is_on_the_grid_is_heard_through_the_swing_and_found_again() {
+        let mut p = Project::empty();
+        let mut m = p.meter_at(0.0);
+        m.swing = 1.0;
+        p.set_meter_at(0.0, m);
+        let notes = p.new_clip(ClipKind::Midi, 0.0, 4.0);
+        let recorded = p.new_clip(ClipKind::Audio, 0.0, 4.0);
+        let late = p.heard_beat(&notes, 0.25);
+        assert!(late > 0.25 + 1e-6, "a swung sixteenth is heard late: {late}");
+        assert!((p.written_beat(&notes, late) - 0.25).abs() < 1e-9, "and found again where it was written");
+        assert_eq!(p.heard_beat(&recorded, 0.25), 0.25, "what plays as recorded doesn't swing");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, CursorIcon, Pos2, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Color32, CursorIcon, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::theme;
 use crate::model::Extra;
@@ -25,7 +25,7 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
         super::widgets::segments(ui, |ui| {
             for (i, c) in extra.curves.iter().enumerate() {
                 let colour = Color32::from_rgb(c.colour[0], c.colour[1], c.colour[2]);
-                if super::widgets::segment_in(ui, state.active == i, RichText::new(&c.label).size(10.0), colour).clicked() {
+                if super::widgets::segment_in(ui, state.active == i, &c.label, colour).clicked() {
                     state.active = i;
                 }
             }

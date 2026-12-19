@@ -3,6 +3,7 @@ device = "Polysynth"
 
 # Detuned saws with a filter that swells in a moment, then settles.
 [params]
+"Filter Velocity" = 60.0
 Volume = 0.0
 Cutoff = 900.0
 Resonance = 15.0

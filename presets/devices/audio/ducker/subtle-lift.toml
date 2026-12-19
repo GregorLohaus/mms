@@ -1,0 +1,12 @@
+name = "Subtle Lift"
+device = "Ducker"
+
+# A little room made, slowly.
+[params]
+Amount = 40.0
+Length = 300.0
+Curve = 20.0
+Attack = 5.0
+Threshold = -30.0
+"Key Low Cut" = 20.0
+"Key High Cut" = 20000.0

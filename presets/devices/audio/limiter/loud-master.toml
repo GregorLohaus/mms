@@ -1,0 +1,10 @@
+name = "Loud Master"
+device = "Limiter"
+
+# Six decibels into it and a quick release: louder, still clean.
+[params]
+Gain = 6.0
+Ceiling = -0.5
+Release = 150.0
+Lookahead = "5 ms"
+Link = 100.0

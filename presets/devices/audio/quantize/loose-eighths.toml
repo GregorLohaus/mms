@@ -1,0 +1,9 @@
+name = "Loose Eighths"
+device = "Quantize"
+
+# Half way to the eighth grid: tighter, still human.
+[params]
+Grid = "1/8"
+Amount = 50.0
+Length = 0.0
+Feel = "Straight"

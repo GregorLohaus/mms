@@ -3,6 +3,12 @@ device = "Polysynth"
 
 # A bright saw over a square, gliding between held notes.
 [params]
+"LFO1 On" = "On"
+"LFO1 Shape" = "Sine"
+"LFO1 Rate" = 5.5
+"LFO1 Delay" = 400.0
+"LFO1 Pitch" = 12.0
+Voices = "Legato"
 Volume = 1.0
 Cutoff = 3500.0
 Resonance = 25.0

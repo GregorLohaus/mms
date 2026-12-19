@@ -1,0 +1,25 @@
+name = "Slap Bass"
+device = "String Synth"
+
+# A bass string two octaves down struck by the thumb: a hard bright knock on a round string.
+[params]
+Exciter = "Strike"
+Position = 25.0
+Hardness = 85.0
+Decay = 2.00
+Damping = 50.0
+Release = 100.0
+Body = "None"
+"Body Amount" = 0.0
+"Mic Position" = 20.0
+"Mic Width" = 30.0
+"Mic Mix" = 50.0
+Tune = -24.0
+Velocity = 80.0
+Volume = 2.0
+Noise = 40.0
+Tension = 60.0
+
+[mpe]
+pressure = { Damping = -0.25 }
+timbre = { Hardness = 0.3 }

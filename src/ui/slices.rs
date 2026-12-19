@@ -200,9 +200,11 @@ impl Strip {
             }
             let picked = session.slices.as_ref().filter(|s| s.0 == lane.id).map(|s| s.1.clone()).unwrap_or_default();
             let names = letters(slices);
+            // Slices are in the clip's content, laid out on its axis.
+            let grid = axis.for_clip(clip);
             for span in lane.spans {
                 let within = |c: f64| (c + span.shift).clamp(span.start, span.end);
-                let x = |c: f64| axis.x(within(c));
+                let x = |c: f64| grid.x_written(within(c));
                 for s in slices.iter() {
                     let (x0, x1) = (x(s.start), x(s.end()));
                     if x1 - x0 < 1.0 {
@@ -308,6 +310,7 @@ impl Strip {
                 grab = Grab::Slip;
             }
             let copy = grab == Grab::Move && keymap::active(ui, Action::CopyDrag);
+            let grid = axis.for_clip(c);
             let slices = c.content.slices_mut();
             let s = slices.get(slice).copied();
             let meet = match grab {
@@ -316,7 +319,7 @@ impl Strip {
             };
             if let Some(s) = s {
                 self.before = matches!(grab, Grab::Start | Grab::End | Grab::Meet(_)).then(|| slices.clone());
-                self.drag = Some(Drag { clip, slice, shift, grab, from: axis.beat(origin.x), start: s.start, source: s.source, meet, to: None, copy });
+                self.drag = Some(Drag { clip, slice, shift, grab, from: grid.written(origin.x), start: s.start, source: s.source, meet, to: None, copy });
                 session.slices = Some((clip, BTreeSet::from([slice])));
             }
         }
@@ -325,7 +328,7 @@ impl Strip {
             && response.dragged()
             && let Some(c) = project.clip_mut(d.clip)
         {
-            let beat = axis.beat(pos.x);
+            let beat = axis.for_clip(c).written(pos.x);
             let content = snap.apply(beat, bypass) - d.shift;
             let (lo, hi) = c.visible_content();
             let slices = c.content.slices_mut();
@@ -379,10 +382,12 @@ impl Strip {
         }
         // Where a moved slice will go: drawn there over the others.
         if let Some(Drag { clip, slice, shift, to: Some(to), .. }) = self.drag
-            && let Some(s) = project.clip(clip).and_then(|c| c.content.slices().get(slice))
+            && let Some(c) = project.clip(clip)
+            && let Some(s) = c.content.slices().get(slice)
             && let Some(lane) = lanes.iter().find(|l| l.id == clip)
         {
-            let ghost = Rect::from_x_y_ranges(axis.x(to + shift)..=axis.x(to + shift + s.length), rect.top() + 1.0..=rect.bottom() - 1.0);
+            let grid = axis.for_clip(c);
+            let ghost = Rect::from_x_y_ranges(grid.x_written(to + shift)..=grid.x_written(to + shift + s.length), rect.top() + 1.0..=rect.bottom() - 1.0);
             painter.rect_filled(ghost, 0.0, lane.color.gamma_multiply(0.9));
         }
         if response.drag_stopped() {
@@ -529,8 +534,9 @@ fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&
     }
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
     let playhead = session.transport.playhead;
+    let written = project.written_beat(project.clip(clip)?, playhead);
     let c = project.clip_mut(clip)?;
-    let at_playhead = (playhead >= c.start && playhead < c.end()).then(|| c.content_at(playhead - c.start));
+    let at_playhead = (playhead >= c.start && playhead < c.end()).then(|| c.content_at(written - c.start));
     let extent = c.visible_content();
     let picked: Vec<Slice> = c.content.slices().iter().filter(|s| ids.contains(&s.id)).copied().collect();
     let after = picked.iter().map(|s| s.end()).fold(f64::MIN, f64::max);

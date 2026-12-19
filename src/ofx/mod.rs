@@ -1021,9 +1021,11 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         extras: description.extras.clone(),
         modulators: Vec::new(),
         cycle: None,
+        tuning: None,
         pattern: None,
         kit: None,
         branch: None,
+            preset: None,
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,
@@ -1283,7 +1285,7 @@ impl Rack {
         if remote::in_process() {
             return;
         }
-        let ahead = LOOKAHEAD * project.tempo / 60.0;
+        let ahead = project.seconds_to_beats(LOOKAHEAD);
         let soon = |t: &crate::model::Track| {
             crate::ui::preview::generates(t) || t.clips.iter().any(|c| !c.muted && c.kind().is_picture() && c.end() > beat && c.start < beat + ahead)
         };

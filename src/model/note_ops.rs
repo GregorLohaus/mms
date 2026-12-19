@@ -18,19 +18,97 @@ pub fn quantize(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64) -> BTre
     quantize_with(notes, selected, grid, &LayerSettings::default())
 }
 
-/// Moves notes toward the grid by the settings' strength, and their ends too when it says so. The
-/// grid is straight: the song's swing plays it swung.
+/// The feel a quantize pulls notes to: steps of its grid, written straight and played through a
+/// groove of their own (on top of the song's swing), or the grid's triplets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Pattern {
+    #[default]
+    Grid,
+    Triplets,
+    /// Every second step a little late.
+    Swing,
+    /// Every second step a triplet's third late: long, short.
+    Shuffle,
+    /// Every second step half a step late: dotted, then the short one.
+    Dotted,
+    /// Every second step a little early.
+    Push,
+}
+
+impl Pattern {
+    pub const ALL: [Pattern; 6] = [Pattern::Grid, Pattern::Triplets, Pattern::Swing, Pattern::Shuffle, Pattern::Dotted, Pattern::Push];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Pattern::Grid => "grid",
+            Pattern::Triplets => "triplets",
+            Pattern::Swing => "swing",
+            Pattern::Shuffle => "shuffle",
+            Pattern::Dotted => "dotted",
+            Pattern::Push => "push",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pattern::Grid => "Grid",
+            Pattern::Triplets => "Triplets",
+            Pattern::Swing => "Swing",
+            Pattern::Shuffle => "Shuffle",
+            Pattern::Dotted => "Dotted",
+            Pattern::Push => "Push",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+
+    /// Its steps on a `grid`: how far apart they are written, and the groove they are heard through
+    /// (the song's swing's own, with the step as its unit).
+    fn steps(self, grid: f64) -> (f64, super::Groove) {
+        let groove = |amount: f64| super::Groove { origin: 0.0, unit: grid, amount };
+        match self {
+            Pattern::Grid => (grid, groove(0.0)),
+            Pattern::Triplets => (grid * 2.0 / 3.0, groove(0.0)),
+            Pattern::Swing => (grid, groove(0.5)),
+            Pattern::Shuffle => (grid, groove(1.0)),
+            Pattern::Dotted => (grid, groove(1.5)),
+            Pattern::Push => (grid, groove(-0.5)),
+        }
+    }
+}
+
+/// How strong a step written at `beat` is: on the beat the strongest, on the half beat less, the
+/// steps between the softest. What a quantize's velocity pulls notes toward.
+fn accent(beat: f64) -> f64 {
+    let on = |k: f64| ((beat * k) - (beat * k).round()).abs() < 1e-6;
+    if on(1.0) {
+        1.0
+    } else if on(2.0) {
+        0.8
+    } else {
+        0.65
+    }
+}
+
+/// Moves notes toward the settings' pattern on the grid by its strength, and their ends too when it
+/// says so, and their velocities toward the pattern's accents by its velocity. The pattern is its
+/// own: the song's swing plays it swung on top.
 pub fn quantize_with(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64, settings: &LayerSettings) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
-    let target = |t: f64| (t / grid).round() * grid;
+    let (step, groove) = settings.pattern.steps(grid);
+    let target = |t: f64| groove.snap(t, step);
     let pull = |t: f64, to: f64| t + (to - t) * settings.strength;
     for &i in &picked {
         let (start, end) = (notes[i].start, notes[i].end());
         let snapped = target(start);
         let new_start = pull(start, snapped).max(0.0);
-        let new_end = if settings.ends { pull(end, target(end).max(snapped + grid)) } else { new_start + notes[i].length };
+        let new_end = if settings.ends { pull(end, target(end).max(groove.heard(groove.written(snapped) + step))) } else { new_start + notes[i].length };
         notes[i].start = new_start;
         notes[i].length = (new_end - new_start).max(1e-3);
+        let weight = 1.0 - settings.accent * (1.0 - accent(groove.written(snapped)));
+        notes[i].velocity = (notes[i].velocity as f64 * weight).clamp(1.0 / 127.0, 1.0) as f32;
     }
     ids(notes, &picked)
 }
@@ -184,8 +262,9 @@ pub fn slide_with(notes: &mut [Note], selected: &BTreeSet<u32>, glide: f64) -> B
 }
 
 /// Spreads every chord (two or more notes starting together) out like a strum, each note `spread`
-/// beats after the one before it in the settings' direction (Up & Down alternates chord by chord).
-/// The notes still end where they did.
+/// beats after the one before it in the settings' direction (Up & Down alternates chord by chord),
+/// each louder or softer than the one before by the settings' ramp, up to it by the last. The notes
+/// still end where they did.
 pub fn strum_with(notes: &mut [Note], selected: &BTreeSet<u32>, settings: &LayerSettings) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
     let mut chords: Vec<Vec<usize>> = Vec::new();
@@ -214,9 +293,11 @@ pub fn strum_with(notes: &mut [Note], selected: &BTreeSet<u32>, settings: &Layer
                 }
             }
         }
+        let last = (chord.len() - 1) as f64;
         for (step, &i) in chord.iter().enumerate() {
             let delay = step as f64 * settings.spread;
             let n = &mut notes[i];
+            n.velocity = (n.velocity as f64 + settings.ramp * step as f64 / last).clamp(1.0 / 127.0, 1.0) as f32;
             let end = n.end();
             n.start += delay.min(n.length * 0.9);
             n.length = end - n.start;
@@ -359,6 +440,10 @@ pub struct LayerSettings {
     pub strength: f64,
     /// Quantize: whether note ends move onto the grid too.
     pub ends: bool,
+    /// Quantize: the feel notes are pulled to.
+    pub pattern: Pattern,
+    /// Quantize: how far velocities follow the pattern's accents, from 0 to 1.
+    pub accent: f64,
     /// Arpeggiate: the order of the steps. Strum: the order the notes come in.
     pub direction: Direction,
     /// Arpeggiate: how many octaves the arpeggio climbs through, from 1.
@@ -371,6 +456,9 @@ pub struct LayerSettings {
     pub glide: f64,
     /// Strum: beats between one note of a chord and the next.
     pub spread: f64,
+    /// Strum: how much louder (or softer, below 0) the last note of a chord comes than the first,
+    /// a fraction of velocity's range, the notes between in step.
+    pub ramp: f64,
     /// Humanize: how far velocity, pan, pressure and timbre vary either way, as fractions of their ranges.
     pub velocity: f64,
     pub pan: f64,
@@ -385,12 +473,15 @@ impl Default for LayerSettings {
         Self {
             strength: 1.0,
             ends: false,
+            pattern: Pattern::Grid,
+            accent: 0.0,
             direction: Direction::Up,
             octaves: 1,
             gate: 1.0,
             gap: 0.0,
             glide: 0.5,
             spread: 1.0 / 32.0,
+            ramp: 0.0,
             velocity: 0.1,
             pan: 0.1,
             pressure: 0.1,
@@ -412,6 +503,12 @@ impl LayerSettings {
                 }
                 if self.ends {
                     parts.push("ends".into());
+                }
+                if self.pattern != d.pattern {
+                    parts.push(self.pattern.label().to_lowercase());
+                }
+                if self.accent > 1e-9 {
+                    parts.push(format!("vel {:.0}%", self.accent * 100.0));
                 }
             }
             LayerKind::Arpeggiate => {
@@ -441,6 +538,9 @@ impl LayerSettings {
                 parts.push(beats(self.spread));
                 if self.direction != d.direction {
                     parts.push(self.direction.strum_label().to_lowercase());
+                }
+                if self.ramp.abs() > 1e-9 {
+                    parts.push(format!("vel {:+.0}%", self.ramp * 100.0));
                 }
             }
             LayerKind::Humanize => {
@@ -721,6 +821,43 @@ mod tests {
         assert!(out[2].slide == n[2].slide && out[4].slide.is_empty(), "only notes starting in the layer slide, a drawn curve stays");
         let long = NoteLayer { settings: LayerSettings { glide: 0.25, ..Default::default() }, ..NoteLayer::new(Uid(1), LayerKind::Slide, 0.0, 1.0, 0.25) };
         assert_eq!(pitch.pairs(&apply_layers(&[long], n)[0].slide)[0], (0.75, 0.0));
+    }
+
+    #[test]
+    fn quantize_patterns_pull_every_second_step_their_way_and_velocity_follows_the_accents() {
+        let starts = |pattern: Pattern| {
+            let mut n = notes(&[(60, 0.02, 0.1), (60, 0.27, 0.1), (60, 0.48, 0.1), (60, 0.8, 0.1)]);
+            let settings = LayerSettings { pattern, ..Default::default() };
+            quantize_with(&mut n, &BTreeSet::new(), 0.25, &settings);
+            n.iter().map(|n| (n.start * 1000.0).round() / 1000.0).collect::<Vec<_>>()
+        };
+        assert_eq!(starts(Pattern::Grid), vec![0.0, 0.25, 0.5, 0.75]);
+        // Every second sixteenth a sixth of one late, a third (a triplet's feel), half (dotted).
+        assert_eq!(starts(Pattern::Swing), vec![0.0, 0.292, 0.5, 0.792]);
+        assert_eq!(starts(Pattern::Shuffle), vec![0.0, 0.333, 0.5, 0.833]);
+        assert_eq!(starts(Pattern::Dotted), vec![0.0, 0.375, 0.5, 0.875]);
+        // Early instead.
+        assert_eq!(starts(Pattern::Push), vec![0.0, 0.208, 0.5, 0.708]);
+        // The grid's triplets: sixths of a beat.
+        assert_eq!(starts(Pattern::Triplets), vec![0.0, 0.333, 0.5, 0.833]);
+        // Velocity: full on the beat, less on the half beat, least between; none at 0.
+        let mut n = notes(&[(60, 0.0, 0.1), (60, 0.25, 0.1), (60, 0.5, 0.1)]);
+        quantize_with(&mut n, &BTreeSet::new(), 0.25, &LayerSettings { accent: 1.0, ..Default::default() });
+        let v: Vec<f32> = n.iter().map(|n| n.velocity).collect();
+        assert!((v[0] - 0.8).abs() < 1e-6 && (v[1] - 0.8 * 0.65).abs() < 1e-6 && (v[2] - 0.8 * 0.8).abs() < 1e-6, "{v:?}");
+        let mut n = notes(&[(60, 0.25, 0.1)]);
+        quantize_with(&mut n, &BTreeSet::new(), 0.25, &LayerSettings::default());
+        assert_eq!(n[0].velocity, 0.8, "untouched without it");
+    }
+
+    #[test]
+    fn a_strums_velocity_ramps_from_the_first_note_to_the_last() {
+        let mut n = notes(&[(60, 0.0, 1.0), (64, 0.0, 1.0), (67, 0.0, 1.0)]);
+        strum_with(&mut n, &BTreeSet::new(), &LayerSettings { ramp: -0.2, ..Default::default() });
+        let mut by_pitch: Vec<(u8, f32)> = n.iter().map(|n| (n.pitch, n.velocity)).collect();
+        by_pitch.sort_by_key(|p| p.0);
+        let v: Vec<f32> = by_pitch.iter().map(|p| p.1).collect();
+        assert!((v[0] - 0.8).abs() < 1e-6 && (v[1] - 0.7).abs() < 1e-6 && (v[2] - 0.6).abs() < 1e-6, "up, each softer: {v:?}");
     }
 
     #[test]

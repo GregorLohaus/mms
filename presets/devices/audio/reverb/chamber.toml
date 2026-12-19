@@ -1,0 +1,16 @@
+name = "Chamber"
+device = "Reverb"
+
+# A chamber: medium-sized, warm, a second and a half.
+[params]
+Size = 40.0
+Decay = 1.40
+Damping = 45.0
+Mix = 25.0
+Mode = "Hall"
+Pre-delay = 10.0
+"Low Cut" = 80.0
+"High Cut" = 10000.0
+Width = 100.0
+Modulation = 25.0
+Early = 40.0

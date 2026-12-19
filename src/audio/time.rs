@@ -98,7 +98,7 @@ impl Effect for Time {
             self.written += 1;
             self.heard = (self.heard + 1).min(len - 4);
             let beat = ctx.beat + i as f64 * ctx.beats_per_sample;
-            let delay = time::delay_at(self.length, &self.points, beat) / ctx.beats_per_sample;
+            let delay = back_at(&ctx.swing, self.length, &self.points, beat) / ctx.beats_per_sample;
             let at = self.written as f64 - 1.0 - delay;
             // A jump fades over from where the read was heading, once (a shape's steep line jumps every
             // sample down it); the read's speed is taken to go on as it was, so where it lands isn't a
@@ -132,13 +132,21 @@ impl Effect for Time {
     }
 }
 
+/// How far back, in beats as heard, the cycle plays at `beat`: it is on the grid, so it is read
+/// where the song is written (as modulators are) and the moment it reaches back to is heard
+/// through the swing too.
+fn back_at(swing: &crate::model::Groove, length: f64, points: &[AutomationPoint], beat: f64) -> f64 {
+    let written = swing.written(beat);
+    (beat - swing.heard(written - time::delay_at(length, points, written))).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ctx(beat: f64, frame: u64) -> Context {
         // 120 BPM at 48 kHz.
-        Context { sample_rate: 48000.0, beat, position: beat, beats_per_sample: 2.0 / 48000.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4 }
+        Context { sample_rate: 48000.0, beat, position: beat, beats_per_sample: 2.0 / 48000.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
     }
 
     /// Plays a ramp (each sample its own index) through the device for `beats`, from the song's
@@ -150,6 +158,14 @@ mod tests {
     /// `playing`: false runs it on the clock live playing keeps while the song is stopped.
     fn run_on(cycle: &Cycle, beats: f64, playing: bool) -> Vec<f32> {
         run_input(cycle, beats, playing, 0.0, |n| n as f32)
+    }
+
+    /// The map of a built-in preset, over a bar.
+    fn shaped(name: &str) -> Cycle {
+        let mut device = crate::model::Device::create("Time", crate::model::Uid(0)).unwrap();
+        let preset = crate::presets::built_in("Time").into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no {name} preset"));
+        assert!(preset.apply(&mut device).is_empty());
+        device.cycle.unwrap()
     }
 
     /// The same with jumps faded over `smooth` ms and `input` giving sample `n` of what goes in.
@@ -184,14 +200,13 @@ mod tests {
 
     #[test]
     fn stopped_it_shapes_what_is_played_live_as_it_does_the_song() {
-        let cycle = Cycle { length: 4.0, points: time::preset("Reverse", 4.0) };
+        let cycle = shaped("Reverse");
         assert_eq!(run_on(&cycle, 8.0, false), run(&cycle, 8.0));
     }
 
     #[test]
     fn going_down_plays_the_cycle_before_backwards() {
-        let cycle = Cycle { length: 4.0, points: time::preset("Reverse", 4.0) };
-        let out = run(&cycle, 8.0);
+        let out = run(&shaped("Reverse"), 8.0);
         let bar = 96000usize;
         // In the second cycle, a quarter of the way in: the cycle before, a quarter from its end.
         let at = bar + bar / 4;
@@ -202,10 +217,12 @@ mod tests {
 
     #[test]
     fn a_flat_shape_holds_and_half_speed_slows() {
-        let freeze = run(&Cycle { length: 4.0, points: time::preset("Freeze", 4.0) }, 4.0);
-        let odd: Vec<_> = freeze.iter().enumerate().skip(50_000).take(45_000).filter(|(_, v)| (**v - freeze[50_000]).abs() > 1e-3).take(5).collect();
+        let freeze = run(&shaped("Freeze"), 4.0);
+        // The map's values are f32: read back along a slope, the place read wanders by hundredths
+        // of a sample.
+        let odd: Vec<_> = freeze.iter().enumerate().skip(50_000).take(45_000).filter(|(_, v)| (**v - freeze[50_000]).abs() > 0.05).take(5).collect();
         assert!(odd.is_empty(), "held at the cycle's start: {} then {odd:?}", freeze[50_000]);
-        let half = run(&Cycle { length: 4.0, points: time::preset("Half Speed", 4.0) }, 4.0);
+        let half = run(&shaped("Half Speed"), 4.0);
         assert!((half[80_000] - 40_000.0).abs() < 2.0, "{}", half[80_000]);
     }
 
@@ -214,7 +231,7 @@ mod tests {
         // A 10 kHz tone at half speed is a 5 kHz one at its level. Read by straight lines between
         // samples, every other one fell halfway and came out 2 dB down, which made copies around it.
         let tone = |n: u64| (0.5 * (std::f64::consts::TAU * 10000.0 * n as f64 / 48000.0).sin()) as f32;
-        let half = run_input(&Cycle { length: 4.0, points: time::preset("Half Speed", 4.0) }, 4.0, true, 0.0, tone);
+        let half = run_input(&shaped("Half Speed"), 4.0, true, 0.0, tone);
         let part = &half[50_000..58_192];
         let level = (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt() * std::f32::consts::SQRT_2;
         assert!((level - 0.5).abs() < 0.005, "at its level: {level}");
@@ -224,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_jump_fades_over_from_where_the_read_was_heading() {
-        let out = run_input(&Cycle { length: 4.0, points: time::preset("Stutter", 4.0) }, 8.0, true, 6.0, |n| n as f32);
+        let out = run_input(&shaped("Stutter"), 8.0, true, 6.0, |n| n as f32);
         // On a ramp, a fade over 6 ms (288 samples) between places at most 72000 apart moves at most
         // 250 a sample. A jump faded again from where it landed read on at its jump's speed: from
         // nowhere it had been.
@@ -233,10 +250,31 @@ mod tests {
     }
 
     #[test]
-    fn ahead_of_now_holds_at_now() {
-        // A shape that would play the end of the cycle from its start.
-        let ahead = Cycle { length: 4.0, points: vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(4.0, 1.0)] };
-        let out = run(&ahead, 4.0);
-        assert!((out[30_000] - 30_000.0).abs() < 1.0, "{}", out[30_000]);
+    fn rising_catches_up_to_now() {
+        // Half speed through the first half of the bar, then quicker, back at now by its end.
+        let out = run(&shaped("Slow Then Catch Up"), 4.0);
+        let bar = 96000usize;
+        assert!((out[bar / 2] - (bar / 4) as f32).abs() < 2.0, "a quarter of a bar back half way: {}", out[bar / 2]);
+        assert!((out[bar - 1] - (bar - 1) as f32).abs() < 2.0, "at now by its end: {}", out[bar - 1]);
+        // Every step of the map is an eighth of a cycle back: a line one step down over the bar
+        // plays at seven eighths of the pace.
+        let step = Cycle { length: 4.0, points: vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(4.0, 1.0 - 1.0 / 16.0)] };
+        let out = run(&step, 4.0);
+        assert!((out[bar - 1] - (bar as f32 * 7.0 / 8.0)).abs() < 2.0, "{}", out[bar - 1]);
+    }
+
+    #[test]
+    fn the_cycle_is_read_and_reaches_back_through_the_swing() {
+        // A sixteenth back, written, all the way through.
+        let length = 4.0;
+        let value = 1.0 - 0.25 / (time::REACH * length) as f32;
+        let points = vec![AutomationPoint::new(0.0, value), AutomationPoint::new(length, value)];
+        let straight = crate::model::Groove::default();
+        assert!((back_at(&straight, length, &points, 0.25) - 0.25).abs() < 1e-9, "straight, a sixteenth back");
+        // Full swing on sixteenths: the second of each pair heard a third of one late.
+        let swung = crate::model::Groove { origin: 0.0, unit: 0.25, amount: 1.0 };
+        let late = swung.heard(0.25);
+        assert!(late > 0.25 + 1e-6, "the second sixteenth comes late");
+        assert!((back_at(&swung, length, &points, late) - late).abs() < 1e-9, "from the late sixteenth a written one back is the first, heard at 0");
     }
 }

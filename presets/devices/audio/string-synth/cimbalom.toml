@@ -5,7 +5,7 @@ device = "String Synth"
 [params]
 Exciter = "Strike"
 Position = 12.0
-Hardness = 70.0
+Hardness = 40.0
 Decay = 4.0
 Damping = 25.0
 Release = 1500.0

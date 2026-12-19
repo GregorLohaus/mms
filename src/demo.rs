@@ -13,7 +13,7 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 fn beat(b: f32) -> f32 {
-    b * 60.0 / TEMPO
+    crate::model::beats_to_seconds(b as f64, TEMPO as f64) as f32
 }
 
 fn hz(midi: f32) -> f32 {

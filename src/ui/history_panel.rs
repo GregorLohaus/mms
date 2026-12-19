@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Stroke, Ui, pos2};
 
 use super::{theme, widgets};
 use crate::history::History;
@@ -11,19 +11,16 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let entries = history.entries();
     let cursor = history.cursor();
     widgets::form(ui, |form| {
-        form.line(|ui| {
-            let title = RichText::new(format!("HISTORY · {} steps", entries.len())).size(10.5).color(theme::text_dim());
-            widgets::line_with_buttons(ui, title, |ui| {
-                if ui.add_enabled_ui(history.can_redo(), |ui| widgets::segment(ui, false, "Redo")).inner.clicked() {
-                    session.history_jump = history.redo_target();
-                }
-                if ui.add_enabled_ui(history.can_undo(), |ui| widgets::segment(ui, false, "Undo")).inner.clicked() {
-                    session.history_jump = history.parent_of(cursor);
-                }
-            });
+        form.title("History", &format!("{} steps", entries.len()), |ui| {
+            if ui.add_enabled_ui(history.can_redo(), |ui| widgets::segment(ui, false, "Redo")).inner.clicked() {
+                session.history_jump = history.redo_target();
+            }
+            if ui.add_enabled_ui(history.can_undo(), |ui| widgets::segment(ui, false, "Undo")).inner.clicked() {
+                session.history_jump = history.parent_of(cursor);
+            }
         });
     });
-    ui.add_space(-1.0);
+    widgets::join_above(ui);
 
     let count = entries.len() + 1;
     let parent = |p: usize| history.parent_of(p).unwrap_or(0);
@@ -72,21 +69,26 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let graph_w = lanes.min(8) as f32 * LANE_W + 6.0;
     let lane_x = |left: f32, l: usize| left + 8.0 + l.min(7) as f32 * LANE_W;
 
-    ui.spacing_mut().item_spacing.y = 0.0;
+    // Its rows share their lines (as `ListRow`s do), so each takes a point less.
+    ui.spacing_mut().item_spacing.y = -1.0;
     egui::ScrollArea::vertical()
         .id_salt("history_panel")
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show_rows(ui, ROW_H, count, |ui, range| {
             for row in range {
-                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                let (label, detail) = match row {
+                    0 => ("Empty Project".to_string(), String::new()),
+                    n => {
+                        let e = &entries[n - 1];
+                        let secs = (e.time / 1000) % 86400;
+                        (e.label.clone(), format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60))
+                    }
+                };
+                // The graph of steps is drawn over the room left before the label.
+                let response = widgets::ListRow::new(&label).selected(row == cursor).dim(!on_path[row]).detail(detail).indent(graph_w).show(ui);
+                let rect = response.rect;
                 let painter = ui.painter_at(rect);
-                painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
-                if row == cursor {
-                    painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.18));
-                } else if response.hovered() {
-                    painter.rect_filled(rect, 0.0, theme::row_selected());
-                }
                 let mid = rect.center().y;
                 for child in 1..count {
                     let from = parent(child);
@@ -114,19 +116,6 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                 } else {
                     painter.circle_filled(dot, 3.0, tone(row));
                 }
-                let (label, detail) = match row {
-                    0 => ("Empty Project".to_string(), String::new()),
-                    n => {
-                        let e = &entries[n - 1];
-                        let secs = (e.time / 1000) % 86400;
-                        (e.label.clone(), format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60))
-                    }
-                };
-                let color = if on_path[row] { theme::text() } else if ahead[row] { theme::text_dim() } else { theme::text_dim().gamma_multiply(0.6) };
-                let text_left = rect.left() + graph_w + 8.0;
-                let clip = painter.with_clip_rect(egui::Rect::from_min_max(pos2(text_left, rect.top()), pos2(rect.right() - 60.0, rect.bottom())));
-                clip.text(pos2(text_left, mid), Align2::LEFT_CENTER, label, FontId::proportional(12.0), color);
-                painter.text(pos2(rect.right() - 6.0, mid), Align2::RIGHT_CENTER, detail, FontId::proportional(10.0), Color32::from_gray(110));
                 if response.clicked() {
                     session.history_jump = Some(row);
                 }

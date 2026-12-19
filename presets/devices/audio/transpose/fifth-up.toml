@@ -1,0 +1,6 @@
+name = "Fifth Up"
+device = "Transpose"
+
+# Up a fifth.
+[params]
+Semitones = 7.0

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, Ui, pos2, vec2};
 
 use super::synth_editor::{choice, knob};
 use super::theme;
@@ -17,8 +17,8 @@ use crate::session::Session;
 /// The rate a note is drawn from: plenty for a picture.
 const RATE: f32 = 24000.0;
 const CARD_W: f32 = 222.0;
-/// Four cards across, each edge shared with the next.
-const GRAPH_W: f32 = CARD_W * 4.0 - 3.0;
+/// Five cards across, each edge shared with the next.
+const GRAPH_W: f32 = CARD_W * 5.0 - 4.0;
 const GRAPH_H: f32 = 140.0;
 const STRING_H: f32 = 54.0;
 
@@ -103,6 +103,12 @@ fn string_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
         painter.circle_filled(pos2(x, y + 15.0), 4.0, theme::violet());
         painter.text(pos2(x, y + 15.0), Align2::CENTER_CENTER, name, FontId::proportional(7.5), theme::contrast_text(theme::violet()));
     }
+    // A light touch at a node, from the nut.
+    if let Some(touch) = params.get(s::TOUCH).and_then(|t| [0.5, 1.0 / 3.0, 0.25].get((t.round() as usize).wrapping_sub(1)).copied()) {
+        let x = left + touch * (right - left);
+        painter.circle_stroke(pos2(x, y - 8.0), 4.0, Stroke::new(1.5_f32, theme::text_dim()));
+        painter.line_segment([pos2(x, y - 4.0), pos2(x, y)], Stroke::new(1.5_f32, theme::text_dim()));
+    }
     let at = right - position * (right - left);
     let stroke = Stroke::new(2.0_f32, color);
     match exciter {
@@ -138,6 +144,21 @@ fn knobs(form: &mut Form<'_>, track: &mut Track, device: Uid, session: &mut Sess
     form.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, color, session));
 }
 
+/// Takes `path` as the device's sampled body and sets the body to Sample.
+fn load_body(track: &mut Track, device: Uid, path: std::path::PathBuf) {
+    if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
+        if d.samples.is_empty() {
+            d.samples.push(None);
+        }
+        let mut media = crate::model::MediaRef::default();
+        media.set_path(path);
+        d.samples[0] = Some(media);
+        if let Some(p) = d.params.get_mut(s::BODY) {
+            p.value = p.normalize(s::SAMPLE_BODY as f32);
+        }
+    }
+}
+
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let color = theme::accent();
     block(ui, GRAPH_W, |form| {
@@ -145,25 +166,35 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         form.area(|ui| string_picture(ui, track, device, color));
     });
     let row = egui::Id::new(("string_row", device));
-    let exciter = super::synth_editor::value(track, device, s::EXCITER, session.transport.playhead).round() as usize;
+    let playhead = session.transport.playhead;
+    let exciter = super::synth_editor::value(track, device, s::EXCITER, playhead).round() as usize;
+    let body_kind = super::synth_editor::value(track, device, s::BODY, playhead).round() as usize;
     ui.horizontal_top(|ui| {
         block_in_row(ui, CARD_W, row, |form| {
             form.heading_with("Exciter", |ui| {
                 choice(ui, track, device, s::EXCITER, &s::EXCITERS, color);
             });
             if exciter == s::BOW {
-                knobs(form, track, device, session, color, &[(s::PRESSURE, "Pressure"), (s::BOW_ATTACK, "Attack")]);
-                form.paragraph(RichText::new("The bow sticks to the string and slips; pressing harder grinds. A note's pressure draws the bow faster").size(10.5).color(theme::text_dim()));
+                knobs(form, track, device, session, color, &[(s::PRESSURE, "Pressure"), (s::BOW_ATTACK, "Attack"), (s::NOISE, "Hair")]);
+                form.note("The bow sticks to the string and slips; pressing harder grinds, and its hair rasps, more before it is up to speed. A note's pressure draws the bow faster");
             } else {
-                knobs(form, track, device, session, color, &[(s::HARDNESS, "Hardness")]);
-                form.paragraph(RichText::new("A harder pick or hammer is brighter, not louder; a softer note touches longer").size(10.5).color(theme::text_dim()));
+                knobs(form, track, device, session, color, &[(s::HARDNESS, "Hardness"), (s::TENSION, "Tension"), (s::NOISE, "Scrape")]);
+                form.note("A harder pick or hammer is brighter, not louder; a softer note is rounder. Tension starts a hard note sharp, settling as it rings down; Scrape is the pick's");
             }
         });
         let string = theme::clip_loop();
         block_in_row(ui, CARD_W, row, |form| {
             form.heading("String");
-            knobs(form, track, device, session, string, &[(s::POSITION, "Position"), (s::DECAY, "Decay"), (s::DAMPING, "Damping"), (s::RELEASE, "Release")]);
-            form.paragraph(RichText::new("Position from the bridge; Decay is its lowest harmonic's, Damping takes the highs sooner").size(10.5).color(theme::text_dim()));
+            knobs(form, track, device, session, string, &[(s::POSITION, "Position"), (s::DECAY, "Decay"), (s::DAMPING, "Damping"), (s::RELEASE, "Release"), (s::STIFFNESS, "Stiffness"), (s::FINGER, "Finger")]);
+            form.heading_with("Touch", |ui| {
+                choice(ui, track, device, s::TOUCH, &s::TOUCHES, string);
+            });
+            form.note("Position from the bridge; Decay is its lowest harmonic's, Damping takes the highs sooner. Stiffness stretches the upper partials sharp, as a piano's; Finger dulls the nut end, as on a fretless; a Touch at a node sounds that harmonic");
+        });
+        block_in_row(ui, CARD_W, row, |form| {
+            form.heading("Strings");
+            knobs(form, track, device, session, string, &[(s::STRINGS, "Strings"), (s::DETUNE, "Detune"), (s::SYMPATHY, "Sympathy")]);
+            form.note("Up to three strings a note, a little apart in tune, so they beat as a piano's do; Sympathy lets the sounding strings set each other ringing through the bridge");
         });
         let body = theme::violet();
         block_in_row(ui, CARD_W, row, |form| {
@@ -171,15 +202,31 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             form.line(|ui| {
                 choice(ui, track, device, s::BODY, &s::BODIES, body);
             });
+            if body_kind == s::SAMPLE_BODY {
+                form.line(|ui| {
+                    if super::widgets::segment(ui, false, "Load…").on_hover_text("An impulse response of a body: its sound played for every sound that reaches the bridge, a partition late").clicked()
+                        && let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "aif", "aiff", "flac", "mp3", "ogg"]).set_title("Load a body").pick_file()
+                    {
+                        load_body(track, device, path);
+                        session.action_label = Some("Load Body".into());
+                    }
+                    let name = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first()).and_then(|m| m.as_ref()).and_then(|m| m.path.as_deref()).map_or("No sample".to_string(), |p| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+                    ui.add_space(8.0);
+                    super::widgets::caption(ui, name);
+                });
+            }
             knobs(form, track, device, session, body, &[(s::BODY_AMOUNT, "Amount")]);
             form.heading("Mics");
             knobs(form, track, device, session, body, &[(s::MIC_POSITION, "Position"), (s::MIC_WIDTH, "Width"), (s::MIC_MIX, "Mix")]);
-            form.paragraph(RichText::new("Two on the string, left and right, either side of their Position; Mix is them against the body").size(10.5).color(theme::text_dim()));
+            form.note("Two on the string, left and right, either side of their Position; Mix is them against the body");
         });
         let play = theme::text_dim();
         block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Play");
-            knobs(form, track, device, session, play, &[(s::TUNE, "Tune"), (s::VELOCITY, "Velocity"), (s::VOLUME, "Volume")]);
+            form.heading_with("Play", |ui| {
+                choice(ui, track, device, s::VOICES, &s::VOICE_MODES, play);
+            });
+            knobs(form, track, device, session, play, &[(s::GLIDE, "Glide"), (s::VIBRATO, "Vibrato"), (s::VIBRATO_RATE, "Rate"), (s::STRUM, "Strum"), (s::TUNE, "Tune"), (s::VELOCITY, "Velocity"), (s::VOLUME, "Volume")]);
+            form.note("Mono and Legato play one note, a new one retuning the string over the Glide: a slurred pluck is a hammer-on, a slurred bow goes on bowing (Mono plucks or bows again). Vibrato comes in after the onset; Strum spreads a chord's notes, low to high");
             super::synth_editor::mpe(form, track, device, session);
         });
     });

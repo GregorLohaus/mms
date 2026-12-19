@@ -1,0 +1,20 @@
+name = "Air"
+device = "EQ"
+
+# A gentle high shelf for openness.
+[params]
+"Band 1 On" = "Off"
+"Band 2 On" = "Off"
+"Band 3 On" = "On"
+"Band 3 Type" = "High Shelf"
+"Band 3 Freq" = 12000.0
+"Band 3 Gain" = 4.0
+"Band 3 Q" = 0.7
+"Band 3 Slope" = "12 dB"
+"Band 3 Place" = "Stereo"
+"Band 4 On" = "Off"
+"Band 5 On" = "Off"
+"Band 6 On" = "Off"
+"Band 7 On" = "Off"
+"Band 8 On" = "Off"
+Output = 0.0

@@ -1,0 +1,12 @@
+name = "Sidechain Pump"
+device = "Ducker"
+
+# The classic: down with the kick, back over a beat at 120.
+[params]
+Amount = 80.0
+Length = 220.0
+Curve = 40.0
+Attack = 2.0
+Threshold = -30.0
+"Key Low Cut" = 20.0
+"Key High Cut" = 20000.0

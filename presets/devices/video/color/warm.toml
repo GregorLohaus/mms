@@ -1,0 +1,9 @@
+name = "Warm"
+device = "Color"
+
+# A little toward orange, richer.
+[params]
+Brightness = 0.0
+Contrast = 5.0
+Saturation = 110.0
+Hue = -10.0

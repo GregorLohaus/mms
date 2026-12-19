@@ -1,0 +1,37 @@
+name = "Talking Lead"
+device = "Polysynth"
+
+# A pulse through a formant filter, Macro 1 the vowel: map it to a wheel and it talks.
+[params]
+Volume = 0.0
+Filter = "Formant"
+Cutoff = 60.0
+Resonance = 70.0
+"Key Track" = 0.0
+"Filter 2" = "Low-pass"
+"Cutoff 2" = 6000.0
+Routing = "Series"
+Attack = 10.0
+Decay = 300.0
+Sustain = 85.0
+Release = 150.0
+Velocity = 40.0
+Voices = "Legato"
+Glide = 40.0
+"Mod1 Source" = "Macro 1"
+"Mod1 Target" = "Cutoff 1"
+"Mod1 Amount" = 60.0
+"Macro 1" = 30.0
+"LFO1 On" = "On"
+"LFO1 Shape" = "Sine"
+"LFO1 Rate" = 5.5
+"LFO1 Delay" = 300.0
+"LFO1 Pitch" = 10.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Pulse"
+"Osc1 Position" = 40.0
+"Osc1 Level" = 85.0
+
+[mpe]
+pressure = { "Macro 1" = 0.5 }
+timbre = { "Macro 1" = 0.5 }

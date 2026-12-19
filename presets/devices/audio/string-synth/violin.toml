@@ -16,6 +16,10 @@ Body = "Violin"
 Tune = 0.0
 Velocity = 60.0
 Volume = -4.0
+Noise = 25.0
+Vibrato = 40.0
+Glide = 30.0
+Voices = "Legato"
 
 [mpe]
 pressure = { Pressure = 0.3 }

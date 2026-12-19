@@ -1,0 +1,10 @@
+name = "Drum Smash"
+device = "Limiter"
+
+# Driven hard with a fast release, the sides on their own.
+[params]
+Gain = 10.0
+Ceiling = -1.0
+Release = 20.0
+Lookahead = "1 ms"
+Link = 0.0

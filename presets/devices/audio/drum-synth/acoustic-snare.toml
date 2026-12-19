@@ -27,3 +27,7 @@ Gate = "Off"
 Velocity = 70.0
 Output = 0.0
 Width = 40.0
+"Vel Noise" = 50.0
+"Vel Cutoff" = 50.0
+"Vel Drive" = 30.0
+Variation = 20.0

@@ -3,11 +3,20 @@ use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, Stroke, pos2};
 use super::theme;
 use crate::model::Bars;
 
-#[derive(Clone, Copy, Debug)]
+/// Time across the screen. `x` and `beat` place what is heard (the playhead, clips' edges, a
+/// selection); `x_written` and `written` place what is written on the grid (notes, automation and
+/// modulators' points, a pattern's steps, the grid's lines), which is heard through the swing, so
+/// every view of the grid shows it swung alike.
+#[derive(Clone, Debug)]
 pub struct TimeAxis {
     pub left: f32,
     pub scroll: f64,
     pub px_per_beat: f32,
+    /// The swing the grid plays through; none, straight.
+    swing: Option<std::sync::Arc<crate::model::Swing>>,
+    /// Where this axis's beat 0 is in the song's time, which the swing is in: a clip's content
+    /// time is the song's shifted.
+    origin: f64,
 }
 
 impl TimeAxis {
@@ -15,11 +24,28 @@ impl TimeAxis {
     pub const MAX_ZOOM: f32 = 1200.0;
 
     pub fn new(px_per_beat: f32) -> Self {
-        Self {
-            left: 0.0,
-            scroll: 0.0,
-            px_per_beat,
-        }
+        Self { left: 0.0, scroll: 0.0, px_per_beat, swing: None, origin: 0.0 }
+    }
+
+    /// From `left`, `px_per_beat` across, scrolled to `scroll`.
+    pub fn at(left: f32, scroll: f64, px_per_beat: f32) -> Self {
+        Self { left, scroll, px_per_beat, swing: None, origin: 0.0 }
+    }
+
+    /// Swinging the grid as `swing` does, from the song's start.
+    pub fn swing(&mut self, swing: crate::model::Swing) {
+        self.swing = (!swing.straight()).then(|| std::sync::Arc::new(swing));
+    }
+
+    /// The same, the grid straight: for what doesn't play through the swing.
+    pub fn straight(&self) -> Self {
+        Self { swing: None, ..self.clone() }
+    }
+
+    /// The axis `clip`'s content is laid out on: through the swing when it is on the grid (notes,
+    /// drawings, warped or stretched media), straight when it plays as recorded.
+    pub fn for_clip(&self, clip: &crate::model::Clip) -> Self {
+        if clip.on_grid() { self.clone() } else { self.straight() }
     }
 
     pub fn x(&self, beat: f64) -> f32 {
@@ -30,9 +56,35 @@ impl TimeAxis {
         self.scroll + ((x - self.left) / self.px_per_beat) as f64
     }
 
+    /// Where `beat` as written is heard.
+    pub fn heard(&self, beat: f64) -> f64 {
+        match &self.swing {
+            Some(s) => s.heard(beat + self.origin) - self.origin,
+            None => beat,
+        }
+    }
+
+    /// Where something written at `beat` is drawn: where it is heard.
+    pub fn x_written(&self, beat: f64) -> f32 {
+        self.x(self.heard(beat))
+    }
+
+    /// The beat as written that is heard at `beat`.
+    pub fn written_of(&self, beat: f64) -> f64 {
+        match &self.swing {
+            Some(s) => s.written(beat + self.origin) - self.origin,
+            None => beat,
+        }
+    }
+
+    /// The beat as written that is heard at `x`.
+    pub fn written(&self, x: f32) -> f64 {
+        self.written_of(self.beat(x))
+    }
+
     /// The same view measured in a clip's content time, where song = content + `by`.
     pub fn shifted(&self, by: f64) -> Self {
-        Self { scroll: self.scroll - by, ..*self }
+        Self { scroll: self.scroll - by, origin: self.origin + by, ..self.clone() }
     }
 
     pub fn width(&self, beats: f64) -> f32 {
@@ -120,9 +172,23 @@ fn lines(axis: &TimeAxis, rect: Rect, bars: &Bars, min_px: f32, grid: Option<f64
     out
 }
 
-/// The bar, beat and grid lines behind a lane: on the snap grid when there is one, so its size shows.
-/// The grid under a timeline. With `swing`, the steps it moves show where they are heard, tinted.
-pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, snap: crate::session::Snap, swing: Option<&crate::model::Swing>) {
+/// The song's time: its bars, and the swing everything on the grid plays through, for the views
+/// that lay out a time of their own (a cycle, a pattern) to take theirs from.
+pub struct SongTime {
+    pub bars: Bars,
+    pub swing: crate::model::Swing,
+}
+
+impl SongTime {
+    pub fn of(project: &crate::model::Project) -> Self {
+        let meters = project.meters();
+        Self { bars: Bars::new(&meters), swing: crate::model::Swing::new(&meters) }
+    }
+}
+
+/// The bar, beat and grid lines behind a lane: on the snap grid when there is one, so its size
+/// shows. The steps `axis`'s swing moves are drawn where they are heard, tinted.
+pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, snap: crate::session::Snap) {
     let grid = match snap {
         crate::session::Snap::Grid(g) => Some(g),
         crate::session::Snap::Off => None,
@@ -133,11 +199,10 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
         Some(_) => theme::grid_sub().lerp_to_gamma(theme::grid_beat(), 0.5),
         None => theme::grid_sub(),
     };
-    let swung = swing.filter(|s| !s.straight());
     for (beat, level, _) in lines(axis, rect, bars, 4.0, grid) {
         // A line the swing moves is drawn where it is heard, tinted; the swing adds none, so the
         // grid's size still shows.
-        let heard = swung.map_or(beat, |s| s.heard(beat));
+        let heard = axis.heard(beat);
         let color = match level {
             _ if (heard - beat).abs() > 1e-9 => theme::accent().gamma_multiply(0.3),
             0 => theme::grid_bar(),
@@ -146,6 +211,45 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
         };
         let x = axis.x(heard).round() + 0.5;
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
+    }
+}
+
+/// A pattern's steps across a rect (a drum machine's, an Acid Synth's): `count` steps of `beats`
+/// each from its first, written straight and heard through the swing as the instruments play
+/// them, on an axis of their own and drawn as every timeline's grid is.
+pub struct Steps {
+    axis: TimeAxis,
+    bars: Bars,
+    beats: f64,
+    count: usize,
+}
+
+impl Steps {
+    /// Across `left` to `right`, swinging from its first step as the song swings at `at`.
+    pub fn new(song: &SongTime, at: f64, left: f32, right: f32, count: usize, beats: f64) -> Self {
+        let mut axis = TimeAxis::at(left, 0.0, (right - left) / (count as f64 * beats) as f32);
+        axis.swing(crate::model::Swing::only(crate::model::Groove { origin: 0.0, ..song.swing.at(at) }));
+        Self { axis, bars: song.bars.clone(), beats, count }
+    }
+
+    /// Where step `step` starts (`count` for where the last ends), as it is heard.
+    pub fn x(&self, step: usize) -> f32 {
+        self.axis.x_written(step as f64 * self.beats)
+    }
+
+    /// The step heard at `x`.
+    pub fn at(&self, x: f32) -> usize {
+        ((self.axis.written(x) / self.beats).floor().max(0.0) as usize).min(self.count.saturating_sub(1))
+    }
+
+    /// The step heard `beats` after the first started.
+    pub fn after(&self, beats: f64) -> usize {
+        ((self.axis.written_of(beats) / self.beats).floor() as i64).rem_euclid(self.count.max(1) as i64) as usize
+    }
+
+    /// The step lines down `rect`, as a timeline's grid: beats and bars stronger, swung steps tinted.
+    pub fn draw(&self, painter: &Painter, rect: Rect) {
+        draw_grid(painter, rect, &self.axis, &self.bars, crate::session::Snap::Grid(self.beats));
     }
 }
 
@@ -200,8 +304,10 @@ pub fn draw_ruler(
     );
 }
 
+/// The playhead's line down `rect`, on a pixel's middle as the grid's lines are, so that moving it
+/// stays one sharp line rather than smearing across two.
 pub fn draw_playhead(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) {
-    let x = axis.x(beat);
+    let x = axis.x(beat).round() + 0.5;
     if x >= rect.left() && x <= rect.right() {
         painter.line_segment(
             [pos2(x, rect.top()), pos2(x, rect.bottom())],
@@ -211,7 +317,7 @@ pub fn draw_playhead(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) 
 }
 
 pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) {
-    let x = axis.x(beat);
+    let x = axis.x(beat).round() + 0.5;
     if x >= rect.left() && x <= rect.right() {
         let b = rect.bottom();
         painter.add(eframe::egui::Shape::convex_polygon(
@@ -416,4 +522,26 @@ pub fn loop_toggle(ui: &mut eframe::egui::Ui, rect: Rect, enabled: bool, id: efr
     let color = if enabled { theme::clip_loop() } else if response.hovered() { theme::text() } else { theme::text_dim() };
     painter.text(rect.center(), Align2::CENTER_CENTER, "LOOP", FontId::proportional(10.0), color);
     response.on_hover_text(if enabled { "Turn clip looping off" } else { "Loop the clip" }).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Bars, Groove, Swing};
+
+    #[test]
+    fn a_patterns_steps_are_heard_through_the_swing_and_clicked_where_heard() {
+        // Full swing on sixteenths, from beat 1 of the song: each second sixteenth a third of one late.
+        let song = SongTime { bars: Bars::new(&[]), swing: Swing::only(Groove { origin: 1.0, unit: 0.25, amount: 1.0 }) };
+        // Sixteen sixteenths across 400 points: 25 a step, straight.
+        let steps = Steps::new(&song, 2.0, 0.0, 400.0, 16, 0.25);
+        assert_eq!(steps.x(0), 0.0, "from its first step");
+        assert!((steps.x(1) - 25.0 * 4.0 / 3.0).abs() < 1e-3, "the second step comes late: {}", steps.x(1));
+        assert!((steps.x(2) - 50.0).abs() < 1e-3, "the third on time: {}", steps.x(2));
+        assert!((steps.x(16) - 400.0).abs() < 1e-3, "the last ends at the end");
+        assert_eq!(steps.at(30.0), 0, "the first step reaches past where it would end straight");
+        assert_eq!(steps.at(35.0), 1);
+        assert_eq!(steps.after(0.25 * 4.0 / 3.0 + 1e-6), 1, "playing, the second step starts when it is heard");
+        assert_eq!(steps.after(4.0 + 1e-6), 0, "and round again");
+    }
 }

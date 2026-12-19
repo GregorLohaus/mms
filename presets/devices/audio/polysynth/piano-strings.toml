@@ -1,0 +1,42 @@
+name = "Piano Strings"
+device = "Polysynth"
+
+# Additive partials stretched a little, as a piano's strings are, two slightly apart, struck
+# harder brighter and damped as the key comes up.
+[params]
+Volume = 4.0
+Cutoff = 2500.0
+Resonance = 0.0
+"Key Track" = 60.0
+"Filter Env" = 50.0
+"Filter Velocity" = 100.0
+"Filter Decay" = 800.0
+"Filter Sustain" = 10.0
+Attack = 0.0
+Decay = 2500.0
+Sustain = 0.0
+Release = 200.0
+Curve = 20.0
+Velocity = 80.0
+"Osc1 On" = "On"
+"Osc1 Mode" = "Additive"
+"Osc1 Harmonics" = 24.0
+"Osc1 Tilt" = -4.0
+"Osc1 Stretch" = 8.0
+"Osc1 Level" = 80.0
+"Osc1 Unison" = 2.0
+"Osc1 Detune" = 3.0
+"Osc1 Width" = 40.0
+"Osc1 Phase" = "Reset"
+"Noise Type" = "White"
+"Noise Level" = 12.0
+"Noise Color" = 40.0
+"Noise Decay" = 25.0
+"Noise Sustain" = 0.0
+"Reverb Size" = 40.0
+"Reverb Decay" = 1.5
+"Reverb Mix" = 15.0
+
+[mpe]
+pressure = { Cutoff = 0.2 }
+timbre = { "Osc1 Tilt" = 0.2 }

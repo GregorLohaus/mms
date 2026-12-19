@@ -95,6 +95,8 @@ pub struct DeviceSlot {
     pub key_delay: DelayLine,
     pub samples: Vec<Option<std::sync::Arc<crate::audio_data::AudioBuffer>>>,
     pub cycle: Option<crate::model::Cycle>,
+    /// Its tuning from a scale file, for a Polysynth.
+    pub tuning: Option<std::sync::Arc<Vec<f64>>>,
     pub pattern: Option<crate::model::Pattern>,
     pub kit: Option<Box<super::drum_machine::Compiled>>,
     /// For an effect in a parallel chain: the slot of the device whose output it takes, and which.
@@ -342,7 +344,7 @@ impl Builder<'_> {
 
 fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
     let Some(media) = b.media.as_deref_mut() else { return Vec::new() };
-    let spb = 60.0 / b.tempo;
+    let spb = crate::model::seconds_per_beat(b.tempo);
     let samples_per_beat = b.sample_rate as f64 * spb;
     let mut out = Vec::new();
     for clip in track.clips.iter().filter(|c| !c.muted) {
@@ -475,6 +477,12 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 key_delay: DelayLine::default(),
                 samples: {
                     let samples: Vec<_> = d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect();
+                    if matches!(d.name.as_str(), "Reverb" | "String Synth") && d.plugin.is_none() {
+                        // Its impulse response is built here, before the audio thread needs it.
+                        for buffer in samples.iter().flatten() {
+                            crate::audio::reverb::ensure_impulse(buffer, b.sample_rate as u32);
+                        }
+                    }
                     if d.name == "Polysynth" && d.plugin.is_none() {
                         // Wavetables made from samples are built here, before the audio thread needs them.
                         for (o, buffer) in samples.iter().enumerate() {
@@ -507,6 +515,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                     })
                     .collect(),
                 cycle: d.cycle.clone(),
+                tuning: d.tuning.as_ref().map(|t| std::sync::Arc::new(t.cents.clone())),
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
                 branch: None,

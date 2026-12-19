@@ -1,0 +1,28 @@
+name = "Trap 808"
+device = "Kick Synth"
+
+# A keyed 808 that slides between notes: play it as a bass line, each note ending the last.
+[params]
+"Click Type" = "Tok"
+"Click Level" = 35.0
+"Click Decay" = 9.0
+"Click Tone" = 2200.0
+"Sub Level" = 95.0
+Pitch = 41.2
+"Key Track" = "On"
+Sweep = 28.0
+"Sweep Time" = 70.0
+"Sweep Curve" = 45.0
+Attack = 0.5
+Hold = 200.0
+Decay = 1600.0
+Curve = 15.0
+Shape = 35.0
+Gate = "On"
+Release = 80.0
+Glide = 90.0
+"Drive Mode" = "Soft"
+Drive = 40.0
+Tone = 6000.0
+Velocity = 40.0
+Output = 0.0

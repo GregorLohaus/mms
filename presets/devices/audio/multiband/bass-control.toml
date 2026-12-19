@@ -1,0 +1,22 @@
+name = "Bass Control"
+device = "Multiband"
+
+# The lows held steady, the rest barely touched.
+[params]
+"Low Crossover" = 120.0
+"High Crossover" = 2500.0
+"Low Threshold" = -14.0
+"Low Ratio" = 4.0
+"Low Gain" = 0.0
+"Mid Threshold" = -24.0
+"Mid Ratio" = 1.5
+"Mid Gain" = 0.0
+"High Threshold" = -24.0
+"High Ratio" = 1.5
+"High Gain" = 0.0
+Attack = 15.0
+Release = 200.0
+Output = 0.0
+Lookahead = "Off"
+Knee = 0.0
+Mix = 100.0

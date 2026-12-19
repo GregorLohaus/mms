@@ -56,6 +56,27 @@ pub(super) fn feel_names() -> Vec<&'static str> {
     super::division::Feel::ALL.iter().map(|f| f.label()).collect()
 }
 
+/// How long a beat lasts at `tempo` (beats a minute), in seconds. Every conversion between beats
+/// and seconds goes through it.
+pub fn seconds_per_beat(tempo: f64) -> f64 {
+    60.0 / tempo
+}
+
+/// The tempo whose beats last `seconds_per_beat`.
+pub fn tempo_from_beat(seconds_per_beat: f64) -> f64 {
+    60.0 / seconds_per_beat
+}
+
+/// `beats` at `tempo`, in seconds.
+pub fn beats_to_seconds(beats: f64, tempo: f64) -> f64 {
+    beats * seconds_per_beat(tempo)
+}
+
+/// `seconds` at `tempo`, in beats.
+pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
+    seconds / seconds_per_beat(tempo)
+}
+
 /// The beats of a note value chosen by its index among the note values and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
     let values = note_values();
@@ -242,6 +263,8 @@ pub struct Device {
     /// A built-in device's own shape over a cycle repeating with the song: the Time device's map
     /// from the cycle to the moment of its input it plays.
     pub cycle: Option<Cycle>,
+    /// A tuning loaded from a file, for a Polysynth tuned to one.
+    pub tuning: Option<Tuning>,
     /// A built-in device's step sequence: the Acid Synth's bass line.
     pub pattern: Option<super::Pattern>,
     /// The Drum Machine's pads and patterns.
@@ -249,6 +272,9 @@ pub struct Device {
     /// Set for an effect in a parallel chain: the device output it takes, ahead of the chain the
     /// track's other effects make on the outputs mixed.
     pub branch: Option<Branch>,
+    /// The preset it was last set from (loaded or saved as), by name; none for one never set from
+    /// one.
+    pub preset: Option<String>,
 }
 
 /// Whether a device of `kind` keeps a chain of `kinds` in order (note effects, instruments, audio
@@ -332,7 +358,7 @@ pub struct Cycle {
 impl Cycle {
     /// Plays the input as it comes, over `length` beats.
     pub fn straight(length: f64) -> Self {
-        Self { length, points: time::preset("Normal", length) }
+        Self { length, points: time::straight(length) }
     }
 
     /// Makes the cycle `length` beats long, the shape stretched along with it.
@@ -354,42 +380,22 @@ pub mod time {
 
     pub const SMOOTH: usize = 0;
     pub const MIX: usize = 1;
+    /// How many cycles back the bottom of the map is: along its top the input plays as it comes.
+    pub const REACH: f64 = 2.0;
 
     /// How far back, in beats, the input a cycle of `length` beats shaped by `points` plays at
-    /// `beat` of the song is; never ahead of now.
+    /// `beat` of the song is: none along the top of the map, REACH cycles at its bottom. So a line
+    /// along the top plays the input as it comes, one sloping down slows it (a cycle down over a
+    /// cycle holds it still, two plays it backwards), and one rising catches up.
     pub fn delay_at(length: f64, points: &[AutomationPoint], beat: f64) -> f64 {
         let length = length.max(1e-6);
-        let start = (beat / length).floor() * length;
-        let value = super::super::automation_value(points, beat - start).unwrap_or(1.0) as f64;
-        (beat - (start + (value * 2.0 - 1.0) * length)).max(0.0)
+        let value = super::super::automation_value(points, beat.rem_euclid(length)).unwrap_or(1.0) as f64;
+        ((1.0 - value) * REACH * length).max(0.0)
     }
 
-    pub const PRESETS: [&str; 6] = ["Normal", "Reverse", "Half Speed", "Tape Stop", "Stutter", "Freeze"];
-
-    /// The points of a preset over a cycle of `length` beats.
-    pub fn preset(name: &str, length: f64) -> Vec<AutomationPoint> {
-        let p = |at: f64, value: f32| AutomationPoint::new(at * length, value);
-        match name {
-            // The cycle before, from its end back to its start.
-            "Reverse" => vec![p(0.0, 0.5), p(1.0, 0.0)],
-            // From the start of the cycle, at half the pace: it ends half way through.
-            "Half Speed" => vec![p(0.0, 0.5), p(1.0, 0.75)],
-            // Plays on, then slows evenly to a stop through the second half.
-            "Tape Stop" => {
-                let mut stop = p(1.0, 0.875);
-                stop.shape = super::super::AutomationShape::Bezier;
-                stop.handles = [[1.0 / 3.0, 0.25 / 3.0], [2.0 / 3.0, 0.0]];
-                vec![p(0.0, 0.5), p(0.5, 0.75), stop]
-            }
-            // The first quarter of the cycle, four times.
-            "Stutter" => (0..4).flat_map(|k| {
-                let a = k as f64 / 4.0;
-                [p(a, 0.5), p(a + 0.25 - 1e-4, 0.625)]
-            }).collect(),
-            // The start of the cycle, held.
-            "Freeze" => vec![p(0.0, 0.5), p(1.0, 0.5)],
-            _ => vec![p(0.0, 0.5), p(1.0, 1.0)],
-        }
+    /// The input played as it comes: a line along the top of the map.
+    pub fn straight(length: f64) -> Vec<AutomationPoint> {
+        vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(length, 1.0)]
     }
 }
 
@@ -448,9 +454,9 @@ impl Device {
     /// Synth's body, mics and volume; a Wind Synth's volume).
     pub fn moves_per_note(&self, param: usize) -> bool {
         let together: &[usize] = match self.name.as_str() {
-            "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE],
-            "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME],
-            _ => &[winds::VOLUME],
+            "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
+            "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
+            _ => &[winds::VOLUME, winds::GLIDE],
         };
         self.takes_expression() && self.params.get(param).is_some_and(|p| p.labels.is_empty()) && !together.contains(&param)
     }
@@ -462,6 +468,9 @@ pub mod duck {
     pub const CURVE: usize = 2;
     pub const ATTACK: usize = 3;
     pub const THRESHOLD: usize = 4;
+    /// What of the key it listens to: between a low and a high cut.
+    pub const KEY_LOW: usize = 5;
+    pub const KEY_HIGH: usize = 6;
 }
 
 pub mod kick {
@@ -486,6 +495,29 @@ pub mod kick {
     pub const TONE: usize = 18;
     pub const VELOCITY: usize = 19;
     pub const OUTPUT: usize = 20;
+    /// A second pitch stage under the sweep; the knock, a second oscillator at a ratio of the
+    /// body with its own decay, bending the body's wave too.
+    pub const BEND: usize = 21;
+    pub const BEND_TIME: usize = 22;
+    pub const KNOCK_LEVEL: usize = 23;
+    pub const KNOCK_RATIO: usize = 24;
+    pub const KNOCK_DECAY: usize = 25;
+    pub const KNOCK_FM: usize = 26;
+    /// What velocity moves besides the level, and how far every hit wanders from the last.
+    pub const VEL_SWEEP: usize = 27;
+    pub const VEL_CLICK: usize = 28;
+    pub const VEL_DRIVE: usize = 29;
+    pub const VEL_DECAY: usize = 30;
+    pub const VARIATION: usize = 31;
+    pub const GATE: usize = 32;
+    pub const RELEASE: usize = 33;
+    pub const GLIDE: usize = 34;
+    pub const RUMBLE_LEVEL: usize = 35;
+    pub const RUMBLE_DECAY: usize = 36;
+    pub const RUMBLE_TONE: usize = 37;
+    pub const PUNCH: usize = 38;
+    pub const LOW_CUT: usize = 39;
+    pub const WIDTH: usize = 40;
     pub const CLICKS: [&str; 5] = ["Noise", "Impulse", "Tok", "Zap", "Sample"];
     /// The click type that plays the loaded sample (sample slot 0).
     pub const SAMPLE_CLICK: usize = 4;
@@ -534,6 +566,15 @@ pub mod delay {
     pub const FEEL: usize = 5;
     pub const MODE: usize = 6;
     pub const WIDTH: usize = 7;
+    /// In the feedback loop: a low and a high cut, how far and fast the time wobbles, how far the
+    /// echoes duck under the dry, how much later the right side's echo is, and saturation.
+    pub const LOW_CUT: usize = 8;
+    pub const HIGH_CUT: usize = 9;
+    pub const MOD_DEPTH: usize = 10;
+    pub const MOD_RATE: usize = 11;
+    pub const DUCK: usize = 12;
+    pub const OFFSET: usize = 13;
+    pub const SATURATION: usize = 14;
     pub const MODES: [&str; 2] = ["Stereo", "Ping-Pong"];
     pub const PING_PONG: usize = 1;
     /// The longest echo it keeps room for.
@@ -542,7 +583,7 @@ pub mod delay {
     /// How long an echo takes, in seconds, from the real values of its parameters.
     pub fn seconds(params: &[f32], tempo: f64) -> f32 {
         let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        let seconds = if p(SYNC, 1.0) >= 0.5 { (super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)) * 60.0 / tempo.max(1.0)) as f32 } else { p(TIME, 375.0) / 1000.0 };
+        let seconds = if p(SYNC, 1.0) >= 0.5 { super::super::beats_to_seconds(super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)), tempo.max(1.0)) as f32 } else { p(TIME, 375.0) / 1000.0 };
         seconds.min(MAX_SECONDS)
     }
 }
@@ -557,6 +598,8 @@ pub mod distortion {
     pub const LOW_CUT: usize = 4;
     pub const MIX: usize = 5;
     pub const OUTPUT: usize = 6;
+    /// Under this the signal passes the shaper untouched (20 Hz is off).
+    pub const CLEAN_LOWS: usize = 7;
     pub const MODES: [&str; 6] = ["Soft", "Hard", "Tube", "Fold", "Rectify", "Crush"];
 }
 
@@ -574,6 +617,10 @@ pub mod chorus {
     pub const LOW_CUT: usize = 7;
     pub const HIGH_CUT: usize = 8;
     pub const MIX: usize = 9;
+    /// The rate as a note value of the song's tempo instead.
+    pub const SYNC: usize = 10;
+    pub const DIVISION: usize = 11;
+    pub const FEEL: usize = 12;
     pub const COUNTS: [&str; 4] = ["1", "2", "3", "4"];
     pub const MOST: usize = 4;
     pub const SHAPES: [&str; 2] = ["Sine", "Triangle"];
@@ -658,11 +705,43 @@ pub mod drum {
     /// How far apart the noise, the metal and the model's snares are on the two sides; the tone,
     /// the model and the click stay in the middle.
     pub const WIDTH: usize = 41;
+    /// What velocity moves besides the level: the sweep, the noise, its cutoff and the drive;
+    /// and how far every hit wanders from the last in pitch, level and cutoff.
+    pub const VEL_SWEEP: usize = 42;
+    pub const VEL_NOISE: usize = 43;
+    pub const VEL_CUTOFF: usize = 44;
+    pub const VEL_DRIVE: usize = 45;
+    pub const VARIATION: usize = 46;
+    /// A one-shot sample layered over the rest: the device's sample.
+    pub const SAMPLE_LEVEL: usize = 47;
+    pub const SAMPLE_PITCH: usize = 48;
+    pub const SAMPLE_START: usize = 49;
+    pub const SAMPLE_DECAY: usize = 50;
+    /// The noise's cutoff envelope (in octaves, falling over its time) and its slope.
+    pub const NOISE_ENV: usize = 51;
+    pub const NOISE_ENV_TIME: usize = 52;
+    pub const NOISE_POLES: usize = 53;
+    pub const ATTACK: usize = 54;
+    /// The overtone modulating the tone's phase; and a second pitch stage under the sweep.
+    pub const FM: usize = 55;
+    pub const BEND: usize = 56;
+    pub const BEND_TIME: usize = 57;
+    /// A grace hit before the hit: how loud, how long before.
+    pub const FLAM: usize = 58;
+    pub const FLAM_TIME: usize = 59;
+    pub const METAL_SWEEP: usize = 60;
+    pub const METAL_SWEEP_TIME: usize = 61;
+    /// Noise driving the model's modes, for a cymbal's wash.
+    pub const WASH: usize = 62;
+    pub const DRIVE_TYPE: usize = 63;
+    pub const TONE: usize = 64;
     pub const WAVES: [&str; 2] = ["Sine", "Triangle"];
     pub const NOISES: [&str; 3] = ["White", "Pink", "Crackle"];
     pub const FILTERS: [&str; 3] = ["Low-pass", "Band-pass", "High-pass"];
     pub const METALS: [&str; 3] = ["808", "Ring", "Cowbell"];
-    pub const MODELS: [&str; 3] = ["Membrane", "Plate", "Bar"];
+    pub const MODELS: [&str; 6] = ["Membrane", "Plate", "Bar", "Shell", "Bell", "Bowl"];
+    pub const POLES: [&str; 2] = ["12 dB", "24 dB"];
+    pub const DRIVES: [&str; 4] = ["Soft", "Hard", "Fold", "Crush"];
     /// The note that plays the drum at its own pitch.
     pub const ROOT: u8 = 60;
 }
@@ -692,11 +771,35 @@ pub mod strings {
     pub const TUNE: usize = 13;
     pub const VELOCITY: usize = 14;
     pub const VOLUME: usize = 15;
+    /// How stiff the string is (its upper partials stretched sharp); how many strings a note
+    /// has, how far apart they are tuned, and how much the sounding strings set each other ringing.
+    pub const STIFFNESS: usize = 16;
+    pub const STRINGS: usize = 17;
+    pub const DETUNE: usize = 18;
+    pub const SYMPATHY: usize = 19;
+    pub const VIBRATO: usize = 20;
+    pub const VIBRATO_RATE: usize = 21;
+    pub const VOICES: usize = 22;
+    pub const GLIDE: usize = 23;
+    /// How far a hard pluck starts sharp; the pick's scrape and the bow's hair; a light touch
+    /// at a node for a natural harmonic; the finger damping the nut end; and how far apart a
+    /// chord's notes are strummed.
+    pub const TENSION: usize = 24;
+    pub const NOISE: usize = 25;
+    pub const TOUCH: usize = 26;
+    pub const FINGER: usize = 27;
+    pub const STRUM: usize = 28;
     pub const EXCITERS: [&str; 3] = ["Pluck", "Strike", "Bow"];
     pub const PLUCK: usize = 0;
     pub const STRIKE: usize = 1;
     pub const BOW: usize = 2;
-    pub const BODIES: [&str; 4] = ["None", "Guitar", "Violin", "Cello"];
+    pub const BODIES: [&str; 9] = ["None", "Guitar", "Violin", "Cello", "Piano", "Banjo", "Koto", "Bass", "Sample"];
+    pub const SAMPLE_BODY: usize = 8;
+    pub const TOUCHES: [&str; 4] = ["Open", "Half", "Third", "Quarter"];
+    pub const VOICE_MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
+    pub const POLY: usize = 0;
+    pub const MONO: usize = 1;
+    pub const LEGATO: usize = 2;
 }
 
 /// The Wind Synth: a bore blown through a reed, across a jet, or between the lips.
@@ -715,10 +818,60 @@ pub mod winds {
     pub const TUNE: usize = 9;
     pub const VELOCITY: usize = 10;
     pub const VOLUME: usize = 11;
-    pub const INSTRUMENTS: [&str; 3] = ["Reed", "Flute", "Brass"];
+    /// Which register a note sounds in: as the instrument would at that pitch, or its lower or
+    /// upper one whatever the note.
+    pub const REGISTER: usize = 12;
+    /// How the note is articulated: the tongue's push at its start, flutter tongue, and a growl
+    /// sung into the bore.
+    pub const TONGUE: usize = 13;
+    pub const FLUTTER: usize = 14;
+    pub const GROWL: usize = 15;
+    pub const MUTE: usize = 16;
+    pub const VOICES: usize = 17;
+    pub const GLIDE: usize = 18;
+    pub const INSTRUMENTS: [&str; 4] = ["Reed", "Conical", "Flute", "Brass"];
     pub const REED: usize = 0;
-    pub const FLUTE: usize = 1;
-    pub const BRASS: usize = 2;
+    pub const CONE: usize = 1;
+    pub const FLUTE: usize = 2;
+    pub const BRASS: usize = 3;
+    pub const REGISTERS: [&str; 3] = ["Auto", "Low", "High"];
+    pub const AUTO: usize = 0;
+    pub const LOW: usize = 1;
+    pub const HIGH: usize = 2;
+    pub const MUTES: [&str; 4] = ["Open", "Straight", "Cup", "Harmon"];
+    pub const OPEN: usize = 0;
+    pub const STRAIGHT: usize = 1;
+    pub const CUP: usize = 2;
+    pub const HARMON: usize = 3;
+    pub const VOICE_MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
+    pub const POLY: usize = 0;
+    pub const MONO: usize = 1;
+    pub const LEGATO: usize = 2;
+}
+
+/// The Reverb: a hall (`HALL`) or a convolution with an impulse response (`CONVOLUTION`, the
+/// device's one sample), through a pre-delay and a low cut, out through a high cut and a width.
+pub mod reverb {
+    pub const SIZE: usize = 0;
+    pub const DECAY: usize = 1;
+    pub const DAMPING: usize = 2;
+    pub const MIX: usize = 3;
+    pub const MODE: usize = 4;
+    pub const PRE_DELAY: usize = 5;
+    pub const LOW_CUT: usize = 6;
+    pub const HIGH_CUT: usize = 7;
+    pub const WIDTH: usize = 8;
+    /// How far the hall's combs sway, so it doesn't ring on one note; how much of the early
+    /// reflections; and how much of the impulse response plays.
+    pub const MODULATION: usize = 9;
+    pub const EARLY: usize = 10;
+    pub const LENGTH: usize = 11;
+    /// How much the hall's allpasses scatter; and holding the hall as it is, nothing more going in.
+    pub const DIFFUSION: usize = 12;
+    pub const FREEZE: usize = 13;
+    pub const MODES: [&str; 2] = ["Hall", "Convolution"];
+    pub const HALL: usize = 0;
+    pub const CONVOLUTION: usize = 1;
 }
 
 /// The EQ: `BANDS` band slots, each switched on or off, then the output level. Adding a band in
@@ -734,7 +887,10 @@ pub mod eq {
     /// shelf's step, a notch's depth; a bell is the bell it is at 12, a band lifted or cut flat
     /// across with sides that steep otherwise.
     pub const SLOPE: usize = 5;
-    pub const BAND_PARAMS: usize = 6;
+    /// Where the band works: both sides, the middle, the sides, or one side.
+    pub const PLACE: usize = 6;
+    pub const BAND_PARAMS: usize = 7;
+    pub const PLACES: [&str; 5] = ["Stereo", "Mid", "Side", "Left", "Right"];
     pub const OUTPUT: usize = BANDS * BAND_PARAMS;
     pub const TYPES: [&str; 7] = ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Band-pass", "Notch"];
     pub const BELL: usize = 0;
@@ -843,12 +999,21 @@ pub mod compressor {
     pub const RELEASE: usize = 3;
     pub const MAKEUP: usize = 4;
     pub const LOOKAHEAD: usize = 5;
+    /// How soft the knee is; whether it follows peaks or RMS; a high-pass on what it listens to
+    /// (the key, if one is sidechained); and how much of the compressed signal is mixed with the dry.
+    pub const KNEE: usize = 6;
+    pub const DETECT: usize = 7;
+    pub const KEY_CUT: usize = 8;
+    pub const MIX: usize = 9;
+    pub const DETECTS: [&str; 2] = ["Peak", "RMS"];
+    pub const RMS: usize = 1;
 }
 
 pub mod transient {
     pub const ATTACK: usize = 0;
     pub const SUSTAIN: usize = 1;
     pub const OUTPUT: usize = 2;
+    pub const MIX: usize = 3;
 }
 
 pub mod limiter {
@@ -856,6 +1021,8 @@ pub mod limiter {
     pub const CEILING: usize = 1;
     pub const RELEASE: usize = 2;
     pub const LOOKAHEAD: usize = 3;
+    /// How far the two sides are held down together: by the louder, at full.
+    pub const LINK: usize = 4;
 }
 
 /// A compressor's lookahead: how far ahead of the sound it turns down it hears it, which makes the
@@ -884,6 +1051,8 @@ pub mod multiband {
     pub const RELEASE: usize = 12;
     pub const OUTPUT: usize = 13;
     pub const LOOKAHEAD: usize = 14;
+    pub const KNEE: usize = 15;
+    pub const MIX: usize = 16;
     pub const BANDS: [&str; 3] = ["Low", "Mid", "High"];
 
     pub fn band(index: usize, field: usize) -> usize {
@@ -911,10 +1080,100 @@ pub mod poly {
     /// The chorus over the voices: how much, and how fast it sweeps.
     pub const CHORUS: usize = 16;
     pub const CHORUS_RATE: usize = 17;
-    /// How hard the voice is pushed into saturation before the filter.
+    /// How hard the voice is pushed into saturation before the first filter.
     pub const DRIVE: usize = 18;
-    pub const OSC_BASE: usize = 19;
-    pub const OSC_COUNT: usize = 3;
+    /// How notes share the voices (`VOICE_MODES`): each its own; one at a time, each starting afresh;
+    /// or one at a time, a note sliding into the next while a key is held.
+    pub const VOICES: usize = 19;
+    /// How much a note's velocity scales the filter envelope's amount, and how far the filter
+    /// envelope moves the pitch.
+    pub const FILTER_VEL: usize = 20;
+    pub const ENV_PITCH: usize = 21;
+    /// The envelopes' shapes: a hold between attack and decay, a curve (bent toward a fast start
+    /// below zero, a slow one above) and whether the attack and decay repeat while the note is held.
+    /// The amp envelope's, the filter envelope's, and the mod envelope's with its own times.
+    pub const HOLD: usize = 22;
+    pub const CURVE: usize = 23;
+    pub const LOOP: usize = 24;
+    pub const F_HOLD: usize = 25;
+    pub const F_CURVE: usize = 26;
+    pub const F_LOOP: usize = 27;
+    pub const M_ATTACK: usize = 28;
+    pub const M_HOLD: usize = 29;
+    pub const M_DECAY: usize = 30;
+    pub const M_SUSTAIN: usize = 31;
+    pub const M_RELEASE: usize = 32;
+    pub const M_CURVE: usize = 33;
+    pub const M_LOOP: usize = 34;
+    /// The second filter, and how the two are joined (`ROUTINGS`): the first into the second, or
+    /// side by side.
+    pub const FILTER2: usize = 35;
+    pub const CUTOFF2: usize = 36;
+    pub const RESONANCE2: usize = 37;
+    pub const KEY_TRACK2: usize = 38;
+    pub const FILTER_ENV2: usize = 39;
+    pub const ROUTING: usize = 40;
+    /// Noise of its own, with its own decay (to its sustain, under the amp envelope), coloured
+    /// dark to bright, sent to a filter as the oscillators are.
+    pub const NOISE_TYPE: usize = 41;
+    pub const NOISE_LEVEL: usize = 42;
+    pub const NOISE_COLOR: usize = 43;
+    pub const NOISE_DECAY: usize = 44;
+    pub const NOISE_SUSTAIN: usize = 45;
+    pub const NOISE_TO: usize = 46;
+    /// A sub oscillator under the note, an octave or two down, into the first filter.
+    pub const SUB_WAVE: usize = 47;
+    pub const SUB_OCTAVE: usize = 48;
+    pub const SUB_LEVEL: usize = 49;
+    /// The arpeggiator and the chord each note plays (`CHORDS`).
+    pub const ARP: usize = 50;
+    pub const ARP_MODE: usize = 51;
+    pub const ARP_RATE: usize = 52;
+    pub const ARP_OCTAVES: usize = 53;
+    pub const ARP_GATE: usize = 54;
+    pub const CHORD: usize = 55;
+    /// A delay and a reverb after the chorus, so a preset carries its space.
+    pub const DELAY_DIVISION: usize = 56;
+    pub const DELAY_FEEDBACK: usize = 57;
+    pub const DELAY_MIX: usize = 58;
+    pub const DELAY_MODE: usize = 59;
+    pub const REVERB_SIZE: usize = 60;
+    pub const REVERB_DECAY: usize = 61;
+    pub const REVERB_DAMPING: usize = 62;
+    pub const REVERB_MIX: usize = 63;
+    /// How far each note's pitch wanders from true, and the tuning (`TUNINGS`) from a root.
+    pub const DRIFT: usize = 64;
+    pub const TUNING: usize = 65;
+    pub const TUNING_ROOT: usize = 66;
+    /// Four macros: knobs that move whatever the modulation slots map them to.
+    pub const MACRO_BASE: usize = 67;
+    pub const MACRO_COUNT: usize = 4;
+    /// `MOD_COUNT` modulation slots: a source (`MOD_SOURCES`) moving a target (`mod_target_names`)
+    /// by an amount, a share of the target's range.
+    pub const MOD_BASE: usize = 71;
+    pub const MOD_COUNT: usize = 8;
+    pub const MOD_SOURCE: usize = 0;
+    pub const MOD_TARGET: usize = 1;
+    pub const MOD_AMOUNT: usize = 2;
+    pub const MOD_PARAMS: usize = 3;
+    /// `LFO_COUNT` LFOs, each note's own: on, its shape, rate (or a note value to sync to), how
+    /// long it takes to come in, how its rate follows the keys, and how far it moves the pitch
+    /// (cents), the first cutoff, every oscillator's position and the level.
+    pub const LFO_BASE: usize = 95;
+    pub const LFO_COUNT: usize = 3;
+    pub const LFO_ON: usize = 0;
+    pub const LFO_SHAPE: usize = 1;
+    pub const LFO_RATE: usize = 2;
+    pub const LFO_SYNC: usize = 3;
+    pub const LFO_DELAY: usize = 4;
+    pub const LFO_TRACK: usize = 5;
+    pub const LFO_PITCH: usize = 6;
+    pub const LFO_CUTOFF: usize = 7;
+    pub const LFO_POSITION: usize = 8;
+    pub const LFO_LEVEL: usize = 9;
+    pub const LFO_PARAMS: usize = 10;
+    pub const OSC_BASE: usize = 125;
+    pub const OSC_COUNT: usize = 4;
     pub const ON: usize = 0;
     pub const MODE: usize = 1;
     pub const WAVE: usize = 2;
@@ -928,9 +1187,9 @@ pub mod poly {
     pub const UNISON: usize = 10;
     pub const DETUNE: usize = 11;
     pub const ROOT: usize = 12;
-    pub const LOOP: usize = 13;
+    pub const LOOP_SAMPLE: usize = 13;
     /// How a Classic or Wavetable oscillator's wave is transformed (`WARPS`), how much, and which
-    /// oscillator drives FM and Sync.
+    /// oscillator drives FM, Sync and Ring.
     pub const WARP: usize = 14;
     pub const WARP_AMOUNT: usize = 15;
     pub const WARP_SOURCE: usize = 16;
@@ -942,21 +1201,202 @@ pub mod poly {
     pub const GRAIN_SPRAY: usize = 19;
     pub const GRAIN_SCAN: usize = 20;
     pub const GRAIN_JITTER: usize = 21;
-    pub const OSC_PARAMS: usize = 22;
-    pub const MODES: [&str; 4] = ["Classic", "Wavetable", "Sample", "Granular"];
+    /// Its unison voices' spread across the sides, how loud the detuned ones are against the one
+    /// in the middle, and whether every voice starts its cycle at the same place (`PHASES`).
+    pub const WIDTH: usize = 22;
+    pub const BLEND: usize = 23;
+    pub const PHASE: usize = 24;
+    /// Its own saturation, and which filter it goes to (`DESTINATIONS`).
+    pub const OSC_DRIVE: usize = 25;
+    pub const TO: usize = 26;
+    /// A second table a Wavetable oscillator morphs toward, and a formant shift that keeps the
+    /// note.
+    pub const TABLE_B: usize = 27;
+    pub const MORPH: usize = 28;
+    pub const FORMANT: usize = 29;
+    /// An Additive oscillator's partials: how many of the drawn table's, a tilt in dB an octave,
+    /// odd against even, and how far they are stretched apart (a stiff string's).
+    pub const HARMONICS: usize = 30;
+    pub const TILT: usize = 31;
+    pub const ODD_EVEN: usize = 32;
+    pub const STRETCH: usize = 33;
+    pub const OSC_PARAMS: usize = 34;
+    pub const MODES: [&str; 5] = ["Classic", "Wavetable", "Sample", "Granular", "Additive"];
     pub const SAMPLE: usize = 2;
     pub const GRANULAR: usize = 3;
-    pub const WARPS: [&str; 6] = ["Off", "FM", "Sync", "Fold", "Bend", "Crush"];
-    pub const SOURCES: [&str; 3] = ["Osc 1", "Osc 2", "Osc 3"];
+    pub const ADDITIVE: usize = 4;
+    pub const WARPS: [&str; 7] = ["Off", "FM", "Sync", "Fold", "Bend", "Crush", "Ring"];
+    pub const RING: usize = 6;
+    pub const SOURCES: [&str; 4] = ["Osc 1", "Osc 2", "Osc 3", "Osc 4"];
     pub const WAVES: [&str; 6] = ["Sine", "Triangle", "Saw", "Square", "Pulse", "Noise"];
     pub const TABLES: [&str; 7] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM", "Sample"];
     /// The wavetable built from the oscillator's sample; the ones before it are built in.
     pub const SAMPLE_TABLE: usize = 6;
-    /// Low, band and high, 12 dB an octave and then 24.
-    pub const FILTERS: [&str; 6] = ["Low-pass", "Band-pass", "High-pass", "Low-pass 24", "Band-pass 24", "High-pass 24"];
+    /// Low, band and high, 12 dB an octave and then 24; a four-pole ladder that sings on its own
+    /// at full resonance; a comb at the cutoff; and vowel formants the cutoff moves through.
+    pub const FILTERS: [&str; 9] = ["Low-pass", "Band-pass", "High-pass", "Low-pass 24", "Band-pass 24", "High-pass 24", "Ladder", "Comb", "Formant"];
+    pub const LADDER: usize = 6;
+    pub const COMB: usize = 7;
+    pub const FORMANT_FILTER: usize = 8;
+    pub const ROUTINGS: [&str; 2] = ["Series", "Parallel"];
+    pub const SERIES: usize = 0;
+    pub const DESTINATIONS: [&str; 4] = ["Filter 1", "Filter 2", "Both", "Direct"];
+    pub const TO_FILTER1: usize = 0;
+    pub const TO_FILTER2: usize = 1;
+    pub const TO_BOTH: usize = 2;
+    pub const TO_DIRECT: usize = 3;
+    pub const VOICE_MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
+    pub const POLY: usize = 0;
+    pub const MONO: usize = 1;
+    pub const LEGATO: usize = 2;
+    pub const LFO_SHAPES: [&str; 5] = ["Sine", "Triangle", "Square", "Saw", "Random"];
+    pub const PHASES: [&str; 2] = ["Random", "Reset"];
+    pub const NOISES: [&str; 2] = ["White", "Pink"];
+    pub const SUB_WAVES: [&str; 3] = ["Sine", "Triangle", "Square"];
+    pub const SUB_OCTAVES: [&str; 2] = ["-1", "-2"];
+    pub const ARP_MODES: [&str; 6] = ["Up", "Down", "Up & Down", "Random", "As Played", "Chord"];
+    pub const CHORDS: [&str; 12] = ["Off", "Octave", "Fifth", "Octave & Fifth", "Major", "Minor", "Sus 2", "Sus 4", "Major 7", "Minor 7", "Dominant 7", "Minor 9"];
+    /// Each chord's notes over the one played, in semitones.
+    pub const CHORD_NOTES: [&[i32]; 12] = [&[], &[12], &[7], &[7, 12], &[4, 7], &[3, 7], &[2, 7], &[5, 7], &[4, 7, 11], &[3, 7, 10], &[4, 7, 10], &[3, 7, 10, 14]];
+    pub const TUNINGS: [&str; 9] = ["12-TET", "Just", "Pythagorean", "Meantone", "Werckmeister III", "Kirnberger III", "19-TET", "24-TET", "Scale File"];
+    pub const SCALE_FILE: usize = 8;
+    pub const MOD_SOURCES: [&str; 16] = ["Off", "LFO 1", "LFO 2", "LFO 3", "Filter Env", "Amp Env", "Mod Env", "Velocity", "Key", "Pressure", "Timbre", "Random", "Macro 1", "Macro 2", "Macro 3", "Macro 4"];
+    /// The modulation targets that aren't one of the oscillators': first the pitch, then the
+    /// parameter each names.
+    pub const MOD_GLOBAL_TARGETS: [(&str, usize); 16] = [("Pitch", usize::MAX), ("Cutoff 1", CUTOFF), ("Resonance 1", RESONANCE), ("Cutoff 2", CUTOFF2), ("Resonance 2", RESONANCE2), ("Drive", DRIVE), ("Volume", VOLUME), ("Noise Level", NOISE_LEVEL), ("Sub Level", SUB_LEVEL), ("LFO 1 Rate", LFO_BASE + LFO_RATE), ("LFO 2 Rate", LFO_BASE + LFO_PARAMS + LFO_RATE), ("LFO 3 Rate", LFO_BASE + 2 * LFO_PARAMS + LFO_RATE), ("Chorus", CHORUS), ("Delay Mix", DELAY_MIX), ("Reverb Mix", REVERB_MIX), ("Filter Env Amount", FILTER_ENV)];
+    /// Each oscillator's modulation targets: its pitch (semitones), then the field each names.
+    pub const MOD_OSC_TARGETS: [(&str, usize); 9] = [("Pitch", usize::MAX), ("Level", LEVEL), ("Pan", PAN), ("Position", POSITION), ("Warp Amount", WARP_AMOUNT), ("Morph", MORPH), ("Formant", FORMANT), ("Detune", DETUNE), ("Tilt", TILT)];
+    /// How many partials an Additive oscillator's drawn table has.
+    pub const PARTIALS: usize = 32;
 
     pub fn osc(index: usize, field: usize) -> usize {
         OSC_BASE + index * OSC_PARAMS + field
+    }
+
+    pub fn lfo(index: usize, field: usize) -> usize {
+        LFO_BASE + index * LFO_PARAMS + field
+    }
+
+    pub fn slot(index: usize, field: usize) -> usize {
+        MOD_BASE + index * MOD_PARAMS + field
+    }
+
+    /// Every modulation target's name, in the order their indices go.
+    pub fn mod_target_names() -> Vec<String> {
+        let mut names: Vec<String> = MOD_GLOBAL_TARGETS.iter().map(|(n, _)| n.to_string()).collect();
+        for o in 0..OSC_COUNT {
+            names.extend(MOD_OSC_TARGETS.iter().map(|(n, _)| format!("Osc {} {n}", o + 1)));
+        }
+        names
+    }
+
+    /// What a modulation target is: a parameter to move, the note's pitch, or an oscillator's.
+    pub enum Target {
+        Param(usize),
+        Pitch,
+        OscPitch(usize),
+    }
+
+    pub fn mod_target(index: usize) -> Target {
+        if index < MOD_GLOBAL_TARGETS.len() {
+            return match MOD_GLOBAL_TARGETS[index].1 {
+                usize::MAX => Target::Pitch,
+                p => Target::Param(p),
+            };
+        }
+        let rest = index - MOD_GLOBAL_TARGETS.len();
+        let (o, field) = (rest / MOD_OSC_TARGETS.len(), rest % MOD_OSC_TARGETS.len());
+        match MOD_OSC_TARGETS[field].1 {
+            usize::MAX => Target::OscPitch(o.min(OSC_COUNT - 1)),
+            f => Target::Param(osc(o.min(OSC_COUNT - 1), f)),
+        }
+    }
+
+    /// The LFOs' Sync choices: off, or a note value.
+    pub fn lfo_sync_names() -> Vec<String> {
+        let mut names = vec!["Off".to_string()];
+        names.extend(super::note_value_names());
+        names
+    }
+
+    /// Each built-in tuning's degrees from its root, in cents: twelve for the twelve-note ones.
+    pub fn tuning_cents(tuning: usize) -> &'static [f64] {
+        const JUST: [f64; 12] = [0.0, 111.73, 203.91, 315.64, 386.31, 498.04, 590.22, 701.96, 813.69, 884.36, 1017.60, 1088.27];
+        const PYTHAGOREAN: [f64; 12] = [0.0, 113.69, 203.91, 294.13, 407.82, 498.04, 611.73, 701.96, 815.64, 905.87, 996.09, 1109.78];
+        const MEANTONE: [f64; 12] = [0.0, 76.05, 193.16, 310.26, 386.31, 503.42, 579.47, 696.58, 772.63, 889.74, 1006.84, 1082.89];
+        const WERCKMEISTER: [f64; 12] = [0.0, 90.225, 192.18, 294.135, 390.225, 498.045, 588.27, 696.09, 792.18, 888.27, 996.09, 1092.18];
+        const KIRNBERGER: [f64; 12] = [0.0, 90.225, 193.157, 294.135, 386.314, 498.045, 590.22, 696.578, 792.18, 889.735, 996.09, 1088.269];
+        const EQUAL: [f64; 12] = [0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 1100.0];
+        match tuning {
+            1 => &JUST,
+            2 => &PYTHAGOREAN,
+            3 => &MEANTONE,
+            4 => &WERCKMEISTER,
+            5 => &KIRNBERGER,
+            _ => &EQUAL,
+        }
+    }
+
+    /// A key `note` as semitones of twelve-tone equal temperament, in `tuning` from `root`: a
+    /// twelve-note tuning's degrees from the root, an N-tone one's steps of an octave over N, a
+    /// scale file's degrees (its last the period).
+    pub fn tuned(note: f64, tuning: usize, root: f64, scale: Option<&[f64]>) -> f64 {
+        let step = note - root;
+        let from = step.floor();
+        let frac = step - from;
+        let degree = |k: f64| -> f64 {
+            let k = k as i64;
+            match tuning {
+                6 => k as f64 * 1200.0 / 19.0,
+                7 => k as f64 * 50.0,
+                // A scale file's degrees over the root, its last the period: as many steps a
+                // period as it has degrees.
+                8 => match scale {
+                    Some(cents) if !cents.is_empty() => {
+                        let n = cents.len() as i64;
+                        let (period, d) = (k.div_euclid(n), k.rem_euclid(n) as usize);
+                        period as f64 * cents[cents.len() - 1] + if d == 0 { 0.0 } else { cents[d - 1] }
+                    }
+                    _ => k as f64 * 100.0,
+                },
+                t => {
+                    let cents = tuning_cents(t);
+                    let (octave, d) = (k.div_euclid(12), k.rem_euclid(12) as usize);
+                    octave as f64 * 1200.0 + cents[d]
+                }
+            }
+        };
+        root + (degree(from) + (degree(from + 1.0) - degree(from)) * frac) / 100.0
+    }
+}
+
+/// A tuning from a Scala file: its degrees over the root in cents, the last the period.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tuning {
+    pub name: String,
+    pub cents: Vec<f64>,
+}
+
+impl Tuning {
+    /// Reads a Scala `.scl` file: comments (`!`), a description, the count, then each degree as
+    /// cents (with a point) or a ratio.
+    pub fn parse_scl(name: &str, text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.starts_with('!'));
+        let description = lines.next()?.to_string();
+        let count: usize = lines.next()?.split_whitespace().next()?.parse().ok()?;
+        let mut cents = Vec::with_capacity(count);
+        for line in lines.take(count) {
+            let word = line.split_whitespace().next()?;
+            let value = if word.contains('.') {
+                word.parse::<f64>().ok()?
+            } else if let Some((n, d)) = word.split_once('/') {
+                1200.0 * (n.parse::<f64>().ok()? / d.parse::<f64>().ok()?).log2()
+            } else {
+                1200.0 * word.parse::<f64>().ok()?.log2()
+            };
+            cents.push(value);
+        }
+        (cents.len() == count && count >= 1).then(|| Self { name: if description.is_empty() { name.to_string() } else { description }, cents })
     }
 }
 
@@ -1009,6 +1449,8 @@ impl Device {
             "Compressor" => Some(compressor::LOOKAHEAD),
             "Multiband" => Some(multiband::LOOKAHEAD),
             "Limiter" => Some(limiter::LOOKAHEAD),
+            "Reverb" => Some(reverb::MODE),
+            "String Synth" => Some(strings::BODY),
             _ => None,
         }
     }
@@ -1021,6 +1463,10 @@ impl Device {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
+                // Convolving, it is a partition late; a hall isn't.
+                "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
+                // A sampled body is a partition late too.
+                "String Synth" => return if self.params.get(strings::BODY).is_some_and(|p| p.denormalize(p.value).round() as usize == strings::SAMPLE_BODY) { crate::audio::reverb::PARTITION as u32 } else { 0 },
                 _ => {}
             }
         }
@@ -1112,6 +1558,7 @@ impl Device {
                     Param::with_curve("Low Cut", 20.0, 1000.0, 20.0, "Hz", Curve::Log),
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                     Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+                    Param::with_curve("Clean Lows", 20.0, 500.0, 20.0, "Hz", Curve::Log),
                 ],
             ),
             "Chorus" => (
@@ -1127,6 +1574,9 @@ impl Device {
                     Param::with_curve("Low Cut", 20.0, 1000.0, 150.0, "Hz", Curve::Log),
                     Param::with_curve("High Cut", 1000.0, 20000.0, 12000.0, "Hz", Curve::Log),
                     Param::new("Mix", 0.0, 100.0, 50.0, "%"),
+                    Param::choice("Sync", &["Off", "On"], 0),
+                    Param::choice("Division", &note_value_names(), 5),
+                    Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
             "Arpeggiator" => (
@@ -1145,6 +1595,7 @@ impl Device {
                     Param::new("Amount", 0.0, 100.0, 100.0, "%"),
                     Param::new("Length", 0.0, 100.0, 0.0, "%"),
                     Param::choice("Feel", &feel_names(), 0),
+                    Param::new("Forgiveness", 0.0, 50.0, 10.0, "%"),
                 ],
             ),
             "Key Filter" => (
@@ -1165,6 +1616,10 @@ impl Device {
                     Param::with_curve("Release", 10.0, 1000.0, 100.0, "ms", Curve::Log),
                     Param::new("Makeup", 0.0, 24.0, 0.0, "dB"),
                     Param::choice("Lookahead", &lookahead::CHOICES, 0),
+                    Param::new("Knee", 0.0, 24.0, 0.0, "dB"),
+                    Param::choice("Detect", &compressor::DETECTS, 0),
+                    Param::with_curve("Key Cut", 20.0, 1000.0, 20.0, "Hz", Curve::Log),
+                    Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
             "Ducker" => (
@@ -1175,6 +1630,8 @@ impl Device {
                     Param::new("Curve", -100.0, 100.0, 40.0, "%"),
                     Param::with_curve("Attack", 0.0, 50.0, 2.0, "ms", Curve::Square),
                     Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
+                    Param::with_curve("Key Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+                    Param::with_curve("Key High Cut", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
@@ -1185,6 +1642,7 @@ impl Device {
                     Param::new("Attack", -100.0, 100.0, 0.0, "%"),
                     Param::new("Sustain", -100.0, 100.0, 0.0, "%"),
                     Param::new("Output", -24.0, 24.0, 0.0, "dB"),
+                    Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
             "Limiter" => (
@@ -1194,6 +1652,7 @@ impl Device {
                     Param::new("Ceiling", -24.0, 0.0, -0.3, "dB"),
                     Param::with_curve("Release", 1.0, 1000.0, 100.0, "ms", Curve::Log),
                     Param::choice("Lookahead", &lookahead::CHOICES, 1),
+                    Param::new("Link", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
@@ -1214,6 +1673,13 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                     Param::choice("Mode", &delay::MODES, 0),
                     Param::new("Width", 0.0, 100.0, 100.0, "%"),
+                    Param::with_curve("Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+                    Param::with_curve("High Cut", 1000.0, 20000.0, 20000.0, "Hz", Curve::Log),
+                    Param::with_curve("Mod Depth", 0.0, 10.0, 0.0, "ms", Curve::Square),
+                    Param::with_curve("Mod Rate", 0.05, 8.0, 0.5, "Hz", Curve::Log),
+                    Param::new("Duck", 0.0, 100.0, 0.0, "%"),
+                    Param::new("Offset", -50.0, 50.0, 0.0, "%"),
+                    Param::new("Saturation", 0.0, 100.0, 0.0, "%"),
                 ],
             ),
             "Time" => (
@@ -1230,6 +1696,16 @@ impl Device {
                     Param::with_curve("Decay", 0.1, 20.0, 2.5, "s", Curve::Log),
                     Param::new("Damping", 0.0, 100.0, 40.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 20.0, "%"),
+                    Param::choice("Mode", &reverb::MODES, reverb::HALL),
+                    Param::with_curve("Pre-delay", 0.0, 250.0, 0.0, "ms", Curve::Square),
+                    Param::with_curve("Low Cut", 20.0, 2000.0, 60.0, "Hz", Curve::Log),
+                    Param::with_curve("High Cut", 1000.0, 20000.0, 12000.0, "Hz", Curve::Log),
+                    Param::new("Width", 0.0, 100.0, 100.0, "%"),
+                    Param::new("Modulation", 0.0, 100.0, 30.0, "%"),
+                    Param::new("Early", 0.0, 100.0, 30.0, "%"),
+                    Param::new("Length", 1.0, 100.0, 100.0, "%"),
+                    Param::new("Diffusion", 0.0, 100.0, 60.0, "%"),
+                    Param::choice("Freeze", &["Off", "On"], 0),
                 ],
             ),
             "Transform" => (
@@ -1269,8 +1745,9 @@ impl Device {
             enabled: true,
             samples: match name {
                 "Polysynth" => vec![None; poly::OSC_COUNT],
-                "Kick Synth" => vec![None; 1],
+                "Kick Synth" | "Drum Synth" => vec![None; 1],
                 "Drum Machine" => vec![None; super::drum_machine::PADS],
+                "Reverb" | "String Synth" => vec![None; 1],
                 _ => Vec::new(),
             },
             sidechain: None,
@@ -1289,10 +1766,17 @@ impl Device {
                     _ => Vec::new(),
                 }
             },
-            cycle: (name == "Time").then(|| Cycle::straight(4.0)),
+            cycle: match name {
+                "Time" => Some(Cycle::straight(4.0)),
+                // The additive oscillators' drawn table: each partial as loud as a saw's.
+                "Polysynth" => Some(Cycle { length: poly::PARTIALS as f64, points: (1..=poly::PARTIALS).map(|k| super::AutomationPoint::new(k as f64 - 0.5, 1.0 / k as f32)).collect() }),
+                _ => None,
+            },
+            tuning: None,
             pattern: (name == "Acid Synth").then(super::Pattern::starter),
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             branch: None,
+            preset: None,
             params,
             plugin: None,
         })
@@ -1366,6 +1850,29 @@ fn drum_params() -> Vec<Param> {
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
         Param::new("Width", 0.0, 100.0, 30.0, "%"),
+        Param::new("Vel Sweep", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Noise", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Cutoff", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Drive", 0.0, 100.0, 0.0, "%"),
+        Param::new("Variation", 0.0, 100.0, 0.0, "%"),
+        Param::new("Sample Level", 0.0, 100.0, 0.0, "%"),
+        Param::new("Sample Pitch", -24.0, 24.0, 0.0, "st"),
+        Param::new("Sample Start", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Sample Decay", 5.0, 3000.0, 300.0, "ms", Curve::Square),
+        Param::new("Cutoff Env", -100.0, 100.0, 0.0, "%"),
+        Param::with_curve("Env Time", 1.0, 500.0, 60.0, "ms", Curve::Square),
+        Param::choice("Poles", &drum::POLES, 0),
+        Param::with_curve("Attack", 0.3, 50.0, 0.3, "ms", Curve::Square),
+        Param::new("FM", 0.0, 100.0, 0.0, "%"),
+        Param::new("Bend", -36.0, 36.0, 0.0, "st"),
+        Param::with_curve("Bend Time", 5.0, 1000.0, 150.0, "ms", Curve::Square),
+        Param::new("Flam", 0.0, 100.0, 0.0, "%"),
+        Param::new("Flam Time", 5.0, 60.0, 25.0, "ms"),
+        Param::new("Metal Sweep", 0.0, 36.0, 0.0, "st"),
+        Param::with_curve("Metal Sweep Time", 1.0, 300.0, 30.0, "ms", Curve::Square),
+        Param::new("Wash", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Drive Type", &drum::DRIVES, 0),
+        Param::new("Tone", -100.0, 100.0, 0.0, "%"),
     ]
 }
 
@@ -1388,6 +1895,19 @@ fn string_params() -> Vec<Param> {
         Param::new("Tune", -24.0, 24.0, 0.0, "st"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
+        Param::new("Stiffness", 0.0, 100.0, 0.0, "%"),
+        Param::new("Strings", 1.0, 3.0, 1.0, ""),
+        Param::new("Detune", 0.0, 100.0, 20.0, "%"),
+        Param::new("Sympathy", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vibrato", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Vibrato Rate", 1.0, 10.0, 5.5, "Hz", Curve::Log),
+        Param::choice("Voices", &strings::VOICE_MODES, strings::POLY),
+        Param::with_curve("Glide", 0.0, 500.0, 40.0, "ms", Curve::Square),
+        Param::new("Tension", 0.0, 100.0, 0.0, "%"),
+        Param::new("Noise", 0.0, 100.0, 15.0, "%"),
+        Param::choice("Touch", &strings::TOUCHES, 0),
+        Param::new("Finger", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Strum", 0.0, 100.0, 0.0, "ms", Curve::Square),
     ]
 }
 
@@ -1406,6 +1926,13 @@ fn wind_params() -> Vec<Param> {
         Param::new("Tune", -24.0, 24.0, 0.0, "st"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
+        Param::choice("Register", &winds::REGISTERS, winds::AUTO),
+        Param::new("Tongue", 0.0, 100.0, 30.0, "%"),
+        Param::new("Flutter", 0.0, 100.0, 0.0, "%"),
+        Param::new("Growl", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Mute", &winds::MUTES, winds::OPEN),
+        Param::choice("Voices", &winds::VOICE_MODES, winds::POLY),
+        Param::with_curve("Glide", 0.0, 500.0, 30.0, "ms", Curve::Square),
     ]
 }
 
@@ -1432,6 +1959,26 @@ fn kick_params() -> Vec<Param> {
         Param::with_curve("Tone", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
         Param::new("Velocity", 0.0, 100.0, 60.0, "%"),
         Param::new("Output", -24.0, 6.0, 0.0, "dB"),
+        Param::new("Bend", -36.0, 36.0, 0.0, "st"),
+        Param::with_curve("Bend Time", 5.0, 1000.0, 150.0, "ms", Curve::Square),
+        Param::new("Knock Level", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Knock Ratio", 1.0, 8.0, 2.5, "×", Curve::Log),
+        Param::with_curve("Knock Decay", 2.0, 300.0, 30.0, "ms", Curve::Square),
+        Param::new("Knock FM", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Sweep", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Click", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Drive", 0.0, 100.0, 0.0, "%"),
+        Param::new("Vel Decay", 0.0, 100.0, 0.0, "%"),
+        Param::new("Variation", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Gate", &["Off", "On"], 0),
+        Param::with_curve("Release", 5.0, 1000.0, 60.0, "ms", Curve::Square),
+        Param::with_curve("Glide", 0.0, 500.0, 0.0, "ms", Curve::Square),
+        Param::new("Rumble Level", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Rumble Decay", 50.0, 2000.0, 800.0, "ms", Curve::Square),
+        Param::with_curve("Rumble Tone", 60.0, 2000.0, 250.0, "Hz", Curve::Log),
+        Param::new("Punch", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Low Cut", 10.0, 120.0, 10.0, "Hz", Curve::Log),
+        Param::new("Width", 0.0, 100.0, 0.0, "%"),
     ]
 }
 
@@ -1447,6 +1994,7 @@ fn eq_params() -> Vec<Param> {
         params.push(Param::new(&n("Gain"), -24.0, 24.0, 0.0, "dB"));
         params.push(Param::with_curve(&n("Q"), 0.1, 18.0, 0.7, "", Curve::Log));
         params.push(Param::choice(&n("Slope"), &eq::SLOPES, eq::SLOPE_12));
+        params.push(Param::choice(&n("Place"), &eq::PLACES, 0));
     }
     params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
     params
@@ -1488,6 +2036,8 @@ fn multiband_params() -> Vec<Param> {
     params.push(Param::with_curve("Release", 10.0, 1000.0, 120.0, "ms", Curve::Log));
     params.push(Param::new("Output", -24.0, 12.0, 0.0, "dB"));
     params.push(Param::choice("Lookahead", &lookahead::CHOICES, 0));
+    params.push(Param::new("Knee", 0.0, 24.0, 0.0, "dB"));
+    params.push(Param::new("Mix", 0.0, 100.0, 100.0, "%"));
     params
 }
 
@@ -1512,8 +2062,79 @@ fn polysynth_params() -> Vec<Param> {
         Param::new("Chorus", 0.0, 100.0, 0.0, "%"),
         Param::with_curve("Chorus Rate", 0.1, 5.0, 0.6, "Hz", Curve::Log),
         Param::new("Drive", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Voices", &poly::VOICE_MODES, poly::POLY),
+        Param::new("Filter Velocity", 0.0, 100.0, 0.0, "%"),
+        Param::new("Env Pitch", -48.0, 48.0, 0.0, "st"),
+        Param::with_curve("Hold", 0.0, 2000.0, 0.0, "ms", Curve::Square),
+        Param::new("Curve", -100.0, 100.0, 0.0, "%"),
+        Param::choice("Loop", &["Off", "On"], 0),
+        Param::with_curve("Filter Hold", 0.0, 2000.0, 0.0, "ms", Curve::Square),
+        Param::new("Filter Curve", -100.0, 100.0, 0.0, "%"),
+        Param::choice("Filter Loop", &["Off", "On"], 0),
+        Param::with_curve("Mod Attack", 0.0, 2000.0, 5.0, "ms", Curve::Square),
+        Param::with_curve("Mod Hold", 0.0, 2000.0, 0.0, "ms", Curve::Square),
+        Param::with_curve("Mod Decay", 1.0, 4000.0, 300.0, "ms", Curve::Square),
+        Param::new("Mod Sustain", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Mod Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
+        Param::new("Mod Curve", -100.0, 100.0, 0.0, "%"),
+        Param::choice("Mod Loop", &["Off", "On"], 0),
+        Param::choice("Filter 2", &poly::FILTERS, 2),
+        Param::with_curve("Cutoff 2", 20.0, 20000.0, 20.0, "Hz", Curve::Log),
+        Param::new("Resonance 2", 0.0, 100.0, 0.0, "%"),
+        Param::new("Key Track 2", 0.0, 100.0, 0.0, "%"),
+        Param::new("Filter Env 2", -100.0, 100.0, 0.0, "%"),
+        Param::choice("Routing", &poly::ROUTINGS, poly::SERIES),
+        Param::choice("Noise Type", &poly::NOISES, 0),
+        Param::new("Noise Level", 0.0, 100.0, 0.0, "%"),
+        Param::new("Noise Color", -100.0, 100.0, 0.0, "%"),
+        Param::with_curve("Noise Decay", 1.0, 4000.0, 100.0, "ms", Curve::Square),
+        Param::new("Noise Sustain", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Noise To", &poly::DESTINATIONS, poly::TO_FILTER1),
+        Param::choice("Sub Wave", &poly::SUB_WAVES, 0),
+        Param::choice("Sub Octave", &poly::SUB_OCTAVES, 0),
+        Param::new("Sub Level", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Arp", &["Off", "On"], 0),
+        Param::choice("Arp Mode", &poly::ARP_MODES, 0),
+        Param::choice("Arp Rate", &note_value_names(), 4),
+        Param::with_curve("Arp Octaves", 1.0, 4.0, 1.0, "", Curve::Steps),
+        Param::new("Arp Gate", 5.0, 100.0, 50.0, "%"),
+        Param::choice("Chord", &poly::CHORDS, 0),
+        Param::choice("Delay Division", &note_value_names(), 3),
+        Param::new("Delay Feedback", 0.0, 95.0, 40.0, "%"),
+        Param::new("Delay Mix", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Delay Mode", &delay::MODES, 0),
+        Param::new("Reverb Size", 0.0, 100.0, 50.0, "%"),
+        Param::with_curve("Reverb Decay", 0.1, 20.0, 2.5, "s", Curve::Log),
+        Param::new("Reverb Damping", 0.0, 100.0, 40.0, "%"),
+        Param::new("Reverb Mix", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Drift", 0.0, 100.0, 0.0, "ct", Curve::Square),
+        Param::choice("Tuning", &poly::TUNINGS, 0),
+        Param::with_curve("Tuning Root", 0.0, 11.0, 0.0, "", Curve::Steps),
     ];
-    let defaults = [(true, 0, 2, 0.0, 80.0), (false, 0, 3, 0.0, 60.0), (false, 1, 0, -1.0, 50.0)];
+    for m in 0..poly::MACRO_COUNT {
+        params.push(Param::new(&format!("Macro {}", m + 1), 0.0, 100.0, 0.0, "%"));
+    }
+    let targets = poly::mod_target_names();
+    for m in 0..poly::MOD_COUNT {
+        params.push(Param::choice(&format!("Mod{} Source", m + 1), &poly::MOD_SOURCES, 0));
+        params.push(Param::choice(&format!("Mod{} Target", m + 1), &targets, 0));
+        params.push(Param::new(&format!("Mod{} Amount", m + 1), -100.0, 100.0, 0.0, "%"));
+    }
+    let syncs = poly::lfo_sync_names();
+    for l in 0..poly::LFO_COUNT {
+        let n = |s: &str| format!("LFO{} {s}", l + 1);
+        params.push(Param::choice(&n("On"), &["Off", "On"], 0));
+        params.push(Param::choice(&n("Shape"), &poly::LFO_SHAPES, 0));
+        params.push(Param::with_curve(&n("Rate"), 0.05, 20.0, 5.0, "Hz", Curve::Log));
+        params.push(Param::choice(&n("Sync"), &syncs, 0));
+        params.push(Param::with_curve(&n("Delay"), 0.0, 2000.0, 0.0, "ms", Curve::Square));
+        params.push(Param::new(&n("Key Track"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::with_curve(&n("Pitch"), 0.0, 1200.0, 0.0, "ct", Curve::Square));
+        params.push(Param::new(&n("Cutoff"), -100.0, 100.0, 0.0, "%"));
+        params.push(Param::new(&n("Position"), -100.0, 100.0, 0.0, "%"));
+        params.push(Param::new(&n("Level"), 0.0, 100.0, 0.0, "%"));
+    }
+    let defaults = [(true, 0, 2, 0.0, 80.0), (false, 0, 3, 0.0, 60.0), (false, 1, 0, -1.0, 50.0), (false, 0, 0, 1.0, 40.0)];
     for (i, (on, mode, wave, octave, level)) in defaults.into_iter().enumerate() {
         let n = |s: &str| format!("Osc{} {s}", i + 1);
         params.push(Param::choice(&n("On"), &["Off", "On"], on as usize));
@@ -1538,6 +2159,18 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::new(&n("Spray"), 0.0, 100.0, 10.0, "%"));
         params.push(Param::new(&n("Scan"), -200.0, 200.0, 0.0, "%"));
         params.push(Param::new(&n("Jitter"), 0.0, 100.0, 0.0, "ct"));
+        params.push(Param::new(&n("Width"), 0.0, 100.0, 70.0, "%"));
+        params.push(Param::new(&n("Blend"), 0.0, 100.0, 100.0, "%"));
+        params.push(Param::choice(&n("Phase"), &poly::PHASES, 0));
+        params.push(Param::new(&n("Drive"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::choice(&n("To"), &poly::DESTINATIONS, poly::TO_FILTER1));
+        params.push(Param::choice(&n("Table B"), &poly::TABLES, 0));
+        params.push(Param::new(&n("Morph"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::new(&n("Formant"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::with_curve(&n("Harmonics"), 1.0, poly::PARTIALS as f32, 16.0, "", Curve::Steps));
+        params.push(Param::new(&n("Tilt"), -24.0, 12.0, 0.0, "dB/oct"));
+        params.push(Param::new(&n("Odd/Even"), -100.0, 100.0, 0.0, "%"));
+        params.push(Param::new(&n("Stretch"), 0.0, 100.0, 0.0, "%"));
     }
     params
 }
@@ -1554,7 +2187,14 @@ mod tests {
         assert_eq!(d.params[poly::CUTOFF].name, "Cutoff");
         assert_eq!(d.params[poly::RELEASE].name, "Release");
         assert_eq!((d.params[poly::CHORUS].name.as_str(), d.params[poly::CHORUS_RATE].name.as_str()), ("Chorus", "Chorus Rate"));
-        assert_eq!(d.params[poly::osc(1, poly::LOOP)].name, "Osc2 Loop");
+        assert_eq!(d.params[poly::osc(1, poly::LOOP_SAMPLE)].name, "Osc2 Loop");
+        assert_eq!((d.params[poly::VOICES].name.as_str(), d.params[poly::lfo(2, poly::LFO_LEVEL)].name.as_str(), d.params[poly::ENV_PITCH].name.as_str()), ("Voices", "LFO3 Level", "Env Pitch"));
+        assert_eq!((d.params[poly::MACRO_BASE + 3].name.as_str(), d.params[poly::slot(7, poly::MOD_AMOUNT)].name.as_str(), d.params[poly::osc(3, poly::STRETCH)].name.as_str()), ("Macro 4", "Mod8 Amount", "Osc4 Stretch"));
+        assert_eq!(d.params[poly::OSC_BASE - 1].name, "LFO3 Level");
+        assert_eq!(poly::mod_target_names().len(), d.params[poly::slot(0, poly::MOD_TARGET)].labels.len());
+        assert!(matches!(poly::mod_target(0), poly::Target::Pitch));
+        assert!(matches!(poly::mod_target(poly::MOD_GLOBAL_TARGETS.len() + poly::MOD_OSC_TARGETS.len() + 1), poly::Target::Param(p) if p == poly::osc(1, poly::LEVEL)));
+        assert_eq!(d.cycle.as_ref().map(|c| c.points.len()), Some(poly::PARTIALS));
         assert_eq!(d.params[poly::osc(2, poly::OCTAVE)].format(d.params[poly::osc(2, poly::OCTAVE)].value), "-1");
         assert_eq!(d.samples.len(), poly::OSC_COUNT);
     }

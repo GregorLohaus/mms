@@ -99,6 +99,9 @@ struct Source {
 pub struct ClipEditor {
     roll: PianoRoll,
     audio: AudioEditor,
+    /// What is shown: the clip on its own, or the tracks whose clips the timeline shows. A change
+    /// of it starts afresh; clips coming and going on the same tracks keep the view.
+    shown: Vec<Uid>,
     clips: Vec<Uid>,
     collapsed: BTreeSet<LaneKey>,
     rank: HashMap<u32, usize>,
@@ -146,29 +149,16 @@ fn shown_spans(clip: &Clip, single: bool) -> Vec<(f64, f64, f64)> {
     }
 }
 
-pub fn nothing_selected(session: &Session) -> bool {
-    session.selection.clips.is_empty() && session.selection.time.is_none()
-}
-
-pub fn track_clips(project: &Project, track: Uid) -> Vec<Uid> {
+/// The clips of a track at their place in the song, a group's taking in its members'.
+fn track_clips(project: &Project, track: Uid) -> Vec<Uid> {
     let Some(index) = project.track_index(track) else { return Vec::new() };
     let end = if project.tracks[index].group { project.block_end(index) } else { index + 1 };
     ordered(project, project.tracks[index..end].iter().flat_map(|t| t.clips.iter().map(|c| c.id)))
 }
 
-pub fn selected_clips(project: &Project, session: &Session) -> Vec<Uid> {
-    if nothing_selected(session)
-        && let Some(track) = session.selection.track
-    {
-        return track_clips(project, track);
-    }
-    let mut ids: BTreeSet<Uid> = session.selection.clips.clone();
-    if let Some(t) = session.selection.time {
-        for track in project.tracks.iter().filter(|t| session.selection.time_tracks.contains(&t.id)) {
-            ids.extend(track.clips.iter().filter(|c| c.start < t.end && c.end() > t.start).map(|c| c.id));
-        }
-    }
-    ordered(project, ids.into_iter())
+/// What the timeline mode shows: every clip of the tracks selected in the arranger.
+pub fn timeline_clips(project: &Project, session: &Session) -> Vec<Uid> {
+    ordered(project, session.selection.selected_tracks().into_iter().flat_map(|t| track_clips(project, t)))
 }
 
 fn ordered(project: &Project, ids: impl Iterator<Item = Uid>) -> Vec<Uid> {
@@ -396,10 +386,6 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
 }
 
 impl ClipEditor {
-    pub fn count(&self) -> usize {
-        self.clips.len()
-    }
-
     fn fit(&mut self, project: &Project, clips: &[Uid], width: f32, single: bool) {
         let spans: Vec<(f64, f64)> = clips
             .iter()
@@ -421,42 +407,45 @@ impl ClipEditor {
         }
     }
 
-    /// The timeline mode: the clips in the time selection or the selected ones, over the song's time
+    /// The timeline mode: every clip of the tracks selected in the arranger, over the song's time
     /// as the arranger shows it, scrolled and zoomed with it (`follow`, the arranger's axis).
     pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, follow: &mut TimeAxis) {
-        let fresh = selected_clips(project, session);
-        let sticky = session.focus == Focus::Editor && !self.clips.is_empty();
-        let clips = if sticky { ordered(project, self.clips.iter().copied().chain(fresh)) } else { fresh };
+        let tracks = session.selection.selected_tracks();
+        let clips = timeline_clips(project, session);
         if clips.is_empty() {
             let full = ui.available_rect_before_wrap();
             ui.allocate_rect(full, Sense::hover());
+            self.shown.clear();
             self.clips.clear();
-            let text = if nothing_selected(session) && session.selection.track.is_some() {
-                "This track has no clips yet"
-            } else {
-                "Select clips or a time range in the arranger to edit them together"
+            let text = match tracks.len() {
+                0 => "Select tracks in the arranger to edit their clips here",
+                1 => "This track has no clips yet",
+                _ => "These tracks have no clips yet",
             };
-            ui.painter().text(full.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), theme::text_dim());
+            super::widgets::placeholder(ui.painter(), full, text);
             return;
         }
-        self.show(ui, project, session, media, clips, false, sticky, Some(follow));
+        self.show(ui, project, session, media, tracks, clips, false, Some(follow));
     }
 
     pub fn show_clip(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, id: Uid) {
-        self.show(ui, project, session, media, vec![id], true, false, None);
+        self.show(ui, project, session, media, vec![id], vec![id], true, None);
     }
 
+    /// `shown`: what the clips are of (see the field).
     #[allow(clippy::too_many_arguments)]
-    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, clips: Vec<Uid>, single: bool, sticky: bool, follow: Option<&mut TimeAxis>) {
+    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, shown: Vec<Uid>, clips: Vec<Uid>, single: bool, follow: Option<&mut TimeAxis>) {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
+        if shown != self.shown {
+            self.shown = shown;
+            self.target = None;
+            self.fitted = false;
+            self.refit_pitch = true;
+            self.audio.reset();
+        }
+        // The merged notes' ids go by each clip's place among them, so they change with the clips.
         if clips != self.clips {
-            if !sticky {
-                self.target = None;
-                self.fitted = false;
-                self.refit_pitch = true;
-                self.audio.reset();
-            }
             self.clips = clips.clone();
             self.rank.clear();
             self.roll.selected.clear();
@@ -593,6 +582,8 @@ impl ClipEditor {
         // Following the arranger, its time is the arranger's, each beat where the arranger has it
         // across the screen (so under it they line up); on its own, it fits the clips shown.
         self.roll.axis.left = ruler.left();
+        // What is on the grid is drawn where it is heard, through the song's swing.
+        self.roll.axis.swing(project.swing());
         match follow.as_deref() {
             Some(arranger) => {
                 self.roll.axis.px_per_beat = arranger.px_per_beat;
@@ -620,7 +611,7 @@ impl ClipEditor {
             arranger.px_per_beat = self.roll.axis.px_per_beat;
             arranger.scroll = self.roll.axis.beat(arranger.left);
         }
-        let view = self.roll.axis;
+        let view = self.roll.axis.clone();
 
         let mut toggle = None;
         for (((key, ids), rect), folded) in lanes.iter().zip(&rects).zip(&folded) {
@@ -660,7 +651,7 @@ impl ClipEditor {
             self.collapsed.insert(key);
         }
 
-        let bars = project.bars();
+        let time = axis::SongTime::of(project);
         if !automation.is_empty() {
             let lane_h = automation_h / automation.len() as f32;
             for (k, (t, l)) in automation.into_iter().enumerate() {
@@ -672,7 +663,7 @@ impl ClipEditor {
                 let Some(param) = track.param(target).cloned() else { continue };
                 let label = track.param_label(target);
                 let id = ui.id().with(("timeline_automation", track.id, l));
-                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.grid.snap(view.px_per_beat), color, &bars, session.tool != crate::session::Tool::Time, true);
+                let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.grid.snap(view.px_per_beat), color, &time.bars, session.tool != crate::session::Tool::Time, true);
                 if response.is_pointer_button_down_on() {
                     session.focus = Focus::Editor;
                 }
@@ -691,7 +682,7 @@ impl ClipEditor {
         let unrolled = clips.first().filter(|_| single).and_then(|id| project.clip(*id)).map(|c| (c.id, c.start - c.offset, c.offset, c.length, c.loop_region));
         match unrolled {
             Some((id, shift, offset, length, mut region)) => {
-                axis::draw_ruler(&painter, ruler, &view, &bars, region.is_none().then_some((offset + shift, offset + length + shift)), true);
+                axis::draw_ruler(&painter, ruler, &view, &time.bars, region.is_none().then_some((offset + shift, offset + length + shift)), true);
                 let dragged = axis::loop_bar(ui, ruler, &view.shifted(shift), &mut region, session.grid.snap(view.px_per_beat), ui.id().with(("clip_loop", id)));
                 let toggled = axis::loop_toggle(ui, corner, region.is_some(), ui.id().with(("loop_toggle", id)));
                 if toggled {
@@ -708,7 +699,7 @@ impl ClipEditor {
                 }
             }
             None => {
-                axis::draw_ruler(&painter, ruler, &view, &bars, None, false);
+                axis::draw_ruler(&painter, ruler, &view, &time.bars, None, false);
                 painter.text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, format!("{} clips", clips.len()), FontId::proportional(10.0), theme::text_dim());
                 let response = ui.interact(ruler, ui.id().with("timeline_ruler"), Sense::click_and_drag());
                 if (response.clicked() || response.dragged())
@@ -721,7 +712,8 @@ impl ClipEditor {
         }
         let playhead = session.transport.playhead;
         let at = match clips.first().filter(|_| single).and_then(|id| project.clip(*id)) {
-            Some(c) => (playhead >= c.start && playhead <= c.end()).then(|| c.content_at(playhead - c.start) + c.start - c.offset),
+            // Where the clip is written to now, drawn where that is heard.
+            Some(c) => (playhead >= c.start && playhead <= c.end()).then(|| view.for_clip(c).heard(c.content_at(project.written_beat(c, playhead) - c.start) + c.start - c.offset)),
             None => Some(playhead),
         };
         if let Some(at) = at {
@@ -750,8 +742,8 @@ impl ClipEditor {
                 }
                 painter.rect_filled(r, 0.0, color.gamma_multiply(0.3));
                 for n in laid.iter().filter(|n| n.start >= piece.start && n.start < piece.end) {
-                    let x0 = axis.x(n.start);
-                    let x1 = axis.x(n.end()).max(x0 + 1.0);
+                    let x0 = axis.x_written(n.start);
+                    let x1 = axis.x_written(n.end()).max(x0 + 1.0);
                     let y = r.bottom() - 2.0 - n.pitch.saturating_sub(lo) as f32 / span * (r.height() - 4.0);
                     painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.5_f32, color));
                 }
@@ -1017,10 +1009,10 @@ impl ClipEditor {
         let slot_of = |n: &Note| owner.get(&n.id).map_or_else(|| home(&sources, Some(target), n), |o| o.slot);
 
         let meters = project.meters();
-        let bars = project.bars();
+        let time = axis::SongTime::of(project);
         let painter = ui.painter_at(grid);
         self.roll.paint_rows(&painter, grid, &meters, 0.0);
-        axis::draw_grid(&painter, grid, &self.roll.axis, &bars, session.grid.snap(self.roll.axis.px_per_beat), None);
+        axis::draw_grid(&painter, grid, &self.roll.axis, &time.bars, session.grid.snap(self.roll.axis.px_per_beat));
         shade_outside(&painter, grid, &self.roll.axis, covered, Color32::from_black_alpha(90));
         if !single {
             for s in &sources {
@@ -1050,7 +1042,7 @@ impl ClipEditor {
         for (slot, id) in ids.iter().enumerate() {
             let Some(clip) = project.clip(*id) else { continue };
             for (a, b, start) in shown_spans(clip, single) {
-                let x = |c: f64| self.roll.axis.x(start + c - a);
+                let x = |c: f64| self.roll.axis.x_written(start + c - a);
                 super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color, false);
             }
         }
@@ -1217,8 +1209,10 @@ impl ClipEditor {
                 self.rank.clear();
                 session.selection.notes.clear();
             }
-            // The arranger selects the track too, unless that would change which clips are shown.
-            if !nothing_selected(session) {
+            // The arranger selects the track too, unless that would change which clips are shown
+            // (a lone group shows its members').
+            let chosen = session.selection.selected_tracks();
+            if chosen.len() > 1 && chosen.contains(&track) {
                 session.selection.track = Some(track);
                 self.seen_track = Some(track);
             }
@@ -1409,23 +1403,9 @@ mod tests {
         let whole = spans(&clip, true);
         assert_eq!(whole.len(), 1);
         assert_eq!(whole[0].shift, 7.0);
-        let axis = TimeAxis { left: 0.0, scroll: 4.0, px_per_beat: 10.0 };
+        let axis = TimeAxis::at(0.0, 4.0, 10.0);
         assert_eq!(axis.shifted(7.0).x(3.0), axis.x(10.0));
     }
-}
-
-/// One cell of the corner beside the lane under the notes, opening a list.
-fn picker_cell(ui: &mut Ui, cell: Rect, id: &str, label: &str, dim: bool, tip: &str, menu: impl FnOnce(&mut Ui)) {
-    let painter = ui.painter();
-    let response = ui.interact(cell, ui.id().with(id), Sense::click()).on_hover_text(tip);
-    if response.hovered() {
-        painter.rect_filled(cell, 0.0, theme::hover().gamma_multiply(0.6));
-    }
-    let color = if response.hovered() { theme::text() } else if dim { theme::text_dim().gamma_multiply(0.6) } else { theme::text_dim() };
-    painter.text(pos2(cell.left() + 5.0, cell.center().y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), color);
-    painter.text(pos2(cell.right() - 3.0, cell.center().y), Align2::RIGHT_CENTER, "⏷", FontId::proportional(8.0), color);
-    painter.hline(cell.x_range(), cell.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
-    egui::Popup::menu(&response).show(menu);
 }
 
 /// The corner beside the lane under the notes: which of the notes' values the lane shows, and which
@@ -1436,11 +1416,13 @@ fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
     painter.hline(corner.x_range(), corner.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
     let cell = Rect::from_min_size(corner.min, vec2(corner.width(), theme::ROW_H));
     let lane = &mut session.note_lane;
-    picker_cell(ui, cell, "note_lane", lane.label(), false, "What the lane shows: each note's velocity, or its pan", |ui| {
-        for choice in NoteLane::ALL {
-            super::widgets::menu_value(ui, lane, choice, choice.label());
-        }
-    });
+    super::widgets::Dropdown::new("note_lane")
+        .show_in(ui, cell, lane.label(), |ui| {
+            for choice in NoteLane::ALL {
+                super::widgets::menu_value(ui, lane, choice, choice.label());
+            }
+        })
+        .on_hover_text("What the lane shows: each note's velocity, or its pan");
     let cell = cell.translate(vec2(0.0, theme::ROW_H));
     if cell.bottom() > corner.bottom() + 1.0 {
         return;
@@ -1448,19 +1430,21 @@ fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
     let shown = session.show_expression;
     let label = if shown { session.expression.label() } else { "No curves" };
     let tip = format!("The expression curve drawn over the notes, its points edited there. {}", keymap::hint(Action::ToggleExpression));
-    picker_cell(ui, cell, "curve_picker", label, !shown, &tip, |ui| {
-        for kind in crate::model::ExpressionKind::ALL {
-            if super::widgets::menu_choice(ui, shown && session.expression == kind, kind.label()).clicked() {
-                session.expression = kind;
-                session.show_expression = true;
+    super::widgets::Dropdown::new("curve_picker")
+        .show_in(ui, cell, label, |ui| {
+            for kind in crate::model::ExpressionKind::ALL {
+                if super::widgets::menu_choice(ui, shown && session.expression == kind, kind.label()).clicked() {
+                    session.expression = kind;
+                    session.show_expression = true;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if super::widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
+                session.show_expression = !shown;
+                session.expression_edit &= session.show_expression;
                 ui.close();
             }
-        }
-        ui.separator();
-        if super::widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
-            session.show_expression = !shown;
-            session.expression_edit &= session.show_expression;
-            ui.close();
-        }
-    });
+        })
+        .on_hover_text(tip);
 }

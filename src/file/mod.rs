@@ -107,6 +107,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr("enabled", d.enabled)
         .attr_opt("sidechain", d.sidechain.map(|s| s.key()))
         .attr_opt("branch", d.branch.map(|b| format!("{} {}", b.source.0, b.output)))
+        .attr_opt("preset", d.preset.as_deref())
         .children(d.inputs.iter().map(|i| {
             Element::new("input")
                 .attr("clip", &i.clip)
@@ -131,6 +132,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                 }))
         }))
         .children(d.cycle.iter().map(|c| Element::new("cycle").attr("length", c.length).children(c.points.iter().map(point_element))))
+        .children(d.tuning.iter().map(|t| Element::new("tuning").attr("name", &t.name).attr("cents", t.cents.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))))
         .children(d.kit.iter().map(|kit| {
             let values = |v: &[f32]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ");
             Element::new("kit")
@@ -143,6 +145,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                         .attr("synth", values(&p.synth))
                         .attr("kick", values(&p.kick))
                         .attr("sample", values(&p.sample))
+                        .attr_opt("preset", p.preset.as_deref())
                 }))
                 .children(kit.patterns.iter().map(|p| {
                     Element::new("drumPattern").attr("note", p.note).attr("length", p.length).children(
@@ -233,6 +236,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         };
         device.enabled = d.parse_or("enabled", true)?;
         device.sidechain = d.get("sidechain").and_then(crate::model::Sidechain::parse);
+        device.preset = d.get("preset").map(str::to_string);
         device.branch = branch;
         device.inputs = inputs;
         device.extras = extras;
@@ -240,6 +244,12 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             cycle.length = c.parse::<f64>("length")?.max(1e-3);
             cycle.points = c.all("point").map(read_point).collect::<Result<_, _>>()?;
             crate::model::sort_points(&mut cycle.points);
+        }
+        if let Some(t) = d.find("tuning") {
+            let cents: Vec<f64> = t.get("cents").unwrap_or("").split_whitespace().filter_map(|c| c.parse().ok()).collect();
+            if !cents.is_empty() {
+                device.tuning = Some(crate::model::Tuning { name: t.get("name").unwrap_or("").to_string(), cents });
+            }
         }
         if let (Some(kit), Some(k)) = (device.kit.as_mut(), d.find("kit")) {
             use crate::model::drum_machine::{self as dm, Source};
@@ -258,6 +268,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 values(el, "synth", &mut pad.synth);
                 values(el, "kick", &mut pad.kick);
                 values(el, "sample", &mut pad.sample);
+                pad.preset = el.get("preset").map(str::to_string);
             }
             kit.patterns.clear();
             for el in k.all("drumPattern").take(dm::PATTERNS) {
@@ -308,12 +319,14 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }
     Ok(Some(Device {
         id,
+        preset: d.get("preset").map(str::to_string),
         samples: Vec::new(),
         sidechain: d.get("sidechain").and_then(crate::model::Sidechain::parse),
         inputs,
         extras,
         modulators: Vec::new(),
         cycle: None,
+        tuning: None,
         pattern: None,
         kit: None,
         branch,
@@ -496,12 +509,15 @@ fn layer_element(l: &crate::model::note_ops::NoteLayer) -> Element {
         .attr("enabled", l.enabled)
         .attr("strength", s.strength)
         .attr("ends", s.ends)
+        .attr("pattern", s.pattern.key())
+        .attr("accent", s.accent)
         .attr("direction", s.direction.key())
         .attr("octaves", s.octaves)
         .attr("gate", s.gate)
         .attr("gap", s.gap)
         .attr("glide", s.glide)
         .attr("spread", s.spread)
+        .attr("ramp", s.ramp)
         .attr("velocity", s.velocity)
         .attr("pan", s.pan)
         .attr("pressure", s.pressure)
@@ -807,12 +823,15 @@ fn read_layer(l: &Element, ids: &mut Ids) -> Result<crate::model::note_ops::Note
         settings: crate::model::note_ops::LayerSettings {
             strength: l.parse_or("strength", 1.0)?,
             ends: l.parse_or("ends", false)?,
+            pattern: l.get("pattern").and_then(crate::model::note_ops::Pattern::from_key).unwrap_or_default(),
+            accent: l.parse_or("accent", d.accent)?,
             direction: l.get("direction").and_then(crate::model::note_ops::Direction::from_key).unwrap_or_default(),
             octaves: l.parse_or("octaves", 1)?,
             gate: l.parse_or("gate", 1.0)?,
             gap: l.parse_or("gap", 0.0)?,
             glide: l.parse_or("glide", d.glide)?,
             spread: l.parse_or("spread", d.spread)?,
+            ramp: l.parse_or("ramp", d.ramp)?,
             velocity: l.parse_or("velocity", d.velocity)?,
             pan: l.parse_or("pan", d.pan)?,
             pressure: l.parse_or("pressure", d.pressure)?,
@@ -875,7 +894,7 @@ pub struct Loaded {
     pub history: Option<(Vec<history::Entry>, usize)>,
 }
 
-fn write_archive<W: Write + std::io::Seek>(out: W, project: &Project, selection: &Selection, history: Option<&History>) -> Result<W, String> {
+fn write_archive<W: Write + std::io::Seek>(out: W, project: &Project, selection: &Selection, history: Option<&History>, with_media: bool) -> Result<W, String> {
     let mut zip = ZipWriter::new(out);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -901,7 +920,7 @@ fn write_archive<W: Write + std::io::Seek>(out: W, project: &Project, selection:
             zip.write_all(state).map_err(|e| e.to_string())?;
         }
     }
-    for (id, fallback) in media {
+    for (id, fallback) in media.into_iter().filter(|_| with_media) {
         let Some(path) = crate::media_store::resolve(&id) else { continue };
         let name = path.file_name().map_or(fallback, |n| n.to_string_lossy().into_owned());
         let mut file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -913,7 +932,13 @@ fn write_archive<W: Write + std::io::Seek>(out: W, project: &Project, selection:
 
 #[cfg(test)]
 pub fn to_bytes(project: &Project, selection: &Selection, history: Option<&History>) -> Result<Vec<u8>, String> {
-    Ok(write_archive(std::io::Cursor::new(Vec::new()), project, selection, history)?.into_inner())
+    Ok(write_archive(std::io::Cursor::new(Vec::new()), project, selection, history, true)?.into_inner())
+}
+
+/// The project file without the media in it, which only opens whole where they are.
+#[cfg(feature = "report")]
+pub fn without_media(project: &Project, selection: &Selection, history: &History) -> Result<Vec<u8>, String> {
+    Ok(write_archive(std::io::Cursor::new(Vec::new()), project, selection, Some(history), false)?.into_inner())
 }
 
 fn extract_media<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
@@ -974,7 +999,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
 pub fn save(project: &Project, selection: &Selection, history: Option<&History>, path: &Path) -> Result<(), String> {
     let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
     let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let result = write_archive(std::io::BufWriter::new(file), project, selection, history)
+    let result = write_archive(std::io::BufWriter::new(file), project, selection, history, true)
         .and_then(|mut w| w.flush().map_err(|e| e.to_string()));
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
@@ -1039,7 +1064,7 @@ mod tests {
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
         project.tracks[1].clips[0].reverse_content(1.0, 2.0);
         let layer = project.new_id();
-        let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, gap: -0.125, glide: 0.3, spread: 0.0625, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
+        let settings = crate::model::note_ops::LayerSettings { direction: crate::model::note_ops::Direction::UpDown, octaves: 3, gate: 0.6, gap: -0.125, glide: 0.3, spread: 0.0625, ramp: -0.25, pattern: crate::model::note_ops::Pattern::Shuffle, accent: 0.4, velocity: 0.2, pan: 0.0, pressure: 0.35, timbre: 0.05, seed: 4, ..Default::default() };
         // A clip's own layer, and a take the comp picks over part of it.
         let midi = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find_map(|c| match &mut c.content {
             ClipContent::Midi(m) => Some(m),
@@ -1224,9 +1249,11 @@ mod tests {
             extras: Vec::new(),
             modulators: Vec::new(),
             cycle: None,
+        tuning: None,
             pattern: None,
             kit: None,
             branch: None,
+            preset: None,
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,
@@ -1251,9 +1278,8 @@ mod tests {
         let timbre = crate::model::Modulator::expression(crate::model::ModSource::Timbre, vec![crate::model::Modulation { target: ParamTarget::Device { device: synth, param: 1 }, amount: -0.3 }]);
         project.tracks[1].devices[0].modulators = vec![lfo, crate::model::Modulator::new(16.0), timbre];
         let mut time = Device::create("Time", project.new_id()).unwrap();
-        let cycle = time.cycle.as_mut().unwrap();
-        cycle.set_length(2.0);
-        cycle.points = crate::model::time::preset("Tape Stop", 2.0);
+        crate::presets::built_in("Time").into_iter().find(|p| p.name == "Tape Stop").unwrap().apply(&mut time);
+        time.cycle.as_mut().unwrap().set_length(2.0);
         project.tracks[1].devices.push(time);
         // A bass line changed from the one it starts with, its steps past the length kept.
         let mut acid = Device::create("Acid Synth", project.new_id()).unwrap();

@@ -84,7 +84,7 @@ impl Tap {
     /// The stretch sample `i` of the block falls in: by the song's beat while it plays, else by the
     /// tempo from the renderer's frames, so a note played with the song stopped still draws.
     fn bucket(&self, ctx: &Context, i: usize) -> u16 {
-        let beat = if ctx.playing { ctx.beat + i as f64 * ctx.beats_per_sample } else { (ctx.frame + i as u64) as f64 / ctx.sample_rate as f64 * ctx.tempo / 60.0 };
+        let beat = if ctx.playing { ctx.beat + i as f64 * ctx.beats_per_sample } else { crate::model::seconds_to_beats((ctx.frame + i as u64) as f64 / ctx.sample_rate as f64, ctx.tempo) };
         (((beat / self.window).rem_euclid(1.0) * self.buckets as f64) as usize).min(self.buckets - 1) as u16
     }
 

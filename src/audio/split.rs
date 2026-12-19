@@ -151,7 +151,7 @@ mod tests {
                 input.l[i] = (std::f32::consts::TAU * hz * t).sin();
                 input.r[i] = input.l[i];
             }
-            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: b as u64 * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: b as u64 * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             fx.split(&ctx, params, &input, &mut outs);
             if b > blocks / 2 {
                 for (p, out) in peaks.iter_mut().zip(&outs) {

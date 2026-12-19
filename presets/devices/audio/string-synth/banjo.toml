@@ -1,0 +1,23 @@
+name = "Banjo"
+device = "String Synth"
+
+# A steel string picked hard by the bridge over a drum head: a bright snap that dies quickly.
+[params]
+Exciter = "Pluck"
+Position = 8.0
+Hardness = 90.0
+Decay = 1.20
+Damping = 45.0
+Release = 150.0
+Body = "Banjo"
+"Body Amount" = 40.0
+"Mic Position" = 15.0
+"Mic Width" = 30.0
+"Mic Mix" = 50.0
+Tune = 0.0
+Velocity = 70.0
+Volume = 4.0
+
+[mpe]
+pressure = { Damping = -0.3 }
+timbre = { Position = 0.3 }

@@ -1,0 +1,33 @@
+name = "Sample & Hold"
+device = "Polysynth"
+
+# A square jumping to a new random pitch within the octave eight times a second, through a
+# filter that jumps with it: a computer thinking.
+[params]
+Volume = 1.0
+Cutoff = 1200.0
+Resonance = 35.0
+Attack = 2.0
+Decay = 300.0
+Sustain = 100.0
+Release = 100.0
+Filter = "Low-pass"
+"Key Track" = 50.0
+Velocity = 30.0
+Voices = "Mono"
+"LFO1 On" = "On"
+"LFO1 Shape" = "Random"
+"LFO1 Rate" = 8.0
+"LFO1 Pitch" = 1200.0
+"LFO1 Cutoff" = 40.0
+"Osc1 On" = "On"
+"Osc1 Wave" = "Square"
+"Osc1 Level" = 70.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Sine"
+"Osc2 Octave" = -1.0
+"Osc2 Level" = 30.0
+
+[mpe]
+pressure = { "LFO1 Rate" = 0.3 }
+timbre = { "LFO1 Pitch" = 0.3 }

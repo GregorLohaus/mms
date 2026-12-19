@@ -100,6 +100,10 @@ pub struct Context {
     /// plugins are told as the song position.
     pub position: f64,
     pub beats_per_sample: f64,
+    /// How far behind `beat` what comes out of the speakers now is, in beats: the device's output
+    /// delay and the mix's latency. A note played live now was played to what was heard, that much
+    /// before `beat`.
+    pub behind: f64,
     pub len: usize,
     pub tempo: f64,
     pub playing: bool,
@@ -254,6 +258,12 @@ pub trait Instrument: Send {
     fn follow_pattern(&mut self, _pattern: &crate::model::Pattern) {}
     /// The device's kit, for a drum machine; given before each block.
     fn follow_kit(&mut self, _kit: &super::drum_machine::Compiled) {}
+    /// The device's drawn cycle, for an instrument that reads one (the Polysynth's additive
+    /// oscillators' table); given before each block.
+    fn follow_cycle(&mut self, _cycle: &crate::model::Cycle) {}
+    /// The tuning the device plays in from a scale file, its degrees in cents; given before each
+    /// block, None without one.
+    fn follow_tuning(&mut self, _cents: Option<&std::sync::Arc<Vec<f64>>>) {}
     /// Cuts off what is sounding, quickly but without a click: another pad in its choke group hit.
     fn choke(&mut self) {
         self.kill_all();
@@ -288,6 +298,10 @@ pub trait Effect: Send {
     fn follow(&mut self, _cycle: &crate::model::Cycle) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
+    }
+    /// With the device's samples too: a reverb's impulse response.
+    fn process_with(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>, _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) {
+        self.process_keyed(ctx, params, buf, key);
     }
     fn probe(&self) -> Option<super::Probe> {
         None
@@ -339,7 +353,7 @@ pub enum Processor {
 
 pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
     Some(match name {
-        "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new())),
+        "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new(sample_rate as f64))),
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
@@ -361,7 +375,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate as f64))),
-        "Reverb" => Processor::Effect(Box::new(Reverb::new(sample_rate as f64))),
+        "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
@@ -435,7 +449,7 @@ pub(super) struct Glides {
 }
 
 /// More parameters than a built-in device has.
-const MOST_PARAMS: usize = 128;
+const MOST_PARAMS: usize = 320;
 
 impl Glides {
     pub(super) fn new() -> Self {
@@ -524,10 +538,9 @@ impl NoteEffect for Arpeggiator {
 
         // The steps are on the grid, so they swing: stepped straight, heard swung.
         let groove = ctx.swing;
-        let end = groove.written(ctx.beat + ctx.len as f64 * ctx.beats_per_sample);
-        let mut w = (groove.written(ctx.beat) / step_len).ceil() * step_len;
-        while w < end {
-            let t = groove.heard(w);
+        let end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
+        let mut t = step_after(ctx.beat, step_len, &groove);
+        while t < end {
             let count = self.held.len * octaves;
             let index = (self.step as usize) % count;
             let note = self.held.notes[index % self.held.len];
@@ -536,11 +549,11 @@ impl NoteEffect for Arpeggiator {
                 pitch: (note.pitch as i32 + octave * 12).clamp(0, 127) as u8,
                 velocity: note.velocity,
                 beat: t,
-                end: groove.heard(w + step_len * gate),
+                end: steps_on(t, step_len * gate, &groove),
                 channel: note.channel,
             });
             self.step += 1;
-            w += step_len;
+            t = steps_on(t, step_len, &groove);
         }
     }
 
@@ -582,9 +595,24 @@ impl Quantize {
     }
 }
 
-/// The grid line nearest `t`, heard as `groove` swings it: the grid is written straight.
-pub fn snap_time(t: f64, grid: f64, groove: &crate::model::Groove) -> f64 {
-    groove.heard((groove.written(t) / grid).round() * grid)
+/// The grid line at or after `t`, heard as `groove` swings it: the next step of an arpeggio.
+pub fn step_after(t: f64, grid: f64, groove: &crate::model::Groove) -> f64 {
+    groove.heard((groove.written(t) / grid).ceil() * grid)
+}
+
+/// `length` of the grid on from the step heard at `t`, heard as `groove` swings it: where a step's
+/// gate closes, or the step after it.
+pub fn steps_on(t: f64, length: f64, groove: &crate::model::Groove) -> f64 {
+    groove.heard(groove.written(t) + length)
+}
+
+/// The grid line (in written time, where the grid is straight) a note played live at `t` was
+/// meant for: the one before it when it came no more than `forgiveness` of the grid after it, only
+/// late, else the one after, which it waits for. At half the grid it is the nearest.
+pub fn live_line(t: f64, grid: f64, forgiveness: f64) -> f64 {
+    let steps = t / grid;
+    let line = if steps - steps.floor() <= forgiveness { steps.floor() } else { steps.ceil() };
+    line * grid
 }
 
 pub fn snap_length(length: f64, grid: f64, amount: f64) -> f64 {
@@ -598,6 +626,7 @@ impl NoteEffect for Quantize {
         let amount = (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0);
         let swing = ctx.swing;
         let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0);
+        let forgiveness = (param(params, 4, 10.0) / 100.0).clamp(0.0, 0.5);
         let slice = ctx.len as f64 * ctx.beats_per_sample;
 
         for n in input.as_slice() {
@@ -615,7 +644,15 @@ impl NoteEffect for Quantize {
                 continue;
             }
             let at = n.beat.max(ctx.beat);
-            let target = at + (snap_time(at, grid, &swing) - at) * amount;
+            let target = if n.end.is_infinite() {
+                // Played live, to what was heard: the line it was meant for is judged there, and one
+                // already gone by (a late note's, or an early one's the output's delay has passed)
+                // is as near as it gets now.
+                let heard = ctx.beat - ctx.behind;
+                heard + (swing.heard(live_line(swing.written(heard), grid, forgiveness)) - heard) * amount
+            } else {
+                at + (swing.snap(at, grid) - at) * amount
+            };
             let mut len = n.end - at;
             if len.is_finite() && length > 0.0 {
                 len = snap_length(len, grid, length);
@@ -1016,6 +1053,8 @@ pub struct EqBand {
     pub q: f32,
     /// How steep its sides are, in dB an octave.
     pub slope: f32,
+    /// Where it works: both sides, the middle, the sides, the left or the right.
+    pub place: usize,
 }
 
 impl EqBand {
@@ -1023,7 +1062,7 @@ impl EqBand {
     pub fn read(params: &[f32]) -> [Option<EqBand>; eq::BANDS] {
         std::array::from_fn(|i| {
             let p = |field: usize, fallback: f64| param(params, eq::band(i, field), fallback) as f32;
-            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)) })
+            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)), place: p(eq::PLACE, 0.0).round() as usize })
         })
     }
 
@@ -1062,6 +1101,10 @@ pub struct Eq {
 
 /// How many samples a filter keeps its coefficients while what sets them glides: a quarter of a block.
 const STRETCH: usize = 16;
+/// How long the compressor's RMS looks back, in seconds; how long the delay's echoes take to come
+/// back up after the dry stops.
+const RMS_WINDOW: f64 = 0.01;
+const DUCK_RELEASE: f64 = 0.15;
 
 /// Peak level of a block, for probes.
 pub(super) fn peak(buf: &Block, len: usize) -> f32 {
@@ -1085,7 +1128,7 @@ impl Effect for Eq {
         // Each band as it is at sample `i`: on and its kind as they are, the rest gliding.
         let band_at = |b: usize, i: usize| {
             let at = |field: usize, fallback: f64| glide.at(eq::band(b, field), i, fallback) as f32;
-            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7), slope: slope_db(param(params, eq::band(b, eq::SLOPE), eq::SLOPE_12 as f64) as f32) })
+            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7), slope: slope_db(param(params, eq::band(b, eq::SLOPE), eq::SLOPE_12 as f64) as f32), place: param(params, eq::band(b, eq::PLACE), 0.0).round() as usize })
         };
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
@@ -1101,9 +1144,22 @@ impl Effect for Eq {
             }
             for i in start..end {
                 let (mut l, mut r) = (buf.l[i] as f64, buf.r[i] as f64);
-                for (filter, _) in self.filters.iter_mut().zip(&self.bands).filter(|(_, b)| b.is_some()) {
-                    l = filter.run(l, 0);
-                    r = filter.run(r, 1);
+                for (filter, band) in self.filters.iter_mut().zip(&self.bands) {
+                    let Some(band) = band else { continue };
+                    match band.place {
+                        // The middle or the sides alone: the two taken apart, one filtered, put back.
+                        1 | 2 => {
+                            let (mid, side) = ((l + r) * 0.5, (l - r) * 0.5);
+                            let (mid, side) = if band.place == 1 { (filter.run(mid, 0), side) } else { (mid, filter.run(side, 1)) };
+                            (l, r) = (mid + side, mid - side);
+                        }
+                        3 => l = filter.run(l, 0),
+                        4 => r = filter.run(r, 1),
+                        _ => {
+                            l = filter.run(l, 0);
+                            r = filter.run(r, 1);
+                        }
+                    }
                 }
                 let out = db_to_gain(glide.at(eq::OUTPUT, i, 0.0));
                 buf.l[i] = (l * out) as f32;
@@ -1131,6 +1187,9 @@ pub struct Ducker {
     latched: bool,
     t: Option<f64>,
     gain: f64,
+    /// What of the key it listens to.
+    key_low: Biquad,
+    key_high: Biquad,
     last: Option<super::Probe>,
 }
 
@@ -1149,10 +1208,27 @@ impl Effect for Ducker {
         let attack = param(params, crate::model::duck::ATTACK, 2.0) / 1000.0;
         let threshold = 10f64.powf(param(params, crate::model::duck::THRESHOLD, -30.0) / 20.0);
         let dt = 1.0 / ctx.sample_rate as f64;
+        let (low, high) = (param(params, crate::model::duck::KEY_LOW, 20.0), param(params, crate::model::duck::KEY_HIGH, 20000.0));
+        let (cut_low, cut_high) = (low > 21.0, high < 19999.0);
+        if cut_low {
+            self.key_low.highpass(low, ctx.sample_rate as f64);
+        }
+        if cut_high {
+            self.key_high.lowpass(high, ctx.sample_rate as f64);
+        }
         let release = (-dt / 0.005).exp();
         let follow = 1.0 - (-dt / 0.06).exp();
         for i in 0..ctx.len {
-            let peak = key.l[i].abs().max(key.r[i].abs()) as f64;
+            let mut heard = [key.l[i] as f64, key.r[i] as f64];
+            for (ch, x) in heard.iter_mut().enumerate() {
+                if cut_low {
+                    *x = self.key_low.run(*x, ch);
+                }
+                if cut_high {
+                    *x = self.key_high.run(*x, ch);
+                }
+            }
+            let peak = heard[0].abs().max(heard[1].abs());
             self.fast = if peak > self.fast { peak } else { self.fast * release };
             self.slow += (self.fast - self.slow) * follow;
             if !self.latched && self.fast >= threshold && self.fast > self.slow * 2.0 + 1e-5 {
@@ -1196,6 +1272,9 @@ impl Effect for Ducker {
 pub struct Compressor {
     env: f64,
     hold: PeakHold,
+    /// The mean square it follows in RMS, and the high-pass on what it listens to.
+    rms: f64,
+    key_cut: Biquad,
     glides: Glides,
     last: Option<super::Probe>,
     ahead: Lookahead<[f64; 2]>,
@@ -1203,7 +1282,21 @@ pub struct Compressor {
 
 impl Compressor {
     fn new(sample_rate: f64) -> Self {
-        Self { env: 0.0, hold: PeakHold::new(sample_rate), glides: Glides::new(), last: None, ahead: Lookahead::new(sample_rate) }
+        Self { env: 0.0, hold: PeakHold::new(sample_rate), rms: 0.0, key_cut: Biquad::default(), glides: Glides::new(), last: None, ahead: Lookahead::new(sample_rate) }
+    }
+}
+
+/// How many dB a level `over_db` above the threshold is turned down by at `ratio`, the knee
+/// `knee` dB wide round the threshold.
+pub fn reduction_db(over_db: f64, ratio: f64, knee: f64) -> f64 {
+    let slope = 1.0 - 1.0 / ratio.max(1.0);
+    if knee > 0.0 && over_db.abs() < knee / 2.0 {
+        let into = over_db + knee / 2.0;
+        -slope * into * into / (2.0 * knee)
+    } else if over_db > 0.0 {
+        -slope * over_db
+    } else {
+        0.0
     }
 }
 
@@ -1254,9 +1347,8 @@ impl<T: Copy + Default> Lookahead<T> {
 }
 
 /// Output level in dB of a compressor for an input level, as the editor's transfer curve draws it.
-pub fn compressor_curve(input_db: f32, threshold: f32, ratio: f32, makeup: f32) -> f32 {
-    let over = (input_db - threshold).max(0.0);
-    input_db - over * (1.0 - 1.0 / ratio.max(1.0)) + makeup
+pub fn compressor_curve(input_db: f32, threshold: f32, ratio: f32, makeup: f32, knee: f32) -> f32 {
+    input_db + reduction_db((input_db - threshold) as f64, ratio as f64, knee as f64) as f32 + makeup
 }
 
 impl Effect for Compressor {
@@ -1265,25 +1357,48 @@ impl Effect for Compressor {
     }
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
+        self.process_keyed(ctx, params, buf, None);
+    }
+
+    /// Listens to the key if one is sidechained, or to its own input.
+    fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>) {
         use crate::model::compressor as c;
+        let sr = ctx.sample_rate as f64;
         let input = peak(buf, ctx.len);
         let mut least = 1f64;
-        let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
-        let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
+        let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * sr).max(1.0)).exp();
+        let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * sr).max(1.0)).exp();
+        let rms = param(params, c::DETECT, 0.0).round() as usize == c::RMS;
+        let rms_c = 1.0 - (-1.0 / (RMS_WINDOW * sr)).exp();
+        let cut = param(params, c::KEY_CUT, 20.0);
+        if cut > 21.0 {
+            self.key_cut.highpass(cut, sr);
+        }
         let glide = self.glides.begin(params, ctx.len);
-        self.ahead.set(param(params, c::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
-        let window = (HOLD * ctx.sample_rate as f64).round() as u64;
+        self.ahead.set(param(params, c::LOOKAHEAD, 0.0), sr);
+        let window = (HOLD * sr).round() as u64;
         for i in 0..ctx.len {
-            // Heard now, turned down as it comes out, the lookahead later.
-            let level = self.hold.next(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
+            let (mut kl, mut kr) = match key {
+                Some(k) => (k.l[i] as f64, k.r[i] as f64),
+                None => (buf.l[i] as f64, buf.r[i] as f64),
+            };
+            if cut > 21.0 {
+                (kl, kr) = (self.key_cut.run(kl, 0), self.key_cut.run(kr, 1));
+            }
+            let level = if rms {
+                self.rms = (self.rms + ((kl * kl + kr * kr) * 0.5 - self.rms) * rms_c).max(0.0);
+                self.rms.sqrt()
+            } else {
+                self.hold.next(kl.abs().max(kr.abs()), window)
+            };
             let coef = if level > self.env { attack } else { release };
             self.env = level + coef * (self.env - level);
             let env_db = 20.0 * self.env.max(1e-6).log10();
-            let (threshold, ratio, makeup) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0));
-            let over = (env_db - threshold).max(0.0);
-            let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
+            let (threshold, ratio, makeup, knee) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0), glide.at(c::KNEE, i, 0.0));
+            let reduction = db_to_gain(reduction_db(env_db - threshold, ratio, knee));
             least = least.min(reduction);
-            let gain = reduction * db_to_gain(makeup);
+            let mix = (glide.at(c::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
+            let gain = (1.0 - mix) + reduction * db_to_gain(makeup) * mix;
             let [l, r] = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
             buf.l[i] = (l * gain) as f32;
             buf.r[i] = (r * gain) as f32;
@@ -1383,8 +1498,10 @@ impl Effect for TransientShaper {
             self.follow(level, &rates);
             let (attack, sustain) = (glide.at(t::ATTACK, i, 0.0) / 100.0, glide.at(t::SUSTAIN, i, 0.0) / 100.0);
             let output = db_to_gain(glide.at(t::OUTPUT, i, 0.0));
+            let mix = (glide.at(t::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
             least = least.min(gain);
+            let gain = (1.0 - mix) + gain * mix;
             buf.l[i] = (buf.l[i] as f64 * gain * output) as f32;
             buf.r[i] = (buf.r[i] as f64 * gain * output) as f32;
         }
@@ -1410,7 +1527,7 @@ pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f3
             block.r[i] = x;
         }
         let dry = block.clone();
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing: Default::default(), oversample: 4 };
+        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
         shaper.process(&ctx, params, &mut block);
         for i in 0..len {
             let p = ((n + i) * points / total).min(points - 1);
@@ -1434,13 +1551,13 @@ pub struct Limiter {
     glides: Glides,
     detect: super::oversample::Interpolator,
     /// The gains asked for over the lookahead, least first: (sample, gain), each later and larger.
-    held: std::collections::VecDeque<(u64, f64)>,
+    held: [std::collections::VecDeque<(u64, f64)>; 2],
     /// The gains to average, a lookahead's worth, and their sum.
-    smooth: Vec<f64>,
-    sum: f64,
+    smooth: [Vec<f64>; 2],
+    sum: [f64; 2],
     at: usize,
     /// Where the gain is, letting go.
-    released: f64,
+    released: [f64; 2],
     sample: u64,
     last: Option<super::Probe>,
 }
@@ -1452,11 +1569,11 @@ impl Limiter {
             ahead: Lookahead::with_room(sample_rate, super::oversample::DELAY),
             glides: Glides::new(),
             detect: Default::default(),
-            held: std::collections::VecDeque::with_capacity(most + 1),
-            smooth: Vec::with_capacity(most + 1),
-            sum: 0.0,
+            held: [std::collections::VecDeque::with_capacity(most + 1), std::collections::VecDeque::with_capacity(most + 1)],
+            smooth: [Vec::with_capacity(most + 1), Vec::with_capacity(most + 1)],
+            sum: [0.0; 2],
             at: 0,
-            released: 1.0,
+            released: [1.0; 2],
             sample: 0,
             last: None,
         }
@@ -1464,12 +1581,14 @@ impl Limiter {
 
     /// Starts over for a lookahead of `delay` samples: the gain at rest, nothing held.
     fn reset(&mut self, delay: usize) {
-        self.held.clear();
-        self.smooth.clear();
-        self.smooth.resize(delay + 1, 1.0);
-        self.sum = (delay + 1) as f64;
+        for side in 0..2 {
+            self.held[side].clear();
+            self.smooth[side].clear();
+            self.smooth[side].resize(delay + 1, 1.0);
+            self.sum[side] = (delay + 1) as f64;
+            self.released[side] = 1.0;
+        }
         self.at = 0;
-        self.released = 1.0;
     }
 }
 
@@ -1485,10 +1604,11 @@ impl Effect for Limiter {
         let lookahead = crate::model::lookahead::samples(param(params, l::LOOKAHEAD, 1.0) as f32, ctx.sample_rate);
         let before = self.ahead.delay;
         self.ahead.hold(lookahead + super::oversample::DELAY);
-        if self.ahead.delay != before || self.smooth.is_empty() {
+        if self.ahead.delay != before || self.smooth[0].is_empty() {
             self.reset(lookahead);
         }
-        let window = self.smooth.len() as u64;
+        let link = (param(params, l::LINK, 100.0) / 100.0).clamp(0.0, 1.0);
+        let window = self.smooth[0].len() as u64;
         let n = ctx.len;
         let gain: [f64; SLICE] = std::array::from_fn(|i| db_to_gain(glide.at(l::GAIN, i, 0.0)));
         let gained = [&buf.l, &buf.r].map(|side| std::array::from_fn::<f64, SLICE, _>(|i| side[i] as f64 * gain[i]));
@@ -1501,27 +1621,34 @@ impl Effect for Limiter {
         let mut least = 1f64;
         for i in 0..n {
             let frame = [gained[0][i], gained[1][i]];
-            // The highest it reaches from a sample to the next, `oversample::DELAY` samples ago.
-            let level = up_l[i * f..(i + 1) * f].iter().chain(&up_r[i * f..(i + 1) * f]).fold(0f64, |m, v| m.max(v.abs()));
+            // The highest each side reaches from a sample to the next, `oversample::DELAY` samples ago.
+            let levels = [&*up_l, &*up_r].map(|up| up[i * f..(i + 1) * f].iter().fold(0f64, |m, v| m.max(v.abs())));
+            let louder = levels[0].max(levels[1]);
             let ceiling = db_to_gain(glide.at(l::CEILING, i, -0.3));
-            let asked = if level > ceiling { ceiling / level } else { 1.0 };
-            while self.held.back().is_some_and(|b| b.1 >= asked) {
-                self.held.pop_back();
+            let mut g = [1.0; 2];
+            for side in 0..2 {
+                // Each side held down for its own peaks, and by the louder side as far as linked.
+                let level = levels[side] + (louder - levels[side]) * link;
+                let asked = if level > ceiling { ceiling / level } else { 1.0 };
+                let held = &mut self.held[side];
+                while held.back().is_some_and(|b| b.1 >= asked) {
+                    held.pop_back();
+                }
+                held.push_back((self.sample, asked));
+                while held.front().is_some_and(|f| f.0 + window <= self.sample) {
+                    held.pop_front();
+                }
+                let hold = held.front().map_or(1.0, |f| f.1);
+                self.released[side] = if hold < self.released[side] { hold } else { hold + release * (self.released[side] - hold) };
+                self.sum[side] += self.released[side] - self.smooth[side][self.at];
+                self.smooth[side][self.at] = self.released[side];
+                g[side] = (self.sum[side] / window as f64).min(1.0);
             }
-            self.held.push_back((self.sample, asked));
-            while self.held.front().is_some_and(|f| f.0 + window <= self.sample) {
-                self.held.pop_front();
-            }
-            let hold = self.held.front().map_or(1.0, |f| f.1);
-            self.released = if hold < self.released { hold } else { hold + release * (self.released - hold) };
-            self.sum += self.released - self.smooth[self.at];
-            self.smooth[self.at] = self.released;
-            self.at = (self.at + 1) % self.smooth.len();
-            let g = (self.sum / window as f64).min(1.0);
-            least = least.min(g);
+            self.at = (self.at + 1) % self.smooth[0].len();
+            least = least.min(g[0]).min(g[1]);
             let [left, right] = self.ahead.pass(frame);
-            buf.l[i] = (left * g) as f32;
-            buf.r[i] = (right * g) as f32;
+            buf.l[i] = (left * g[0]) as f32;
+            buf.r[i] = (right * g[1]) as f32;
             self.sample += 1;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, ..Default::default() });
@@ -1533,17 +1660,29 @@ pub struct Delay {
     glides: Glides,
     write: usize,
     time: f64,
+    /// Where each side read last (for the sinc's speed), the loop's cuts' states, the wobble's
+    /// phase and the dry's level the echoes duck under.
+    read_at: [f64; 2],
+    low_cut: [f64; 2],
+    high_cut: [f64; 2],
+    phase: f64,
+    env: f64,
     last: Option<super::Probe>,
 }
 
 impl Delay {
-    fn new(sample_rate: f64) -> Self {
+    pub(super) fn new(sample_rate: f64) -> Self {
         let len = (sample_rate * (crate::model::delay::MAX_SECONDS as f64 + 0.1)) as usize + 4;
         Self {
             buffer: [vec![0.0; len], vec![0.0; len]],
             glides: Glides::new(),
             write: 0,
             time: -1.0,
+            read_at: [-1.0; 2],
+            low_cut: [0.0; 2],
+            high_cut: [0.0; 2],
+            phase: 0.0,
+            env: 0.0,
             last: None,
         }
     }
@@ -1570,71 +1709,68 @@ impl Delay {
             self.time = target;
         }
         let ping_pong = param(params, d::MODE, 0.0).round() as usize == d::PING_PONG;
+        let sr = ctx.sample_rate as f64;
         let glide = self.glides.begin(params, ctx.len);
+        let rate = param(params, d::MOD_RATE, 0.5);
+        let duck_release = (-1.0 / (DUCK_RELEASE * sr)).exp();
         for i in 0..ctx.len {
             let feedback = (glide.at(d::FEEDBACK, i, 35.0) / 100.0).clamp(0.0, 0.98);
             let mix = (glide.at(d::MIX, i, 25.0) / 100.0).clamp(0.0, 1.0);
             let width = (glide.at(d::WIDTH, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let before = self.time;
+            let low = glide.at(d::LOW_CUT, i, 20.0);
+            let high = glide.at(d::HIGH_CUT, i, 20000.0);
+            let depth = glide.at(d::MOD_DEPTH, i, 0.0) / 1000.0 * sr;
+            let duck = (glide.at(d::DUCK, i, 0.0) / 100.0).clamp(0.0, 1.0);
+            let offset = (glide.at(d::OFFSET, i, 0.0) / 100.0).clamp(-0.5, 0.5);
+            let saturation = (glide.at(d::SATURATION, i, 0.0) / 100.0).clamp(0.0, 1.0);
             self.time += (target - self.time) * 0.001;
-            // Between the line's samples as clips are read, so an echo keeps its top end whatever the
-            // time; moving through the line faster as the time shrinks, lowpassed so nothing folds back.
-            let read = self.write as f64 - self.time + len as f64;
-            let speed = (1.0 - (self.time - before)).abs();
-            let [wet_l, wet_r] = super::stretch::sinc(read, speed, |k| {
-                let j = k.rem_euclid(len as i64) as usize;
-                [self.buffer[0][j], self.buffer[1][j]]
-            });
-            let (dry_l, dry_r) = (buf.l[i] as f64, buf.r[i] as f64);
-            if ping_pong {
-                // The input goes in on the left; each side's echo comes back on the other.
-                self.buffer[0][self.write] = (dry_l + dry_r) * 0.5 + wet_r * feedback;
-                self.buffer[1][self.write] = wet_l * feedback;
-            } else {
-                self.buffer[0][self.write] = dry_l + wet_l * feedback;
-                self.buffer[1][self.write] = dry_r + wet_r * feedback;
+            self.phase = (self.phase + rate / sr).fract();
+            // Each side's time: the right's later by the offset, both wobbling a quarter turn apart.
+            let times = [self.time + depth * (TAU * self.phase).sin(), self.time * (1.0 + offset) + depth * (TAU * (self.phase + 0.25)).sin()].map(|t| t.clamp(1.0, (len - 3) as f64));
+            let mut wet = [0.0; 2];
+            for side in 0..2 {
+                let read = self.write as f64 - times[side] + len as f64;
+                let speed = if self.read_at[side] < 0.0 { 1.0 } else { (1.0 - (times[side] - self.read_at[side])).abs() };
+                self.read_at[side] = times[side];
+                let line = &self.buffer[side];
+                wet[side] = super::stretch::sinc(read, speed, |k| [line[k.rem_euclid(len as i64) as usize], 0.0])[0];
             }
-            // Width narrows the echoes towards the middle.
-            let (mid, side) = ((wet_l + wet_r) * 0.5, (wet_l - wet_r) * 0.5 * width);
+            let [wet_l, wet_r] = wet;
+            let (dry_l, dry_r) = (buf.l[i] as f64, buf.r[i] as f64);
+            // What goes round again: rounded off, and cut below and above.
+            let mut fed = [wet_l, wet_r];
+            for (side, x) in fed.iter_mut().enumerate() {
+                if saturation > 0.0 {
+                    let drive = 1.0 + 4.0 * saturation;
+                    *x = (*x * drive).tanh() / drive * (1.0 + saturation);
+                }
+                if low > 21.0 {
+                    let c = 1.0 - (-TAU * low / sr).exp();
+                    self.low_cut[side] += (*x - self.low_cut[side]) * c;
+                    *x -= self.low_cut[side];
+                }
+                if high < 19999.0 {
+                    let c = 1.0 - (-TAU * high / sr).exp();
+                    self.high_cut[side] += (*x - self.high_cut[side]) * c;
+                    *x = self.high_cut[side];
+                }
+            }
+            if ping_pong {
+                self.buffer[0][self.write] = (dry_l + dry_r) * 0.5 + fed[1] * feedback;
+                self.buffer[1][self.write] = fed[0] * feedback;
+            } else {
+                self.buffer[0][self.write] = dry_l + fed[0] * feedback;
+                self.buffer[1][self.write] = dry_r + fed[1] * feedback;
+            }
+            // The echoes duck under the dry while it plays.
+            let loud = dry_l.abs().max(dry_r.abs());
+            self.env = if loud > self.env { loud } else { self.env * duck_release };
+            let heard = 1.0 - duck * ((20.0 * self.env.max(1e-6).log10() + 40.0) / 30.0).clamp(0.0, 1.0);
+            let (mid, side) = ((wet_l + wet_r) * 0.5 * heard, (wet_l - wet_r) * 0.5 * width * heard);
             buf.l[i] = (dry_l * (1.0 - mix) + (mid + side) * mix) as f32;
             buf.r[i] = (dry_r * (1.0 - mix) + (mid - side) * mix) as f32;
             self.write = (self.write + 1) % len;
         }
-    }
-}
-
-struct Comb {
-    buffer: Vec<f64>,
-    index: usize,
-    store: f64,
-}
-
-impl Comb {
-    fn run(&mut self, x: f64, len: usize, feedback: f64, damp: f64) -> f64 {
-        let len = len.clamp(1, self.buffer.len());
-        if self.index >= len {
-            self.index = 0;
-        }
-        let out = self.buffer[self.index];
-        self.store = out * (1.0 - damp) + self.store * damp;
-        self.buffer[self.index] = x + self.store * feedback;
-        self.index += 1;
-        out
-    }
-}
-
-struct Allpass {
-    buffer: Vec<f64>,
-    index: usize,
-}
-
-impl Allpass {
-    fn run(&mut self, x: f64) -> f64 {
-        let delayed = self.buffer[self.index];
-        let out = delayed - x;
-        self.buffer[self.index] = x + delayed * 0.5;
-        self.index = (self.index + 1) % self.buffer.len();
-        out
     }
 }
 
@@ -1755,11 +1891,13 @@ impl Effect for Multiband {
                     let threshold = glide.at(mb::band(b, mb::THRESHOLD), i, -18.0);
                     let ratio = glide.at(mb::band(b, mb::RATIO), i, 3.0).max(1.0);
                     let gain = db_to_gain(glide.at(mb::band(b, mb::GAIN), i, 0.0));
-                    let over = (20.0 * self.env[b].max(1e-6).log10() - threshold).max(0.0);
-                    let reduction = db_to_gain(-over * (1.0 - 1.0 / ratio));
+                    let knee = glide.at(mb::KNEE, i, 0.0);
+                    let mix = (glide.at(mb::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
+                    let reduction = db_to_gain(reduction_db(20.0 * self.env[b].max(1e-6).log10() - threshold, ratio, knee));
                     least[b] = least[b].min(reduction);
-                    l += late[0][b] * reduction * gain;
-                    r += late[1][b] * reduction * gain;
+                    let through = (1.0 - mix) + reduction * gain * mix;
+                    l += late[0][b] * through;
+                    r += late[1][b] * through;
                 }
                 let output = db_to_gain(glide.at(mb::OUTPUT, i, 0.0));
                 buf.l[i] = (l * output) as f32;
@@ -1770,106 +1908,12 @@ impl Effect for Multiband {
     }
 }
 
-pub struct Reverb {
-    sample_rate: f64,
-    combs: [Vec<Comb>; 2],
-    allpasses: [Vec<Allpass>; 2],
-    glides: Glides,
-    last: Option<super::Probe>,
-}
-
-const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
-const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
-
-impl Reverb {
-    fn new(sample_rate: f64) -> Self {
-        let scale = sample_rate / 44100.0;
-        let make = |spread: usize| {
-            (
-                COMB_TUNING
-                    .iter()
-                    .map(|t| Comb {
-                        buffer: vec![0.0; (((t + spread) as f64) * scale * 1.5) as usize + 1],
-                        index: 0,
-                        store: 0.0,
-                    })
-                    .collect(),
-                ALLPASS_TUNING
-                    .iter()
-                    .map(|t| Allpass {
-                        buffer: vec![0.0; (((t + spread) as f64) * scale) as usize + 1],
-                        index: 0,
-                    })
-                    .collect(),
-            )
-        };
-        let (cl, al) = make(0);
-        let (cr, ar) = make(23);
-        Self {
-            sample_rate,
-            combs: [cl, cr],
-            allpasses: [al, ar],
-            glides: Glides::new(),
-            last: None,
-        }
-    }
-}
-
-impl Effect for Reverb {
-    fn probe(&self) -> Option<super::Probe> {
-        self.last
-    }
-
-    fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        let input = peak(buf, ctx.len);
-        self.run(ctx, params, buf);
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
-    }
-}
-
-impl Reverb {
-    fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        let size = 0.5 + param(params, 0, 50.0) / 100.0;
-        let decay = param(params, 1, 2.5).max(0.05);
-        // The damping's pole as tuned at 44.1 kHz (as the combs' lengths are), moved so its cutoff stays
-        // where it is in Hz: the same Damp is as bright at any sample rate.
-        let glide = self.glides.begin(params, ctx.len);
-        let damp = |i: usize| (glide.at(2, i, 40.0) / 100.0 * 0.6).powf(44100.0 / self.sample_rate);
-        let mix = |i: usize| (glide.at(3, i, 20.0) / 100.0).clamp(0.0, 1.0);
-        let scale = self.sample_rate / 44100.0;
-        for (ch, (combs, allpasses)) in self.combs.iter_mut().zip(self.allpasses.iter_mut()).enumerate() {
-            let spread = if ch == 0 { 0 } else { 23 };
-            let mut settings = [(0usize, 0f64); 8];
-            for (i, t) in COMB_TUNING.iter().enumerate() {
-                let len = ((t + spread) as f64 * scale * size) as usize;
-                let feedback = 10f64.powf(-3.0 * len as f64 / (decay * self.sample_rate)).min(0.98);
-                settings[i] = (len, feedback);
-            }
-            let data = if ch == 0 { &mut buf.l } else { &mut buf.r };
-            for (i, x) in data.iter_mut().take(ctx.len).enumerate() {
-                let dry = *x as f64;
-                let input = dry * 0.015;
-                let mut wet = 0.0;
-                let damp = damp(i);
-                for (comb, (len, fb)) in combs.iter_mut().zip(settings.iter()) {
-                    wet += comb.run(input, *len, *fb, damp);
-                }
-                for ap in allpasses.iter_mut() {
-                    wet = ap.run(wet);
-                }
-                let mix = mix(i);
-                *x = (dry * (1.0 - mix) + wet * mix * 3.0) as f32;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod editor_dsp_tests {
     use super::*;
 
     fn ctx(len: usize) -> Context {
-        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
     }
 
     fn level_through(effect: &mut dyn Effect, params: &[f32], hz: f32, amplitude: f32) -> f32 {
@@ -1927,7 +1971,7 @@ mod editor_dsp_tests {
 
     #[test]
     fn eq_and_compressor_curves_match_their_settings() {
-        let band = |kind, freq, gain| EqBand { kind, freq, gain, q: 0.7, slope: 12.0 };
+        let band = |kind, freq, gain| EqBand { kind, freq, gain, q: 0.7, slope: 12.0, place: 0 };
         let shelves = [band(eq::LOW_SHELF, 150.0, 6.0), band(eq::HIGH_SHELF, 6000.0, -6.0)];
         let curve = eq_curve(&shelves, &[40.0, 1000.0, 15000.0], 48000.0);
         assert!((curve[0] - 6.0).abs() < 0.7 && curve[1].abs() < 1.0 && (curve[2] + 6.0).abs() < 0.7, "{curve:?}");
@@ -1935,13 +1979,13 @@ mod editor_dsp_tests {
         assert!((bell[0] - 9.0).abs() < 0.1 && bell[1] < 2.0, "a narrow bell boosts its frequency and little beside it: {bell:?}");
         let cut = eq_curve(&[band(eq::LOW_CUT, 200.0, 0.0), EqBand { q: 4.0, ..band(eq::NOTCH, 3000.0, 0.0) }], &[50.0, 1000.0, 3000.0], 48000.0);
         assert!(cut[0] < -18.0 && cut[1].abs() < 1.0 && cut[2] < -30.0, "a low cut and a notch take out their frequencies: {cut:?}");
-        assert_eq!(compressor_curve(-30.0, -12.0, 4.0, 0.0), -30.0);
-        assert_eq!(compressor_curve(0.0, -12.0, 4.0, 2.0), -12.0 + 3.0 + 2.0);
+        assert_eq!(compressor_curve(-30.0, -12.0, 4.0, 0.0, 0.0), -30.0);
+        assert_eq!(compressor_curve(0.0, -12.0, 4.0, 2.0, 0.0), -12.0 + 3.0 + 2.0);
     }
 
     /// A band's response in dB at each frequency, at 48 kHz.
     fn band_db(kind: usize, freq: f32, gain: f32, q: f32, slope: f32, at: &[f32]) -> Vec<f64> {
-        EqBand { kind, freq, gain, q, slope }.curve(at, 48000.0).into_iter().map(f64::from).collect()
+        EqBand { kind, freq, gain, q, slope, place: 0 }.curve(at, 48000.0).into_iter().map(f64::from).collect()
     }
 
     #[test]
@@ -2053,44 +2097,12 @@ mod delay_tests {
             if frame == 0 {
                 (buf.l[0], buf.r[0]) = (1.0, 1.0);
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             delay.process(&ctx, params, &mut buf);
             l.extend_from_slice(&buf.l);
             r.extend_from_slice(&buf.r);
         }
         (l, r)
-    }
-
-    #[test]
-    fn a_reverb_is_as_bright_at_any_sample_rate() {
-        // The share of a clap's tail above 4 kHz: its damping, taken a sample at a time, let 96 kHz
-        // ring 7.5 dB brighter than 44.1 kHz.
-        let bright = |rate: f32| {
-            let mut reverb = Reverb::new(rate as f64);
-            let params = [50.0, 2.5, 40.0, 100.0];
-            let mut tail = Vec::new();
-            for frame in 0..(0.7 * rate / SLICE as f32) as u64 {
-                let mut buf = Block::default();
-                if frame == 0 {
-                    (buf.l[0], buf.r[0]) = (1.0, 1.0);
-                }
-                let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
-                reverb.process(&ctx, &params, &mut buf);
-                tail.extend_from_slice(&buf.l);
-            }
-            // What a one-pole lowpass at 4 kHz takes away.
-            let tail = &tail[(0.3 * rate) as usize..];
-            let pole = (-std::f64::consts::TAU * 4000.0 / rate as f64).exp();
-            let (mut low, mut all, mut y) = (0.0, 0.0, 0.0);
-            for x in tail {
-                y = *x as f64 * (1.0 - pole) + y * pole;
-                low += y * y;
-                all += (*x as f64).powi(2);
-            }
-            10.0 * ((all - low) / all).log10()
-        };
-        let apart = bright(96000.0) - bright(44100.0);
-        assert!(apart.abs() < 0.6, "96 kHz against 44.1 kHz: {apart:.2} dB");
     }
 
     #[test]
@@ -2109,7 +2121,7 @@ mod delay_tests {
                 buf.l[i] = (0.5 * (std::f64::consts::TAU * 15000.0 * n as f64 / 48000.0).sin()) as f32;
                 buf.r[i] = buf.l[i];
             }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4 };
+            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
             delay.process(&ctx, &params, &mut buf);
             out.extend_from_slice(&buf.l);
         }
@@ -2160,7 +2172,7 @@ mod lookahead_tests {
     use crate::model::{Device, Uid, compressor as c, multiband as mb};
 
     fn ctx() -> Context {
-        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 }
+        Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
     }
 
     fn values(name: &str, edits: &[(usize, f32)]) -> Vec<f32> {
@@ -2310,7 +2322,7 @@ mod transient_tests {
         assert!(tail > 1.5 && (hit - 1.0).abs() < 0.15, "sustain up: the tail louder ({tail}), the hit as it was ({hit})");
         let (_, tail) = shaped(0.0, -100.0);
         assert!(tail < 0.7, "sustain down: the tail softer ({tail})");
-        let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4 };
+        let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
         let mut block = Block::default();
         block.l[0] = 0.5;
         TransientShaper::new(48000.0).process(&ctx, &[0.0, 0.0, -6.0], &mut block);
@@ -2326,7 +2338,7 @@ mod transient_tests {
             let mut shaper = TransientShaper::new(48000.0);
             let mut out = Vec::new();
             for (k, chunk) in tone.chunks(SLICE).enumerate() {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: (k * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4 };
+                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: (k * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
                 let mut block = Block::default();
                 block.l[..chunk.len()].copy_from_slice(chunk);
                 block.r[..chunk.len()].copy_from_slice(chunk);
@@ -2336,5 +2348,263 @@ mod transient_tests {
             let apart = out[24000..].iter().zip(&tone[24000..]).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(apart < 1e-4, "{hz} Hz comes out as it went in: {apart}");
         }
+    }
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+    use crate::model::{compressor as c, delay as d, distortion as di, duck, eq, limiter as li, multiband as mb, reverb as r, transient as t};
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex;
+
+    const RATE: f32 = 48000.0;
+
+    fn values(device: &str, edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut dev = crate::model::Device::create(device, crate::model::Uid(1)).unwrap();
+        for (i, v) in edits {
+            dev.params[*i].value = dev.params[*i].normalize(*v);
+        }
+        dev.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    fn ctx(len: usize, frame: u64, tempo: f64) -> Context {
+        Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
+    }
+
+    /// `seconds` of `input` (each sample from its time) through `effect`, keyed by `key` if given.
+    fn through(effect: &mut dyn Effect, params: &[f32], seconds: f32, input: impl Fn(f32) -> (f32, f32), key: Option<&dyn Fn(f32) -> f32>) -> (Vec<f32>, Vec<f32>) {
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        let blocks = (seconds * RATE / SLICE as f32).ceil() as u64;
+        for block in 0..blocks {
+            let mut buf = Block::default();
+            let mut keyed = Block::default();
+            for i in 0..SLICE {
+                let time = (block * SLICE as u64 + i as u64) as f32 / RATE;
+                (buf.l[i], buf.r[i]) = input(time);
+                if let Some(k) = key {
+                    let v = k(time);
+                    (keyed.l[i], keyed.r[i]) = (v, v);
+                }
+            }
+            effect.process_with(&ctx(SLICE, block * SLICE as u64, 120.0), params, &mut buf, key.map(|_| &keyed), &[]);
+            l.extend_from_slice(&buf.l);
+            r.extend_from_slice(&buf.r);
+        }
+        (l, r)
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    fn db(x: f32) -> f32 {
+        20.0 * x.max(1e-9).log10()
+    }
+
+    fn at(seconds: f32) -> usize {
+        (seconds * RATE) as usize
+    }
+
+    /// The level at `hz` in dB over `x`'s first 8192 samples.
+    fn level_at(x: &[f32], hz: f32) -> f32 {
+        let n = 8192;
+        let mut s: Vec<Complex<f32>> = x[..n].iter().enumerate().map(|(i, v)| Complex::new(*v * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()), 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut s);
+        let k = (hz * n as f32 / RATE).round() as usize;
+        db(s[k - 2..=k + 2].iter().map(|c| c.norm()).fold(0.0, f32::max) / n as f32 * 4.0)
+    }
+
+    fn sine(hz: f32, amplitude: f32) -> impl Fn(f32) -> (f32, f32) {
+        move |t| {
+            let v = (std::f32::consts::TAU * hz * t).sin() * amplitude;
+            (v, v)
+        }
+    }
+
+    /// A burst of a sine for `length` seconds from the start.
+    fn burst(hz: f32, amplitude: f32, length: f32) -> impl Fn(f32) -> (f32, f32) {
+        move |t| {
+            let v = if t < length { (std::f32::consts::TAU * hz * t).sin() * amplitude } else { 0.0 };
+            (v, v)
+        }
+    }
+
+    #[test]
+    fn the_delay_loop_cuts_offsets_wobbles_ducks_and_saturates() {
+        let delay = |edits: &[(usize, f32)]| {
+            let mut e = vec![(d::SYNC, 0.0), (d::TIME, 200.0), (d::FEEDBACK, 60.0), (d::MIX, 100.0), (d::WIDTH, 0.0)];
+            e.extend_from_slice(edits);
+            values("Delay", &e)
+        };
+        // The second echo of a low burst is cut by a low cut, of a high one by a high cut.
+        let second = |edits: &[(usize, f32)], hz: f32| {
+            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(edits), 0.7, burst(hz, 0.5, 0.05), None);
+            db(rms(&l[at(0.4)..at(0.45)]))
+        };
+        assert!(second(&[(d::LOW_CUT, 800.0)], 100.0) < second(&[], 100.0) - 12.0, "a low cut thins the echoes of a low note: {:.1} against {:.1} dB", second(&[(d::LOW_CUT, 800.0)], 100.0), second(&[], 100.0));
+        assert!(second(&[(d::HIGH_CUT, 1500.0)], 6000.0) < second(&[], 6000.0) - 12.0, "a high cut dulls the echoes of a high one");
+        // Offset: the right side's echo comes later.
+        let (l, r) = through(&mut Delay::new(RATE as f64), &delay(&[(d::OFFSET, 50.0), (d::FEEDBACK, 0.0), (d::WIDTH, 100.0)]), 0.5, burst(1000.0, 0.5, 0.02), None);
+        let onset = |x: &[f32]| x[at(0.05)..].iter().position(|v| v.abs() > 0.1).unwrap_or(0) as f32 / RATE + 0.05;
+        assert!((onset(&l) - 0.2).abs() < 0.005 && (onset(&r) - 0.3).abs() < 0.005, "left at {:.3} s, right at {:.3}", onset(&l), onset(&r));
+        // Modulation wobbles the echo's pitch; without it the echo is a steady tone.
+        let wobble = |depth: f32| {
+            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(&[(d::MOD_DEPTH, depth), (d::MOD_RATE, 4.0), (d::FEEDBACK, 0.0)]), 0.6, burst(1000.0, 0.5, 0.3), None);
+            let echo = &l[at(0.25)..at(0.5)];
+            let ups: Vec<usize> = (0..echo.len() - 1).filter(|&i| echo[i] <= 0.0 && echo[i + 1] > 0.0).collect();
+            let periods: Vec<f32> = ups.windows(2).map(|w| (w[1] - w[0]) as f32).collect();
+            let (lo, hi) = periods.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+            hi / lo
+        };
+        assert!(wobble(5.0) > 1.05 && wobble(0.0) < 1.03, "the pitch wobbles {:.2} with it, {:.2} without", wobble(5.0), wobble(0.0));
+        // Ducked, the echoes are held down while the dry plays.
+        let ducked = |duck: f32| {
+            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(&[(d::DUCK, duck)]), 1.0, sine(500.0, 0.5), None);
+            db(rms(&l[at(0.5)..]))
+        };
+        assert!(ducked(100.0) < ducked(0.0) - 15.0, "{:.1} dB ducked against {:.1}", ducked(100.0), ducked(0.0));
+        // Saturated, a loud loop's echoes are rounded off and held under.
+        let loud = |saturation: f32| {
+            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(&[(d::SATURATION, saturation), (d::FEEDBACK, 90.0)]), 0.7, burst(300.0, 0.95, 0.1), None);
+            l[at(0.4)..at(0.5)].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        assert!(loud(100.0) < loud(0.0) * 0.8, "{:.2} saturated against {:.2}", loud(100.0), loud(0.0));
+    }
+
+    #[test]
+    fn the_compressor_knees_detects_rms_listens_above_its_cut_mixes_and_takes_a_key() {
+        // The knee: at the threshold itself a 12 dB knee has begun to turn down.
+        assert!((compressor_curve(-12.0, -12.0, 4.0, 0.0, 12.0) - (-12.0 - 1.125)).abs() < 0.01);
+        assert_eq!(compressor_curve(-12.0, -12.0, 4.0, 0.0, 0.0), -12.0);
+        let comp = |edits: &[(usize, f32)]| {
+            let mut e = vec![(c::THRESHOLD, -14.0), (c::RATIO, 20.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0)];
+            e.extend_from_slice(edits);
+            values("Compressor", &e)
+        };
+        let level = |edits: &[(usize, f32)], hz: f32, amplitude: f32| {
+            let (l, _) = through(&mut Compressor::new(RATE as f64), &comp(edits), 0.5, sine(hz, amplitude), None);
+            db(rms(&l[at(0.3)..]))
+        };
+        // A sine 12 dB under full scale peaks over a -14 dB threshold but its RMS (-15 dB) doesn't.
+        let a = db_to_gain(-12.0) as f32;
+        assert!(level(&[(c::DETECT, 0.0)], 1000.0, a) < level(&[(c::DETECT, 1.0)], 1000.0, a) - 1.5, "peak {:.1} against RMS {:.1} dB", level(&[(c::DETECT, 0.0)], 1000.0, a), level(&[(c::DETECT, 1.0)], 1000.0, a));
+        // A low note under the key cut goes uncompressed.
+        assert!(level(&[(c::KEY_CUT, 500.0)], 60.0, 0.9) > level(&[], 60.0, 0.9) + 6.0, "the key cut: {:.1} against {:.1}", level(&[(c::KEY_CUT, 500.0)], 60.0, 0.9), level(&[], 60.0, 0.9));
+        // Half the mix, half the reduction (in level).
+        let (full, half, none) = (level(&[(c::MIX, 100.0)], 1000.0, 0.9), level(&[(c::MIX, 50.0)], 1000.0, 0.9), level(&[(c::MIX, 0.0)], 1000.0, 0.9));
+        assert!(half > full + 2.0 && half < none - 1.0 && (none - db(0.9 / 2f32.sqrt())).abs() < 0.2, "{full:.1} {half:.1} {none:.1}");
+        // Keyed by a loud sidechain, a quiet input is turned down.
+        let keyed = |key: Option<&dyn Fn(f32) -> f32>| {
+            let (l, _) = through(&mut Compressor::new(RATE as f64), &comp(&[]), 0.5, sine(1000.0, 0.05), key);
+            db(rms(&l[at(0.3)..]))
+        };
+        let loud = |t: f32| (std::f32::consts::TAU * 200.0 * t).sin() * 0.9;
+        assert!(keyed(Some(&loud)) < keyed(None) - 10.0, "keyed {:.1} against {:.1}", keyed(Some(&loud)), keyed(None));
+    }
+
+    #[test]
+    fn the_multiband_knees_and_mixes_the_limiter_links_and_the_shaper_mixes() {
+        let multi = |edits: &[(usize, f32)]| {
+            let mut e = vec![(mb::band(1, mb::THRESHOLD), -20.0), (mb::band(1, mb::RATIO), 20.0), (mb::ATTACK, 0.1)];
+            e.extend_from_slice(edits);
+            values("Multiband", &e)
+        };
+        let level = |edits: &[(usize, f32)]| {
+            let (l, _) = through(&mut Multiband::new(RATE as f64), &multi(edits), 0.5, sine(1000.0, 0.5), None);
+            db(rms(&l[at(0.3)..]))
+        };
+        assert!((level(&[(mb::MIX, 0.0)]) - db(0.5 / 2f32.sqrt())).abs() < 0.5, "no mix, the sum as it went in: {:.1}", level(&[(mb::MIX, 0.0)]));
+        assert!(level(&[(mb::MIX, 100.0)]) < level(&[(mb::MIX, 0.0)]) - 8.0);
+        // A knee at the threshold: a tone right at it is turned down a little with one, not without.
+        let at_threshold = db_to_gain(-20.0) as f32;
+        let knee = |knee: f32| {
+            let (l, _) = through(&mut Multiband::new(RATE as f64), &multi(&[(mb::KNEE, knee)]), 0.5, sine(1000.0, at_threshold), None);
+            db(rms(&l[at(0.3)..]))
+        };
+        assert!(knee(12.0) < knee(0.0) - 0.7, "the knee: {:.2} against {:.2}", knee(12.0), knee(0.0));
+        // Linked, the quiet right side is held down as the loud left is; unlinked it is left alone.
+        let linked = |link: f32| {
+            let p = values("Limiter", &[(li::CEILING, -12.0), (li::LINK, link), (li::RELEASE, 1000.0)]);
+            let (_, r) = through(&mut Limiter::new(RATE as f64), &p, 0.3, |t| ((std::f32::consts::TAU * 1000.0 * t).sin() * 0.9, (std::f32::consts::TAU * 1000.0 * t).sin() * 0.05), None);
+            db(rms(&r[at(0.2)..]))
+        };
+        assert!(linked(100.0) < linked(0.0) - 10.0, "linked {:.1} against unlinked {:.1} dB", linked(100.0), linked(0.0));
+        // The shaper at no mix leaves the hit alone.
+        let shaped = |mix: f32| {
+            let p = values("Transient Shaper", &[(t::ATTACK, 100.0), (t::MIX, mix)]);
+            let (l, _) = through(&mut TransientShaper::new(RATE as f64), &p, 0.2, |t| { let v = (std::f32::consts::TAU * 100.0 * t).sin() * (-t / 0.05).exp(); (v, v) }, None);
+            l[..at(0.01)].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        // The hit's own first peak is 0.95 (a 100 Hz sine dying over 50 ms).
+        assert!((shaped(0.0) - 0.95).abs() < 0.03 && shaped(100.0) > 1.3, "{:.2} at no mix, {:.2} at full", shaped(0.0), shaped(100.0));
+    }
+
+    #[test]
+    fn the_ducker_listens_between_its_key_cuts_and_the_distortion_keeps_its_lows_clean() {
+        let ducked = |edits: &[(usize, f32)]| {
+            let mut e = vec![(duck::THRESHOLD, -30.0)];
+            e.extend_from_slice(edits);
+            let p = values("Ducker", &e);
+            let key = |t: f32| if (t % 0.5) < 0.05 { (std::f32::consts::TAU * 5000.0 * t).sin() * 0.8 } else { 0.0 };
+            let (l, _) = through(&mut Ducker::default(), &p, 0.6, sine(300.0, 0.5), Some(&key));
+            db(rms(&l[at(0.5)..at(0.55)]))
+        };
+        assert!(ducked(&[(duck::KEY_HIGH, 300.0)]) > ducked(&[]) + 6.0, "a key above the high cut doesn't duck: {:.1} against {:.1}", ducked(&[(duck::KEY_HIGH, 300.0)]), ducked(&[]));
+        assert!(ducked(&[(duck::KEY_LOW, 20.0)]) < ducked(&[(duck::KEY_HIGH, 300.0)]) - 6.0);
+        // Clean lows: a bass under a hard drive keeps its harmonics out.
+        let third = |clean: f32| {
+            let p = values("Distortion", &[(di::MODE, 1.0), (di::DRIVE, 36.0), (di::CLEAN_LOWS, clean), (di::TONE, 20000.0)]);
+            let (l, _) = through(&mut super::super::distortion::Distortion::new(), &p, 0.5, |t| { let v = (std::f32::consts::TAU * 60.0 * t).sin() * 0.3 + (std::f32::consts::TAU * 3000.0 * t).sin() * 0.3; (v, v) }, None);
+            (level_at(&l[at(0.2)..], 180.0), level_at(&l[at(0.2)..], 60.0))
+        };
+        let (dirty, clean) = (third(20.0), third(200.0));
+        // The bass goes round the shaper as it came in (0.3, -10.5 dB), its harmonics gone.
+        assert!(clean.0 < dirty.0 - 20.0 && (clean.1 + 10.5).abs() < 1.5, "the bass's third harmonic {:.0} dB against {:.0}; the bass itself {:.1} dB", clean.0, dirty.0, clean.1);
+    }
+
+    #[test]
+    fn the_reverb_diffuses_and_freezes_the_eq_places_its_bands_and_the_chorus_syncs() {
+        let hall = |edits: &[(usize, f32)]| {
+            let mut e = vec![(r::MIX, 100.0), (r::DECAY, 1.0), (r::EARLY, 0.0)];
+            e.extend_from_slice(edits);
+            values("Reverb", &e)
+        };
+        let click = |t: f32| if t < 0.001 { (1.0, 1.0) } else { (0.0, 0.0) };
+        // Diffused, the tail is dense: its peaks sit nearer its level.
+        let crest = |diffusion: f32| {
+            let (l, _) = through(&mut super::super::reverb::Reverb::new(RATE as f64), &hall(&[(r::DIFFUSION, diffusion)]), 0.4, click, None);
+            let tail = &l[at(0.15)..at(0.3)];
+            db(tail.iter().fold(0.0f32, |m, v| m.max(v.abs())) / rms(tail))
+        };
+        assert!(crest(100.0) < crest(0.0) - 0.8, "crest {:.1} dB diffused against {:.1}", crest(100.0), crest(0.0));
+        // Frozen, the hall holds its level instead of dying away.
+        let held = |freeze: f32| {
+            let p = hall(&[(r::FREEZE, freeze)]);
+            let (l, _) = through(&mut super::super::reverb::Reverb::new(RATE as f64), &p, 3.0, |t| if t < 0.3 { ((std::f32::consts::TAU * 440.0 * t).sin() * 0.5, (std::f32::consts::TAU * 440.0 * t).sin() * 0.5) } else { (0.0, 0.0) }, None);
+            db(rms(&l[at(2.5)..])) - db(rms(&l[at(0.5)..at(1.0)]))
+        };
+        assert!(held(1.0) > -3.0 && held(0.0) < -20.0, "frozen it falls {:.1} dB, unfrozen {:.1}", held(1.0), held(0.0));
+        // A bell placed in the sides leaves a tone both sides share alone; in the middle it boosts it; on the left, the left.
+        let placed = |place: f32| {
+            let p = values("EQ", &[(eq::band(0, eq::ON), 1.0), (eq::band(0, eq::TYPE), eq::BELL as f32), (eq::band(0, eq::FREQ), 1000.0), (eq::band(0, eq::GAIN), 12.0), (eq::band(0, eq::Q), 1.0), (eq::band(0, eq::PLACE), place), (eq::band(1, eq::ON), 0.0), (eq::band(2, eq::ON), 0.0)]);
+            let (l, r) = through(&mut Eq::new(RATE as f64), &p, 0.3, sine(1000.0, 0.2), None);
+            (db(rms(&l[at(0.2)..])), db(rms(&r[at(0.2)..])))
+        };
+        let (stereo, mid, side, left) = (placed(0.0), placed(1.0), placed(2.0), placed(3.0));
+        assert!((stereo.0 - mid.0).abs() < 0.2 && (side.0 - stereo.0 + 12.0).abs() < 0.3, "sides: {:.1}, middle {:.1}, stereo {:.1}", side.0, mid.0, stereo.0);
+        assert!((left.0 - stereo.0).abs() < 0.2 && (left.1 - side.1).abs() < 0.3, "left: {:.1}/{:.1}", left.0, left.1);
+        // Synced to a beat at 120, the chorus turns twice a second whatever its Rate says.
+        let beat = (0..16).map(|k| k as f32).find(|k| (crate::model::note_value(*k, 0.0) - 1.0).abs() < 1e-6).expect("a beat among the note values");
+        let p = values("Chorus", &[(crate::model::chorus::SYNC, 1.0), (crate::model::chorus::DIVISION, beat), (crate::model::chorus::RATE, 0.1)]);
+        let mut chorus = super::super::chorus::Chorus::new(RATE as f64);
+        let mut phases = Vec::new();
+        for block in 0..(RATE as u64 / SLICE as u64) {
+            let mut buf = Block::default();
+            chorus.process_with(&ctx(SLICE, block * SLICE as u64, 120.0), &p, &mut buf, None, &[]);
+            phases.push(chorus.probe().map_or(0.0, |pr| pr.phase));
+        }
+        let turns = phases.windows(2).filter(|w| w[1] < w[0]).count();
+        assert_eq!(turns, 2, "turns in a second: {turns}");
     }
 }

@@ -1,0 +1,32 @@
+name = "Telephone"
+device = "EQ"
+
+# A narrow band in the middle, as a phone line passes.
+[params]
+"Band 1 On" = "On"
+"Band 1 Type" = "Low Cut"
+"Band 1 Freq" = 500.0
+"Band 1 Gain" = 0.0
+"Band 1 Q" = 0.7
+"Band 1 Slope" = "24 dB"
+"Band 1 Place" = "Stereo"
+"Band 2 On" = "On"
+"Band 2 Type" = "Bell"
+"Band 2 Freq" = 1500.0
+"Band 2 Gain" = 6.0
+"Band 2 Q" = 1.2
+"Band 2 Slope" = "12 dB"
+"Band 2 Place" = "Stereo"
+"Band 3 On" = "On"
+"Band 3 Type" = "High Cut"
+"Band 3 Freq" = 3000.0
+"Band 3 Gain" = 0.0
+"Band 3 Q" = 0.7
+"Band 3 Slope" = "24 dB"
+"Band 3 Place" = "Stereo"
+"Band 4 On" = "Off"
+"Band 5 On" = "Off"
+"Band 6 On" = "Off"
+"Band 7 On" = "Off"
+"Band 8 On" = "Off"
+Output = 0.0

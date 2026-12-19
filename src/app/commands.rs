@@ -57,7 +57,7 @@ note-expression <clip> <note> pitch|pressure|timbre off | <fraction:value[:shape
 note-slide <clip> <note> off | <knee 0..1> <semitones> | <fraction:semitones>...  | note-pan <clip> <note> <-1..1>
 note-cut <clip> <note> <beat>   (cuts a drawn note in two at a beat of the content; gives the new part's id)
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | expression-edit on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
-note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed <value>] | show-layers on|off
+note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|pattern|accent|direction|octaves|gate|gap|glide|spread|ramp|velocity|pan|pressure|timbre|seed <value>]   (pattern: grid|triplets|swing|shuffle|dotted|push; accent: how far quantized velocities follow the pattern's accents, 0 to 1; ramp: how much louder the last note of a strum comes than the first, -0.5 to 0.5) | show-layers on|off
 select-clips <clip>...
 clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
 clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | join-range <start> <end> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
@@ -86,6 +86,7 @@ device-chain <device> main|<source device> <output> [position from 1]   (moves a
 outputs <device> [<output> open|close]   (a multi-output device's outputs and their parallel chains; open shows that output's chain in the device panel in place of any other of the device's, close folds it)
 remove-device <device>
 device-enable <device> on|off
+device-fold <device> [device|modulators on|off]   (folds a device in the device panel to its name, or its modulators to a strip; without more, says which are folded)
 ofx-hosts | ofx-restart <device>
 sidechain <device> [none | track <track> | <device> <output from 1>]   (a device's key input: another track before its fader, or a parallel chain on another track's multi-output device; without more, says which)
 track-invert <track> [on|off]   (the track's output inverted, after its fader; toggles without on|off)
@@ -94,7 +95,7 @@ editor <device> open|close
 params <device> [filter]
 pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
 kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern add | pattern <n> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear | double | duplicate | remove | play | stop   (the Drum Machine's pads and patterns; up to 16 patterns; play holds the pattern's note live on its track, its editor open)
-preset <device> [list] | load <name> | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder)
+preset <device> [list] | load <name> | next | previous | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder; list marks the one it is on with *, and says when it is changed from it; next and previous step through them round the ends)
 set-param <device> <param index> <0..1>
 param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
@@ -389,17 +390,25 @@ impl App {
         let Some(command) = args.first().map(String::as_str) else {
             return err("empty command");
         };
+        #[cfg(feature = "report")]
+        crate::report::note(format!("socket: {line}"));
         match self.run(ctx, command, &args) {
             Ok(reply) => reply,
             Err(e) => err(e),
         }
     }
 
-    fn run(&mut self, ctx: &egui::Context, command: &str, args: &[String]) -> Result<Reply, String> {
+    pub(super) fn run(&mut self, ctx: &egui::Context, command: &str, args: &[String]) -> Result<Reply, String> {
         let transport = &mut self.session.transport;
         Ok(match command {
             "ping" => ok("pong"),
+            "help" if cfg!(feature = "report") => ok(format!("{HELP}\nreport [message]   (opens the box that tells a Claude Code session what went wrong, the message written in it)")),
             "help" => ok(HELP),
+            #[cfg(feature = "report")]
+            "report" => {
+                self.report_with(ctx, args[1..].join(" "));
+                ok("")
+            }
             "state" => ok(self.state()),
             "play" => {
                 if !transport.playing {
@@ -980,11 +989,11 @@ impl App {
                             .map(|(i, l)| {
                                 let s = &l.settings;
                                 let settings = match l.kind {
-                                    LayerKind::Quantize => format!("strength={} ends={}", s.strength, s.ends),
+                                    LayerKind::Quantize => format!("strength={} ends={} pattern={} accent={}", s.strength, s.ends, s.pattern.key(), s.accent),
                                     LayerKind::Arpeggiate => format!("direction={} octaves={} gate={}", s.direction.key(), s.octaves, s.gate),
                                     LayerKind::Legato => format!("gap={}", s.gap),
                                     LayerKind::Slide => format!("glide={}", s.glide),
-                                    LayerKind::Strum => format!("spread={} direction={}", s.spread, s.direction.key()),
+                                    LayerKind::Strum => format!("spread={} direction={} ramp={}", s.spread, s.direction.key(), s.ramp),
                                     LayerKind::Humanize => format!("velocity={} pan={} pressure={} timbre={} seed={}", s.velocity, s.pan, s.pressure, s.timbre, s.seed),
                                 };
                                 format!("{i} {} {}..{} grid={} {} {settings}", l.kind.key(), l.start, l.end, l.grid, if l.enabled { "on" } else { "off" })
@@ -1033,7 +1042,7 @@ impl App {
                         self.session.action_label = Some("Apply Layer".into());
                     }
                     Some("set") => {
-                        use crate::model::note_ops::Direction;
+                        use crate::model::note_ops::{Direction, Pattern};
                         let i = check(index(3)?)?;
                         let key = args.get(4).ok_or("missing setting")?.as_str();
                         let value = args.get(5).ok_or("missing value")?;
@@ -1043,6 +1052,9 @@ impl App {
                             "grid" => l.grid = number()?.max(1.0 / 64.0),
                             "strength" => l.settings.strength = number()?.clamp(0.0, 1.0),
                             "ends" => l.settings.ends = matches!(value.as_str(), "on" | "true" | "1"),
+                            "pattern" => l.settings.pattern = Pattern::from_key(value).ok_or("expected grid|triplets|swing|shuffle|dotted|push")?,
+                            "accent" => l.settings.accent = number()?.clamp(0.0, 1.0),
+                            "ramp" => l.settings.ramp = number()?.clamp(-0.5, 0.5),
                             "direction" => l.settings.direction = Direction::from_key(value).ok_or("expected up|down|updown|random")?,
                             "octaves" => l.settings.octaves = number()?.clamp(1.0, 4.0) as u8,
                             "gate" => l.settings.gate = number()?.clamp(0.05, 1.0),
@@ -1054,7 +1066,7 @@ impl App {
                             "pressure" => l.settings.pressure = number()?.clamp(0.0, 0.5),
                             "timbre" => l.settings.timbre = number()?.clamp(0.0, 0.5),
                             "seed" => l.settings.seed = number()?.max(0.0) as u32,
-                            _ => return Err("expected grid|strength|ends|direction|octaves|gate|gap|glide|spread|velocity|pan|pressure|timbre|seed".into()),
+                            _ => return Err("expected grid|strength|ends|pattern|accent|direction|octaves|gate|gap|glide|spread|ramp|velocity|pan|pressure|timbre|seed".into()),
                         }
                         self.session.action_label = Some("Layer Settings".into());
                     }
@@ -1728,7 +1740,7 @@ impl App {
                     bpm => Some(bpm.parse::<f64>().ok().filter(|t| *t > 1.0).ok_or("invalid tempo")?),
                 };
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
-                clip.retime(60.0 / song, |m, _| m.tempo = tempo);
+                clip.retime(crate::model::seconds_per_beat(song), |m, _| m.tempo = tempo);
                 self.session.action_label = Some(if tempo.is_some() { "Stretch Clip" } else { "Unstretch" }.into());
                 ok(tempo.map(crate::model::format_tempo).unwrap_or_default())
             }
@@ -1738,7 +1750,7 @@ impl App {
                 if length.is_nan() || length <= 0.0 {
                     return Err("invalid length".into());
                 }
-                let spb = 60.0 / self.project.tempo;
+                let spb = self.project.seconds_per_beat();
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
                 if matches!(clip.content, crate::model::ClipContent::Midi(_)) {
                     return Err("a MIDI clip has nothing to stretch".into());
@@ -1788,7 +1800,7 @@ impl App {
                         beats.join(" ")
                     )));
                 }
-                let spb = 60.0 / self.project.tempo;
+                let spb = self.project.seconds_per_beat();
                 let clip = self.project.clip_mut(id).ok_or("no such clip")?;
                 clip.retime(spb, |m, origin| m.warp_to_beats(&grid.beats, Some(grid.downbeat(bpb as usize)), grid.bpm, bpb, origin));
                 self.session.action_label = Some("Warp to Grid".into());
@@ -1810,7 +1822,7 @@ impl App {
                     crate::session::Snap::Grid(g) => g,
                     crate::session::Snap::Off => 0.25,
                 };
-                let spb = 60.0 / self.project.tempo;
+                let spb = self.project.seconds_per_beat();
                 let path = match self.project.clip(id).map(|c| &c.content) {
                     Some(crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m)) => m.path.clone().ok_or("clip has no media")?,
                     _ => return Err("not an audio or video clip".into()),
@@ -1840,7 +1852,7 @@ impl App {
             }
             "marker-add" | "marker-move" | "marker-remove" => {
                 let id = Uid(arg(args, 1, "clip id")?);
-                let spb = 60.0 / self.project.tempo;
+                let spb = self.project.seconds_per_beat();
                 let clip = self.project.clip_mut(id).filter(|c| matches!(c.kind(), crate::model::ClipKind::Audio | crate::model::ClipKind::Video | crate::model::ClipKind::Animation)).ok_or("not an audio, video or animation clip")?;
                 let end = clip.offset + clip.length;
                 match args[0].as_str() {
@@ -2054,6 +2066,24 @@ impl App {
                     let _ = writeln!(out, "output {} \"{name}\"{off}{open}: {}", output + 1, chain.join(", "));
                 }
                 ok(out.trim_end().to_string())
+            }
+            "device-fold" => {
+                let id = self.device(args, 1)?.1.id;
+                let folded = &mut self.session.folded;
+                if let Some(what) = args.get(2) {
+                    let set = match what.as_str() {
+                        "device" => &mut folded.devices,
+                        "modulators" => &mut folded.modulators,
+                        _ => return Err("expected device|modulators".into()),
+                    };
+                    match args.get(3).map(String::as_str) {
+                        Some("on") => set.insert(id),
+                        Some("off") => set.remove(&id),
+                        _ => return Err("expected on|off".into()),
+                    };
+                }
+                let on = |b: bool| if b { "on" } else { "off" };
+                ok(format!("device={} modulators={}", on(folded.devices.contains(&id)), on(folded.modulators.contains(&id))))
             }
             "device-enable" => {
                 let (t, d) = self.device(args, 1)?;
@@ -2412,11 +2442,22 @@ impl App {
                 let preset_name = || -> Result<String, String> { (args.len() > 3).then(|| args[3..].join(" ")).ok_or_else(|| "missing preset name".to_string()) };
                 match args.get(2).map(String::as_str) {
                     None | Some("list") => {
-                        let lines: Vec<String> = crate::presets::list(&name, kind).iter().map(|p| match &p.path {
-                            Some(path) => format!("{} (yours, {})", p.name, path.display()),
-                            None => format!("{} (built in)", p.name),
+                        let on = |p: &crate::presets::Preset| if d.preset.as_deref() == Some(p.name.as_str()) { "* " } else { "  " };
+                        let mut lines: Vec<String> = crate::presets::list(&name, kind).iter().map(|p| match &p.path {
+                            Some(path) => format!("{}{} (yours, {})", on(p), p.name, path.display()),
+                            None => format!("{}{} (built in)", on(p), p.name),
                         }).collect();
+                        if d.preset.is_some() && crate::presets::edited(d) {
+                            lines.push("(edited since)".into());
+                        }
                         return Ok(ok(lines.join("\n")));
+                    }
+                    Some(way @ ("next" | "previous")) => {
+                        let preset = crate::presets::step(d, if way == "next" { 1 } else { -1 }).ok_or_else(|| format!("{name} has no presets"))?;
+                        let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+                        preset.apply(device);
+                        self.session.action_label = Some(format!("Load Preset {}", preset.name));
+                        return Ok(ok(preset.name.clone()));
                     }
                     Some("load") => {
                         let wanted = preset_name()?;
@@ -2435,7 +2476,11 @@ impl App {
                         return Ok(ok(notes.join("\n")));
                     }
                     Some("save") => {
-                        let path = crate::presets::save(d, &preset_name()?)?;
+                        let wanted = preset_name()?;
+                        let path = crate::presets::save(d, &wanted)?;
+                        if let Some(device) = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id) {
+                            device.preset = Some(wanted.trim().to_string());
+                        }
                         return Ok(ok(path.display().to_string()));
                     }
                     Some("delete") => crate::presets::delete(&name, kind, &preset_name()?)?,
@@ -2478,12 +2523,6 @@ impl App {
                         let text = args.get(3).ok_or("missing length")?;
                         cycle.set_length(crate::model::parse_mod_length(text, beats_per_bar).ok_or_else(|| format!("invalid length {text}"))?);
                         self.session.action_label = Some("Time Length".into());
-                    }
-                    Some("preset") => {
-                        let name = args[3..].join(" ");
-                        let name = crate::model::time::PRESETS.iter().find(|p| p.eq_ignore_ascii_case(&name)).ok_or_else(|| format!("expected {}", crate::model::time::PRESETS.join("|")))?;
-                        cycle.points = crate::model::time::preset(name, cycle.length);
-                        self.session.action_label = Some(format!("Time {name}"));
                     }
                     Some("point") if args.get(3).map(String::as_str) == Some("add") => {
                         let point = crate::model::AutomationPoint::new(arg::<f64>(args, 4, "beat")?.clamp(0.0, cycle.length), arg::<f32>(args, 5, "value 0..1")?.clamp(0.0, 1.0));

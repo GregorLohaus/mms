@@ -1,0 +1,15 @@
+name = "Drum Bus"
+device = "Compressor"
+
+# Hard and half mixed in: parallel compression for punch.
+[params]
+Threshold = -12.0
+Ratio = 4.0
+Attack = 10.0
+Release = 150.0
+Makeup = 4.0
+Lookahead = "Off"
+Knee = 3.0
+Detect = "Peak"
+"Key Cut" = 20.0
+Mix = 50.0

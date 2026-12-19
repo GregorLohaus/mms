@@ -1,0 +1,31 @@
+name = "Laser"
+device = "Polysynth"
+
+# Four octaves down in a tenth of a second: the zap. Played low it is a kick.
+[params]
+Volume = 4.0
+Cutoff = 8000.0
+Resonance = 20.0
+Attack = 0.0
+Decay = 300.0
+Sustain = 0.0
+Release = 150.0
+Filter = "Low-pass"
+"Filter Env" = 0.0
+"Filter Attack" = 0.0
+"Filter Decay" = 120.0
+"Filter Sustain" = 0.0
+"Env Pitch" = 48.0
+"Key Track" = 0.0
+Velocity = 50.0
+Voices = "Mono"
+"Osc1 On" = "On"
+"Osc1 Wave" = "Saw"
+"Osc1 Level" = 60.0
+"Osc2 On" = "On"
+"Osc2 Wave" = "Sine"
+"Osc2 Level" = 60.0
+
+[mpe]
+pressure = { "Filter Decay" = 0.2 }
+timbre = { "Env Pitch" = 0.3 }

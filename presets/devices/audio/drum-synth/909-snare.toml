@@ -1,0 +1,29 @@
+name = "909 Snare"
+device = "Drum Synth"
+
+# Two tones with a noise whose cutoff falls with the hit, the drive hard: a 909.
+[params]
+"Tone Level" = 60.0
+Pitch = 175.0
+Overtone = 1.45
+"Overtone Level" = 40.0
+Sweep = 4.0
+"Sweep Time" = 30.0
+"Tone Decay" = 150.0
+"Noise Level" = 80.0
+"Noise Filter" = "High-pass"
+"Noise Cutoff" = 1200.0
+"Noise Reso" = 20.0
+"Noise Decay" = 260.0
+"Cutoff Env" = 60.0
+"Env Time" = 80.0
+Poles = "24 dB"
+"Click Level" = 25.0
+"Click Tone" = 5000.0
+Drive = 45.0
+"Drive Type" = "Hard"
+Width = 35.0
+"Vel Noise" = 40.0
+"Vel Cutoff" = 30.0
+"Vel Drive" = 50.0
+Variation = 8.0

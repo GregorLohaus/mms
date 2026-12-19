@@ -1,8 +1,10 @@
 //! The report box (see `crate::report`): what the app notes of itself each frame, the state it
-//! puts in a report, and the box the message is written in.
+//! puts in a report, the box the message is written in, and the notices that a session it went to
+//! has finished.
 
 use std::fmt::Write;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
@@ -10,7 +12,7 @@ use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use super::App;
 use super::commands::Reply;
 use crate::keymap::Action;
-use crate::report::{self, Agent, Moment};
+use crate::report::{self, Agent, Moment, Notice};
 use crate::ui::{widgets, window};
 
 /// Marks the screenshot asked for by the box.
@@ -23,13 +25,17 @@ const PICTURE_WAIT: Duration = Duration::from_secs(1);
 const ENTRIES: usize = 30;
 const OPS: usize = 12;
 
+/// How wide a notice is, and how far from the window's edges and the next.
+const NOTICE_W: f32 = 300.0;
+const NOTICE_GAP: f32 = 12.0;
+
 #[derive(Default)]
 enum Stage {
     #[default]
     Closed,
     /// Waiting for the picture of the window, which is to be without the box.
     Picture(Moment, Instant),
-    Open(std::sync::Arc<Moment>),
+    Open(Arc<Moment>),
 }
 
 /// What the app was like last frame, to note what changed.
@@ -54,6 +60,8 @@ pub(super) struct Reporter {
     agents: Vec<Agent>,
     listing: Option<Receiver<Vec<Agent>>>,
     sending: Option<Receiver<Result<String, String>>>,
+    /// What the threads watching the sessions sent to have to tell, until it is closed.
+    notices: Arc<Mutex<Vec<Notice>>>,
     error: Option<String>,
     /// The box has just opened, or a session was picked: typing goes into the field.
     opened: bool,
@@ -73,6 +81,7 @@ impl App {
             self.open_report(ctx);
         }
         self.report_box(ctx);
+        self.report_notices(ctx);
     }
 
     /// Takes Escape pressed in the box from a frame's raw input. Escape also takes the focus from
@@ -207,13 +216,11 @@ impl App {
         if let Some(result) = reporter.sending.as_ref().and_then(|s| s.try_recv().ok()) {
             reporter.sending = None;
             match result {
-                Ok(said) => {
+                Ok(session) => {
                     reporter.stage = Stage::Closed;
                     reporter.field = None;
                     reporter.message.clear();
-                    // It can say before it that the session was copied.
-                    let said = said.lines().find(|l| l.starts_with("backgrounded")).or(said.lines().next()).unwrap_or_default().to_string();
-                    self.session.status = Some((format!("Sent to Claude: {said}"), Instant::now()));
+                    self.session.status = Some((format!("Sent to Claude: session {session}"), Instant::now()));
                 }
                 Err(e) => reporter.error = Some(e),
             }
@@ -250,15 +257,53 @@ impl App {
             reporter.error = None;
             let (tx, rx) = channel();
             let (waker, message, to) = (self.waker.clone(), reporter.message.trim().to_string(), reporter.to.clone());
+            let notices = reporter.notices.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(report::send(&moment, &message, to.as_deref()));
+                let sent = report::send(&moment, &message, to.as_deref());
+                let session = sent.as_ref().ok().cloned();
+                let _ = tx.send(sent);
                 waker();
+                let Some(session) = session else { return };
+                report::watch(&session, |notice| {
+                    let mut notices = notices.lock().unwrap_or_else(|e| e.into_inner());
+                    notices.retain(|n| n.short != notice.short);
+                    notices.push(notice);
+                    waker();
+                });
             });
             reporter.sending = Some(rx);
         } else if !open && !sending {
             reporter.stage = Stage::Closed;
             reporter.field = None;
         }
+    }
+
+    /// Shows, up from the bottom right corner, which sessions have finished or wait for an answer,
+    /// each until it is closed: nobody may be looking when it comes.
+    fn report_notices(&mut self, ctx: &egui::Context) {
+        let mut up = NOTICE_GAP;
+        self.reporter.notices.lock().unwrap_or_else(|e| e.into_inner()).retain(|notice| {
+            let mut open = true;
+            let shown = egui::Window::new(notice.halt.title())
+                .id(egui::Id::new(("report_notice", &notice.short)))
+                .title_bar(false)
+                .resizable(false)
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-NOTICE_GAP, -up])
+                .frame(window::frame(ctx))
+                .show(ctx, |ui| {
+                    ui.set_width(NOTICE_W);
+                    open = !window::header(ui, notice.halt.title(), None, |_| {});
+                    widgets::form(ui, |form| {
+                        form.paragraph(&notice.name);
+                        let attach = format!("claude attach {}", notice.short);
+                        if form.button(&format!("Copy \"{attach}\""), true).on_hover_text("Run it in a terminal to read the answer").clicked() {
+                            form.ui().ctx().copy_text(attach);
+                        }
+                    });
+                });
+            up += shown.map_or(0.0, |s| s.response.rect.height() + NOTICE_GAP);
+            open
+        });
     }
 
     /// Opens the box over the control socket, `message` written in it.

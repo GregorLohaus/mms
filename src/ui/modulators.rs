@@ -149,7 +149,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
         });
     });
     if folded {
-        session.folded.modulators.insert(device);
+        track.devices[index].modulators_folded = true;
     }
     widgets::join_above(&mut ui);
     ScrollArea::vertical().id_salt(("modulators", device)).auto_shrink([false, false]).show(&mut ui, |ui| {

@@ -86,7 +86,7 @@ device-chain <device> main|<source device> <output> [position from 1]   (moves a
 outputs <device> [<output> open|close]   (a multi-output device's outputs and their parallel chains; open shows that output's chain in the device panel in place of any other of the device's, close folds it)
 remove-device <device>
 device-enable <device> on|off
-device-fold <device> [device|modulators on|off]   (folds a device in the device panel to its name, or its modulators to a strip; without more, says which are folded)
+device-fold <device> [device|modulators on|off]   (folds a device in the device panel to its name, its outputs and their chains with it, or its modulators to a strip, as steps of the undo history; without more, says which are folded)
 ofx-hosts | ofx-restart <device>
 sidechain <device> [none | track <track> | <device> <output from 1>]   (a device's key input: another track before its fader, or a parallel chain on another track's multi-output device; without more, says which)
 track-invert <track> [on|off]   (the track's output inverted, after its fader; toggles without on|off)
@@ -2068,22 +2068,23 @@ impl App {
                 ok(out.trim_end().to_string())
             }
             "device-fold" => {
-                let id = self.device(args, 1)?.1.id;
-                let folded = &mut self.session.folded;
+                let (t, d) = self.device(args, 1)?;
+                let id = d.id;
+                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
                 if let Some(what) = args.get(2) {
                     let set = match what.as_str() {
-                        "device" => &mut folded.devices,
-                        "modulators" => &mut folded.modulators,
+                        "device" => &mut device.folded,
+                        "modulators" => &mut device.modulators_folded,
                         _ => return Err("expected device|modulators".into()),
                     };
-                    match args.get(3).map(String::as_str) {
-                        Some("on") => set.insert(id),
-                        Some("off") => set.remove(&id),
+                    *set = match args.get(3).map(String::as_str) {
+                        Some("on") => true,
+                        Some("off") => false,
                         _ => return Err("expected on|off".into()),
                     };
                 }
                 let on = |b: bool| if b { "on" } else { "off" };
-                ok(format!("device={} modulators={}", on(folded.devices.contains(&id)), on(folded.modulators.contains(&id))))
+                ok(format!("device={} modulators={}", on(device.folded), on(device.modulators_folded)))
             }
             "device-enable" => {
                 let (t, d) = self.device(args, 1)?;

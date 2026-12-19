@@ -504,6 +504,8 @@ impl PluginHost {
             kit: None,
             branch: None,
             preset: None,
+            folded: false,
+            modulators_folded: false,
             id,
             name: info.name.clone(),
             kind: info.kind(),

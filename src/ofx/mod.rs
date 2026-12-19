@@ -1026,6 +1026,8 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         kit: None,
         branch: None,
             preset: None,
+            folded: false,
+            modulators_folded: false,
         id,
         name: info.name.clone(),
         kind: DeviceKind::VideoFx,

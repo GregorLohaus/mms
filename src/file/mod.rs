@@ -108,6 +108,8 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr_opt("sidechain", d.sidechain.map(|s| s.key()))
         .attr_opt("branch", d.branch.map(|b| format!("{} {}", b.source.0, b.output)))
         .attr_opt("preset", d.preset.as_deref())
+        .attr("folded", d.folded)
+        .attr("modulatorsFolded", d.modulators_folded)
         .children(d.inputs.iter().map(|i| {
             Element::new("input")
                 .attr("clip", &i.clip)
@@ -230,6 +232,8 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         let (source, output) = v.split_once(' ')?;
         Some(crate::model::Branch { source: Uid(source.parse().ok()?), output: output.parse().ok()? })
     });
+    let folded = d.parse_or("folded", false)?;
+    let modulators_folded = d.parse_or("modulatorsFolded", false)?;
     let Some(format) = d.get("pluginFormat") else {
         let Some(mut device) = Device::create(d.req("type")?, id) else {
             return Ok(None);
@@ -238,6 +242,8 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         device.sidechain = d.get("sidechain").and_then(crate::model::Sidechain::parse);
         device.preset = d.get("preset").map(str::to_string);
         device.branch = branch;
+        device.folded = folded;
+        device.modulators_folded = modulators_folded;
         device.inputs = inputs;
         device.extras = extras;
         if let (Some(cycle), Some(c)) = (device.cycle.as_mut(), d.find("cycle")) {
@@ -320,6 +326,8 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     Ok(Some(Device {
         id,
         preset: d.get("preset").map(str::to_string),
+        folded,
+        modulators_folded,
         samples: Vec::new(),
         sidechain: d.get("sidechain").and_then(crate::model::Sidechain::parse),
         inputs,
@@ -1254,6 +1262,8 @@ mod tests {
             kit: None,
             branch: None,
             preset: None,
+            folded: true,
+            modulators_folded: true,
             name: "Odin2".into(),
             kind: DeviceKind::Instrument,
             enabled: true,

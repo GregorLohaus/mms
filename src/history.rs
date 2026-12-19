@@ -283,6 +283,8 @@ pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
         ("track", "automationOpen") => "Toggle Automation".into(),
         ("track", "ownProcess") => "Plugin Process".into(),
         ("device", "enabled") => "Toggle Device".into(),
+        ("device", "folded") => format!("{} {}", if new.as_deref() == Some("true") { "Fold" } else { "Unfold" }, el.and_then(|e| e.get("type")).unwrap_or("Device")),
+        ("device", "modulatorsFolded") => if new.as_deref() == Some("true") { "Fold Modulators" } else { "Unfold Modulators" }.into(),
         ("point", _) => "Edit Automation".into(),
         ("project", "tempo") => "Tempo".into(),
         ("project", "beatsPerBar") => "Time Signature".into(),
@@ -763,6 +765,31 @@ mod tests {
         assert_eq!(history.entries()[1].label, "Volume");
         let (replayed, _) = history.replay(2).unwrap();
         assert_eq!(replayed, project);
+    }
+
+    #[test]
+    fn folding_a_device_and_its_modulators_are_steps_to_undo() {
+        let mut project = Project::demo();
+        let mut selection = Selection::default();
+        let mut history = History::start(&project, &selection, "Demo");
+        let name = project.tracks[7].devices[0].name.clone();
+        let steps: [(fn(&mut Device), String); 3] = [
+            (|d| d.folded = true, format!("Fold {name}")),
+            (|d| d.folded = false, format!("Unfold {name}")),
+            (|d| d.modulators_folded = true, "Fold Modulators".into()),
+        ];
+        for (edit, label) in steps {
+            edit(&mut project.tracks[7].devices[0]);
+            history.commit(&project, &selection, false, None);
+            assert_eq!(history.entries().last().unwrap().label, label);
+        }
+        assert_eq!(history.entries().len(), 4);
+        history.undo(&mut project, &mut selection);
+        history.undo(&mut project, &mut selection);
+        let device = &project.tracks[7].devices[0];
+        assert!(device.folded && !device.modulators_folded);
+        history.undo(&mut project, &mut selection);
+        assert!(!project.tracks[7].devices[0].folded);
     }
 
     #[test]

@@ -275,6 +275,10 @@ pub struct Device {
     /// The preset it was last set from (loaded or saved as), by name; none for one never set from
     /// one.
     pub preset: Option<String>,
+    /// Folded to its name in the device panel, its outputs and their chains with it.
+    pub folded: bool,
+    /// Its modulators folded to a strip beside it in the device panel.
+    pub modulators_folded: bool,
 }
 
 /// Whether a device of `kind` keeps a chain of `kinds` in order (note effects, instruments, audio
@@ -1777,6 +1781,8 @@ impl Device {
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             branch: None,
             preset: None,
+            folded: false,
+            modulators_folded: false,
             params,
             plugin: None,
         })

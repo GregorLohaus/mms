@@ -303,6 +303,8 @@ fn plugins_run_where_their_track_and_settings_put_them() {
         kit: None,
         branch: None,
             preset: None,
+            folded: false,
+            modulators_folded: false,
         id: Uid(id),
         name: plugin_id.into(),
         kind: DeviceKind::Instrument,

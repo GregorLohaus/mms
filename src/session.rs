@@ -177,18 +177,9 @@ pub struct ProjectView {
     synth_editors: BTreeSet<Uid>,
     pad_editors: BTreeSet<(Uid, usize)>,
     open_outputs: BTreeSet<crate::model::Branch>,
-    folded: Folded,
     editors_seen: BTreeSet<Uid>,
     editor_focus: Option<Uid>,
     midi_device: Option<Uid>,
-}
-
-/// What is folded in the device panel: devices, to their name, and devices' modulators, to a strip
-/// beside them.
-#[derive(Clone, Default, Debug)]
-pub struct Folded {
-    pub devices: BTreeSet<Uid>,
-    pub modulators: BTreeSet<Uid>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -632,8 +623,6 @@ pub struct Session {
     pub pad_editors: std::collections::BTreeSet<(Uid, usize)>,
     /// The device outputs whose parallel chains are unfolded in the device panel.
     pub open_outputs: std::collections::BTreeSet<crate::model::Branch>,
-    /// The devices and modulator columns folded in the device panel.
-    pub folded: Folded,
     /// The drum machine pattern played from its editor (the machine and the pattern), held as a
     /// live note on its track for as long as it plays.
     pub pattern_play: Option<(Uid, usize)>,
@@ -787,7 +776,6 @@ impl Session {
             synth_editors: std::mem::take(&mut self.synth_editors),
             pad_editors: std::mem::take(&mut self.pad_editors),
             open_outputs: std::mem::take(&mut self.open_outputs),
-            folded: std::mem::take(&mut self.folded),
             editors_seen: std::mem::take(&mut self.editors_seen),
             editor_focus: self.editor_focus.take(),
             midi_device: self.midi_device.take(),
@@ -801,7 +789,6 @@ impl Session {
         self.synth_editors = view.synth_editors;
         self.pad_editors = view.pad_editors;
         self.open_outputs = view.open_outputs;
-        self.folded = view.folded;
         self.editors_seen = view.editors_seen;
         self.editor_focus = view.editor_focus;
         self.midi_device = view.midi_device;
@@ -836,7 +823,6 @@ impl Default for Session {
             synth_editors: Default::default(),
             pad_editors: Default::default(),
             open_outputs: Default::default(),
-            folded: Default::default(),
             pattern_play: None,
             pattern_play_since: None,
             mapping: None,

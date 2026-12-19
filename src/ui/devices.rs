@@ -6,7 +6,7 @@ use eframe::egui::{
 use super::{theme, widgets};
 use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::plugin::{PluginHost, PluginInfo};
-use crate::session::{Folded, Session};
+use crate::session::Session;
 
 fn kind_color(kind: DeviceKind) -> Color32 {
     match kind {
@@ -534,13 +534,13 @@ fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], chain: ChainKind, slot: Slot, 
 }
 
 /// A card's width: its own, and its modulators' column when it has any; folded, a strip's.
-fn card_width(device: &Device, folded: &Folded, card_h: f32, bars: bool) -> f32 {
-    if folded.devices.contains(&device.id) {
+fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
+    if device.folded {
         return widgets::FOLDED_W;
     }
     let column = match () {
         _ if device.modulators.is_empty() => 0.0,
-        _ if folded.modulators.contains(&device.id) => widgets::FOLDED_W,
+        _ if device.modulators_folded => widgets::FOLDED_W,
         _ => super::modulators::COLUMN_W,
     };
     own_width(device, card_h, bars) + column
@@ -574,14 +574,18 @@ impl Flow {
 }
 
 /// The cards in chain order, each with its width across: a device with its outputs, the chains
-/// unfolded on them (`open`) and where they are mixed, one after another. A chain's + is at its end.
+/// unfolded on them (`open`) and where they are mixed, one after another; a folded device alone,
+/// with none of those. A chain's + is at its end.
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
-fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, folded: &Folded, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
+fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
     let devices = &track.devices;
     let mut out = vec![(Item::Track, TRACK_W)];
     let main = track.chain(None);
     for &i in &main {
-        out.push((Item::Device(i), card_width(&devices[i], folded, card_h, bars)));
+        out.push((Item::Device(i), card_width(&devices[i], card_h, bars)));
+        if devices[i].folded {
+            continue;
+        }
         let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
         if listed.is_empty() {
             continue;
@@ -592,7 +596,7 @@ fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, folded: &Fold
             out.push((Item::Branch(branch), BRANCH_W));
             let chain = track.chain(Some(branch));
             for &j in &chain {
-                out.push((Item::Device(j), card_width(&devices[j], folded, card_h, bars)));
+                out.push((Item::Device(j), card_width(&devices[j], card_h, bars)));
             }
             out.push((Item::Gap((Some(branch), chain.len())), SLOT_W));
         }
@@ -738,10 +742,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         let known: std::collections::HashMap<Item, f32> = ui.data(|d| d.get_temp(heights_id)).unwrap_or_default();
         let height = |item: Item| match item {
             // A folded device is its name's row.
-            Item::Device(i) if session.folded.devices.contains(&track.devices[i].id) => theme::ROW_H,
+            Item::Device(i) if track.devices[i].folded => theme::ROW_H,
             _ => known.get(&item).copied().unwrap_or_else(|| first_height(item)),
         };
-        let cards = place(&items(track, &session.open_outputs, &session.folded, size.y, bars), flow, pos2(0.0, 0.0), size, &height);
+        let cards = place(&items(track, &session.open_outputs, size.y, bars), flow, pos2(0.0, 0.0), size, &height);
         let content = cards.iter().fold(Rect::NOTHING, |r, c| r.union(c.1));
         let mut measured = std::collections::HashMap::new();
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
@@ -875,7 +879,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             };
                             let accent = kind_color(kind);
                             card_frame(ui, rect, if dragging == Some(index) { theme::select() } else { accent });
-                            let folded = session.folded.devices.contains(&id);
+                            let folded = track.devices[index].folded;
                             if folded && flow == Flow::Across {
                                 // A strip: its arrow, its switch and its name, which unfolds it or drags it.
                                 let mut enabled = track.devices[index].enabled;
@@ -890,19 +894,19 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     ui.ctx().set_cursor_icon(CursorIcon::Grab);
                                 }
                                 if arrow.clicked() || label.on_hover_text("Click to expand; drag to reorder").clicked() {
-                                    session.folded.devices.remove(&id);
+                                    track.devices[index].folded = false;
                                 }
                                 None
                             } else {
                                 let rect = if track.devices[index].modulators.is_empty() || folded {
                                     rect
-                                } else if session.folded.modulators.contains(&id) {
+                                } else if track.devices[index].modulators_folded {
                                     // Folded to a strip along the card's end, on the card's own lines.
                                     let column = Rect::from_min_max(pos2(rect.right() - widgets::FOLDED_W, rect.top()), rect.max);
                                     let count = track.devices[index].modulators.len();
                                     let (arrow, label) = widgets::folded_strip(ui, ("folded_modulators", id), column, &format!("Modulators · {count}"), false, |_| {});
                                     if arrow.clicked() || label.on_hover_text("Expand the modulators").clicked() {
-                                        session.folded.modulators.remove(&id);
+                                        track.devices[index].modulators_folded = false;
                                     }
                                     Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
                                 } else {
@@ -915,11 +919,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 let mut ui = inner(ui, rect, flow);
                                 widgets::table_row(&mut ui, |ui| {
                                     if widgets::fold_cell(ui, folded).clicked() {
-                                        if folded {
-                                            session.folded.devices.remove(&id);
-                                        } else {
-                                            session.folded.devices.insert(id);
-                                        }
+                                        track.devices[index].folded = !folded;
                                     }
                                     let mut enabled = track.devices[index].enabled;
                                     if widgets::segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
@@ -1082,11 +1082,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         // modulators' column when that is open.
                         let (mods, least) = match item {
                             Item::Device(i) => {
-                                let id = track.devices[i].id;
-                                match (session.folded.devices.contains(&id), session.folded.modulators.contains(&id)) {
+                                let device = &track.devices[i];
+                                match (device.folded, device.modulators_folded) {
                                     (true, _) => (0.0, theme::ROW_H),
                                     (false, true) => (0.0, theme::ROW_H * 2.0),
-                                    (false, false) => (super::modulators::natural_height(track.devices[i].modulators.len()), theme::ROW_H * 2.0),
+                                    (false, false) => (super::modulators::natural_height(device.modulators.len()), theme::ROW_H * 2.0),
                                 }
                             }
                             _ => (0.0, theme::ROW_H * 2.0),
@@ -1209,7 +1209,7 @@ mod tests {
     #[test]
     fn cards_follow_the_chain_each_chain_ending_in_its_plus() {
         let (track, open, branch) = kit();
-        let order: Vec<Item> = items(&track, &open, &Folded::default(), CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
+        let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
         // The Drum Machine with its outputs, the chain shown on one and where they are mixed, then on.
         assert_eq!(
             order,
@@ -1218,9 +1218,19 @@ mod tests {
     }
 
     #[test]
+    fn a_folded_device_takes_its_outputs_and_their_chains_with_it() {
+        let (mut track, open, _) = kit();
+        track.devices[1].folded = true;
+        let list = items(&track, &open, CARD_MIN_H, true);
+        let order: Vec<Item> = list.iter().map(|i| i.0).collect();
+        assert_eq!(order, vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(3), Item::Gap((None, 3))]);
+        assert_eq!(list[2].1, widgets::FOLDED_W, "only its strip is left");
+    }
+
+    #[test]
     fn across_cards_are_the_panels_height_down_its_width() {
         let (track, open, _) = kit();
-        let list = items(&track, &open, &Folded::default(), CARD_MIN_H, true);
+        let list = items(&track, &open, CARD_MIN_H, true);
         let size = vec2(900.0, 300.0);
         let across = place(&list, Flow::Across, pos2(0.0, 0.0), size, &|_| 0.0);
         assert!(across.iter().all(|c| c.1.height() == size.y), "every card the panel's height");
@@ -1237,15 +1247,14 @@ mod tests {
     #[test]
     fn a_folded_device_is_a_strip_and_folded_modulators_one_beside_it() {
         let mut device = Device::create("Reverb", Uid(1)).unwrap();
-        let mut folded = Folded::default();
-        let open = card_width(&device, &folded, CARD_MIN_H, true);
-        folded.devices.insert(device.id);
-        assert_eq!(card_width(&device, &folded, CARD_MIN_H, true), widgets::FOLDED_W, "folded, a strip");
-        folded.devices.clear();
+        let open = card_width(&device, CARD_MIN_H, true);
+        device.folded = true;
+        assert_eq!(card_width(&device, CARD_MIN_H, true), widgets::FOLDED_W, "folded, a strip");
+        device.folded = false;
         device.modulators.push(crate::model::Modulator::new(4.0));
-        assert_eq!(card_width(&device, &folded, CARD_MIN_H, true), open + super::super::modulators::COLUMN_W, "its modulators' column beside it");
-        folded.modulators.insert(device.id);
-        assert_eq!(card_width(&device, &folded, CARD_MIN_H, true), open + widgets::FOLDED_W, "folded, a strip beside it");
+        assert_eq!(card_width(&device, CARD_MIN_H, true), open + super::super::modulators::COLUMN_W, "its modulators' column beside it");
+        device.modulators_folded = true;
+        assert_eq!(card_width(&device, CARD_MIN_H, true), open + widgets::FOLDED_W, "folded, a strip beside it");
     }
 
     #[test]

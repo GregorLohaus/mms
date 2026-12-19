@@ -147,7 +147,7 @@ Sources: [handlers](src/app/commands.rs), [transport](src/session.rs).
 
 | Command | Behavior / payload |
 | --- | --- |
-| `new` | Replaces the document with a new project containing **two empty tracks**, `Track 1` and `Track 2`. Selects the first, resets the file path/history, pauses playback and seeks to zero. It does not create a zero-track project. |
+| `new` | Opens a tab after the one in front with a new project containing **two empty tracks**, `Track 1` and `Track 2`. Selects the first, resets the file path/history, pauses playback and seeks to zero. It does not create a zero-track project. |
 | `open <path>` | Loads an `.mmsp` archive, including available history/plugin state; replaces the project on success, pauses and seeks to zero. Reports load errors. |
 | `save [path]` | Saves the project, selection, history and available plugin state. Uses the existing path when omitted; errors if there is none. Replaces the supplied extension with `.mmsp` unless it is already exactly `mmsp`. Returns the resulting path. |
 | `undo` | Undoes one history entry if available and prunes invalid selections. At the beginning, succeeds without changing anything. |

@@ -202,7 +202,7 @@ impl App {
 
     /// Makes a new project in a tab of its own.
     fn new_tab(&mut self) {
-        match self.make_room() {
+        match self.add_tab() {
             Ok(()) => self.new_document(),
             Err(e) => self.file_error = Some(e),
         }

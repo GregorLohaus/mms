@@ -98,14 +98,19 @@ impl App {
         Ok(())
     }
 
-    /// Makes room for a project opened or made anew: a tab after the one in front, unless that
-    /// one is an untouched project with no file, which gives way to it. The caller fills it.
+    /// Makes room for a project opened from a file: a tab of its own, unless the one in front is
+    /// an untouched project with no file, which gives way to it. The caller fills it.
     pub(super) fn make_room(&mut self) -> Result<(), String> {
         if self.path.is_none() && !self.dirty() && self.history.entries().len() <= 1 {
             self.audio.swap_project(HashMap::new());
             self.video.ofx.unload_all();
             return Ok(());
         }
+        self.add_tab()
+    }
+
+    /// Adds a tab after the one in front and brings it forward. The caller fills it.
+    pub(super) fn add_tab(&mut self) -> Result<(), String> {
         if let Some(why) = self.busy() {
             return Err(why.into());
         }

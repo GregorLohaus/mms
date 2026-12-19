@@ -771,11 +771,12 @@ impl App {
     }
 
     /// Plays the pattern Play is on in a drum machine's editor as a key held down plays it: a live
-    /// note on its track, through the track's devices. It stops when the editor closes or live
-    /// notes go to another track, and starts again from its first step when the song starts or
-    /// stops, as the machine does.
+    /// note on its track, through the track's devices. It stops with the song, when the editor
+    /// closes or when live notes go to another track, and starts again from its first step when
+    /// the song starts, as the machine does.
     fn sync_pattern_play(&mut self, target: Option<crate::model::Uid>) {
-        let wanted = self.session.pattern_play.and_then(|(device, pattern)| {
+        let song_stopped = self.pattern_note.is_some_and(|(_, _, playing)| playing) && !self.session.transport.playing;
+        let wanted = self.session.pattern_play.filter(|_| !song_stopped).and_then(|(device, pattern)| {
             if !self.session.synth_editors.contains(&device) {
                 return None;
             }
@@ -791,7 +792,7 @@ impl App {
         }
         let live = self.audio.live_sender();
         match (self.pattern_note, wanted) {
-            // The same note, the song started or stopped: the machine starts the pattern again itself.
+            // The same note, the song started: the machine starts the pattern again itself.
             (Some((t, a, _)), Some((u, b, _))) if t == u && a == b => {}
             (sent, _) => {
                 if let Some((_, pitch, _)) = sent {
@@ -806,15 +807,29 @@ impl App {
         self.pattern_note = wanted;
     }
 
+    /// The pattern that plays along when the song starts: the one shown in the editor of the drum
+    /// machine live MIDI plays, if it is one.
+    fn pattern_in_focus(&self, ctx: &egui::Context) -> Option<(crate::model::Uid, usize)> {
+        let device = self.session.midi_device?;
+        let kit = self.project.tracks.iter().flat_map(|t| &t.devices).find(|d| d.id == device)?.kit.as_ref()?;
+        let last = kit.patterns.len().checked_sub(1)?;
+        Some((device, crate::ui::drum_machine_editor::chosen_pattern(ctx, device).min(last)))
+    }
+
+    /// Sends live notes where they go now, and the pattern played from its editor with them.
+    fn sync_live(&mut self) {
+        let target = self.midi_target();
+        self.audio.set_live_target(target);
+        self.sync_pattern_play(target);
+    }
+
     fn sync_recording(&mut self) {
         self.midi.poll();
         let activity = self.midi.activity();
         if activity != self.session.midi_activity.0 {
             self.session.midi_activity = (activity, Some(std::time::Instant::now()));
         }
-        let target = self.midi_target();
-        self.audio.set_live_target(target);
-        self.sync_pattern_play(target);
+        self.sync_live();
         let played = self.audio.take_played();
         let transport = &mut self.session.transport;
         transport.counting = self.audio.counting_in();
@@ -872,14 +887,31 @@ impl App {
     }
 
     fn sync_audio(&mut self, ctx: &egui::Context) {
-        let transport = &mut self.session.transport;
-        for command in transport.commands.drain(..) {
+        let commands = std::mem::take(&mut self.session.transport.commands);
+        if commands.contains(&TransportCommand::Pause) {
+            // Before the song stops, or the pattern's first step would sound once more.
+            self.sync_live();
+        }
+        let mut started = false;
+        for command in commands {
             match command {
-                TransportCommand::Play(count_in) => self.audio.play(count_in),
-                TransportCommand::Pause => self.audio.pause(),
+                TransportCommand::Play(count_in) => {
+                    self.audio.play(count_in);
+                    started = true;
+                }
+                TransportCommand::Pause => {
+                    self.audio.pause();
+                    started = false;
+                }
                 TransportCommand::Seek(beat) => self.audio.seek(beat),
             }
         }
+        // Right after the song starts, so both start on the same sample. Not into a recording.
+        if started && !self.session.transport.recording {
+            self.session.pattern_play = self.session.pattern_play.or_else(|| self.pattern_in_focus(ctx));
+            self.sync_live();
+        }
+        let transport = &mut self.session.transport;
         self.video.poll_audio();
         self.audio.sync(&self.project, transport.looping, &mut self.video);
         self.video.ofx.retain(&self.project);

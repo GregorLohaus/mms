@@ -404,16 +404,24 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
         let next = [2, 0, 3, 1];
         p.steps[pad][step] = next[p.steps[pad][step] as usize % 4];
     }
-    widgets::note_row(ui, "Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play does.");
+    widgets::note_row(ui, "Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play and starting the song do.");
+}
+
+fn pattern_key(device: Uid) -> egui::Id {
+    egui::Id::new(("drum_machine_pattern", device))
+}
+
+/// The pattern shown in the machine's editor, as last picked there: the kit may have fewer by now.
+pub fn chosen_pattern(ctx: &egui::Context, device: Uid) -> usize {
+    ctx.data(|d| d.get_temp(pattern_key(device))).unwrap_or(0)
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache, time: &SongTime, tempo: f64) {
     let Some(mut kit) = kit(track, device) else { return };
     let before = kit.clone();
     let pad_key = egui::Id::new(("drum_machine_pad", device));
-    let pattern_key = egui::Id::new(("drum_machine_pattern", device));
     let mut pad = ui.data(|d| d.get_temp::<usize>(pad_key)).unwrap_or(0).min(dm::PADS - 1);
-    let mut pattern = ui.data(|d| d.get_temp::<usize>(pattern_key)).unwrap_or(0);
+    let mut pattern = chosen_pattern(ui.ctx(), device);
     ui.horizontal_top(|ui| {
         let pads_block = block(ui, PADS_W, |form| {
             form.heading("Pads");
@@ -436,7 +444,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
     block(ui, PADS_W + PAD_PANEL_W - 1.0, |form| patterns(form.ui(), track, device, &mut kit, &mut pattern, session, time, tempo));
     ui.data_mut(|d| {
         d.insert_temp(pad_key, pad);
-        d.insert_temp(pattern_key, pattern);
+        d.insert_temp(pattern_key(device), pattern);
     });
     if kit != before {
         let label = session.action_label.clone().unwrap_or_else(|| "Edit Kit".into());

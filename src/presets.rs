@@ -799,6 +799,20 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_sounds_at_the_key_played_or_whole_octaves_from_it() {
+        // Nine were tuned a fourth or a fifth off (a Viola at -7 st, a Solo Cello at -19), and out
+        // of key with everything else that played the same notes.
+        for device_name in ["String Synth", "Wind Synth", "Acid Synth"] {
+            for preset in built_in(device_name) {
+                let mut d = device(device_name);
+                preset.apply(&mut d);
+                let tune = d.params.iter().find(|p| p.name == "Tune").map(|p| p.denormalize(p.value)).unwrap();
+                assert!((tune / 12.0 - (tune / 12.0).round()).abs() < 1e-4, "{} ({device_name}) is {tune} st off the key", preset.name);
+            }
+        }
+    }
+
+    #[test]
     fn every_built_in_instrument_preset_sounds_without_clipping() {
         use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
         let rate = 48000.0;

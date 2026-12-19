@@ -19,7 +19,7 @@ use crate::model::{Cycle, ParamScale};
 const SIZE: usize = 2048;
 const FRAMES: usize = 16;
 const MIPS: usize = 10;
-const UNISON: usize = 8;
+const UNISON: usize = poly::MOST_UNISON;
 const VOICES: usize = 16;
 /// Voices taken for new notes fade out in slots of their own.
 const SPARE: usize = 4;
@@ -1686,9 +1686,9 @@ impl Polysynth {
                     centers[o] = midi_hz(note);
                     // Sync raises the synced oscillator's own pitch: the classic sweep.
                     let raise = if osc.warp == 2 { 1.0 + osc.warp_amount.clamp(0.0, 1.0) * 7.0 } else { 1.0 };
-                    // The unison voices: spread by the width, the middle one against the rest by
-                    // the blend, as loud together as one.
-                    let weights: Vec<f64> = (0..osc.unison).map(|u| if osc.unison == 1 || (osc.unison % 2 == 1 && u == osc.unison / 2) { 1.0 } else { osc.blend }).collect();
+                    // The unison voices: spread by the width, the middle one (two of an even number)
+                    // against the rest by the blend, as loud together as one.
+                    let weights: Vec<f64> = (0..osc.unison).map(|u| if (2 * u).abs_diff(osc.unison - 1) <= 1 { 1.0 } else { osc.blend }).collect();
                     let norm = 1.0 / weights.iter().map(|w| w * w).sum::<f64>().sqrt().max(1e-6);
                     for u in 0..osc.unison {
                         let spread = if osc.unison > 1 { u as f64 / (osc.unison - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
@@ -2283,6 +2283,34 @@ mod tests {
         let ratio = rms(&wide.0) / single;
         assert!(ratio > 0.5 && ratio < 2.0, "{ratio}");
         assert!(wide.0.iter().zip(&wide.1).any(|(a, b)| (a - b).abs() > 1e-3), "unison should spread in stereo");
+    }
+
+    #[test]
+    fn unison_reaches_every_voice_and_blend_sets_the_middle_ones_against_the_rest() {
+        // How loud each of `count` voices is against the loudest: sines from a semitone under the
+        // note to one over it, 15 Hz or more apart.
+        let voices = |count: usize, blend: f32| -> Vec<f32> {
+            let osc = |field: usize, v: f32| (poly::osc(0, field), v);
+            let params = values(&[osc(poly::WAVE, 0.0), osc(poly::UNISON, count as f32), osc(poly::DETUNE, 100.0), osc(poly::WIDTH, 0.0), osc(poly::BLEND, blend), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
+            let (l, _) = play(&params, &[], 81, 1.5);
+            let levels: Vec<f32> = (0..count).map(|u| level_at(&l[24000..], midi_hz(80.0 + 2.0 * u as f64 / (count - 1) as f64) as f32)).collect();
+            let loudest = levels.iter().cloned().fold(1e-9, f32::max);
+            levels.iter().map(|v| v / loudest).collect()
+        };
+        // The knob stopped at five of the eight there are.
+        let all = voices(poly::MOST_UNISON, 100.0);
+        assert!(all.iter().all(|v| *v > 0.85), "as loud as each other: {all:?}");
+        // An even number has two in the middle; it had none, and Blend did nothing until it
+        // silenced them all at 0.
+        for (count, middle) in [(8, 3..=4), (7, 3..=3), (4, 1..=2)] {
+            for blend in [50.0, 0.0] {
+                let levels = voices(count, blend);
+                for (u, v) in levels.iter().enumerate() {
+                    let want = if middle.contains(&u) { 1.0 } else { blend / 100.0 };
+                    assert!((v - want).abs() < 0.12, "voice {u} of {count} at Blend {blend}: {levels:?}");
+                }
+            }
+        }
     }
 
     #[test]

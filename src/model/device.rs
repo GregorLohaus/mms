@@ -1239,7 +1239,8 @@ pub mod poly {
     pub const GRAIN_SCAN: usize = 20;
     pub const GRAIN_JITTER: usize = 21;
     /// Its unison voices' spread across the sides, how loud the detuned ones are against the one
-    /// in the middle, and whether every voice starts its cycle at the same place (`PHASES`).
+    /// in the middle (two of an even number), and whether every voice starts its cycle at the same
+    /// place (`PHASES`).
     pub const WIDTH: usize = 22;
     pub const BLEND: usize = 23;
     pub const PHASE: usize = 24;
@@ -1305,6 +1306,8 @@ pub mod poly {
     pub const MOD_OSC_TARGETS: [(&str, usize); 9] = [("Pitch", usize::MAX), ("Level", LEVEL), ("Pan", PAN), ("Position", POSITION), ("Warp Amount", WARP_AMOUNT), ("Morph", MORPH), ("Formant", FORMANT), ("Detune", DETUNE), ("Tilt", TILT)];
     /// How many partials an Additive oscillator's drawn table has.
     pub const PARTIALS: usize = 32;
+    /// The most unison voices an oscillator has.
+    pub const MOST_UNISON: usize = 8;
 
     pub fn osc(index: usize, field: usize) -> usize {
         OSC_BASE + index * OSC_PARAMS + field
@@ -2186,7 +2189,7 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::new(&n("Fine"), -100.0, 100.0, 0.0, "ct"));
         params.push(Param::new(&n("Level"), 0.0, 100.0, level, "%"));
         params.push(Param::new(&n("Pan"), -100.0, 100.0, 0.0, "%"));
-        params.push(Param::with_curve(&n("Unison"), 1.0, 5.0, 1.0, "", Curve::Steps));
+        params.push(Param::with_curve(&n("Unison"), 1.0, poly::MOST_UNISON as f32, 1.0, "", Curve::Steps));
         params.push(Param::new(&n("Detune"), 0.0, 100.0, 15.0, "ct"));
         params.push(Param::with_curve(&n("Root"), 24.0, 96.0, 60.0, "", Curve::Steps));
         params.push(Param::choice(&n("Loop"), &["Off", "On"], 0));

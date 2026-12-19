@@ -201,10 +201,11 @@ fn prompt(message: &str, dir: &Path) -> String {
          The box only sends. I don't see what you write unless I open this session later, and nobody answers you here: \
          don't ask me anything or wait for a reply. Where something is unclear take the likeliest reading and say which you took; \
          leave undone what needs my go-ahead, and say so at the end. mms tells me when you finish.\n\n\
-         If you change code, a worktree is fine, but the work is only finished once it is committed, tested and merged into the local main. That merge has my go-ahead: do it yourself. \
+         If you change code, a worktree is fine, but the work is only finished once it is committed, tested and merged into the local main, and your worktree is deleted. Both have my go-ahead: do them yourself. \
          A new worktree may start from origin/main, far behind: run `git merge --ff-only main` in it before you change anything. \
          When done, leave it with ExitWorktree, keeping it (inside it, git commands on the main checkout are refused), and run `git merge <your branch>` in the main checkout, the first in `git worktree list`. \
-         If uncommitted changes there are in the merge's way, leave them as they are (no stash, reset or checkout over them) and say at the end that the merge is still to do. \
+         Once it is merged, stop what you still run from the worktree and delete it and its branch: `git worktree remove <its path>`, then `git branch -d <your branch>`. Never force either, and only delete your own. \
+         If uncommitted changes there are in the merge's way, leave them as they are (no stash, reset or checkout over them) and say at the end that the merge is still to do; keep the worktree then. \
          Keep it all local: no push, no pull request, nothing on GitHub.",
         dir = dir.display(),
         ext = crate::file::EXTENSION,
@@ -400,6 +401,6 @@ mod tests {
     fn the_session_is_told_that_nobody_answers_and_to_merge_locally() {
         let prompt = prompt("The knob jumps", Path::new("/r/1"));
         assert!(prompt.starts_with("The knob jumps\n") && prompt.contains("/r/1/report.md") && prompt.contains("nobody answers you here"), "{prompt}");
-        assert!(prompt.contains("merged into the local main") && prompt.contains("no push"), "{prompt}");
+        assert!(prompt.contains("merged into the local main") && prompt.contains("git worktree remove") && prompt.contains("no push"), "{prompt}");
     }
 }

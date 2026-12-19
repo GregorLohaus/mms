@@ -187,7 +187,9 @@ impl Project {
     /// Joins, on each of `tracks`, the clips heard from `start` to `end` into one clip of exactly
     /// that range; parts of clips outside it stay as they are, and muted clips are left alone.
     /// The clips on a track must be of one kind, and audio or video ones play one file the same
-    /// way. Returns the new clips, or why a track's clips can't be joined, changing nothing then.
+    /// way. Where none of the tracks has a clip in the range, each gets an empty MIDI clip of it,
+    /// as drawing one there makes. Returns the new clips, or why a track's clips can't be joined,
+    /// changing nothing then.
     pub fn join_range(&mut self, start: f64, end: f64, tracks: &[Uid]) -> Result<Vec<Uid>, String> {
         if end - start <= 1e-9 {
             return Err("select a time range to join".into());
@@ -211,7 +213,7 @@ impl Project {
             joined.push((t.id, clips.iter().map(|c| c.id).collect::<Vec<_>>()));
         }
         if joined.is_empty() {
-            return Err("no clips in the selected range".into());
+            return self.fill_range(start, end, tracks);
         }
         let mut made = Vec::new();
         for (track, ids) in joined {
@@ -257,6 +259,24 @@ impl Project {
             made.push(id);
         }
         Ok(made)
+    }
+
+    /// Puts an empty MIDI clip from `start` to `end` on each of `tracks` that can hold clips, none
+    /// of which may have one there (a muted one isn't covered up).
+    fn fill_range(&mut self, start: f64, end: f64, tracks: &[Uid]) -> Result<Vec<Uid>, String> {
+        if !self.clips_in_range(start + 1e-9, end - 1e-9, tracks).is_empty() {
+            return Err("only muted clips in the selected range".into());
+        }
+        let free: Vec<Uid> = self.tracks.iter().filter(|t| !t.group && tracks.contains(&t.id)).map(|t| t.id).collect();
+        let mut made = Vec::new();
+        for id in free {
+            let clip = self.new_clip(super::ClipKind::Midi, start, end - start);
+            let Some(track) = self.track_mut(id) else { continue };
+            made.push(clip.id);
+            track.clips.push(clip);
+            track.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        if made.is_empty() { Err("no track in the selected range holds clips".into()) } else { Ok(made) }
     }
 }
 
@@ -324,6 +344,35 @@ mod tests {
         let clip = project.new_clip(ClipKind::Midi, 8.0, 4.0);
         project.track_mut(track).unwrap().clips.push(clip);
         assert!(project.join_range(6.0, 10.0, &[track]).unwrap_err().contains("different kinds"));
+    }
+
+    #[test]
+    fn joining_where_no_clip_is_makes_an_empty_one_of_the_range() {
+        let mut project = Project::empty();
+        let a = project.add_track("A");
+        let b = project.add_track("B");
+        let group = project.add_track("Group");
+        project.track_mut(group).unwrap().group = true;
+        let mut after = project.new_clip(ClipKind::Midi, 12.0, 4.0);
+        after.muted = true;
+        project.track_mut(a).unwrap().clips.push(after);
+        let made = project.join_range(1.0, 12.0, &[a, b, group]).unwrap();
+        assert_eq!(made.len(), 2, "one on each track, none on the group");
+        for id in &made {
+            let clip = project.clip(*id).unwrap();
+            assert_eq!((clip.kind(), clip.start, clip.length), (ClipKind::Midi, 1.0, 11.0));
+        }
+        let starts: Vec<f64> = project.track(a).unwrap().clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, vec![1.0, 12.0], "the clip it ends at stays");
+
+        let before = project.clone();
+        assert!(project.join_range(13.0, 14.0, &[a]).unwrap_err().contains("muted"));
+        assert!(project.join_range(1.0, 12.0, &[group]).is_err());
+        assert_eq!(project, before, "nothing changes");
+        project.join_range(0.0, 14.0, &[b, group]).unwrap();
+        assert_eq!(project.track(b).unwrap().clips.len(), 1);
+        project.join_range(0.0, 16.0, &[a, b]).unwrap();
+        assert_eq!(project.track(b).unwrap().clips.len(), 1, "with clips there, they are joined as before");
     }
 
     #[test]

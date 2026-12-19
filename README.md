@@ -176,6 +176,7 @@ Sources: [document lifecycle](src/app.rs), [archive format and saving](src/file/
 | `select-time <start> <end> [track ...]` | Stores an arrangement time selection, ordering the bounds from smaller to larger, and replaces the time-selection track set with the supplied track indexes. With no tracks the set is empty, **not all tracks**. |
 | `delete-time` | Removes clip material within the current time selection on its selected tracks, splitting boundary-crossing clips as needed. Leaves a gap; does not ripple later clips left. |
 | `duplicate-time` | Copies the portions of clips inside the time selection onto the same tracks, shifted by the selection's length. Does not push existing material aside. Selects the copies and advances the time selection to the following interval. |
+| `join` | Joins the clips in the time selection into one clip of exactly that range on each of its tracks, and selects them (Cmd+J in the arranger). Where none of the tracks has a clip in the range, each gets an empty MIDI clip of it; groups hold none, and a muted clip there is not covered up. Returns the new clips' IDs. |
 | `split` | With a time selection: splits at both selection boundaries on the time-selection tracks and selects clips inside. Otherwise splits selected clips at the playhead; if no clips are selected, uses clips crossing the playhead on the selected track. |
 | `slice <clip> <beat>` | Splits the specified clip at an absolute arrangement beat and selects the new right-hand clip. |
 

@@ -144,7 +144,7 @@ tool pointer|time|pen|erase|slice
 select-time <start> <end> <track>... | select-lane-time <start> <end> <track> <lane> [<track> <lane>...]
 copy | cut | paste [beat]   (a time selection on lanes copies automation; delete-time and duplicate-time work on it too)
 delete-time | duplicate-time
-join   (the clips in the time selection, on each of its tracks, into one clip of exactly that range; audio and video get a slice where each clip sat)
+join   (the clips in the time selection, on each of its tracks, into one clip of exactly that range; audio and video get a slice where each clip sat; where none of the tracks has a clip there, an empty MIDI clip of the range on each)
 split
 slice <clip> <beat>
 history-verify

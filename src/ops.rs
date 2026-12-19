@@ -71,13 +71,20 @@ pub fn split_time(project: &mut Project, selection: &mut Selection) -> Option<&'
 }
 
 /// Joins the clips in the selected time range, on each track it covers, into one clip of exactly
-/// the range, and selects them; the error says why a track's clips can't be.
+/// the range, and selects them; the error says why a track's clips can't be. An empty range gets
+/// an empty clip of its length on each track.
 pub fn join_time(project: &mut Project, selection: &mut Selection) -> Result<&'static str, String> {
     let (time, tracks) = time_tracks(selection).ok_or("select a time range with the Time tool to join the clips in it")?;
+    let empty = project.clips_in_range(time.start + 1e-9, time.end - 1e-9, &tracks).is_empty();
     let made = project.join_range(time.start, time.end, &tracks)?;
+    let label = match made.len() {
+        _ if !empty => "Join Clips",
+        1 => "Add Clip",
+        _ => "Add Clips",
+    };
     selection.clips = made.into_iter().collect();
     selection.prune(project);
-    Ok("Join Clips")
+    Ok(label)
 }
 
 pub fn reverse(project: &mut Project, selection: &Selection, clips: &[Uid]) -> Option<&'static str> {

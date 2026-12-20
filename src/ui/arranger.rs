@@ -620,7 +620,7 @@ impl Arranger {
             }
             ui.painter().vline(lanes.rect.left() + 0.5, lanes.rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                widgets::note_cell(ui, format!("{} tracks", project.tracks.len()), 0.0);
+                widgets::note_cell(ui, format!("{} tracks", project.tracks.len()));
             });
         });
 
@@ -1406,7 +1406,7 @@ impl Arranger {
                     for kind in [ClipKind::Video, ClipKind::Audio] {
                         if crate::ui::widgets::menu_item(ui, format!("Import {}…", kind.label())).clicked() {
                             ui.close();
-                            if let Some(path) = super::media::pick(kind)
+                            if let Some(path) = super::media::pick(kind, &format!("Choose {} file", kind.label().to_lowercase()))
                                 && let Some(clip) = project.media_clip(&path, beat, project.beats_per_bar as f64 * 4.0)
                             {
                                 let id = clip.id;

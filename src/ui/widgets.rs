@@ -8,6 +8,7 @@ use eframe::egui::{
 use super::theme;
 use crate::model::Param;
 use crate::model::division::{self, Feel, Value};
+use crate::session::FileDrag;
 
 /// Names what `ui` holds (a panel, a device's card, a group of controls), which shows in `rect`, or
 /// where `ui` is. Like the names the widgets below give themselves, it isn't drawn: it is in egui's
@@ -86,21 +87,22 @@ pub fn readout_in(ui: &mut Ui, text: impl Into<String>, color: Color32) -> Respo
 }
 
 /// What an empty area (a drop zone, a graph with nothing in it) says to do to fill it, in the
-/// middle of `rect`.
+/// middle of `rect`, on as many lines as it needs: in a note's type where those would fill it.
 pub fn placeholder(painter: &egui::Painter, rect: Rect, text: &str) {
-    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(PLACEHOLDER_TEXT), theme::text_dim());
+    let room = rect.shrink(INDENT);
+    let laid_out = |size| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), theme::text_dim(), room.width());
+        job.halign = egui::Align::Center;
+        painter.layout_job(job)
+    };
+    let galley = Some(laid_out(PLACEHOLDER_TEXT)).filter(|g| g.size().y <= room.height()).unwrap_or_else(|| laid_out(NOTE_TEXT));
+    painter.galley(rect.center() - vec2(0.0, galley.size().y / 2.0), galley, theme::text_dim());
 }
 
 /// A table's line round `rect`: one point, inside it, so that cells laid a point over one another
 /// share their lines.
 pub fn outline(painter: &egui::Painter, rect: Rect) {
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-}
-
-/// Moves what comes next in `ui` up to share the line under what is above it (a table, a canvas),
-/// whatever space `ui` leaves between its items.
-pub fn join_above(ui: &mut Ui) {
-    ui.add_space(-ui.spacing().item_spacing.y - 1.0);
 }
 
 /// How a row (a menu's, a list's) shows it is the one chosen, with a bar of `accent` at its start,
@@ -244,10 +246,11 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     response.on_hover_text(param.format(shown))
 }
 
-/// A row for `param` across `ui`, its name at the start and its value at the end: a switch or a
+/// A row of `table` for `param`, its name at the start and its value at the end: a switch or a
 /// choice to click where it has names for its values, else a bar to drag. `automated`, `mods` and
 /// `editable` are as for `knob_labeled`, each modulator's reach a line along the row's foot.
-pub fn param_row(ui: &mut Ui, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
+pub fn param_row(table: &mut Table<'_>, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
+    let ui = table.ui();
     let choices = param.labels.len();
     let sense = if choices >= 2 && editable { Sense::click() } else { Sense::click_and_drag() };
     let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), sense);
@@ -366,27 +369,43 @@ impl<K: Copy> Held<'_, K> {
     }
 }
 
+/// What is dropped on `area`, if a `T` (a clip, a file) was. While one is held over it, a line in
+/// `color` round it says it would be taken.
+pub fn dropped<T: std::any::Any + Send + Sync>(area: &Response, color: Color32) -> Option<std::sync::Arc<T>> {
+    if area.dnd_hover_payload::<T>().is_some() {
+        let painter = area.ctx.layer_painter(area.layer_id).with_clip_rect(area.interact_rect);
+        painter.rect_stroke(area.rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
+    }
+    area.dnd_release_payload::<T>()
+}
+
+/// The path of the file `dropped` on `area` from the browser, if one was.
+pub fn file_drop(area: &Response, color: Color32) -> Option<std::path::PathBuf> {
+    dropped::<FileDrag>(area, color).map(|file| file.0.clone())
+}
+
 /// The handles of a graph, dragged by the pointer `graph` takes, which takes hold of the nearest in
-/// reach; of two in the same place, the first. The graph is named by the one the pointer is on.
-pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(ui: &Ui, painter: &egui::Painter, graph: &Response, handles: &[Handle<'a, K>]) -> Held<'a, K> {
+/// reach; of two in the same place, the first. While the pointer is on one, the graph is called by it.
+pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(painter: &egui::Painter, graph: &Response, handles: &[Handle<'a, K>]) -> Held<'a, K> {
     const BUTTON: egui::PointerButton = egui::PointerButton::Primary;
+    let ctx = &graph.ctx;
     let nearest = |p: Pos2| {
         let near = handles.iter().map(|h| (h, h.at.distance(p))).filter(|(h, d)| *d <= h.reach);
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| h.sets)
     };
     let key = graph.id.with("held");
     if graph.drag_started_by(BUTTON) {
-        let taken = ui.input(|i| i.pointer.press_origin()).and_then(nearest);
-        ui.data_mut(|d| d.insert_temp(key, taken));
+        let taken = ctx.input(|i| i.pointer.press_origin()).and_then(nearest);
+        ctx.data_mut(|d| d.insert_temp(key, taken));
     }
     let dragging = graph.dragged_by(BUTTON);
     let on = match dragging || graph.drag_stopped_by(BUTTON) {
-        true => ui.data(|d| d.get_temp::<Option<K>>(key)).flatten(),
+        true => ctx.data(|d| d.get_temp::<Option<K>>(key)).flatten(),
         false => graph.hover_pos().and_then(nearest),
     };
     let on = on.and_then(|on| handles.iter().find(|h| h.sets == on)).copied();
     if on.is_some() {
-        ui.ctx().set_cursor_icon(if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        ctx.set_cursor_icon(if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab });
     }
     for h in handles.iter().rev() {
         let lit = on.is_some_and(|on| on.sets == h.sets);
@@ -400,7 +419,9 @@ pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(ui: &Ui, painter
             painter.circle_stroke(h.at, radius + 3.0, Stroke::new(1.0_f32, h.color.gamma_multiply(0.5)));
         }
     }
-    name_area(graph, &on.map_or("Graph".into(), |h| format!("Handle of {}", h.name)));
+    if let Some(on) = on {
+        name_area(graph, &format!("Handle of {}", on.name));
+    }
     Held { on, to: graph.interact_pointer_pos().filter(|_| dragging) }
 }
 
@@ -466,11 +487,26 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
     response
 }
 
+/// How wide a `flat_button` is.
+enum Wide {
+    /// As its text, with room round it, and this at least.
+    Text(f32),
+    /// As the rest of its row.
+    Rest,
+}
+
 /// A flat button `height` tall: square, a thin line on its right dividing it from the next, tinted
 /// when hovered, and when selected tinted with a line of `accent` along its foot.
-fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, height: f32, accent: Color32) -> Response {
-    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
-    let size = vec2((galley.size().x + 20.0).max(width), height.max(galley.size().y + 4.0));
+fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, wide: Wide, height: f32, accent: Color32) -> Response {
+    // Where a popup is measured, what fills a row is as wide as its text, as the row is yet to be.
+    let room = matches!(wide, Wide::Rest).then(|| ui.available_width()).filter(|_| !ui.is_sizing_pass());
+    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), room.map_or(f32::INFINITY, |room| room - 4.0), egui::TextStyle::Button);
+    let own = galley.size().x + 20.0;
+    let width = match wide {
+        Wide::Text(least) => own.max(least),
+        Wide::Rest => room.unwrap_or(own),
+    };
+    let size = vec2(width, height.max(galley.size().y + 4.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, galley.text()));
     let painter = ui.painter();
@@ -486,25 +522,30 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, 
         (true, false) => theme::text_dim(),
     };
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-    // Its line is on the side facing the rest of its run: right-aligned buttons are closed off
-    // from the space before them, as left-aligned ones are from the space after.
-    let x = if ui.layout().main_dir() == egui::Direction::RightToLeft { rect.left() + 0.5 } else { rect.right() - 0.5 };
-    painter.vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+    divide(ui, rect);
     response
+}
+
+/// The line between `cell`, just added to `ui`'s run of them, and the next. It is on the side facing
+/// the rest of the run: cells from the right are closed off from the room before them, as those from
+/// the left are from the room after.
+fn divide(ui: &Ui, cell: Rect) {
+    let x = if ui.layout().main_dir() == egui::Direction::RightToLeft { cell.left() + 0.5 } else { cell.right() - 0.5 };
+    ui.painter().vline(x, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
 }
 
 /// A button in a bar (a tool, a transport control, a switch): the bar's full height. Runs of them go
 /// in `bar`. Its text may be coloured (a status), never sized.
 pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
     let height = ui.available_height();
-    flat_button(ui, selected, text.into().size(BAR_TEXT).into(), 0.0, height, theme::accent())
+    flat_button(ui, selected, text.into().size(BAR_TEXT).into(), Wide::Text(0.0), height, theme::accent())
 }
 
 /// A bar button filling `corner`, the cell where a panel's ruler and the gutter beside its lanes
 /// meet: a switch for what the ruler shows, marked in `accent` while it is `on`.
 pub fn corner_switch(ui: &mut Ui, corner: Rect, on: bool, text: &str, accent: Color32) -> Response {
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(corner).id_salt(text));
-    flat_button(&mut ui, on, egui::RichText::new(text).size(BAR_TEXT).into(), corner.width(), corner.height(), accent)
+    flat_button(&mut ui, on, egui::RichText::new(text).size(BAR_TEXT).into(), Wide::Text(corner.width()), corner.height(), accent)
 }
 
 /// How wide a `dot` is with the space after it.
@@ -520,16 +561,9 @@ pub fn bar_button_of(ui: &mut Ui, color: Color32, text: &str) -> Response {
     let height = ui.available_height();
     let mut job = egui::text::LayoutJob::default();
     job.append(text, DOT_W, egui::TextFormat { font_id: FontId::proportional(BAR_TEXT), color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
-    let response = flat_button(ui, false, job.into(), 0.0, height, theme::accent());
+    let response = flat_button(ui, false, job.into(), Wide::Text(0.0), height, theme::accent());
     dot(ui.painter(), pos2(response.rect.left() + 10.0, response.rect.center().y), color);
     response
-}
-
-/// A `note_cell` for someone or something with a colour, which a dot before its text shows.
-pub fn note_cell_of(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Response {
-    let (cell, _) = ui.allocate_exact_size(vec2(DOT_W, theme::ROW_H), Sense::hover());
-    dot(ui.painter(), pos2(cell.left() + 9.0, cell.center().y), color);
-    note_cell(ui, text, 0.0)
 }
 
 /// Text in a bar saying what is shown under it (the track or the clip a panel edits), cut short
@@ -542,12 +576,7 @@ pub fn bar_label(ui: &mut Ui, text: impl Into<String>) -> Response {
 pub fn tab_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let height = ui.available_height();
     let text = egui::RichText::new(label.to_uppercase()).size(TAB_TEXT).strong();
-    flat_button(ui, selected, text.into(), 0.0, height, theme::accent())
-}
-
-/// A button on its own (Reload, Open Folder, Delete): a segment that is never marked.
-pub fn button(ui: &mut Ui, text: impl Into<String>) -> Response {
-    segment(ui, false, text)
+    flat_button(ui, selected, text.into(), Wide::Text(0.0), height, theme::accent())
 }
 
 /// Runs `add` with no space between its widgets, for a run of bar buttons, after a full-height line
@@ -580,47 +609,63 @@ pub fn bar_fields<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     })
 }
 
-/// A field in a bar drawn like a bar button: padded, tinted while hovered (behind the field), with
-/// a divider on its right.
+/// A field (the tempo, the grid) among the buttons of a bar, drawn as they are: padded, tinted while
+/// hovered (behind the field), with a divider after it.
 pub fn bar_cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let left = ui.cursor().left();
+    let start = ui.cursor().left();
     let background = ui.painter().add(Shape::Noop);
     ui.add_space(10.0);
     let inner = add(ui);
     ui.add_space(10.0);
-    let rect = Rect::from_x_y_ranges(left..=ui.cursor().left(), ui.max_rect().y_range());
+    let rect = Rect::from_x_y_ranges(start..=ui.cursor().left(), ui.max_rect().y_range());
     if ui.rect_contains_pointer(rect) {
         ui.painter().set(background, Shape::rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6)));
     }
-    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
+    divide(ui, rect);
     inner
+}
+
+/// A number to drag or type among the cells of a row, as wide as it is written (`fill` is for one
+/// that takes the rest of its row).
+pub fn number_cell(ui: &mut Ui, number: egui::DragValue<'_>) -> Response {
+    let cell = ui.add(number);
+    divide(ui, cell.rect);
+    cell
+}
+
+/// A colour to pick, filling a cell of a bar or a row: a click on it opens egui's picker.
+pub fn color_cell(ui: &mut Ui, color: &mut Color32, alpha: egui::color_picker::Alpha) -> Response {
+    let cell = egui::color_picker::color_edit_button_srgba(ui, color, alpha);
+    divide(ui, cell.rect);
+    cell
 }
 
 /// One of a row of choices, or a switch on its own: a bar button at a row's height.
 pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
-    flat_button(ui, selected, text.into().into(), 0.0, theme::ROW_H, theme::accent())
+    flat_button(ui, selected, text.into().into(), Wide::Text(0.0), theme::ROW_H, theme::accent())
 }
 
 /// A `segment` whose selection is marked in `accent`, for editors with colours of their own.
 pub fn segment_in(ui: &mut Ui, selected: bool, text: impl Into<String>, accent: Color32) -> Response {
-    flat_button(ui, selected, text.into().into(), 0.0, theme::ROW_H, accent)
+    flat_button(ui, selected, text.into().into(), Wide::Text(0.0), theme::ROW_H, accent)
 }
 
-/// A `segment` taking the rest of `ui`'s row: a cell of `columns`, or the last of a row's buttons.
+/// A `segment` taking the rest of `ui`'s row (a cell of `columns`, the last of a row's buttons), its
+/// text cut short with "…" where that is too narrow for it.
 pub fn fill_segment(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
-    flat_button(ui, selected, text.into().into(), ui.available_width(), theme::ROW_H, theme::accent())
+    flat_button(ui, selected, text.into().into(), Wide::Rest, theme::ROW_H, theme::accent())
 }
 
 /// A `fill_segment` whose selection is marked in `accent`.
 pub fn fill_segment_in(ui: &mut Ui, selected: bool, text: impl Into<String>, accent: Color32) -> Response {
-    flat_button(ui, selected, text.into().into(), ui.available_width(), theme::ROW_H, accent)
+    flat_button(ui, selected, text.into().into(), Wide::Rest, theme::ROW_H, accent)
 }
 
 /// A `segment` showing `on_text` while `on` (and marked) and `off_text` otherwise (a play button's
 /// ▶ and ⏸), as wide as the wider so that it keeps its place as it flips.
 pub fn toggle_segment(ui: &mut Ui, on: bool, on_text: &str, off_text: &str) -> Response {
     let width = text_width(ui, on_text).max(text_width(ui, off_text)) + 20.0;
-    flat_button(ui, on, (if on { on_text } else { off_text }).into(), width, theme::ROW_H, theme::accent())
+    flat_button(ui, on, (if on { on_text } else { off_text }).into(), Wide::Text(width), theme::ROW_H, theme::accent())
 }
 
 /// A column's heading: dim small text in the middle of the rest of `ui`'s row (a cell of
@@ -633,30 +678,23 @@ pub fn column_heading(ui: &mut Ui, text: &str) {
 }
 
 /// `n` cells of one width across the rest of `ui`'s row, a point over one another so that they
-/// share their lines: `add` fills cell `k` (with a `fill_segment`, a `column_heading`, a menu's
-/// choice). The last takes what rounding leaves.
+/// share their lines: `add` fills cell `k` as it would a row (with a `fill_segment`, a drop-down, a
+/// `column_heading`, a menu's choice). The last takes what rounding leaves.
 pub fn columns(ui: &mut Ui, n: usize, mut add: impl FnMut(&mut Ui, usize)) {
-    let width = ui.available_width();
+    let (width, row) = (ui.available_width(), egui::Layout::left_to_right(egui::Align::Center));
     let w = ((width + n as f32 - 1.0) / n as f32).floor();
-    ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), row, |ui| {
         ui.spacing_mut().item_spacing.x = -1.0;
+        mark_row(ui);
         for k in 0..n {
             let w = if k + 1 == n { ui.available_width() } else { w };
-            ui.allocate_ui_with_layout(vec2(w, theme::ROW_H), egui::Layout::top_down_justified(egui::Align::Center), |ui| {
-                ui.set_min_size(vec2(w, theme::ROW_H));
+            ui.allocate_ui_with_layout(vec2(w, theme::ROW_H), row, |ui| {
+                let cell = ui.max_rect();
                 add(ui, k);
+                ui.expand_to_include_rect(cell);
             });
         }
     });
-}
-
-/// A `readout` in a cell of a row, as wide as its text.
-pub fn readout_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.into(), FontId::monospace(NOTE_TEXT), theme::text_dim());
-    let (cell, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, theme::ROW_H), Sense::hover());
-    ui.painter().galley(cell.center() - galley.size() / 2.0, galley, theme::text_dim());
-    ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
-    response
 }
 
 /// Picks a length from `values` as a row of segments, then D and T to play it dotted or as a
@@ -718,9 +756,19 @@ pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     row.inner
 }
 
-/// A row of a menu, a dropdown's list or a popup: the menu's full width and one row high, with a
-/// thin line under it and a tint when hovered; when `selected`, tinted with an accent bar at its
-/// start. Rows sit with no space between, so this sets the menu's spacing so.
+/// `labels` to choose from as `segments`, `current` marked in `accent`. Says which other was clicked.
+pub fn choices(ui: &mut Ui, labels: &[&str], current: usize, accent: Color32) -> Option<usize> {
+    segments(ui, |ui| {
+        let mut picked = None;
+        for (i, label) in labels.iter().enumerate() {
+            if segment_in(ui, i == current, *label, accent).clicked() && i != current {
+                picked = Some(i);
+            }
+        }
+        picked
+    })
+}
+
 /// What a menu row shows at its end.
 enum MenuEnd<'a> {
     Nothing,
@@ -732,6 +780,9 @@ enum MenuEnd<'a> {
 /// The arrow at the end of a submenu's row.
 const SUBMENU_ARROW: f32 = 8.0;
 
+/// A row of a menu, a dropdown's list or a popup: the menu's full width and one row high, with a
+/// thin line under it and a tint when hovered; when `selected`, tinted with an accent bar at its
+/// start. Rows sit with no space between, so this sets the menu's spacing so.
 fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -> Response {
     ui.spacing_mut().item_spacing.y = 0.0;
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
@@ -744,7 +795,9 @@ fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -
         (MenuEnd::Submenu, _) => SUBMENU_ARROW + 24.0,
         _ => 0.0,
     };
-    let width = galley.size().x + 24.0 + trailing;
+    // In a cell it fills that, which is as wide as its text at least: a menu is measured by its rows.
+    let own = galley.size().x + 24.0 + trailing;
+    let width = if fills_row(ui) { ui.available_width().max(own) } else { own };
     let (rect, response) = ui.allocate_at_least(vec2(width, theme::ROW_H), Sense::click());
     let painter = ui.painter();
     let enabled = ui.is_enabled();
@@ -775,6 +828,19 @@ pub fn submenu<R>(ui: &mut Ui, text: impl Into<String>, content: impl FnOnce(&mu
 /// An action in a menu.
 pub fn menu_item(ui: &mut Ui, text: impl Into<String>) -> Response {
     menu_row(ui, text.into().into(), false, MenuEnd::Nothing)
+}
+
+/// A `menu_choice` with the buttons `end` adds `at_end` of its row (what deletes it).
+pub fn menu_choice_with(ui: &mut Ui, selected: bool, text: impl Into<String>, end: impl FnOnce(&mut Ui)) -> Response {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let row = vec2(ui.available_width(), theme::ROW_H);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = -1.0;
+        mark_row(ui);
+        at_end(ui, end);
+        menu_choice(ui, selected, text)
+    })
+    .inner
 }
 
 /// An action in a menu with its shortcut at the end of the row.
@@ -885,16 +951,15 @@ impl<'a> ListRow<'a> {
         Self { sense, ..self }
     }
 
-    pub fn show(self, ui: &mut Ui) -> Response {
-        // Rows share their lines.
-        ui.spacing_mut().item_spacing.y = -1.0;
+    pub fn show(self, table: &mut Table<'_>) -> Response {
+        let ui = table.ui();
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), self.sense);
         response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.selected, self.label));
         let painter = ui.painter_at(rect);
         let hovered = response.hovered();
         row_fill(&painter, rect, self.selected, hovered, self.accent);
         outline(&painter, rect);
-        let (x, y) = (rect.left() + 9.0 + self.indent, rect.center().y);
+        let (x, y) = (rect.left() + INDENT + self.indent, rect.center().y);
         let x = match self.lead {
             Lead::Nothing => x,
             Lead::Fold(open) => {
@@ -906,12 +971,12 @@ impl<'a> ListRow<'a> {
                 x + 30.0
             }
         };
-        let mut end = rect.right() - 8.0;
+        let mut end = rect.right() - INDENT;
         if !self.detail.is_empty() {
             let galley = painter.layout_no_wrap(self.detail, FontId::proportional(NOTE_TEXT), theme::text_dim());
             end -= galley.size().x;
             painter.galley(pos2(end, y - galley.size().y / 2.0), galley, theme::text_dim());
-            end -= 8.0;
+            end -= INDENT;
         }
         let color = if self.dim && !self.selected && !hovered { theme::text_dim() } else { theme::text() };
         let font = egui::TextStyle::Button.resolve(ui.style());
@@ -1026,16 +1091,16 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
 }
 
-/// Marks `ui` as a row of a table (a dialog's, a device card's), whose drop-downs and text fields
-/// take the rest of it. The mark is in the spacing `ui` hands down (egui's own combo width, which
+/// Marks `ui` as a row of a table, or a cell of its `columns`, whose drop-downs and text fields take
+/// the rest of it. The mark is in the spacing `ui` hands down (egui's own combo width, which
 /// `Dropdown` sets itself and otherwise leaves unused), so the row's nested layouts carry it too.
-pub fn mark_row(ui: &mut Ui) {
+fn mark_row(ui: &mut Ui) {
     ui.spacing_mut().combo_width = f32::INFINITY;
 }
 
-/// Whether a drop-down or text field in `ui` takes the rest of the row: in a row `mark_row`
-/// marked, laid out from its start. Among controls laid out from a row's end (the buttons after
-/// a title, a device's Presets and Editor), it takes only its own room.
+/// Whether a drop-down or text field in `ui` takes the rest of the row: in what `mark_row` marked,
+/// laid out from its start. Among controls laid out from a row's end (the buttons after a title, a
+/// device's Presets and Editor), it takes only its own room.
 fn fills_row(ui: &Ui) -> bool {
     ui.spacing().combo_width.is_infinite() && ui.layout().main_dir() == egui::Direction::LeftToRight
 }
@@ -1047,7 +1112,7 @@ const FIELD_W: f32 = 120.0;
 /// rest of the row, elsewhere (a bar, a menu) it is a name's width.
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
     let width = if fills_row(ui) { ui.available_width() } else { FIELD_W };
-    let edit = egui::TextEdit::singleline(text).hint_text(hint).vertical_align(egui::Align::Center).margin(vec2(8.0, 0.0));
+    let edit = egui::TextEdit::singleline(text).hint_text(hint).vertical_align(egui::Align::Center).margin(vec2(INDENT, 0.0));
     ui.add_sized(vec2(width, theme::ROW_H), edit)
 }
 
@@ -1091,7 +1156,7 @@ fn text_area_with(ui: &mut Ui, text: &mut String, pictures: &[Pictured]) -> Resp
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let width = ui.available_width();
-    ui.add_sized(vec2(width, 3.0 * theme::ROW_H), egui::TextEdit::multiline(text).id(id).margin(vec2(8.0, 4.0)).layouter(&mut layouter))
+    ui.add_sized(vec2(width, 3.0 * theme::ROW_H), egui::TextEdit::multiline(text).id(id).margin(vec2(INDENT, 4.0)).layouter(&mut layouter))
 }
 
 /// Where Backspace or Delete is about to take a letter off a mark in the field `id`, selects the
@@ -1236,91 +1301,469 @@ pub fn popup_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new().inner_margin(egui::Margin::same(8)).show(ui, add).inner
 }
 
-/// How wide the column of labels in a table is at most; in a narrow panel it is a share of the width.
-const LABEL_W: f32 = 140.0;
+/// How wide the column of labels in a table is at most; in a narrow one it is a share of the width.
+const LABEL_W: f32 = 150.0;
 
-/// A table, as in Settings or the Inspector: rows one `theme::ROW_H` high,
-/// each a label in a cell of its own and the controls in cells beside it, with a thin line between
-/// rows and between cells. Controls are outlined, so laying them one point over each other makes
-/// neighbouring outlines one shared line.
-pub fn table(ui: &mut Ui, add: impl FnOnce(&mut Table<'_>)) {
-    let label_w = (ui.available_width() * 0.42).clamp(64.0, LABEL_W);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = -1.0;
-        add(&mut Table { ui, label_w, headed: false });
-    });
-}
+/// How far the text in a cell of a table is from the cell's edge.
+const INDENT: f32 = 8.0;
+
+/// How wide an `arrow_cell` is.
+const ARROW_W: f32 = 20.0;
 
 /// The room a knob takes in a table: its dial and its name under it.
 pub const KNOB_CELL: egui::Vec2 = vec2(64.0, 72.0);
 
-/// A block of a table `width` wide, whose rows `add` puts one under another, with a line
-/// round it. Blocks side by side or above one another (with an item spacing of -1) share their
-/// lines, as a table's rows do.
-pub fn block(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Table<'_>)) -> Response {
-    block_at_least(ui, width, 0.0, add).0
+/// A table across `ui`, which is what everything in rows is (Settings, the Inspector, the lists in
+/// the panels, the devices and their editors): `add` adds its rows, one under another, each a point
+/// over the one before so that they share the line between them.
+pub fn table<R>(ui: &mut Ui, add: impl FnOnce(&mut Table<'_>) -> R) -> R {
+    ui.scope(|ui| add(&mut Table::new(ui))).inner
 }
 
-/// A `block` as tall as the tallest sharing its `row`, so a row of them lines up. egui lays out
-/// in one pass, so each records its own height and the row takes last pass's tallest.
-pub fn block_in_row(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce(&mut Table<'_>)) -> Response {
-    let pass = ui.ctx().cumulative_pass_nr();
-    let (mut seen, mut tallest, mut settled) = ui.data(|d| d.get_temp::<(u64, f32, f32)>(row)).unwrap_or((pass, 0.0, 0.0));
-    if seen != pass {
-        if (settled - tallest).abs() > 0.5 {
-            ui.ctx().request_repaint();
-        }
-        (seen, settled, tallest) = (pass, tallest, 0.0);
-    }
-    let (response, natural) = block_at_least(ui, width, settled, add);
-    tallest = tallest.max(natural);
-    ui.data_mut(|d| d.insert_temp(row, (seen, tallest, settled)));
-    response
-}
-
-/// A block at least `height` tall, and how tall its rows are.
-fn block_at_least(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Table<'_>)) -> (Response, f32) {
-    let label_w = (width * 0.42).clamp(64.0, LABEL_W);
-    let inner = ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_width(width);
-        // From the top: egui measures a minimum height from where the next widget would go.
-        ui.set_min_height(height);
-        ui.spacing_mut().item_spacing.y = -1.0;
-        ui.scope(|ui| add(&mut Table { ui, label_w, headed: false })).response.rect.height()
-    });
-    outline(ui.painter(), inner.response.rect);
-    (inner.response, inner.inner)
-}
-
-/// A table's heading row across `ui`: its title in small capitals, then whatever `add` puts after
-/// it (a choice's cells, a note), at the row's height.
-pub fn heading_row(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
-    table_row(ui, |ui| {
-        heading_cell(ui, text);
-        add(ui);
-    });
-}
-
-/// A `heading_row` that folds what is under it: a `fold_cell` at its start flips `folded`. Says
-/// whether it was flipped.
-pub fn fold_heading_row(ui: &mut Ui, text: &str, folded: &mut bool, add: impl FnOnce(&mut Ui)) -> bool {
-    table_row(ui, |ui| {
-        let flipped = fold_cell(ui, *folded).clicked();
-        if flipped {
-            *folded = !*folded;
-        }
-        heading_cell(ui, text);
-        add(ui);
-        flipped
+/// Tables one under another (a dialog's, the Inspector's), a gap between them.
+pub fn tables<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        add(ui)
     })
+    .inner
 }
 
-/// A heading's title in small capitals, in a cell as wide as it.
+/// A `table` filling `rect` (a list beside a panel's lanes, a device's card), cut off where it is
+/// larger, `id_salt` telling it from others in `ui`.
+pub fn table_in<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, add: impl FnOnce(&mut Table<'_>) -> R) -> R {
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(id_salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    let seen = rect.intersect(ui.clip_rect());
+    ui.set_clip_rect(seen);
+    add(&mut Table { fills: Some(seen), ..Table::new(&mut ui) })
+}
+
+/// What a table is called, by screen readers and in a report.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Called {
+    Nothing,
+    /// What its heading says, the only one so far.
+    ByHeading,
+    /// What its caller said; or nothing, as it has several headings.
+    Settled,
+}
+
+/// A `table`, which its rows are added to.
+pub struct Table<'a> {
+    ui: &'a mut Ui,
+    label_w: f32,
+    called: Called,
+    /// How many rows of blocks it has had, telling them apart.
+    block_rows: usize,
+    /// What it fills, its rows or not, when it was given that (`table_in`).
+    fills: Option<Rect>,
+}
+
+impl<'a> Table<'a> {
+    fn new(ui: &'a mut Ui) -> Self {
+        ui.spacing_mut().item_spacing.y = -1.0;
+        let label_w = label_width(ui.available_width());
+        Self { ui, label_w, called: Called::Nothing, block_rows: 0, fills: None }
+    }
+}
+
+impl Table<'_> {
+    /// Calls the table `text` whatever headings it has.
+    pub fn name(&mut self, text: &str) {
+        self.called = Called::Settled;
+        name(self.ui, self.fills, text);
+    }
+
+    /// Calls the table what its heading says, unless it has several.
+    fn name_by(&mut self, heading: &str) {
+        match self.called {
+            Called::Nothing => {
+                self.called = Called::ByHeading;
+                name(self.ui, self.fills, heading);
+            }
+            Called::ByHeading => self.name(""),
+            Called::Settled => {}
+        }
+    }
+
+    /// The table's own `Ui`, for what has no row of its own.
+    pub fn ui(&mut self) -> &mut Ui {
+        self.ui
+    }
+
+    /// How wide the table is.
+    pub fn width(&self) -> f32 {
+        self.ui.available_width()
+    }
+
+    /// Makes the table `width` wide, whatever room there is for it: an editor, which its window fits.
+    /// Comes before its rows.
+    pub fn set_width(&mut self, width: f32) {
+        self.ui.set_width(width);
+        self.label_w = label_width(width);
+    }
+
+    /// How tall the room under its rows is, where what it is in has an end (a panel's).
+    pub fn room(&self) -> f32 {
+        self.ui.available_height()
+    }
+
+    /// Rows that belong together under a heading of their own, which names them apart from the
+    /// table's others. The response covers them (for a file to be dropped on).
+    pub fn part<R>(&mut self, add: impl FnOnce(&mut Table<'_>) -> R) -> egui::InnerResponse<R> {
+        self.ui.scope(|ui| add(&mut Table::new(ui)))
+    }
+
+    /// A row of `count` blocks side by side, each a table of its own. They share the table's width
+    /// and the lines between them, and are all as tall as the tallest: egui lays out in one pass, so
+    /// as tall as that was in the last.
+    pub fn blocks<R>(&mut self, count: usize, add: impl FnOnce(&mut Blocks<'_>) -> R) -> R {
+        self.block_rows += 1;
+        let id = self.ui.unique_id().with(("blocks", self.block_rows));
+        let height = self.ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+        let (inner, tallest) = self
+            .ui
+            .horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = -1.0;
+                let mut blocks = Blocks { ui, left: count, height, tallest: 0.0 };
+                (add(&mut blocks), blocks.tallest)
+            })
+            .inner;
+        if (tallest - height).abs() > 0.5 {
+            self.ui.ctx().request_repaint();
+        }
+        self.ui.data_mut(|d| d.insert_temp(id, tallest));
+        inner
+    }
+
+    /// A row: `label`, then the cells `add` puts beside it, left to right. What fills the rest of a
+    /// row (a drop-down, a text field, `text_cell`, `fill`) comes last in it, after what `at_end`
+    /// puts at its end.
+    pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+        self.cells(Some(label), add)
+    }
+
+    /// A row without a label: cells across the whole table.
+    pub fn line<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
+        self.cells(None, add)
+    }
+
+    /// A row's cells are laid a point over one another too, sharing the lines between them, and it
+    /// is marked so that its drop-downs and text fields take the rest of it.
+    fn cells<R>(&mut self, label: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let label_w = self.label_w;
+        let size = vec2(self.ui.available_width(), theme::ROW_H);
+        let row = self.ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let whole = ui.max_rect();
+            ui.spacing_mut().item_spacing.x = -1.0;
+            mark_row(ui);
+            if let Some(label) = label {
+                label_cell(ui, label, label_w);
+            }
+            let inner = add(ui);
+            // The whole row, whatever of it its cells take; not before them, as a row that has had
+            // its room can't be narrowed, which `at_end` does.
+            ui.expand_to_include_rect(whole);
+            inner
+        });
+        outline(self.ui.painter(), row.response.rect);
+        row.inner
+    }
+
+    /// A heading over the rows that follow: a row of dim small capitals.
+    pub fn heading(&mut self, text: &str) {
+        self.heading_with(text, |_| {});
+    }
+
+    /// A heading with cells after it in the same row (a choice's, a caption): for buttons at the
+    /// row's end, which it makes room for, it is a `title_with`.
+    pub fn heading_with<R>(&mut self, text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+        self.name_by(text);
+        self.line(|ui| {
+            heading_cell(ui, text);
+            add(ui)
+        })
+    }
+
+    /// A heading saying more after a dot, as a panel's or a list's title does: what it shows, how
+    /// many there are, what a knob under it goes by.
+    pub fn title(&mut self, heading: &str, detail: &str) -> Response {
+        self.title_with(heading, detail, |_| {})
+    }
+
+    /// A `title` with the cells `end` adds `at_end` of its row.
+    pub fn title_with(&mut self, heading: &str, detail: &str, end: impl FnOnce(&mut Ui)) -> Response {
+        self.title_in(heading, detail, theme::text_dim(), end)
+    }
+
+    /// A `title_with` whose heading is in `accent`, for what has a colour of its own (a modulator).
+    pub fn title_in(&mut self, heading: &str, detail: &str, accent: Color32, end: impl FnOnce(&mut Ui)) -> Response {
+        self.name_by(heading);
+        self.line(|ui| heading_cells(ui, heading, detail, accent, end))
+    }
+
+    /// A `title_with` that folds what is under it: the arrow at its start flips `folded`.
+    pub fn fold_title(&mut self, heading: &str, detail: &str, folded: &mut bool, end: impl FnOnce(&mut Ui)) -> Response {
+        self.name_by(heading);
+        self.line(|ui| {
+            if fold_cell(ui, *folded).clicked() {
+                *folded = !*folded;
+            }
+            heading_cells(ui, heading, detail, theme::text_dim(), end)
+        })
+    }
+
+    /// Text across the table, as the body of a message (a question, what it is about), on as many
+    /// lines as it needs.
+    pub fn paragraph(&mut self, text: impl Into<String>) -> Response {
+        self.wrapped(egui::RichText::new(text).color(theme::text()))
+    }
+
+    /// A note across the table explaining the rows round it, on as many lines as it needs.
+    pub fn note(&mut self, text: impl Into<String>) -> Response {
+        self.wrapped(note_text(text))
+    }
+
+    /// A `note` saying something is wrong.
+    pub fn warning(&mut self, text: impl Into<String>) -> Response {
+        self.wrapped(warning_text(text))
+    }
+
+    fn wrapped(&mut self, text: egui::RichText) -> Response {
+        let width = self.width();
+        let cell = egui::Frame::new().inner_margin(egui::Margin::symmetric(INDENT as i8, 5)).show(self.ui, |ui| {
+            ui.set_width(width - 2.0 * INDENT);
+            ui.add(egui::Label::new(text).wrap())
+        });
+        outline(self.ui.painter(), cell.response.rect);
+        cell.inner
+    }
+
+    /// A row showing `value` as text.
+    pub fn text(&mut self, label: &str, value: impl Into<String>) -> Response {
+        self.row(label, |ui| text_cell(ui, value))
+    }
+
+    /// A row with a switch, On or Off: see `on_off`.
+    pub fn switch(&mut self, label: &str, on: &mut bool) -> Response {
+        self.row(label, |ui| on_off(ui, on))
+    }
+
+    /// A line of choices sharing its width equally, `current` marked. Says which was clicked.
+    pub fn choices(&mut self, labels: &[&str], current: Option<usize>) -> Option<usize> {
+        self.line(|ui| {
+            let mut clicked = None;
+            columns(ui, labels.len(), |ui, i| {
+                if fill_segment(ui, current == Some(i), labels[i]).clicked() {
+                    clicked = Some(i);
+                }
+            });
+            clicked
+        })
+    }
+
+    /// A line of buttons sharing its width equally, the first marked as the one Enter picks. Says
+    /// which was clicked.
+    pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
+        self.choices(labels, Some(0))
+    }
+
+    /// A line holding one button across it, greyed out unless `enabled`.
+    pub fn button(&mut self, label: &str, enabled: bool) -> Response {
+        self.line(|ui| ui.add_enabled_ui(enabled, |ui| fill_segment(ui, false, label)).inner)
+    }
+
+    /// `count` knobs (or other controls) in cells, as many to a row as `KNOB_CELL`s fit and
+    /// stretched to fill it, `add` putting each in the middle of its own.
+    pub fn grid(&mut self, count: usize, add: impl FnMut(&mut Ui, usize)) {
+        cells_across(self.ui, count, true, add);
+    }
+
+    /// A `grid` whose cells keep a `KNOB_CELL`'s width, the rest of their row left blank.
+    pub fn strip(&mut self, count: usize, add: impl FnMut(&mut Ui, usize)) {
+        cells_across(self.ui, count, false, add);
+    }
+
+    /// A graph across the table, called `name` and `height` tall, the pointer on it taken as `sense`
+    /// says. The painter keeps what is drawn in it inside its line.
+    pub fn graph(&mut self, name: &str, height: f32, sense: Sense) -> (egui::Painter, Response) {
+        let (rect, response) = self.ui.allocate_exact_size(vec2(self.ui.available_width(), height), sense);
+        name_area(&response, name);
+        let painter = self.ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::bg());
+        outline(&painter, rect);
+        (self.ui.painter_at(rect.shrink(1.0)), response)
+    }
+
+    /// A cell across the table as tall as what `add` puts in it (buttons in a grid of their own, a
+    /// picker).
+    pub fn area<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let width = self.width();
+        let inner = self.ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(width);
+            add(ui)
+        });
+        outline(self.ui.painter(), inner.response.rect);
+        inner.inner
+    }
+
+    /// A text of a few lines that speaks of `pictures`: those whose marks are in it show under it, each
+    /// with a cross that takes its mark out again. Gives the text's field.
+    pub fn pictured_text(&mut self, text: &mut String, pictures: &[Pictured]) -> Response {
+        let field = self.line(|ui| text_area_with(ui, text, pictures));
+        let shown: Vec<&Pictured> = pictures.iter().filter(|p| text.contains(&p.mark)).collect();
+        if !shown.is_empty() {
+            self.ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
+                for p in shown {
+                    if picture_cell(ui, p.mark.trim_matches(['[', ']']), p.picture) {
+                        *text = text.replace(&format!("{} ", p.mark), "").replace(&p.mark, "");
+                    }
+                }
+            });
+        }
+        field
+    }
+}
+
+/// Blocks side by side in a table, as they are added: see `Table::blocks`.
+pub struct Blocks<'a> {
+    ui: &'a mut Ui,
+    /// How many are still to come.
+    left: usize,
+    /// How tall they all are.
+    height: f32,
+    /// How tall the rows of the tallest are.
+    tallest: f32,
+}
+
+impl Blocks<'_> {
+    /// The next block, with its share of the width that is left. The response covers it (for a file
+    /// to be dropped on).
+    pub fn block(&mut self, add: impl FnOnce(&mut Table<'_>)) -> Response {
+        let left = self.left.max(1) as f32;
+        let width = ((self.ui.available_width() + left - 1.0) / left).floor();
+        self.block_of(width, add)
+    }
+
+    /// A block `width` wide, for what has a size of its own (a square graph, a grid of pads): the
+    /// others share what it leaves.
+    pub fn block_of(&mut self, width: f32, add: impl FnOnce(&mut Table<'_>)) -> Response {
+        self.left = self.left.saturating_sub(1);
+        let height = self.height;
+        let block = self.ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(width);
+            // From the top: egui measures a minimum height from where the next widget would go.
+            ui.set_min_height(height);
+            ui.scope(|ui| add(&mut Table::new(ui))).response.rect.height()
+        });
+        outline(self.ui.painter(), block.response.rect);
+        self.tallest = self.tallest.max(block.inner);
+        block.response
+    }
+}
+
+/// A list in a table: rows that scroll where there are more of them than there is room for. It fills
+/// the rest of the panel it is in unless it is told how far to go.
+pub struct List {
+    id: egui::Id,
+    /// How tall it gets, when it is only as tall as its rows.
+    most: Option<f32>,
+    follows_end: bool,
+}
+
+impl List {
+    /// A list, `id_salt` telling it from others in its table.
+    pub fn new(id_salt: impl std::hash::Hash) -> Self {
+        Self { id: egui::Id::new(id_salt), most: None, follows_end: false }
+    }
+
+    /// As tall as its rows are, and `most` at most.
+    pub fn up_to(self, most: f32) -> Self {
+        Self { most: Some(most), ..self }
+    }
+
+    /// Stays at its end while rows come, unless it has been scrolled away from there.
+    pub fn follows_end(self) -> Self {
+        Self { follows_end: true, ..self }
+    }
+
+    /// The list of what `add` puts in it, rows of any height.
+    pub fn show<R>(self, table: &mut Table<'_>, add: impl FnOnce(&mut Table<'_>) -> R) -> R {
+        self.area().show(table.ui, |ui| add(&mut Table::new(ui))).inner
+    }
+
+    /// A list of `count` rows one row high, however many there are: `add` is asked for those in view
+    /// only.
+    pub fn rows(self, table: &mut Table<'_>, count: usize, mut add: impl FnMut(&mut Table<'_>, usize)) {
+        // Sharing their lines, each takes a point less than its height, which is the table's spacing.
+        self.area().show_rows(table.ui, theme::ROW_H, count, |ui, rows| {
+            let mut table = Table::new(ui);
+            for i in rows {
+                add(&mut table, i);
+            }
+        });
+    }
+
+    fn area(&self) -> egui::ScrollArea {
+        let most = self.most.unwrap_or(f32::INFINITY);
+        egui::ScrollArea::vertical().id_salt(self.id).max_height(most).auto_shrink([false, self.most.is_some()]).stick_to_bottom(self.follows_end)
+    }
+}
+
+/// How wide the column of labels is in a table `width` wide.
+fn label_width(width: f32) -> f32 {
+    (width * 0.42).clamp(64.0, LABEL_W)
+}
+
+/// A row's label in its column, which the row is called by: on one line, cut short where it is too
+/// long for that, when hovering it says it whole.
+fn label_cell(ui: &mut Ui, label: &str, width: f32) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(accesskit::Role::Row);
+        node.set_label(label);
+    });
+    let (cell, response) = ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
+    let galley = label_text(ui, label, width);
+    let at = pos2(cell.left() + INDENT, cell.center().y - galley.size().y / 2.0);
+    if galley.elided {
+        response.on_hover_text(label);
+    }
+    ui.painter().galley(at, galley, theme::text_dim());
+    ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
+}
+
+/// The text of a label in a column `width` wide, its line at the end kept clear.
+fn label_text(ui: &Ui, label: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let text = egui::RichText::new(label);
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), width - INDENT - 4.0, egui::TextStyle::Body)
+}
+
+/// A heading's text in small capitals, in a cell as wide as it.
 fn heading_cell(ui: &mut Ui, text: &str) {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, theme::text_dim());
-    let (cell, _) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, theme::ROW_H), Sense::hover());
-    ui.painter().galley(pos2(cell.left() + 8.0, cell.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+    let width = (galley.size().x + 2.0 * INDENT).min(ui.available_width());
+    let (cell, _) = ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
+    ui.painter_at(cell).galley(pos2(cell.left() + INDENT, cell.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+}
+
+/// What a heading says, `heading` in small capitals and `detail` after a dot, in what the cells `end`
+/// adds `at_end` of its row leave: cut short where that is too little, and left out where it would be
+/// no more than a letter or two.
+fn heading_cells(ui: &mut Ui, heading: &str, detail: &str, accent: Color32, end: impl FnOnce(&mut Ui)) -> Response {
+    const LEAST: f32 = 40.0;
+    at_end(ui, end);
+    if ui.available_width() < LEAST {
+        return ui.allocate_response(vec2(ui.available_width().max(0.0), theme::ROW_H), Sense::hover());
+    }
+    let mut job = egui::text::LayoutJob::default();
+    let format = |font: FontId, color| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
+    job.append(&heading.to_uppercase(), 0.0, format(egui::TextStyle::Small.resolve(ui.style()), accent));
+    if !detail.is_empty() {
+        job.append(&format!(" · {detail}"), 0.0, format(FontId::proportional(NOTE_TEXT), theme::text_dim()));
+    }
+    cell_of(ui, egui::Label::new(job))
 }
 
 /// A square cell at a row's start with a fold arrow, pointing right when what it folds is folded
@@ -1364,10 +1807,9 @@ pub fn fold_arrow(painter: &egui::Painter, c: Pos2, folded: bool, hovered: bool)
 pub const FOLDED_W: f32 = 26.0;
 
 /// Something folded to a strip `FOLDED_W` wide (a device, its modulators), `id_salt` telling it
-/// from others, filling `rect`: its fold
-/// arrow at the top, then the cells `add` puts under it, one row high, then `text` running down
-/// the rest, dim when `dim` (a device switched off). Says how its arrow and its text were used:
-/// either clicked unfolds it, and its text may be dragged.
+/// from others, filling `rect`: its fold arrow at the top, then the cells `add` puts under it, one
+/// row high, then `text` running down the rest, dim when `dim` (a device switched off). Says how its
+/// arrow and its text were used: either clicked unfolds it, and its text may be dragged.
 pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text: &str, dim: bool, add: impl FnOnce(&mut Ui)) -> (Response, Response) {
     let mut strip = ui.new_child(egui::UiBuilder::new().id_salt(id_salt).max_rect(rect).layout(egui::Layout::top_down_justified(egui::Align::Center)));
     strip.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -1394,32 +1836,7 @@ pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text
     (arrow, label)
 }
 
-/// A row of a table across `ui`, one `theme::ROW_H` high and outlined: its cells go left to right
-/// a point over one another, sharing their lines, and it is marked (`mark_row`) so that its
-/// drop-downs and text fields take the rest of it.
-pub fn table_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let width = ui.available_width();
-    let row = ui.allocate_ui_with_layout(vec2(width, theme::ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = -1.0;
-        ui.set_min_size(vec2(width, theme::ROW_H));
-        mark_row(ui);
-        add(ui)
-    });
-    outline(ui.painter(), row.response.rect);
-    row.inner
-}
-
-/// `count` cells across `ui`, as many to a row as `KNOB_CELL`s fit and stretched to fill it, rows
-/// of them under one another: each cell `add`s its knob (or other control) centred in it.
-pub fn cell_grid(ui: &mut Ui, count: usize, add: impl FnMut(&mut Ui, usize)) {
-    cells_across(ui, count, true, add);
-}
-
-/// `count` cells a `KNOB_CELL` wide from the start of a row across `ui`, the rest of it blank.
-pub fn cell_strip(ui: &mut Ui, count: usize, add: impl FnMut(&mut Ui, usize)) {
-    cells_across(ui, count, false, add);
-}
-
+/// `count` `KNOB_CELL`s across `ui`, in rows of as many as fit: see `Table::grid`.
 fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&mut Ui, usize)) {
     if count == 0 {
         return;
@@ -1453,256 +1870,133 @@ fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&m
     }
 }
 
-/// A row of note text across `ui` (what explains the rows round it) that wraps onto as many lines
-/// as it needs, outlined like a row.
-pub fn note_row(ui: &mut Ui, text: impl Into<String>) {
-    text_row(ui, note_text(text));
+/// Puts what `add` adds at the end of `ui`'s row, from the right (so the first it adds is the last
+/// in the row). Comes before what fills the row, which then takes the room this leaves.
+pub fn at_end<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let mut end = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let inner = add(&mut end);
+    // Up to the line of the last it added, which what comes before it shares.
+    let left = end.available_rect_before_wrap().right();
+    ui.set_max_width((left - room.left()).max(0.0));
+    // egui puts what comes next at the start of a row it has narrowed.
+    ui.add_space(room.left() - ui.cursor().left());
+    inner
 }
 
-/// A `note_row` saying something is wrong.
-pub fn warning_row(ui: &mut Ui, text: impl Into<String>) {
-    text_row(ui, warning_text(text));
+/// A title (a window's, a card's) in the rest of its row, dim when what it names is off.
+pub fn title_cell(ui: &mut Ui, title: &str, on: bool) -> Response {
+    let color = if on { theme::text() } else { theme::text_dim() };
+    let text = egui::RichText::new(title).strong().color(color);
+    cell_of(ui, egui::Label::new(text).selectable(false))
 }
 
-fn text_row(ui: &mut Ui, text: egui::RichText) {
-    let width = ui.available_width();
-    let block = egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 5)).show(ui, |ui| {
-        ui.set_width(width - 18.0);
-        ui.add(egui::Label::new(text).wrap());
-    });
-    outline(ui.painter(), block.response.rect);
+/// A `title_cell` that what it names is dragged by, as a `T` (see `dropped`): all of the cell takes
+/// hold of it. What is dragged shows by a `drag_label`.
+pub fn title_handle<T: std::any::Any + Send + Sync>(ui: &mut Ui, title: &str, on: bool, dragged: T) -> Response {
+    let (cell, id) = (ui.available_rect_before_wrap(), ui.next_auto_id().with("handle"));
+    title_cell(ui, title, on);
+    let handle = ui.interact(cell, id, Sense::drag());
+    name_area(&handle, "Title");
+    handle.dnd_set_drag_payload(dragged);
+    handle
 }
 
-pub struct Table<'a> {
-    ui: &'a mut Ui,
-    label_w: f32,
-    /// Whether it has had a heading.
-    headed: bool,
+/// What is being dragged, beside the pointer: its name, in a line of its `color`.
+pub fn drag_label(ctx: &egui::Context, name: &str, color: Color32) {
+    let Some(pointer) = ctx.pointer_latest_pos() else { return };
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_label")));
+    let galley = painter.layout_no_wrap(name.to_string(), egui::TextStyle::Body.resolve(&ctx.style()), theme::text());
+    let label = Rect::from_min_size(pointer + vec2(14.0, 8.0), vec2(galley.size().x + 2.0 * INDENT, theme::ROW_H));
+    painter.rect_filled(label, 0.0, theme::header());
+    painter.rect_stroke(label, 0.0, Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
+    painter.galley(pos2(label.left() + INDENT, label.center().y - galley.size().y / 2.0), galley, theme::text());
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
-impl Table<'_> {
-    /// Calls the table what its heading says, unless it has several.
-    fn name_by(&mut self, heading: &str) {
-        let several = std::mem::replace(&mut self.headed, true);
-        name(self.ui, None, if several { "" } else { heading });
-    }
-
-    /// A row: `label`, then the controls `add` puts in it. A control that should fill the rest of
-    /// the row can take `ui.available_width()`.
-    pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-        self.cells(Some(label), add)
-    }
-
-    /// A row without a label: cells across the whole table, like a list's entries or its buttons.
-    pub fn line<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
-        self.cells(None, add)
-    }
-
-    fn cells<R>(&mut self, label: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let label_w = self.label_w;
-        table_row(self.ui, |ui| {
-            if let Some(label) = label {
-                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                    node.set_role(accesskit::Role::Row);
-                    node.set_label(label);
-                });
-                let (cell, _) = ui.allocate_exact_size(vec2(label_w, theme::ROW_H), Sense::hover());
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let label = ui.painter().layout(label.to_string(), font, theme::text_dim(), cell.width() - 12.0);
-                ui.painter().with_clip_rect(cell).galley(pos2(cell.left() + 8.0, cell.center().y - label.size().y / 2.0), label, theme::text_dim());
-                ui.painter().vline(cell.right() - 0.5, cell.y_range(), Stroke::new(1.0_f32, theme::separator()));
-            }
-            add(ui)
-        })
-    }
-
-    /// A heading with controls after it in the same row (a choice's cells), at the row's height.
-    pub fn heading_with(&mut self, text: &str, add: impl FnOnce(&mut Ui)) {
-        self.name_by(text);
-        heading_row(self.ui, text, add);
-    }
-
-    /// `count` knobs (or other controls) in cells: see `cell_grid`.
-    pub fn grid(&mut self, count: usize, add: impl FnMut(&mut Ui, usize)) {
-        cell_grid(self.ui, count, add);
-    }
-
-    /// A cell across the whole table as tall as what `add` puts in it (a graph, a grid of steps),
-    /// outlined like a row.
-    pub fn area<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let width = self.ui.available_width();
-        let inner = self.ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(width);
-            add(ui)
-        });
-        outline(self.ui.painter(), inner.response.rect);
-        inner.inner
-    }
-
-    /// A text of a few lines that speaks of `pictures`: those whose marks are in it show under it, each
-    /// with a cross that takes its mark out again. Gives the text's field.
-    pub fn pictured_text(&mut self, text: &mut String, pictures: &[Pictured]) -> Response {
-        let field = self.line(|ui| text_area_with(ui, text, pictures));
-        let shown: Vec<&Pictured> = pictures.iter().filter(|p| text.contains(&p.mark)).collect();
-        if !shown.is_empty() {
-            self.ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
-                for p in shown {
-                    if picture_cell(ui, p.mark.trim_matches(['[', ']']), p.picture) {
-                        *text = text.replace(&format!("{} ", p.mark), "").replace(&p.mark, "");
-                    }
-                }
-            });
-        }
-        field
-    }
-
-    /// The table's own `Ui`, for what has no row of its own.
-    pub fn ui(&mut self) -> &mut Ui {
-        self.ui
-    }
-
-    /// A heading over the rows that follow: a row of dim small capitals across the whole table.
-    pub fn heading(&mut self, text: &str) {
-        self.name_by(text);
-        let width = self.ui.available_width();
-        let (rect, _) = self.ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
-        let painter = self.ui.painter();
-        painter.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), egui::TextStyle::Small.resolve(self.ui.style()), theme::text_dim());
-        outline(painter, rect);
-    }
-
-    /// Text across the whole table, as the body of a message (a question, what it is about), that
-    /// wraps onto as many lines as it needs.
-    pub fn paragraph(&mut self, text: impl Into<String>) {
-        text_row(self.ui, egui::RichText::new(text).color(theme::text()));
-    }
-
-    /// A note across the whole table explaining the rows round it: see `note_row`.
-    pub fn note(&mut self, text: impl Into<String>) {
-        note_row(self.ui, text);
-    }
-
-    /// A note across the whole table saying something is wrong.
-    pub fn warning(&mut self, text: impl Into<String>) {
-        warning_row(self.ui, text);
-    }
-
-    /// The table's title line, as a list's or a panel's: `heading` in small capitals, then
-    /// `detail` (a count, what is shown) after a dot, and the buttons `buttons` adds at the end of
-    /// the line, from the right (so the first it adds is the last).
-    pub fn title(&mut self, heading: &str, detail: &str, buttons: impl FnOnce(&mut Ui)) -> Response {
-        self.title_in(heading, detail, theme::text_dim(), buttons)
-    }
-
-    /// A `title` with its heading in `accent`, for what has a colour of its own (a modulator's).
-    pub fn title_in(&mut self, heading: &str, detail: &str, accent: Color32, buttons: impl FnOnce(&mut Ui)) -> Response {
-        self.name_by(heading);
-        self.line(|ui| {
-            line_with_buttons(
-                ui,
-                |ui| {
-                    let mut job = egui::text::LayoutJob::default();
-                    let format = |font: FontId, color| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
-                    job.append(&heading.to_uppercase(), 0.0, format(egui::TextStyle::Small.resolve(ui.style()), accent));
-                    if !detail.is_empty() {
-                        job.append(&format!(" · {detail}"), 0.0, format(FontId::proportional(NOTE_TEXT), theme::text_dim()));
-                    }
-                    cell_of(ui, job, 0.0)
-                },
-                buttons,
-            )
-            .0
-        })
-    }
-
-    /// A line of buttons sharing its width equally. Says which was clicked; the first is marked
-    /// as the one Enter picks.
-    pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
-        self.line(|ui| {
-            let mut clicked = None;
-            columns(ui, labels.len(), |ui, i| {
-                if fill_segment(ui, i == 0, labels[i]).clicked() {
-                    clicked = Some(i);
-                }
-            });
-            clicked
-        })
-    }
-
-    /// A switch row, On or Off. Says whether it was flipped.
-    pub fn switch(&mut self, label: &str, on: &mut bool) -> bool {
-        self.row(label, |ui| {
-            let flipped = segment(ui, *on, if *on { "On" } else { "Off" }).clicked();
-            if flipped {
-                *on = !*on;
-            }
-            flipped
-        })
-    }
-
-    /// A line of choices sharing its width equally, `current` marked. Says which was clicked.
-    pub fn choices(&mut self, labels: &[&str], current: Option<usize>) -> Option<usize> {
-        self.line(|ui| {
-            let mut clicked = None;
-            columns(ui, labels.len(), |ui, i| {
-                if fill_segment(ui, current == Some(i), labels[i]).clicked() {
-                    clicked = Some(i);
-                }
-            });
-            clicked
-        })
-    }
-
-    /// A line holding one button across it, greyed out unless `enabled`. Says whether it was clicked.
-    pub fn button(&mut self, label: &str, enabled: bool) -> Response {
-        self.line(|ui| ui.add_enabled_ui(enabled, |ui| fill_segment(ui, false, label)).inner)
-    }
-
-    /// A row showing `value` as text.
-    pub fn text(&mut self, label: &str, value: impl Into<String>) -> Response {
-        self.row(label, |ui| {
-            ui.add_space(9.0);
-            ui.add(egui::Label::new(value.into()).truncate())
-        })
-    }
-}
-
-/// A table's line with buttons at its end, laid out from the right by `buttons` (so the first one
-/// it adds is the last on the line), and the cell `cell` adds (a `text_cell`) filling the rest.
-pub fn line_with_buttons<R>(ui: &mut Ui, cell: impl FnOnce(&mut Ui) -> Response, buttons: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let inner = buttons(ui);
-        let response = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), cell).inner;
-        (response, inner)
-    })
-    .inner
+/// Text in the rest of a row, cut short with "…" where it doesn't fit.
+pub fn text_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
+    cell_of(ui, egui::Label::new(text.into()))
 }
 
 /// A `text_cell` of note text: a count, a placeholder, what something is.
-pub fn note_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
-    cell_of(ui, note_text(text), room)
+pub fn note_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
+    cell_of(ui, egui::Label::new(note_text(text)))
 }
 
 /// A `text_cell` saying something is wrong.
-pub fn warning_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
-    cell_of(ui, warning_text(text), room)
+pub fn warning_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
+    cell_of(ui, egui::Label::new(warning_text(text)))
 }
 
-/// Text in a cell of a table's row, left-aligned and cut short with "…", leaving `room` at the row's
-/// end for the cells after it.
-pub fn text_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
-    cell_of(ui, text.into(), room)
+/// A `note_cell` for someone or something with a colour, which a dot before its text shows.
+pub fn note_cell_of(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Response {
+    dot_cell(ui, color);
+    note_cell(ui, text)
 }
 
-fn cell_of(ui: &mut Ui, text: impl Into<egui::WidgetText>, room: f32) -> Response {
-    let size = vec2((ui.available_width() - room).max(0.0), theme::ROW_H);
+/// The dot before the text of a cell for someone or something with a colour.
+fn dot_cell(ui: &mut Ui, color: Color32) {
+    let (cell, _) = ui.allocate_exact_size(vec2(DOT_W, theme::ROW_H), Sense::hover());
+    dot(ui.painter(), pos2(cell.left() + INDENT, cell.center().y), color);
+}
+
+/// A cell taking the rest of a row, with `label` at its start.
+fn cell_of(ui: &mut Ui, label: egui::Label) -> Response {
+    let size = vec2(ui.available_width(), theme::ROW_H);
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_size(size);
-        ui.add_space(9.0);
-        ui.add(egui::Label::new(text).truncate())
+        ui.add_space(INDENT);
+        ui.add(label.truncate())
     })
     .inner
+}
+
+/// A `caption` in a cell as wide as it: what the cells after it in the row set, or what they are.
+pub fn caption_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
+    ui.add_space(INDENT);
+    let caption = caption(ui, text);
+    ui.add_space(INDENT);
+    caption
+}
+
+/// A `caption_cell` for something with a colour, which a dot before its text shows (a line in a graph).
+pub fn caption_cell_of(ui: &mut Ui, color: Color32, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(NOTE_TEXT), theme::text_dim());
+    let (cell, response) = ui.allocate_exact_size(vec2(DOT_W + galley.size().x + INDENT * 2.0, theme::ROW_H), Sense::hover());
+    dot(ui.painter(), pos2(cell.left() + INDENT, cell.center().y), color);
+    ui.painter().galley(pos2(cell.left() + DOT_W + INDENT, cell.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), text));
+    response
+}
+
+/// A `readout` in a cell as wide as it.
+pub fn readout_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::monospace(NOTE_TEXT), theme::text_dim());
+    let (cell, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, theme::ROW_H), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), galley.text()));
+    ui.painter().galley(cell.center() - galley.size() / 2.0, galley, theme::text_dim());
+    divide(ui, cell);
+    response
+}
+
+/// An arrow from what is before it in a row to what is after: what moves something, and what it moves.
+pub fn arrow_cell(ui: &mut Ui) {
+    let (cell, _) = ui.allocate_exact_size(vec2(ARROW_W, theme::ROW_H), Sense::hover());
+    let (tip, stroke) = (cell.center() + vec2(5.0, 0.0), Stroke::new(1.0_f32, theme::text_dim()));
+    for from in [vec2(-10.0, 0.0), vec2(-3.5, -3.5), vec2(-3.5, 3.5)] {
+        ui.painter().line_segment([tip + from, tip], stroke);
+    }
+}
+
+/// A switch in a row, On or Off, as wide either way: its response is changed when it is flipped.
+pub fn on_off(ui: &mut Ui, on: &mut bool) -> Response {
+    let mut response = toggle_segment(ui, *on, "On", "Off");
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response
 }
 
 /// Puts a slider in the rest of a table's row: its bar filling the row but for a cell at the end for
@@ -1712,6 +2006,12 @@ pub fn fill_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
     ui.spacing_mut().interact_size.x = VALUE_W;
     ui.spacing_mut().slider_width = (ui.available_width() - VALUE_W + 1.0).max(40.0);
     ui.add(slider)
+}
+
+/// How far something has come (from 0 to 1), as a bar across the rest of a row with `text` on it.
+pub fn progress(ui: &mut Ui, done: f32, text: impl Into<egui::WidgetText>) -> Response {
+    let bar = egui::ProgressBar::new(done).text(text).corner_radius(0.0).fill(theme::accent().gamma_multiply(0.35));
+    fill(ui, bar.desired_width(ui.available_width()).desired_height(theme::ROW_H))
 }
 
 /// Puts `widget` in the rest of a table's row, filling it.
@@ -1869,7 +2169,7 @@ mod tests {
             let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let (rect, graph) = ui.allocate_exact_size(vec2(400.0, 200.0), Sense::drag());
-                    let held = super::handles(ui, &ui.painter_at(rect), &graph, handles);
+                    let held = super::handles(&ui.painter_at(rect), &graph, handles);
                     found = Some((held.on.map(|h| h.sets), held.dragged().map(|(sets, at)| (sets, at.x))));
                 });
             });
@@ -1897,6 +2197,186 @@ mod tests {
         frame(&far, 300.0, Some(true));
         assert_eq!(frame(&far, 310.0, None), (Some(2), Some((2, 310.0))));
         frame(&far, 310.0, Some(false));
+    }
+
+    /// What `draw` gives in the last of a few frames, the pointer doing `events` one a frame: egui
+    /// learns sizes as it draws.
+    fn drawn<R>(ctx: &egui::Context, events: &[egui::Event], mut draw: impl FnMut(&mut Ui) -> R) -> R {
+        let mut given = None;
+        for event in [None, None].into_iter().chain(events.iter().map(Some)).chain([None, None]) {
+            let _ = ctx.run(egui::RawInput { events: event.cloned().into_iter().collect(), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| given = Some(draw(ui)));
+            });
+        }
+        given.unwrap()
+    }
+
+    /// Where the tests' tables are.
+    const AREA: Rect = Rect { min: Pos2::ZERO, max: pos2(300.0, 250.0) };
+
+    /// A table filling `AREA`, as `drawn`.
+    fn drawn_table<R>(mut add: impl FnMut(&mut Table<'_>) -> R) -> R {
+        drawn(&egui::Context::default(), &[], |ui| table_in(ui, "table", AREA, &mut add))
+    }
+
+    #[test]
+    fn a_label_keeps_to_its_line_and_all_of_the_shortcuts_fit() {
+        let ctx = egui::Context::default();
+        theme::load(&ctx);
+        let cut = |label: &str, width: f32| {
+            drawn(&ctx, &[], |ui| {
+                let text = label_text(ui, label, label_width(width));
+                assert!(text.rows.len() == 1 && text.size().x <= label_width(width) - INDENT, "{label} in {width}");
+                text.elided
+            })
+        };
+        assert!(cut("What a plugin calls one of its settings", 1000.0));
+        for spec in crate::keymap::specs() {
+            assert!(!cut(spec.label, 1000.0), "{}", spec.label);
+        }
+    }
+
+    #[test]
+    fn a_heading_gives_way_to_the_buttons_at_its_rows_end() {
+        let ctx = egui::Context::default();
+        for width in [300.0, 170.0, 140.0, 118.0, 60.0] {
+            let (heading, button) = drawn(&ctx, &[], |ui| {
+                table_in(ui, ("card", width as u32), Rect::from_min_size(Pos2::ZERO, vec2(width, 100.0)), |table| {
+                    let mut button = Rect::NOTHING;
+                    let heading = table.title_with("Instruments", "", |ui| {
+                        segment(ui, false, "Editor");
+                        button = segment(ui, false, "Presets").rect;
+                    });
+                    (heading.rect, button)
+                })
+            });
+            assert!(heading.right() <= button.left().max(0.0) + 1.0, "{width} wide: {heading} and {button}");
+        }
+    }
+
+    #[test]
+    fn a_rows_end_leaves_the_rest_to_what_fills_it() {
+        let row = |ui: &mut Ui| {
+            let [last, before] = at_end(ui, |ui| ["×", "+"].map(|text| segment(ui, false, text).rect));
+            (last, before, text_field(ui, &mut String::new(), "").rect)
+        };
+        let ((last, before, field), bare) = drawn_table(|table| (table.row("Name", row), table.line(row)));
+        assert_eq!(last.right(), 300.0, "the first added is the last in the row");
+        assert_eq!(before.right(), last.left() + 1.0, "they share the line between them");
+        assert!((field.left() - label_width(300.0) + 1.0).abs() < 0.01 && field.right() == before.left() + 1.0, "from the label to them: {field}");
+        assert_eq!((bare.0, bare.1), (last.translate(vec2(0.0, bare.0.top() - last.top())), before.translate(vec2(0.0, bare.0.top() - last.top()))), "with a label or without");
+        assert_eq!((bare.2.left(), bare.2.right()), (0.0, before.left() + 1.0));
+        // So does a name, however long, cut short.
+        let (end, name) = drawn_table(|table| table.line(|ui| (at_end(ui, |ui| segment(ui, false, "×").rect), title_cell(ui, &"Long ".repeat(40), true).rect)));
+        assert!(name.right() <= end.left() + 1.0, "{name} runs over {end}");
+    }
+
+    #[test]
+    fn cells_of_what_isnt_a_button_share_their_lines_from_both_ends() {
+        let mut size = 12.0;
+        let mut cells = |ui: &mut Ui| [segment(ui, false, "A").rect, number_cell(ui, egui::DragValue::new(&mut size)).rect, segment(ui, false, "B").rect];
+        let (from_start, from_end) = drawn_table(|table| (table.line(&mut cells), table.line(|ui| at_end(ui, &mut cells))));
+        let [a, number, b] = from_start;
+        assert_eq!((number.left(), b.left()), (a.right() - 1.0, number.right() - 1.0));
+        let [a, number, b] = from_end;
+        assert_eq!((number.right(), b.right()), (a.left() + 1.0, number.left() + 1.0));
+        // A colour fills its cell.
+        let mut color = Color32::RED;
+        let [a, color, b] = drawn_table(|table| table.line(|ui| [segment(ui, false, "A").rect, color_cell(ui, &mut color, egui::color_picker::Alpha::Opaque).rect, segment(ui, false, "B").rect]));
+        assert_eq!((color.left(), b.left()), (a.right() - 1.0, color.right() - 1.0));
+    }
+
+    #[test]
+    fn blocks_share_the_width_and_are_as_tall_as_the_tallest() {
+        let rows = |n: usize| move |table: &mut Table<'_>| (0..n).for_each(|_| table.heading("A"));
+        let blocks = drawn_table(|table| table.blocks(3, |row| [row.block(rows(1)).rect, row.block(rows(3)).rect, row.block(rows(2)).rect]));
+        assert!(blocks.iter().all(|b| b.height() == 3.0 * theme::ROW_H - 2.0), "{blocks:?}");
+        assert_eq!((blocks[0].left(), blocks[2].right()), (0.0, 300.0));
+        assert!(blocks.windows(2).all(|b| b[1].left() == b[0].right() - 1.0), "{blocks:?}");
+        assert!(blocks.iter().all(|b| (b.width() - 302.0 / 3.0).abs() <= 1.0), "{blocks:?}");
+        // One with a size of its own leaves the others the rest.
+        let blocks = drawn_table(|table| table.blocks(2, |row| [row.block_of(120.0, rows(1)).rect, row.block(rows(1)).rect]));
+        assert_eq!(blocks.map(|b| b.width()), [120.0, 181.0]);
+    }
+
+    #[test]
+    fn a_long_lists_rows_lie_as_a_tables_do_however_far_it_is_scrolled() {
+        let count = 200;
+        let wheel = |down: f32| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -down), modifiers: Default::default() };
+        for down in [0.0, 333.0, 1e5] {
+            let ctx = egui::Context::default();
+            // Scrolled at once, not little by little.
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let mut events = vec![egui::Event::PointerMoved(AREA.center()), wheel(down)];
+            events.extend([const { egui::Event::WindowFocused(true) }; 60]);
+            let shown: Vec<(usize, Rect)> = drawn(&ctx, &events, |ui| {
+                table_in(ui, "list", AREA, |table| {
+                    let mut shown = Vec::new();
+                    List::new("rows").rows(table, count, |table, i| shown.push((i, table.line(|ui| ui.max_rect()))));
+                    shown
+                })
+            });
+            assert!(shown.windows(2).all(|w| w[1].0 == w[0].0 + 1 && (w[1].1.top() - w[0].1.bottom() + 1.0).abs() < 0.01), "scrolled {down}: {shown:?}");
+            let (first, last) = (shown[0], *shown.last().unwrap());
+            assert!(first.1.top() <= AREA.top() && last.1.bottom() >= AREA.bottom() - 0.01, "scrolled {down}, from {first:?} to {last:?}");
+            match down {
+                0.0 => assert_eq!((first.0, first.1.top()), (0, 0.0)),
+                1e5 => assert!(last.0 == count - 1 && (last.1.bottom() - AREA.bottom()).abs() < 0.01, "{last:?}"),
+                _ => assert!(first.0 > 5),
+            }
+        }
+    }
+
+    #[test]
+    fn choices_share_a_tables_width_however_long_they_are() {
+        // Their texts with the room round them would take more than there is.
+        let labels = ["Off", "Repitch the whole", "Beats", "Stretch", "Tonal", "Nothing"];
+        let cells = drawn_table(|table| table.line(|ui| {
+            let mut cells = Vec::new();
+            columns(ui, labels.len(), |ui, k| cells.push(fill_segment(ui, false, labels[k]).rect));
+            cells
+        }));
+        assert_eq!((cells[0].left(), cells[5].right()), (0.0, 300.0));
+        assert!(cells.windows(2).all(|c| c[1].left() == c[0].right() - 1.0 && (c[1].width() - c[0].width()).abs() <= 5.0), "{cells:?}");
+    }
+
+    #[test]
+    fn a_menus_cells_are_as_wide_as_their_texts() {
+        let names = ["C", "C#", "D", "D#"];
+        let cells = drawn(&egui::Context::default(), &[], |ui| {
+            let mut cells = Vec::new();
+            egui::Area::new(egui::Id::new("menu")).show(ui.ctx(), |ui| columns(ui, names.len(), |ui, k| cells.push((menu_choice(ui, false, names[k]).rect, text_width(ui, names[k])))));
+            cells
+        });
+        assert!(cells.iter().all(|(cell, text)| cell.width() >= text + 20.0), "{cells:?}");
+        assert!(cells.windows(2).all(|c| c[1].0.left() >= c[0].0.right() - 1.0), "{cells:?}");
+    }
+
+    #[test]
+    fn a_graph_is_called_something_and_keeps_inside_its_line() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut graph = None;
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| table(ui, |table| graph = Some(table.graph("Levels", 60.0, Sense::hover()))));
+        });
+        let (painter, response) = graph.unwrap();
+        assert_eq!((response.rect.height(), painter.clip_rect()), (60.0, response.rect.shrink(1.0)));
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, node)| node.label() == Some("Levels")));
+    }
+
+    #[test]
+    fn a_title_is_dragged_by_all_of_its_cell() {
+        let ctx = egui::Context::default();
+        let at = pos2(250.0, theme::ROW_H / 2.0);
+        let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        let events = [egui::Event::PointerMoved(at), press, egui::Event::PointerMoved(at + vec2(0.0, 80.0))];
+        let mut draw = |ui: &mut Ui| table_in(ui, "card", AREA, |table| table.line(|ui| title_handle(ui, "EQ", true, 7_usize).rect));
+        let cell = drawn(&ctx, &events[..1], &mut draw);
+        assert_eq!((cell.width(), egui::DragAndDrop::payload::<usize>(&ctx)), (300.0, None));
+        drawn(&ctx, &events[1..], &mut draw);
+        assert_eq!(egui::DragAndDrop::payload::<usize>(&ctx).as_deref(), Some(&7));
     }
 
     #[test]

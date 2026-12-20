@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use crate::media_cache::MediaCache;
 use crate::model::{ClipContent, ClipKind, Project, Uid};
 
-pub fn pick(kind: ClipKind) -> Option<PathBuf> {
+/// Asks for a file of `kind`, under `title`.
+pub fn pick(kind: ClipKind, title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_title(format!("Choose {} file", kind.label().to_lowercase()))
+        .set_title(title)
         .add_filter(format!("{} files", kind.label()), kind.extensions())
         .add_filter("All files", &["*"])
         .pick_file()

@@ -193,17 +193,6 @@ fn percent_row(table: &mut super::widgets::Table<'_>, label: &str, value: &mut f
     }
 }
 
-/// A switch row, On or Off.
-fn switch_row(table: &mut super::widgets::Table<'_>, label: &str, on: &mut bool) -> bool {
-    table.row(label, |ui| {
-        let clicked = super::widgets::segment(ui, *on, if *on { "On" } else { "Off" }).clicked();
-        if clicked {
-            *on = !*on;
-        }
-        clicked
-    })
-}
-
 /// A layer's settings, the ones its kind uses, as a table, and the actions on it as rows.
 fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
     use crate::model::note_ops::{Direction, Pattern, beats};
@@ -212,7 +201,7 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
     menu_heading(ui, &format!("{} layer", layer.kind.label()));
     let changed = |session: &mut Session| session.action_label = Some("Layer Settings".into());
     table(ui, |table| {
-        if switch_row(table, "On", &mut layer.enabled) {
+        if table.switch("On", &mut layer.enabled).changed() {
             session.action_label = Some("Toggle Layer".into());
         }
         let s = &mut layer.settings;
@@ -226,7 +215,7 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
                     changed(session);
                 }
                 percent_row(table, "Strength", &mut s.strength, 0.0..=1.0, session);
-                if switch_row(table, "Note ends", &mut s.ends) {
+                if table.switch("Note ends", &mut s.ends).changed() {
                     changed(session);
                 }
                 percent_row(table, "Velocity", &mut s.accent, 0.0..=1.0, session);

@@ -5,13 +5,16 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stro
 
 use super::devices::param_knob_labeled;
 use super::theme;
-use super::widgets::{self, Table, block_in_row};
+use super::widgets::{self, Blocks, Table};
 use crate::media_cache::MediaCache;
-use crate::model::{ModSource, Modulator, ParamTarget, Project, Track, Uid, poly};
+use crate::model::{ClipKind, MediaRef, ModSource, Modulator, ParamTarget, Project, Track, Uid, poly};
 use crate::multiplayer::On;
-use crate::session::{FileDrag, Session};
+use crate::session::Session;
 
-const OSC_W: f32 = 300.0;
+/// The Polysynth's, four blocks to a row.
+const WIDTH: f32 = 1197.0;
+/// The block that adds an oscillator, beside those there are.
+const ADD_W: f32 = 120.0;
 const PREVIEW_H: f32 = 70.0;
 const TABLE_H: f32 = 104.0;
 fn osc_color(osc: usize) -> Color32 {
@@ -28,26 +31,24 @@ pub(super) fn knob(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, la
     param_knob_labeled(ui, track, ParamTarget::Device { device, param: index }, color, session, label);
 }
 
+/// `knobs` of `device` in cells across `table`: each a parameter, and what it goes by there.
+pub(super) fn knobs<N: AsRef<str>>(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32, knobs: &[(usize, N)]) {
+    table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1.as_ref(), color, session));
+}
+
 pub(super) fn choice(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, labels: &[&str], color: Color32) -> bool {
     let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return false };
-    let current = param.denormalize(param.value).round() as usize;
-    let mut changed = false;
-    super::widgets::segments(ui, |ui| {
-        for (i, label) in labels.iter().enumerate() {
-            let on = current == i;
-            if super::widgets::segment_in(ui, on, *label, color).clicked() && !on {
-                param.value = param.normalize(i as f32);
-                changed = true;
-            }
-        }
-    });
-    changed
+    let picked = widgets::choices(ui, labels, param.denormalize(param.value).round() as usize, color);
+    if let Some(i) = picked {
+        param.value = param.normalize(i as f32);
+    }
+    picked.is_some()
 }
 
 pub(super) fn toggle(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, label: &str, color: Color32) {
     let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return };
     let mut on = param.value >= 0.5;
-    if super::widgets::chip(ui, &mut on, label, color).changed() {
+    if widgets::chip(ui, &mut on, label, color).changed() {
         param.value = if on { 1.0 } else { 0.0 };
     }
 }
@@ -175,24 +176,21 @@ fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32,
     }
 }
 
-/// A row loading a sample into oscillator `osc`, with the name of the one it has.
-fn load_row(table: &mut Table<'_>, track: &mut Track, device: Uid, osc: usize, session: &mut Session, sample: Option<&crate::model::MediaRef>, title: &str) {
+/// A row that loads an audio file into a device: a button that picks one, asking for it as `title`
+/// (`hint` says what for), and the name of the one it has. Gives the one picked.
+pub(super) fn load_row(table: &mut Table<'_>, title: &str, hint: &str, loaded: Option<&MediaRef>) -> Option<PathBuf> {
     table.line(|ui| {
-        if super::widgets::segment(ui, false, "Load…").clicked()
-            && let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "aif", "aiff", "m4a"]).set_title(title).pick_file()
-        {
-            load_sample(track, device, osc, path);
-            session.action_label = Some("Load Sample".into());
-        }
-        let name = sample.and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("No sample".to_string(), |n| n.to_string_lossy().into_owned());
-        ui.add_space(8.0);
-        widgets::caption(ui, name);
-    });
+        let picked = widgets::segment(ui, false, "Load…").on_hover_text(hint).clicked().then(|| super::media::pick(ClipKind::Audio, title)).flatten();
+        let name = loaded.and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("Nothing loaded".into(), |n| n.to_string_lossy());
+        widgets::note_cell(ui, name);
+        picked
+    })
 }
 
-fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf) {
+fn load_sample(track: &mut Track, device: Uid, osc: usize, path: PathBuf, session: &mut Session) {
     if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
         d.load_oscillator_sample(osc, path);
+        session.action_label = Some("Load Sample".into());
     }
 }
 
@@ -201,7 +199,7 @@ fn combo(ui: &mut Ui, track: &mut Track, device: Uid, index: usize) -> bool {
     let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return false };
     let current = (param.denormalize(param.value).round().max(0.0) as usize).min(param.labels.len().saturating_sub(1));
     let mut chosen = current;
-    super::widgets::Dropdown::new(("poly_combo", device, index)).show_value(ui, &mut chosen, param.labels.iter().cloned().enumerate());
+    widgets::Dropdown::new(("poly_combo", device, index)).show_value(ui, &mut chosen, param.labels.iter().cloned().enumerate());
     if chosen != current {
         param.value = param.normalize(chosen as f32);
         return true;
@@ -242,22 +240,22 @@ fn partials_editor(ui: &mut Ui, track: &mut Track, device: Uid, rect: Rect, colo
 }
 
 /// One oscillator's block: what it plays, drawn, with how it is tuned, spread, shaped and sent on.
-fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: &mut Session, media: &mut MediaCache) {
+fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, session: &mut Session, media: &mut MediaCache) {
     let color = osc_color(osc);
     let playhead = session.transport.playhead;
     let v = |track: &Track, field: usize| value(track, device, poly::osc(osc, field), playhead);
-    let response = block_in_row(ui, OSC_W, egui::Id::new(("poly_row", device, 0)), |table| {
+    let mut loaded = None;
+    let block = row.block(|table| {
+        let of_osc = |knobs: &[(usize, &'static str)]| knobs.iter().map(|(field, name)| (poly::osc(osc, *field), *name)).collect::<Vec<_>>();
         table.heading_with(&format!("Osc {}", osc + 1), |ui| {
-            if super::widgets::segment(ui, false, "×").on_hover_text("Remove this oscillator (switch it off)").clicked()
+            if widgets::segment(ui, false, "×").on_hover_text("Remove this oscillator (switch it off)").clicked()
                 && let Some(p) = track.param_mut(ParamTarget::Device { device, param: poly::osc(osc, poly::ON) })
             {
                 p.value = 0.0;
                 session.action_label = Some("Remove Oscillator".into());
             }
         });
-        table.line(|ui| {
-            choice(ui, track, device, poly::osc(osc, poly::MODE), &poly::MODES, color);
-        });
+        table.line(|ui| choice(ui, track, device, poly::osc(osc, poly::MODE), &poly::MODES, color));
         let mode = v(track, poly::MODE).round() as usize;
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(osc).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
@@ -278,63 +276,52 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
             .collect();
         let cycle = track.devices.iter().find(|d| d.id == device).and_then(|d| d.cycle.clone());
         let picture = crate::audio::synth::Picture::new(&params, std::array::from_fn(|o| sampled[o].as_deref()), cycle.as_ref());
-        table.area(|ui| {
-            let height = if mode == 1 || mode == poly::ADDITIVE { TABLE_H } else { PREVIEW_H };
-            let (rect, area) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-            if mode == poly::GRANULAR {
-                area.on_hover_text("Grains are taken from the shaded stretch: Spray either side of the Position (the bright line), moving with Scan while it plays. Each grain sounding is drawn over the stretch of the sample it reads, as bright as it is loud, with a line where it has got to.");
-            }
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, theme::bg());
-            match mode {
-                poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, color),
-                poly::GRANULAR => {
-                    let view = session.grains.get(&(device, osc)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| view);
-                    granular_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, v(track, poly::GRAIN_SPRAY) / 100.0, v(track, poly::GRAIN_SIZE), v(track, poly::GRAIN_DENSITY), view, color);
-                }
-                poly::ADDITIVE => {
-                    // The partials drawn in the top, the wave they make under them.
-                    let (top, bottom) = (Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.62)), Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.62), rect.max));
-                    wave_preview(&painter, bottom, &picture, osc, v(track, poly::POSITION) / 100.0, color.gamma_multiply(0.7));
-                    if partials_editor(ui, track, device, top.shrink2(vec2(2.0, 2.0)), color) {
-                        session.action_label = Some("Draw Partials".into());
-                    }
-                    painter.text(top.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, "partials 1 to 32: draw their levels", FontId::proportional(9.0), theme::text_dim());
-                }
-                1 => {
-                    let frames = match (&sampled[osc], from_sample) {
-                        (Some(t), _) => picture.frames(osc, t.frames(), 128),
-                        (None, true) => Vec::new(),
-                        (None, false) => picture.frames(osc, 16, 128),
-                    };
-                    if frames.is_empty() {
-                        widgets::placeholder(&painter, rect, "Drop a sample here or load one to build a wavetable");
-                    } else {
-                        super::wavetable::paint(&painter, rect.shrink(2.0), frames, v(track, poly::POSITION) / 100.0, color);
-                    }
-                }
-                _ => wave_preview(&painter, rect, &picture, osc, v(track, poly::POSITION) / 100.0, color),
-            }
-        });
+        let height = if mode == 1 || mode == poly::ADDITIVE { TABLE_H } else { PREVIEW_H };
+        let (painter, graph) = table.graph("Wave", height, Sense::hover());
+        let rect = graph.rect;
         match mode {
-            0 => {
-                table.line(|ui| {
-                    choice(ui, track, device, poly::osc(osc, poly::WAVE), &poly::WAVES, color);
-                });
+            poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, color),
+            poly::GRANULAR => {
+                let view = session.grains.get(&(device, osc)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| view);
+                graph.on_hover_text("Grains are taken from the shaded stretch: Spray either side of the Position (the bright line), moving with Scan while it plays. Each grain sounding is drawn over the stretch of the sample it reads, as bright as it is loud, with a line where it has got to.");
+                granular_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, v(track, poly::GRAIN_SPRAY) / 100.0, v(track, poly::GRAIN_SIZE), v(track, poly::GRAIN_DENSITY), view, color);
+            }
+            poly::ADDITIVE => {
+                // The partials drawn in the top, the wave they make under them.
+                let (top, bottom) = (Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.62)), Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.62), rect.max));
+                wave_preview(&painter, bottom, &picture, osc, v(track, poly::POSITION) / 100.0, color.gamma_multiply(0.7));
+                if partials_editor(table.ui(), track, device, top.shrink2(vec2(2.0, 2.0)), color) {
+                    session.action_label = Some("Draw Partials".into());
+                }
+                painter.text(top.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, "partials 1 to 32: draw their levels", FontId::proportional(9.0), theme::text_dim());
             }
             1 => {
-                table.line(|ui| {
-                    choice(ui, track, device, poly::osc(osc, poly::TABLE), &poly::TABLES, color);
-                });
-                table.row("Morph to", |ui| {
-                    choice(ui, track, device, poly::osc(osc, poly::TABLE_B), &poly::TABLES, color);
-                });
+                let frames = match (&sampled[osc], from_sample) {
+                    (Some(t), _) => picture.frames(osc, t.frames(), 128),
+                    (None, true) => Vec::new(),
+                    (None, false) => picture.frames(osc, 16, 128),
+                };
+                if frames.is_empty() {
+                    widgets::placeholder(&painter, rect, "Drop a sample here or load one to build a wavetable");
+                } else {
+                    super::wavetable::paint(&painter, rect.shrink(2.0), frames, v(track, poly::POSITION) / 100.0, color);
+                }
+            }
+            _ => wave_preview(&painter, rect, &picture, osc, v(track, poly::POSITION) / 100.0, color),
+        }
+        match mode {
+            0 => {
+                table.line(|ui| choice(ui, track, device, poly::osc(osc, poly::WAVE), &poly::WAVES, color));
+            }
+            1 => {
+                table.line(|ui| choice(ui, track, device, poly::osc(osc, poly::TABLE), &poly::TABLES, color));
+                table.row("Morph to", |ui| choice(ui, track, device, poly::osc(osc, poly::TABLE_B), &poly::TABLES, color));
                 if from_sample {
-                    load_row(table, track, device, osc, session, sample.as_ref(), "Load sample for the wavetable");
+                    loaded = load_row(table, "Load sample for the wavetable", "An audio file to make the wavetable of, or drop one on the oscillator", sample.as_ref());
                 }
             }
             poly::ADDITIVE => {}
-            _ => load_row(table, track, device, osc, session, sample.as_ref(), "Load sample"),
+            _ => loaded = load_row(table, "Load sample", "An audio file to play, or drop one on the oscillator", sample.as_ref()),
         }
         let wave = v(track, poly::WAVE).round() as usize;
         let position = match mode {
@@ -343,127 +330,90 @@ fn oscillator(ui: &mut Ui, track: &mut Track, device: Uid, osc: usize, session: 
             poly::SAMPLE => Some("Start"),
             _ => Some("Position"),
         };
-        let mut knobs: Vec<(usize, &str)> = position.map(|label| (poly::POSITION, label)).into_iter().collect();
+        let mut shown: Vec<(usize, &'static str)> = position.map(|label| (poly::POSITION, label)).into_iter().collect();
         if mode == 1 {
-            knobs.extend([(poly::MORPH, "Morph"), (poly::FORMANT, "Formant")]);
+            shown.extend([(poly::MORPH, "Morph"), (poly::FORMANT, "Formant")]);
         }
         if mode == poly::ADDITIVE {
-            knobs.extend([(poly::HARMONICS, "Partials"), (poly::TILT, "Tilt"), (poly::ODD_EVEN, "Odd/Even"), (poly::STRETCH, "Stretch")]);
+            shown.extend([(poly::HARMONICS, "Partials"), (poly::TILT, "Tilt"), (poly::ODD_EVEN, "Odd/Even"), (poly::STRETCH, "Stretch")]);
         }
-        knobs.extend([(poly::OCTAVE, "Octave"), (poly::SEMI, "Semi"), (poly::FINE, "Fine"), (poly::LEVEL, "Level"), (poly::PAN, "Pan"), (poly::OSC_DRIVE, "Drive")]);
+        shown.extend([(poly::OCTAVE, "Octave"), (poly::SEMI, "Semi"), (poly::FINE, "Fine"), (poly::LEVEL, "Level"), (poly::PAN, "Pan"), (poly::OSC_DRIVE, "Drive")]);
         if mode == poly::SAMPLE || mode == poly::GRANULAR {
-            knobs.push((poly::ROOT, "Root"));
+            shown.push((poly::ROOT, "Root"));
         }
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, poly::osc(osc, knobs[k].0), knobs[k].1, color, session));
-        table.heading_with("Unison", |ui| {
-            choice(ui, track, device, poly::osc(osc, poly::PHASE), &poly::PHASES, color);
-        });
-        let unison = [(poly::UNISON, "Voices"), (poly::DETUNE, "Detune"), (poly::WIDTH, "Width"), (poly::BLEND, "Blend")];
-        table.grid(unison.len(), |ui, k| knob(ui, track, device, poly::osc(osc, unison[k].0), unison[k].1, color, session));
+        knobs(table, track, device, session, color, &of_osc(&shown));
+        table.heading_with("Unison", |ui| choice(ui, track, device, poly::osc(osc, poly::PHASE), &poly::PHASES, color));
+        knobs(table, track, device, session, color, &of_osc(&[(poly::UNISON, "Voices"), (poly::DETUNE, "Detune"), (poly::WIDTH, "Width"), (poly::BLEND, "Blend")]));
         if mode == poly::GRANULAR {
             table.heading("Grains");
-            let grains = [(poly::GRAIN_SIZE, "Size"), (poly::GRAIN_DENSITY, "Density"), (poly::GRAIN_SPRAY, "Spray"), (poly::GRAIN_SCAN, "Scan"), (poly::GRAIN_JITTER, "Jitter")];
-            table.grid(grains.len(), |ui, k| knob(ui, track, device, poly::osc(osc, grains[k].0), grains[k].1, color, session));
+            knobs(table, track, device, session, color, &of_osc(&[(poly::GRAIN_SIZE, "Size"), (poly::GRAIN_DENSITY, "Density"), (poly::GRAIN_SPRAY, "Spray"), (poly::GRAIN_SCAN, "Scan"), (poly::GRAIN_JITTER, "Jitter")]));
         }
         if mode < poly::SAMPLE {
             // Warps reshape a Classic or Wavetable wave; FM, Sync and Ring take another oscillator.
             table.heading("Warp");
-            table.line(|ui| {
-                choice(ui, track, device, poly::osc(osc, poly::WARP), &poly::WARPS, color);
-            });
+            table.line(|ui| choice(ui, track, device, poly::osc(osc, poly::WARP), &poly::WARPS, color));
             let warp = v(track, poly::WARP).round() as usize;
             if warp > 0 {
-                table.grid(1, |ui, _| knob(ui, track, device, poly::osc(osc, poly::WARP_AMOUNT), "Amount", color, session));
+                knobs(table, track, device, session, color, &of_osc(&[(poly::WARP_AMOUNT, "Amount")]));
                 if matches!(warp, 1 | 2 | poly::RING) {
-                    table.row(match warp { 1 => "Modulated by", 2 => "Synced to", _ => "Rung by" }, |ui| {
-                        choice(ui, track, device, poly::osc(osc, poly::WARP_SOURCE), &poly::SOURCES, color);
-                    });
+                    table.row(match warp { 1 => "Modulated by", 2 => "Synced to", _ => "Rung by" }, |ui| choice(ui, track, device, poly::osc(osc, poly::WARP_SOURCE), &poly::SOURCES, color));
                 }
             }
         }
         if mode == poly::SAMPLE {
             table.row("Loop", |ui| toggle(ui, track, device, poly::osc(osc, poly::LOOP_SAMPLE), "⟲", color));
         }
-        table.heading_with("To", |ui| {
-            choice(ui, track, device, poly::osc(osc, poly::TO), &poly::DESTINATIONS, color);
-        });
+        table.heading_with("To", |ui| choice(ui, track, device, poly::osc(osc, poly::TO), &poly::DESTINATIONS, color));
     });
-    if response.dnd_hover_payload::<FileDrag>().is_some() {
-        ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
-    }
-    if let Some(file) = response.dnd_release_payload::<FileDrag>() {
-        load_sample(track, device, osc, file.0.clone());
-        session.action_label = Some("Load Sample".into());
-    }
-}
-
-/// A slim block with one button that adds something: an oscillator, an LFO.
-fn add_block(ui: &mut Ui, row: egui::Id, label: &str, hint: &str, color: Color32, add: impl FnOnce()) {
-    let mut clicked = false;
-    block_in_row(ui, 120.0, row, |table| {
-        table.line(|ui| {
-            if super::widgets::segment_in(ui, false, label, color).on_hover_text(hint).clicked() {
-                clicked = true;
-            }
-        });
-    });
-    if clicked {
-        add();
+    if let Some(path) = loaded.or(widgets::file_drop(&block, color)) {
+        load_sample(track, device, osc, path, session);
     }
 }
 
 /// An envelope's block: its picture and its times, with its hold, curve and loop.
 #[allow(clippy::too_many_arguments)]
-fn envelope_block(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, row: egui::Id, name: &str, fields: [usize; 8], color: Color32, note: &str) {
+fn envelope_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, fields: [usize; 7], color: Color32, note: &str) {
     let playhead = session.transport.playhead;
-    let [a, h, d, s, r, c, l, _] = fields;
-    block_in_row(ui, OSC_W, row, |table| {
-        table.heading_with(name, |ui| {
-            toggle(ui, track, device, l, "Loop", color);
-        });
-        table.area(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::hover());
-            ui.painter().rect_filled(rect, 0.0, theme::bg());
-            let get = |i| value(track, device, i, playhead);
-            envelope(&ui.painter_at(rect), rect.shrink(6.0), get(a) + get(h), get(d), get(s) / 100.0, get(r), color);
-        });
-        let knobs = [(a, "Attack"), (h, "Hold"), (d, "Decay"), (s, "Sustain"), (r, "Release"), (c, "Curve")];
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+    let [a, h, d, s, r, c, l] = fields;
+    row.block(|table| {
+        table.heading_with(name, |ui| toggle(ui, track, device, l, "Loop", color));
+        let (painter, graph) = table.graph("Envelope", PREVIEW_H, Sense::hover());
+        let get = |i| value(track, device, i, playhead);
+        envelope(&painter, graph.rect.shrink(6.0), get(a) + get(h), get(d), get(s) / 100.0, get(r), color);
+        knobs(table, track, device, session, color, &[(a, "Attack"), (h, "Hold"), (d, "Decay"), (s, "Sustain"), (r, "Release"), (c, "Curve")]);
         table.note(note);
     });
 }
 
-fn filter_block(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, row: egui::Id, second: bool) {
+fn filter_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session, second: bool) {
     let color = theme::accent();
     let (kind, cutoff, reso, track_i, env) = if second { (poly::FILTER2, poly::CUTOFF2, poly::RESONANCE2, poly::KEY_TRACK2, poly::FILTER_ENV2) } else { (poly::FILTER, poly::CUTOFF, poly::RESONANCE, poly::KEY_TRACK, poly::FILTER_ENV) };
-    block_in_row(ui, OSC_W, row, |table| {
+    row.block(|table| {
         table.heading_with(if second { "Filter 2" } else { "Filter 1" }, |ui| {
             if second {
                 choice(ui, track, device, poly::ROUTING, &poly::ROUTINGS, color);
             }
         });
-        table.line(|ui| {
-            combo(ui, track, device, kind);
-        });
-        let mut knobs = vec![(cutoff, "Cutoff"), (reso, "Reso"), (track_i, "Key Track"), (env, "Env Amt")];
+        table.line(|ui| combo(ui, track, device, kind));
+        let mut shown = vec![(cutoff, "Cutoff"), (reso, "Reso"), (track_i, "Key Track"), (env, "Env Amt")];
         if !second {
-            knobs.extend([(poly::DRIVE, "Drive"), (poly::FILTER_VEL, "Env Vel"), (poly::ENV_PITCH, "Env Pitch")]);
+            shown.extend([(poly::DRIVE, "Drive"), (poly::FILTER_VEL, "Env Vel"), (poly::ENV_PITCH, "Env Pitch")]);
         }
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+        knobs(table, track, device, session, color, &shown);
         let note = if second { "Series runs the first filter into this one; Parallel adds them. Each oscillator's To picks its filter" } else { "Env Amt is the filter envelope's reach, Env Vel how much velocity scales it, Env Pitch how far it moves the pitch" };
         table.note(note);
     });
 }
 
-fn lfo_block(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, row: egui::Id) {
+fn lfo_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session) {
     let color = theme::violet();
     let playhead = session.transport.playhead;
     let on: Vec<usize> = (0..poly::LFO_COUNT).filter(|&l| value(track, device, poly::lfo(l, poly::LFO_ON), playhead) >= 0.5).collect();
-    let tab = ui.id().with(("poly_lfo_tab", device));
-    let chosen = ui.data(|d| d.get_temp::<usize>(tab)).filter(|l| on.contains(l)).or(on.first().copied());
-    block_in_row(ui, OSC_W, row, |table| {
+    row.block(|table| {
+        let tab = egui::Id::new(("poly_lfo_tab", device));
+        let chosen = table.ui().data(|d| d.get_temp::<usize>(tab)).filter(|l| on.contains(l)).or(on.first().copied());
         table.heading_with("LFOs", |ui| {
-            if on.len() < poly::LFO_COUNT && super::widgets::segment_in(ui, false, "+ LFO", color).on_hover_text("Add an LFO: each note's own, starting with it").clicked() {
+            if on.len() < poly::LFO_COUNT && widgets::segment_in(ui, false, "+ LFO", color).on_hover_text("Add an LFO: each note's own, starting with it").clicked() {
                 for l in 0..poly::LFO_COUNT {
                     if let Some(p) = track.param_mut(ParamTarget::Device { device, param: poly::lfo(l, poly::LFO_ON) })
                         && p.value < 0.5
@@ -482,40 +432,32 @@ fn lfo_block(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session,
         };
         // A tab for each, the chosen one's settings under them, and a cross that removes it.
         table.line(|ui| {
-            super::widgets::segments(ui, |ui| {
-                for &k in &on {
-                    if super::widgets::segment_in(ui, k == l, format!("LFO {}", k + 1), color).clicked() {
-                        ui.data_mut(|d| d.insert_temp(tab, k));
-                    }
+            if widgets::at_end(ui, |ui| widgets::segment(ui, false, "×").on_hover_text(format!("Remove LFO {}", l + 1))).clicked()
+                && let Some(p) = track.param_mut(ParamTarget::Device { device, param: poly::lfo(l, poly::LFO_ON) })
+            {
+                p.value = 0.0;
+                session.action_label = Some("Remove LFO".into());
+            }
+            for &k in &on {
+                if widgets::segment_in(ui, k == l, format!("LFO {}", k + 1), color).clicked() {
+                    ui.data_mut(|d| d.insert_temp(tab, k));
                 }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if super::widgets::segment(ui, false, "×").on_hover_text(format!("Remove LFO {}", l + 1)).clicked()
-                    && let Some(p) = track.param_mut(ParamTarget::Device { device, param: poly::lfo(l, poly::LFO_ON) })
-                {
-                    p.value = 0.0;
-                    session.action_label = Some("Remove LFO".into());
-                }
-            });
+            }
         });
-        table.line(|ui| {
-            choice(ui, track, device, poly::lfo(l, poly::LFO_SHAPE), &poly::LFO_SHAPES, color);
-        });
-        table.row("Sync", |ui| {
-            combo(ui, track, device, poly::lfo(l, poly::LFO_SYNC));
-        });
-        let knobs = [(poly::LFO_RATE, "Rate"), (poly::LFO_DELAY, "Delay"), (poly::LFO_TRACK, "Key Track"), (poly::LFO_PITCH, "Pitch"), (poly::LFO_CUTOFF, "Cutoff"), (poly::LFO_POSITION, "Position"), (poly::LFO_LEVEL, "Level")];
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, poly::lfo(l, knobs[k].0), knobs[k].1, color, session));
+        table.line(|ui| choice(ui, track, device, poly::lfo(l, poly::LFO_SHAPE), &poly::LFO_SHAPES, color));
+        table.row("Sync", |ui| combo(ui, track, device, poly::lfo(l, poly::LFO_SYNC)));
+        let of_lfo = [(poly::LFO_RATE, "Rate"), (poly::LFO_DELAY, "Delay"), (poly::LFO_TRACK, "Key Track"), (poly::LFO_PITCH, "Pitch"), (poly::LFO_CUTOFF, "Cutoff"), (poly::LFO_POSITION, "Position"), (poly::LFO_LEVEL, "Level")];
+        knobs(table, track, device, session, color, &of_lfo.map(|(field, name)| (poly::lfo(l, field), name)));
         table.note("Each starts with its note and comes in over its Delay; Sync sets its rate as a note value. The modulation slots can map it anywhere");
     });
 }
 
-fn modulation_block(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, row: egui::Id) {
+fn modulation_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session) {
     let color = theme::violet();
     let playhead = session.transport.playhead;
-    block_in_row(ui, OSC_W, row, |table| {
+    row.block(|table| {
         table.heading_with("Modulation", |ui| {
-            if super::widgets::segment_in(ui, false, "+ Slot", color).on_hover_text("Map a source to a target: the first free slot takes LFO 1").clicked() {
+            if widgets::segment_in(ui, false, "+ Slot", color).on_hover_text("Map a source to a target: the first free slot takes LFO 1").clicked() {
                 // A slot is free while its source is Off (the first of the choices).
                 for m in 0..poly::MOD_COUNT {
                     if let Some(p) = track.param_mut(ParamTarget::Device { device, param: poly::slot(m, poly::MOD_SOURCE) })
@@ -535,122 +477,86 @@ fn modulation_block(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut S
             }
             any = true;
             table.line(|ui| {
-                // Source and target share the row, the arrow between them.
-                let half = ((ui.available_width() - 20.0) / 2.0).max(0.0);
-                ui.allocate_ui(vec2(half, theme::ROW_H), |ui| combo(ui, track, device, poly::slot(m, poly::MOD_SOURCE)));
-                let (gap, _) = ui.allocate_exact_size(vec2(20.0, theme::ROW_H), Sense::hover());
-                let (c, stroke) = (gap.center(), Stroke::new(1.0_f32, theme::text_dim()));
-                ui.painter().line_segment([pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y)], stroke);
-                ui.painter().line_segment([pos2(c.x + 1.5, c.y - 3.5), pos2(c.x + 5.0, c.y)], stroke);
-                ui.painter().line_segment([pos2(c.x + 1.5, c.y + 3.5), pos2(c.x + 5.0, c.y)], stroke);
-                combo(ui, track, device, poly::slot(m, poly::MOD_TARGET));
+                widgets::columns(ui, 2, |ui, k| {
+                    if k == 1 {
+                        widgets::arrow_cell(ui);
+                    }
+                    combo(ui, track, device, poly::slot(m, if k == 0 { poly::MOD_SOURCE } else { poly::MOD_TARGET }));
+                });
             });
-            table.grid(1, |ui, _| knob(ui, track, device, poly::slot(m, poly::MOD_AMOUNT), "Amount", color, session));
+            knobs(table, track, device, session, color, &[(poly::slot(m, poly::MOD_AMOUNT), "Amount")]);
         }
         let note = if any { "Each moves its target by its Amount of the target's range (two octaves for a pitch), for its own note" } else { "No slots mapped: LFOs, envelopes, velocity, key, pressure, timbre, a random value or a macro can move most knobs, per note" };
         table.note(note);
     });
 }
 
-fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
+fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
+    table.set_width(WIDTH);
     let playhead = session.transport.playhead;
-    let osc_row = egui::Id::new(("poly_row", device, 0));
-    ui.horizontal_top(|ui| {
-        let mut shown = 0;
-        for osc in 0..poly::OSC_COUNT {
-            if value(track, device, poly::osc(osc, poly::ON), playhead) >= 0.5 {
-                oscillator(ui, track, device, osc, session, media);
-                shown += 1;
+    table.blocks(poly::OSC_COUNT, |row| {
+        let on: Vec<usize> = (0..poly::OSC_COUNT).filter(|&osc| value(track, device, poly::osc(osc, poly::ON), playhead) >= 0.5).collect();
+        for &osc in &on {
+            oscillator(row, track, device, osc, session, media);
+        }
+        if on.len() < poly::OSC_COUNT {
+            let mut add = false;
+            row.block_of(ADD_W, |table| add = table.button("+ Oscillator", true).on_hover_text("Add an oscillator: the first free one switched on").clicked());
+            if add && add_slot(track, device, poly::OSC_BASE, poly::OSC_COUNT, poly::OSC_PARAMS, poly::ON) {
+                session.action_label = Some("Add Oscillator".into());
             }
         }
-        if shown < poly::OSC_COUNT {
-            add_block(ui, osc_row, "+ Oscillator", "Add an oscillator: the first free one switched on", theme::accent(), || {
-                if add_slot(track, device, poly::OSC_BASE, poly::OSC_COUNT, poly::OSC_PARAMS, poly::ON) {
-                    session.action_label = Some("Add Oscillator".into());
-                }
-            });
-        }
     });
-    let row = egui::Id::new(("poly_row", device, 1));
-    ui.horizontal_top(|ui| {
-        filter_block(ui, track, device, session, row, false);
-        filter_block(ui, track, device, session, row, true);
+    table.blocks(4, |row| {
+        filter_block(row, track, device, session, false);
+        filter_block(row, track, device, session, true);
         let amp = theme::solo();
-        envelope_block(ui, track, device, session, row, "Amp envelope", [poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE, poly::LOOP, 0], amp, "Curve bends the stages: toward a fast start below zero, a slow one above; Loop repeats the attack and decay while the note is held");
-        envelope_block(ui, track, device, session, row, "Filter envelope", [poly::F_ATTACK, poly::F_HOLD, poly::F_DECAY, poly::F_SUSTAIN, poly::F_RELEASE, poly::F_CURVE, poly::F_LOOP, 0], theme::accent(), "Moves both filters by their Env Amt, and the pitch by Env Pitch");
+        envelope_block(row, track, device, session, "Amp envelope", [poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE, poly::LOOP], amp, "Curve bends the stages: toward a fast start below zero, a slow one above; Loop repeats the attack and decay while the note is held");
+        envelope_block(row, track, device, session, "Filter envelope", [poly::F_ATTACK, poly::F_HOLD, poly::F_DECAY, poly::F_SUSTAIN, poly::F_RELEASE, poly::F_CURVE, poly::F_LOOP], theme::accent(), "Moves both filters by their Env Amt, and the pitch by Env Pitch");
     });
-    let row = egui::Id::new(("poly_row", device, 2));
-    ui.horizontal_top(|ui| {
-        envelope_block(ui, track, device, session, row, "Mod envelope", [poly::M_ATTACK, poly::M_HOLD, poly::M_DECAY, poly::M_SUSTAIN, poly::M_RELEASE, poly::M_CURVE, poly::M_LOOP, 0], theme::violet(), "A third envelope for the modulation slots: an FM push that fades, a pitch blip, a warp that opens");
-        lfo_block(ui, track, device, session, row);
-        modulation_block(ui, track, device, session, row);
+    table.blocks(4, |row| {
+        envelope_block(row, track, device, session, "Mod envelope", [poly::M_ATTACK, poly::M_HOLD, poly::M_DECAY, poly::M_SUSTAIN, poly::M_RELEASE, poly::M_CURVE, poly::M_LOOP], theme::violet(), "A third envelope for the modulation slots: an FM push that fades, a pitch blip, a warp that opens");
+        lfo_block(row, track, device, session);
+        modulation_block(row, track, device, session);
         let extra = theme::clip_loop();
-        block_in_row(ui, OSC_W, row, |table| {
-            table.heading_with("Noise", |ui| {
-                choice(ui, track, device, poly::NOISE_TYPE, &poly::NOISES, extra);
-            });
-            let knobs = [(poly::NOISE_LEVEL, "Level"), (poly::NOISE_COLOR, "Color"), (poly::NOISE_DECAY, "Decay"), (poly::NOISE_SUSTAIN, "Sustain")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, extra, session));
-            table.heading_with("To", |ui| {
-                choice(ui, track, device, poly::NOISE_TO, &poly::DESTINATIONS, extra);
-            });
-            table.heading_with("Sub", |ui| {
-                choice(ui, track, device, poly::SUB_WAVE, &poly::SUB_WAVES, extra);
-            });
-            table.row("Octave", |ui| {
-                choice(ui, track, device, poly::SUB_OCTAVE, &poly::SUB_OCTAVES, extra);
-            });
-            table.grid(1, |ui, _| knob(ui, track, device, poly::SUB_LEVEL, "Level", extra, session));
+        row.block(|table| {
+            table.heading_with("Noise", |ui| choice(ui, track, device, poly::NOISE_TYPE, &poly::NOISES, extra));
+            knobs(table, track, device, session, extra, &[(poly::NOISE_LEVEL, "Level"), (poly::NOISE_COLOR, "Color"), (poly::NOISE_DECAY, "Decay"), (poly::NOISE_SUSTAIN, "Sustain")]);
+            table.heading_with("To", |ui| choice(ui, track, device, poly::NOISE_TO, &poly::DESTINATIONS, extra));
+            table.heading_with("Sub", |ui| choice(ui, track, device, poly::SUB_WAVE, &poly::SUB_WAVES, extra));
+            table.row("Octave", |ui| choice(ui, track, device, poly::SUB_OCTAVE, &poly::SUB_OCTAVES, extra));
+            knobs(table, track, device, session, extra, &[(poly::SUB_LEVEL, "Level")]);
             table.note("Noise has its own decay to its sustain under the amp envelope, Color from dark to bright; the sub sits under the note, into Filter 1");
         });
     });
-    let row = egui::Id::new(("poly_row", device, 3));
-    ui.horizontal_top(|ui| {
+    table.blocks(4, |row| {
         let play = theme::clip_loop();
-        block_in_row(ui, OSC_W, row, |table| {
-            table.heading_with("Arpeggiator", |ui| {
-                toggle(ui, track, device, poly::ARP, "On", play);
-            });
-            table.row("Mode", |ui| {
-                combo(ui, track, device, poly::ARP_MODE);
-            });
-            table.row("Rate", |ui| {
-                combo(ui, track, device, poly::ARP_RATE);
-            });
-            let knobs = [(poly::ARP_OCTAVES, "Octaves"), (poly::ARP_GATE, "Gate")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, play, session));
+        row.block(|table| {
+            table.heading_with("Arpeggiator", |ui| toggle(ui, track, device, poly::ARP, "On", play));
+            table.row("Mode", |ui| combo(ui, track, device, poly::ARP_MODE));
+            table.row("Rate", |ui| combo(ui, track, device, poly::ARP_RATE));
+            knobs(table, track, device, session, play, &[(poly::ARP_OCTAVES, "Octaves"), (poly::ARP_GATE, "Gate")]);
             table.heading("Chord");
-            table.line(|ui| {
-                combo(ui, track, device, poly::CHORD);
-            });
+            table.line(|ui| combo(ui, track, device, poly::CHORD));
             table.note("The arpeggiator steps through the held keys on the song's beat, or its own while the song is stopped; a chord plays its notes with every key (the arpeggiator steps through them too)");
         });
         let fx = theme::text_dim();
-        block_in_row(ui, OSC_W, row, |table| {
-            table.heading_with("Delay", |ui| {
-                choice(ui, track, device, poly::DELAY_MODE, &crate::model::delay::MODES, fx);
-            });
-            table.row("Time", |ui| {
-                combo(ui, track, device, poly::DELAY_DIVISION);
-            });
-            let knobs = [(poly::DELAY_FEEDBACK, "Feedback"), (poly::DELAY_MIX, "Mix")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, fx, session));
+        row.block(|table| {
+            table.heading_with("Delay", |ui| choice(ui, track, device, poly::DELAY_MODE, &crate::model::delay::MODES, fx));
+            table.row("Time", |ui| combo(ui, track, device, poly::DELAY_DIVISION));
+            knobs(table, track, device, session, fx, &[(poly::DELAY_FEEDBACK, "Feedback"), (poly::DELAY_MIX, "Mix")]);
             table.heading("Reverb");
-            let knobs = [(poly::REVERB_SIZE, "Size"), (poly::REVERB_DECAY, "Decay"), (poly::REVERB_DAMPING, "Damping"), (poly::REVERB_MIX, "Mix")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, fx, session));
+            knobs(table, track, device, session, fx, &[(poly::REVERB_SIZE, "Size"), (poly::REVERB_DECAY, "Decay"), (poly::REVERB_DAMPING, "Damping"), (poly::REVERB_MIX, "Mix")]);
             table.heading("Chorus");
-            let knobs = [(poly::CHORUS, "Amount"), (poly::CHORUS_RATE, "Rate")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, fx, session));
+            knobs(table, track, device, session, fx, &[(poly::CHORUS, "Amount"), (poly::CHORUS_RATE, "Rate")]);
             table.note("After the voices, so a preset carries its space: the Delay and Reverb devices' sound, at these settings");
         });
         let pitch = theme::violet();
-        block_in_row(ui, OSC_W, row, |table| {
+        row.block(|table| {
             table.heading("Pitch");
-            table.row("Tuning", |ui| {
-                combo(ui, track, device, poly::TUNING);
-            });
+            table.row("Tuning", |ui| combo(ui, track, device, poly::TUNING));
             table.line(|ui| {
-                if super::widgets::segment(ui, false, "Load scale…").on_hover_text("A Scala .scl file: its degrees from the root").clicked()
+                if widgets::segment(ui, false, "Load scale…").on_hover_text("A Scala .scl file: its degrees from the root").clicked()
                     && let Some(path) = rfd::FileDialog::new().add_filter("Scala scale", &["scl"]).set_title("Load scale").pick_file()
                     && let Ok(text) = std::fs::read_to_string(&path)
                     && let Some(tuning) = crate::model::Tuning::parse_scl(&path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()), &text)
@@ -663,23 +569,18 @@ fn polysynth_body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Ses
                     session.action_label = Some("Load Scale".into());
                 }
                 let name = track.devices.iter().find(|d| d.id == device).and_then(|d| d.tuning.as_ref()).map_or("No scale file".to_string(), |t| format!("{} ({} notes)", t.name, t.cents.len()));
-                ui.add_space(8.0);
-                widgets::caption(ui, name);
+                widgets::note_cell(ui, name);
             });
-            let knobs = [(poly::TUNING_ROOT, "Root"), (poly::DRIFT, "Drift")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, pitch, session));
+            knobs(table, track, device, session, pitch, &[(poly::TUNING_ROOT, "Root"), (poly::DRIFT, "Drift")]);
             table.heading("Macros");
-            let knobs: Vec<(usize, String)> = (0..poly::MACRO_COUNT).map(|m| (poly::MACRO_BASE + m, format!("Macro {}", m + 1))).collect();
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, &knobs[k].1, pitch, session));
+            let macros: Vec<(usize, String)> = (0..poly::MACRO_COUNT).map(|m| (poly::MACRO_BASE + m, format!("Macro {}", m + 1))).collect();
+            knobs(table, track, device, session, pitch, &macros);
             table.note("Drift wanders each note from true by its own random amount. Macros move whatever the modulation slots map them to; automate them or map MPE to them");
         });
         let out = theme::text_dim();
-        block_in_row(ui, OSC_W, row, |table| {
-            table.heading_with("Output", |ui| {
-                choice(ui, track, device, poly::VOICES, &poly::VOICE_MODES, out);
-            });
-            let knobs = [(poly::VOLUME, "Volume"), (poly::VELOCITY, "Velocity"), (poly::GLIDE, "Glide")];
-            table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, out, session));
+        row.block(|table| {
+            table.heading_with("Output", |ui| choice(ui, track, device, poly::VOICES, &poly::VOICE_MODES, out));
+            knobs(table, track, device, session, out, &[(poly::VOLUME, "Volume"), (poly::VELOCITY, "Velocity"), (poly::GLIDE, "Glide")]);
             table.note("Mono plays one note at a time, each starting afresh; Legato slides a held note into the next (Glide sets how fast) without starting over");
             mpe(table, track, device, session);
             table.note("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.");
@@ -737,10 +638,10 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         let mut collapsed = ctx.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
         super::window::fitted(ctx, id, &title, collapsed)
             .default_pos(ctx.content_rect().center() - vec2(470.0, 260.0))
-            .show(ctx, |ui| {
-                let close = super::window::header(ui, &title, Some(&mut collapsed), |ui| {
+            .show(ctx, |ui| widgets::table(ui, |table| {
+                let close = super::window::header(table, &title, Some(&mut collapsed), |ui| {
                     let tip = if midi { "Live MIDI plays this device" } else { "Click to play this device from MIDI, as clicking the window does" };
-                    if super::widgets::segment_in(ui, midi, "MIDI", theme::accent()).on_hover_text(tip).clicked() {
+                    if widgets::segment_in(ui, midi, "MIDI", theme::accent()).on_hover_text(tip).clicked() {
                         session.editor_focus = Some(device);
                     }
                     super::presets::cycler(ui, &mut project.tracks[index], device, session);
@@ -748,37 +649,37 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 if close {
                     keep = false;
                 }
+                let ui = table.ui();
                 if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
                     session.editor_focus = Some(device);
                 }
-                ui.data_mut(|d| d.insert_temp(folded, collapsed));
+                ctx.data_mut(|d| d.insert_temp(folded, collapsed));
                 if collapsed {
                     return;
                 }
                 let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
                 let scale = project.meter_at(session.transport.playhead).scale;
-                // Edge to edge, the editor's blocks sharing their lines.
-                ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
                 let track = &mut project.tracks[index];
-                super::window::fitted_body(ui, id, |ui| {
+                super::window::fitted_body(table, id, |table| {
+                    let ui = table.ui();
                     let (top_left, shown) = (ui.cursor().min, ui.clip_rect());
                     session.people.enter(ui, super::layout::View::Devices, shown);
                     session.people.place(ui, On::Window(device), shown, shown, |p| ((p.x - top_left.x) as f64, p.y - top_left.y), |x, y| top_left + vec2(x as f32, y));
                     match name.as_str() {
-                        "Time" => super::time_editor::body(ui, track, device, session, &time, beats_per_bar),
-                        "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
-                        "Drum Synth" => super::drum_editor::body(ui, track, device, session),
-                        "String Synth" => super::string_editor::body(ui, track, device, session),
-                        "Wind Synth" => super::wind_editor::body(ui, track, device, session),
-                        "Acid Synth" => super::acid_editor::body(ui, track, device, session, &time, scale),
-                        "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media, &time, tempo),
-                        "Ducker" => super::duck_editor::body(ui, track, device, session, &keys),
-                        "Polysynth" => polysynth_body(ui, track, device, session, media),
-                        name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(ui, track, device, session, name, tempo, media),
+                        "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
+                        "Kick Synth" => super::kick_editor::body(table, track, device, session, media),
+                        "Drum Synth" => super::drum_editor::body(table, track, device, session),
+                        "String Synth" => super::string_editor::body(table, track, device, session),
+                        "Wind Synth" => super::wind_editor::body(table, track, device, session),
+                        "Acid Synth" => super::acid_editor::body(table, track, device, session, &time, scale),
+                        "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
+                        "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
+                        "Polysynth" => polysynth_body(table, track, device, session, media),
+                        name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media),
                         _ => {}
                     }
                 });
-            });
+            }));
         if !keep {
             session.synth_editors.remove(&device);
         }
@@ -813,20 +714,19 @@ fn pad_editors(ctx: &egui::Context, project: &mut Project, session: &mut Session
         let mut collapsed = ctx.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
         super::window::fitted(ctx, window, &title, collapsed)
             .default_pos(ctx.content_rect().center() - vec2(400.0, 240.0))
-            .show(ctx, |ui| {
-                if super::window::header(ui, &title, Some(&mut collapsed), |ui| super::presets::cycler(ui, &mut stand_in, id, session)) {
+            .show(ctx, |ui| widgets::table(ui, |table| {
+                if super::window::header(table, &title, Some(&mut collapsed), |ui| super::presets::cycler(ui, &mut stand_in, id, session)) {
                     keep = false;
                 }
-                ui.data_mut(|d| d.insert_temp(folded, collapsed));
+                ctx.data_mut(|d| d.insert_temp(folded, collapsed));
                 if collapsed {
                     return;
                 }
-                ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
-                super::window::fitted_body(ui, window, |ui| match sound.source {
-                    Source::Kick => super::kick_editor::body(ui, &mut stand_in, id, session, media),
-                    _ => super::drum_editor::body(ui, &mut stand_in, id, session),
+                super::window::fitted_body(table, window, |table| match sound.source {
+                    Source::Kick => super::kick_editor::body(table, &mut stand_in, id, session, media),
+                    _ => super::drum_editor::body(table, &mut stand_in, id, session),
                 });
-            });
+            }));
         if !keep {
             session.pad_editors.remove(&(machine, pad));
         }

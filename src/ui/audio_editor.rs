@@ -157,11 +157,10 @@ fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usi
 fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, clip_id: Uid, closable: bool) -> bool {
     let mut label = None;
     let mut close = false;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    egui::ScrollArea::vertical().id_salt(("animation_controls", clip_id)).auto_shrink([false, false]).show(&mut child, |ui| {
+    widgets::table_in(ui, ("animation_controls", clip_id), rect, |table| {
         let Some(clip) = project.clip_mut(clip_id) else { return };
         let (length, offset) = (clip.length, clip.offset);
-        widgets::table(ui, |table| {
+        widgets::List::new("rows").show(table, |table| {
             close = panel_heading(table, "Animation clip", closable);
             if closable {
                 table.text("Name", &clip.name);
@@ -170,17 +169,18 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
             let frames = drawing.frames.len();
             table.text("Frames", frames.to_string());
             let mut looped = clip.loop_region.is_some();
-            if table.switch("Loop", &mut looped) {
+            if table.switch("Loop", &mut looped).changed() {
                 clip.loop_region = looped.then_some((offset, offset + length));
                 label = Some("Clip Loop");
             }
             table.heading("Warp");
             table.row("Markers", |ui| {
-                widgets::note_cell(ui, drawing.markers.len().to_string(), 60.0);
-                if ui.add_enabled_ui(!drawing.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker: the frames come where they were drawn").clicked() {
+                let some = !drawing.markers.is_empty();
+                if widgets::at_end(ui, |ui| ui.add_enabled_ui(some, |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker: the frames come where they were drawn").clicked()) {
                     drawing.markers.clear();
                     label = Some("Reset Warp");
                 }
+                widgets::note_cell(ui, drawing.markers.len().to_string());
             });
             if fade_rows(table, &mut clip.fade_in, &mut clip.fade_out, length) {
                 label = Some("Fade");
@@ -196,13 +196,7 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
 /// The panel's first row: what it is, and a cross that closes it when it can be.
 fn panel_heading(table: &mut widgets::Table<'_>, text: &str, closable: bool) -> bool {
     let mut close = false;
-    table.heading_with(text, |ui| {
-        if closable {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = widgets::segment(ui, false, "×").on_hover_text("Close the clip settings").clicked();
-            });
-        }
-    });
+    table.title_with(text, "", |ui| close = closable && widgets::segment(ui, false, "×").on_hover_text("Close the clip settings").clicked());
     close
 }
 
@@ -349,15 +343,14 @@ impl AudioEditor {
         let mut label = None;
         let mut apply: Option<Apply> = None;
         let mut close = false;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        egui::ScrollArea::vertical().id_salt(("audio_controls", clip_id)).auto_shrink([false, false]).show(&mut child, |ui| {
+        widgets::table_in(ui, ("audio_controls", clip_id), rect, |table| {
             let Some(clip) = project.clip_mut(clip_id) else { return };
             let (length, offset) = (clip.length, clip.offset);
             let clip_name = clip.name.clone();
             let (mut fade_in, mut fade_out) = (clip.fade_in, clip.fade_out);
             let mut looped = clip.loop_region.is_some();
             let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut clip.content else { return };
-            widgets::table(ui, |table| {
+            widgets::List::new("rows").show(table, |table| {
                 close = panel_heading(table, if video { "Video clip" } else { "Audio clip" }, closable);
                 if closable {
                     table.text("Name", clip_name);
@@ -367,11 +360,11 @@ impl AudioEditor {
                 match (&a.buffer, &a.error) {
                     (Some(b), _) => table.text("Audio", format!("{} Hz · {}", b.rate, axis::format_time(b.duration()))),
                     (None, _) if !a.has_audio => table.text("Audio", "No audio"),
-                    (None, Some(e)) => table.row("Audio", |ui| widgets::warning_cell(ui, e, 0.0)),
+                    (None, Some(e)) => table.row("Audio", |ui| widgets::warning_cell(ui, e)),
                     _ => table.text("Audio", "Decoding…"),
                 };
                 table.row("Gain", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2)));
-                if table.switch("Loop", &mut looped) {
+                if table.switch("Loop", &mut looped).changed() {
                     label = Some("Clip Loop");
                 }
 
@@ -385,27 +378,22 @@ impl AudioEditor {
                 }
                 if m.warped() {
                     table.row("Timing", |ui| {
-                        widgets::note_cell(ui, "Warped", 60.0);
-                        if widgets::segment(ui, false, "Reset").on_hover_text("Remove every warp marker: back to the stretch").clicked() {
+                        if widgets::at_end(ui, |ui| widgets::segment(ui, false, "Reset").on_hover_text("Remove every warp marker: back to the stretch").clicked()) {
                             m.markers.clear();
                             label = Some("Reset Warp");
                         }
+                        widgets::note_cell(ui, "Warped");
                     });
                 } else if let Some(mut tempo) = m.tempo.filter(|_| m.stretched()) {
                     table.row("File tempo", |ui| {
-                        // The button at the row's end, the tempo filling the rest.
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::segment(ui, false, "Unstretch").on_hover_text("Play the file as it is").clicked() {
-                                apply = Some(Apply::Stretch(None));
-                                label = Some("Unstretch");
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                if widgets::fill(ui, egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from").changed() {
-                                    apply = Some(Apply::Tempo(tempo));
-                                    label = Some("Stretch Tempo");
-                                }
-                            });
-                        });
+                        if widgets::at_end(ui, |ui| widgets::segment(ui, false, "Unstretch").on_hover_text("Play the file as it is").clicked()) {
+                            apply = Some(Apply::Stretch(None));
+                            label = Some("Unstretch");
+                        }
+                        if widgets::fill(ui, egui::DragValue::new(&mut tempo).range(20.0..=400.0).speed(0.05).fixed_decimals(2).suffix(" BPM")).on_hover_text("The tempo the file is played from").changed() {
+                            apply = Some(Apply::Tempo(tempo));
+                            label = Some("Stretch Tempo");
+                        }
                     });
                 } else {
                     let found = match &a.grid {
@@ -439,7 +427,7 @@ impl AudioEditor {
                             table.text("Flow", "Ready");
                         }
                         Some(Flow::Failed(e)) => {
-                            table.row("Flow", |ui| widgets::warning_cell(ui, e.to_string(), 0.0));
+                            table.row("Flow", |ui| widgets::warning_cell(ui, e.to_string()));
                         }
                         None => {}
                     }
@@ -479,8 +467,8 @@ impl AudioEditor {
                             if widgets::segment(ui, false, "◀").clicked() {
                                 self.downbeat_shift -= 1;
                             }
-                            widgets::text_cell(ui, format!("{:+}", self.downbeat_shift), 40.0);
-                            if widgets::fill_segment(ui, false, "▶").clicked() {
+                            widgets::readout_cell(ui, format!("{:+}", self.downbeat_shift));
+                            if widgets::segment(ui, false, "▶").clicked() {
                                 self.downbeat_shift += 1;
                             }
                         });
@@ -516,22 +504,24 @@ impl AudioEditor {
                 }
                 table.switch("Preview", &mut self.preview);
                 table.row("Markers", |ui| {
-                    widgets::note_cell(ui, m.markers.len().to_string(), 60.0);
-                    if ui.add_enabled_ui(!m.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker").clicked() {
+                    let some = !m.markers.is_empty();
+                    if widgets::at_end(ui, |ui| ui.add_enabled_ui(some, |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker").clicked()) {
                         m.markers.clear();
                         label = Some("Reset Warp");
                     }
+                    widgets::note_cell(ui, m.markers.len().to_string());
                 });
 
                 table.heading("Slices");
                 let reversed = m.slices.iter().filter(|s| s.reversed).count();
                 let count = if m.slices.is_empty() { "None".to_string() } else { format!("{}{}", m.slices.len(), if reversed > 0 { " · some reversed" } else { "" }) };
                 table.row("Slices", |ui| {
-                    widgets::note_cell(ui, count, 70.0);
-                    if ui.add_enabled_ui(!m.slices.is_empty(), |ui| widgets::segment(ui, false, "Unslice")).inner.on_hover_text("Take every slice away: the clip plays its original as it is").clicked() {
+                    let some = !m.slices.is_empty();
+                    if widgets::at_end(ui, |ui| ui.add_enabled_ui(some, |ui| widgets::segment(ui, false, "Unslice")).inner.on_hover_text("Take every slice away: the clip plays its original as it is").clicked()) {
                         m.slices.clear();
                         label = Some("Clear Slices");
                     }
+                    widgets::note_cell(ui, count);
                 });
                 if fade_rows(table, &mut fade_in, &mut fade_out, length) {
                     label = Some("Fade");

@@ -452,8 +452,6 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     let ruler = Rect::from_min_max(pos2(list.right(), full.top()), pos2(full.right(), full.top() + 20.0));
     let editor = Rect::from_min_max(pos2(list.right(), ruler.bottom()), full.max);
 
-    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list));
-    list_ui.set_clip_rect(list);
     let selected_lane = match session.selection.lane {
         Some((t, l)) if t == track_id && l < track.automation.len() => Some(l),
         _ => None,
@@ -461,11 +459,11 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     let shown = selected_lane.or(if track.automation.is_empty() { None } else { Some(0) });
     let mut select = None;
     let mut add = None;
-    widgets::table(&mut list_ui, |table| {
-        table.title("Lanes", &track.automation.len().to_string(), |ui| {
+    widgets::table_in(ui, "lanes", list, |table| {
+        table.title_with("Lanes", &track.automation.len().to_string(), |ui| {
             let response = widgets::segment(ui, false, "+ Lane").on_hover_text("Automate another parameter");
             egui::Popup::menu(&response).id(response.id.with("lanes")).show(|ui| {
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                widgets::long_list(ui, |ui| {
                     let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
                     for d in &track.devices {
                         for p in 0..d.params.len() {
@@ -481,15 +479,14 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
                 });
             });
         });
-    });
-    widgets::join_above(&mut list_ui);
-    egui::ScrollArea::vertical().id_salt("lanes").auto_shrink([false, false]).show(&mut list_ui, |ui| {
-        for (i, lane) in track.automation.iter().enumerate() {
-            let response = widgets::ListRow::new(&track.param_label(lane.target)).selected(shown == Some(i)).detail(format!("{} pts", lane.points.len())).show(ui);
-            if response.clicked() {
-                select = Some(i);
+        widgets::List::new("lanes").show(table, |table| {
+            for (i, lane) in track.automation.iter().enumerate() {
+                let response = widgets::ListRow::new(&track.param_label(lane.target)).selected(shown == Some(i)).detail(format!("{} pts", lane.points.len())).show(table);
+                if response.clicked() {
+                    select = Some(i);
+                }
             }
-        }
+        });
     });
     if let Some(target) = add {
         let lane = track.ensure_lane(target);

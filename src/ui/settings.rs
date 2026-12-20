@@ -6,48 +6,40 @@ use crate::model::AudioExport;
 use crate::session::Session;
 
 /// Theme and waveform colouring. These belong to the user, not the project, so they live outside it.
-/// A switch row in a table, On or Off. Says whether it was flipped.
-fn switch(table: &mut widgets::Table<'_>, label: &str, on: &mut bool) -> bool {
-    table.switch(label, on)
-}
-
 fn appearance(ui: &mut egui::Ui) {
     let themes = theme::themes();
     let current = theme::name();
     widgets::table(ui, |table| {
         table.heading("Appearance");
         table.row("Theme", |ui| {
-            // The buttons at the end of the row, the drop-down filling the rest.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, "Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
+            widgets::at_end(ui, |ui| {
+                if widgets::segment(ui, false, "Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
                     && let Some(dir) = crate::platform::config_dir().map(|d| d.join("themes"))
                 {
                     let _ = std::fs::create_dir_all(&dir);
                     crate::platform::open_path(&dir);
                 }
-                if widgets::button(ui, "Reload").on_hover_text("Read the theme files again").clicked() {
+                if widgets::segment(ui, false, "Reload").on_hover_text("Read the theme files again").clicked() {
                     let _ = theme::switch(ui.ctx(), &current);
                 }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let mut pick = None;
-                    widgets::Dropdown::new("theme").show(ui, &current, |ui| {
-                        for (heading, dark) in [("Dark", true), ("Light", false)] {
-                            widgets::menu_heading(ui, heading);
-                            for (name, _) in themes.iter().filter(|(_, t)| t.as_ref().is_ok_and(|t| t.dark == dark)) {
-                                if widgets::menu_choice(ui, *name == current, name).clicked() {
-                                    pick = Some(name.clone());
-                                }
-                            }
-                        }
-                        for (name, e) in themes.iter().filter_map(|(n, t)| t.as_ref().err().map(|e| (n, e))) {
-                            widgets::warning(ui, format!("{name}: {e}"));
-                        }
-                    });
-                    if let Some(name) = pick {
-                        let _ = theme::switch(ui.ctx(), &name);
-                    }
-                });
             });
+            let mut pick = None;
+            widgets::Dropdown::new("theme").show(ui, &current, |ui| {
+                for (heading, dark) in [("Dark", true), ("Light", false)] {
+                    widgets::menu_heading(ui, heading);
+                    for (name, _) in themes.iter().filter(|(_, t)| t.as_ref().is_ok_and(|t| t.dark == dark)) {
+                        if widgets::menu_choice(ui, *name == current, name).clicked() {
+                            pick = Some(name.clone());
+                        }
+                    }
+                }
+                for (name, e) in themes.iter().filter_map(|(n, t)| t.as_ref().err().map(|e| (n, e))) {
+                    widgets::warning(ui, format!("{name}: {e}"));
+                }
+            });
+            if let Some(name) = pick {
+                let _ = theme::switch(ui.ctx(), &name);
+            }
         });
         table.row("Waveforms", |ui| {
             let now = theme::wave_colors();
@@ -83,9 +75,10 @@ fn appearance(ui: &mut egui::Ui) {
 /// adds at its end, from the right.
 fn folder_line(table: &mut widgets::Table<'_>, dir: &std::path::Path, buttons: impl FnOnce(&mut egui::Ui)) {
     table.line(|ui| {
+        widgets::at_end(ui, buttons);
         let path = dir.display().to_string();
-        let cell = |ui: &mut egui::Ui| if dir.is_dir() { widgets::text_cell(ui, path.clone(), 0.0) } else { widgets::warning_cell(ui, path.clone(), 0.0) };
-        widgets::line_with_buttons(ui, cell, buttons).0.on_hover_text(&path);
+        let cell = if dir.is_dir() { widgets::text_cell(ui, &path) } else { widgets::warning_cell(ui, &path) };
+        cell.on_hover_text(path);
     });
 }
 
@@ -95,8 +88,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
     }
     let place = crate::config::dir().map_or("config.toml".to_string(), |d| d.join("config.toml").display().to_string());
     let controls = |ui: &mut egui::Ui| {
-        ui.add_space(8.0);
-        widgets::caption(ui, "Shared by every project").on_hover_text(format!("Kept in {place}"));
+        widgets::caption_cell(ui, "Shared by every project").on_hover_text(format!("Kept in {place}"));
     };
     let open = super::window::dialog(ctx, "Settings", controls, |ui| {
         appearance(ui);
@@ -137,9 +129,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         });
         widgets::table(ui, |table| {
             table.heading("Preview and import");
-            switch(table, "Play when selected", &mut settings.preview_autoplay);
+            table.switch("Play when selected", &mut settings.preview_autoplay);
             table.row("Preview volume", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1)));
-            switch(table, "Stretch on import", &mut settings.auto_stretch);
+            table.switch("Stretch on import", &mut settings.auto_stretch);
         });
         widgets::table(ui, |table| {
             table.heading("Export");
@@ -192,11 +184,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     session.rescan_plugins = true;
                 }
             });
-            switch(table, "Always searched", &mut searched);
+            table.switch("Always searched", &mut searched);
             if searched {
                 for format in [crate::model::PluginFormat::Clap, crate::model::PluginFormat::Vst3, crate::model::PluginFormat::Ofx] {
                     for dir in crate::plugin::scan::search_paths(format) {
-                        table.row(format.label(), |ui| widgets::note_cell(ui, dir.display().to_string(), 0.0));
+                        table.row(format.label(), |ui| widgets::note_cell(ui, dir.display().to_string()));
                     }
                 }
             }
@@ -214,7 +206,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             let settings = crate::config::settings();
             for item in BarItem::ALL {
                 let mut shown = item.shown(&settings);
-                if switch(table, item.label(), &mut shown) {
+                if table.switch(item.label(), &mut shown).changed() {
                     item.set_shown(shown);
                 }
             }
@@ -222,7 +214,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         widgets::table(ui, |table| {
             table.heading("Shortcuts");
             let mut hints = keymap::hints();
-            if switch(table, &format!("Hint bars ({})", keymap::text(Action::Hints)), &mut hints) {
+            if table.switch(&format!("Hint bars ({})", keymap::text(Action::Hints)), &mut hints).changed() {
                 keymap::set_hints(hints);
             }
             table.line(|ui| {

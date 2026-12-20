@@ -1,12 +1,13 @@
 //! The Time device's editor: its input and output scrolling by, and its cycle's map drawn with
 //! automation's points, the cycle across and how far back the input played then is up and down.
 
-use eframe::egui::{self, Align2, FontId, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, Sense, Shape, Stroke, pos2};
 
 use super::automation::{Lane, PAD};
 use super::axis::{SongTime, TimeAxis};
 use super::duck_editor::scope;
-use super::synth_editor::knob;
+use super::synth_editor::knobs;
+use super::widgets::Table;
 use super::{theme, widgets};
 use crate::model::{Param, Track, Uid, automation_value, mod_length_label, mod_lengths, time};
 use crate::session::{Session, Snap};
@@ -20,31 +21,27 @@ const LONGEST_BARS: u32 = 4;
 /// The map's steps up and down: an eighth of a cycle back each, sixteen down to its bottom.
 const STEP: f32 = 1.0 / (time::REACH as f32 * 8.0);
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, beats_per_bar: u32) {
-    let color = theme::accent();
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, beats_per_bar: u32) {
     let Some(length) = track.devices.iter().find(|d| d.id == device).and_then(|d| d.cycle.as_ref()).map(|c| c.length) else { return };
-    widgets::block(ui, WIDTH, |table| {
-        table.heading_with("Cycle", |ui| {
-            widgets::Dropdown::new(("time_length", device))
-                .show(ui, mod_length_label(length, beats_per_bar), |ui| {
-                    let values: Vec<_> = mod_lengths(beats_per_bar).into_iter().filter(|v| v.beats <= (LONGEST_BARS * beats_per_bar) as f64).collect();
-                    let mut beats = length;
-                    if widgets::division_menu(ui, &mut beats, &values, true) {
-                        if let Some(cycle) = cycle_of(track, device) {
-                            cycle.set_length(beats);
-                        }
-                        session.action_label = Some("Time Length".into());
+    table.set_width(WIDTH);
+    table.heading_with("Cycle", |ui| {
+        widgets::Dropdown::new(("time_length", device))
+            .show(ui, mod_length_label(length, beats_per_bar), |ui| {
+                let values: Vec<_> = mod_lengths(beats_per_bar).into_iter().filter(|v| v.beats <= (LONGEST_BARS * beats_per_bar) as f64).collect();
+                let mut beats = length;
+                if widgets::division_menu(ui, &mut beats, &values, true) {
+                    if let Some(cycle) = cycle_of(track, device) {
+                        cycle.set_length(beats);
                     }
-                })
-                .on_hover_text("How long a cycle is; it repeats from the song's start");
-        });
-        let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        table.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), false, false));
-        table.area(|ui| map(ui, track, device, session, time));
-        let knobs = [(time::SMOOTH, "Smooth"), (time::MIX, "Mix")];
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
-        table.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, two plays it backwards), rising it catches up. Smooth fades over jumps.");
+                    session.action_label = Some("Time Length".into());
+                }
+            })
+            .on_hover_text("How long a cycle is; it repeats from the song's start");
     });
+    scope(table, device, session, SCOPE_H, false, false);
+    map(table, track, device, session, time);
+    knobs(table, track, device, session, theme::accent(), &[(time::SMOOTH, "Smooth"), (time::MIX, "Mix")]);
+    table.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, two plays it backwards), rising it catches up. Smooth fades over jumps.");
 }
 
 fn cycle_of(track: &mut Track, device: Uid) -> Option<&mut crate::model::Cycle> {
@@ -53,8 +50,9 @@ fn cycle_of(track: &mut Track, device: Uid) -> Option<&mut crate::model::Cycle> 
 
 /// The cycle's map: the cycle across, how far back the input played then is up and down (now along
 /// the top, a cycle back half way down), on a grid of eighths of a cycle the points move in.
-fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime) {
-    let (whole, _) = ui.allocate_exact_size(vec2(WIDTH, MAP_H), Sense::hover());
+fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime) {
+    let (painter, graph) = table.graph("Cycle", MAP_H, Sense::hover());
+    let (ui, whole) = (table.ui(), graph.rect);
     let gutter = Rect::from_min_max(whole.min, pos2(whole.left() + GUTTER, whole.bottom()));
     let rect = Rect::from_min_max(pos2(gutter.right(), whole.top()), whole.max);
     let Some(cycle) = cycle_of(track, device) else { return };
@@ -70,7 +68,6 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time:
         Snap::Off => Snap::Off,
         Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
     };
-    let painter = ui.painter_at(whole);
     painter.rect_filled(rect, 0.0, theme::lane());
     super::axis::draw_grid(&painter, rect, &axis, &time.bars, snap);
     // A line at each step down, whole cycles back standing out, halves a little.
@@ -96,8 +93,8 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time:
     let lane = Lane { span: (0.0, 1.0), bars: None, step: Some(STEP), beats: (0.0, length), fill: true, adds: true };
     let position = Param::new("Heard", -(time::REACH as f32) * 100.0, 0.0, 0.0, "% of a cycle");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    let response = super::automation::edit_points(&mut child, rect, ui.id().with(("time_map", device)), &mut cycle.points, &position, &axis, snap, theme::accent(), &lane, true);
+    child.set_clip_rect(rect.intersect(painter.clip_rect()));
+    let response = super::automation::edit_points(&mut child, rect, egui::Id::new(("time_map", device)), &mut cycle.points, &position, &axis, snap, theme::accent(), &lane, true);
     if response.changed() {
         session.action_label = Some("Edit Time".into());
     }
@@ -105,7 +102,7 @@ fn map(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time:
     // Where the song is in the cycle, as written (it plays on the grid), and how far back it plays.
     let phase = time.swing.written(session.transport.playhead).rem_euclid(length);
     let value = automation_value(&cycle.points, phase).unwrap_or(1.0);
-    let painter = ui.painter_at(rect);
+    let painter = painter.with_clip_rect(child.clip_rect());
     painter.vline(axis.x_written(phase), rect.y_range(), Stroke::new(1.0_f32, theme::playhead()));
     painter.circle_filled(at(phase, value), 3.5, theme::playhead());
 }

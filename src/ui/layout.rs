@@ -672,7 +672,7 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
                 });
             });
         }
-        table.line(|ui| widgets::note_cell(ui, "Drag the lines between panels to resize them.", 0.0));
+        table.note("Drag the lines between panels to resize them.");
     });
     request
 }
@@ -688,7 +688,9 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
         for i in 0..session.tabbed_panels.len() {
             table.line(|ui| {
                 let panel = &mut session.tabbed_panels[i];
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut moved = None;
+                let count = panel.tabs.len();
+                widgets::at_end(ui, |ui| {
                     if widgets::segment(ui, false, "×").on_hover_text("Delete this panel").clicked() {
                         remove = Some(i);
                     }
@@ -703,50 +705,47 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
                             }
                         }
                     });
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let key = Id::new(("tabbed_panel_name", i));
-                        let mut text: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| panel.name.clone());
-                        let edit = widgets::text_field(ui, &mut text, "Name");
-                        if edit.changed() {
-                            ui.data_mut(|d| d.insert_temp(key, text.clone()));
-                        }
-                        if edit.lost_focus() {
-                            ui.data_mut(|d| d.remove::<String>(key));
-                            if text.trim() != panel.name {
-                                rename = Some((i, text));
+                    // From the last: what is added first is the row's end.
+                    for (k, view) in panel.tabs.iter().enumerate().take(count).rev() {
+                        widgets::segment(ui, false, view.label()).on_hover_text("Right-click to move or remove").context_menu(|ui| {
+                            if ui.add_enabled_ui(k > 0, |ui| widgets::menu_item(ui, "Move Left")).inner.clicked() {
+                                moved = Some((k, k - 1));
                             }
-                        }
-                        let mut moved = None;
-                        let count = panel.tabs.len();
-                        for (k, view) in panel.tabs.iter().enumerate() {
-                            widgets::segment(ui, false, view.label()).on_hover_text("Right-click to move or remove").context_menu(|ui| {
-                                if ui.add_enabled_ui(k > 0, |ui| widgets::menu_item(ui, "Move Left")).inner.clicked() {
-                                    moved = Some((k, k - 1));
-                                }
-                                if ui.add_enabled_ui(k + 1 < count, |ui| widgets::menu_item(ui, "Move Right")).inner.clicked() {
-                                    moved = Some((k, k + 1));
-                                }
-                                if widgets::menu_item(ui, "Remove").clicked() {
-                                    moved = Some((k, usize::MAX));
-                                }
-                            });
-                        }
-                        if count == 0 {
-                            widgets::note_cell(ui, "No tabs yet", 0.0);
-                        }
-                        match moved {
-                            Some((k, usize::MAX)) => {
-                                panel.tabs.remove(k);
-                                changed = true;
+                            if ui.add_enabled_ui(k + 1 < count, |ui| widgets::menu_item(ui, "Move Right")).inner.clicked() {
+                                moved = Some((k, k + 1));
                             }
-                            Some((a, b)) => {
-                                panel.tabs.swap(a, b);
-                                changed = true;
+                            if widgets::menu_item(ui, "Remove").clicked() {
+                                moved = Some((k, usize::MAX));
                             }
-                            None => {}
-                        }
-                    });
+                        });
+                    }
+                    if count == 0 {
+                        widgets::caption_cell(ui, "No tabs yet");
+                    }
                 });
+                match moved {
+                    Some((k, usize::MAX)) => {
+                        panel.tabs.remove(k);
+                        changed = true;
+                    }
+                    Some((a, b)) => {
+                        panel.tabs.swap(a, b);
+                        changed = true;
+                    }
+                    None => {}
+                }
+                let key = Id::new(("tabbed_panel_name", i));
+                let mut text: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| panel.name.clone());
+                let edit = widgets::text_field(ui, &mut text, "Name");
+                if edit.changed() {
+                    ui.data_mut(|d| d.insert_temp(key, text.clone()));
+                }
+                if edit.lost_focus() {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                    if text.trim() != panel.name {
+                        rename = Some((i, text));
+                    }
+                }
             });
         }
         table.line(|ui| {
@@ -756,7 +755,7 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
                 changed = true;
             }
         });
-        table.line(|ui| widgets::note_cell(ui, "A new panel shows in the table above once it has a tab.", 0.0));
+        table.note("A new panel shows in the table above once it has a tab.");
     });
     if let Some((i, name)) = rename {
         rename_tabbed(session, i, &name);
@@ -772,11 +771,11 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
 /// Returns what was asked for.
 pub fn window_header(ui: &mut Ui, panel: &Panel, home: Dock) -> Option<Request> {
     let mut request = None;
-    let close = super::window::header(ui, &panel.label(), None, |ui| {
+    let close = super::widgets::table(ui, |table| super::window::header(table, &panel.label(), None, |ui| {
         if super::widgets::segment(ui, false, "Dock").on_hover_text("Put it back in its dock").clicked() {
             request = Some(Request::Place(panel.clone(), home));
         }
-    });
+    }));
     if close {
         request = Some(Request::Hide(panel.clone()));
     }

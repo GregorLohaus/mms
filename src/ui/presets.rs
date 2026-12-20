@@ -82,7 +82,12 @@ fn load(device: &mut crate::model::Device, preset: &Preset, session: &mut Sessio
 /// A preset in a list to pick one from, marked when it is the one called `current`; pointed at, it
 /// says what it is.
 pub fn row(ui: &mut Ui, preset: &Preset, current: Option<&str>) -> egui::Response {
-    let row = widgets::menu_choice(ui, current == Some(preset.name.as_str()), &preset.name);
+    row_with(ui, preset, current, |_| {})
+}
+
+/// A `row` with the buttons `end` adds at its end.
+fn row_with(ui: &mut Ui, preset: &Preset, current: Option<&str>, end: impl FnOnce(&mut Ui)) -> egui::Response {
+    let row = widgets::menu_choice_with(ui, current == Some(preset.name.as_str()), &preset.name, end);
     if !preset.description.is_empty() {
         widgets::hint_beside(ui, &row, &preset.description);
     }
@@ -116,29 +121,28 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
             if !yours.is_empty() {
                 widgets::menu_heading(ui, "Yours");
                 for &p in &yours {
-                    ui.horizontal(|ui| {
-                        if row(ui, p, current.as_deref()).clicked() {
-                            picked = Some(p);
+                    let end = |ui: &mut Ui| {
+                        if widgets::segment(ui, false, "×").on_hover_text("Delete this preset").clicked() {
+                            delete = Some(p.name.clone());
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button(ui, "×").on_hover_text("Delete this preset").clicked() {
-                                delete = Some(p.name.clone());
-                            }
-                        });
-                    });
+                    };
+                    if row_with(ui, p, current.as_deref(), end).clicked() {
+                        picked = Some(p);
+                    }
                 }
             }
             if built_in.is_empty() && yours.is_empty() {
                 widgets::caption(ui, "No presets yet");
             }
         });
-        ui.separator();
         let mut draft = ui.data(|d| d.get_temp::<String>(draft_key)).unwrap_or_default();
-        let mut save = false;
-        ui.horizontal(|ui| {
-            let field = widgets::text_field(ui, &mut draft, "Name");
-            save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            save |= ui.add_enabled_ui(!draft.trim().is_empty(), |ui| widgets::button(ui, "Save")).inner.on_hover_text("Keep how the device is set as a preset of yours").clicked();
+        let save = widgets::table(ui, |table| {
+            table.line(|ui| {
+                let named = !draft.trim().is_empty();
+                let save = widgets::at_end(ui, |ui| ui.add_enabled_ui(named, |ui| widgets::segment(ui, false, "Save")).inner.on_hover_text("Keep how the device is set as a preset of yours").clicked());
+                let field = widgets::text_field(ui, &mut draft, "Name");
+                save || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            })
         });
         if let Some(preset) = picked
             && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)

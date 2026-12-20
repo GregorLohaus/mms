@@ -1,25 +1,27 @@
 //! The Drum Machine's editor: its pads in a grid, the chosen pad's sound, and its patterns, one
 //! row of steps per pad.
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use super::axis::{SongTime, Steps};
-use super::synth_editor::{knob, value};
-use super::widgets::{Table, block, cell_strip, heading_row};
+use super::synth_editor::{knob, load_row, value, waveform};
+use super::widgets::{List, Table};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
 use crate::model::drum_machine::{self as dm, CHOKES, LEVELS, Kit, Source};
 use crate::model::pattern::note_name;
 use crate::model::{Track, Uid, drum, kick};
-use crate::session::{FileDrag, Session};
+use crate::session::Session;
 
 const PAD_W: f32 = 74.0;
 const PAD_H: f32 = 44.0;
 const ROW_H: f32 = 15.0;
+const SAMPLE_H: f32 = 54.0;
 const NAMES_W: f32 = 82.0;
 /// Four pads sharing the lines between them.
 const PADS_W: f32 = PAD_W * 4.0 - 3.0;
-const PAD_PANEL_W: f32 = 420.0;
+/// The pads and, beside them, the chosen one.
+const WIDTH: f32 = 712.0;
 
 fn source_color(source: Source) -> Color32 {
     match source {
@@ -57,50 +59,44 @@ fn load_sample(track: &mut Track, device: Uid, pad: usize, path: std::path::Path
 fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &mut usize, session: &mut Session) {
     let mut order: Vec<usize> = (0..dm::PADS).collect();
     order.sort_by_key(|i| kit.pads[*i].note);
-    for row in (0..4).rev() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = -1.0;
-            for col in 0..4 {
-                let i = order[row * 4 + col];
-                let pad = &kit.pads[i];
-                let (rect, response) = ui.allocate_exact_size(vec2(PAD_W, PAD_H), Sense::click());
-                let color = source_color(pad.source);
-                let on = *selected == i;
-                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &pad.name));
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, if on { color.gamma_multiply(0.35) } else { theme::bg() });
-                widgets::outline(&painter, rect);
-                if on {
-                    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, color);
-                }
-                painter.text(rect.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, &pad.name, FontId::proportional(10.5), theme::text());
-                painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, note_name(pad.note), FontId::monospace(9.0), theme::text_dim());
-                let tag = match pad.source {
-                    Source::Synth => "SYN",
-                    Source::Kick => "KICK",
-                    Source::Sample => "SMP",
-                };
-                painter.text(rect.right_bottom() + vec2(-5.0, -4.0), Align2::RIGHT_BOTTOM, tag, FontId::proportional(8.5), color);
-                if pad.choke > 0 {
-                    painter.text(rect.center_bottom() + vec2(0.0, -4.0), Align2::CENTER_BOTTOM, format!("ch {}", pad.choke), FontId::proportional(8.5), theme::text_dim());
-                }
-                if response.clicked() {
-                    *selected = i;
-                }
-                if response.double_clicked() && dm::source_device(pad.source).is_some() {
-                    session.pad_editors.insert((device, i));
-                }
-                let response = response.on_hover_text(format!("{} on {}: click to pick it, double-click to open its synth's editor, drop audio to sample it", pad.name, note_name(pad.note)));
-                if response.dnd_hover_payload::<FileDrag>().is_some() {
-                    ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0_f32, theme::violet()), egui::StrokeKind::Inside);
-                }
-                if let Some(file) = response.dnd_release_payload::<FileDrag>() {
-                    load_sample(track, device, i, file.0.clone(), kit);
-                    *selected = i;
-                    session.action_label = Some("Load Sample".into());
-                }
-            }
-        });
+    let (area, _) = ui.allocate_exact_size(vec2(PADS_W, PAD_H * 4.0 - 3.0), Sense::hover());
+    for (place, i) in order.into_iter().enumerate() {
+        let (col, row) = (place % 4, 3 - place / 4);
+        let rect = Rect::from_min_size(area.min + vec2(col as f32 * (PAD_W - 1.0), row as f32 * (PAD_H - 1.0)), vec2(PAD_W, PAD_H));
+        let pad = &kit.pads[i];
+        let response = ui.interact(rect, ui.id().with(("pad", i)), Sense::click());
+        let color = source_color(pad.source);
+        let on = *selected == i;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &pad.name));
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, if on { color.gamma_multiply(0.35) } else { theme::bg() });
+        widgets::outline(&painter, rect);
+        if on {
+            painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, color);
+        }
+        painter.text(rect.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, &pad.name, FontId::proportional(10.5), theme::text());
+        painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, note_name(pad.note), FontId::monospace(9.0), theme::text_dim());
+        let tag = match pad.source {
+            Source::Synth => "SYN",
+            Source::Kick => "KICK",
+            Source::Sample => "SMP",
+        };
+        painter.text(rect.right_bottom() + vec2(-5.0, -4.0), Align2::RIGHT_BOTTOM, tag, FontId::proportional(8.5), color);
+        if pad.choke > 0 {
+            painter.text(rect.center_bottom() + vec2(0.0, -4.0), Align2::CENTER_BOTTOM, format!("ch {}", pad.choke), FontId::proportional(8.5), theme::text_dim());
+        }
+        if response.clicked() {
+            *selected = i;
+        }
+        if response.double_clicked() && dm::source_device(pad.source).is_some() {
+            session.pad_editors.insert((device, i));
+        }
+        let response = response.on_hover_text(format!("{} on {}: click to pick it, double-click to open its synth's editor, drop audio to sample it", pad.name, note_name(pad.note)));
+        if let Some(path) = widgets::file_drop(&response, theme::violet()) {
+            load_sample(track, device, i, path, kit);
+            *selected = i;
+            session.action_label = Some("Load Sample".into());
+        }
     }
 }
 
@@ -141,43 +137,15 @@ fn sound(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit, p
     let source = kit.pads[pad].source;
     let color = source_color(source);
     if source == Source::Sample {
-        let ui = table.ui();
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(pad).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, theme::bg());
-        match buffer.as_deref() {
-            Some(b) => {
-                let mid = rect.center().y;
-                for x in 0..rect.width() as usize {
-                    let (a, e) = (x as f64 / rect.width() as f64 * b.len() as f64, (x + 1) as f64 / rect.width() as f64 * b.len() as f64);
-                    if let Some([lo, hi]) = b.range(a, e) {
-                        let px = rect.left() + x as f32 + 0.5;
-                        ui.painter().line_segment([pos2(px, mid - hi * 24.0), pos2(px, mid - lo * 24.0)], Stroke::new(1.0_f32, color.gamma_multiply(0.8)));
-                    }
-                }
-            }
-            None => {
-                widgets::placeholder(ui.painter(), rect, "Drop a sample here or on the pad");
-            }
-        }
-        if response.dnd_hover_payload::<FileDrag>().is_some() {
-            ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
-        }
-        if let Some(file) = response.dnd_release_payload::<FileDrag>() {
-            load_sample(track, device, pad, file.0.clone(), kit);
+        let (painter, graph) = table.graph("Sample", SAMPLE_H, Sense::hover());
+        waveform(&painter, graph.rect, buffer.as_deref(), color.gamma_multiply(0.8));
+        let loaded = load_row(table, "Load a sample for the pad", "An audio file for the pad to play, or drop one on it", sample.as_ref());
+        if let Some(path) = widgets::file_drop(&graph, color).or(loaded) {
+            load_sample(track, device, pad, path, kit);
             session.action_label = Some("Load Sample".into());
         }
-        table.line(|ui| {
-            if widgets::segment(ui, false, "Load…").clicked()
-                && let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "aif", "aiff", "m4a"]).set_title("Load a sample for the pad").pick_file()
-            {
-                load_sample(track, device, pad, path, kit);
-                session.action_label = Some("Load Sample".into());
-            }
-            let name = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("No sample".to_string(), |n| n.to_string_lossy().into_owned());
-            widgets::caption(ui, name);
-        });
     }
     let mut params = kit.pads[pad].params(source);
     let before = params.clone();
@@ -205,9 +173,7 @@ fn pad_panel(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Ki
         }
     });
     table.row("Note", |ui| {
-        ui.add_space(8.0);
-        widgets::readout(ui, note_name(kit.pads[pad].note));
-        ui.add_space(8.0);
+        widgets::readout_cell(ui, note_name(kit.pads[pad].note));
         if widgets::segment(ui, false, "−").on_hover_text("Play it a note lower").clicked() {
             kit.pads[pad].note = kit.pads[pad].note.saturating_sub(1);
         }
@@ -281,16 +247,14 @@ fn playing_step(device: Uid, chosen: usize, steps: &Steps, session: &Session, te
 }
 
 #[allow(clippy::too_many_arguments)]
-fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: &mut usize, session: &mut Session, time: &SongTime, tempo: f64) {
+fn patterns(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit, chosen: &mut usize, session: &mut Session, time: &SongTime, tempo: f64) {
     let color = theme::clip_loop();
-    heading_row(ui, "Patterns", |ui| {
-        {
-            for (i, p) in kit.patterns.iter().enumerate() {
-                let mark = if session.pattern_play == Some((device, i)) { "▶ " } else { "" };
-                let label = format!("{mark}{} {}", i + 1, note_name(p.note));
-                if widgets::segment_in(ui, *chosen == i, label, color).on_hover_text(format!("Pattern {}, played by {}", i + 1, note_name(p.note))).clicked() {
-                    *chosen = i;
-                }
+    table.heading_with("Patterns", |ui| {
+        for (i, p) in kit.patterns.iter().enumerate() {
+            let mark = if session.pattern_play == Some((device, i)) { "▶ " } else { "" };
+            let label = format!("{mark}{} {}", i + 1, note_name(p.note));
+            if widgets::segment_in(ui, *chosen == i, label, color).on_hover_text(format!("Pattern {}, played by {}", i + 1, note_name(p.note))).clicked() {
+                *chosen = i;
             }
         }
         let full = kit.patterns.len() >= dm::PATTERNS;
@@ -319,32 +283,28 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
         }
     });
     if kit.patterns.is_empty() {
-        widgets::note_row(ui, "No patterns: New makes one.");
+        table.note("No patterns: New makes one.");
         return;
     }
     *chosen = (*chosen).min(kit.patterns.len() - 1);
     let playing = session.pattern_play == Some((device, *chosen));
     let p = &mut kit.patterns[*chosen];
-    heading_row(ui, &format!("Pattern {}", *chosen + 1), |ui| {
+    table.heading_with(&format!("Pattern {}", *chosen + 1), |ui| {
         let tip = format!("Play this pattern on {}, through the track's devices, as holding its note does", note_name(p.note));
         if widgets::segment_in(ui, playing, if playing { "⏹ Stop" } else { "▶ Play" }, color).on_hover_text(tip).clicked() {
             session.pattern_play = (!playing).then_some((device, *chosen));
             session.editor_focus = Some(device);
         }
-        ui.add_space(8.0);
-        widgets::caption(ui, format!("Played by {}", note_name(p.note)));
-        ui.add_space(8.0);
+        widgets::caption_cell(ui, format!("Played by {}", note_name(p.note)));
         if widgets::segment(ui, false, "−").on_hover_text("Played by a note lower").clicked() {
             p.note = p.note.saturating_sub(1);
         }
         if widgets::segment(ui, false, "+").on_hover_text("Played by a note higher").clicked() {
             p.note = (p.note + 1).min(127);
         }
-        ui.add_space(8.0);
-        widgets::caption(ui, "Length");
-        ui.add_space(8.0);
+        widgets::caption_cell(ui, "Length");
         let mut length = p.length;
-        ui.add(egui::DragValue::new(&mut length).range(1..=dm::MAX_STEPS).suffix(" steps").speed(0.2)).on_hover_text("Drag or type how many steps it plays before it starts again");
+        widgets::number_cell(ui, egui::DragValue::new(&mut length).range(1..=dm::MAX_STEPS).suffix(" steps").speed(0.2)).on_hover_text("Drag or type how many steps it plays before it starts again");
         for n in [8, 12, 16, 24, 32, 64] {
             if widgets::segment_in(ui, length == n, n.to_string(), color).on_hover_text(format!("{n} steps")).clicked() {
                 length = n;
@@ -363,19 +323,17 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
         }
     });
     let timing = [(dm::RATE, "Rate"), (dm::FEEL, "Feel")];
-    cell_strip(ui, timing.len(), |ui, k| knob(ui, track, device, timing[k].0, timing[k].1, color, session));
+    table.strip(timing.len(), |ui, k| knob(ui, track, device, timing[k].0, timing[k].1, color, session));
     let n = p.length;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), dm::PADS as f32 * ROW_H), Sense::click());
-    widgets::name_area(&response, "Steps");
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, response) = table.graph("Steps", dm::PADS as f32 * ROW_H, Sense::click());
+    let rect = response.rect;
     let grid = Rect::from_min_max(pos2(rect.left() + NAMES_W, rect.top()), rect.max);
     let playhead = session.transport.playhead;
     let step_beats = crate::model::note_value(value(track, device, dm::RATE, playhead), value(track, device, dm::FEEL, playhead)).max(1e-3);
     let steps = Steps::new(time, playhead, grid.left(), grid.right(), n, step_beats);
     if let Some(step) = playing_step(device, *chosen, &steps, session, tempo) {
         painter.rect_filled(Rect::from_x_y_ranges(steps.x(step)..=steps.x(step + 1), rect.y_range()), 0.0, theme::text().gamma_multiply(0.08));
-        ui.ctx().request_repaint();
+        table.ui().ctx().request_repaint();
     }
     // Rows from the highest note at the top, as in the piano roll.
     let mut order: Vec<usize> = (0..dm::PADS).collect();
@@ -404,7 +362,7 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
         let next = [2, 0, 3, 1];
         p.steps[pad][step] = next[p.steps[pad][step] as usize % 4];
     }
-    widgets::note_row(ui, "Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play and starting the song do.");
+    table.note("Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play and starting the song do.");
 }
 
 fn pattern_key(device: Uid) -> egui::Id {
@@ -416,33 +374,26 @@ pub fn chosen_pattern(ctx: &egui::Context, device: Uid) -> usize {
     ctx.data(|d| d.get_temp(pattern_key(device))).unwrap_or(0)
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache, time: &SongTime, tempo: f64) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache, time: &SongTime, tempo: f64) {
     let Some(mut kit) = kit(track, device) else { return };
+    table.set_width(WIDTH);
     let before = kit.clone();
     let pad_key = egui::Id::new(("drum_machine_pad", device));
-    let mut pad = ui.data(|d| d.get_temp::<usize>(pad_key)).unwrap_or(0).min(dm::PADS - 1);
-    let mut pattern = chosen_pattern(ui.ctx(), device);
-    ui.horizontal_top(|ui| {
-        let pads_block = block(ui, PADS_W, |table| {
+    let ctx = table.ui().ctx().clone();
+    let mut pad = ctx.data(|d| d.get_temp::<usize>(pad_key)).unwrap_or(0).min(dm::PADS - 1);
+    let mut pattern = chosen_pattern(&ctx, device);
+    table.blocks(2, |row| {
+        let pads_block = row.block_of(PADS_W, |table| {
             table.heading("Pads");
-            table.area(|ui| {
-                ui.spacing_mut().item_spacing.y = -1.0;
-                pads(ui, track, device, &mut kit, &mut pad, session);
-            });
-            cell_strip(table.ui(), 1, |ui, _| knob(ui, track, device, dm::VOLUME, "Volume", theme::text_dim(), session));
+            table.area(|ui| pads(ui, track, device, &mut kit, &mut pad, session));
+            table.strip(1, |ui, _| knob(ui, track, device, dm::VOLUME, "Volume", theme::text_dim(), session));
         });
         // The chosen pad's block is as tall as the pads'; more than fits scrolls.
         let height = pads_block.rect.height();
-        block(ui, PAD_PANEL_W, |table| {
-            let ui = table.ui();
-            ui.set_min_height(height);
-            egui::ScrollArea::vertical().id_salt(("drum_machine_pad", device)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                widgets::table(ui, |table| pad_panel(table, track, device, &mut kit, pad, session, media));
-            });
-        });
+        row.block(|table| List::new(("drum_machine_pad", device)).up_to(height).show(table, |table| pad_panel(table, track, device, &mut kit, pad, session, media)));
     });
-    block(ui, PADS_W + PAD_PANEL_W - 1.0, |table| patterns(table.ui(), track, device, &mut kit, &mut pattern, session, time, tempo));
-    ui.data_mut(|d| {
+    table.part(|table| patterns(table, track, device, &mut kit, &mut pattern, session, time, tempo));
+    ctx.data_mut(|d| {
         d.insert_temp(pad_key, pad);
         d.insert_temp(pattern_key(device), pattern);
     });

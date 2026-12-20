@@ -35,15 +35,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             widgets::Dropdown::new("audio_host").show_value(ui, &mut settings.host, choices);
         });
         table.row("Device", |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked() {
-                    cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let choices = std::iter::once((None, "Default".to_string())).chain(cache.devices.iter().map(|n| (Some(n.clone()), n.clone())));
-                    widgets::Dropdown::new("audio_device").show_value(ui, &mut settings.device, choices);
-                });
-            });
+            if widgets::at_end(ui, |ui| widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked()) {
+                cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
+            }
+            let choices = std::iter::once((None, "Default".to_string())).chain(cache.devices.iter().map(|n| (Some(n.clone()), n.clone())));
+            widgets::Dropdown::new("audio_device").show_value(ui, &mut settings.device, choices);
         });
         table.row("Buffer", |ui| {
             widgets::Dropdown::new("audio_buffer").show_value(ui, &mut settings.buffer, BufferSize::OPTIONS.map(|o| (o, o.label())));
@@ -99,11 +95,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                 table.text("Dropouts", engine.xruns().to_string());
             }
             None => {
-                table.line(|ui| widgets::note_cell(ui, "Audio engine stopped", 0.0));
+                table.note("Audio engine stopped");
             }
         }
         if let Some(error) = &engine.error {
-            table.line(|ui| widgets::warning_cell(ui, error, 0.0).on_hover_text(error));
+            table.warning(error);
         }
         table.line(|ui| {
             if widgets::segment(ui, false, "Restart").clicked() {
@@ -118,16 +114,17 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
     widgets::table(ui, |table| {
         table.heading("MIDI inputs");
         if midi.ports.is_empty() {
-            table.line(|ui| widgets::note_cell(ui, "No MIDI devices found", 0.0));
+            table.note("No MIDI devices found");
         }
         let mut toggle = None;
         for port in &midi.ports {
             table.row(&port.name, |ui| {
-                if widgets::segment(ui, port.enabled, if port.enabled { "On" } else { "Off" }).clicked() {
-                    toggle = Some((port.name.clone(), !port.enabled));
+                let mut enabled = port.enabled;
+                if widgets::on_off(ui, &mut enabled).changed() {
+                    toggle = Some((port.name.clone(), enabled));
                 }
                 if port.enabled && !port.connected {
-                    widgets::warning_cell(ui, "Unavailable", 0.0);
+                    widgets::warning_cell(ui, "Unavailable");
                 }
             });
         }
@@ -135,18 +132,14 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             midi.set_enabled(&name, enabled);
         }
         if let Some(error) = &midi.error {
-            table.line(|ui| widgets::warning_cell(ui, error, 0.0).on_hover_text(error));
+            table.warning(error);
         }
-        let mpe = midi.mpe();
-        let flipped = table.row("MPE", |ui| {
-            widgets::segment(ui, mpe, if mpe { "On" } else { "Off" })
-                .on_hover_text("Each note on its own channel with per-note pitch bend (±48 semitones), pressure and CC 74 timbre. Off folds every channel onto one.")
-                .clicked()
-        });
-        if flipped {
-            midi.set_mpe(!mpe);
+        let mut mpe = midi.mpe();
+        let tip = "Each note on its own channel with per-note pitch bend (±48 semitones), pressure and CC 74 timbre. Off folds every channel onto one.";
+        if table.switch("MPE", &mut mpe).on_hover_text(tip).changed() {
+            midi.set_mpe(mpe);
         }
-        table.line(|ui| widgets::note_cell(ui, "Input plays the open device editor's track, else the selected track.", 0.0));
+        table.note("Input plays the open device editor's track, else the selected track.");
     });
     });
     session.show_audio_settings = open;

@@ -337,7 +337,7 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", clips, "Click", shift),
-            gesture(Action::SliceClip, "slice-clip", "Slice the Clip (Not the Notes)", notes, "Click", shift),
+            gesture(Action::SliceClip, "slice-clip", "Slice Only the Clip", notes, "Click", shift),
             gesture(Action::SnapBypass, "snap-bypass", "Free (No Snap)", TIMELINES, "Drag", alt),
             gesture(Action::Tension, "tension", "Curve Tension", &[Scope::Arranger, Scope::Automation], "Drag Segment", alt),
             gesture(Action::Zoom, "zoom", "Zoom", TIMELINES, "Scroll", ctrl),

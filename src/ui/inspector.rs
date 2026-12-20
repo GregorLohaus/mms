@@ -7,9 +7,7 @@ use crate::session::Session;
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
     let bpb = project.beats_per_bar;
     let bars = project.bars();
-    let width = ui.available_width();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.set_max_width(width);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| widgets::tables(ui, |ui| {
         let clip_id = session
             .selection
             .clips
@@ -24,16 +22,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 table.heading("Selection");
                 table.text("Clips", session.selection.clips.len().to_string());
             });
-            ui.add_space(10.0);
         } else if let Some(clip) = clip_id.and_then(|id| project.clip_mut(id)) {
             widgets::table(ui, |table| {
                 table.heading(&format!("{} clip", clip.kind().label()));
                 table.row("Name", |ui| {
                     let mut shown = clip.tint(track_color);
-                    if egui::color_picker::color_edit_button_srgba(ui, &mut shown, Alpha::Opaque).on_hover_text("Clip colour").changed() {
+                    if widgets::color_cell(ui, &mut shown, Alpha::Opaque).on_hover_text("Clip colour").changed() {
                         clip.color = Some(shown);
                     }
-                    if clip.color.is_some() && widgets::button(ui, "⟲").on_hover_text("Use the track colour").clicked() {
+                    if clip.color.is_some() && widgets::segment(ui, false, "⟲").on_hover_text("Use the track colour").clicked() {
                         clip.color = None;
                     }
                     widgets::text_field(ui, &mut clip.name, "Name");
@@ -41,17 +38,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 table.row("Start", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| bars.format_position(v).trim().to_string())));
                 table.row("Length", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.length).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb))));
                 table.row("Offset", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.offset).speed(0.05).fixed_decimals(2)));
-                table.row("Muted", |ui| {
-                    if widgets::segment(ui, clip.muted, if clip.muted { "On" } else { "Off" }).clicked() {
-                        clip.muted = !clip.muted;
-                    }
-                });
-                table.row("Loop", |ui| {
-                    let looped = clip.loop_region.is_some();
-                    if widgets::segment(ui, looped, if looped { "On" } else { "Off" }).clicked() {
-                        clip.loop_region = (!looped).then_some((clip.offset, clip.offset + clip.length));
-                    }
-                });
+                table.switch("Muted", &mut clip.muted);
+                let mut looped = clip.loop_region.is_some();
+                if table.switch("Loop", &mut looped).changed() {
+                    clip.loop_region = looped.then_some((clip.offset, clip.offset + clip.length));
+                }
                 if let Some((a, b)) = &mut clip.loop_region {
                     let hi = *b - 1.0 / 32.0;
                     table.row("Loop start", |ui| widgets::fill(ui, egui::DragValue::new(a).range(f64::MIN..=hi).speed(0.05).fixed_decimals(2)));
@@ -74,14 +65,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                     }
                 }
             });
-            ui.add_space(10.0);
         }
 
         if let Some(track) = session.selection.track.and_then(|id| project.track_mut(id)) {
             widgets::table(ui, |table| {
                 table.heading("Track");
                 table.row("Name", |ui| {
-                    egui::color_picker::color_edit_button_srgba(ui, &mut track.color, Alpha::Opaque);
+                    widgets::color_cell(ui, &mut track.color, Alpha::Opaque).on_hover_text("Track colour");
                     widgets::text_field(ui, &mut track.name, "Name");
                 });
                 table.row("Height", |ui| widgets::fill(ui, egui::Slider::new(&mut track.height, 32.0..=200.0).show_value(false)));
@@ -106,7 +96,6 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 table.text("Devices", track.devices.len().to_string());
                 table.text("Lanes", track.automation.len().to_string());
             });
-            ui.add_space(10.0);
         }
 
         widgets::table(ui, |table| {
@@ -115,5 +104,5 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             table.text("Duration", axis::format_time(project.beats_to_seconds(project.end_beat())));
             table.text("Loop", format!("{} – {}", bars.format_position(project.loop_range.0).trim(), bars.format_position(project.loop_range.1).trim()));
         });
-    });
+    }));
 }

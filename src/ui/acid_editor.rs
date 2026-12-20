@@ -2,11 +2,11 @@
 //! octaves with rows for accents, slides and ties under it. The rows are shaded by the project's
 //! scale at the playhead, as the piano roll's are; with Snap on, notes go only where it has them.
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 
-use super::synth_editor::{choice, knob, value};
+use super::synth_editor::{choice, knobs, value};
 use super::axis::{SongTime, Steps};
-use super::widgets::block;
+use super::widgets::Table;
 use super::{theme, widgets};
 use crate::audio::dsp::snap_to_scale;
 use crate::model::pattern::{Play, note_name};
@@ -53,7 +53,7 @@ fn played(note: u8, scale: Option<Scale>, snap: bool) -> u8 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, mut p: Pattern, scale: Option<Scale>, snap: bool) {
+fn grid(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, mut p: Pattern, scale: Option<Scale>, snap: bool) {
     let color = theme::accent();
     let n = p.length;
     let rows = OCTAVES as usize * 12 + 1;
@@ -62,10 +62,8 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time
     let lowest = p.playing().iter().filter(|s| s.play != Play::Rest).map(|s| played(s.note)).min().unwrap_or(Pattern::ROOT);
     let base = (lowest / 12 * 12).min(127 - OCTAVES * 12);
     let height = rows as f32 * ROW_H + FLAG_H * 3.0 + 6.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    widgets::name_area(&response, "Steps");
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, response) = table.graph("Steps", height, Sense::click());
+    let rect = response.rect;
     let notes = Rect::from_min_size(rect.min + vec2(KEYS_W, 0.0), vec2(rect.width() - KEYS_W, rows as f32 * ROW_H));
     let playhead = session.transport.playhead;
     let step_beats = crate::model::note_value(value(track, device, acid::RATE, playhead), value(track, device, acid::FEEL, playhead)).max(1e-3);
@@ -108,7 +106,7 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time
     if let Some(i) = playing {
         let (a, b) = span(i);
         painter.rect_filled(Rect::from_x_y_ranges(a..=b, rect.y_range()), 0.0, theme::text().gamma_multiply(0.08));
-        ui.ctx().request_repaint();
+        table.ui().ctx().request_repaint();
     }
     // The notes, a tie carrying the one before on, a slide reaching into the next.
     let steps = p.playing().to_vec();
@@ -175,80 +173,71 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time
 }
 
 /// `scale`: the project's at the playhead.
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, scale: Option<Scale>) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, scale: Option<Scale>) {
+    table.set_width(WIDTH);
     let color = theme::accent();
-    block(ui, WIDTH, |table| {
-        table.heading_with("Sound", |ui| {
-            choice(ui, track, device, acid::WAVE, &acid::WAVES, color);
-        });
-        let knobs = [(acid::TUNE, "Tune"), (acid::CUTOFF, "Cutoff"), (acid::RESONANCE, "Reso"), (acid::ENV_MOD, "Env Mod"), (acid::DECAY, "Decay"), (acid::ACCENT, "Accent"), (acid::SLIDE, "Slide"), (acid::DRIVE, "Drive"), (acid::VOLUME, "Volume")];
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
-    });
+    table.heading_with("Sound", |ui| choice(ui, track, device, acid::WAVE, &acid::WAVES, color));
+    knobs(table, track, device, session, color, &[(acid::TUNE, "Tune"), (acid::CUTOFF, "Cutoff"), (acid::RESONANCE, "Reso"), (acid::ENV_MOD, "Env Mod"), (acid::DECAY, "Decay"), (acid::ACCENT, "Accent"), (acid::SLIDE, "Slide"), (acid::DRIVE, "Drive"), (acid::VOLUME, "Volume")]);
     let Some(mut p) = pattern(track, device) else { return };
     let seq = theme::clip_loop();
     let snap = value(track, device, acid::SNAP, session.transport.playhead) >= 0.5;
-    block(ui, WIDTH, |table| {
-        table.heading_with("Sequencer", |ui| {
-            choice(ui, track, device, acid::SEQUENCER, &acid::SEQUENCERS, seq);
-            ui.add_space(8.0);
-            widgets::caption(
-                ui,
-                match value(track, device, acid::SEQUENCER, session.transport.playhead).round() as usize {
-                    acid::OFF => "notes play it",
-                    acid::KEYS => "runs while a key is held, from C3",
-                    _ => "runs with the song; held keys transpose it from C3",
-                },
-            );
-        });
-        let knobs = [(acid::RATE, "Rate"), (acid::FEEL, "Feel"), (acid::GATE, "Gate")];
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, seq, session));
-        table.row(&format!("{} steps", p.length), |ui| {
-            if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
-                p.set_length(p.length - 1);
-            }
-            if widgets::segment(ui, false, "+").on_hover_text("One step more").clicked() {
-                p.set_length(p.length + 1);
-            }
-            for (label, tip, steps) in [("◀", "Move every step one earlier", -1), ("▶", "Move every step one later", 1)] {
-                if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
-                    p.shift(steps);
-                }
-            }
-            for (label, tip, semitones) in [("Oct −", "Every note an octave down", -12), ("Oct +", "Every note an octave up", 12)] {
-                if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
-                    p.transpose(semitones);
-                }
-            }
-            let tip = match scale {
-                Some(s) if snap => format!("A new line in {}", s.label()),
-                _ => "A new line in a minor scale".into(),
-            };
-            if widgets::segment(ui, false, "Random").on_hover_text(tip).clicked() {
-                p.randomize(crate::model::pattern::fresh_seed());
-                for step in &mut p.steps {
-                    step.note = played(step.note, scale, snap);
-                }
-            }
-            if widgets::segment(ui, false, "Clear").on_hover_text("Every step a rest").clicked() {
-                p.clear();
-            }
-        });
-        table.row("Scale", |ui| {
-            if widgets::segment_in(ui, snap, "Snap", seq).on_hover_text("Every note it plays to the nearest of the project's scale where it plays, and notes drawn here only in it").clicked()
-                && let Some(param) = track.param_mut(ParamTarget::Device { device, param: acid::SNAP })
-            {
-                param.value = if snap { 0.0 } else { 1.0 };
-                session.action_label = Some(if snap { "Snap Off" } else { "Snap to Scale" }.into());
-            }
-            ui.add_space(8.0);
-            let text = match scale {
-                Some(s) => format!("{}, the project's scale at the playhead", s.label()),
-                None => "The project has no scale at the playhead".into(),
-            };
-            widgets::caption(ui, text);
-        });
-        set_pattern(track, device, session, p);
-        table.area(|ui| grid(ui, track, device, session, time, p, scale, snap));
-        table.note("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.");
+    table.heading_with("Sequencer", |ui| {
+        choice(ui, track, device, acid::SEQUENCER, &acid::SEQUENCERS, seq);
+        widgets::note_cell(
+            ui,
+            match value(track, device, acid::SEQUENCER, session.transport.playhead).round() as usize {
+                acid::OFF => "notes play it",
+                acid::KEYS => "runs while a key is held, from C3",
+                _ => "runs with the song; held keys transpose it from C3",
+            },
+        );
     });
+    knobs(table, track, device, session, seq, &[(acid::RATE, "Rate"), (acid::FEEL, "Feel"), (acid::GATE, "Gate")]);
+    table.row(&format!("{} steps", p.length), |ui| {
+        if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
+            p.set_length(p.length - 1);
+        }
+        if widgets::segment(ui, false, "+").on_hover_text("One step more").clicked() {
+            p.set_length(p.length + 1);
+        }
+        for (label, tip, steps) in [("◀", "Move every step one earlier", -1), ("▶", "Move every step one later", 1)] {
+            if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
+                p.shift(steps);
+            }
+        }
+        for (label, tip, semitones) in [("Oct −", "Every note an octave down", -12), ("Oct +", "Every note an octave up", 12)] {
+            if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
+                p.transpose(semitones);
+            }
+        }
+        let tip = match scale {
+            Some(s) if snap => format!("A new line in {}", s.label()),
+            _ => "A new line in a minor scale".into(),
+        };
+        if widgets::segment(ui, false, "Random").on_hover_text(tip).clicked() {
+            p.randomize(crate::model::pattern::fresh_seed());
+            for step in &mut p.steps {
+                step.note = played(step.note, scale, snap);
+            }
+        }
+        if widgets::segment(ui, false, "Clear").on_hover_text("Every step a rest").clicked() {
+            p.clear();
+        }
+    });
+    table.row("Scale", |ui| {
+        if widgets::segment_in(ui, snap, "Snap", seq).on_hover_text("Every note it plays to the nearest of the project's scale where it plays, and notes drawn here only in it").clicked()
+            && let Some(param) = track.param_mut(ParamTarget::Device { device, param: acid::SNAP })
+        {
+            param.value = if snap { 0.0 } else { 1.0 };
+            session.action_label = Some(if snap { "Snap Off" } else { "Snap to Scale" }.into());
+        }
+        let text = match scale {
+            Some(s) => format!("{}, the project's scale at the playhead", s.label()),
+            None => "The project has no scale at the playhead".into(),
+        };
+        widgets::note_cell(ui, text);
+    });
+    set_pattern(track, device, session, p);
+    grid(table, track, device, session, time, p, scale, snap);
+    table.note("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.");
 }

@@ -200,6 +200,11 @@ impl Screen {
                     }
                     let up = std::iter::successors(tree.parent_map.get(&w.id), |id| tree.parent_map.get(id)).take(DEEP);
                     let parent = up.chain([&area]).find_map(|id| holders.get(id).copied()).filter(|p| parts[*p].layer == *layer);
+                    // A table that is all there is in a panel, and called what that is: they are one.
+                    if let Some(p) = parent.filter(|p| holds && parts[*p].name == name) {
+                        holders.insert(w.id, p);
+                        continue;
+                    }
                     let bounds = node.bounds().filter(|_| holds).map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)));
                     let rect = bounds.unwrap_or(w.interact_rect);
                     let rect = parent.map_or(rect, |p| rect.intersect(parts[p].rect));
@@ -275,8 +280,8 @@ impl Screen {
     pub fn list(&self, area: Rect) -> String {
         let mut kept = vec![false; self.parts.len()];
         for (i, part) in self.parts.iter().enumerate() {
-            // A title in what is called that would only say it again.
-            let again = part.kind == "text" && part.parent.is_some_and(|p| self.parts[p].name == part.name);
+            // A title in what is called that would only say it again, in capitals or not.
+            let again = part.kind == "text" && part.parent.is_some_and(|p| self.parts[p].name.eq_ignore_ascii_case(&part.name));
             if part.listed && !again && mostly_in(part.rect, area) && self.in_sight(part.layer, part.rect.intersect(area)) {
                 kept[i] = true;
                 self.path(i).into_iter().for_each(|p| kept[p] = true);
@@ -385,17 +390,24 @@ pub mod tests {
                     child
                 };
                 let mut panel = child(ui, WINDOW, "Devices");
-                let mut card = child(&mut panel, CARD, "Polysynth");
-                widgets::param_row(&mut card, &mut self.param, None, Color32::RED, &[], true);
-                if widgets::segment(&mut card, self.on, "Mute").clicked() {
-                    self.on = !self.on;
-                }
-                // This isn't called anything, and the line under it is only there to be dragged.
-                card.allocate_exact_size(vec2(200.0, 20.0), Sense::click());
-                let line = card.allocate_exact_size(vec2(200.0, 6.0), Sense::drag()).1;
-                widgets::name_line(&line, "Line between rows");
-                self.line = Some(line.id);
-                panel.put(Rect::from_min_size(OVER.center(), vec2(80.0, 20.0)), egui::Button::new("Under the window"));
+                // All that is in the panel, called what that is.
+                widgets::table_in(&mut panel, "all", WINDOW, |table| {
+                    table.title("Devices", "");
+                    widgets::table_in(table.ui(), "card", CARD, |table| {
+                        table.name("Polysynth");
+                        widgets::param_row(table, &mut self.param, None, Color32::RED, &[], true);
+                        let ui = table.ui();
+                        if widgets::segment(ui, self.on, "Mute").clicked() {
+                            self.on = !self.on;
+                        }
+                        // This isn't called anything, and the line under it is only there to be dragged.
+                        ui.allocate_exact_size(vec2(200.0, 20.0), Sense::click());
+                        let line = ui.allocate_exact_size(vec2(200.0, 6.0), Sense::drag()).1;
+                        widgets::name_line(&line, "Line between rows");
+                        self.line = Some(line.id);
+                    });
+                    table.ui().put(Rect::from_min_size(OVER.center(), vec2(80.0, 20.0)), egui::Button::new("Under the window"));
+                });
             });
             egui::Window::new("Render").title_bar(false).default_rect(OVER).show(ctx, |ui| {
                 widgets::table(ui, |table| {
@@ -454,6 +466,9 @@ pub mod tests {
         let card = screen.list(CARD);
         assert!(card.starts_with("Devices\n  Polysynth: slider \"Cutoff\" = "), "{card}");
         assert!(card.ends_with(", button \"Mute\""), "nothing of what has no name: {card}");
+        // The panel is told of once, not its table and that one's title as well.
+        let all = screen.list(WINDOW);
+        assert_eq!(all.to_lowercase().matches("devices").count(), 1, "{all}");
         // Only what is mostly in it, under what that is in.
         let row = screen.list(Rect::from_min_size(CARD.min + vec2(0.0, 2.0), vec2(150.0, 18.0)));
         assert!(row.starts_with("Devices\n  Polysynth: slider \"Cutoff\" = ") && !row.contains("Mute"), "{row}");

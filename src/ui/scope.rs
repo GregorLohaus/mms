@@ -103,15 +103,15 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     panel.shown = true;
     let window = panel.beats(project.beats_per_bar);
     panel.traces.set_window(window, panel.buckets);
-    ui.spacing_mut().item_spacing.y = -1.0;
-    widgets::heading_row(ui, "Scope", |ui| {
-        for (i, (name, _)) in LENGTHS.iter().enumerate() {
-            if widgets::segment(ui, panel.length == i, *name).on_hover_text("How much of the song the window spans").clicked() {
-                panel.length = i;
+    let devices = devices(project);
+    let (painter, graph) = widgets::table(ui, |table| {
+        table.heading_with("Scope", |ui| {
+            for (i, (name, _)) in LENGTHS.iter().enumerate() {
+                if widgets::segment(ui, panel.length == i, *name).on_hover_text("How much of the song the window spans").clicked() {
+                    panel.length = i;
+                }
             }
-        }
-    });
-    widgets::table(ui, |table| {
+        });
         table.line(|ui| {
             for show in Show::ALL {
                 let tip = match show {
@@ -123,39 +123,37 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
                     panel.show = show;
                 }
             }
-            ui.add_space(12.0);
+            widgets::caption_cell(ui, "Zoom");
             for (i, zoom) in ZOOMS.iter().enumerate() {
                 if widgets::segment(ui, panel.zoom == i, format!("{zoom}×")).on_hover_text("How large the level is drawn").clicked() {
                     panel.zoom = i;
                 }
             }
         });
-    });
-    let devices = devices(project);
-    if devices.is_empty() {
-        let rest = ui.available_rect_before_wrap();
-        widgets::placeholder(ui.painter(), rest, "Add a Scope device to a chain to see its sound here");
-        return;
-    }
-    // A chip for each device, in its track's colour: a click shows or hides it, Alt-click shows it alone.
-    widgets::table(ui, |table| {
-        table.line(|ui| {
-            for (id, track, color) in &devices {
-                let on = !panel.hidden.contains(id);
-                let response = widgets::segment_in(ui, on, track, *color)
-                    .on_hover_text("Click to show or hide it, Alt-click to show it alone");
-                if response.clicked() {
-                    if ui.input(|i| i.modifiers.alt) {
-                        panel.hidden = devices.iter().map(|d| d.0).filter(|d| d != id).collect();
-                    } else if !panel.hidden.remove(id) {
-                        panel.hidden.insert(*id);
+        if !devices.is_empty() {
+            // A chip for each device, in its track's colour: a click shows or hides it, Alt-click shows it alone.
+            table.line(|ui| {
+                for (id, track, color) in &devices {
+                    let on = !panel.hidden.contains(id);
+                    let response = widgets::segment_in(ui, on, track, *color)
+                        .on_hover_text("Click to show or hide it, Alt-click to show it alone");
+                    if response.clicked() {
+                        if ui.input(|i| i.modifiers.alt) {
+                            panel.hidden = devices.iter().map(|d| d.0).filter(|d| d != id).collect();
+                        } else if !panel.hidden.remove(id) {
+                            panel.hidden.insert(*id);
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
+        table.graph("Waves", table.room(), Sense::hover())
     });
-    let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, Sense::hover());
+    let rect = graph.rect;
+    if devices.is_empty() {
+        widgets::placeholder(&painter, rect, "Add a Scope device to a chain to see its sound here");
+        return;
+    }
     let ppp = ui.ctx().pixels_per_point();
     let samples = project.beats_to_seconds(window) * rate;
     panel.buckets = ((rect.width() * ppp).round() as usize).min(samples as usize).clamp(64, MOST);
@@ -187,8 +185,8 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
         ppp,
         palette: [theme::bg(), theme::grid_bar(), theme::grid_beat(), theme::text(), theme::playhead().gamma_multiply(0.5)],
     };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view));
-    ui.painter().text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, LENGTHS[panel.length.min(LENGTHS.len() - 1)].0, FontId::monospace(10.0), theme::text_dim());
+    painter.add(egui_wgpu::Callback::new_paint_callback(rect, view));
+    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, LENGTHS[panel.length.min(LENGTHS.len() - 1)].0, FontId::monospace(10.0), theme::text_dim());
     ui.ctx().request_repaint();
 }
 

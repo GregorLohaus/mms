@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Ui};
 
-use super::{people, theme, widgets, window};
+use super::widgets::{self, Table};
+use super::{people, theme, window};
 use crate::keymap::{self, Action};
 use crate::model::{Device, DeviceKind, PluginFormat, Track, Uid};
 use crate::multiplayer::{HOST, Person, Phase, Transfer};
@@ -123,7 +124,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
     missing(ctx, session);
 }
 
-fn start(table: &mut widgets::Table<'_>, w: &mut Windows, project: &str) {
+fn start(table: &mut Table<'_>, w: &mut Windows, project: &str) {
     if let Some(picked) = table.choices(&["Host", "Join"], Some(w.join as usize)) {
         w.join = picked == 1;
         w.error = None;
@@ -133,7 +134,7 @@ fn start(table: &mut widgets::Table<'_>, w: &mut Windows, project: &str) {
     if table.row("Your name", |ui| widgets::text_field(ui, &mut name, &settings.person())).changed() {
         crate::config::edit_settings(|s| s.name = name);
     }
-    let entered = |field: &egui::Response, table: &mut widgets::Table<'_>| field.lost_focus() && table.ui().input(|i| i.key_pressed(egui::Key::Enter));
+    let entered = |field: &egui::Response, table: &mut Table<'_>| field.lost_focus() && table.ui().input(|i| i.key_pressed(egui::Key::Enter));
     if w.join {
         table.row("Code", |ui| widgets::text_field(ui, &mut w.code, "From the host"));
         let password = table.row("Password", |ui| widgets::text_field(ui, &mut w.password, "From the host"));
@@ -147,7 +148,7 @@ fn start(table: &mut widgets::Table<'_>, w: &mut Windows, project: &str) {
         let password = table.row("Password", |ui| widgets::text_field(ui, &mut w.password, "One to tell the others"));
         if cfg!(feature = "report") {
             let mut takes = !w.no_reports;
-            if table.switch("Reports to Claude", &mut takes) {
+            if table.switch("Reports to Claude", &mut takes).changed() {
                 w.no_reports = !takes;
             }
         }
@@ -162,9 +163,9 @@ fn start(table: &mut widgets::Table<'_>, w: &mut Windows, project: &str) {
     }
 }
 
-fn joining(table: &mut widgets::Table<'_>, phase: &Phase, request: &mut Option<Request>) {
+fn joining(table: &mut Table<'_>, phase: &Phase, request: &mut Option<Request>) {
     match phase {
-        Phase::Coming(done) => table.line(|ui| ui.add(egui::ProgressBar::new(*done).text("Getting the project…").desired_width(ui.available_width()))),
+        Phase::Coming(done) => table.line(|ui| widgets::progress(ui, *done, "Getting the project…")),
         Phase::Trouble(why) => table.text("", why),
         _ => table.text("", "Looking for the host…"),
     };
@@ -173,28 +174,27 @@ fn joining(table: &mut widgets::Table<'_>, phase: &Phase, request: &mut Option<R
     }
 }
 
-fn connected(table: &mut widgets::Table<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>) {
+fn connected(table: &mut Table<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>) {
     let host = now.code.is_some();
     table.text("Project", project);
     if let Some(code) = &now.code {
         table.row("Code", |ui| {
-            widgets::line_with_buttons(
-                ui,
-                |ui| widgets::text_cell(ui, code, 0.0),
-                |ui| {
-                    if widgets::segment(ui, false, "Copy").on_hover_text("Others type it, with the password, under File → Multiplayer… → Join").clicked() {
-                        ui.ctx().copy_text(code.clone());
-                    }
-                },
-            );
+            if widgets::at_end(ui, |ui| widgets::segment(ui, false, "Copy").on_hover_text("Others type it, with the password, under File → Multiplayer… → Join").clicked()) {
+                ui.ctx().copy_text(code.clone());
+            }
+            widgets::text_cell(ui, code);
         });
         if !password.is_empty() {
             table.text("Password", password);
         }
     }
     match &now.phase {
-        Phase::Starting => table.note("Connecting…"),
-        Phase::Trouble(why) => table.warning(why),
+        Phase::Starting => {
+            table.note("Connecting…");
+        }
+        Phase::Trouble(why) => {
+            table.warning(why);
+        }
         _ => {}
     }
     table.heading("People");
@@ -206,22 +206,16 @@ fn connected(table: &mut widgets::Table<'_>, now: &Now, project: &str, password:
         };
         let other = person.seat != now.seat;
         table.row(&who, |ui| {
-            widgets::line_with_buttons(
-                ui,
-                |ui| {
-                    let at = now.place(person);
-                    let cell = widgets::note_cell_of(ui, people::color(person.seat), if at.is_empty() { Now::behind(person) } else { at.into() });
-                    cell.on_hover_text(Now::behind(person))
-                },
-                |ui| {
-                    if host && other && widgets::segment(ui, false, "×").on_hover_text(format!("Remove {} from the session", person.name)).clicked() {
-                        *request = Some(Request::Remove(person.seat));
-                    }
-                    if other && widgets::segment(ui, false, "Go To").on_hover_text(format!("Show what {} is looking at", person.name)).clicked() {
-                        *request = Some(Request::Find(person.seat));
-                    }
-                },
-            );
+            widgets::at_end(ui, |ui| {
+                if host && other && widgets::segment(ui, false, "×").on_hover_text(format!("Remove {} from the session", person.name)).clicked() {
+                    *request = Some(Request::Remove(person.seat));
+                }
+                if other && widgets::segment(ui, false, "Go To").on_hover_text(format!("Show what {} is looking at", person.name)).clicked() {
+                    *request = Some(Request::Find(person.seat));
+                }
+            });
+            let at = now.place(person);
+            widgets::note_cell_of(ui, people::color(person.seat), if at.is_empty() { Now::behind(person) } else { at.into() }).on_hover_text(Now::behind(person));
         });
     }
     if now.people.iter().any(|p| p.way.is_some_and(|w| w.relay)) {
@@ -232,7 +226,7 @@ fn connected(table: &mut widgets::Table<'_>, now: &Now, project: &str, password:
         for t in &now.transfers {
             let done = if t.size == 0 { 1.0 } else { t.done as f32 / t.size as f32 };
             let text = format!("{} {} · {:.1} of {:.1} MB", if t.up { "⏶" } else { "⏷" }, t.name, t.done as f64 / 1e6, t.size as f64 / 1e6);
-            table.line(|ui| ui.add(egui::ProgressBar::new(done).text(text).desired_width(ui.available_width())));
+            table.line(|ui| widgets::progress(ui, done, text));
         }
     }
     if now.reports && !host {
@@ -327,7 +321,7 @@ fn missing(ctx: &egui::Context, session: &mut Session) {
         });
         for m in &w.missing {
             widgets::table(ui, |table| {
-                table.title(&m.name, &format!("{} · {}", m.format.label(), m.tracks.join(", ")), |_| {});
+                table.title(&m.name, &format!("{} · {}", m.format.label(), m.tracks.join(", ")));
                 table.row("Replace with", |ui| {
                     widgets::Dropdown::new(("replace", &m.key)).show(ui, m.stand_in.as_deref().unwrap_or("Nothing"), |ui| {
                         if let Some(with) = replacements(ui, m.kind, plugins, m.stand_in.as_deref()) {
@@ -346,10 +340,10 @@ fn missing(ctx: &egui::Context, session: &mut Session) {
 }
 
 /// The rows of the card of a plugin that isn't installed: that, and the menu that replaces it.
-pub fn missing_rows(ui: &mut Ui, track: &Track, device: &Device, session: &mut Session) {
-    widgets::warning_row(ui, "Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan, or replace it here.");
+pub fn missing_rows(table: &mut Table<'_>, track: &Track, device: &Device, session: &mut Session) {
+    table.warning("Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan, or replace it here.");
     let now = track.stand_in(device.id).map(|d| d.name.as_str());
-    widgets::table_row(ui, |ui| {
+    table.line(|ui| {
         let text = now.map_or("Replace With…".into(), |name| format!("Replaced with {name}"));
         widgets::Dropdown::new(("replace", device.id)).show(ui, text, |ui| {
             if let Some(with) = replacements(ui, device.kind, &session.plugin_list, now) {
@@ -360,17 +354,14 @@ pub fn missing_rows(ui: &mut Ui, track: &Track, device: &Device, session: &mut S
 }
 
 /// The rows of the card of what stands in for a plugin.
-pub fn stand_in_rows(ui: &mut Ui, track: &Track, device: &Device, session: &mut Session) {
+pub fn stand_in_rows(table: &mut Table<'_>, track: &Track, device: &Device, session: &mut Session) {
     if let Some(original) = device.stands_in_for.and_then(|id| track.devices.iter().find(|d| d.id == id)) {
-        let text = match device.on() || !device.enabled || !original.enabled {
+        table.note(match device.on() || !device.enabled || !original.enabled {
             true => format!("In place of {}, where that isn't installed", original.name),
             false => format!("Silent here: {} is installed, and this plays in its place where it isn't", original.name),
-        };
-        widgets::note_row(ui, text);
-        widgets::table_row(ui, |ui| {
-            if widgets::fill_segment(ui, false, "Use It for Everyone").on_hover_text(format!("Takes {} out of the project", original.name)).clicked() {
-                session.multiplayer.request = Some(Request::Keep(vec![original.id]));
-            }
         });
+        if table.button("Use It for Everyone", true).on_hover_text(format!("Takes {} out of the project", original.name)).clicked() {
+            session.multiplayer.request = Some(Request::Keep(vec![original.id]));
+        }
     }
 }

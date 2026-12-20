@@ -1,12 +1,12 @@
 //! Every floating window looks alike. Its frame comes from the theme's style (square corners and
-//! slim margins, set in `theme::apply`), and in place of egui's title bar, which can't be restyled,
-//! each draws `header`: a row across its top, edge to edge, of cells sharing their lines as a
-//! table's do: an optional fold arrow, the title, the window's own controls and a cross that closes
-//! it. A window moves by dragging anywhere that isn't a control.
+//! slim margins, set in `theme::apply`), and what is in it is a table reaching its edges. In place
+//! of egui's title bar, which can't be restyled, that starts with `header`: an optional fold arrow,
+//! the title, the window's own controls and a cross that closes it. A window moves by dragging
+//! anywhere that isn't a control.
 
-use eframe::egui::{self, RichText, Ui, vec2};
+use eframe::egui::{self, Ui, vec2};
 
-use super::{theme, widgets};
+use super::widgets::{self, Table};
 
 /// A window's frame: its content reaches under the frame's line, so the lines of the table in it
 /// along its edges are the window's own, and only where nothing is drawn there does the frame's
@@ -23,50 +23,43 @@ pub fn room(ctx: &egui::Context) -> egui::Rect {
     room
 }
 
-/// The header row. `collapsed`, when given, adds a fold arrow; `controls` sit to the left of the
-/// cross. Says whether the cross was clicked.
-pub fn header(ui: &mut Ui, title: &str, collapsed: Option<&mut bool>, controls: impl FnOnce(&mut Ui)) -> bool {
-    // What comes under it shares its bottom line.
-    let spacing = ui.spacing().item_spacing.y;
-    ui.spacing_mut().item_spacing.y = -1.0;
-    let close = widgets::table_row(ui, |ui| {
+/// The header, a window's first row. `collapsed`, when given, adds a fold arrow; `controls` are to
+/// the left of the cross. Says whether the cross was clicked.
+pub fn header(table: &mut Table<'_>, title: &str, collapsed: Option<&mut bool>, controls: impl FnOnce(&mut Ui)) -> bool {
+    table.line(|ui| {
         if let Some(collapsed) = collapsed
             && widgets::fold_cell(ui, *collapsed).clicked()
         {
             *collapsed = !*collapsed;
         }
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(title).size(11.5).strong().color(theme::text())).truncate().selectable(false));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let close = widgets::at_end(ui, |ui| {
             let close = widgets::segment(ui, false, "×").on_hover_text("Close").clicked();
             controls(ui);
             close
-        })
-        .inner
-    });
-    ui.spacing_mut().item_spacing.y = spacing;
-    close
+        });
+        widgets::title_cell(ui, title, true);
+        close
+    })
 }
 
 /// How wide a dialog is.
 const DIALOG_W: f32 = 440.0;
 
 /// A dialog (Settings, Audio, Render): a window `title` of a set width, not resized or folded, its
-/// `header` with the `controls` it adds and a cross, and under that what `add` puts in it, its forms
+/// `header` with the `controls` it adds and a cross, and under that what `add` puts in it, its tables
 /// apart from one another, scrolling where the screen is too short for it. Says whether it is
 /// still open: false once its cross was clicked.
 pub fn dialog(ctx: &egui::Context, title: &str, controls: impl FnOnce(&mut Ui), add: impl FnOnce(&mut Ui)) -> bool {
     let mut open = true;
     egui::Window::new(title).title_bar(false).resizable(false).collapsible(false).default_width(DIALOG_W).constrain_to(room(ctx)).frame(frame(ctx)).show(ctx, |ui| {
         ui.set_width(DIALOG_W);
-        if header(ui, title, None, controls) {
-            open = false;
-        }
-        // Everything below the header scrolls, so the window fits the screen.
-        let height = room(ui.ctx()).height() - 104.0;
-        egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height.min(640.0)).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            add(ui);
+        widgets::table(ui, |table| {
+            if header(table, title, None, controls) {
+                open = false;
+            }
+            // Everything below the header scrolls, so the window fits the screen.
+            let height = room(ctx).height() - 104.0;
+            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height.min(640.0)).auto_shrink([false, true]).show(table.ui(), |ui| widgets::tables(ui, add));
         });
     });
     open
@@ -107,16 +100,17 @@ pub fn fitted(ctx: &egui::Context, id: egui::Id, title: &str, collapsed: bool) -
     window
 }
 
-/// The body of a `fitted` window, under its header: `add` lays it out in a scroll area that
-/// scrolls both ways when the window is smaller than it, and the window's size and content size
-/// are measured for the next pass.
-pub fn fitted_body<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// The body of a `fitted` window, under its header: a table as wide as `add` makes it, which scrolls
+/// both ways when the window is smaller, and whose size and the window's are measured for the next
+/// pass.
+pub fn fitted_body<R>(table: &mut Table<'_>, id: egui::Id, add: impl FnOnce(&mut Table<'_>) -> R) -> R {
+    let ui = table.ui();
     let key = id.with("fit");
     // Dragging the body moves the window, as the header does; the wheel and the bars scroll.
     let source = egui::scroll_area::ScrollSource { drag: false, ..Default::default() };
     // The bars sit in from the edges, which stay the window's to resize by.
     ui.spacing_mut().scroll.bar_outer_margin = ui.style().interaction.resize_grab_radius_side + 1.0;
-    let out = egui::ScrollArea::both().id_salt(key).scroll_source(source).show(ui, add);
+    let out = egui::ScrollArea::both().id_salt(key).scroll_source(source).show(ui, |ui| widgets::table(ui, add));
     let size = ui.max_rect().size();
     let cap = room(ui.ctx()).shrink(16.0).size();
     let auto = (size + out.content_size - out.inner_rect.size()).min(cap);

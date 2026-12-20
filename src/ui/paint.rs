@@ -152,7 +152,6 @@ fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, drawing: &
 }
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
-    ui.spacing_mut().item_spacing.y = 0.0;
     let whole = ui.available_rect_before_wrap();
     if ui.rect_contains_pointer(whole) && ui.input(|i| i.pointer.any_pressed()) {
         session.focus = Focus::Paint;
@@ -176,14 +175,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     };
     let tweens = index.is_some_and(|i| drawing.frames[i].tween);
     let mut edit = None;
-    widgets::table(ui, |table| {
+    let (painter, response) = widgets::table(ui, |table| {
         let what = match (beat, index) {
             (None, _) if gap_at(project, id, session.transport.playhead).is_some() => "a gap between slices".to_string(),
             (None, _) => "playhead outside the clip".to_string(),
             (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
             (Some(_), None) => "new frame".to_string(),
         };
-        table.title("Paint", &format!("{name} · {what}"), |ui| {
+        table.title_with("Paint", &format!("{name} · {what}"), |ui| {
             if index.is_some() && widgets::segment(ui, false, "Delete Frame").on_hover_text("Take this frame away; the one before holds on").clicked() {
                 edit = Some(Edit::Delete);
             }
@@ -195,10 +194,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
             let song = session.brush.backdrop == Backdrop::Song;
             if song {
                 let mut opacity = session.brush.song_opacity * 100.0;
-                ui.add(egui::DragValue::new(&mut opacity).range(0.0..=100.0).speed(0.5).suffix(" %"))
+                widgets::number_cell(ui, egui::DragValue::new(&mut opacity).range(0.0..=100.0).speed(0.5).suffix(" %"))
                     .on_hover_text("How strongly the song shows through the paper");
                 session.brush.song_opacity = opacity / 100.0;
-                ui.add_space(6.0);
             }
             let hint = format!("Paint over the rest of the song's picture, as strong as the setting beside it. {}", keymap::hint(Action::PaintSong));
             if widgets::segment(ui, song, "Song").on_hover_text(hint).clicked() {
@@ -206,8 +204,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
             }
         });
         table.line(|ui| brush_controls(ui, session));
+        table.graph("Canvas", table.room(), Sense::drag())
     });
-    widgets::join_above(ui);
     if let (Some(edit), Some(b), Some(ClipContent::Animation(drawing))) = (edit, beat, project.clip_mut(id).map(|c| &mut c.content)) {
         match edit {
             Edit::Delete => {
@@ -222,10 +220,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
         return;
     }
 
-    let area = ui.available_rect_before_wrap();
-    let (_, response) = ui.allocate_exact_size(area.size(), Sense::drag());
-    widgets::name_area(&response, "Canvas");
-    ui.painter().rect_filled(area, 0.0, theme::panel_dark());
+    let area = response.rect;
+    painter.rect_filled(area, 0.0, theme::panel_dark());
     let frame = fit(area.shrink(8.0));
     session.people.place_whole(ui, On::Frame(id), frame, area);
     // Where no slice plays, the first stroke fills the gap with a slice of its own to paint in.
@@ -237,7 +233,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     };
     let Some(beat) = beat else {
         let hint = if gap.is_some() { "No slice plays here: paint to fill the gap with one of its own" } else { "Move the playhead into the clip to paint its frames" };
-        super::widgets::placeholder(ui.painter(), area, hint);
+        widgets::placeholder(&painter, area, hint);
         return;
     };
 
@@ -360,29 +356,24 @@ fn brush_controls(ui: &mut Ui, session: &mut Session) {
             brush.tool = tool;
         }
     }
-    ui.add_space(9.0);
     if brush.tool != PaintTool::Eraser {
         let mut color = Color32::from_rgba_unmultiplied(brush.color[0], brush.color[1], brush.color[2], brush.color[3]);
-        if egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::OnlyBlend).changed() {
+        if widgets::color_cell(ui, &mut color, egui::color_picker::Alpha::OnlyBlend).changed() {
             brush.color = color.to_srgba_unmultiplied();
         }
-        ui.add_space(6.0);
     }
-    ui.add(egui::DragValue::new(&mut brush.size).range(0.5..=300.0).speed(0.2).suffix(" px").prefix("Size "))
+    widgets::number_cell(ui, egui::DragValue::new(&mut brush.size).range(0.5..=300.0).speed(0.2).suffix(" px").prefix("Size "))
         .on_hover_text("The width at its fullest, in pixels of a 1080-line frame");
+    let percent = |ui: &mut Ui, share: &mut f32, name: &str, tip: &str| {
+        let mut value = *share * 100.0;
+        widgets::number_cell(ui, egui::DragValue::new(&mut value).range(0.0..=100.0).speed(0.5).suffix(" %").prefix(format!("{name} "))).on_hover_text(tip);
+        *share = value / 100.0;
+    };
     if brush.tool != PaintTool::Eraser {
-        ui.add_space(6.0);
-        let mut taper = brush.taper * 100.0;
-        ui.add(egui::DragValue::new(&mut taper).range(0.0..=100.0).speed(0.5).suffix(" %").prefix("Taper "))
-            .on_hover_text("How far from each end a stroke thins toward a point, as a share of its half length");
-        brush.taper = taper / 100.0;
+        percent(ui, &mut brush.taper, "Taper", "How far from each end a stroke thins toward a point, as a share of its half length");
     }
     if brush.tool != PaintTool::Line {
-        ui.add_space(6.0);
-        let mut smoothing = brush.smoothing * 100.0;
-        ui.add(egui::DragValue::new(&mut smoothing).range(0.0..=100.0).speed(0.5).suffix(" %").prefix("Smooth "))
-            .on_hover_text("How much the brush steadies a shaky hand: the line follows the pen with some lag");
-        brush.smoothing = smoothing / 100.0;
+        percent(ui, &mut brush.smoothing, "Smooth", "How much the brush steadies a shaky hand: the line follows the pen with some lag");
     }
 }
 

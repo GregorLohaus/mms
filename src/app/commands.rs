@@ -2443,7 +2443,7 @@ impl App {
             "preset" => {
                 let (t, d) = self.device(args, 1)?;
                 if !crate::presets::supported(d) {
-                    return Err("a plugin keeps its own presets".into());
+                    return Err(if d.plugin.is_some() { "a plugin keeps its own presets" } else { "it has nothing to set" }.into());
                 }
                 let (id, name, kind) = (d.id, d.name.clone(), d.kind);
                 let preset_name = || -> Result<String, String> { (args.len() > 3).then(|| args[3..].join(" ")).ok_or_else(|| "missing preset name".to_string()) };

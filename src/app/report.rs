@@ -465,10 +465,8 @@ impl App {
                 if sending {
                     table.ui().disable();
                 }
-                table.heading_with("What went wrong", |ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        pick = widgets::segment(ui, false, "Screenshot").on_hover_text(format!("Pick a part of the window to show here ({}, also with this closed)", keymap::text(Action::ReportArea))).clicked();
-                    });
+                table.title_with("What went wrong", "", |ui| {
+                    pick = widgets::segment(ui, false, "Screenshot").on_hover_text(format!("Pick a part of the window to show here ({}, also with this closed)", keymap::text(Action::ReportArea))).clicked();
                 });
                 let pictures: Vec<_> = reporter.shots.iter().map(|(shot, picture)| widgets::Pictured { mark: Shot::mark(shot.number), picture }).collect();
                 let field = table.pictured_text(&mut reporter.message, &pictures);
@@ -595,8 +593,8 @@ impl App {
                 .frame(window::frame(ctx))
                 .show(ctx, |ui| {
                     ui.set_width(NOTICE_W);
-                    open = !window::header(ui, &notice.title, None, |_| {});
                     widgets::table(ui, |table| {
+                        open = !window::header(table, &notice.title, None, |_| {});
                         table.paragraph(&notice.text);
                         if let Some(attach) = &notice.attach
                             && table.button(&format!("Copy \"{attach}\""), true).on_hover_text("Run it in a terminal to read the answer").clicked()

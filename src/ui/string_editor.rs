@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, Ui, pos2, vec2};
 
-use super::synth_editor::{choice, knob};
+use super::synth_editor::{choice, knobs, load_row, mpe, value};
 use super::theme;
-use super::widgets::{Table, block, block_in_row};
+use super::widgets::Table;
 use crate::audio::strings::{MIC_SPREAD, length, preview};
 use crate::audio_data::AudioBuffer;
 use crate::model::{Track, Uid, strings as s};
@@ -16,9 +16,8 @@ use crate::session::Session;
 
 /// The rate a note is drawn from: plenty for a picture.
 const RATE: f32 = 24000.0;
-const CARD_W: f32 = 222.0;
-/// Five cards across, each edge shared with the next.
-const GRAPH_W: f32 = CARD_W * 5.0 - 4.0;
+/// Five cards across.
+const WIDTH: f32 = 1106.0;
 const GRAPH_H: f32 = 140.0;
 const STRING_H: f32 = 54.0;
 
@@ -49,16 +48,15 @@ fn cached_note(ui: &Ui, device: Uid, params: &[f32], seconds: f32) -> Arc<AudioB
 
 /// One note at C3 as it sounds, drawn by the GPU as clips are, its time on a square-root scale so
 /// the attack has room.
-fn graph(ui: &mut Ui, track: &Track, device: Uid) {
+fn graph(table: &mut Table<'_>, track: &Track, device: Uid) {
     let params = values(track, device);
-    let (rect, _) = ui.allocate_exact_size(vec2(GRAPH_W, GRAPH_H), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, graph) = table.graph("Note", GRAPH_H, Sense::hover());
+    let rect = graph.rect;
     let plot = rect.shrink2(vec2(10.0, 12.0));
     let span = [0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0].into_iter().find(|s| *s >= length(&params) * 1.05).unwrap_or(12.0);
     let x = |t: f32| plot.left() + (t / span).sqrt().min(1.0) * plot.width();
     let t_at = |px: f32| ((px - plot.left()) / plot.width()).powi(2) * span;
-    let buffer = cached_note(ui, device, &params, span);
+    let buffer = cached_note(table.ui(), device, &params, span);
     let samples_at = |px: f32| if (plot.left()..=plot.right()).contains(&px) { (t_at(px) * RATE) as f64 } else { f64::NAN };
     super::preview::paint_columns(&painter, plot, &buffer, &samples_at, track.color);
     painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_beat()));
@@ -78,11 +76,10 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid) {
 /// The string from its nut to its bridge with where it is played and where its microphones listen,
 /// and the first harmonics where it is played leaves it: a place a harmonic doesn't move at sounds
 /// none of it.
-fn string_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
+fn string_picture(table: &mut Table<'_>, track: &Track, device: Uid, color: Color32) {
     let params = values(track, device);
-    let (rect, _) = ui.allocate_exact_size(vec2(GRAPH_W, STRING_H), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, graph) = table.graph("String", STRING_H, Sense::hover());
+    let rect = graph.rect;
     let exciter = params.get(s::EXCITER).map_or(0, |e| e.round() as usize);
     let position = params.get(s::POSITION).map_or(0.13, |p| p / 100.0).clamp(0.02, 0.5);
     // The string, nut to the left, bridge to the right.
@@ -140,10 +137,6 @@ fn string_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
     painter.text(pos2(bars.left(), rect.bottom() - 2.0), Align2::LEFT_BOTTOM, "its harmonics, 1 to 16", FontId::proportional(9.0), theme::text_dim());
 }
 
-fn knobs(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32, list: &[(usize, &str)]) {
-    table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, color, session));
-}
-
 /// Takes `path` as the device's sampled body and sets the body to Sample.
 fn load_body(track: &mut Track, device: Uid, path: std::path::PathBuf) {
     if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
@@ -159,21 +152,17 @@ fn load_body(track: &mut Track, device: Uid, path: std::path::PathBuf) {
     }
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+    table.set_width(WIDTH);
     let color = theme::accent();
-    block(ui, GRAPH_W, |table| {
-        table.area(|ui| graph(ui, track, device));
-        table.area(|ui| string_picture(ui, track, device, color));
-    });
-    let row = egui::Id::new(("string_row", device));
+    graph(table, track, device);
+    string_picture(table, track, device, color);
     let playhead = session.transport.playhead;
-    let exciter = super::synth_editor::value(track, device, s::EXCITER, playhead).round() as usize;
-    let body_kind = super::synth_editor::value(track, device, s::BODY, playhead).round() as usize;
-    ui.horizontal_top(|ui| {
-        block_in_row(ui, CARD_W, row, |table| {
-            table.heading_with("Exciter", |ui| {
-                choice(ui, track, device, s::EXCITER, &s::EXCITERS, color);
-            });
+    let exciter = value(track, device, s::EXCITER, playhead).round() as usize;
+    let body_kind = value(track, device, s::BODY, playhead).round() as usize;
+    table.blocks(5, |row| {
+        row.block(|table| {
+            table.heading_with("Exciter", |ui| choice(ui, track, device, s::EXCITER, &s::EXCITERS, color));
             if exciter == s::BOW {
                 knobs(table, track, device, session, color, &[(s::PRESSURE, "Pressure"), (s::BOW_ATTACK, "Attack"), (s::NOISE, "Hair")]);
                 table.note("The bow sticks to the string and slips; pressing harder grinds, and its hair rasps, more before it is up to speed. A note's pressure draws the bow faster");
@@ -183,37 +172,28 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             }
         });
         let string = theme::clip_loop();
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("String");
             knobs(table, track, device, session, string, &[(s::POSITION, "Position"), (s::DECAY, "Decay"), (s::DAMPING, "Damping"), (s::RELEASE, "Release"), (s::STIFFNESS, "Stiffness"), (s::FINGER, "Finger")]);
-            table.heading_with("Touch", |ui| {
-                choice(ui, track, device, s::TOUCH, &s::TOUCHES, string);
-            });
+            table.heading_with("Touch", |ui| choice(ui, track, device, s::TOUCH, &s::TOUCHES, string));
             table.note("Position from the bridge; Decay is its lowest harmonic's, Damping takes the highs sooner. Stiffness stretches the upper partials sharp, as a piano's; Finger dulls the nut end, as on a fretless; a Touch at a node sounds that harmonic");
         });
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("Strings");
             knobs(table, track, device, session, string, &[(s::STRINGS, "Strings"), (s::DETUNE, "Detune"), (s::SYMPATHY, "Sympathy")]);
             table.note("Up to three strings a note, a little apart in tune, so they beat as a piano's do; Sympathy lets the sounding strings set each other ringing through the bridge");
         });
         let body = theme::violet();
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("Body");
-            table.line(|ui| {
-                choice(ui, track, device, s::BODY, &s::BODIES, body);
-            });
+            table.line(|ui| choice(ui, track, device, s::BODY, &s::BODIES, body));
             if body_kind == s::SAMPLE_BODY {
-                table.line(|ui| {
-                    if super::widgets::segment(ui, false, "Load…").on_hover_text("An impulse response of a body: its sound played for every sound that reaches the bridge, a partition late").clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "aif", "aiff", "flac", "mp3", "ogg"]).set_title("Load a body").pick_file()
-                    {
-                        load_body(track, device, path);
-                        session.action_label = Some("Load Body".into());
-                    }
-                    let name = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first()).and_then(|m| m.as_ref()).and_then(|m| m.path.as_deref()).map_or("No sample".to_string(), |p| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
-                    ui.add_space(8.0);
-                    super::widgets::caption(ui, name);
-                });
+                let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
+                let hint = "An impulse response of a body: its sound played for every sound that reaches the bridge, a partition late";
+                if let Some(path) = load_row(table, "Load a body", hint, sample.as_ref()) {
+                    load_body(track, device, path);
+                    session.action_label = Some("Load Body".into());
+                }
             }
             knobs(table, track, device, session, body, &[(s::BODY_AMOUNT, "Amount")]);
             table.heading("Mics");
@@ -221,13 +201,11 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             table.note("Two on the string, left and right, either side of their Position; Mix is them against the body");
         });
         let play = theme::text_dim();
-        block_in_row(ui, CARD_W, row, |table| {
-            table.heading_with("Play", |ui| {
-                choice(ui, track, device, s::VOICES, &s::VOICE_MODES, play);
-            });
+        row.block(|table| {
+            table.heading_with("Play", |ui| choice(ui, track, device, s::VOICES, &s::VOICE_MODES, play));
             knobs(table, track, device, session, play, &[(s::GLIDE, "Glide"), (s::VIBRATO, "Vibrato"), (s::VIBRATO_RATE, "Rate"), (s::STRUM, "Strum"), (s::TUNE, "Tune"), (s::VELOCITY, "Velocity"), (s::VOLUME, "Volume")]);
             table.note("Mono and Legato play one note, a new one retuning the string over the Glide: a slurred pluck is a hammer-on, a slurred bow goes on bowing (Mono plucks or bows again). Vibrato comes in after the onset; Strum spreads a chord's notes, low to high");
-            super::synth_editor::mpe(table, track, device, session);
+            mpe(table, track, device, session);
         });
     });
 }

@@ -3,7 +3,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
-use super::{theme, widgets};
+use super::widgets::{self, Table};
+use super::theme;
 use crate::compositor::{self, look};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::{Flow, MediaCache, Peaks};
@@ -645,28 +646,24 @@ pub fn paint_waveform(painter: &egui::Painter, rect: Rect, peaks: &Peaks, t0: f6
     super::waveform::paint(painter, rect, columns, color);
 }
 
-fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
+/// The file selected in the browser, its picture or its wave, and the loop it plays as.
+fn file_panel(table: &mut Table<'_>, session: &mut Session, media: &mut MediaCache) {
     let Some(preview) = session.preview_file.as_mut() else { return };
     let path = preview.path.clone();
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-    let mut close = false;
-    widgets::table(ui, |table| {
-        table.title("Preview", &name, |ui| {
-            if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
-                close = true;
-            }
-        })
-        .on_hover_text(path.display().to_string());
-    });
-    widgets::join_above(ui);
-    let width = ui.available_width();
+    let (mut close, mut command) = (false, None);
+    table.title_with("Preview", &name, |ui| {
+        if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
+            close = true;
+        }
+    })
+    .on_hover_text(path.display().to_string());
     // Leaves room under the picture for the row of controls.
-    let height = (width * 9.0 / 16.0).min(ui.available_height() - theme::ROW_H + 1.0).max(40.0);
-    let (canvas, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let painter = ui.painter_at(canvas);
+    let height = (table.width() * 9.0 / 16.0).min(table.room() - theme::ROW_H + 1.0).max(40.0);
+    let (painter, graph) = table.graph("Picture", height, Sense::hover());
+    let canvas = graph.rect;
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
     let info = media.info(&path);
-    let mut command = None;
     let duration = info.map_or(0.0, |i| i.duration);
     // Where the loop is, in its beats, and the second of the file playing there.
     let take = preview.take;
@@ -675,7 +672,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     match info {
         Some(i) if i.has_video => {
             media.set_live(preview.playing());
-            if let Some(frame) = media.frame(ui.ctx(), &path, now) {
+            if let Some(frame) = media.frame(table.ui().ctx(), &path, now) {
                 let (texture, aspect) = (frame.nearest(), frame.aspect);
                 let fit = if aspect >= canvas.aspect_ratio() {
                     vec2(canvas.width(), canvas.width() / aspect)
@@ -701,57 +698,53 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
                 painter.line_segment([pos2(x_at(now), canvas.top()), pos2(x_at(now), canvas.bottom())], Stroke::new(1.0_f32, theme::playhead()));
             }
             None => {
-                super::widgets::placeholder(&painter, canvas, "Reading audio…");
+                widgets::placeholder(&painter, canvas, "Reading audio…");
             }
         },
         None => {
             let text = media.error(&path).map_or("Probing…".to_string(), |e| e.lines().next().unwrap_or("Error").to_string());
-            super::widgets::placeholder(&painter, canvas, &text);
+            widgets::placeholder(&painter, canvas, &text);
         }
     }
-    widgets::outline(&painter, canvas);
-    widgets::join_above(ui);
-    widgets::table(ui, |table| {
-        table.line(|ui| {
-            if widgets::toggle_segment(ui, preview.playing(), "⏸", "▶").on_hover_text(if preview.playing() { "Pause" } else { "Play, from the song's next beat" }).clicked() {
-                command = Some(if preview.playing() { preview.pause() } else { preview.play() });
-            }
-            let cell = |ui: &mut Ui, text: String, hint: String| {
-                widgets::readout_cell(ui, text).on_hover_text(hint);
-            };
-            let (tempo, hint) = match take {
-                None => ("Finding tempo…".to_string(), "Looking for the file's tempo".to_string()),
-                Some(t) => match t.found {
-                    Some(bpm) if (t.speed - 1.0).abs() < 1e-4 => (format!("{} BPM", crate::model::format_tempo(bpm)), "Found in the file; it plays as it is".to_string()),
-                    Some(bpm) => (format!("{} BPM", crate::model::format_tempo(bpm)), format!("Found in the file; it plays {:.1}% {} to fit the song", (t.speed - 1.0).abs() * 100.0, if t.speed > 1.0 { "faster" } else { "slower" })),
-                    None => ("No tempo".to_string(), "No steady beat found; it plays as it is".to_string()),
-                },
-            };
-            cell(ui, tempo, hint);
-            let beats = take.map_or(0.0, |t| t.beats);
-            cell(ui, format!("{:.1} / {}", beat, crate::model::format_tempo(beats)), "Where it is in its loop, and how long the loop is, in beats".to_string());
-            // The rest of the row is the position in the loop, to click or drag.
-            let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
-            response.widget_info(|| egui::WidgetInfo::slider(true, beat, "Place in the loop"));
-            if beats > 0.0 {
-                let frac = (beat / beats).clamp(0.0, 1.0) as f32;
-                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 0.0, theme::accent().gamma_multiply(0.35));
-                if (response.clicked() || response.dragged())
-                    && let Some(p) = response.interact_pointer_pos()
-                {
-                    let to = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * beats;
-                    if let Some(c) = preview.seek(to) {
-                        command = Some(c);
-                    }
-                }
-                if response.hovered() || response.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    table.line(|ui| {
+        if widgets::toggle_segment(ui, preview.playing(), "⏸", "▶").on_hover_text(if preview.playing() { "Pause" } else { "Play, from the song's next beat" }).clicked() {
+            command = Some(if preview.playing() { preview.pause() } else { preview.play() });
+        }
+        let cell = |ui: &mut Ui, text: String, hint: String| {
+            widgets::readout_cell(ui, text).on_hover_text(hint);
+        };
+        let (tempo, hint) = match take {
+            None => ("Finding tempo…".to_string(), "Looking for the file's tempo".to_string()),
+            Some(t) => match t.found {
+                Some(bpm) if (t.speed - 1.0).abs() < 1e-4 => (format!("{} BPM", crate::model::format_tempo(bpm)), "Found in the file; it plays as it is".to_string()),
+                Some(bpm) => (format!("{} BPM", crate::model::format_tempo(bpm)), format!("Found in the file; it plays {:.1}% {} to fit the song", (t.speed - 1.0).abs() * 100.0, if t.speed > 1.0 { "faster" } else { "slower" })),
+                None => ("No tempo".to_string(), "No steady beat found; it plays as it is".to_string()),
+            },
+        };
+        cell(ui, tempo, hint);
+        let beats = take.map_or(0.0, |t| t.beats);
+        cell(ui, format!("{:.1} / {}", beat, crate::model::format_tempo(beats)), "Where it is in its loop, and how long the loop is, in beats".to_string());
+        // The rest of the row is the position in the loop, to click or drag.
+        let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::slider(true, beat, "Place in the loop"));
+        if beats > 0.0 {
+            let frac = (beat / beats).clamp(0.0, 1.0) as f32;
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 0.0, theme::accent().gamma_multiply(0.35));
+            if (response.clicked() || response.dragged())
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let to = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * beats;
+                if let Some(c) = preview.seek(to) {
+                    command = Some(c);
                 }
             }
-        });
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
     });
     if preview.playing() {
-        ui.ctx().request_repaint();
+        table.ui().ctx().request_repaint();
     }
     if close {
         if preview.playing() {
@@ -764,8 +757,6 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     }
 }
 
-/// The picture of the song at the playhead, or of the file selected in the browser: a table, its
-/// rows meeting the picture and the panel's edges.
 /// Picking a Chroma Key's screen colour: a click on its track's picture takes the colour there,
 /// as the key sees it.
 fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, session: &mut Session, device: Uid, shown: &[Shown]) {
@@ -801,47 +792,38 @@ fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, s
     }
 }
 
+/// The picture of the song at the playhead, or of the file selected in the browser: a table, its
+/// rows meeting the picture and the panel's edges.
 pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut MediaCache) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    if session.preview_file.is_some() {
-        file_panel(ui, session, media);
-        return;
-    }
+    widgets::table(ui, |table| {
+        if session.preview_file.is_some() {
+            file_panel(table, session, media);
+        } else {
+            song_panel(table, project, session, media);
+        }
+    });
+}
+
+fn song_panel(table: &mut Table<'_>, project: &Project, session: &mut Session, media: &mut MediaCache) {
     let playhead = session.transport.playhead;
     let seconds = project.beats_to_seconds(playhead);
-    widgets::table(ui, |table| {
-        table.title("Preview", "", |ui| {
-            ui.add_space(9.0);
-            widgets::readout(ui, super::axis::format_time(seconds));
-        });
+    table.title_with("Preview", "", |ui| {
+        widgets::readout_cell(ui, super::axis::format_time(seconds));
     });
-    widgets::join_above(ui);
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::click());
-    widgets::name_area(&response, "Picture");
+    let (painter, response) = table.graph("Picture", table.width() * 9.0 / 16.0, Sense::click());
+    let (ui, rect) = (table.ui(), response.rect);
     // Black to the panel's edges, the picture letterboxed in it.
-    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+    painter.rect_filled(rect, 0.0, Color32::BLACK);
     session.people.place_whole(ui, On::Picture, canvas(rect), rect);
     media.set_live(session.transport.playing);
     let shown = composite(ui, rect, project, playhead, None, media);
-    widgets::outline(ui.painter(), rect);
     if let Some(device) = session.key_pick {
         pick_key(ui, &response, rect, project, session, device, &shown);
     }
-    widgets::join_above(ui);
-    let active: Vec<String> = project
-        .tracks
-        .iter()
-        .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
-        .filter(|(_, c)| c.kind().is_picture() && playhead >= c.start && playhead < c.end())
-        .map(|(t, c)| format!("{} · {}", t.name, c.name))
-        .collect();
-    if !active.is_empty() {
-        widgets::table(ui, |table| {
-            for line in active {
-                table.line(|ui| widgets::note_cell(ui, line, 0.0));
-            }
-        });
+    for track in &project.tracks {
+        for clip in track.clips.iter().filter(|c| c.kind().is_picture() && playhead >= c.start && playhead < c.end()) {
+            table.note(format!("{} · {}", track.name, clip.name));
+        }
     }
 }
 

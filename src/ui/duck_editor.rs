@@ -1,8 +1,9 @@
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::devices::{duck_graph, sidechain_picker};
-use super::synth_editor::knob;
+use super::synth_editor::knobs;
 use super::theme;
+use super::widgets::{self, Table};
 use crate::audio::Probe;
 use crate::model::{Track, Uid, duck};
 use crate::session::Session;
@@ -56,13 +57,13 @@ impl Clock {
     }
 }
 
-/// A scrolling view of a device's input and output, optionally with the sidechain below and the
-/// gain it applied drawn on top. Effect editors share it.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections::VecDeque<Probe>>, seen: u64, playing: bool, size: egui::Vec2, sidechain: bool, gain_line: bool) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+/// A device's input and output across `table`, scrolling by as it plays, optionally with the
+/// sidechain below and the gain it applied drawn on top. Effect editors share it.
+pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, sidechain: bool, gain_line: bool) {
+    let (history, playing) = (session.probes.get(&device), session.hearing(device));
+    let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
+    let (painter, graph) = table.graph("Levels", height, Sense::hover());
+    let (ui, rect) = (table.ui(), graph.rect);
     let inner = rect.shrink2(vec2(8.0, 8.0));
     let lane = if sidechain { Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max) } else { Rect::from_min_max(pos2(inner.left(), inner.bottom()), inner.max) };
     let plot = Rect::from_min_max(inner.min, pos2(inner.right(), if sidechain { lane.top() - 8.0 } else { inner.bottom() }));
@@ -73,7 +74,7 @@ pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections:
     }
     let Some(history) = history.filter(|h| !h.is_empty()) else {
         let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
-        super::widgets::placeholder(&painter, plot, hint);
+        widgets::placeholder(&painter, plot, hint);
         return;
     };
     let id = ui.id().with(("duck_scope", device));
@@ -146,38 +147,27 @@ pub(super) fn scope(ui: &mut Ui, device: Uid, history: Option<&std::collections:
     }
 }
 
+/// What the colours in the scope are, from the last to the first: at the end of its row.
 fn legend(ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        for (color, label) in [(theme::arm(), "Sidechain"), (theme::text_dim(), "Input"), (theme::solo(), "Output"), (theme::text(), "Gain")] {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(10.0, 4.0)), 1.0, color);
-                super::widgets::caption(ui, label);
-            });
-        }
-    });
+    for (color, label) in [(theme::text(), "Gain"), (theme::solo(), "Output"), (theme::text_dim(), "Input"), (theme::arm(), "Sidechain")] {
+        widgets::caption_cell_of(ui, color, label);
+    }
 }
 
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
+    table.set_width(WIDTH);
     let color = theme::solo();
-    super::widgets::block(ui, WIDTH, |table| {
-        table.heading_with("Sidechain", |ui| {
-            if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
-                sidechain_picker(ui, d, sources);
-            }
-            ui.add_space(12.0);
-            legend(ui);
-        });
-        let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        table.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), true, true));
-        let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
-        table.area(|ui| duck_graph(ui, track, device, color, live, 92.0));
-        let knobs = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High")];
-        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
-        table.note("Drag the dot for depth, the ring for the curve");
+    table.heading_with("Sidechain", |ui| {
+        widgets::at_end(ui, legend);
+        if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
+            sidechain_picker(ui, d, sources);
+        }
     });
+    scope(table, device, session, SCOPE_H, true, true);
+    let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
+    duck_graph(table, track, device, color, live, 92.0);
+    knobs(table, track, device, session, color, &[(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High")]);
+    table.note("Drag the dot for depth, the ring for the curve");
 }
 
 #[cfg(test)]

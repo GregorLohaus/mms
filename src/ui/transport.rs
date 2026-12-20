@@ -529,9 +529,10 @@ fn panels_menu(ui: &mut Ui, session: &mut Session) {
     let button = super::widgets::bar_button(ui, false, "Panels").on_hover_text("Choose where each panel goes, and make tabbed panels");
     super::widgets::panel(&button, button.id.with("panels"), super::widgets::Opener::Below, |ui| {
         ui.set_width(480.0);
-        ui.spacing_mut().item_spacing.y = 10.0;
-        request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
-        layout::tabbed_editor(ui, session);
+        super::widgets::tables(ui, |ui| {
+            request = layout::menu(ui, session.layouts.current(), &session.tabbed_panels);
+            layout::tabbed_editor(ui, session);
+        });
     });
     if let Some(request) = request {
         let at = ui.ctx().content_rect().center() - egui::vec2(300.0, 200.0);

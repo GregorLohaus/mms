@@ -8,23 +8,21 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui
 
 use std::path::PathBuf;
 
-use super::synth_editor::{choice, knob, toggle, value};
+use super::synth_editor::{choice, knob, load_row, toggle, value};
 use super::theme;
-use super::widgets::{self, Table, Handle, block, block_in_row};
+use super::widgets::{self, Handle, Table};
 use crate::audio::kick::{amp_at, pitch_at, preview};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
-use crate::model::{MediaRef, ParamTarget, Track, Uid, kick};
-use crate::session::{FileDrag, Session};
+use crate::model::{ClipKind, MediaRef, ParamTarget, Track, Uid, kick};
+use crate::session::Session;
 
 const T_MAX: f32 = 3.6;
 const RATE: f32 = 48000.0;
+const WIDTH: f32 = 929.0;
+/// The hit's block, the click and the knock beside it.
 const GRAPH_W: f32 = 640.0;
 const GRAPH_H: f32 = 210.0;
-/// The click and knock blocks beside the graph.
-const SIDE_W: f32 = 290.0;
-/// The cards under them: five across the same width.
-const CARD_W: f32 = (GRAPH_W + SIDE_W - 1.0 + 4.0) / 5.0;
 const SWEEP_MAX: f32 = 48.0;
 
 struct Envelope {
@@ -99,9 +97,10 @@ fn cached_wave(ui: &Ui, key: &str, device: Uid, params: &[f32], samples: &[Optio
     wave
 }
 
-fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, samples: &[Option<Arc<AudioBuffer>>]) {
+fn graph(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, samples: &[Option<Arc<AudioBuffer>>]) {
     let playhead = session.transport.playhead;
-    let (rect, response) = ui.allocate_exact_size(vec2(GRAPH_W, GRAPH_H), Sense::click_and_drag());
+    let (painter, response) = table.graph("Hit", GRAPH_H, Sense::click_and_drag());
+    let (ui, rect) = (table.ui(), response.rect);
     let plot = rect.shrink2(vec2(10.0, 14.0));
     let s = read(track, device, playhead);
     let natural = {
@@ -123,8 +122,6 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
     let curve_t = s.attack + s.hold + s.decay * 0.5;
     let sweep_mid = s.sweep_time * 0.5;
     let bend_mid = s.bend_time * 0.5;
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
     for ms in [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms / 1000.0 < span * 0.98) {
         let gx = x(ms / 1000.0);
         painter.line_segment([pos2(gx, plot.top()), pos2(gx, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
@@ -160,7 +157,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
 
     let (amp, sweep, bend) = (theme::accent(), theme::clip_loop(), theme::violet());
     let curve_y = amp_y(amp_at(curve_t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32);
-    let held = widgets::handles(ui, &painter, &response, &[
+    let held = widgets::handles(&painter, &response, &[
         Handle::new(kick::ATTACK, "Attack", pos2(x(s.attack), amp_y(1.0)), amp),
         Handle::new(kick::HOLD, "Hold", pos2(x(s.attack + s.hold), amp_y(1.0)), amp),
         Handle::new(kick::DECAY, "Decay length", pos2(x(end), amp_y(0.0)), amp),
@@ -198,10 +195,9 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
     painter.text(rect.right_top() + vec2(-10.0, 24.0), Align2::RIGHT_TOP, tip, FontId::proportional(10.0), theme::text_dim());
 }
 
-fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<AudioBuffer>>]) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+fn click_preview(table: &mut Table<'_>, track: &Track, device: Uid, samples: &[Option<Arc<AudioBuffer>>]) {
+    let (painter, graph) = table.graph("Click", 56.0, Sense::hover());
+    let rect = graph.rect;
     let mut params = values(track, device);
     if params.len() > kick::WIDTH {
         params[kick::SUB_LEVEL] = 0.0;
@@ -212,7 +208,7 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<
         params[kick::PUNCH] = 0.0;
     }
     let span = if params.get(kick::CLICK_TYPE).is_some_and(|v| v.round() as usize == kick::SAMPLE_CLICK) { 0.25 } else { 0.05 };
-    let wave = cached_wave(ui, "kick_click", device, &params, samples, span);
+    let wave = cached_wave(table.ui(), "kick_click", device, &params, samples, span);
     let peak = (0..wave.len()).fold(1e-6f32, |m, i| m.max(wave.sample(i).abs()));
     let normalized: Vec<f32> = (0..wave.len()).map(|i| wave.sample(i) / peak).collect();
     let wave = AudioBuffer::new(wave.rate, normalized.clone(), normalized);
@@ -224,18 +220,9 @@ fn click_preview(ui: &mut Ui, track: &Track, device: Uid, samples: &[Option<Arc<
 /// The click types as buttons. Sample plays the loaded sample, asking for one if none is loaded yet.
 fn click_choice(ui: &mut Ui, track: &mut Track, device: Uid, loaded: bool, session: &mut Session) {
     let current = value(track, device, kick::CLICK_TYPE, session.transport.playhead).round() as usize;
-    let mut pick = None;
-    super::widgets::segments(ui, |ui| {
-        for (i, &label) in kick::CLICKS.iter().enumerate() {
-            let on = i == current;
-            if super::widgets::segment_in(ui, on, label, theme::arm()).clicked() && !on {
-                pick = Some(i);
-            }
-        }
-    });
-    match pick {
+    match widgets::choices(ui, &kick::CLICKS, current, theme::arm()) {
         Some(kick::SAMPLE_CLICK) if !loaded => {
-            if let Some(path) = pick_sample() {
+            if let Some(path) = super::media::pick(ClipKind::Audio, LOAD) {
                 load_click(track, device, path);
                 session.action_label = Some("Load Click Sample".into());
             }
@@ -245,9 +232,8 @@ fn click_choice(ui: &mut Ui, track: &mut Track, device: Uid, loaded: bool, sessi
     }
 }
 
-fn pick_sample() -> Option<PathBuf> {
-    rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ogg", "aif", "aiff", "m4a"]).set_title("Load click sample").pick_file()
-}
+/// What the dialog for a click's sample asks.
+const LOAD: &str = "Load click sample";
 
 /// Puts a sample in the kick's click slot and switches the click to it.
 pub fn load_click(track: &mut Track, device: Uid, path: PathBuf) {
@@ -261,95 +247,74 @@ pub fn load_click(track: &mut Track, device: Uid, path: PathBuf) {
     set(track, device, kick::CLICK_TYPE, kick::SAMPLE_CLICK as f32);
 }
 
+/// Knobs in the colours of what they move in the graph.
 fn knobs(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, list: &[(usize, &str, Color32)]) {
     table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, list[k].2, session));
 }
 
-fn note(table: &mut Table<'_>, text: &str) {
-    table.note(text);
-}
-
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
+    table.set_width(WIDTH);
     let click = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
     let samples = vec![click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p))];
     let playhead = session.transport.playhead;
     let (amp, pitch, bend, knock, fx, rumble, play) = (theme::accent(), theme::clip_loop(), theme::violet(), theme::solo(), theme::violet(), theme::clip_loop(), theme::text_dim());
-    ui.horizontal_top(|ui| {
-        block(ui, GRAPH_W, |table| {
-            table.heading_with("Hit", |ui| {
-                widgets::caption(ui, "the sub's envelope, its pitch and the bend under it");
-            });
-            table.area(|ui| graph(ui, track, device, session, &samples));
+    table.blocks(2, |row| {
+        row.block_of(GRAPH_W, |table| {
+            table.title("Hit", "the sub's envelope, its pitch and the bend under it");
+            graph(table, track, device, session, &samples);
             knobs(table, track, device, session, &[(kick::SUB_LEVEL, "Level", amp), (kick::PITCH, "Pitch", amp), (kick::SHAPE, "Shape", amp), (kick::ATTACK, "Attack", amp), (kick::HOLD, "Hold", amp), (kick::DECAY, "Decay", amp), (kick::CURVE, "Curve", amp)]);
         });
-        ui.vertical(|ui| {
-            let response = block(ui, SIDE_W, |table| {
+        row.block(|table| {
+            let mut loaded = None;
+            let part = table.part(|table| {
                 table.heading("Click");
                 table.line(|ui| click_choice(ui, track, device, click.is_some(), session));
-                table.area(|ui| click_preview(ui, track, device, &samples));
+                click_preview(table, track, device, &samples);
                 if value(track, device, kick::CLICK_TYPE, playhead).round() as usize == kick::SAMPLE_CLICK {
-                    table.line(|ui| {
-                        if widgets::segment(ui, false, "Load…").clicked()
-                            && let Some(path) = pick_sample()
-                        {
-                            load_click(track, device, path);
-                            session.action_label = Some("Load Click Sample".into());
-                        }
-                        let name = click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("Drop a sample here".to_string(), |n| n.to_string_lossy().into_owned());
-                        ui.add_space(8.0);
-                        widgets::caption(ui, name);
-                    });
+                    loaded = load_row(table, LOAD, "An audio file for the click, or drop one here", click.as_ref());
                 }
                 knobs(table, track, device, session, &[(kick::CLICK_LEVEL, "Level", theme::arm()), (kick::CLICK_DECAY, "Decay", theme::arm()), (kick::CLICK_TONE, "Tone", theme::arm())]);
             });
-            if response.dnd_hover_payload::<FileDrag>().is_some() {
-                ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, theme::arm()), egui::StrokeKind::Inside);
-            }
-            if let Some(file) = response.dnd_release_payload::<FileDrag>() {
-                load_click(track, device, file.0.clone());
+            if let Some(path) = loaded.or(widgets::file_drop(&part.response, theme::arm())) {
+                load_click(track, device, path);
                 session.action_label = Some("Load Click Sample".into());
             }
-            block(ui, SIDE_W, |table| {
+            table.part(|table| {
                 table.heading("Knock");
                 knobs(table, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
-                note(table, "The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
+                table.note("The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
             });
         });
     });
-    let row = egui::Id::new(("kick_row", device));
-    ui.horizontal_top(|ui| {
-        block_in_row(ui, CARD_W, row, |table| {
+    table.blocks(5, |row| {
+        row.block(|table| {
             table.heading("Pitch");
             knobs(table, track, device, session, &[(kick::SWEEP, "Sweep", pitch), (kick::SWEEP_TIME, "Time", pitch), (kick::SWEEP_CURVE, "Curve", pitch), (kick::BEND, "Bend", bend), (kick::BEND_TIME, "Bend Time", bend), (kick::GLIDE, "Glide", play)]);
             table.row("Key track", |ui| {
                 toggle(ui, track, device, kick::KEY_TRACK, "K", amp);
-                widgets::caption(ui, "from C1");
+                widgets::caption_cell(ui, "from C1");
             });
-            note(table, "The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note played over one still held slides into it over the Glide");
+            table.note("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note played over one still held slides into it over the Glide");
         });
-        block_in_row(ui, CARD_W, row, |table| {
-            table.heading_with("Gate", |ui| {
-                choice(ui, track, device, kick::GATE, &["Off", "On"], amp);
-            });
+        row.block(|table| {
+            table.heading_with("Gate", |ui| choice(ui, track, device, kick::GATE, &["Off", "On"], amp));
             knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
-            note(table, "Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
+            table.note("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
         });
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("Velocity to");
             knobs(table, track, device, session, &[(kick::VEL_SWEEP, "Sweep", pitch), (kick::VEL_CLICK, "Click", theme::arm()), (kick::VEL_DRIVE, "Drive", fx), (kick::VEL_DECAY, "Decay", amp)]);
-            note(table, "What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
+            table.note("What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
         });
-        block_in_row(ui, CARD_W, row, |table| {
-            table.heading_with("Drive", |ui| {
-                choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, fx);
-            });
+        row.block(|table| {
+            table.heading_with("Drive", |ui| choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, fx));
             knobs(table, track, device, session, &[(kick::PUNCH, "Punch", fx), (kick::DRIVE, "Drive", fx), (kick::CRUSH, "Crush", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx)]);
-            note(table, "Punch is a short push of the first moments into the drive; Low Cut takes out what the system can't play");
+            table.note("Punch is a short push of the first moments into the drive; Low Cut takes out what the system can't play");
         });
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("Rumble");
             knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
-            note(table, "A dark tail under the hit, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
+            table.note("A dark tail under the hit, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
         });
     });
 }

@@ -1,8 +1,10 @@
-use eframe::egui::{Color32, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Color32, Id, Pos2, Sense, Shape, Stroke, pos2};
 
 use super::theme;
-use super::widgets::Handle;
+use super::widgets::{Handle, Table};
 use crate::model::Extra;
+
+const GRAPH_H: f32 = 110.0;
 
 fn bounds(extra: &Extra) -> (f64, f64, f64, f64) {
     let (x0, x1) = if extra.range.1 > extra.range.0 { extra.range } else { (0.0, 1.0) };
@@ -12,12 +14,14 @@ fn bounds(extra: &Extra) -> (f64, f64, f64, f64) {
     (x0, x1, lo - pad, hi + pad)
 }
 
-pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool {
-    let id = ui.id().with(("curves", salt));
-    let mut active: usize = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+/// The curves of a plugin's parameter: which one is edited, in a line of its own where there are
+/// several, over the graph of them all. Whether one changed.
+pub fn show(table: &mut Table<'_>, extra: &mut Extra, salt: impl std::hash::Hash) -> bool {
+    let id = Id::new(("curves", salt));
+    let mut active: usize = table.ui().data(|d| d.get_temp(id)).unwrap_or_default();
     let mut changed = false;
     if extra.curves.len() > 1 {
-        super::widgets::segments(ui, |ui| {
+        table.line(|ui| {
             for (i, c) in extra.curves.iter().enumerate() {
                 let colour = Color32::from_rgb(c.colour[0], c.colour[1], c.colour[2]);
                 if super::widgets::segment_in(ui, active == i, &c.label, colour).clicked() {
@@ -27,10 +31,8 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
         });
     }
     active = active.min(extra.curves.len().saturating_sub(1));
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 110.0), Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, response) = table.graph("Curves", GRAPH_H, Sense::click_and_drag());
+    let rect = response.rect;
     let plot = rect.shrink(6.0);
     let (x0, x1, y0, y1) = bounds(extra);
     let to_screen = |x: f64, y: f64| pos2(plot.left() + ((x - x0) / (x1 - x0)) as f32 * plot.width(), plot.bottom() - ((y - y0) / (y1 - y0)) as f32 * plot.height());
@@ -60,7 +62,7 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
         let curve = &extra.curves[*c];
         curve.points.iter().enumerate().map(|(i, p)| Handle::new((*c, i), &curve.label, to_screen(p.0, p.1), colour(*c)))
     });
-    let held = super::widgets::handles(ui, &painter, &response, &points.collect::<Vec<_>>());
+    let held = super::widgets::handles(&painter, &response, &points.collect::<Vec<_>>());
     let (on, dragged) = (held.on.map(|h| h.sets), held.dragged());
     if let Some(((c, i), pos)) = dragged {
         active = c;
@@ -90,16 +92,17 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
         changed = true;
     }
     response.on_hover_text("Drag points · double-click adds a point · right-click removes one");
-    ui.data_mut(|d| d.insert_temp(id, active));
+    table.ui().data_mut(|d| d.insert_temp(id, active));
     changed
 }
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{CentralPanel, Context, Event, Frame, PointerButton, RawInput, Rect};
+    use eframe::egui::{CentralPanel, Context, Event, Frame, PointerButton, RawInput, Rect, vec2};
 
     use super::*;
     use crate::model::ExtraCurve;
+    use crate::ui::widgets;
 
     #[test]
     fn the_points_of_all_curves_are_dragged_and_the_chosen_ones_first() {
@@ -108,8 +111,8 @@ mod tests {
             let mut frame = |events: Vec<Event>| {
                 let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
                     CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                        let all = ui.scope(|ui| show(ui, extra, 0)).response.rect;
-                        graph = all.with_min_y(all.bottom() - 110.0).shrink(6.0);
+                        let all = ui.scope(|ui| widgets::table(ui, |table| show(table, extra, 0))).response.rect;
+                        graph = all.with_min_y(all.bottom() - GRAPH_H).shrink(6.0);
                     });
                 });
                 graph

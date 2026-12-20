@@ -284,9 +284,10 @@ fn slug(name: &str) -> String {
     if slug.is_empty() { "preset".into() } else { slug }
 }
 
-/// Whether a device takes presets: every built-in one, not plugins, which keep their own.
+/// Whether a device takes presets: every built-in one that has something to set (the Scope hasn't),
+/// not plugins, which keep their own.
 pub fn supported(device: &Device) -> bool {
-    device.plugin.is_none()
+    device.plugin.is_none() && !device.params.is_empty()
 }
 
 /// Every built-in preset, by device and then by name, read once.

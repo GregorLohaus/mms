@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::synth_editor::{choice, knob};
+use super::synth_editor::{choice, knobs, mpe, value};
 use super::theme;
-use super::widgets::{Table, block, block_in_row};
+use super::widgets::Table;
 use crate::audio::winds::{length, preview};
 use crate::audio_data::AudioBuffer;
 use crate::model::{Track, Uid, winds as w};
@@ -15,9 +15,8 @@ use crate::session::Session;
 
 /// The rate a note is drawn from: plenty for a picture.
 const RATE: f32 = 24000.0;
-const CARD_W: f32 = 222.0;
-/// Four cards across, each edge shared with the next.
-const GRAPH_W: f32 = CARD_W * 4.0 - 3.0;
+/// Four cards across.
+const WIDTH: f32 = 885.0;
 const GRAPH_H: f32 = 140.0;
 const BORE_H: f32 = 54.0;
 
@@ -47,15 +46,14 @@ fn cached_note(ui: &Ui, device: Uid, params: &[f32], seconds: f32) -> Arc<AudioB
 }
 
 /// One note at C3 blown for a second, drawn by the GPU as clips are, and the breath over it.
-fn graph(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
+fn graph(table: &mut Table<'_>, track: &Track, device: Uid, color: Color32) {
     let params = values(track, device);
-    let (rect, _) = ui.allocate_exact_size(vec2(GRAPH_W, GRAPH_H), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, graph) = table.graph("Note", GRAPH_H, Sense::hover());
+    let rect = graph.rect;
     let plot = rect.shrink2(vec2(10.0, 12.0));
     let span = [1.5, 2.0, 3.0].into_iter().find(|s| *s >= length(&params) * 1.05).unwrap_or(3.0);
     let x = |t: f32| plot.left() + (t / span).min(1.0) * plot.width();
-    let buffer = cached_note(ui, device, &params, span);
+    let buffer = cached_note(table.ui(), device, &params, span);
     let samples_at = |px: f32| if (plot.left()..=plot.right()).contains(&px) { ((px - plot.left()) / plot.width() * span * RATE) as f64 } else { f64::NAN };
     super::preview::paint_columns(&painter, plot, &buffer, &samples_at, track.color);
     painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_beat()));
@@ -77,11 +75,10 @@ fn graph(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
 
 /// The bore from its mouthpiece to its open end, with how it is blown, and which harmonics it plays:
 /// a reed's bore, closed at the reed, only its odd ones.
-fn bore_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
+fn bore_picture(table: &mut Table<'_>, track: &Track, device: Uid, color: Color32) {
     let params = values(track, device);
-    let (rect, _) = ui.allocate_exact_size(vec2(GRAPH_W, BORE_H), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::bg());
+    let (painter, graph) = table.graph("Bore", BORE_H, Sense::hover());
+    let rect = graph.rect;
     let kind = params.get(w::INSTRUMENT).map_or(0, |k| k.round() as usize);
     let (left, right, y) = (rect.left() + 40.0, rect.left() + rect.width() * 0.55, rect.center().y);
     let half = 6.0;
@@ -128,28 +125,18 @@ fn bore_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
     painter.text(pos2(bars.left(), rect.bottom() - 2.0), Align2::LEFT_BOTTOM, say, FontId::proportional(9.0), theme::text_dim());
 }
 
-fn knobs(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32, list: &[(usize, &str)]) {
-    table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, color, session));
-}
-
-pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+    table.set_width(WIDTH);
     let color = theme::accent();
     let breath = theme::clip_loop();
-    block(ui, GRAPH_W, |table| {
-        table.area(|ui| graph(ui, track, device, breath));
-        table.area(|ui| bore_picture(ui, track, device, color));
-    });
-    let row = egui::Id::new(("wind_row", device));
-    let kind = super::synth_editor::value(track, device, w::INSTRUMENT, session.transport.playhead).round() as usize;
-    ui.horizontal_top(|ui| {
-        block_in_row(ui, CARD_W, row, |table| {
+    graph(table, track, device, breath);
+    bore_picture(table, track, device, color);
+    let kind = value(track, device, w::INSTRUMENT, session.transport.playhead).round() as usize;
+    table.blocks(4, |row| {
+        row.block(|table| {
             table.heading("Blown");
-            table.line(|ui| {
-                choice(ui, track, device, w::INSTRUMENT, &w::INSTRUMENTS, color);
-            });
-            table.row("Register", |ui| {
-                choice(ui, track, device, w::REGISTER, &w::REGISTERS, color);
-            });
+            table.line(|ui| choice(ui, track, device, w::INSTRUMENT, &w::INSTRUMENTS, color));
+            table.row("Register", |ui| choice(ui, track, device, w::REGISTER, &w::REGISTERS, color));
             let embouchure = match kind {
                 w::FLUTE => "Jet",
                 w::BRASS => "Lips",
@@ -157,9 +144,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             };
             knobs(table, track, device, session, color, &[(w::EMBOUCHURE, embouchure), (w::TONE, "Tone")]);
             if kind == w::BRASS {
-                table.row("Mute", |ui| {
-                    choice(ui, track, device, w::MUTE, &w::MUTES, color);
-                });
+                table.row("Mute", |ui| choice(ui, track, device, w::MUTE, &w::MUTES, color));
             }
             let about = match kind {
                 w::FLUTE => "Jet: how far the air travels to the edge; longer is brighter and slower to speak. Auto overblows to the second octave from D5",
@@ -169,13 +154,13 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             };
             table.note(about);
         });
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("Breath");
             knobs(table, track, device, session, breath, &[(w::BREATH, "Breath"), (w::NOISE, "Noise"), (w::ATTACK, "Attack"), (w::RELEASE, "Release"), (w::TONGUE, "Tongue"), (w::FLUTTER, "Flutter"), (w::GROWL, "Growl")]);
             table.note("A note's pressure blows harder. Tongue pushes the breath at the onset, harder at higher velocity; Flutter is a flutter tongue, Growl a note sung into the bore");
         });
         let vibrato = theme::violet();
-        block_in_row(ui, CARD_W, row, |table| {
+        row.block(|table| {
             table.heading("Vibrato");
             knobs(table, track, device, session, vibrato, &[(w::VIBRATO, "Depth"), (w::VIBRATO_RATE, "Rate")]);
             let about = match kind {
@@ -186,13 +171,11 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
             table.note(about);
         });
         let play = theme::text_dim();
-        block_in_row(ui, CARD_W, row, |table| {
-            table.heading_with("Play", |ui| {
-                choice(ui, track, device, w::VOICES, &w::VOICE_MODES, play);
-            });
+        row.block(|table| {
+            table.heading_with("Play", |ui| choice(ui, track, device, w::VOICES, &w::VOICE_MODES, play));
             knobs(table, track, device, session, play, &[(w::GLIDE, "Glide"), (w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
             table.note("Mono and Legato play one note, a new one retuning the bore over the Glide while the breath goes on (Mono tongues it again); the note let go falls back to the key still held");
-            super::synth_editor::mpe(table, track, device, session);
+            mpe(table, track, device, session);
         });
     });
 }

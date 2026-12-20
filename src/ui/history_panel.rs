@@ -1,27 +1,14 @@
-use eframe::egui::{self, Stroke, Ui, pos2};
+use eframe::egui::{Stroke, Ui, pos2};
 
 use super::{theme, widgets};
 use crate::history::History;
 use crate::session::Session;
 
-const ROW_H: f32 = theme::ROW_H;
 const LANE_W: f32 = 12.0;
 
 pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let entries = history.entries();
     let cursor = history.cursor();
-    widgets::table(ui, |table| {
-        table.title("History", &format!("{} steps", entries.len()), |ui| {
-            if ui.add_enabled_ui(history.can_redo(), |ui| widgets::segment(ui, false, "Redo")).inner.clicked() {
-                session.history_jump = history.redo_target();
-            }
-            if ui.add_enabled_ui(history.can_undo(), |ui| widgets::segment(ui, false, "Undo")).inner.clicked() {
-                session.history_jump = history.undo_target();
-            }
-        });
-    });
-    widgets::join_above(ui);
-
     let count = entries.len() + 1;
     let parent = |p: usize| history.parent_of(p).unwrap_or(0);
     let mut lane = vec![0usize; count];
@@ -69,58 +56,61 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let graph_w = lanes.min(8) as f32 * LANE_W + 6.0;
     let lane_x = |left: f32, l: usize| left + 8.0 + l.min(7) as f32 * LANE_W;
 
-    // Its rows share their lines (as `ListRow`s do), so each takes a point less.
-    ui.spacing_mut().item_spacing.y = -1.0;
-    egui::ScrollArea::vertical()
-        .id_salt("history_panel")
-        .auto_shrink([false, false])
-        .stick_to_bottom(true)
-        .show_rows(ui, ROW_H, count, |ui, range| {
-            for row in range {
-                let (label, detail) = match row {
-                    0 => ("Empty Project".to_string(), String::new()),
-                    n => {
-                        let e = &entries[n - 1];
-                        let secs = (e.time / 1000) % 86400;
-                        (e.label.clone(), format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60))
-                    }
-                };
-                // The graph of steps is drawn over the room left before the label.
-                let response = widgets::ListRow::new(&label).selected(row == cursor).dim(!on_path[row]).detail(detail).indent(graph_w).show(ui);
-                let rect = response.rect;
-                let painter = ui.painter_at(rect);
-                let mid = rect.center().y;
-                for child in 1..count {
-                    let from = parent(child);
-                    if row < from || row > child {
-                        continue;
-                    }
-                    let x = lane_x(rect.left(), lane[child]);
-                    let stroke = Stroke::new(1.5_f32, tone(child));
-                    if row == from {
-                        if lane[child] != lane[from] {
-                            painter.line_segment([pos2(lane_x(rect.left(), lane[from]), mid), pos2(x, rect.bottom())], stroke);
-                        } else {
-                            painter.line_segment([pos2(x, mid), pos2(x, rect.bottom())], stroke);
-                        }
-                    } else if row == child {
-                        painter.line_segment([pos2(x, rect.top()), pos2(x, mid)], stroke);
-                    } else {
-                        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
-                    }
-                }
-                let dot = pos2(lane_x(rect.left(), lane[row]), mid);
-                if row == cursor {
-                    painter.circle_filled(dot, 4.5, theme::accent());
-                    painter.circle_stroke(dot, 6.5, Stroke::new(1.0_f32, theme::accent().gamma_multiply(0.6)));
-                } else {
-                    painter.circle_filled(dot, 3.0, tone(row));
-                }
-                if response.clicked() {
-                    session.history_jump = Some(row);
-                }
+    widgets::table(ui, |table| {
+        let steps = entries.len();
+        table.title_with("History", &format!("{steps} step{}", if steps == 1 { "" } else { "s" }), |ui| {
+            if ui.add_enabled_ui(history.can_redo(), |ui| widgets::segment(ui, false, "Redo")).inner.clicked() {
+                session.history_jump = history.redo_target();
+            }
+            if ui.add_enabled_ui(history.can_undo(), |ui| widgets::segment(ui, false, "Undo")).inner.clicked() {
+                session.history_jump = history.undo_target();
             }
         });
+        widgets::List::new("history_panel").follows_end().rows(table, count, |table, row| {
+            let (label, detail) = match row {
+                0 => ("Empty Project".to_string(), String::new()),
+                n => {
+                    let e = &entries[n - 1];
+                    let secs = (e.time / 1000) % 86400;
+                    (e.label.clone(), format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60))
+                }
+            };
+            // The graph of steps is drawn over the room left before the label.
+            let response = widgets::ListRow::new(&label).selected(row == cursor).dim(!on_path[row]).detail(detail).indent(graph_w).show(table);
+            let rect = response.rect;
+            let painter = table.ui().painter_at(rect);
+            let mid = rect.center().y;
+            for child in 1..count {
+                let from = parent(child);
+                if row < from || row > child {
+                    continue;
+                }
+                let x = lane_x(rect.left(), lane[child]);
+                let stroke = Stroke::new(1.5_f32, tone(child));
+                if row == from {
+                    if lane[child] != lane[from] {
+                        painter.line_segment([pos2(lane_x(rect.left(), lane[from]), mid), pos2(x, rect.bottom())], stroke);
+                    } else {
+                        painter.line_segment([pos2(x, mid), pos2(x, rect.bottom())], stroke);
+                    }
+                } else if row == child {
+                    painter.line_segment([pos2(x, rect.top()), pos2(x, mid)], stroke);
+                } else {
+                    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
+                }
+            }
+            let dot = pos2(lane_x(rect.left(), lane[row]), mid);
+            if row == cursor {
+                painter.circle_filled(dot, 4.5, theme::accent());
+                painter.circle_stroke(dot, 6.5, Stroke::new(1.0_f32, theme::accent().gamma_multiply(0.6)));
+            } else {
+                painter.circle_filled(dot, 3.0, tone(row));
+            }
+            if response.clicked() {
+                session.history_jump = Some(row);
+            }
+        });
+    });
 }
 
 fn next_redo(history: &History, at: usize, first_child: &[usize]) -> Option<usize> {

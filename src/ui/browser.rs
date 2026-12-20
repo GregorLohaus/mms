@@ -1,11 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Id, LayerId, Order, Rect, Sense, Stroke,
-    StrokeKind, Ui, vec2,
-};
+use eframe::egui::{Color32, Response, Sense, Ui};
 
+use super::widgets::{self, List, ListRow, Table};
 use super::theme;
 use crate::model::ClipKind;
 use crate::session::{ClipDrag, FileDrag, FilePreview, Session};
@@ -108,33 +106,24 @@ impl Browser {
         self.entries(dir).into_iter().map(|e| (e.path, e.kind.is_none())).collect()
     }
 
-    fn folder_drop(&self, ui: &Ui, response: &egui::Response, rect: Rect, dir: &Path, actions: &mut Vec<Action>) {
-        if response.dnd_hover_payload::<ClipDrag>().is_some() {
-            ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.5_f32, theme::accent()), StrokeKind::Inside);
-        }
-        if let Some(clips) = response.dnd_release_payload::<ClipDrag>() {
+    /// Takes clips dropped on `response`, to be written into `dir`.
+    fn folder_drop(response: &Response, dir: &Path, actions: &mut Vec<Action>) {
+        if let Some(clips) = widgets::dropped::<ClipDrag>(response, theme::accent()) {
             actions.push(Action::Export(clips.0.clone(), dir.to_path_buf()));
         }
     }
 
-    fn row(
-        &mut self,
-        ui: &mut Ui,
-        entry: &Entry,
-        depth: usize,
-        actions: &mut Vec<Action>,
-    ) {
+    fn row(&mut self, table: &mut Table<'_>, entry: &Entry, depth: usize, actions: &mut Vec<Action>) {
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
-        let row = super::widgets::ListRow::new(&entry.name).selected(selected).indent(depth as f32 * INDENT).sense(Sense::click_and_drag());
+        let row = ListRow::new(&entry.name).selected(selected).indent(depth as f32 * INDENT).sense(Sense::click_and_drag());
         let open = self.expanded.contains(&entry.path);
         let response = match entry.kind {
-            None => row.fold(open).show(ui),
+            None => row.fold(open).show(table),
             Some(kind) => {
                 let (badge, color) = kind.badge();
-                row.badge(badge, color).show(ui)
+                row.badge(badge, color).show(table)
             }
         };
-        let rect = response.rect;
         match entry.kind {
             None => {
                 if response.clicked() {
@@ -145,7 +134,7 @@ impl Browser {
                         self.listings.remove(&entry.path);
                     }
                 }
-                self.folder_drop(ui, &response, rect, &entry.path, actions);
+                Self::folder_drop(&response, &entry.path, actions);
             }
             Some(kind) => {
                 let (_, color) = kind.badge();
@@ -157,61 +146,46 @@ impl Browser {
                     actions.push(Action::Insert(entry.path.clone()));
                 }
                 response.dnd_set_drag_payload(FileDrag(entry.path.clone()));
-                if response.dragged()
-                    && let Some(pos) = ui.ctx().pointer_latest_pos()
-                {
-                    let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, Id::new("browser_drag")));
-                    let label = Rect::from_min_size(pos + vec2(14.0, 8.0), vec2(8.0 + entry.name.len() as f32 * 6.5, 20.0));
-                    layer.rect_filled(label, 0.0, theme::header());
-                    layer.rect_stroke(label, 0.0, Stroke::new(1.0_f32, color), StrokeKind::Inside);
-                    layer.text(label.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &entry.name, FontId::proportional(11.5), theme::text());
-                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                if response.dragged() {
+                    widgets::drag_label(&response.ctx, &entry.name, color);
                 }
                 if let Some(parent) = entry.path.parent() {
-                    self.folder_drop(ui, &response, rect, parent, actions);
+                    Self::folder_drop(&response, parent, actions);
                 }
             }
         }
         response.on_hover_text(entry.path.display().to_string());
     }
 
-    fn tree(&mut self, ui: &mut Ui, dir: &Path, depth: usize, needle: &str, actions: &mut Vec<Action>) {
+    fn tree(&mut self, table: &mut Table<'_>, dir: &Path, depth: usize, needle: &str, actions: &mut Vec<Action>) {
         for entry in self.entries(dir) {
             if entry.kind.is_some() && !needle.is_empty() && !entry.name.to_lowercase().contains(needle) {
                 continue;
             }
-            self.row(ui, &entry, depth, actions);
+            self.row(table, &entry, depth, actions);
             if entry.kind.is_none() && self.expanded.contains(&entry.path) && depth < 12 {
-                self.tree(ui, &entry.path, depth + 1, needle, actions);
+                self.tree(table, &entry.path, depth + 1, needle, actions);
             }
         }
     }
 
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> Vec<Action> {
         let mut actions = Vec::new();
-        super::widgets::table(ui, |table| {
-            table.title("Browser", "", |ui| {
-                if super::widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
+        widgets::table(ui, |table| {
+            table.title_with("Browser", "", |ui| {
+                if widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
                     self.refresh(None);
                 }
-                if super::widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
+                if widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
                     session.show_settings = true;
                 }
             });
-            table.line(|ui| super::widgets::text_field(ui, &mut self.filter, "Filter files"));
-        });
-        let needle = self.filter.to_lowercase();
-        super::widgets::join_above(ui);
-        egui::ScrollArea::vertical()
-            .id_salt("browser")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+            table.line(|ui| widgets::text_field(ui, &mut self.filter, "Filter files"));
+            let needle = self.filter.to_lowercase();
+            List::new("browser").show(table, |table| {
                 let folders = crate::config::settings().browser_folders;
                 if folders.is_empty() {
-                    super::widgets::table(ui, |table| {
-                        table.line(|ui| super::widgets::note_cell(ui, "No folders yet. Add some in Settings.", 0.0));
-                    });
+                    table.note("No folders yet. Add some in Settings.");
                 }
                 for root in &folders {
                     let entry = Entry {
@@ -220,17 +194,16 @@ impl Browser {
                         kind: None,
                     };
                     if !root.is_dir() {
-                        super::widgets::table(ui, |table| {
-                            table.line(|ui| super::widgets::warning_cell(ui, format!("{} (missing)", root.display()), 0.0));
-                        });
+                        table.warning(format!("{} (missing)", root.display()));
                         continue;
                     }
-                    self.row(ui, &entry, 0, &mut actions);
+                    self.row(table, &entry, 0, &mut actions);
                     if self.expanded.contains(root) {
-                        self.tree(ui, root, 1, &needle, &mut actions);
+                        self.tree(table, root, 1, &needle, &mut actions);
                     }
                 }
             });
+        });
         if let Some(path) = session.preview_file.as_ref().map(|p: &FilePreview| p.path.clone())
             && self.selected.is_none()
         {

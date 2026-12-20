@@ -19,45 +19,43 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
     let open = super::window::dialog(ctx, "Render", |_| {}, |ui| {
     let s = &mut project.settings;
     let mut format = Format::from_key(&s.render_format).unwrap_or(Format::Mp4);
-    super::widgets::table(ui, |table| {
+    widgets::table(ui, |table| {
         table.row("Format", |ui| {
-            super::widgets::Dropdown::new("render_format").show_value(ui, &mut format, Format::ALL.map(|f| (f, f.label())));
+            widgets::Dropdown::new("render_format").show_value(ui, &mut format, Format::ALL.map(|f| (f, f.label())));
         });
 
         table.row("Range", |ui| {
-            super::widgets::segments(ui, |ui| {
-                let song = format!("1.1.1 – {} ({})", bars.format_position(end).trim(), axis::format_time(end * spb));
-                let looped = format!("{} – {}", bars.format_position(loop_a).trim(), bars.format_position(loop_b).trim());
-                for (value, label, tip) in [(false, "Song", song), (true, "Loop", looped)] {
-                    if super::widgets::segment(ui, s.render_loop == value, label).on_hover_text(tip).clicked() {
-                        s.render_loop = value;
-                    }
+            let song = format!("1.1.1 – {} ({})", bars.format_position(end).trim(), axis::format_time(end * spb));
+            let looped = format!("{} – {}", bars.format_position(loop_a).trim(), bars.format_position(loop_b).trim());
+            for (value, label, tip) in [(false, "Song", song), (true, "Loop", looped)] {
+                if widgets::segment(ui, s.render_loop == value, label).on_hover_text(tip).clicked() {
+                    s.render_loop = value;
                 }
-            });
+            }
         });
 
         table.row("Tail", |ui| {
-            ui.add(egui::DragValue::new(&mut s.render_tail).range(0.0..=30.0).speed(0.1).fixed_decimals(1).suffix(" s"))
+            widgets::fill(ui, egui::DragValue::new(&mut s.render_tail).range(0.0..=30.0).speed(0.1).fixed_decimals(1).suffix(" s"))
                 .on_hover_text("Extra time after the end so reverbs and releases ring out");
         });
 
         if format.video() {
             table.row("Resolution", |ui| {
                 let current = HEIGHTS.iter().find(|h| h.0 == s.render_height).map_or("Custom", |h| h.1);
-                super::widgets::Dropdown::new("render_size").show(ui, current, |ui| {
+                widgets::Dropdown::new("render_size").show(ui, current, |ui| {
                     for (h, label) in HEIGHTS {
-                        crate::ui::widgets::menu_value(ui, &mut s.render_height, h, label);
+                        widgets::menu_value(ui, &mut s.render_height, h, label);
                     }
                 });
             });
 
             table.row("Frame rate", |ui| {
-                super::widgets::Dropdown::new("render_fps").show_value(ui, &mut s.render_fps, RATES.map(|r| (r, format!("{r} fps"))));
+                widgets::Dropdown::new("render_fps").show_value(ui, &mut s.render_fps, RATES.map(|r| (r, format!("{r} fps"))));
             });
 
             table.row("Quality", |ui| {
                 let mut quality = 51 - crate::config::settings().video_quality.min(51);
-                if ui.add(egui::Slider::new(&mut quality, 19..=37).show_value(false)).on_hover_text("Higher quality means larger files").changed() {
+                if widgets::fill(ui, egui::Slider::new(&mut quality, 19..=37).show_value(false)).on_hover_text("Higher quality means larger files").changed() {
                     crate::config::edit_settings(|c| c.video_quality = 51 - quality);
                 }
             });
@@ -77,10 +75,10 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
             });
         table.line(|ui| match session.render_status.clone() {
             Some((progress, stage)) => {
-                ui.add(egui::ProgressBar::new(progress).text(stage).desired_width(ui.available_width() - 80.0));
-                if widgets::segment(ui, false, "Cancel").clicked() {
+                if widgets::at_end(ui, |ui| widgets::segment(ui, false, "Cancel").clicked()) {
                     session.render_cancel = true;
                 }
+                widgets::progress(ui, progress, stage);
             }
             None => {
                 if widgets::segment(ui, false, "Render…").clicked()

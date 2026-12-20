@@ -239,6 +239,10 @@ pub fn load(ctx: &egui::Context) {
     if let Some(waves) = prefs.as_ref().and_then(|p| p.get("waveforms")).and_then(|v| v.as_str()).and_then(|k| WaveColors::ALL.into_iter().find(|w| w.key() == k)) {
         *WAVES.write().unwrap_or_else(|e| e.into_inner()) = waves;
     }
+    // Arrows (a shortcut's, between menus and what is in them) are only in egui's fixed-width font.
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    ctx.set_fonts(fonts);
     let name = prefs.as_ref().and_then(|p| p.get("theme")).and_then(|v| v.as_str()).map(String::from);
     if name.is_none_or(|n| switch(ctx, &n).is_err()) {
         apply(ctx);

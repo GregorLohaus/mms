@@ -159,10 +159,11 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
             }
         }
     }
-    // A clip's range duplicated as written, right after it, a MIDI clip's layers with it.
+    // A clip's range duplicated as written, right after it, a MIDI clip's layers with it: as it is
+    // copied and pasted back into the clip, so notes go into the takes they came from.
     for (id, a, b) in duplicates {
         let Some(c) = project.clip(id) else { continue };
-        let (board, extent) = (c.content.copy_range(a, b), c.visible_content());
+        let (board, extent) = (c.copy_range(a, b), c.visible_content());
         paste(project, id, &board, b, extent, false);
     }
     if !media.is_empty() && op != TimeOp::Loop {
@@ -355,6 +356,35 @@ mod tests {
         assert!(c.paste_range(&board, 3.0, (0.0, 8.0), false, false));
         let ClipContent::Midi(m) = &c else { unreachable!() };
         assert_eq!(spans(&m.notes), vec![(60, 0.0, 1.0), (62, 1.5, 2.0), (64, 2.0, 0.5), (62, 3.5, 1.5), (64, 4.0, 0.5)], "the note at 4 gives way to the copy");
+    }
+
+    #[test]
+    fn duplicated_notes_go_into_the_takes_they_came_from_as_pasted_ones_do() {
+        use crate::model::{ClipKind, CompSegment, Take};
+        let mut project = Project::empty();
+        let keys = project.add_track("Keys");
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 8.0);
+        if let ClipContent::Midi(m) = &mut clip.content {
+            m.takes.push(Take { id: 1, notes: vec![Note::new(60, 0.0, 0.5, 0.8), Note::new(62, 1.0, 0.5, 0.8)] });
+            m.takes.push(Take { id: 2, notes: vec![Note::new(72, 2.0, 0.5, 0.8), Note::new(74, 3.0, 0.5, 0.8)] });
+            for (i, n) in m.takes.iter_mut().flat_map(|t| t.notes.iter_mut()).enumerate() {
+                n.id = i as u32 + 1;
+            }
+            m.comp_range(1, 0.0, 2.0);
+            m.comp_range(2, 2.0, 4.0);
+        }
+        let id = clip.id;
+        project.track_mut(keys).unwrap().clips.push(clip);
+        let mut session = Session::default();
+        session.selection.time = Some(TimeSelection { start: 0.0, end: 2.0 });
+        session.selection.time_tracks = [keys].into();
+        apply(&mut project, &mut session, &[id], TimeOp::Duplicate);
+        let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+        let take = |t: u32| spans(&m.takes.iter().find(|x| x.id == t).unwrap().notes);
+        assert_eq!(take(1), vec![(60, 0.0, 0.5), (62, 1.0, 0.5), (60, 2.0, 0.5), (62, 3.0, 0.5)], "the copies are in take 1, which they came from");
+        assert_eq!(take(2), vec![(72, 2.0, 0.5), (74, 3.0, 0.5)], "take 2 keeps its notes");
+        assert_eq!(m.comp_over(2.0, 4.0), vec![CompSegment { start: 0.0, end: 2.0, take: 1 }], "and take 1 plays where they went");
+        assert_eq!(session.action_label.as_deref(), Some("Duplicate Time"));
     }
 
     #[test]

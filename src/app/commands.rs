@@ -1556,7 +1556,7 @@ impl App {
                     }
                     Some("duplicate") => {
                         let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
-                        let board = clip.content.copy_range(a, b);
+                        let board = clip.copy_range(a, b);
                         let done = if sliced {
                             let layers = board.layers.len();
                             let ids: Vec<Uid> = (0..layers).map(|_| self.project.new_id()).collect();

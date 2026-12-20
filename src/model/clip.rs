@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
 
-use super::Uid;
+use super::{Uid, ids};
 use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, sort as automation_sort, value_at as automation_value};
 use super::device::Param;
 use super::slices::Slices;
@@ -431,7 +431,7 @@ pub struct MidiData {
 }
 
 pub fn fresh_note_id(notes: &[Note]) -> u32 {
-    notes.iter().map(|n| n.id).max().map_or(1, |m| m + 1)
+    ids::past(notes.iter().map(|n| n.id))
 }
 
 /// Cuts note `index` in two at `beat`, its curves split with it: the part after gets a new id,
@@ -462,7 +462,7 @@ impl MidiData {
     }
 
     pub fn next_take_id(&self) -> u32 {
-        self.takes.iter().map(|t| t.id).max().map_or(1, |m| m + 1)
+        ids::past(self.takes.iter().map(|t| t.id))
     }
 
     /// The id among the comped notes of part `part` of note `note` of take `take`: a drawn note's
@@ -554,7 +554,7 @@ impl MidiData {
         let notes = if take == 0 { Some(&self.notes) } else { self.takes.iter().find(|t| t.id == take).map(|t| &t.notes) };
         let mut local = notes.map_or(1, |n| fresh_note_id(n));
         while taken.contains(&Self::comped_id(take, local, 0)) {
-            local += 1;
+            local = ids::next_inside(local + 1);
         }
         Self::comped_id(take, local, 0)
     }
@@ -893,7 +893,7 @@ pub fn warp_beat(markers: &[WarpMarker], source: f64, seconds_per_beat: f64) -> 
 
 /// A fresh id for a marker among `markers`.
 pub fn next_marker_id(markers: &[WarpMarker]) -> u32 {
-    markers.iter().map(|m| m.id).max().map_or(1, |m| m + 1)
+    ids::past(markers.iter().map(|m| m.id))
 }
 
 /// Puts a marker at `beat` holding `source` there, in order; None when one is there already.
@@ -1037,7 +1037,7 @@ impl MediaRef {
         let mut next = next_marker_id(&self.markers);
         for m in placed.iter_mut().filter(|m| m.id == 0) {
             m.id = next;
-            next += 1;
+            next = ids::next_inside(next + 1);
         }
         self.markers = placed;
         count

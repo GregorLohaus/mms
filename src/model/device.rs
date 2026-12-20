@@ -1579,6 +1579,13 @@ impl Device {
         }
     }
 
+    /// Adds a modulator, and gives its index.
+    pub fn add_modulator(&mut self, modulator: super::Modulator) -> usize {
+        let id = super::ids::past(self.modulators.iter().map(|m| m.id));
+        self.modulators.push(super::Modulator { id, ..modulator });
+        self.modulators.len() - 1
+    }
+
     pub fn create(name: &str, id: Uid) -> Option<Self> {
         let (kind, params) = match name {
             "Polysynth" => (DeviceKind::Instrument, polysynth_params()),

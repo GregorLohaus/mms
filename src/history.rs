@@ -2,30 +2,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::changes::{self, Op, diff};
 use crate::file::xml::Element;
 use crate::file::{document, read_document};
 use crate::model::{Project, Uid};
 use crate::session::Selection;
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Op {
-    Set {
-        path: Vec<u32>,
-        key: String,
-        old: Option<String>,
-        new: Option<String>,
-    },
-    Insert {
-        path: Vec<u32>,
-        index: u32,
-        element: Element,
-    },
-    Remove {
-        path: Vec<u32>,
-        index: u32,
-        element: Element,
-    },
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -41,160 +22,19 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn key(el: &Element, ordinal: &mut HashMap<String, usize>) -> String {
-    match el.get("id") {
-        Some(id) => format!("{}#{}", el.name, id),
-        None => {
-            let n = ordinal.entry(el.name.clone()).or_insert(0);
-            *n += 1;
-            format!("{}@{}", el.name, *n - 1)
-        }
+/// A project as its steps tell it: everything in it but the next id, which never goes back, so
+/// what is made after a step was taken back isn't taken for what was there before.
+fn written(project: &Project, selection: &Selection) -> Element {
+    let mut doc = document(project, selection, false);
+    for el in doc.children.iter_mut().filter(|el| el.name == "project") {
+        el.attrs.retain(|(k, _)| k != "nextId");
     }
+    doc
 }
 
-fn keys(children: &[Element]) -> Vec<String> {
-    let mut ordinal = HashMap::new();
-    children.iter().map(|c| key(c, &mut ordinal)).collect()
-}
-
-fn diff_into(a: &Element, b: &Element, path: &mut Vec<u32>, ops: &mut Vec<Op>) {
-    for (k, old) in &a.attrs {
-        let new = b.get(k);
-        if new != Some(old.as_str()) {
-            ops.push(Op::Set {
-                path: path.clone(),
-                key: k.clone(),
-                old: Some(old.clone()),
-                new: new.map(str::to_string),
-            });
-        }
-    }
-    for (k, new) in &b.attrs {
-        if a.get(k).is_none() {
-            ops.push(Op::Set {
-                path: path.clone(),
-                key: k.clone(),
-                old: None,
-                new: Some(new.clone()),
-            });
-        }
-    }
-    if a.children == b.children {
-        return;
-    }
-    let a_keys = keys(&a.children);
-    let b_keys = keys(&b.children);
-    let mut current: Vec<(String, Element)> = a_keys.into_iter().zip(a.children.iter().cloned()).collect();
-    for i in (0..current.len()).rev() {
-        if !b_keys.contains(&current[i].0) {
-            let (_, element) = current.remove(i);
-            ops.push(Op::Remove {
-                path: path.clone(),
-                index: i as u32,
-                element,
-            });
-        }
-    }
-    for (i, (bk, child)) in b_keys.iter().zip(&b.children).enumerate() {
-        let found = current[i..].iter().position(|(k, _)| k == bk).map(|j| j + i);
-        match found {
-            Some(j) => {
-                if j != i {
-                    let (k, element) = current.remove(j);
-                    ops.push(Op::Remove {
-                        path: path.clone(),
-                        index: j as u32,
-                        element: element.clone(),
-                    });
-                    ops.push(Op::Insert {
-                        path: path.clone(),
-                        index: i as u32,
-                        element: element.clone(),
-                    });
-                    current.insert(i, (k, element));
-                }
-                path.push(i as u32);
-                diff_into(&current[i].1, child, path, ops);
-                path.pop();
-                current[i].1 = child.clone();
-            }
-            None => {
-                ops.push(Op::Insert {
-                    path: path.clone(),
-                    index: i as u32,
-                    element: child.clone(),
-                });
-                current.insert(i, (bk.clone(), child.clone()));
-            }
-        }
-    }
-}
-
-pub fn diff(a: &Element, b: &Element) -> Vec<Op> {
-    let mut ops = Vec::new();
-    diff_into(a, b, &mut Vec::new(), &mut ops);
-    ops
-}
-
-fn node_mut<'a>(root: &'a mut Element, path: &[u32]) -> Result<&'a mut Element, String> {
-    let mut node = root;
-    for &i in path {
-        node = node
-            .children
-            .get_mut(i as usize)
-            .ok_or_else(|| format!("history path {path:?} is invalid"))?;
-    }
-    Ok(node)
-}
-
-fn node<'a>(root: &'a Element, path: &[u32]) -> Option<&'a Element> {
-    let mut node = root;
-    for &i in path {
-        node = node.children.get(i as usize)?;
-    }
-    Some(node)
-}
-
-fn set_attr(el: &mut Element, key: &str, value: Option<&String>) {
-    match (el.attrs.iter().position(|(k, _)| k == key), value) {
-        (Some(i), Some(v)) => el.attrs[i].1 = v.clone(),
-        (Some(i), None) => {
-            el.attrs.remove(i);
-        }
-        (None, Some(v)) => el.attrs.push((key.to_string(), v.clone())),
-        (None, None) => {}
-    }
-}
-
-pub fn apply(doc: &mut Element, op: &Op, forward: bool) -> Result<(), String> {
-    match op {
-        Op::Set { path, key, old, new } => {
-            set_attr(node_mut(doc, path)?, key, if forward { new.as_ref() } else { old.as_ref() });
-        }
-        Op::Insert { path, index, element } | Op::Remove { path, index, element } => {
-            let insert = matches!(op, Op::Insert { .. }) == forward;
-            let parent = node_mut(doc, path)?;
-            let index = *index as usize;
-            if insert {
-                if index > parent.children.len() {
-                    return Err("history insert out of range".into());
-                }
-                parent.children.insert(index, element.clone());
-            } else {
-                if index >= parent.children.len() {
-                    return Err("history remove out of range".into());
-                }
-                parent.children.remove(index);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn path_of(op: &Op) -> &[u32] {
-    match op {
-        Op::Set { path, .. } | Op::Insert { path, .. } | Op::Remove { path, .. } => path,
-    }
+/// A step leaves nothing out.
+fn nothing(_: &str, _: Option<&str>) -> bool {
+    false
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -207,58 +47,41 @@ fn titled(name: &str) -> String {
         .map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
-pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
-    let selection_index = after.children.iter().position(|c| c.name == "selection").map(|i| i as u32);
-    let content: Vec<&Op> = ops
-        .iter()
-        .filter(|op| path_of(op).first().copied() != selection_index || selection_index.is_none())
-        .collect();
-    if content.is_empty() {
-        return "Select".into();
-    }
-    let count = |f: &dyn Fn(&Op) -> bool| content.iter().filter(|op| f(op)).count();
-    let element_name = |op: &Op| match op {
-        Op::Insert { element, .. } | Op::Remove { element, .. } => element.name.clone(),
-        Op::Set { path, .. } => node(after, path).or_else(|| node(before, path)).map_or(String::new(), |e| e.name.clone()),
+/// Says what `ops` did, which made `after`.
+pub fn describe(ops: &[Op], after: &Element) -> String {
+    let content: Vec<&Op> = ops.iter().filter(|op| op.path().first().is_none_or(|key| key != "selection")).collect();
+    // The first that is one of these, and how many of its kind there are with it.
+    let first = |wanted: fn(&Op) -> bool| {
+        let found = content.iter().copied().find(|op| wanted(op))?;
+        Some((found, content.iter().filter(|op| wanted(op) && op.kind() == found.kind()).count()))
     };
-    for (kind, verb) in [("insert", "Add"), ("remove", "Delete")] {
-        let matching: Vec<&&Op> = content
-            .iter()
-            .filter(|op| matches!((kind, op), ("insert", Op::Insert { .. }) | ("remove", Op::Remove { .. })))
-            .collect();
-        let inserted = content.iter().any(|op| matches!(op, Op::Insert { .. }));
-        let removed = content.iter().any(|op| matches!(op, Op::Remove { .. }));
-        if matching.is_empty() || (inserted && removed && kind == "remove") {
-            continue;
-        }
-        let first = element_name(matching[0]);
-        let n = matching.iter().filter(|op| element_name(op) == first).count();
-        if inserted && removed && n * 2 == content.iter().filter(|op| !matches!(op, Op::Set { .. })).count() {
-            return format!("Reorder {}", titled(&first));
-        }
-        return match (first.as_str(), matching[0]) {
-            ("device", Op::Insert { element, .. }) | ("device", Op::Remove { element, .. }) => {
-                format!("{verb} {}", element.get("type").unwrap_or("Device"))
-            }
-            ("note", _) => format!("{verb} {}", plural(n, "Note", "Notes")),
-            ("clip", _) => format!("{verb} {}", plural(n, "Clip", "Clips")),
-            ("track", _) => format!("{verb} {}", plural(n, "Track", "Tracks")),
-            ("point", _) => format!("{verb} Automation {}", plural(n, "Point", "Points")),
-            ("lane", _) => format!("{verb} Automation Lane"),
-            ("root", _) => format!("{verb} Browser Folder"),
-            ("warp", _) => format!("{verb} {}", plural(n, "Stretch Marker", "Stretch Markers")),
-            (other, _) => format!("{verb} {}", titled(other)),
+    let (added, removed) = (first(|op| matches!(op, Op::Insert { .. })), first(|op| matches!(op, Op::Remove { .. })));
+    if let Some((op @ (Op::Insert { element, .. } | Op::Remove { element, .. }), n)) = added.or(removed) {
+        let moved = added.is_some() && removed.is_some_and(|(r, _)| r.kind() == op.kind()) && element.get("id").is_none();
+        let verb = if moved { "Edit" } else if added.is_some() { "Add" } else { "Delete" };
+        return match element.name.as_str() {
+            "point" if moved => "Edit Automation".into(),
+            "device" => format!("{verb} {}", element.get("type").unwrap_or("Device")),
+            "note" => format!("{verb} {}", plural(n, "Note", "Notes")),
+            "clip" => format!("{verb} {}", plural(n, "Clip", "Clips")),
+            "track" => format!("{verb} {}", plural(n, "Track", "Tracks")),
+            "point" => format!("{verb} Automation {}", plural(n, "Point", "Points")),
+            "lane" => format!("{verb} Automation Lane"),
+            "warp" => format!("{verb} {}", plural(n, "Stretch Marker", "Stretch Markers")),
+            other => format!("{verb} {}", titled(other)),
         };
     }
-    let Some(Op::Set { path, key, new, .. }) = content.first().copied() else {
-        return "Edit".into();
-    };
-    let el = node(after, path).or_else(|| node(before, path));
+    if let Some((op @ Op::Move { path, to, .. }, n)) = first(|op| matches!(op, Op::Move { .. })) {
+        let name = titled(op.kind());
+        return if path == to { format!("Reorder {name}") } else { format!("Move {}", plural(n, &name, &format!("{name}s"))) };
+    }
+    let Some(Op::Set { path, key, new, .. }) = content.first().copied() else { return "Select".into() };
+    let el = changes::find(after, path);
     let name = el.map_or("", |e| e.name.as_str());
-    let n = count(&|op: &Op| matches!(op, Op::Set { key: k, .. } if k == key));
+    let n = content.iter().filter(|op| matches!(op, Op::Set { key: k, .. } if k == key)).count();
     match (name, key.as_str()) {
         ("clip", "start") => format!("Move {}", plural(n, "Clip", "Clips")),
-        ("clip", "length") | ("clip", "offset") => format!("Resize {}", plural(n.min(content.len()), "Clip", "Clips")),
+        ("clip", "length") | ("clip", "offset") => format!("Resize {}", plural(n, "Clip", "Clips")),
         ("clip", "muted") => "Mute Clip".into(),
         ("clip", "name") => "Rename Clip".into(),
         ("clip", "media") => "Set Media".into(),
@@ -289,30 +112,31 @@ pub fn describe(ops: &[Op], before: &Element, after: &Element) -> String {
         ("project", "tempo") => "Tempo".into(),
         ("project", "beatsPerBar") => "Time Signature".into(),
         ("project", "loopStart") | ("project", "loopEnd") => "Set Loop".into(),
-        ("settings", _) | ("root", _) => "Change Settings".into(),
+        ("settings", _) => "Change Settings".into(),
         _ => format!("Edit {}", titled(name)),
     }
 }
 
-fn mergeable(a: &Entry, b: &[Op]) -> bool {
-    let sets = |ops: &[Op]| -> Option<Vec<(Vec<u32>, String)>> {
-        ops.iter()
-            .map(|op| match op {
-                Op::Set { path, key, .. } => Some((path.clone(), key.clone())),
-                _ => None,
-            })
-            .collect()
-    };
-    match (sets(&a.ops), sets(b)) {
-        (Some(x), Some(y)) => {
-            let mut x = x;
-            let mut y = y;
-            x.sort();
-            y.sort();
-            x == y
+/// What a step that only set attributes set.
+fn set(ops: &[Op]) -> Option<Vec<(&[String], &str)>> {
+    let mut out = ops.iter().map(|op| if let Op::Set { path, key, .. } = op { Some((path.as_slice(), key.as_str())) } else { None }).collect::<Option<Vec<_>>>()?;
+    out.sort();
+    Some(out)
+}
+
+fn mergeable(a: &[Op], b: &[Op]) -> bool {
+    set(a).is_some_and(|x| set(b).is_some_and(|y| x == y))
+}
+
+/// Puts `next`, which set the same as `ops` did, into them.
+fn merge(ops: &mut Vec<Op>, next: Vec<Op>) {
+    for op in next {
+        let Op::Set { path, key, new, .. } = op else { continue };
+        if let Some(Op::Set { new: target, .. }) = ops.iter_mut().find(|o| matches!(o, Op::Set { path: p, key: k, .. } if *p == path && *k == key)) {
+            *target = new;
         }
-        _ => false,
     }
+    ops.retain(|op| !matches!(op, Op::Set { old, new, .. } if old == new));
 }
 
 pub struct History {
@@ -323,10 +147,13 @@ pub struct History {
     stable: (Project, Selection),
     merge_window: u64,
     jumps: u64,
+    /// Once others have changed the project too: its entries tell only what was done here, and it
+    /// doesn't go back before this one, which made the project they share.
+    shared: Option<usize>,
 }
 
 pub fn base() -> Element {
-    document(&Project::empty(), &Selection::default(), false)
+    written(&Project::empty(), &Selection::default())
 }
 
 fn carry_states(target: &mut Project, from: &Project) {
@@ -344,46 +171,45 @@ fn carry_states(target: &mut Project, from: &Project) {
     }
 }
 
+/// The project `doc` tells, with what it doesn't tell from the one there was.
+fn read(doc: &Element, from: &Project) -> Result<(Project, Selection), String> {
+    let (mut project, selection) = read_document(doc)?;
+    carry_states(&mut project, from);
+    project.reserve_ids(from.next_id());
+    Ok((project, selection))
+}
+
 impl History {
-    pub fn start(project: &Project, selection: &Selection, label: &str) -> Self {
-        let doc = document(project, selection, false);
-        let ops = diff(&base(), &doc);
-        let entries = if ops.is_empty() {
-            Vec::new()
-        } else {
-            vec![Entry {
-                label: label.into(),
-                time: now_ms(),
-                ops,
-                parent: 0,
-            }]
-        };
+    fn of(entries: Vec<Entry>, cursor: usize, project: &Project, selection: &Selection) -> Self {
         Self {
-            cursor: entries.len(),
-            active: if entries.is_empty() { HashMap::new() } else { HashMap::from([(0, 1)]) },
+            cursor,
+            active: HashMap::new(),
             entries,
-            doc,
+            doc: written(project, selection),
             stable: (project.clone(), selection.clone()),
             merge_window: 1500,
             jumps: 0,
+            shared: None,
         }
     }
 
-    pub fn restore(entries: Vec<Entry>, cursor: usize, project: &Project, selection: &Selection) -> Self {
-        let mut active = HashMap::new();
-        for (i, e) in entries.iter().enumerate() {
-            active.insert(e.parent, i + 1);
+    pub fn start(project: &Project, selection: &Selection, label: &str) -> Self {
+        let ops = diff(base(), &written(project, selection), nothing);
+        if ops.is_empty() {
+            return Self::of(Vec::new(), 0, project, selection);
         }
-        let cursor = cursor.min(entries.len());
-        let mut history = Self {
-            cursor,
-            active,
-            entries,
-            doc: document(project, selection, false),
-            stable: (project.clone(), selection.clone()),
-            merge_window: 1500,
-            jumps: 0,
-        };
+        let mut history = Self::of(vec![Entry { label: label.into(), time: now_ms(), ops, parent: 0 }], 1, project, selection);
+        history.active.insert(0, 1);
+        history
+    }
+
+    pub fn restore(saved: Saved, project: &Project, selection: &Selection) -> Self {
+        let cursor = saved.cursor.min(saved.entries.len());
+        let mut history = Self::of(saved.entries, cursor, project, selection);
+        history.shared = saved.shared;
+        for (i, e) in history.entries.iter().enumerate() {
+            history.active.insert(e.parent, i + 1);
+        }
         let path = history.ancestry(cursor);
         for pair in path.windows(2) {
             history.active.insert(pair[1], pair[0]);
@@ -416,6 +242,11 @@ impl History {
             .or_else(|| (1..=self.entries.len()).rev().find(|p| self.parent_of(*p) == Some(self.cursor)))
     }
 
+    /// Where Undo goes.
+    pub fn undo_target(&self) -> Option<usize> {
+        self.parent_of(self.cursor).filter(|p| self.shared.is_none_or(|first| *p >= first))
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -424,44 +255,38 @@ impl History {
         self.cursor
     }
 
+    /// The project as of its last step, as XML.
+    pub fn doc(&self) -> &Element {
+        &self.doc
+    }
+
     pub fn commit(&mut self, project: &Project, selection: &Selection, interacting: bool, label: Option<String>) {
         if interacting || (self.stable.0 == *project && self.stable.1 == *selection) {
             return;
         }
         self.stable = (project.clone(), selection.clone());
-        let next = document(project, selection, false);
-        let ops = diff(&self.doc, &next);
+        let next = written(project, selection);
+        let ops = diff(std::mem::replace(&mut self.doc, Element::new("")), &next, nothing);
+        self.doc = next;
         if ops.is_empty() {
-            self.doc = next;
             return;
         }
-        let label = label.unwrap_or_else(|| describe(&ops, &self.doc, &next));
+        let label = label.unwrap_or_else(|| describe(&ops, &self.doc));
         let time = now_ms();
-        let merge = self.cursor > 0
+        let merged = self.cursor > 0
             && self.cursor == self.entries.len()
             && self.entries.last().is_some_and(|last| {
-                last.label == label && time.saturating_sub(last.time) < self.merge_window && mergeable(last, &ops)
+                last.label == label && time.saturating_sub(last.time) < self.merge_window && mergeable(&last.ops, &ops)
             });
-        if merge {
+        if merged {
             let last = self.entries.last_mut().unwrap();
-            for op in ops {
-                if let Op::Set { path, key, new, .. } = op
-                    && let Some(Op::Set { new: target, .. }) = last
-                        .ops
-                        .iter_mut()
-                        .find(|o| matches!(o, Op::Set { path: p, key: k, .. } if *p == path && *k == key))
-                {
-                    *target = new;
-                }
-            }
+            merge(&mut last.ops, ops);
             last.time = time;
-            last.ops.retain(|op| !matches!(op, Op::Set { old, new, .. } if old == new));
             if last.ops.is_empty() {
                 let parent = last.parent;
                 self.entries.pop();
                 self.active.retain(|_, c| *c <= self.entries.len());
                 self.cursor = parent;
-                self.doc = next;
                 return;
             }
         } else {
@@ -469,165 +294,151 @@ impl History {
             self.active.insert(self.cursor, self.entries.len());
         }
         self.cursor = self.entries.len();
-        self.doc = next;
     }
 
-    fn rebuild(&mut self, project: &mut Project, selection: &mut Selection) -> Result<(), String> {
-        let (mut p, s) = read_document(&self.doc)?;
-        carry_states(&mut p, project);
-        *project = p;
-        *selection = s;
-        self.stable = (project.clone(), selection.clone());
-        Ok(())
-    }
-
-    pub fn jump(&mut self, target: usize, project: &mut Project, selection: &mut Selection) -> Result<(), String> {
+    /// Goes to entry `target`, taking back or making again the steps on the way. Says whether that
+    /// changed anything: others may have changed since all that they did.
+    pub fn jump(&mut self, target: usize, project: &mut Project, selection: &mut Selection) -> Result<bool, String> {
         let target = target.min(self.entries.len());
-        if target == self.cursor {
-            return Ok(());
+        if target == self.cursor || self.shared.is_some_and(|first| target < first) {
+            return Ok(false);
         }
         let up = self.ancestry(self.cursor);
         let down = self.ancestry(target);
         let common = *up.iter().find(|p| down.contains(p)).unwrap_or(&0);
         let mut doc = self.doc.clone();
+        let mut made: Vec<(usize, Vec<Op>)> = Vec::new();
         for &position in up.iter().take_while(|p| **p != common) {
-            for op in self.entries[position - 1].ops.iter().rev() {
-                apply(&mut doc, op, false)?;
-            }
+            made.push((position, changes::undo(&mut doc, &self.entries[position - 1].ops)));
         }
         let descent: Vec<usize> = down.iter().take_while(|p| **p != common).copied().collect();
         for &position in descent.iter().rev() {
-            for op in &self.entries[position - 1].ops {
-                apply(&mut doc, op, true)?;
-            }
-            self.active.insert(self.entries[position - 1].parent, position);
+            made.push((position, changes::redo(&mut doc, &self.entries[position - 1].ops)));
         }
+        let changed = made.iter().any(|(_, ops)| !ops.is_empty());
+        (*project, *selection) = read(&doc, project)?;
+        self.stable = (project.clone(), selection.clone());
         self.doc = doc;
         self.cursor = target;
         self.jumps += 1;
-        self.rebuild(project, selection)
+        for (position, ops) in made {
+            self.entries[position - 1].ops = ops;
+        }
+        for position in descent {
+            self.active.insert(self.entries[position - 1].parent, position);
+        }
+        Ok(changed)
     }
 
+    /// Goes up when it undoes or redoes, or takes in what others changed: whenever the project is
+    /// another than the panels left it.
     pub fn jumps(&self) -> u64 {
         self.jumps
     }
 
     pub fn undo(&mut self, project: &mut Project, selection: &mut Selection) {
-        if let Some(parent) = self.parent_of(self.cursor) {
-            let _ = self.jump(parent, project, selection);
+        while let Some(parent) = self.undo_target() {
+            if self.jump(parent, project, selection) != Ok(false) {
+                break;
+            }
         }
     }
 
     pub fn redo(&mut self, project: &mut Project, selection: &mut Selection) {
-        if let Some(child) = self.redo_target() {
-            let _ = self.jump(child, project, selection);
+        while let Some(child) = self.redo_target() {
+            if self.jump(child, project, selection) != Ok(false) {
+                break;
+            }
         }
     }
 
     pub fn can_undo(&self) -> bool {
-        self.cursor > 0
+        self.undo_target().is_some()
     }
 
     pub fn can_redo(&self) -> bool {
         self.redo_target().is_some()
     }
 
+    /// From here on others change the project too.
+    pub fn share(&mut self) {
+        self.shared.get_or_insert(self.cursor.min(1));
+    }
+
+    /// Takes in what others changed, which `change` makes in the project's XML. No step tells it;
+    /// what is being edited here and isn't a step yet goes on over it.
+    pub fn take_in(&mut self, project: &mut Project, selection: &mut Selection, change: impl FnOnce(&mut Element)) -> Result<(), String> {
+        let editing = match self.stable.0 == *project && self.stable.1 == *selection {
+            true => Vec::new(),
+            false => diff(self.doc.clone(), &written(project, selection), nothing),
+        };
+        let mut doc = self.doc.clone();
+        change(&mut doc);
+        let (p, mut s) = read(&doc, project)?;
+        s.prune(&p);
+        self.doc = written(&p, &s);
+        self.stable = (p, s);
+        self.jumps += 1;
+        (*project, *selection) = self.stable.clone();
+        if !editing.is_empty() {
+            let mut doc = self.doc.clone();
+            changes::apply(&mut doc, &editing);
+            (*project, *selection) = read(&doc, project)?;
+        }
+        Ok(())
+    }
+
+    /// The project as its entries up to `upto` make it from nothing.
     pub fn replay(&self, upto: usize) -> Result<(Project, Selection), String> {
+        if self.shared.is_some() {
+            return Err("others changed this project too, which its history doesn't tell".into());
+        }
         let mut doc = base();
         for &position in self.ancestry(upto.min(self.entries.len())).iter().rev().skip(1) {
-            for op in &self.entries[position - 1].ops {
-                apply(&mut doc, op, true)?;
+            let ops = &self.entries[position - 1].ops;
+            if changes::redo(&mut doc, ops).len() != ops.len() {
+                return Err(format!("entry {position} doesn't follow from those before it"));
             }
         }
         read_document(&doc)
     }
 }
 
-pub fn op_summary(op: &Op) -> String {
-    match op {
-        Op::Set { path, key, old, new } => format!(
-            "set {} {key}: {} -> {}",
-            path_string(path),
-            old.as_deref().unwrap_or("-"),
-            new.as_deref().unwrap_or("-")
-        ),
-        Op::Insert { path, index, element } => format!("insert {} [{index}] <{}>", path_string(path), element.name),
-        Op::Remove { path, index, element } => format!("remove {} [{index}] <{}>", path_string(path), element.name),
-    }
-}
+/// The version of what a history is saved as. One saved as another isn't read: the project opens
+/// with a new one.
+const VERSION: u32 = 2;
 
-fn path_string(path: &[u32]) -> String {
-    path.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(".")
-}
-
-fn parse_path(s: &str) -> Result<Vec<u32>, String> {
-    if s.is_empty() {
-        return Ok(Vec::new());
-    }
-    s.split('.').map(|p| p.parse().map_err(|_| format!("bad path {s}"))).collect()
+/// A history as a project file keeps it.
+pub struct Saved {
+    pub entries: Vec<Entry>,
+    pub cursor: usize,
+    shared: Option<usize>,
 }
 
 pub fn to_element(history: &History) -> Element {
     Element::new("history")
-        .attr("version", 1)
+        .attr("version", VERSION)
         .attr("cursor", history.cursor)
+        .attr_opt("shared", history.shared)
         .children(history.entries.iter().map(|e| {
-            Element::new("entry")
-                .attr("label", &e.label)
-                .attr("parent", e.parent)
-                .attr("time", e.time)
-                .children(e.ops.iter().map(|op| match op {
-                    Op::Set { path, key, old, new } => Element::new("set")
-                        .attr("path", path_string(path))
-                        .attr("key", key)
-                        .attr_opt("old", old.as_ref())
-                        .attr_opt("new", new.as_ref()),
-                    Op::Insert { path, index, element } => Element::new("insert")
-                        .attr("path", path_string(path))
-                        .attr("index", index)
-                        .child(element.clone()),
-                    Op::Remove { path, index, element } => Element::new("remove")
-                        .attr("path", path_string(path))
-                        .attr("index", index)
-                        .child(element.clone()),
-                }))
+            Element::new("entry").attr("label", &e.label).attr("parent", e.parent).attr("time", e.time).children(e.ops.iter().map(Op::to_element))
         }))
 }
 
-pub fn from_element(el: &Element) -> Result<(Vec<Entry>, usize), String> {
+pub fn from_element(el: &Element) -> Result<Option<Saved>, String> {
+    if el.parse_or("version", 0)? != VERSION {
+        return Ok(None);
+    }
     let mut entries = Vec::new();
     for (i, e) in el.all("entry").enumerate() {
-        let mut ops = Vec::new();
-        for o in &e.children {
-            let path = parse_path(o.get("path").unwrap_or_default())?;
-            ops.push(match o.name.as_str() {
-                "set" => Op::Set {
-                    path,
-                    key: o.req("key")?.to_string(),
-                    old: o.get("old").map(str::to_string),
-                    new: o.get("new").map(str::to_string),
-                },
-                "insert" | "remove" => {
-                    let index = o.parse("index")?;
-                    let element = o.children.first().cloned().ok_or("history op without element")?;
-                    if o.name == "insert" {
-                        Op::Insert { path, index, element }
-                    } else {
-                        Op::Remove { path, index, element }
-                    }
-                }
-                other => return Err(format!("unknown history op {other}")),
-            });
-        }
         entries.push(Entry {
             label: e.get("label").unwrap_or("Edit").to_string(),
             time: e.parse_or("time", 0)?,
-            ops,
+            ops: e.children.iter().map(Op::from_element).collect::<Result<_, _>>()?,
             parent: e.parse_or("parent", i)?.min(i),
         });
     }
-    let cursor = el.parse_or("cursor", entries.len())?;
-    Ok((entries, cursor))
+    Ok(Some(Saved { cursor: el.parse_or("cursor", entries.len())?, shared: el.get("shared").map(|_| el.parse("shared")).transpose()?, entries }))
 }
 
 #[cfg(test)]
@@ -746,8 +557,7 @@ mod tests {
         history.redo(&mut project, &mut selection);
         assert_eq!((history.cursor(), project.tempo), (3, 90.0));
         assert_eq!(history.replay(2).unwrap().0.tempo, 100.0);
-        let (entries, cursor) = from_element(&to_element(&history)).unwrap();
-        let restored = History::restore(entries, cursor, &project, &selection);
+        let restored = History::restore(from_element(&to_element(&history)).unwrap().unwrap(), &project, &selection);
         assert_eq!(restored.redo_target(), None);
         assert_eq!(restored.parent_of(3), Some(1));
     }
@@ -821,11 +631,11 @@ mod tests {
         let loaded = crate::file::from_bytes(&bytes).unwrap();
         assert_eq!(loaded.project, project);
         assert_eq!(loaded.selection, selection);
-        let (entries, cursor) = loaded.history.unwrap();
-        assert_eq!(entries, history.entries());
-        assert_eq!(cursor, history.cursor());
-        let mut restored = History::restore(entries, cursor, &loaded.project, &loaded.selection);
-        let (replayed, _) = restored.replay(cursor).unwrap();
+        let saved = loaded.history.unwrap();
+        assert_eq!(saved.entries, history.entries());
+        assert_eq!(saved.cursor, history.cursor());
+        let mut restored = History::restore(saved, &loaded.project, &loaded.selection);
+        let (replayed, _) = restored.replay(history.cursor()).unwrap();
         assert_eq!(replayed, project);
         let (mut p, mut s) = (loaded.project.clone(), loaded.selection.clone());
         restored.redo(&mut p, &mut s);

@@ -160,7 +160,7 @@ impl App {
         for (i, entry) in entries.iter().enumerate().skip(entries.len().saturating_sub(ENTRIES)) {
             let _ = writeln!(history, "{} {} (after {})", i + 1, entry.label, entry.parent);
             for op in entry.ops.iter().take(OPS) {
-                let _ = writeln!(history, "    {}", crate::history::op_summary(op));
+                let _ = writeln!(history, "    {op}");
             }
             if entry.ops.len() > OPS {
                 let _ = writeln!(history, "    … {} more", entry.ops.len() - OPS);

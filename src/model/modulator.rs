@@ -60,6 +60,8 @@ impl Source {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Modulator {
+    /// Its own among its device's, from when it is added there (see `Device::add_modulator`).
+    pub id: u32,
     /// What moves it; its cycle is kept while an expression does, for when it is a cycle again.
     pub source: Source,
     /// Beats in a cycle.
@@ -96,7 +98,7 @@ impl Modulator {
     /// Up and back down once a cycle.
     pub fn new(length: f64) -> Self {
         let points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(length / 2.0, 1.0), AutomationPoint::new(length, 0.0)];
-        Self { source: Source::Cycle, length, points, targets: Vec::new() }
+        Self { id: 0, source: Source::Cycle, length, points, targets: Vec::new() }
     }
 
     /// One moved by a note's `source`, with a cycle a bar of four long for if it becomes one.

@@ -135,7 +135,9 @@ fn set_expressions(device: &mut Device, wanted: &[Expression]) {
         }
         match device.modulators.iter_mut().find(|m| m.source == source) {
             Some(m) => m.targets.extend(targets),
-            None => device.modulators.push(Modulator::expression(source, targets)),
+            None => {
+                device.add_modulator(Modulator::expression(source, targets));
+            }
         }
     }
     device.modulators.retain(|m| !m.source.per_note() || !m.targets.is_empty());

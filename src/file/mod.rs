@@ -523,6 +523,7 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .child(Element::new("devices").children(track.devices.iter().map(|d| {
             device_element(d, with_state).children(d.modulators.iter().map(|m| {
                 Element::new("modulator")
+                    .attr("id", m.id)
                     .attr_opt("source", m.source.per_note().then(|| m.source.key()))
                     .attr("length", m.length)
                     .children(m.points.iter().map(point_element))
@@ -821,7 +822,12 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 Some(key) => crate::model::ModSource::from_key(key).ok_or_else(|| format!("unknown modulator source {key}"))?,
                 None => crate::model::ModSource::Cycle,
             };
-            let mut modulator = crate::model::Modulator { source, length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, targets: Vec::new() };
+            // One saved without an id of its own gets one.
+            let id = match m.get("id") {
+                Some(_) => m.parse("id")?,
+                None => crate::model::ids::past(modulators.iter().map(|m: &crate::model::Modulator| m.id)),
+            };
+            let mut modulator = crate::model::Modulator { id, source, length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, targets: Vec::new() };
             crate::model::sort_points(&mut modulator.points);
             for t in m.all("target") {
                 if let Some(target) = read_target(t, &track)? {
@@ -922,7 +928,7 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
 pub struct Loaded {
     pub project: Project,
     pub selection: Selection,
-    pub history: Option<(Vec<history::Entry>, usize)>,
+    pub history: Option<history::Saved>,
 }
 
 /// What wrote a file, as its root element says.
@@ -1067,7 +1073,7 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Loaded, String> {
         archive.by_name(name).ok()?.read_to_end(&mut data).ok()?;
         Some(data)
     })?;
-    let history = read_xml(&mut archive, "history.xml")?.map(|el| history::from_element(&el)).transpose()?;
+    let history = read_xml(&mut archive, "history.xml")?.map(|el| history::from_element(&el)).transpose()?.flatten();
     Ok(Loaded { project, selection, history })
 }
 
@@ -1208,9 +1214,8 @@ mod tests {
         synth.samples[2] = Some(sample);
         let bytes = to_bytes(&project, &Selection::default(), None).unwrap();
         let loaded = from_bytes(&bytes).unwrap().project;
-        let mut expected = project.clone();
-        expected.reserve_ids(link.0 + 1);
-        assert_eq!(loaded, expected, "everything round-trips, and fresh ids start past the saved link");
+        assert_eq!(loaded, project, "everything round-trips");
+        assert_eq!(loaded.next_id(), link.0 + 1, "fresh ids start past the saved link");
         let sliced = |p: &Project| p.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.content.slices().is_empty()).map(|c| (c.kind(), c.content.slices().clone())).collect::<Vec<_>>();
         let kinds: Vec<ClipKind> = sliced(&loaded).iter().map(|s| s.0).collect();
         assert!([ClipKind::Midi, ClipKind::Video, ClipKind::Animation].iter().all(|k| kinds.contains(k)), "sliced clips of every kind saved: {kinds:?}");

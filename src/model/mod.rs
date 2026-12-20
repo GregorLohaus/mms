@@ -4,6 +4,7 @@ mod device;
 pub mod division;
 pub mod drum_machine;
 mod drawing;
+pub mod ids;
 mod join;
 mod meter;
 mod modulator;
@@ -293,9 +294,20 @@ impl Track {
     }
 }
 
+/// The next id to give. It says nothing about what is in the project: two with the same in them
+/// are the same however far they counted.
+#[derive(Clone, Copy, Debug)]
+struct NextId(u64);
+
+impl PartialEq for NextId {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Project {
-    next_id: u64,
+    next_id: NextId,
     pub tempo: f64,
     pub beats_per_bar: u32,
     pub tracks: Vec<Track>,
@@ -311,7 +323,7 @@ pub struct Project {
 impl Project {
     pub fn empty() -> Self {
         let mut project = Self {
-            next_id: 1,
+            next_id: NextId(1),
             tempo: 120.0,
             beats_per_bar: 4,
             tracks: Vec::new(),
@@ -328,17 +340,17 @@ impl Project {
     }
 
     pub fn next_id(&self) -> u64 {
-        self.next_id
+        self.next_id.0
     }
 
     pub fn reserve_ids(&mut self, next: u64) {
-        self.next_id = self.next_id.max(next);
+        self.next_id.0 = self.next_id.0.max(next);
     }
 
     pub fn new_id(&mut self) -> Uid {
-        let id = Uid(self.next_id);
-        self.next_id += 1;
-        id
+        let id = ids::next(self.next_id.0);
+        self.next_id.0 = id + 1;
+        Uid(id)
     }
 
     pub fn add_track(&mut self, name: impl Into<String>) -> Uid {

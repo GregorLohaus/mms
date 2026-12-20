@@ -238,7 +238,7 @@ pub fn arpeggiate_with(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f6
     notes.retain(|n| !gone.contains(&n.id));
     for mut note in arpeggios {
         note.id = next;
-        next += 1;
+        next = super::ids::next_inside(next + 1);
         keep.insert(note.id);
         notes.push(note);
     }
@@ -593,13 +593,13 @@ pub fn apply_in(kind: LayerKind, notes: &mut Vec<Note>, (a, b): (f64, f64), grid
         }
     }
     notes.retain(|n| !made.contains(&n.id) || inside(n.start));
-    let mut next = fresh_note_id(notes).max(before.keys().max().map_or(1, |m| m + 1));
+    let mut next = super::ids::past(notes.iter().map(|n| n.id).chain(before.keys().copied()));
     let present: BTreeSet<u32> = notes.iter().map(|n| n.id).collect();
     let mut tails: Vec<&Note> = before.values().filter(|o| !present.contains(&o.id) && o.end() > b + 1e-9).collect();
     tails.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.pitch.cmp(&y.pitch)));
     for old in tails {
         notes.push(Note { id: next, ..old.split_at(b).1 });
-        next += 1;
+        next = super::ids::next_inside(next + 1);
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::audio::Played;
-use crate::model::{Bars, ClipContent, Section, ClipKind, CompSegment, Curve, ExpressionKind, Note, Project, Take, Uid};
+use crate::model::{ids, Bars, ClipContent, Section, ClipKind, CompSegment, Curve, ExpressionKind, Note, Project, Take, Uid};
 
 const MIN_LENGTH: f64 = 1.0 / 64.0;
 
@@ -286,10 +286,10 @@ impl Recorder {
             midi.comp = self.base_comp.clone();
             midi.notes = self.base.clone();
             for (lap, notes) in &laps {
-                midi.takes.push(Take { id: self.first_take + lap, notes: notes.clone() });
+                midi.takes.push(Take { id: ids::later(self.first_take, *lap), notes: notes.clone() });
             }
             if let Some(lap) = laps.keys().last() {
-                midi.comp_range(self.first_take + lap, offset, offset + length);
+                midi.comp_range(ids::later(self.first_take, *lap), offset, offset + length);
             }
         } else {
             let mut notes = self.base.clone();

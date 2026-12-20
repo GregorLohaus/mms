@@ -202,9 +202,8 @@ impl Slices {
     }
 
     fn fresh(&mut self) -> u32 {
-        self.next = self.next.max(self.list.iter().map(|s| s.id).max().unwrap_or(0) + 1);
-        let id = self.next;
-        self.next += 1;
+        let id = super::ids::next_inside(self.next.max(self.list.iter().map(|s| s.id).max().unwrap_or(0) + 1));
+        self.next = id + 1;
         id
     }
 

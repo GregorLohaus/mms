@@ -250,8 +250,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
 /// Adds a modulator a bar long to the track's device at `index`, and starts it mapping.
 pub fn add(track: &mut Track, index: usize, session: &mut Session, beats_per_bar: u32) {
     let device = &mut track.devices[index];
-    device.modulators.push(Modulator::new(beats_per_bar as f64));
-    let m = device.modulators.len() - 1;
+    let m = device.add_modulator(Modulator::new(beats_per_bar as f64));
     session.mapping = Some((device.id, m));
     session.modulator = Some((device.id, m));
     session.action_label = Some("Add Modulator".into());

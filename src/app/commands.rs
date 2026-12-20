@@ -2554,10 +2554,9 @@ impl App {
                         Some(text) => crate::model::parse_mod_length(text, beats_per_bar).ok_or_else(|| format!("invalid length {text}"))?,
                         None => beats_per_bar as f64,
                     };
-                    let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
-                    modulators.push(crate::model::Modulator::new(length));
+                    let added = self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().add_modulator(crate::model::Modulator::new(length));
                     self.session.action_label = Some("Add Modulator".into());
-                    return Ok(ok((modulators.len() - 1).to_string()));
+                    return Ok(ok(added.to_string()));
                 }
                 let i = index(args)?;
                 let at = self.project.tracks[t].devices.iter().position(|x| x.id == device).unwrap();
@@ -2861,7 +2860,7 @@ impl App {
                 let entry = self.history.entries().get(n.wrapping_sub(1)).ok_or("no such entry")?;
                 let mut out = format!("{} ({} ops)\n", entry.label, entry.ops.len());
                 for op in &entry.ops {
-                    let _ = writeln!(out, "{}", crate::history::op_summary(op));
+                    let _ = writeln!(out, "{op}");
                 }
                 ok(out.trim_end().to_string())
             }

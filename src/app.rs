@@ -198,7 +198,7 @@ impl App {
                     return;
                 }
                 let history = match loaded.history {
-                    Some((entries, cursor)) => History::restore(entries, cursor, &loaded.project, &loaded.selection),
+                    Some(saved) => History::restore(saved, &loaded.project, &loaded.selection),
                     None => History::start(&loaded.project, &loaded.selection, "Open Project"),
                 };
                 self.replace_project(loaded.project, loaded.selection, history, Some(path));

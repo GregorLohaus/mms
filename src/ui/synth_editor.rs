@@ -703,7 +703,7 @@ pub(super) fn mpe(form: &mut Form<'_>, track: &mut Track, device: Uid, session: 
                 let hover = format!("Map what each note's {} moves: click knobs to map or unmap them, Alt-drag one to set how far", source.label().to_lowercase());
                 if widgets::segment_in(ui, mapping, label, super::modulators::color(m)).on_hover_text(hover).clicked() {
                     if found.is_none() {
-                        track.devices[d].modulators.push(Modulator::expression(source, Vec::new()));
+                        track.devices[d].add_modulator(Modulator::expression(source, Vec::new()));
                         session.action_label = Some("Add Modulator".into());
                     }
                     session.mapping = if mapping { None } else { Some((device, m)) };

@@ -16,7 +16,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
                 session.history_jump = history.redo_target();
             }
             if ui.add_enabled_ui(history.can_undo(), |ui| widgets::segment(ui, false, "Undo")).inner.clicked() {
-                session.history_jump = history.parent_of(cursor);
+                session.history_jump = history.undo_target();
             }
         });
     });

@@ -361,10 +361,52 @@ struct Slot {
     pushed: HashMap<u32, f64>,
     /// Until when what it says of its parameters is only about the state it was just put into.
     settling: Option<Instant>,
+    /// Held by each processor made from it as well, so it is counted more than once while the
+    /// engine still has one.
+    alive: Arc<()>,
 }
 
 /// How long a plugin may take to say how its parameters are after it was put into a state.
 const SETTLES: Duration = Duration::from_millis(500);
+
+/// How soon to look again while a plugin waits to restart.
+const RESTART_POLL: Duration = Duration::from_millis(10);
+
+/// How long a plugin goes at least between two restarts.
+const RESTART_GAP: Duration = Duration::from_secs(2);
+
+/// A plugin's processor as the engine has it, telling its slot by `alive` when the engine has let
+/// go of it.
+struct Held {
+    processor: Box<dyn PluginProcessor>,
+    _alive: Arc<()>,
+}
+
+impl PluginProcessor for Held {
+    fn process(&mut self, ctx: &crate::audio::dsp::Context, notes: &[NoteOn], params: &[f32], buf: &mut Block, key: Option<&Block>) {
+        self.processor.process(ctx, notes, params, buf, key);
+    }
+
+    fn release_all(&mut self) {
+        self.processor.release_all();
+    }
+
+    fn stop(&mut self) {
+        self.processor.stop();
+    }
+
+    fn midi(&mut self, message: [u8; 3]) {
+        self.processor.midi(message);
+    }
+
+    fn expression(&mut self, e: crate::audio::dsp::Expression) {
+        self.processor.expression(e);
+    }
+
+    fn release_timed(&mut self) {
+        self.processor.release_timed();
+    }
+}
 
 pub struct PluginHost {
     clap: clap_host::Loader,
@@ -383,6 +425,11 @@ pub struct PluginHost {
     /// When each plugin was last restarted for a latency change, so one that keeps asking can't
     /// restart over and over.
     restarted: HashMap<Uid, Instant>,
+    /// Restarts asked for within `RESTART_GAP` of the last, with when they are to be.
+    deferred: HashMap<Uid, Instant>,
+    /// Plugins to be activated again where they are, for a latency change, once the engine has
+    /// let go of the processors they had (see `processor`).
+    restarting: std::collections::HashSet<Uid>,
     /// The plugin processes running, by what they are for.
     #[cfg(unix)]
     hosts: HashMap<Process, std::sync::Weak<remote::Host>>,
@@ -424,6 +471,8 @@ impl PluginHost {
             places: HashMap::new(),
             reloads: Vec::new(),
             restarted: HashMap::new(),
+            deferred: HashMap::new(),
+            restarting: std::collections::HashSet::new(),
             #[cfg(unix)]
             hosts: HashMap::new(),
         }
@@ -452,6 +501,8 @@ impl PluginHost {
 
     fn unload(&mut self, id: Uid) {
         self.close_editor(id);
+        self.restarting.remove(&id);
+        self.deferred.remove(&id);
         if let Some(mut slot) = self.slots.remove(&id)
             && let Some(state) = slot.instance.save_state()
         {
@@ -492,6 +543,7 @@ impl PluginHost {
                 next_idle: Instant::now(),
                 pushed: HashMap::new(),
                 settling: None,
+                alive: Arc::new(()),
             },
         );
     }
@@ -593,6 +645,12 @@ impl PluginHost {
             }
         }
         let slot = self.slots.get_mut(&device.id)?;
+        // A plugin restarting comes back only once the engine has let go of the processor it had,
+        // which calls it until then: activating it under that would race the audio thread.
+        if self.restarting.contains(&device.id) && Arc::strong_count(&slot.alive) > 1 {
+            return None;
+        }
+        self.restarting.remove(&device.id);
         if send_initial {
             for param in &device.params {
                 let plain = param.denormalize(param.value) as f64;
@@ -603,15 +661,16 @@ impl PluginHost {
         let ids = device.params.iter().map(|p| p.id).collect();
         let processor = slot.instance.processor(sample_rate, ids, send_initial);
         match processor {
-            Some(_) => {
+            Some(processor) => {
                 let latency = slot.instance.latency();
                 self.latencies.insert(device.id, latency);
+                Some(Box::new(Held { processor, _alive: slot.alive.clone() }))
             }
             None => {
                 self.errors.insert(device.id, "Plugin failed to activate".into());
+                None
             }
         }
-        processor
     }
 
     /// The latency a plugin device reported when it was last activated, in samples.
@@ -638,6 +697,8 @@ impl PluginHost {
         let dead: Vec<Uid> = self.slots.keys().filter(|id| !live.contains(id)).copied().collect();
         for id in dead {
             self.close_editor(id);
+            self.restarting.remove(&id);
+            self.deferred.remove(&id);
             if let Some(mut slot) = self.slots.remove(&id)
                 && let Some(state) = slot.instance.save_state()
             {
@@ -746,9 +807,7 @@ impl PluginHost {
                             slot.pushed.insert(*pid, *plain);
                         }
                         PluginEvent::Restart => {
-                            let changed = self.latencies.get(id).is_some_and(|l| *l != slot.instance.latency());
-                            let recent = self.restarted.get(id).is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-                            if changed && !recent {
+                            if self.latencies.get(id).is_some_and(|l| *l != slot.instance.latency()) {
                                 restarts.push(*id);
                             }
                         }
@@ -778,13 +837,34 @@ impl PluginHost {
                 }
             }
         }
-        // Restarting in place would race the audio thread, which may still be using the plugin; a
-        // fresh instance in the same state comes up with its new latency, and compensation follows.
+        // The plugin stays as it is, its editor open: the engine lets go of its processor, and it
+        // is then activated again with its new latency, which compensation follows. A restart asked
+        // for too soon after the last waits for its turn, and follows the latency it has then.
         for id in restarts {
-            self.restarted.insert(id, Instant::now());
-            self.reload(id);
+            let turn = self.restarted.get(&id).map_or(now, |t| *t + RESTART_GAP);
+            self.deferred.entry(id).or_insert(turn);
+        }
+        let due: Vec<Uid> = self.deferred.iter().filter(|(_, turn)| **turn <= now).map(|(id, _)| *id).collect();
+        for id in due {
+            self.deferred.remove(&id);
+            self.restarted.insert(id, now);
+            self.restarting.insert(id);
+        }
+        if let Some(turn) = self.deferred.values().min() {
+            let wait = turn.saturating_duration_since(now);
+            next = Some(next.map_or(wait, |n| n.min(wait)));
+        }
+        // A restart is finished by the engine's next look at the project (see `processor`).
+        if !self.restarting.is_empty() {
+            next = Some(next.map_or(RESTART_POLL, |n| n.min(RESTART_POLL)));
         }
         (out, next)
+    }
+
+    /// The plugins waiting to be activated again: the engine leaves them out of what it plays
+    /// until `processor` gives them a new processor.
+    pub fn restarting(&self) -> impl Iterator<Item = Uid> + '_ {
+        self.restarting.iter().copied()
     }
 
     pub fn push_params(&mut self, project: &Project, playhead: f64) {
@@ -851,6 +931,8 @@ impl PluginHost {
         }
         self.errors.clear();
         self.latencies.clear();
+        self.restarting.clear();
+        self.deferred.clear();
         self.release_libraries();
         std::mem::take(&mut self.graveyard)
     }

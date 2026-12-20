@@ -328,3 +328,112 @@ fn plugins_run_where_their_track_and_settings_put_them() {
     assert_eq!(placed[&Uid(100)], Process::Shared);
     assert_eq!(placed[&Uid(102)], Process::Track(b), "a track in its own process takes all its plugins there");
 }
+
+/// A plugin that says its latency changed, as Serum 2 does when a preset is loaded in its editor.
+struct Relatching {
+    latency: Arc<std::sync::atomic::AtomicU32>,
+    asks: Arc<std::sync::Mutex<Vec<super::PluginEvent>>>,
+    activations: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct Quiet;
+
+impl PluginProcessor for Quiet {
+    fn process(&mut self, _ctx: &Context, _notes: &[NoteOn], _params: &[f32], _buf: &mut Block, _key: Option<&Block>) {}
+    fn release_all(&mut self) {}
+    fn stop(&mut self) {}
+}
+
+impl super::Instance for Relatching {
+    fn params(&mut self) -> Vec<super::ParamInfo> {
+        Vec::new()
+    }
+    fn processor(&mut self, _sample_rate: f32, _param_ids: Vec<u32>, _send_initial: bool) -> Option<Box<dyn PluginProcessor>> {
+        self.activations.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(Box::new(Quiet))
+    }
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        Some(Vec::new())
+    }
+    fn load_state(&mut self, _data: &[u8]) -> bool {
+        true
+    }
+    fn has_editor(&mut self) -> bool {
+        true
+    }
+    fn open_editor(&mut self, _desktop: &super::Desktop, _title: &str) -> Result<super::Editor, String> {
+        Err("no windows in tests".into())
+    }
+    fn close_editor(&mut self) {}
+    fn editor_resized(&mut self, _width: u32, _height: u32) -> Option<(u32, u32)> {
+        None
+    }
+    fn take_resize(&mut self) -> Option<(u32, u32)> {
+        None
+    }
+    fn idle(&mut self, events: &mut Vec<super::PluginEvent>) -> Option<std::time::Duration> {
+        events.append(&mut self.asks.lock().unwrap());
+        None
+    }
+    fn set_param(&mut self, _id: u32, _plain: f64) {}
+    fn latency(&mut self) -> u32 {
+        self.latency.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn a_latency_change_restarts_the_plugin_where_it_is_with_its_editor_open() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let latency = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let asks = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let activations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let id = Uid(50);
+    let mut host = PluginHost::new(Arc::new(|| {}));
+    let instance = Relatching { latency: latency.clone(), asks: asks.clone(), activations: activations.clone() };
+    host.insert(id, super::Process::Shared, Box::new(instance));
+    let mut device = crate::model::Device::create("EQ", id).unwrap();
+    device.params.clear();
+    device.plugin = Some(crate::model::PluginRef { format: PluginFormat::Vst3, id: "relatching".into(), path: "/nowhere".into(), state: None });
+    let playing = host.processor(&device, SR).expect("activate");
+    assert_eq!((activations.load(SeqCst), host.latency(id)), (1, 0));
+    host.slots.get_mut(&id).unwrap().editor = Some(super::Editor { window: 0, resizable: false });
+
+    // A preset with another latency is loaded in the plugin's editor.
+    latency.store(64, SeqCst);
+    asks.lock().unwrap().push(super::PluginEvent::Restart);
+    let (_, wait) = host.idle();
+    assert!(host.editor_open(id), "the editor closed for the restart");
+    assert!(host.take_reloads().is_empty(), "the plugin was loaded again rather than restarted");
+    assert_eq!(host.restarting().collect::<Vec<_>>(), [id]);
+    assert!(wait.is_some_and(|w| w <= super::RESTART_POLL), "{wait:?}");
+
+    // While the engine still plays its processor, it isn't activated again under it.
+    assert!(host.processor(&device, SR).is_none());
+    assert_eq!(activations.load(SeqCst), 1);
+
+    // Once the engine has let go of it, it is, with its new latency, the same instance in the same window.
+    drop(playing);
+    let playing = host.processor(&device, SR).expect("activate again");
+    assert_eq!((activations.load(SeqCst), host.latency(id)), (2, 64));
+    assert_eq!(host.restarting().count(), 0);
+    assert!(host.editor_open(id));
+
+    // Saying so again with the latency it was activated with changes nothing.
+    asks.lock().unwrap().push(super::PluginEvent::Restart);
+    host.idle();
+    assert_eq!((host.restarting().count(), host.deferred.len()), (0, 0));
+
+    // The next preset, right after, has yet another: it restarts too, once its turn has come.
+    latency.store(128, SeqCst);
+    asks.lock().unwrap().push(super::PluginEvent::Restart);
+    host.idle();
+    assert_eq!(host.restarting().count(), 0);
+    assert!(host.deferred.contains_key(&id));
+    *host.deferred.get_mut(&id).unwrap() = std::time::Instant::now();
+    host.idle();
+    assert_eq!(host.restarting().collect::<Vec<_>>(), [id]);
+    drop(playing);
+    let _playing = host.processor(&device, SR).expect("activate again");
+    assert_eq!((activations.load(SeqCst), host.latency(id)), (3, 128));
+    assert!(host.editor_open(id));
+}

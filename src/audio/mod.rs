@@ -744,6 +744,12 @@ impl AudioEngine {
             self.known.remove(&id);
             self.synced = None;
         }
+        // A plugin restarting is left out until its old processor comes back here as garbage, and
+        // then gets a new one: built again each time until then.
+        for id in self.plugins.restarting() {
+            self.known.remove(&id);
+            self.synced = None;
+        }
         if self
             .synced
             .as_ref()

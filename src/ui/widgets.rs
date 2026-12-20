@@ -1,13 +1,45 @@
 use std::f32::consts::PI;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
-    pos2, vec2,
+    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType,
+    accesskit, pos2, vec2,
 };
 
 use super::theme;
 use crate::model::Param;
 use crate::model::division::{self, Feel, Value};
+
+/// Names what `ui` holds (a panel, a device's card, a group of controls), which shows in `rect`, or
+/// where `ui` is. Like the names the widgets below give themselves, it isn't drawn: it is in egui's
+/// tree of what is on the screen, for screen readers and for what a report says of it
+/// (`crate::report::screen`).
+pub fn name(ui: &Ui, rect: impl Into<Option<Rect>>, name: &str) {
+    let bounds = rect.into().map(|r| accesskit::Rect { x0: r.left().into(), y0: r.top().into(), x1: r.right().into(), y1: r.bottom().into() });
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(accesskit::Role::Group);
+        node.set_label(name);
+        if let Some(bounds) = bounds {
+            node.set_bounds(bounds);
+        }
+    });
+}
+
+/// Names what is drawn by hand and takes the pointer as one, through `area`: a ruler, a lane, a
+/// graph.
+pub fn name_area(area: &Response, name: &str) {
+    area.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, name));
+}
+
+/// Names a line that is dragged to part what is on its sides.
+pub fn name_line(line: &Response, name: &str) {
+    name_area(line, name);
+    line.ctx.accesskit_node_builder(line.id, |node| node.set_role(accesskit::Role::Splitter));
+}
+
+/// Names a parameter's control, its value as it is shown.
+fn param_info(ui: &Ui, response: &Response, param: &Param) {
+    response.widget_info(|| WidgetInfo { current_text_value: Some(param.format(param.value)), ..WidgetInfo::slider(ui.is_enabled(), param.value.into(), &param.name) });
+}
 
 /// How big text is, by what it is. The widgets below pick these; their callers never size text.
 /// A bar's buttons.
@@ -130,6 +162,7 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
     if editable && drag_value(ui, &response, &mut param.value, param.default, 180.0) {
         response.mark_changed();
     }
+    param_info(ui, &response, param);
     let painter = ui.painter_at(rect.expand(2.0));
     let center = pos2(rect.center().x, rect.top() + 2.0 + size / 2.0);
     let radius = size / 2.0 - 2.0;
@@ -186,6 +219,7 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     if drag_value(ui, &response, &mut param.value, param.default, height) {
         response.mark_changed();
     }
+    param_info(ui, &response, param);
     let painter = ui.painter_at(rect);
     let track = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 12.0));
     painter.rect_filled(track, 0.0, theme::panel_dark());
@@ -208,6 +242,166 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
         Stroke::new(1.0_f32, theme::panel_dark()),
     );
     response.on_hover_text(param.format(shown))
+}
+
+/// A row for `param` across `ui`, its name at the start and its value at the end: a switch or a
+/// choice to click where it has names for its values, else a bar to drag. `automated`, `mods` and
+/// `editable` are as for `knob_labeled`, each modulator's reach a line along the row's foot.
+pub fn param_row(ui: &mut Ui, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
+    let choices = param.labels.len();
+    let sense = if choices >= 2 && editable { Sense::click() } else { Sense::click_and_drag() };
+    let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), sense);
+    if editable {
+        let mut to = None;
+        match choices {
+            2 if response.clicked() => to = Some(if param.value >= 0.5 { 0.0 } else { 1.0 }),
+            2 => {}
+            n if n > 2 => Dropdown::new("choices").list(&response, |ui| {
+                let current = param.denormalize(param.value).round() as usize;
+                for (i, label) in param.labels.iter().enumerate() {
+                    if menu_choice(ui, current == i, label).clicked() {
+                        to = Some(param.normalize(i as f32));
+                    }
+                }
+            }),
+            _ if response.double_clicked() => to = Some(param.default),
+            _ if response.dragged() => {
+                let fine = if crate::keymap::active(ui, crate::keymap::Action::Fine) { 0.1 } else { 1.0 };
+                to = Some((param.value + response.drag_delta().x / rect.width() * fine).clamp(0.0, 1.0));
+            }
+            _ => {}
+        }
+        if let Some(to) = to {
+            param.value = to;
+            response.mark_changed();
+        }
+    }
+    let pointed = response.hovered() || response.dragged();
+    if pointed {
+        ui.ctx().set_cursor_icon(if choices >= 2 { CursorIcon::PointingHand } else { CursorIcon::ResizeHorizontal });
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::panel());
+    let shown = automated.unwrap_or(param.value);
+    let mut color = theme::text_dim();
+    // What is at the row's end, and how far that leaves room for the value.
+    let end = match choices {
+        2 => {
+            let on = shown >= 0.5;
+            let pill = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 12.0));
+            painter.rect_filled(pill, 0.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
+            let knob = if on { pill.right() - 6.0 } else { pill.left() + 6.0 };
+            painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::text() } else { theme::text_dim() });
+            pill.left() - 6.0
+        }
+        n if n > 2 => {
+            if pointed {
+                color = theme::text();
+            }
+            dropdown_arrow(&painter, rect, color)
+        }
+        _ => {
+            let bar = Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * shown, rect.bottom()));
+            painter.rect_filled(bar, 0.0, accent.gamma_multiply(if automated.is_some() { 0.35 } else { 0.25 }));
+            rect.right() - 5.0
+        }
+    };
+    painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
+    painter.text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), color);
+    let x = |v: f32| rect.left() + rect.width() * v.clamp(0.0, 1.0);
+    for (k, (amount, tint)) in mods.iter().enumerate() {
+        let y = rect.bottom() - 1.5 - k as f32 * 2.5;
+        painter.line_segment([pos2(x(param.value), y), pos2(x(param.value + amount), y)], Stroke::new(2.0_f32, *tint));
+    }
+    if !mods.is_empty() {
+        painter.vline(x(param.value), rect.y_range(), Stroke::new(1.0_f32, theme::text_dim()));
+    }
+    outline(&painter, rect);
+    param_info(ui, &response, param);
+    response
+}
+
+/// How near a handle the pointer takes hold of it.
+const HANDLE_REACH: f32 = 9.0;
+
+/// A handle of a graph: what dragging it sets, and where it is.
+#[derive(Clone, Copy)]
+pub struct Handle<'a, K> {
+    pub sets: K,
+    pub name: &'a str,
+    at: Pos2,
+    color: Color32,
+    bends: bool,
+    reach: f32,
+}
+
+impl<'a, K> Handle<'a, K> {
+    pub fn new(sets: K, name: &'a str, at: Pos2, color: Color32) -> Self {
+        Self { sets, name, at, color, bends: false, reach: HANDLE_REACH }
+    }
+
+    /// It bends the line it is on, where others are where one ends: a ring, not a dot.
+    pub fn bends(self) -> Self {
+        Self { bends: true, ..self }
+    }
+
+    /// It is taken hold of from anywhere in the graph no other is nearer to, one too small to aim in.
+    pub fn anywhere(self) -> Self {
+        Self { reach: f32::INFINITY, ..self }
+    }
+}
+
+/// What the pointer does with a graph's handles.
+pub struct Held<'a, K> {
+    /// The one it drags, or else is on.
+    pub on: Option<Handle<'a, K>>,
+    /// Where it drags that to.
+    to: Option<Pos2>,
+}
+
+impl<K: Copy> Held<'_, K> {
+    /// What is being set, and where its handle is dragged to.
+    pub fn dragged(&self) -> Option<(K, Pos2)> {
+        Some((self.on?.sets, self.to?))
+    }
+}
+
+/// The handles of a graph, dragged by the pointer `graph` takes, which takes hold of the nearest in
+/// reach; of two in the same place, the first. The graph is named by the one the pointer is on.
+pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(ui: &Ui, painter: &egui::Painter, graph: &Response, handles: &[Handle<'a, K>]) -> Held<'a, K> {
+    const BUTTON: egui::PointerButton = egui::PointerButton::Primary;
+    let nearest = |p: Pos2| {
+        let near = handles.iter().map(|h| (h, h.at.distance(p))).filter(|(h, d)| *d <= h.reach);
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| h.sets)
+    };
+    let key = graph.id.with("held");
+    if graph.drag_started_by(BUTTON) {
+        let taken = ui.input(|i| i.pointer.press_origin()).and_then(nearest);
+        ui.data_mut(|d| d.insert_temp(key, taken));
+    }
+    let dragging = graph.dragged_by(BUTTON);
+    let on = match dragging || graph.drag_stopped_by(BUTTON) {
+        true => ui.data(|d| d.get_temp::<Option<K>>(key)).flatten(),
+        false => graph.hover_pos().and_then(nearest),
+    };
+    let on = on.and_then(|on| handles.iter().find(|h| h.sets == on)).copied();
+    if on.is_some() {
+        ui.ctx().set_cursor_icon(if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab });
+    }
+    for h in handles.iter().rev() {
+        let lit = on.is_some_and(|on| on.sets == h.sets);
+        let radius = if lit { 6.0 } else { 4.5 };
+        if h.bends {
+            painter.circle_stroke(h.at, radius, Stroke::new(2.0_f32, h.color));
+        } else {
+            painter.circle(h.at, radius, h.color, Stroke::new(1.0_f32, theme::bg()));
+        }
+        if lit {
+            painter.circle_stroke(h.at, radius + 3.0, Stroke::new(1.0_f32, h.color.gamma_multiply(0.5)));
+        }
+    }
+    name_area(graph, &on.map_or("Graph".into(), |h| format!("Handle of {}", h.name)));
+    Held { on, to: graph.interact_pointer_pos().filter(|_| dragging) }
 }
 
 pub fn meter_level(peak: f32) -> f32 {
@@ -248,6 +442,7 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
         *on = !*on;
         response.mark_changed();
     }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), *on, label));
     let fill = if *on {
         color
     } else if response.hovered() {
@@ -277,6 +472,7 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, 
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
     let size = vec2((galley.size().x + 20.0).max(width), height.max(galley.size().y + 4.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, galley.text()));
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, 0.0, theme::selection());
@@ -302,6 +498,13 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, width: f32, 
 pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
     let height = ui.available_height();
     flat_button(ui, selected, text.into().size(BAR_TEXT).into(), 0.0, height, theme::accent())
+}
+
+/// A bar button filling `corner`, the cell where a panel's ruler and the gutter beside its lanes
+/// meet: a switch for what the ruler shows, marked in `accent` while it is `on`.
+pub fn corner_switch(ui: &mut Ui, corner: Rect, on: bool, text: &str, accent: Color32) -> Response {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(corner).id_salt(text));
+    flat_button(&mut ui, on, egui::RichText::new(text).size(BAR_TEXT).into(), corner.width(), corner.height(), accent)
 }
 
 /// How wide a `dot` is with the space after it.
@@ -545,6 +748,7 @@ fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -
     let (rect, response) = ui.allocate_at_least(vec2(width, theme::ROW_H), Sense::click());
     let painter = ui.painter();
     let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, galley.text()));
     let open = matches!(end, MenuEnd::Submenu) && egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(response.id));
     let lit = enabled && (response.hovered() || open);
     row_fill(painter, rect, selected, lit, theme::accent());
@@ -685,6 +889,7 @@ impl<'a> ListRow<'a> {
         // Rows share their lines.
         ui.spacing_mut().item_spacing.y = -1.0;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), self.sense);
+        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.selected, self.label));
         let painter = ui.painter_at(rect);
         let hovered = response.hovered();
         row_fill(&painter, rect, self.selected, hovered, self.accent);
@@ -693,9 +898,7 @@ impl<'a> ListRow<'a> {
         let x = match self.lead {
             Lead::Nothing => x,
             Lead::Fold(open) => {
-                let c = pos2(x + 4.0, y);
-                let points = if open { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] } else { vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)] };
-                painter.add(Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
+                fold_arrow(&painter, pos2(x + 4.0, y), !open, hovered);
                 x + 14.0
             }
             Lead::Badge(badge, color) => {
@@ -764,6 +967,7 @@ impl Dropdown {
     /// arrow at its end, tinted while hovered, its list opening under it.
     pub fn show_in(self, ui: &mut Ui, rect: Rect, text: &str, add: impl FnOnce(&mut Ui)) -> Response {
         let response = ui.interact(rect, ui.make_persistent_id(self.id), Sense::click());
+        response.widget_info(|| WidgetInfo { enabled: ui.is_enabled(), current_text_value: Some(text.into()), ..WidgetInfo::new(WidgetType::ComboBox) });
         let painter = ui.painter();
         if response.hovered() {
             painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
@@ -849,8 +1053,109 @@ pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
 
 /// A text field of a few lines, across `ui`.
 pub fn text_area(ui: &mut Ui, text: &mut String) -> Response {
+    text_area_with(ui, text, &[])
+}
+
+/// A picture a text speaks of, and the mark that stands for it there, in square brackets.
+pub struct Pictured<'a> {
+    pub mark: String,
+    pub picture: &'a egui::TextureHandle,
+}
+
+/// Where the marks of `pictures` are in `text`, by its bytes.
+fn marks(text: &str, pictures: &[Pictured]) -> Vec<std::ops::Range<usize>> {
+    let mut marks: Vec<_> = pictures.iter().flat_map(|p| text.match_indices(&p.mark)).map(|(at, mark)| at..at + mark.len()).collect();
+    marks.sort_by_key(|m| m.start);
+    marks
+}
+
+/// A `text_area` for a text that speaks of `pictures`: their marks are in the accent's colour, and
+/// each is deleted as one thing.
+fn text_area_with(ui: &mut Ui, text: &mut String, pictures: &[Pictured]) -> Response {
+    let id = ui.auto_id_with("text_area");
+    select_mark_to_delete(ui, id, text, pictures);
+    let font = egui::FontSelection::Default.resolve(ui.style());
+    let plain = ui.visuals().override_text_color.unwrap_or(ui.visuals().widgets.inactive.text_color());
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+        let text = text.as_str();
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = width;
+        let mut add = |part: &str, color: Color32| job.append(part, 0.0, egui::TextFormat::simple(font.clone(), color));
+        let mut done = 0;
+        for mark in marks(text, pictures) {
+            add(&text[done..mark.start], plain);
+            add(&text[mark.clone()], theme::accent());
+            done = mark.end;
+        }
+        add(&text[done..], plain);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
     let width = ui.available_width();
-    ui.add_sized(vec2(width, 3.0 * theme::ROW_H), egui::TextEdit::multiline(text).margin(vec2(8.0, 4.0)))
+    ui.add_sized(vec2(width, 3.0 * theme::ROW_H), egui::TextEdit::multiline(text).id(id).margin(vec2(8.0, 4.0)).layouter(&mut layouter))
+}
+
+/// Where Backspace or Delete is about to take a letter off a mark in the field `id`, selects the
+/// whole mark, so that it goes instead.
+fn select_mark_to_delete(ui: &Ui, id: egui::Id, text: &str, pictures: &[Pictured]) {
+    let (back, forward) = ui.input(|i| (i.key_pressed(egui::Key::Backspace), i.key_pressed(egui::Key::Delete)));
+    if !(back || forward) || !ui.memory(|m| m.has_focus(id)) {
+        return;
+    }
+    let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) else { return };
+    let Some(caret) = state.cursor.char_range().filter(|r| r.is_empty()).map(|r| r.primary.index) else { return };
+    let letters = |byte: usize| text[..byte].chars().count();
+    let touched = |m: &std::ops::Range<usize>| if back { m.start < caret && caret <= m.end } else { m.start <= caret && caret < m.end };
+    if let Some(mark) = marks(text, pictures).into_iter().map(|m| letters(m.start)..letters(m.end)).find(touched) {
+        let at = egui::text::CCursor::new;
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(mark.start), at(mark.end))));
+        state.store(ui.ctx(), id);
+    }
+}
+
+/// Puts `what` into the text of the field `id` at its caret, after what is selected there (at the
+/// text's end if it has had none), apart from the words round it, and the caret behind it. It is a
+/// step of its own in the field's undo.
+pub fn insert_at_caret(ctx: &egui::Context, id: Option<egui::Id>, text: &mut String, what: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = id.and_then(|id| egui::TextEdit::load_state(ctx, id)).unwrap_or_default();
+    let was = state.cursor.char_range().unwrap_or(CCursorRange::one(CCursor::new(text.chars().count())));
+    let mut undo = state.undoer();
+    undo.add_undo(&(was, text.clone()));
+    let at = text.char_indices().nth(was.primary.index.max(was.secondary.index)).map_or(text.len(), |(i, _)| i);
+    let before = if text[..at].ends_with(|c: char| !c.is_whitespace()) { " " } else { "" };
+    let after = if text[at..].starts_with(char::is_whitespace) { "" } else { " " };
+    text.insert_str(at, &format!("{before}{what}{after}"));
+    let caret = CCursorRange::one(CCursor::new(text[..at + before.len() + what.len()].chars().count() + 1));
+    state.cursor.set_char_range(Some(caret));
+    undo.add_undo(&(caret, text.clone()));
+    state.set_undoer(undo);
+    if let Some(id) = id {
+        state.store(ctx, id);
+    }
+}
+
+/// How tall a picture shows among others that go with a text, and how wide at most.
+const PICTURE: egui::Vec2 = vec2(160.0, 64.0);
+
+/// A picture in a cell of its own, under its name; pointed at, it shows larger. Says whether its
+/// cross was clicked.
+fn picture_cell(ui: &mut Ui, name: &str, picture: &egui::TextureHandle) -> bool {
+    let size = picture.size_vec2();
+    let label = ui.painter().layout_no_wrap(name.into(), FontId::proportional(10.5), theme::text_dim());
+    let fit = (PICTURE / size).min_elem();
+    let width = (size.x * fit + 8.0).max(label.size().x + theme::ROW_H + 14.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, theme::ROW_H + PICTURE.y + 8.0), Sense::hover());
+    let (top, under) = rect.split_top_bottom_at_y(rect.top() + theme::ROW_H);
+    ui.painter().rect_filled(rect, 0.0, theme::panel_dark());
+    ui.painter().galley(pos2(top.left() + 8.0, top.center().y - label.size().y / 2.0), label, theme::text_dim());
+    ui.painter().image(picture.id(), Rect::from_center_size(under.center(), size * fit), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    outline(ui.painter(), rect);
+    let large = size * (vec2(480.0, 360.0) / size).min_elem().min(1.0 / ui.ctx().pixels_per_point());
+    response.on_hover_ui(|ui| {
+        ui.image((picture.id(), large));
+    });
+    let mut end = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    segment(&mut end, false, "×").on_hover_text("Take it out").clicked()
 }
 
 /// How a `panel` is opened from what it belongs to.
@@ -942,7 +1247,7 @@ pub fn form(ui: &mut Ui, add: impl FnOnce(&mut Form<'_>)) {
     let label_w = (ui.available_width() * 0.42).clamp(64.0, LABEL_W);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = -1.0;
-        add(&mut Form { ui, label_w });
+        add(&mut Form { ui, label_w, headed: false });
     });
 }
 
@@ -981,7 +1286,7 @@ fn block_at_least(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Fo
         // From the top: egui measures a minimum height from where the next widget would go.
         ui.set_min_height(height);
         ui.spacing_mut().item_spacing.y = -1.0;
-        ui.scope(|ui| add(&mut Form { ui, label_w })).response.rect.height()
+        ui.scope(|ui| add(&mut Form { ui, label_w, headed: false })).response.rect.height()
     });
     outline(ui.painter(), inner.response.rect);
     (inner.response, inner.inner)
@@ -1022,17 +1327,36 @@ fn heading_cell(ui: &mut Ui, text: &str) {
 /// and down when it is open, saying so on hover.
 pub fn fold_cell(ui: &mut Ui, folded: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(theme::ROW_H, theme::ROW_H), Sense::click());
-    fold_arrow(ui.painter(), rect, folded, response.hovered());
-    outline(ui.painter(), rect);
-    response.on_hover_text(if folded { "Expand" } else { "Collapse" })
+    fold_button(ui, rect, response, folded)
 }
 
-fn fold_arrow(painter: &egui::Painter, rect: Rect, folded: bool, hovered: bool) {
-    if hovered {
-        painter.rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
+/// A fold arrow in a cell at `rect` that `response` is of.
+fn fold_button(ui: &Ui, rect: Rect, response: Response, folded: bool) -> Response {
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, theme::hover().gamma_multiply(0.6));
     }
-    let c = rect.center();
-    let points = if folded { vec![c + vec2(-2.0, -3.5), c + vec2(2.5, 0.0), c + vec2(-2.0, 3.5)] } else { vec![c + vec2(-3.5, -2.0), c + vec2(3.5, -2.0), c + vec2(0.0, 2.5)] };
+    fold_arrow(ui.painter(), rect.center(), folded, response.hovered());
+    outline(ui.painter(), rect);
+    fold_info(ui, response, folded)
+}
+
+/// A fold arrow on its own around `center`, for what draws itself with `painter` (a track's name, a
+/// strip of the mixer): folding is told by its click.
+pub fn fold_toggle(ui: &Ui, painter: &egui::Painter, center: Pos2, id: egui::Id, folded: bool) -> Response {
+    let response = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)).intersect(painter.clip_rect()), id, Sense::click());
+    fold_arrow(painter, center, folded, response.hovered());
+    fold_info(ui, response, folded)
+}
+
+fn fold_info(ui: &Ui, response: Response, folded: bool) -> Response {
+    let does = if folded { "Expand" } else { "Collapse" };
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, ui.is_enabled(), does));
+    response.on_hover_text(does)
+}
+
+/// The arrow of what folds, around `c`: pointing right when it is folded, and down when it is open.
+pub fn fold_arrow(painter: &egui::Painter, c: Pos2, folded: bool, hovered: bool) {
+    let points = if folded { vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)] } else { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] };
     painter.add(Shape::convex_polygon(points, if hovered { theme::text() } else { theme::text_dim() }, Stroke::NONE));
 }
 
@@ -1049,13 +1373,12 @@ pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text
     strip.set_clip_rect(rect.intersect(ui.clip_rect()));
     strip.spacing_mut().item_spacing = vec2(-1.0, -1.0);
     let (cell, arrow) = strip.allocate_exact_size(vec2(rect.width(), theme::ROW_H), Sense::click());
-    fold_arrow(strip.painter(), cell, true, arrow.hovered());
-    outline(strip.painter(), cell);
-    let arrow = arrow.on_hover_text("Expand");
+    let arrow = fold_button(&strip, cell, arrow, true);
     add(&mut strip);
     let top = strip.min_rect().bottom() - 1.0;
     let room = Rect::from_min_max(pos2(rect.left(), top), rect.max);
     let label = strip.interact(room, strip.id().with("folded_label"), Sense::click_and_drag());
+    label.widget_info(|| WidgetInfo::labeled(WidgetType::Button, strip.is_enabled(), text));
     let painter = strip.painter_at(room);
     if label.hovered() {
         painter.rect_filled(room, 0.0, theme::hover().gamma_multiply(0.6));
@@ -1153,9 +1476,17 @@ fn text_row(ui: &mut Ui, text: egui::RichText) {
 pub struct Form<'a> {
     ui: &'a mut Ui,
     label_w: f32,
+    /// Whether it has had a heading.
+    headed: bool,
 }
 
 impl Form<'_> {
+    /// Calls the form what its heading says, unless it has several.
+    fn name_by(&mut self, heading: &str) {
+        let several = std::mem::replace(&mut self.headed, true);
+        name(self.ui, None, if several { "" } else { heading });
+    }
+
     /// A row: `label`, then the controls `add` puts in it. A control that should fill the rest of
     /// the row can take `ui.available_width()`.
     pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1171,6 +1502,10 @@ impl Form<'_> {
         let label_w = self.label_w;
         table_row(self.ui, |ui| {
             if let Some(label) = label {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(accesskit::Role::Row);
+                    node.set_label(label);
+                });
                 let (cell, _) = ui.allocate_exact_size(vec2(label_w, theme::ROW_H), Sense::hover());
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let label = ui.painter().layout(label.to_string(), font, theme::text_dim(), cell.width() - 12.0);
@@ -1183,6 +1518,7 @@ impl Form<'_> {
 
     /// A heading with controls after it in the same row (a choice's cells), at the row's height.
     pub fn heading_with(&mut self, text: &str, add: impl FnOnce(&mut Ui)) {
+        self.name_by(text);
         heading_row(self.ui, text, add);
     }
 
@@ -1203,6 +1539,24 @@ impl Form<'_> {
         inner.inner
     }
 
+    /// A text of a few lines that speaks of `pictures`: those whose marks are in it show under it, each
+    /// with a cross that takes its mark out again. Gives the text's field.
+    pub fn pictured_text(&mut self, text: &mut String, pictures: &[Pictured]) -> Response {
+        let field = self.line(|ui| text_area_with(ui, text, pictures));
+        let shown: Vec<&Pictured> = pictures.iter().filter(|p| text.contains(&p.mark)).collect();
+        if !shown.is_empty() {
+            self.ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
+                for p in shown {
+                    if picture_cell(ui, p.mark.trim_matches(['[', ']']), p.picture) {
+                        *text = text.replace(&format!("{} ", p.mark), "").replace(&p.mark, "");
+                    }
+                }
+            });
+        }
+        field
+    }
+
     /// The form's own `Ui`, for what has no row of its own.
     pub fn ui(&mut self) -> &mut Ui {
         self.ui
@@ -1210,6 +1564,7 @@ impl Form<'_> {
 
     /// A heading over the rows that follow: a row of dim small capitals across the whole form.
     pub fn heading(&mut self, text: &str) {
+        self.name_by(text);
         let width = self.ui.available_width();
         let (rect, _) = self.ui.allocate_exact_size(vec2(width, theme::ROW_H), Sense::hover());
         let painter = self.ui.painter();
@@ -1242,6 +1597,7 @@ impl Form<'_> {
 
     /// A `title` with its heading in `accent`, for what has a colour of its own (a modulator's).
     pub fn title_in(&mut self, heading: &str, detail: &str, accent: Color32, buttons: impl FnOnce(&mut Ui)) -> Response {
+        self.name_by(heading);
         self.line(|ui| {
             line_with_buttons(
                 ui,
@@ -1392,6 +1748,7 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
         }
     }
     let response = ui.interact(rect, id, Sense::click());
+    name_area(&response, "Meter");
     if response.clicked() {
         hold = Hold::default();
     }
@@ -1499,5 +1856,103 @@ mod tests {
         let wide: std::collections::VecDeque<[f32; 2]> = (0..2048).map(|i| [(i as f32 * 0.1).sin(), (i as f32 * 0.173).cos()]).collect();
         assert!(correlation(&wide).unwrap().abs() < 0.2);
         assert!(correlation(&std::collections::VecDeque::new()).is_none());
+    }
+
+    #[test]
+    fn of_a_graphs_handles_the_nearest_in_reach_is_dragged() {
+        let ctx = egui::Context::default();
+        let frame = |handles: &[Handle<u8>], x: f32, pressed: Option<bool>| {
+            let pos = pos2(x, 100.0);
+            let button = pressed.map(|pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            let events = [egui::Event::PointerMoved(pos)].into_iter().chain(button).collect();
+            let mut found = None;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    let (rect, graph) = ui.allocate_exact_size(vec2(400.0, 200.0), Sense::drag());
+                    let held = super::handles(ui, &ui.painter_at(rect), &graph, handles);
+                    found = Some((held.on.map(|h| h.sets), held.dragged().map(|(sets, at)| (sets, at.x))));
+                });
+            });
+            found.unwrap()
+        };
+        let handle = |sets, x| Handle::new(sets, "Level", pos2(x, 100.0), Color32::RED);
+        let near = [handle(1, 100.0), handle(2, 106.0), handle(3, 106.0)];
+        frame(&near, 200.0, None);
+        assert_eq!(frame(&near, 200.0, None), (None, None), "none is in reach");
+        assert_eq!(frame(&near, 97.0, None), (Some(1), None));
+        assert_eq!(frame(&near, 104.0, None), (Some(2), None), "nearer, and before the one in its place");
+        frame(&near, 104.0, Some(true));
+        assert_eq!(frame(&near, 150.0, None), (Some(2), Some((2, 150.0))));
+        assert_eq!(frame(&near, 100.0, None), (Some(2), Some((2, 100.0))), "past another it stays in hand");
+        assert_eq!(frame(&near, 100.0, Some(false)), (Some(2), None), "let go");
+        assert_eq!(frame(&near, 100.0, None), (Some(1), None));
+        // Dragging from where there is none takes none on the way.
+        frame(&near, 200.0, None);
+        frame(&near, 200.0, Some(true));
+        assert_eq!(frame(&near, 100.0, None), (None, None));
+        frame(&near, 100.0, Some(false));
+        // In a graph too small to aim in the nearest is taken from anywhere.
+        let far = near.map(Handle::anywhere);
+        frame(&far, 300.0, None);
+        frame(&far, 300.0, Some(true));
+        assert_eq!(frame(&far, 310.0, None), (Some(2), Some((2, 310.0))));
+        frame(&far, 310.0, Some(false));
+    }
+
+    #[test]
+    fn a_pictures_mark_goes_in_at_the_caret_and_out_as_a_whole() {
+        let ctx = egui::Context::default();
+        let picture = ctx.load_texture("test", egui::ColorImage::filled([8, 4], Color32::RED), Default::default());
+        let pictures = [Pictured { mark: "[Screenshot 1]".into(), picture: &picture }];
+        let mut text = "Über dem Knopf".to_string();
+        let mut field = None;
+        let mut frame = |text: &mut String, keys: &[egui::Key]| {
+            let key = |key: &egui::Key| {
+                let modifiers = if *key == egui::Key::Z { egui::Modifiers::COMMAND } else { Default::default() };
+                egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers }
+            };
+            let _ = ctx.run(egui::RawInput { events: keys.iter().map(key).collect(), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| form(ui, |form| field = Some(form.pictured_text(text, &pictures).id)));
+            });
+            field.unwrap()
+        };
+        let caret_at = |id, at: usize| {
+            let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+            state.store(&ctx, id);
+        };
+        let caret = |id| egui::TextEdit::load_state(&ctx, id).unwrap().cursor.char_range().unwrap().primary.index;
+        let id = frame(&mut text, &[]);
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(&mut text, &[]);
+        caret_at(id, 4);
+        insert_at_caret(&ctx, Some(id), &mut text, "[Screenshot 1]");
+        assert_eq!(text, "Über [Screenshot 1] dem Knopf");
+        assert_eq!(caret(id), 20, "behind the space after it");
+        // Backspace takes the space, then the mark, and then the letters again.
+        frame(&mut text, &[egui::Key::Backspace]);
+        assert_eq!(text, "Über [Screenshot 1]dem Knopf");
+        frame(&mut text, &[egui::Key::Backspace]);
+        assert_eq!((text.as_str(), caret(id)), ("Über dem Knopf", 5));
+        // Undone, it is there again, and undone once more, it hasn't come yet.
+        frame(&mut text, &[egui::Key::Z]);
+        assert_eq!((text.as_str(), caret(id)), ("Über [Screenshot 1] dem Knopf", 20));
+        frame(&mut text, &[egui::Key::Z]);
+        assert_eq!((text.as_str(), caret(id)), ("Über dem Knopf", 4));
+        caret_at(id, 5);
+        frame(&mut text, &[egui::Key::Backspace, egui::Key::Backspace]);
+        assert_eq!(text, "Übedem Knopf");
+        // So does Delete, from before it.
+        insert_at_caret(&ctx, Some(id), &mut text, "[Screenshot 1]");
+        assert_eq!(text, "Übe [Screenshot 1] dem Knopf");
+        caret_at(id, 4);
+        frame(&mut text, &[egui::Key::Delete]);
+        assert_eq!(text, "Übe  dem Knopf");
+        // In a field that has had no caret, it goes to the end.
+        insert_at_caret(&ctx, None, &mut text, "[Screenshot 1]");
+        assert_eq!(text, "Übe  dem Knopf [Screenshot 1] ");
+        let mut text = String::new();
+        insert_at_caret(&ctx, None, &mut text, "[Screenshot 1]");
+        assert_eq!(text, "[Screenshot 1] ");
     }
 }

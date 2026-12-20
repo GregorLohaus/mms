@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use std::path::PathBuf;
 
 use super::synth_editor::{choice, knob, toggle, value};
 use super::theme;
-use super::widgets::{self, Form, block, block_in_row};
+use super::widgets::{self, Form, Handle, block, block_in_row};
 use crate::audio::kick::{amp_at, pitch_at, preview};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
@@ -26,20 +26,6 @@ const SIDE_W: f32 = 290.0;
 /// The cards under them: five across the same width.
 const CARD_W: f32 = (GRAPH_W + SIDE_W - 1.0 + 4.0) / 5.0;
 const SWEEP_MAX: f32 = 48.0;
-const HIT: f32 = 9.0;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Handle {
-    Attack,
-    Hold,
-    Decay,
-    Curve,
-    Sweep,
-    SweepTime,
-    SweepCurve,
-    Bend,
-    BendTime,
-}
 
 struct Envelope {
     attack: f32,
@@ -137,64 +123,6 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
     let curve_t = s.attack + s.hold + s.decay * 0.5;
     let sweep_mid = s.sweep_time * 0.5;
     let bend_mid = s.bend_time * 0.5;
-    let handles = [
-        (Handle::Attack, pos2(x(s.attack), amp_y(1.0))),
-        (Handle::Hold, pos2(x(s.attack + s.hold), amp_y(1.0))),
-        (Handle::Decay, pos2(x(end), amp_y(0.0))),
-        (Handle::Curve, pos2(x(curve_t), amp_y(amp_at(curve_t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32))),
-        (Handle::Sweep, pos2(plot.left(), pitch_y(s.sweep + s.bend))),
-        (Handle::SweepTime, pos2(x(s.sweep_time), pitch_y(s.pitch(s.sweep_time)) - 6.0)),
-        (Handle::SweepCurve, pos2(x(sweep_mid), pitch_y(s.pitch(sweep_mid)))),
-        (Handle::Bend, pos2(x(bend_mid), pitch_y(s.pitch(bend_mid)))),
-        (Handle::BendTime, pos2(x(s.bend_time), pitch_y(0.0))),
-    ];
-    let nearest = |p: Pos2| handles.iter().filter(|(_, h)| h.distance(p) <= HIT).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p))).map(|(k, _)| *k);
-    let key = ui.id().with(("kick_handle", device));
-    if response.drag_started()
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-    {
-        let picked = nearest(origin);
-        ui.data_mut(|d| match picked {
-            Some(h) => d.insert_temp(key, h),
-            None => d.remove::<Handle>(key),
-        });
-    }
-    let active = ui.data(|d| d.get_temp::<Handle>(key));
-    if response.dragged()
-        && let (Some(handle), Some(pos)) = (active, response.interact_pointer_pos())
-    {
-        let ms = |t: f32| t * 1000.0;
-        let semis_at = |py: f32| (plot.bottom() - py) / plot.height() * SWEEP_MAX * 1.5 - SWEEP_MAX * 0.5;
-        match handle {
-            Handle::Attack => set(track, device, kick::ATTACK, ms(t_at(pos.x))),
-            Handle::Hold => set(track, device, kick::HOLD, ms(t_at(pos.x) - s.attack)),
-            Handle::Decay => set(track, device, kick::DECAY, ms(t_at(pos.x) - s.attack - s.hold)),
-            Handle::Curve => set(track, device, kick::CURVE, curve_for((plot.bottom() - pos.y) / plot.height()) * 100.0),
-            Handle::Sweep => set(track, device, kick::SWEEP, semis_at(pos.y) - s.bend),
-            Handle::SweepTime => set(track, device, kick::SWEEP_TIME, ms(t_at(pos.x))),
-            Handle::SweepCurve => {
-                if s.sweep > 0.1 {
-                    let share = (semis_at(pos.y) - s.bend * crate::audio::kick::sweep_at(sweep_mid as f64, s.bend_time as f64, 0.6) as f32) / s.sweep;
-                    set(track, device, kick::SWEEP_CURVE, curve_for(share) * 100.0);
-                }
-            }
-            Handle::Bend => {
-                let bend_share = crate::audio::kick::sweep_at(bend_mid as f64, s.bend_time as f64, 0.6) as f32;
-                let sweep_part = s.sweep * crate::audio::kick::sweep_at(bend_mid as f64, s.sweep_time as f64, s.sweep_curve as f64) as f32;
-                set(track, device, kick::BEND, (semis_at(pos.y) - sweep_part) / bend_share.max(0.05));
-            }
-            Handle::BendTime => set(track, device, kick::BEND_TIME, ms(t_at(pos.x))),
-        }
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    }
-    if response.drag_stopped() {
-        ui.data_mut(|d| d.remove::<Handle>(key));
-    }
-    let hovered = response.hover_pos().and_then(nearest);
-    if hovered.is_some() && active.is_none() {
-        ui.ctx().set_cursor_icon(CursorIcon::Grab);
-    }
-
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::bg());
     for ms in [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms / 1000.0 < span * 0.98) {
@@ -230,21 +158,35 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
         .collect();
     painter.add(Shape::dashed_line(&pitch, Stroke::new(1.6_f32, theme::clip_loop()), 6.0, 4.0));
 
-    for (handle, at) in handles {
-        let color = match handle {
-            Handle::Sweep | Handle::SweepTime | Handle::SweepCurve => theme::clip_loop(),
-            Handle::Bend | Handle::BendTime => theme::violet(),
-            _ => theme::accent(),
+    let (amp, sweep, bend) = (theme::accent(), theme::clip_loop(), theme::violet());
+    let curve_y = amp_y(amp_at(curve_t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32);
+    let held = widgets::handles(ui, &painter, &response, &[
+        Handle::new(kick::ATTACK, "Attack", pos2(x(s.attack), amp_y(1.0)), amp),
+        Handle::new(kick::HOLD, "Hold", pos2(x(s.attack + s.hold), amp_y(1.0)), amp),
+        Handle::new(kick::DECAY, "Decay length", pos2(x(end), amp_y(0.0)), amp),
+        Handle::new(kick::CURVE, "Decay curve", pos2(x(curve_t), curve_y), amp).bends(),
+        Handle::new(kick::SWEEP, "Pitch sweep depth", pos2(plot.left(), pitch_y(s.sweep + s.bend)), sweep),
+        Handle::new(kick::SWEEP_TIME, "Pitch sweep time", pos2(x(s.sweep_time), pitch_y(s.pitch(s.sweep_time)) - 6.0), sweep),
+        Handle::new(kick::SWEEP_CURVE, "Pitch sweep curve", pos2(x(sweep_mid), pitch_y(s.pitch(sweep_mid))), sweep).bends(),
+        Handle::new(kick::BEND, "Bend depth, the second stage", pos2(x(bend_mid), pitch_y(s.pitch(bend_mid))), bend).bends(),
+        Handle::new(kick::BEND_TIME, "Bend time", pos2(x(s.bend_time), pitch_y(0.0)), bend),
+    ]);
+    if let Some((index, pos)) = held.dragged() {
+        let ms = t_at(pos.x) * 1000.0;
+        let semis = (plot.bottom() - pos.y) / plot.height() * SWEEP_MAX * 1.5 - SWEEP_MAX * 0.5;
+        let part = |at: f32, time: f32, curve: f32| crate::audio::kick::sweep_at(at as f64, time as f64, curve as f64) as f32;
+        let real = match index {
+            kick::HOLD => Some(ms - s.attack * 1000.0),
+            kick::DECAY => Some(ms - (s.attack + s.hold) * 1000.0),
+            kick::CURVE => Some(curve_for((plot.bottom() - pos.y) / plot.height()) * 100.0),
+            kick::SWEEP => Some(semis - s.bend),
+            // Without a sweep it has no shape.
+            kick::SWEEP_CURVE => (s.sweep > 0.1).then(|| curve_for((semis - s.bend * part(sweep_mid, s.bend_time, 0.6)) / s.sweep) * 100.0),
+            kick::BEND => Some((semis - s.sweep * part(bend_mid, s.sweep_time, s.sweep_curve)) / part(bend_mid, s.bend_time, 0.6).max(0.05)),
+            _ => Some(ms),
         };
-        let lit = active == Some(handle) || hovered == Some(handle);
-        let radius = if lit { 6.0 } else { 4.5 };
-        if matches!(handle, Handle::Curve | Handle::SweepCurve | Handle::Bend) {
-            painter.circle_stroke(at, radius, Stroke::new(2.0_f32, color));
-        } else {
-            painter.circle_filled(at, radius, color);
-        }
-        if lit {
-            painter.circle_stroke(at, radius + 3.0, Stroke::new(1.0_f32, color.gamma_multiply(0.5)));
+        if let Some(real) = real {
+            set(track, device, index, real);
         }
     }
     let mut right = rect.right_top() + vec2(-10.0, 8.0);
@@ -252,18 +194,7 @@ fn graph(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sam
         let w = painter.text(right, Align2::RIGHT_TOP, label, FontId::proportional(10.0), color).width();
         right.x -= w + 8.0;
     }
-    let tip = match hovered.or(active) {
-        Some(Handle::Attack) => "Attack",
-        Some(Handle::Hold) => "Hold",
-        Some(Handle::Decay) => "Decay length",
-        Some(Handle::Curve) => "Decay curve",
-        Some(Handle::Sweep) => "Pitch sweep depth",
-        Some(Handle::SweepTime) => "Pitch sweep time",
-        Some(Handle::SweepCurve) => "Pitch sweep curve",
-        Some(Handle::Bend) => "Bend depth, the second stage",
-        Some(Handle::BendTime) => "Bend time",
-        None => "Drag the handles to shape the hit",
-    };
+    let tip = held.on.map_or("Drag the handles to shape the hit", |h| h.name);
     painter.text(rect.right_top() + vec2(-10.0, 24.0), Align2::RIGHT_TOP, tip, FontId::proportional(10.0), theme::text_dim());
 }
 

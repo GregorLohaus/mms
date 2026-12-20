@@ -1,28 +1,34 @@
 //! The report box (see `crate::report`): what the app notes of itself each frame, the state it
-//! puts in a report, the box the message is written in, and the notices about what came of it. In a
-//! session, a guest's report goes to the host, whose mms starts Claude there.
+//! puts in a report, the box the message is written in, the pictures of the window it can have, and
+//! the notices about what came of it. In a session, a guest's report goes to the host, whose mms
+//! starts Claude there.
 
 use std::fmt::Write;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use eframe::egui::{self, Key, Modifiers, ViewportCommand};
+use eframe::egui::{self, ColorImage, Key, Modifiers, TextureHandle, ViewportCommand};
 
 use super::App;
 use super::commands::Reply;
-use crate::keymap::Action;
+use crate::keymap::{self, Action};
 use crate::multiplayer::Said;
-use crate::report::{self, Moment, Notice};
+use crate::report::look::Look;
+use crate::report::place::Words;
+use crate::report::screen::{self, Screen};
+use crate::report::{self, Moment, Notice, Shot};
 #[cfg(feature = "report")]
 use crate::report::claude::{self, Agent, Halt};
+use crate::session::{ClipView, Focus};
+use crate::ui::pick_area::{Picked, Picker};
 use crate::ui::{widgets, window};
 
 /// Marks the screenshot asked for by the box.
 struct Picture;
 
-/// How long the box waits for its picture of the window before it opens without.
-const PICTURE_WAIT: Duration = Duration::from_secs(1);
+/// How many frames the box waits for its picture of the window before it does without.
+const PICTURE_WAIT: u32 = 60;
 
 /// How many of the last history entries a report has, and how many changes of each.
 const ENTRIES: usize = 30;
@@ -40,9 +46,20 @@ const GUESTS_AT_ONCE: usize = 3;
 enum Stage {
     #[default]
     Closed,
-    /// Waiting for the picture of the window, which is to be without the box.
-    Picture(Moment, Instant),
-    Open(Arc<Moment>),
+    /// The window is looked at, without the box.
+    Looking(Looking),
+    /// A part of it is being picked.
+    Picking(Box<Picker>),
+    Open,
+}
+
+struct Looking {
+    /// What the window's next frame shows, once that is drawn. Its picture comes some frames later.
+    look: Option<Look>,
+    /// How many frames more to wait for it.
+    wait: u32,
+    /// A part of it is picked next, rather than that the box opens.
+    pick: bool,
 }
 
 /// Where a report goes.
@@ -81,8 +98,12 @@ enum Sending {
 #[derive(Default)]
 pub(super) struct Reporter {
     stage: Stage,
-    /// Kept when the box is closed without sending.
+    /// The window when the box opened: in words, and as a picture.
+    window: Option<(String, Option<Arc<ColorImage>>)>,
+    /// Kept when the box is closed without sending, as are the pictures taken for it: one whose mark
+    /// is out of it may come back with an undo.
     message: String,
+    shots: Vec<(Shot, TextureHandle)>,
     to: To,
     #[cfg(feature = "report")]
     agents: Vec<Agent>,
@@ -97,7 +118,7 @@ pub(super) struct Reporter {
     error: Option<String>,
     /// The box has just opened, or a session was picked: typing goes into the field.
     opened: bool,
-    /// The message's field, while the box is open.
+    /// The message's field, once the box has opened.
     field: Option<egui::Id>,
     /// Escape was pressed in it.
     escaped: bool,
@@ -107,7 +128,18 @@ pub(super) struct Reporter {
 impl Reporter {
     fn close(&mut self) {
         self.stage = Stage::Closed;
+        self.window = None;
         self.field = None;
+    }
+
+    fn open(&mut self) {
+        self.stage = Stage::Open;
+        self.opened = true;
+    }
+
+    /// Those of the pictures taken that the message speaks of.
+    fn shots(&self) -> Vec<Shot> {
+        self.shots.iter().map(|(shot, _)| shot).filter(|s| self.message.contains(&Shot::mark(s.number))).cloned().collect()
     }
 }
 
@@ -125,6 +157,7 @@ fn halted(short: &str, name: String, halt: Halt) -> Notice {
 impl App {
     /// Once a frame, when all else is done: notes what happened in it, and shows the box.
     pub(super) fn report(&mut self, ctx: &egui::Context) {
+        let screen = Screen::read(ctx);
         #[cfg(feature = "report")]
         self.guests_reports(ctx);
         for notice in self.multiplayer.iter_mut().flat_map(|m| m.notices.drain(..)) {
@@ -136,21 +169,41 @@ impl App {
         if !report::is_on() {
             return self.reporter.close();
         }
-        report::pointer(ctx);
+        let (view, spot) = self.session.people.mine();
+        report::pointer(ctx, screen.as_ref(), view.map(|v| v.label()), || spot.map(|s| Words(&self.project).spot(s)));
         self.note_changes();
-        if ctx.input_mut(|i| crate::keymap::pressed(i, Action::Report)) {
-            self.open_report(ctx);
+        for (action, pick) in [(Action::ReportArea, true), (Action::Report, false)] {
+            if ctx.input_mut(|i| keymap::pressed(i, action)) {
+                self.open_report(ctx, pick);
+            }
         }
+        self.look(ctx, screen);
+        self.pick(ctx);
         self.report_box(ctx, host);
     }
 
-    /// Takes Escape pressed in the box from a frame's raw input. Escape also takes the focus from
-    /// the field, so the panels, drawn first, would take it as theirs and deselect.
-    pub(super) fn report_escape(&mut self, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+    /// Takes what is the report's out of a frame's raw input, and notes the keys in the rest. `typing`:
+    /// a text field has the keyboard.
+    pub(super) fn report_input(&mut self, ctx: &egui::Context, events: &mut Vec<egui::Event>, typing: bool) {
+        if let Stage::Picking(picker) = &mut self.reporter.stage {
+            picker.input(events);
+        }
         if self.reporter.field.is_some() && ctx.memory(|m| m.focused()) == self.reporter.field {
+            // Escape also takes the focus from the field, so the panels, drawn first, would take it as
+            // theirs and deselect.
             let before = events.len();
             events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
             self.reporter.escaped = events.len() < before;
+        } else {
+            report::keys(events, typing);
+        }
+        let looking = matches!(self.reporter.stage, Stage::Looking(Looking { look: None, .. }));
+        if looking {
+            self.session.people.gather();
+        }
+        // What was clicked is known by its name.
+        if looking || report::is_on() && events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
+            screen::ask(ctx);
         }
     }
 
@@ -190,37 +243,138 @@ impl App {
         }
     }
 
-    /// The app as it is now, but for a picture of it.
+    /// The app as it is now, but for what is on its window.
     fn moment(&mut self, ctx: &egui::Context) -> Moment {
         let state = self.report_state(ctx);
         let project = self.audio.plugins.with_states(&self.project);
         Moment::new(state, crate::file::without_media(&project, &self.session.selection, &self.history))
     }
 
-    /// Takes the moment as it is and asks for a picture of it; the box opens once that is there.
-    pub(super) fn open_report(&mut self, ctx: &egui::Context) {
-        if !matches!(self.reporter.stage, Stage::Closed) {
-            return;
+    /// Looks at the window, without the box; then the box opens, or to `pick`, a part of the window is
+    /// picked for it first.
+    pub(super) fn open_report(&mut self, ctx: &egui::Context, pick: bool) {
+        match self.reporter.stage {
+            Stage::Closed => {
+                report::note("the report box opened");
+                self.reporter.to = To::Host;
+                self.reporter.error = None;
+                #[cfg(feature = "report")]
+                {
+                    let (tx, rx) = channel();
+                    let waker = self.waker.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(claude::agents());
+                        waker();
+                    });
+                    self.reporter.listing = Some(rx);
+                }
+            }
+            Stage::Open if pick && self.reporter.sending.is_none() => {}
+            _ => return,
         }
-        self.reporter.stage = Stage::Picture(self.moment(ctx), Instant::now());
+        // What is sent now pictures the next frame.
+        self.reporter.stage = Stage::Looking(Looking { look: None, wait: PICTURE_WAIT, pick });
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::new(Picture)));
         ctx.request_repaint();
-        #[cfg(feature = "report")]
-        {
-            let (tx, rx) = channel();
-            let waker = self.waker.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(claude::agents());
-                waker();
-            });
-            self.reporter.listing = Some(rx);
+    }
+
+    /// Takes the look at the window that the box or the picking waits for, and goes on to that.
+    fn look(&mut self, ctx: &egui::Context, screen: Option<Screen>) {
+        let shown = self.session.people.gathered();
+        let Stage::Looking(looking) = &mut self.reporter.stage else { return };
+        if let (Some(screen), Some(shown)) = (screen, shown) {
+            looking.look = Some(Look { screen, shown, picture: None });
         }
+        let picture = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { user_data, image, .. } if user_data.data.as_ref().is_some_and(|d| d.is::<Picture>()) => Some(image.clone()),
+                _ => None,
+            })
+        });
+        looking.wait -= 1;
+        if picture.is_none() && looking.wait > 0 {
+            return ctx.request_repaint();
+        }
+        let (look, pick) = (looking.look.take().map(|l| Look { picture, ..l }), looking.pick);
+        self.reporter.open();
+        let Some(look) = look else { return };
+        if self.reporter.window.is_none() {
+            self.reporter.window = Some((look.overview(&self.project), look.picture.clone()));
+        }
+        if pick {
+            match Picker::new(ctx, look) {
+                Some(picker) => self.reporter.stage = Stage::Picking(picker.into()),
+                None => self.reporter.error = Some("No picture of the window could be taken".into()),
+            }
+        }
+    }
+
+    /// Lets a part of the window be picked, and puts a picture of it into the message.
+    fn pick(&mut self, ctx: &egui::Context) {
+        let reporter = &mut self.reporter;
+        let Stage::Picking(picker) = &mut reporter.stage else { return };
+        match picker.show(ctx) {
+            None => return,
+            Some(Picked::Nothing) if reporter.field.is_none() => return reporter.close(),
+            Some(Picked::Nothing) => {}
+            Some(Picked::Area(area)) => {
+                let Some(picture) = picker.look.cut(area).map(Arc::new) else { return };
+                let number = reporter.shots.last().map_or(1, |(shot, _)| shot.number + 1);
+                report::note(format!("screenshot {number} taken {}", screen::place(area)));
+                let texture = ctx.load_texture(Shot::mark(number), picture.clone(), egui::TextureOptions::LINEAR);
+                reporter.shots.push((Shot { number, picture, shows: picker.look.area(area, &self.project) }, texture));
+                widgets::insert_at_caret(ctx, reporter.field, &mut reporter.message, &Shot::mark(number));
+            }
+        }
+        reporter.open();
+    }
+
+    /// What has the keyboard, what is open and what is selected, in words.
+    fn focus_state(&self) -> String {
+        let (session, words) = (&self.session, Words(&self.project));
+        let mut lines = vec![format!(
+            "editing shortcuts go to: {}",
+            match session.focus {
+                Focus::Arranger => "the Arranger",
+                Focus::Editor => "the Editor (or Devices, Automation)",
+                Focus::Paint => "Paint",
+            }
+        )];
+        if session.keys.on {
+            lines.push(session.keys.describe());
+        }
+        lines.push(format!("tool: {}, grid: {} ({} in the Arranger)", session.tool.key(), session.grid.label(), session.snap().label()));
+        let mut panels: Vec<_> = session.view_homes().into_iter().map(|(view, panel)| if panel == view.key() { view.label().to_string() } else { format!("{} in {panel}", view.label()) }).collect();
+        panels.sort();
+        lines.push(format!("layout \"{}\" shows: {}", session.layouts.current().name, panels.join(", ")));
+        let shown = match (session.clip_view, session.selection.editor_clip) {
+            (ClipView::Clip, Some(clip)) => words.clip(clip),
+            _ => "the timeline".into(),
+        };
+        let with = [(session.show_automation, "automation"), (session.show_layers, "note layers"), (session.show_expression, "expression curves"), (session.expression_edit, "clicks edit those curves"), (session.fold, "rows folded")];
+        let with: Vec<&str> = with.into_iter().filter(|(on, _)| *on).map(|(_, what)| what).collect();
+        lines.push(format!("the Editor shows: {shown}, under it {:?}{}{}", session.note_lane, if with.is_empty() { "" } else { "; on: " }, with.join(", ")));
+        let dialogs = [(session.show_settings, "Settings"), (session.show_audio_settings, "Audio"), (session.show_render, "Render"), (session.multiplayer.open, "Multiplayer"), (session.multiplayer.show_missing, "Missing plugins")];
+        let editors = session.synth_editors.iter().map(|id| format!("the editor of {}", words.device(*id)));
+        let pads = session.pad_editors.iter().map(|(id, pad)| format!("the sound of pad {pad} of {}", words.device(*id)));
+        // Windows of their own, which no picture of mms's shows.
+        let devices = self.project.tracks.iter().chain([&self.project.master]).flat_map(|t| &t.devices);
+        let plugins = devices.filter(|d| self.audio.plugins.editor_open(d.id)).map(|d| format!("the plugin's own window of {} (in no picture here)", words.device(d.id)));
+        let open: Vec<String> = dialogs.into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_string()).chain(editors).chain(pads).chain(plugins).collect();
+        lines.push(format!("open windows: {}", if open.is_empty() { "none".into() } else { open.join(", ") }));
+        lines.push(format!("live MIDI plays: {}", session.midi_device.map_or("the track in front".into(), |id| words.device(id))));
+        let modulator = |(device, number): (crate::model::Uid, usize)| format!("modulator {number} of {}", words.device(device));
+        lines.extend(session.mapping.map(|m| format!("clicks on parameters map {}", modulator(m))));
+        lines.extend(session.modulator.map(|m| format!("modulator used last: {}", modulator(m))));
+        lines.extend(session.key_pick.map(|id| format!("a click in the preview picks the colour of {}", words.device(id))));
+        lines.extend(session.slices.as_ref().map(|(clip, slices)| format!("slices picked of {}: {slices:?}", words.clip(*clip))));
+        lines.push(format!("selected:\n{}", words.selection(&session.selection)));
+        lines.join("\n")
     }
 
     /// The app's state, as the control socket's queries tell it, with more of what is selected.
     fn report_state(&mut self, ctx: &egui::Context) -> Vec<(String, String)> {
         let session = &self.session;
-        let view = format!("focus={:?} tool={} grid={} snap={}\n{:?}", session.focus, session.tool.key(), session.grid.label(), session.snap().label(), session.selection);
         let mut history = String::new();
         let entries = self.history.entries();
         let _ = writeln!(history, "at entry {} of {}", self.history.cursor(), entries.len());
@@ -243,7 +397,7 @@ impl App {
                 queries.extend(["params", "modulators"].map(|query| format!("{query} {}", device.id.0)));
             }
         }
-        let mut state = vec![("Focus, tool and selection".to_string(), view), (format!("The last {ENTRIES} entries of the undo history"), history)];
+        let mut state = vec![("What has the keyboard, what is open and what is selected".to_string(), self.focus_state()), (format!("The last {ENTRIES} entries of the undo history"), history)];
         for query in queries {
             // A query that doesn't go with what is selected (the notes of an audio clip) is left out.
             let args = crate::control::split(&query);
@@ -259,24 +413,6 @@ impl App {
     /// `host`: whose Claude takes reports, for a guest in a session of someone who runs a dev build.
     fn report_box(&mut self, ctx: &egui::Context, host: Option<String>) {
         let reporter = &mut self.reporter;
-        if let Stage::Picture(moment, since) = &mut reporter.stage {
-            moment.picture = ctx.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Screenshot { user_data, image, .. } if user_data.data.as_ref().is_some_and(|d| d.is::<Picture>()) => Some(image.clone()),
-                    _ => None,
-                })
-            });
-            if moment.picture.is_none() && since.elapsed() < PICTURE_WAIT {
-                ctx.request_repaint();
-                return;
-            }
-            if let Stage::Picture(moment, _) = std::mem::take(&mut reporter.stage) {
-                reporter.stage = Stage::Open(moment.into());
-            }
-            reporter.to = To::Host;
-            reporter.error = None;
-            reporter.opened = true;
-        }
         #[cfg(feature = "report")]
         {
             if host.is_none() && reporter.to == To::Host {
@@ -308,6 +444,7 @@ impl App {
                 reporter.sending = None;
                 reporter.close();
                 reporter.message.clear();
+                reporter.shots.clear();
                 self.session.status = Some((done, Instant::now()));
             }
             Some(Err(e)) => {
@@ -316,15 +453,25 @@ impl App {
             }
             None => {}
         }
-        let Stage::Open(moment) = &reporter.stage else { return };
-        let moment = moment.clone();
+        if !matches!(reporter.stage, Stage::Open) {
+            return;
+        }
         let sending = reporter.sending.is_some();
+        let mut pick = false;
         // Before the text field takes it as a new line.
         let mut send = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let mut open = window::dialog(ctx, "Report to Claude", |_| {}, |ui| {
+        let mut open = window::dialog(ctx, report::BOX, |_| {}, |ui| {
             widgets::form(ui, |form| {
-                form.heading("What went wrong");
-                let field = form.line(|ui| ui.add_enabled_ui(!sending, |ui| widgets::text_area(ui, &mut reporter.message)).inner);
+                if sending {
+                    form.ui().disable();
+                }
+                form.heading_with("What went wrong", |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        pick = widgets::segment(ui, false, "Screenshot").on_hover_text(format!("Pick a part of the window to show here ({}, also with this closed)", keymap::text(Action::ReportArea))).clicked();
+                    });
+                });
+                let pictures: Vec<_> = reporter.shots.iter().map(|(shot, picture)| widgets::Pictured { mark: Shot::mark(shot.number), picture }).collect();
+                let field = form.pictured_text(&mut reporter.message, &pictures);
                 reporter.field = Some(field.id);
                 let hosts = host.as_ref().map(|h| format!("Claude on {h}'s computer"));
                 #[cfg(feature = "report")]
@@ -341,16 +488,22 @@ impl App {
                 if std::mem::take(&mut reporter.opened) {
                     field.request_focus();
                 }
-                form.note("Goes with what you did last, the app's state, the project and a picture of the window, from when this opened.");
+                form.note("Goes with what you did last, the project, how the app is when you send it, and how its window was when this opened.");
                 if let Some(error) = &reporter.error {
                     form.warning(error);
                 }
                 let label = if sending { "Sending…" } else { "Send (Cmd+Enter)" };
-                send |= form.button(label, !sending && !reporter.message.trim().is_empty()).clicked();
+                send |= form.button(label, !reporter.message.trim().is_empty()).clicked();
             });
         });
         open &= !std::mem::take(&mut reporter.escaped);
-        if send && !sending && !reporter.message.trim().is_empty() {
+        if pick {
+            self.open_report(ctx, true);
+        } else if send && !sending && !reporter.message.trim().is_empty() {
+            let mut moment = self.moment(ctx);
+            let reporter = &mut self.reporter;
+            moment.window = reporter.window.clone();
+            moment.shots = reporter.shots();
             reporter.error = None;
             let (waker, message) = (self.waker.clone(), reporter.message.trim().to_string());
             match &reporter.to {
@@ -367,7 +520,7 @@ impl App {
                     let (tx, result) = channel();
                     let (to, notices) = (to.clone(), reporter.notices.clone());
                     std::thread::spawn(move || {
-                        let sent = claude::send(&claude::Report::Here { message, moment }, to.as_deref());
+                        let sent = claude::send(&claude::Report::Here { message, moment: moment.into() }, to.as_deref());
                         let session = sent.as_ref().ok().cloned();
                         let _ = tx.send(sent);
                         waker();
@@ -403,7 +556,7 @@ impl App {
             }
             others.retain(|name| *name != from.name);
             self.session.status = Some((format!("{} sent a report to Claude here", from.name), Instant::now()));
-            let here = self.moment(ctx);
+            let here = Arc::new(self.moment(ctx));
             let (busy, notices, waker) = (self.reporter.guests.clone(), self.reporter.notices.clone(), self.waker.clone());
             std::thread::spawn(move || {
                 let _busy = busy;
@@ -465,7 +618,7 @@ impl App {
         if !message.is_empty() {
             self.reporter.message = message;
         }
-        self.open_report(ctx);
+        self.open_report(ctx, false);
         Ok(())
     }
 }

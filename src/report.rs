@@ -2,19 +2,28 @@
 //! app was in: in dev builds (`--features report`), and for the guests of one who hosts a session
 //! with such a build, whose reports go to Claude on the host's computer.
 //!
-//! The app notes what is done in it as it goes (`note`). Opening the report box takes a `Moment`:
-//! those notes, the app's state, the project and a picture of the window, all as they were then.
-//! From there it goes to `claude`, or over the session to the host's.
+//! The app notes what is done in it as it goes (`note`). When the report box opens, the window is
+//! looked at (`Look`): a picture of it, and in words what is on it and has the keyboard. The message
+//! can have pictures of parts of it too (`Shot`). Sending it takes a `Moment`: those, the notes, the
+//! app's state and the project. From there it goes to `claude`, or over the session to the host's.
 
 #[cfg(feature = "report")]
 pub mod claude;
+pub mod look;
+pub mod place;
+pub mod screen;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
-use eframe::egui::{self, Event, output::OutputEvent};
+use eframe::egui::{self, ColorImage, Event, Id, LayerId, Order, Pos2};
+
+use screen::Screen;
+
+/// What the report box is called. What is done in it isn't noted.
+pub const BOX: &str = "Report to Claude";
 
 /// How many notes are kept.
 const KEPT: usize = 400;
@@ -28,13 +37,11 @@ struct Note {
 
 struct Log {
     notes: VecDeque<Note>,
-    /// The view under the pointer, this frame.
-    over: Option<&'static str>,
-    /// Where the button held now went down, and in which view.
-    press: Option<(egui::Pos2, Option<&'static str>)>,
+    /// Where the button held now went down, and what of the project is there.
+    press: Option<(Pos2, Option<String>)>,
 }
 
-static LOG: Mutex<Log> = Mutex::new(Log { notes: VecDeque::new(), over: None, press: None });
+static LOG: Mutex<Log> = Mutex::new(Log { notes: VecDeque::new(), press: None });
 
 /// Whether a report can be sent from here, so notes are kept for one.
 static ON: AtomicBool = AtomicBool::new(cfg!(feature = "report"));
@@ -87,13 +94,6 @@ pub fn note(text: impl Into<String>) {
     }
 }
 
-/// Says which view the pointer is over, as it is drawn.
-pub fn over(view: &'static str) {
-    if is_on() {
-        log().over = Some(view);
-    }
-}
-
 /// Notes the keys in a frame's raw input, before anything takes them. Text typed into a field is
 /// noted only as typing.
 pub fn keys(events: &[Event], typing: bool) {
@@ -115,39 +115,35 @@ pub fn keys(events: &[Event], typing: bool) {
     }
 }
 
-/// Notes a frame's clicks, drags and scrolling, and the widgets they worked. Call it once all is drawn.
-pub fn pointer(ctx: &egui::Context) {
+/// Notes a frame's clicks, drags and scrolling, once all is drawn: which control they worked, as
+/// `screen` has it (a frame that a button is let go in is to make one), and what of the project is
+/// there. `view` is the view the pointer is in, and `on` tells what it is on now.
+pub fn pointer(ctx: &egui::Context, screen: Option<&Screen>, view: Option<&str>, on: impl Fn() -> Option<String>) {
     let events: Vec<Event> = ctx.input(|i| i.events.iter().filter(|e| matches!(e, Event::PointerButton { .. } | Event::MouseWheel { .. } | Event::Zoom(_))).cloned().collect());
-    let widgets = ctx.output(|o| o.events.clone());
-    let mut log = log();
-    let over = log.over.take();
-    let place = |view: Option<&str>| view.map_or("outside the panels (a window, menu or the top bar)".to_string(), |v| format!("in {v}"));
+    if events.is_empty() {
+        return;
+    }
+    let widget = ctx.interaction_snapshot(|s| s.clicked.or(s.drag_stopped));
+    let own = LayerId::new(Order::Middle, Id::new(BOX));
+    let place = view.map_or("outside the panels (a window, a menu or the top bar)".to_string(), |v| format!("in {v}"));
+    let at = |pos: Pos2, on: Option<String>| format!("{:.0},{:.0}{}", pos.x, pos.y, on.map_or(String::new(), |on| format!(" ({on})")));
     for event in events {
         match event {
-            Event::PointerButton { pos, pressed: true, .. } => log.press = Some((pos, over)),
+            Event::PointerButton { pos, pressed: true, .. } => log().press = (ctx.layer_id_at(pos) != Some(own)).then(|| (pos, on())),
             Event::PointerButton { pos, button, pressed: false, modifiers } => {
-                let Some((from, view)) = log.press.take() else { continue };
+                let Some((from, there)) = log().press.take() else { continue };
+                // What it goes on being on is said once.
+                let to = on().filter(|on| there.as_ref() != Some(on));
                 let how = format!("{}{button:?}", modifiers_text(modifiers));
-                let text = match from.distance(pos) < 6.0 {
-                    true => format!("click {how} at {:.0},{:.0} {}", pos.x, pos.y, place(view)),
-                    false => format!("drag {how} from {:.0},{:.0} to {:.0},{:.0} {}", from.x, from.y, pos.x, pos.y, place(view)),
-                };
-                log.add(text);
+                let what = screen.and_then(|s| s.worked(widget, from)).unwrap_or("nothing known".into());
+                note(match from.distance(pos) < 6.0 {
+                    true => format!("{} {how} on {what} at {}", if ctx.input(|i| i.pointer.button_double_clicked(button)) { "double-click" } else { "click" }, at(from, there)),
+                    false => format!("drag {how} of {what} from {} to {}", at(from, there), at(pos, to)),
+                });
             }
-            Event::MouseWheel { modifiers, .. } => log.add(format!("scroll {}{}", modifiers_text(modifiers), place(over))),
-            Event::Zoom(_) => log.add(format!("pinch {}", place(over))),
+            Event::MouseWheel { modifiers, .. } => note(format!("scroll {}{place}", modifiers_text(modifiers))),
+            Event::Zoom(_) => note(format!("pinch {place}")),
             _ => {}
-        }
-    }
-    for event in widgets {
-        let (verb, info) = match &event {
-            OutputEvent::Clicked(info) => ("clicked", info),
-            OutputEvent::DoubleClicked(info) => ("double-clicked", info),
-            OutputEvent::ValueChanged(info) if info.current_text_value.is_none() => ("changed", info),
-            _ => continue,
-        };
-        if let Some(label) = info.label.as_ref().filter(|l| !l.is_empty()) {
-            log.add(format!("  {verb} {:?} \"{label}\"", info.typ));
         }
     }
 }
@@ -156,7 +152,25 @@ fn modifiers_text(m: egui::Modifiers) -> String {
     [(m.command, "Cmd+"), (m.ctrl && !m.command, "Ctrl+"), (m.shift, "Shift+"), (m.alt, "Alt+")].into_iter().filter(|(on, _)| *on).map(|(_, text)| text).collect()
 }
 
-/// The app as it was when the report box was opened.
+/// A picture of a part of the window that a message speaks of.
+#[derive(Clone)]
+pub struct Shot {
+    /// They count up in a report.
+    pub number: u32,
+    pub picture: Arc<ColorImage>,
+    /// What it shows, in words.
+    pub shows: String,
+}
+
+impl Shot {
+    /// What stands for it in the message.
+    pub fn mark(number: u32) -> String {
+        format!("[Screenshot {number}]")
+    }
+}
+
+/// What a report has: what was done and how the app is now, how its window was when the report box
+/// opened, and the pictures that go with the message.
 pub struct Moment {
     at: SystemTime,
     actions: String,
@@ -164,15 +178,17 @@ pub struct Moment {
     state: Vec<(String, String)>,
     /// The project as a `.mmsp` with its history, media left out.
     project: Result<Vec<u8>, String>,
-    pub picture: Option<Arc<egui::ColorImage>>,
+    /// The window as it was: in words, and as a picture.
+    pub window: Option<(String, Option<Arc<ColorImage>>)>,
+    pub shots: Vec<Shot>,
 }
 
 impl Moment {
     pub fn new(state: Vec<(String, String)>, project: Result<Vec<u8>, String>) -> Self {
-        Self { at: SystemTime::now(), actions: log().text(Instant::now()), state, project, picture: None }
+        Self { at: SystemTime::now(), actions: log().text(Instant::now()), state, project, window: None, shots: Vec::new() }
     }
 
-    /// What was done and how the app was, as it goes into a report.
+    /// What was done and how the app is, as it goes into a report.
     fn text(&self) -> String {
         let exe = std::env::current_exe().unwrap_or_default();
         let built = exe.metadata().and_then(|m| m.modified()).ok().and_then(|built| self.at.duration_since(built).ok());
@@ -183,14 +199,19 @@ impl Moment {
             built.map_or("an unknown time".into(), |d| format!("{} min", d.as_secs() / 60)),
             crate::platform::system(),
         );
-        match (&self.project, &self.picture) {
-            (Err(e), _) => out += &format!("- The project could not be saved here: {e}\n"),
-            (_, None) => out += "- No picture of the window\n",
-            _ => {}
+        if let Err(e) = &self.project {
+            out += &format!("- The project could not be saved here: {e}\n");
         }
-        out += &format!("\n## What was done, oldest first (seconds before the report; points of the window)\n\n```\n{}```\n", self.actions);
+        let mut part = |heading: &str, text: &str| out += &format!("\n## {heading}\n\n```\n{}\n```\n", text.trim_end());
+        for shot in &self.shots {
+            part(&format!("Screenshot {} (screenshot-{0}.png)", shot.number), &shot.shows);
+        }
+        if let Some((text, picture)) = &self.window {
+            part(&format!("The window when the report box was opened ({})", if picture.is_some() { "window.png" } else { "no picture of it could be taken" }), text);
+        }
+        part("What was done, oldest first (seconds before the report was sent; points of the window)", &self.actions);
         for (heading, text) in &self.state {
-            out += &format!("\n## {heading}\n\n```\n{}\n```\n", text.trim_end());
+            part(heading, text);
         }
         out
     }
@@ -198,11 +219,13 @@ impl Moment {
     /// As it goes to the host of a session, with `message`. Takes a moment: call it off the UI's
     /// thread.
     pub fn for_host(&self, message: &str) -> crate::multiplayer::Report {
+        let png = |picture: &ColorImage| crate::control::png(picture).ok().map(Into::into);
         crate::multiplayer::Report {
             message: message.into(),
             text: self.text(),
             project: self.project.clone().map(Into::into),
-            picture: self.picture.as_ref().and_then(|p| crate::control::png(p).ok()).map(Into::into),
+            window: self.window.as_ref().and_then(|(_, picture)| png(picture.as_ref()?)),
+            shots: self.shots.iter().filter_map(|s| Some((s.number, png(&s.picture)?))).collect(),
         }
     }
 }
@@ -223,7 +246,7 @@ mod tests {
 
     #[test]
     fn the_same_note_again_is_counted_and_old_ones_go() {
-        let mut log = Log { notes: VecDeque::new(), over: None, press: None };
+        let mut log = Log { notes: VecDeque::new(), press: None };
         for _ in 0..3 {
             log.add("scroll in Arranger".into());
         }

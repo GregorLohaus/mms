@@ -175,6 +175,7 @@ pub fn edit_points(
 ) -> Response {
     let area = &Area { rect, span: lane.span };
     let mut response = ui.interact(rect, id, if editable { Sense::click_and_drag() } else { Sense::click() });
+    super::widgets::name_area(&response, &format!("{} curve", param.name));
     // Drawn over something else, points at its ends show whole.
     let painter = match lane.bars {
         Some(_) => ui.painter_at(rect),

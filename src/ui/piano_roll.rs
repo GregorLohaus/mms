@@ -655,12 +655,15 @@ impl PianoRoll {
                 FontId::proportional(10.0),
                 if used { theme::text() } else { theme::text_dim() },
             );
-            if ui.interact(label, ui.id().with(("take_label", take.id)), Sense::click()).on_hover_text("Use this whole take").clicked() {
+            let response = ui.interact(label, ui.id().with(("take_label", take.id)), Sense::click());
+            super::widgets::name_area(&response, &format!("Take {}", i + 1));
+            if response.on_hover_text("Use this whole take").clicked() {
                 action = Some((take.id, range.0, range.1));
             }
         }
 
         let response = ui.interact(lanes, ui.id().with("take_lanes"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Takes");
         let take_under = |y: f32| -> Option<u32> {
             let i = ((y - lanes.top()) / row_h).floor();
             (i >= 0.0).then(|| midi.takes.get(i as usize).map(|t| t.id)).flatten()
@@ -774,6 +777,7 @@ impl PianoRoll {
     /// layers play as rings.
     pub(super) fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) {
         let response = ui.interact(rect, ui.id().with("velocity"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Velocity");
         if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
         {
@@ -809,6 +813,7 @@ impl PianoRoll {
     /// play as rings.
     pub(super) fn pan_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) -> Option<&'static str> {
         let response = ui.interact(rect, ui.id().with("pan"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Pan");
         let mid = rect.center().y;
         let reach = rect.height() / 2.0 - 3.0;
         let mut changed = false;

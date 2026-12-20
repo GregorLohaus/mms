@@ -224,6 +224,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
 
     let area = ui.available_rect_before_wrap();
     let (_, response) = ui.allocate_exact_size(area.size(), Sense::drag());
+    widgets::name_area(&response, "Canvas");
     ui.painter().rect_filled(area, 0.0, theme::panel_dark());
     let frame = fit(area.shrink(8.0));
     session.people.place_whole(ui, On::Frame(id), frame, area);

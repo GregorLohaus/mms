@@ -100,6 +100,7 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
     let height = ui.available_height().clamp(16.0, ROW_H);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + KEY_PAD * 2.0, height), Sense::click());
     let hovered = response.hovered();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, capturing, format!("Change {}'s shortcut", spec.label)));
     let (fill, ink) = if capturing {
         (theme::accent().gamma_multiply(0.18), theme::accent())
     } else if hovered {

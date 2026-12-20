@@ -1,5 +1,6 @@
 //! The others in a session as one sees them: each in a colour of their own, their cursor on what it
-//! points at, wherever that is on this screen.
+//! points at, wherever that is on this screen. What the views say for that is also how a report to
+//! Claude knows what of the project is where (`Shown`).
 //!
 //! The views say, while they are drawn, what of the project they show where (`People::place`). That
 //! finds both what one's own mouse points at, for the others to know, and where theirs go here: a
@@ -54,6 +55,31 @@ struct Drawn {
     at: Pos2,
 }
 
+/// Something of the project where a frame showed it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shown {
+    pub view: Option<View>,
+    pub layer: LayerId,
+    /// As far as it was in sight.
+    pub rect: Rect,
+    /// The places on it at the top left and at the bottom right of that.
+    pub from: Spot,
+    pub to: Spot,
+}
+
+impl Shown {
+    /// As much of it as is in `area`.
+    pub fn within(&self, area: Rect) -> Option<Shown> {
+        let rect = self.rect.intersect(area);
+        let at = |p: Pos2| Spot {
+            on: self.from.on,
+            x: self.from.x + (self.to.x - self.from.x) * (p.x - self.rect.left()) as f64 / self.rect.width() as f64,
+            y: self.from.y + (self.to.y - self.from.y) * (p.y - self.rect.top()) / self.rect.height(),
+        };
+        rect.is_positive().then(|| Shown { rect, from: at(rect.min), to: at(rect.max), ..*self })
+    }
+}
+
 /// What to bring into sight, in the view someone looked for sees it in.
 struct Sought {
     view: View,
@@ -81,6 +107,8 @@ pub struct People {
     /// Where one's own mouse is, as far as the views drawn have said.
     mine: (Option<View>, Option<Spot>),
     sought: Option<Sought>,
+    /// All that the views drawn since `gather` have shown.
+    gathered: Option<Vec<Shown>>,
 }
 
 impl People {
@@ -99,6 +127,16 @@ impl People {
     /// Where one is oneself, as the views drawn since the last `paint` have it.
     pub fn mine(&self) -> (Option<View>, Option<Spot>) {
         self.mine
+    }
+
+    /// Has the views drawn next tell all they show, for `gathered`.
+    pub fn gather(&mut self) {
+        self.gathered = Some(Vec::new());
+    }
+
+    /// All that was shown since `gather`, if that was asked for.
+    pub fn gathered(&mut self) -> Option<Vec<Shown>> {
+        self.gathered.take()
     }
 
     /// Has `view` bring `spot` into sight.
@@ -123,7 +161,7 @@ impl People {
     /// place on it at a point of the screen, `from` the point of a place. What lies on something else
     /// comes after it.
     pub fn place(&mut self, ui: &Ui, on: On, rect: Rect, within: Rect, to: impl Fn(Pos2) -> (f64, f32), from: impl Fn(f64, f32) -> Pos2) {
-        if self.others.is_empty() {
+        if self.others.is_empty() && !crate::report::is_on() {
             return;
         }
         // These scroll as a whole, and a device's card its parameters too.
@@ -138,6 +176,16 @@ impl People {
             self.mine = (self.view, Some(Spot { on, x, y }));
         }
         let layer = ui.layer_id();
+        if let Some(gathered) = &mut self.gathered {
+            let rect = rect.intersect(within);
+            if rect.is_positive() {
+                let [from, to] = [rect.min, rect.max].map(|p| {
+                    let (x, y) = to(p);
+                    Spot { on, x, y }
+                });
+                gathered.push(Shown { view: self.view, layer, rect, from, to });
+            }
+        }
         for other in &mut self.others {
             // What was scrolled or zoomed here takes the cursors on it along at once.
             if let Some(drawn) = other.drawn.as_mut().filter(|d| d.to.spot.on == on && d.to.layer == layer && d.to.within == within) {
@@ -427,6 +475,28 @@ mod tests {
         assert_eq!(frame(&ctx, &mut people, None, rows(0.0)).1, Some(pos2(600.0, 150.0)), "it gets there");
         // The song scrolled by ten beats takes it along at once.
         assert_eq!(frame(&ctx, &mut people, None, rows(10.0)).1, Some(pos2(500.0, 150.0)));
+    }
+
+    #[test]
+    fn all_that_shows_is_gathered_as_far_as_it_is_in_sight() {
+        crate::report::turn(true);
+        let (_, [drums, ..]) = song();
+        let ctx = egui::Context::default();
+        let mut people = People::default();
+        // Beats are 40 points apart, and the row reaches past where it can be seen, on both sides.
+        let axis = TimeAxis::at(100.0, 4.0, 40.0);
+        let (row, within) = (Rect::from_min_max(pos2(0.0, 50.0), pos2(900.0, 110.0)), Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 80.0)));
+        let show = |ui: &mut Ui, people: &mut People| people.place_in_time(ui, On::Track(drums), row, within, &axis);
+        frame(&ctx, &mut people, None, show);
+        assert!(people.gathered().is_none(), "unless it is asked for");
+        people.gather();
+        frame(&ctx, &mut people, None, show);
+        let shown = people.gathered().unwrap();
+        let spot = |x, y| Spot { on: On::Track(drums), x, y };
+        assert_eq!((shown.len(), shown[0].view, shown[0].rect, shown[0].from, shown[0].to), (1, Some(View::Arranger), within, spot(4.0, 0.0), spot(14.0, 0.5)));
+        let part = shown[0].within(Rect::from_min_max(pos2(180.0, 0.0), pos2(260.0, 65.0))).unwrap();
+        assert_eq!((part.from, part.to), (spot(6.0, 0.0), spot(8.0, 0.25)));
+        assert!(shown[0].within(Rect::from_min_max(pos2(600.0, 0.0), pos2(700.0, 600.0))).is_none());
     }
 
     #[test]

@@ -141,6 +141,7 @@ pub enum Action {
     PaintLine,
     PaintSong,
     Report,
+    ReportArea,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -206,7 +207,7 @@ pub struct Spec {
 impl Spec {
     /// Whether it does anything now, so it is worth listing.
     pub fn works(&self) -> bool {
-        self.action != Action::Report || crate::report::is_on()
+        !matches!(self.action, Action::Report | Action::ReportArea) || crate::report::is_on()
     }
 }
 
@@ -269,6 +270,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::New, "new", "New", global, &[(ctrl, Key::N)]),
             key(Action::Render, "render", "Render", global, &[(ctrl, Key::R)]),
             key(Action::Report, "report", "Report to Claude", global, &[(ctrl_shift, Key::R)]),
+            key(Action::ReportArea, "report.area", "Screenshot for Claude", global, &[(ctrl_shift, Key::A)]),
             key(Action::Quit, "quit", "Quit", global, &[(ctrl, Key::Q)]),
             key(Action::CloseProject, "project.close", "Close Project", global, &[(ctrl, Key::W)]),
             key(Action::KeyboardMidi, "keyboard-midi", "Keyboard MIDI", &[Scope::Global, Scope::KeyboardMidi], &[(ctrl_shift, Key::M)]),

@@ -63,6 +63,7 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time
     let base = (lowest / 12 * 12).min(127 - OCTAVES * 12);
     let height = rows as f32 * ROW_H + FLAG_H * 3.0 + 6.0;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    widgets::name_area(&response, "Steps");
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::bg());
     let notes = Rect::from_min_size(rect.min + vec2(KEYS_W, 0.0), vec2(rect.width() - KEYS_W, rows as f32 * ROW_H));

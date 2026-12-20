@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Rect, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use super::devices::param_knob;
 use super::{theme, widgets};
@@ -23,18 +23,9 @@ fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>, 
     painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 4.0)), 0.0, color);
     let mut x = rect.left() + 8.0;
     if group && let Some(i) = index {
-        let arrow = Rect::from_center_size(pos2(x + 6.0, rect.top() + 18.0), vec2(14.0, 14.0));
-        let toggle = ui.interact(arrow, ui.id().with(("mixer_toggle", project.tracks[i].id)), Sense::click());
-        if toggle.clicked() {
+        if widgets::fold_toggle(ui, &painter, pos2(x + 6.0, rect.top() + 18.0), ui.id().with(("mixer_toggle", id)), collapsed).clicked() {
             project.tracks[i].collapsed = !collapsed;
         }
-        let c = arrow.center();
-        let shape = if collapsed {
-            vec![c + vec2(-3.0, -5.0), c + vec2(4.0, 0.0), c + vec2(-3.0, 5.0)]
-        } else {
-            vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)]
-        };
-        painter.add(Shape::convex_polygon(shape, if toggle.hovered() { theme::text() } else { theme::text_dim() }, Stroke::NONE));
         x += 16.0;
     }
     let clip = painter.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 4.0, rect.top() + 44.0)));
@@ -71,6 +62,7 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
         Some(i) => &mut project.tracks[i],
         None => &mut project.master,
     };
+    widgets::name(ui, rect, &track.name);
     let id = track.id;
     param_knob(ui, track, ParamTarget::Pan, theme::accent(), session);
     let chips_h = if index.is_some() { 26.0 } else { 0.0 };
@@ -122,6 +114,7 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
     let selected = session.selection.track == Some(id);
     session.people.place_whole(ui, On::Strip(id), rect, ui.clip_rect());
     let response = ui.interact(rect, ui.id().with(("strip", id)), Sense::click());
+    widgets::name_area(&response, &format!("Strip of {}", project.tracks[index].name));
     if response.clicked() {
         session.selection.track = Some(id);
         session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Mixer);
@@ -161,6 +154,7 @@ fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session,
     let selected = session.selection.track == Some(master);
     session.people.place_whole(ui, On::Strip(master), rect, ui.clip_rect());
     let response = ui.interact(rect, ui.id().with("master_strip"), Sense::click());
+    widgets::name_area(&response, "Strip of the master");
     if response.clicked() {
         session.selection.track = Some(master);
         session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Mixer);

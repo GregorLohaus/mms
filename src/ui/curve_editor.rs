@@ -1,13 +1,8 @@
-use eframe::egui::{Color32, CursorIcon, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Color32, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::theme;
+use super::widgets::Handle;
 use crate::model::Extra;
-
-#[derive(Clone, Copy, Default)]
-struct State {
-    active: usize,
-    dragging: Option<(usize, usize)>,
-}
 
 fn bounds(extra: &Extra) -> (f64, f64, f64, f64) {
     let (x0, x1) = if extra.range.1 > extra.range.0 { extra.range } else { (0.0, 1.0) };
@@ -19,19 +14,19 @@ fn bounds(extra: &Extra) -> (f64, f64, f64, f64) {
 
 pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool {
     let id = ui.id().with(("curves", salt));
-    let mut state: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut active: usize = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut changed = false;
     if extra.curves.len() > 1 {
         super::widgets::segments(ui, |ui| {
             for (i, c) in extra.curves.iter().enumerate() {
                 let colour = Color32::from_rgb(c.colour[0], c.colour[1], c.colour[2]);
-                if super::widgets::segment_in(ui, state.active == i, &c.label, colour).clicked() {
-                    state.active = i;
+                if super::widgets::segment_in(ui, active == i, &c.label, colour).clicked() {
+                    active = i;
                 }
             }
         });
     }
-    state.active = state.active.min(extra.curves.len().saturating_sub(1));
+    active = active.min(extra.curves.len().saturating_sub(1));
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 110.0), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -46,45 +41,40 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
         painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
         painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
     }
-    let near = |extra: &Extra, at: Pos2, active: usize| -> Option<(usize, usize)> {
-        let mut best: Option<((usize, usize), f32)> = None;
-        for (c, curve) in extra.curves.iter().enumerate() {
-            for (i, p) in curve.points.iter().enumerate() {
-                let d = to_screen(p.0, p.1).distance(at) + if c == active { 0.0 } else { 2.0 };
-                if d <= 8.0 && best.is_none_or(|b| d < b.1) {
-                    best = Some(((c, i), d));
-                }
-            }
-        }
-        best.map(|b| b.0)
+    // The chosen curve first: where others go through a point of it too, it is its own that is taken.
+    let order: Vec<usize> = [active].into_iter().chain((0..extra.curves.len()).filter(|c| *c != active)).filter(|c| *c < extra.curves.len()).collect();
+    let colour = |c: usize| {
+        let [r, g, b] = extra.curves[c].colour;
+        Color32::from_rgb(r, g, b).gamma_multiply(if c == active { 1.0 } else { 0.45 })
     };
-    if response.drag_started()
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-    {
-        state.dragging = near(extra, origin, state.active);
-        if let Some((c, _)) = state.dragging {
-            state.active = c;
-        }
+    for c in order.iter().rev() {
+        let line: Vec<Pos2> = (0..=96)
+            .map(|k| {
+                let x = x0 + (x1 - x0) * k as f64 / 96.0;
+                to_screen(x, crate::ofx::evaluate(&extra.curves[*c].points, x))
+            })
+            .collect();
+        painter.add(Shape::line(line, Stroke::new(1.5_f32, colour(*c))));
     }
-    if response.dragged()
-        && let (Some((c, i)), Some(pos)) = (state.dragging, response.interact_pointer_pos())
-        && let Some(curve) = extra.curves.get_mut(c)
-        && i < curve.points.len()
-    {
+    let points = order.iter().flat_map(|c| {
+        let curve = &extra.curves[*c];
+        curve.points.iter().enumerate().map(|(i, p)| Handle::new((*c, i), &curve.label, to_screen(p.0, p.1), colour(*c)))
+    });
+    let held = super::widgets::handles(ui, &painter, &response, &points.collect::<Vec<_>>());
+    let (on, dragged) = (held.on.map(|h| h.sets), held.dragged());
+    if let Some(((c, i), pos)) = dragged {
+        active = c;
+        let points = &mut extra.curves[c].points;
         let (x, y) = to_value(pos.clamp(plot.min, plot.max));
-        let lo = if i > 0 { curve.points[i - 1].0 + 1e-4 } else { x0 };
-        let hi = curve.points.get(i + 1).map_or(x1, |p| p.0 - 1e-4);
-        curve.points[i] = (x.clamp(lo, hi.max(lo)), y);
+        let lo = if i > 0 { points[i - 1].0 + 1e-4 } else { x0 };
+        let hi = points.get(i + 1).map_or(x1, |p| p.0 - 1e-4);
+        points[i] = (x.clamp(lo, hi.max(lo)), y);
         changed = true;
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    }
-    if response.drag_stopped() {
-        state.dragging = None;
     }
     if response.double_clicked()
         && let Some(pos) = response.interact_pointer_pos()
-        && near(extra, pos, state.active).is_none()
-        && let Some(curve) = extra.curves.get_mut(state.active)
+        && on.is_none()
+        && let Some(curve) = extra.curves.get_mut(active)
     {
         let (x, _) = to_value(pos);
         let y = crate::ofx::evaluate(&curve.points, x);
@@ -93,41 +83,66 @@ pub fn show(ui: &mut Ui, extra: &mut Extra, salt: impl std::hash::Hash) -> bool 
         changed = true;
     }
     if response.secondary_clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-        && let Some((c, i)) = near(extra, pos, state.active)
-        && let Some(curve) = extra.curves.get_mut(c)
-        && curve.points.len() > 1
+        && let Some((c, i)) = on
+        && extra.curves[c].points.len() > 1
     {
-        curve.points.remove(i);
+        extra.curves[c].points.remove(i);
         changed = true;
     }
-    if let Some(pos) = response.hover_pos()
-        && near(extra, pos, state.active).is_some()
-        && state.dragging.is_none()
-    {
-        ui.ctx().set_cursor_icon(CursorIcon::Grab);
-    }
-    let order: Vec<usize> = (0..extra.curves.len()).filter(|c| *c != state.active).chain([state.active]).collect();
-    for c in order {
-        let Some(curve) = extra.curves.get(c) else { continue };
-        let colour = Color32::from_rgb(curve.colour[0], curve.colour[1], curve.colour[2]);
-        let colour = if c == state.active { colour } else { colour.gamma_multiply(0.45) };
-        let line: Vec<Pos2> = (0..=96)
-            .map(|k| {
-                let x = x0 + (x1 - x0) * k as f64 / 96.0;
-                to_screen(x, crate::ofx::evaluate(&curve.points, x))
-            })
-            .collect();
-        painter.add(Shape::line(line, Stroke::new(1.5_f32, colour)));
-        if c == state.active {
-            for p in &curve.points {
-                let at = to_screen(p.0, p.1);
-                painter.circle_filled(at, 3.5, colour);
-                painter.circle_stroke(at, 3.5, Stroke::new(1.0_f32, theme::bg()));
-            }
-        }
-    }
     response.on_hover_text("Drag points · double-click adds a point · right-click removes one");
-    ui.data_mut(|d| d.insert_temp(id, state));
+    ui.data_mut(|d| d.insert_temp(id, active));
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{CentralPanel, Context, Event, Frame, PointerButton, RawInput, Rect};
+
+    use super::*;
+    use crate::model::ExtraCurve;
+
+    #[test]
+    fn the_points_of_all_curves_are_dragged_and_the_chosen_ones_first() {
+        let drag = |extra: &mut Extra, ctx: &Context, from: (f64, f64)| {
+            let mut graph = Rect::NOTHING;
+            let mut frame = |events: Vec<Event>| {
+                let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                        let all = ui.scope(|ui| show(ui, extra, 0)).response.rect;
+                        graph = all.with_min_y(all.bottom() - 110.0).shrink(6.0);
+                    });
+                });
+                graph
+            };
+            frame(Vec::new());
+            let plot = frame(Vec::new());
+            // Up from 0 to 1, with a margin of 0.08 under and over it.
+            let at = pos2(plot.left() + from.0 as f32 * plot.width(), plot.bottom() - (from.1 as f32 + 0.08) / 1.16 * plot.height());
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            let to = at + vec2(30.0, 0.0);
+            for events in [vec![Event::PointerMoved(at)], vec![button(at, true)], vec![Event::PointerMoved(to)], vec![button(to, false)]] {
+                frame(events);
+            }
+        };
+        let curve = |label: &str, points: &[(f64, f64)]| ExtraCurve { label: label.into(), colour: [200, 0, 0], points: points.to_vec() };
+        // Both have a point in the middle, and only the second one near its end.
+        let before = [curve("Red", &[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]), curve("Green", &[(0.0, 0.0), (0.5, 0.5), (0.8, 0.2), (1.0, 1.0)])];
+        let mut extra = Extra { curves: before.to_vec(), range: (0.0, 1.0), ..Default::default() };
+        let moved = |extra: &Extra| -> Vec<(usize, usize)> {
+            let points = |c: usize| (0..before[c].points.len()).map(move |i| (c, i));
+            points(0).chain(points(1)).filter(|(c, i)| extra.curves[*c].points[*i] != before[*c].points[*i]).collect()
+        };
+        let ctx = Context::default();
+        drag(&mut extra, &ctx, (0.5, 0.5));
+        assert_eq!(moved(&extra), [(0, 1)], "the first is the chosen one");
+        extra.curves = before.to_vec();
+        drag(&mut extra, &ctx, (0.8, 0.2));
+        assert_eq!(moved(&extra), [(1, 2)]);
+        let (x, y) = extra.curves[1].points[2];
+        assert!(x > 0.8 && (y - 0.2).abs() < 1e-3, "to the right only: {x}, {y}");
+        // Now the second is the chosen one.
+        extra.curves = before.to_vec();
+        drag(&mut extra, &ctx, (0.5, 0.5));
+        assert_eq!(moved(&extra), [(1, 1)]);
+    }
 }

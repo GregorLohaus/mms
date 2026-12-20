@@ -42,7 +42,9 @@ pub struct Report {
     /// Their project's file without its media, or why there is none.
     pub project: Result<ByteBuf, String>,
     /// A picture of their window, as a PNG.
-    pub picture: Option<ByteBuf>,
+    pub window: Option<ByteBuf>,
+    /// Those of parts of it that the message speaks of by their numbers.
+    pub shots: Vec<(u32, ByteBuf)>,
 }
 
 /// What a person's mms tells the room.

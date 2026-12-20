@@ -3,7 +3,8 @@ use eframe::egui::{
     Sense, Stroke, Ui, pos2, vec2,
 };
 
-use super::{theme, widgets};
+use super::theme;
+use super::widgets::{self, Handle};
 use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
@@ -142,30 +143,6 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
     let mid = attack + length * 0.5;
     let depth = pos2(x(attack), y(1.0 - amount));
     let bend = pos2(x(mid), y(crate::audio::dsp::duck_gain(mid as f64, attack as f64, length as f64, curve as f64, amount as f64) as f32));
-    let key = ui.id().with(("duck_handle", device));
-    if response.drag_started()
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-    {
-        let pick = if origin.distance(bend) < origin.distance(depth) { 1u8 } else { 0u8 };
-        ui.data_mut(|d| d.insert_temp(key, pick));
-    }
-    if response.dragged()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let level = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
-        let pick = ui.data(|d| d.get_temp::<u8>(key)).unwrap_or(0);
-        let (index, value) = if pick == 0 {
-            (duck::AMOUNT, (1.0 - level) * 100.0)
-        } else {
-            let depth_at = (1.0 - level).clamp(0.01, amount.max(0.02) - 0.01) / amount.max(0.02);
-            let c = (depth_at.max(0.01).ln() / 0.5f32.ln()).log2() / 3.0;
-            (duck::CURVE, c.clamp(-1.0, 1.0) * 100.0)
-        };
-        if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
-            p.value = p.normalize(value);
-        }
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
-    }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::bg());
     painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::grid_beat()));
@@ -186,8 +163,19 @@ pub(super) fn duck_graph(ui: &mut Ui, track: &mut Track, device: Uid, color: Col
             painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::arm());
         }
     }
-    painter.circle_filled(depth, 4.0, color);
-    painter.circle_stroke(bend, 4.0, Stroke::new(1.8_f32, color));
+    let held = widgets::handles(ui, &painter, &response, &[Handle::new(duck::AMOUNT, "Amount", depth, color).anywhere(), Handle::new(duck::CURVE, "Curve", bend, color).bends().anywhere()]);
+    if let Some((index, pos)) = held.dragged() {
+        let level = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
+        let value = if index == duck::AMOUNT {
+            1.0 - level
+        } else {
+            let depth_at = (1.0 - level).clamp(0.01, amount.max(0.02) - 0.01) / amount.max(0.02);
+            ((depth_at.max(0.01).ln() / 0.5f32.ln()).log2() / 3.0).clamp(-1.0, 1.0)
+        };
+        if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
+            p.value = p.normalize(value * 100.0);
+        }
+    }
     painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::text_dim());
 }
 
@@ -251,99 +239,16 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
     });
 }
 
-fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session, width: f32) {
+fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session) {
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
+    // While modulators are being mapped, clicks and drags map the parameter or set how far they move it.
     let modulating = super::modulators::takes_over(ui, track, session);
     let on = On::Param(track.id, target);
     let Some(param) = track.param_mut(target) else { return };
-    let options = param.labels.len();
-    let sense = if options >= 2 && !modulating { Sense::click() } else { Sense::click_and_drag() };
-    let (rect, mut response) = ui.allocate_exact_size(vec2(width, theme::ROW_H), sense);
-    session.people.place_whole(ui, on, rect, ui.clip_rect());
-    let shown = automated.unwrap_or(param.value);
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::panel());
-    match options {
-        2 => {
-            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-            if response.clicked() && !modulating {
-                param.value = if param.value >= 0.5 { 0.0 } else { 1.0 };
-                response.mark_changed();
-            }
-            let on = shown >= 0.5;
-            let pill = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 12.0));
-            painter.rect_filled(pill, 0.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
-            let knob = if on { pill.right() - 6.0 } else { pill.left() + 6.0 };
-            painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::text() } else { theme::text_dim() });
-            painter.text(pos2(pill.left() - 6.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::text_dim());
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-        }
-        n if n > 2 => {
-            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-            let tint = if response.hovered() { theme::text() } else { theme::text_dim() };
-            let value_end = widgets::dropdown_arrow(&painter, rect, tint);
-            painter.text(pos2(value_end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), tint);
-            let current = param.denormalize(param.value).round() as usize;
-            let labels = param.labels.clone();
-            let mut picked = None;
-            // While modulators are being mapped, a click maps the parameter instead of opening the list.
-            if !modulating {
-                widgets::Dropdown::new("choices").list(&response, |ui| {
-                    for (i, label) in labels.iter().enumerate() {
-                        if widgets::menu_choice(ui, current == i, label).clicked() {
-                            picked = Some(i);
-                        }
-                    }
-                });
-            }
-            if let Some(i) = picked
-                && let Some(param) = track.param_mut(target)
-            {
-                param.value = param.normalize(i as f32);
-                response.mark_changed();
-            }
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-        }
-        _ => {
-            if modulating {
-                // Clicks and drags map it or set how far modulators move it.
-            } else if response.double_clicked() {
-                param.value = param.default;
-                response.mark_changed();
-            } else if response.dragged() {
-                let fine = if crate::keymap::active(ui, crate::keymap::Action::Fine) { 0.1 } else { 1.0 };
-                param.value = (param.value + response.drag_delta().x / width * fine).clamp(0.0, 1.0);
-                response.mark_changed();
-            }
-            if response.hovered() || response.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
-            painter.rect_filled(
-                Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * shown, rect.bottom())),
-                0.0,
-                accent.gamma_multiply(if automated.is_some() { 0.35 } else { 0.25 }),
-            );
-            painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-            painter.text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), theme::text_dim());
-        }
-    }
-    // Each modulator's reach from the value, a thin line along the bottom in its colour.
-    let base = track.param(target).map_or(0.0, |p| p.value);
-    let x = |v: f32| rect.left() + rect.width() * v.clamp(0.0, 1.0);
-    for (k, (amount, tint)) in mods.iter().enumerate() {
-        let y = rect.bottom() - 1.5 - k as f32 * 2.5;
-        painter.line_segment([pos2(x(base), y), pos2(x(base + amount), y)], Stroke::new(2.0_f32, *tint));
-    }
-    if !mods.is_empty() {
-        painter.vline(x(base), rect.y_range(), Stroke::new(1.0_f32, theme::text_dim()));
-    }
-    widgets::outline(&painter, rect);
-    if super::modulators::interact(ui, &response, track, target, session, width) {
+    let mut response = widgets::param_row(ui, param, automated, accent, &mods, !modulating);
+    session.people.place_whole(ui, on, response.rect, ui.clip_rect());
+    if super::modulators::interact(ui, &response, track, target, session, response.rect.width()) {
         response.mark_changed();
     }
     param_menu(response, track, target, session);
@@ -414,7 +319,6 @@ fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, ses
         .filter(|(i, _)| in_use(&track.devices[index], *i))
         .map(|(i, _)| i)
         .collect();
-    let width = ui.available_width();
     // Down a tall panel, the list is as long as its rows, up to a limit past which it scrolls.
     let scroll = match flow {
         Flow::Across => ScrollArea::vertical().auto_shrink([false, false]),
@@ -427,7 +331,7 @@ fn param_list(ui: &mut Ui, track: &mut Track, index: usize, accent: Color32, ses
             for &param in &rows[range] {
                 let off = disabled.contains(&track.devices[index].params[param].id);
                 ui.add_enabled_ui(!off, |ui| {
-                    param_row(ui, track, ParamTarget::Device { device: id, param }, accent, session, width);
+                    param_row(ui, track, ParamTarget::Device { device: id, param }, accent, session);
                 });
             }
         });
@@ -656,9 +560,10 @@ fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
     painter.line_segment([pos2(rect.left(), rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
 }
 
-/// A card's rows, edge to edge, sharing their lines with each other and the card's. Down a tall
-/// panel they may run past the card, which is measured by where they end: its height is theirs.
-fn inner(ui: &mut Ui, rect: Rect, flow: Flow) -> Ui {
+/// The rows of the card called `name`, edge to edge, sharing their lines with each other and the
+/// card's. Down a tall panel they may run past the card, which is measured by where they end: its
+/// height is theirs.
+fn inner(ui: &mut Ui, rect: Rect, flow: Flow, name: &str) -> Ui {
     let room = match flow {
         Flow::Across => rect,
         Flow::Down => Rect::from_min_size(rect.min, vec2(rect.width(), 1e5)),
@@ -666,6 +571,7 @@ fn inner(ui: &mut Ui, rect: Rect, flow: Flow) -> Ui {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = vec2(-1.0, -1.0);
+    widgets::name(&child, child.clip_rect(), name);
     child
 }
 
@@ -776,7 +682,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                     let bottom = match item {
                         Item::Track => {
                             card_frame(ui, rect, track.color);
-                            let mut ui = inner(ui, rect, flow);
+                            let mut ui = inner(ui, rect, flow, &track.name);
                             widgets::table_row(&mut ui, |ui| {
                                 card_title(ui, &track.name);
                             });
@@ -787,6 +693,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         }
                         Item::Gap(slot) => {
                             let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot.0, slot.1)), Sense::click());
+                            widgets::name_area(&response, "Place for a device");
                             widgets::outline(ui.painter(), rect);
                             if let Some(hot) = insert_point(ui, track, slot, &response, dragging, rect.center() + vec2(10.0, 10.0), session, &mut action) {
                                 let color = match (dragging.is_some(), hot) {
@@ -805,7 +712,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let word = track.devices[index].output_word();
                             let adds = if track.devices[index].chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
                             card_frame(ui, rect, accent);
-                            let mut ui = inner(ui, rect, flow);
+                            let mut ui = inner(ui, rect, flow, &format!("{word}s of {}", track.devices[index].name));
                             widgets::heading_row(&mut ui, &format!("{word}s"), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let open = session.open_outputs.iter().any(|b| b.source == id);
@@ -843,7 +750,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         }
                         Item::Mix(index) => {
                             card_frame(ui, rect, kind_color(track.devices[index].kind));
-                            let mut ui = inner(ui, rect, flow);
+                            let mut ui = inner(ui, rect, flow, &format!("Mix of {}", track.devices[index].name));
                             widgets::heading_row(&mut ui, "Mix", |_| {});
                             widgets::note_row(&mut ui, "The outputs, mixed, go on through the track's chain");
                             Some(ui.min_rect().bottom())
@@ -855,7 +762,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let instruments = source.is_some_and(|d| d.chain_kind() == ChainKind::Instruments);
                             card_frame(ui, rect, accent);
                             let name = track.devices.iter().position(|d| d.id == branch.source).and_then(|i| track.listed_outputs(i).into_iter().find(|o| o.0 == branch.output)).map_or(String::new(), |o| o.1);
-                            let mut ui = inner(ui, rect, flow);
+                            let mut ui = inner(ui, rect, flow, &name);
                             widgets::heading_row(&mut ui, &format!("{word} {}", branch.output + 1), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if widgets::segment(ui, false, "Fold").on_hover_text("Fold this output's chain; its effects keep playing").clicked() {
@@ -922,7 +829,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     // A point over the column, so the card's edge and the column's are one line.
                                     Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
                                 };
-                                let mut ui = inner(ui, rect, flow);
+                                let mut ui = inner(ui, rect, flow, &name);
                                 widgets::table_row(&mut ui, |ui| {
                                     if widgets::fold_cell(ui, folded).clicked() {
                                         track.devices[index].folded = !folded;
@@ -947,6 +854,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             let handle = ui.dnd_drag_source(egui::Id::new(("device_drag", id)), DeviceDrag(index), |ui| {
                                                 ui.add(egui::Label::new(RichText::new(&name).strong().color(color)).truncate().selectable(false));
                                             });
+                                            widgets::name_area(&handle.response, "Title");
                                             if handle.response.hovered() {
                                                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
                                             }
@@ -1019,7 +927,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             widgets::heading_row(&mut ui, kind.label(), |ui| {
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                     let open = session.synth_editors.contains(&id);
-                                                    if widgets::segment(ui, open, "Editor").on_hover_text("Live view of the sidechain and the ducked result").clicked() {
+                                                    if widgets::segment(ui, open, "Editor").on_hover_text("Live view of the sidechain and the result").clicked() {
                                                         if open {
                                                             session.synth_editors.remove(&id);
                                                         } else {
@@ -1030,8 +938,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                     super::presets::menu(ui, track, id, session);
                                                 });
                                             });
-                                            let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
-                                            duck_graph(&mut ui, track, id, accent, live, 48.0);
+                                            if name == "Ducker" {
+                                                let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
+                                                duck_graph(&mut ui, track, id, accent, live, 48.0);
+                                            }
                                             if bars {
                                                 param_list(&mut ui, track, index, accent, session, flow);
                                             } else {
@@ -1117,6 +1027,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                     Flow::Down => (Rect::from_x_y_ranges(card.x_range(), card.top() - reach..=card.top() + reach), pos2(card.center().x + 10.0, card.top() + 10.0)),
                 };
                 let response = ui.interact(zone, ui.id().with(("device_seam", track_id, slot.0, slot.1)), Sense::click());
+                widgets::name_area(&response, "Place for a device");
                 let Some(hot) = insert_point(ui, track, slot, &response, dragging, menu_at, session, &mut action) else { continue };
                 // The line between the cards marks the place: under the pointer, and while a device
                 // is dragged, every place it can go.

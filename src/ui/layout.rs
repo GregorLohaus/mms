@@ -620,6 +620,7 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
             Rect::from_min_max(pos2(rects[k].right(), rect.top()), pos2(rects[k + 1].left(), rect.bottom()))
         };
         let response = ui.interact(if vertical { gap.expand2(vec2(0.0, GRAB)) } else { gap.expand2(vec2(GRAB, 0.0)) }, id.with(("split", k)), Sense::drag());
+        super::widgets::name_line(&response, &format!("Line between {} and {}", slots[a].panel.label(), slots[b].panel.label()));
         let lit = response.hovered() || response.dragged();
         if lit {
             ui.ctx().set_cursor_icon(if vertical { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });

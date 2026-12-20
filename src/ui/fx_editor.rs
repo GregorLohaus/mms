@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense,
 
 use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{knob, value};
-use super::widgets::{block, block_in_row, cell_grid, heading_row};
+use super::widgets::{Handle, block, block_in_row, cell_grid, handles, heading_row, name_area};
 use super::theme;
 use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
 use crate::media_cache::MediaCache;
@@ -18,6 +18,7 @@ const WIDTH: f32 = 640.0;
 const PLOT_H: f32 = 180.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
 const SIDE_W: f32 = 220.0;
+/// How far from its middle an EQ band's dot takes the pointer.
 const HIT: f32 = 9.0;
 
 fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
@@ -44,18 +45,6 @@ fn live_scope(ui: &mut Ui, device: Uid, session: &Session, width: f32, gain_line
 /// The most recent probe while playing.
 fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
     session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device))
-}
-
-/// A draggable handle: returns where the pointer is while it's being dragged.
-fn handle(ui: &mut Ui, id: egui::Id, at: Pos2, color: Color32, painter: &egui::Painter) -> Option<Pos2> {
-    let response = ui.interact(Rect::from_center_size(at, vec2(HIT * 2.0, HIT * 2.0)), id, Sense::drag());
-    let hot = response.hovered() || response.dragged();
-    painter.circle_filled(at, if hot { 6.0 } else { 4.5 }, color);
-    painter.circle_stroke(at, if hot { 6.0 } else { 4.5 }, Stroke::new(1.0_f32, theme::bg()));
-    if hot {
-        ui.ctx().set_cursor_icon(if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
-    }
-    response.dragged().then(|| response.interact_pointer_pos()).flatten()
 }
 
 fn frequency_grid(painter: &egui::Painter, rect: Rect) {
@@ -85,6 +74,7 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         let ui = form.ui();
         title(ui, "EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type and slope");
         let (rect, plot) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::click());
+        name_area(&plot, "Graph");
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         frequency_grid(&painter, rect);
@@ -111,6 +101,7 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             let color = band_color(i);
             let at = pos2(log_x(rect, band.freq), db_y(if eq::has_gain(band.kind) { band.gain } else { 0.0 }));
             let response = ui.interact(Rect::from_center_size(at, vec2(HIT * 2.0, HIT * 2.0)), ui.id().with(("eq_point", device, i)), Sense::click_and_drag());
+            name_area(&response, &format!("Band {}", i + 1));
             if response.double_clicked() {
                 set(track, device, field(i, eq::ON), 0.0);
                 session.action_label = Some("Delete EQ Band".into());
@@ -245,7 +236,7 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
         block(ui, SIDE_W, |form| {
             let ui = form.ui();
             title(ui, "CURVE", "input to output level");
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, theme::bg());
             let to_x = |db: f32| rect.left() + (db + 60.0) / 60.0 * rect.width();
@@ -259,15 +250,16 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(compressor_curve(db, threshold, ratio, makeup, knee_db)))).collect();
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
             let knee = pos2(to_x(threshold), to_y(threshold + makeup));
-            if let Some(pos) = handle(ui, ui.id().with(("comp_threshold", device)), knee, color, &painter) {
-                set(track, device, c::THRESHOLD, ((pos.x - rect.left()) / rect.width() * 60.0 - 60.0).clamp(-60.0, 0.0));
-                session.action_label = Some("Compressor".into());
-            }
             let top = pos2(to_x(0.0), to_y(compressor_curve(0.0, threshold, ratio, makeup, knee_db)));
-            if let Some(pos) = handle(ui, ui.id().with(("comp_ratio", device)), top, color, &painter) {
-                let out = (rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0 - makeup;
-                let rise = (out - threshold).max(0.05);
-                set(track, device, c::RATIO, (-threshold / rise).clamp(1.0, 20.0));
+            let held = handles(ui, &painter, &response, &[Handle::new(c::THRESHOLD, "Threshold", knee, color), Handle::new(c::RATIO, "Ratio", top, color)]);
+            if let Some((index, pos)) = held.dragged() {
+                let real = if index == c::THRESHOLD {
+                    ((pos.x - rect.left()) / rect.width() * 60.0 - 60.0).clamp(-60.0, 0.0)
+                } else {
+                    let out = (rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0 - makeup;
+                    (-threshold / (out - threshold).max(0.05)).clamp(1.0, 20.0)
+                };
+                set(track, device, index, real);
                 session.action_label = Some("Compressor".into());
             }
             if let Some(p) = latest(session, device) {
@@ -311,7 +303,7 @@ fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         block(ui, SIDE_W, |form| {
             let ui = form.ui();
             title(ui, "CURVE", "drag the knee for gain and ceiling");
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, theme::bg());
             let to_x = |db: f32| rect.left() + (db + 60.0) / 60.0 * rect.width();
@@ -327,7 +319,7 @@ fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
             painter.line_segment([pos2(rect.left(), to_y(ceiling)), pos2(rect.right(), to_y(ceiling))], Stroke::new(1.0_f32, color.gamma_multiply(0.4)));
             let knee = pos2(to_x(ceiling - gain), to_y(ceiling));
-            if let Some(pos) = handle(ui, ui.id().with(("limiter_knee", device)), knee, color, &painter) {
+            if let Some((_, pos)) = handles(ui, &painter, &response, &[Handle::new((), "Ceiling and Gain", knee, color)]).dragged() {
                 let ceiling = ((rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0).clamp(-24.0, 0.0);
                 let knee = (pos.x - rect.left()) / rect.width() * 60.0 - 60.0;
                 set(track, device, limiter::CEILING, ceiling);
@@ -391,7 +383,7 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
     block(ui, WIDTH, |form| {
         let ui = form.ui();
         title(ui, "BANDS", "drag the crossovers; each band compresses on its own");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H * 0.75), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H * 0.75), Sense::drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         let cross = [value(track, device, mb::LOW_CROSS, playhead), value(track, device, mb::HIGH_CROSS, playhead)];
@@ -412,14 +404,16 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
             }
             painter.text(pos2(band.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, mb::BANDS[b], FontId::proportional(10.0), colors[b]);
         }
-        for (k, (field, limits)) in [(mb::LOW_CROSS, (40.0, 1000.0)), (mb::HIGH_CROSS, (500.0, 12000.0))].into_iter().enumerate() {
-            let x = edges[k + 1];
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::text()));
-            if let Some(pos) = handle(ui, ui.id().with(("mb_cross", device, k)), pos2(x, rect.center().y - 6.0), theme::text(), &painter) {
-                set(track, device, field, x_hz(rect, pos.x).clamp(limits.0, limits.1));
-                session.action_label = Some("Crossover".into());
-            }
-            painter.text(pos2(x + 4.0, rect.top() + 4.0), Align2::LEFT_TOP, format!("{:.0} Hz", cross[k]), FontId::monospace(9.5), theme::text_dim());
+        for (x, hz) in edges[1..].iter().zip(cross) {
+            painter.line_segment([pos2(*x, rect.top()), pos2(*x, rect.bottom())], Stroke::new(1.5_f32, theme::text()));
+            painter.text(pos2(x + 4.0, rect.top() + 4.0), Align2::LEFT_TOP, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text_dim());
+        }
+        let crossover = |field, name, x| Handle::new(field, name, pos2(x, rect.center().y - 6.0), theme::text());
+        let held = handles(ui, &painter, &response, &[crossover(mb::LOW_CROSS, "Low Crossover", edges[1]), crossover(mb::HIGH_CROSS, "High Crossover", edges[2])]);
+        if let Some((field, pos)) = held.dragged() {
+            let (least, most) = if field == mb::LOW_CROSS { (40.0, 1000.0) } else { (500.0, 12000.0) };
+            set(track, device, field, x_hz(rect, pos.x).clamp(least, most));
+            session.action_label = Some("Crossover".into());
         }
     });
     ui.horizontal_top(|ui| {
@@ -447,7 +441,7 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
     block(ui, WIDTH, |form| {
         let ui = form.ui();
         title(ui, "ECHOES", "drag the first echo for the time, the second for the feedback");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         let values: Vec<f32> = (0..=d::WIDTH).map(|i| value(track, device, i, playhead)).collect();
@@ -456,11 +450,9 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
         let synced = values[d::SYNC] >= 0.5;
         let ping_pong = values[d::MODE].round() as usize == d::PING_PONG;
         // The scale holds still while an echo is dragged: it follows the time, which the drag changes.
-        let (time_id, feedback_id) = (ui.id().with(("delay_time", device)), ui.id().with(("delay_feedback", device)));
         let span_key = ui.id().with(("delay_span", device));
         let natural = (time * 8.0).clamp(500.0, 8000.0).max(time * 2.2);
-        let dragging = ui.ctx().is_being_dragged(time_id) || ui.ctx().is_being_dragged(feedback_id);
-        let span = if dragging { ui.data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
+        let span = if response.dragged() { ui.data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
         ui.data_mut(|d| d.insert_temp(span_key, span));
         let to_x = |ms: f32| rect.left() + 12.0 + ms / span * (rect.width() - 24.0);
         let to_y = |level: f32| rect.bottom() - 16.0 - level.clamp(0.0, 1.0) * (rect.height() - 28.0);
@@ -494,9 +486,15 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
             level *= feedback;
             k += 1;
         }
-        if let Some(pos) = handle(ui, time_id, pos2(to_x(time), to_y(mix)), color, &painter) {
+        let echoes = [Handle::new(d::TIME, "Time", pos2(to_x(time), to_y(mix)), color), Handle::new(d::FEEDBACK, "Feedback", pos2(to_x(time * 2.0), to_y(mix * feedback)), right)];
+        // With none mixed in there is no second one to set the feedback by.
+        let held = handles(ui, &painter, &response, if mix > 0.0 { &echoes } else { &echoes[..1] });
+        if let Some((index, pos)) = held.dragged() {
             let ms = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0) * span).max(1.0);
-            if synced {
+            if index == d::FEEDBACK {
+                let level = (rect.bottom() - 16.0 - pos.y) / (rect.height() - 28.0);
+                set(track, device, d::FEEDBACK, (level / mix * 100.0).clamp(0.0, 100.0));
+            } else if synced {
                 // The note value nearest where it is dropped, straight, dotted or triplet.
                 let values = track.param(ParamTarget::Device { device, param: d::DIVISION }).map_or(1, |p| p.labels.len());
                 let beats = crate::model::seconds_to_beats(ms as f64 / 1000.0, tempo);
@@ -513,13 +511,6 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
             } else {
                 set(track, device, d::TIME, ms.clamp(1.0, 2000.0));
             }
-            session.action_label = Some("Delay".into());
-        }
-        if mix > 0.0
-            && let Some(pos) = handle(ui, feedback_id, pos2(to_x(time * 2.0), to_y(mix * feedback)), right, &painter)
-        {
-            let level = (rect.bottom() - 16.0 - pos.y) / (rect.height() - 28.0);
-            set(track, device, d::FEEDBACK, (level / mix * 100.0).clamp(0.0, 100.0));
             session.action_label = Some("Delay".into());
         }
         let length = if synced {
@@ -790,15 +781,14 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         block_in_row(ui, WIDTH - SIDE_W + 1.0, row, |form| {
             let ui = form.ui();
             title(ui, "COPIES", "how late each is over two turns; drag for the Delay and Depth");
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::hover());
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, theme::bg());
             let plot = Rect::from_min_max(rect.min + vec2(34.0, 18.0), rect.max - vec2(10.0, 16.0));
             // The scale holds still while a handle is dragged: it follows the delays, which the drag changes.
-            let (delay_id, depth_id, top_key) = (ui.id().with(("chorus_delay", device)), ui.id().with(("chorus_depth", device)), ui.id().with(("chorus_top", device)));
+            let top_key = ui.id().with(("chorus_top", device));
             let natural = ((delay + depth) * 1.4).clamp(6.0, ch::LATEST_MS);
-            let dragging = ui.ctx().is_being_dragged(delay_id) || ui.ctx().is_being_dragged(depth_id);
-            let top = if dragging { ui.data(|d| d.get_temp::<f64>(top_key)).unwrap_or(natural) } else { natural };
+            let top = if response.dragged() { ui.data(|d| d.get_temp::<f64>(top_key)).unwrap_or(natural) } else { natural };
             ui.data_mut(|d| d.insert_temp(top_key, top));
             let to_y = |ms: f64| plot.bottom() - (ms / top).clamp(0.0, 1.05) as f32 * plot.height();
             let to_x = |turns: f64| plot.left() + (turns / 2.0) as f32 * plot.width();
@@ -841,14 +831,11 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
                     painter.circle_filled(pos2(to_x(phase), y), 3.0, if side == 0 { color } else { right });
                 }
             }
-            if let Some(pos) = handle(ui, delay_id, pos2(to_x(0.5), to_y(delay)), theme::text(), &painter) {
+            let held = handles(ui, &painter, &response, &[Handle::new(ch::DELAY, "Delay", pos2(to_x(0.5), to_y(delay)), theme::text()), Handle::new(ch::DEPTH, "Depth", pos2(to_x(0.25), high), color)]);
+            if let Some((index, pos)) = held.dragged() {
                 let ms = (plot.bottom() - pos.y) as f64 / plot.height() as f64 * top;
-                set(track, device, ch::DELAY, ms.clamp(1.0, 40.0) as f32);
-                session.action_label = Some("Chorus".into());
-            }
-            if let Some(pos) = handle(ui, depth_id, pos2(to_x(0.25), high), color, &painter) {
-                let ms = (plot.bottom() - pos.y) as f64 / plot.height() as f64 * top;
-                set(track, device, ch::DEPTH, (ms - delay).clamp(0.0, 12.0) as f32);
+                let real = if index == ch::DELAY { ms.clamp(1.0, 40.0) } else { (ms - delay).clamp(0.0, 12.0) };
+                set(track, device, index, real as f32);
                 session.action_label = Some("Chorus".into());
             }
             painter.text(rect.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, format!("{delay:.1} ms ± {depth:.1} ms"), FontId::monospace(10.0), theme::text_dim());
@@ -866,7 +853,7 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     block(ui, WIDTH, |form| {
         let ui = form.ui();
         title(ui, "TONE", "the band the copies sing in; below the Low Cut the sound stays as it was");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         frequency_grid(&painter, rect);
@@ -889,13 +876,11 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
         painter.add(Shape::line(band, Stroke::new(2.0_f32, color)));
         painter.add(Shape::line(along(&below), Stroke::new(1.4_f32, theme::text_dim())));
         painter.text(pos2(rect.left() + 6.0, to_y(1.0) + 4.0), Align2::LEFT_TOP, "as it was", FontId::proportional(9.0), theme::text_dim());
-        let (low_id, high_id) = (ui.id().with(("chorus_low", device)), ui.id().with(("chorus_high", device)));
-        if let Some(pos) = handle(ui, low_id, pos2(log_x(rect, low_cut as f32), to_y(below(low_cut))), theme::text(), &painter) {
-            set(track, device, ch::LOW_CUT, x_hz(rect, pos.x).clamp(20.0, 1000.0));
-            session.action_label = Some("Chorus".into());
-        }
-        if let Some(pos) = handle(ui, high_id, pos2(log_x(rect, high_cut as f32), to_y(copies(high_cut).max(1e-4))), color, &painter) {
-            set(track, device, ch::HIGH_CUT, x_hz(rect, pos.x).clamp(1000.0, 20000.0));
+        let low = Handle::new(ch::LOW_CUT, "Low Cut", pos2(log_x(rect, low_cut as f32), to_y(below(low_cut))), theme::text());
+        let high = Handle::new(ch::HIGH_CUT, "High Cut", pos2(log_x(rect, high_cut as f32), to_y(copies(high_cut).max(1e-4))), color);
+        if let Some((index, pos)) = handles(ui, &painter, &response, &[low, high]).dragged() {
+            let (least, most) = if index == ch::LOW_CUT { (20.0, 1000.0) } else { (1000.0, 20000.0) };
+            set(track, device, index, x_hz(rect, pos.x).clamp(least, most));
             session.action_label = Some("Chorus".into());
         }
         title(ui, "SIGNAL", "the dry input and what comes out with the copies");

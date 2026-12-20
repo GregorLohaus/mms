@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::audio_editor::{AudioEditor, CONTROLS_W};
 use super::axis::{self, TimeAxis};
@@ -378,10 +378,8 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
         return false;
     };
     let response = ui.interact(row, id, Sense::click());
-    let color = if response.hovered() { theme::text() } else { theme::text_dim() };
-    let c = pos2(row.left() + 10.0, row.center().y);
-    let arrow = if folded { vec![pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 3.0, c.y), pos2(c.x - 2.0, c.y + 4.0)] } else { vec![pos2(c.x - 4.0, c.y - 2.0), pos2(c.x + 4.0, c.y - 2.0), pos2(c.x, c.y + 3.0)] };
-    painter.add(Shape::convex_polygon(arrow, color, Stroke::NONE));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), title));
+    super::widgets::fold_arrow(&painter, pos2(row.left() + 10.0, row.center().y), folded, response.hovered());
     painter.text(pos2(row.left() + 17.0, row.center().y), Align2::LEFT_CENTER, title, FontId::proportional(10.5), theme::text());
     response.on_hover_text(if folded { "Expand this lane" } else { "Collapse this lane to a small strip" }).clicked()
 }
@@ -691,7 +689,8 @@ impl ClipEditor {
             Some((id, shift, offset, length, mut region)) => {
                 axis::draw_ruler(&painter, ruler, &view, &time.bars, region.is_none().then_some((offset + shift, offset + length + shift)), true);
                 let dragged = axis::loop_bar(ui, ruler, &view.shifted(shift), &mut region, session.grid.snap(view.px_per_beat), ui.id().with(("clip_loop", id)));
-                let toggled = axis::loop_toggle(ui, corner, region.is_some(), ui.id().with(("loop_toggle", id)));
+                let hint = if region.is_some() { "Turn clip looping off" } else { "Loop the clip" };
+                let toggled = super::widgets::corner_switch(ui, corner, region.is_some(), "Loop", theme::clip_loop()).on_hover_text(hint).clicked();
                 if toggled {
                     region = match region {
                         Some(_) => None,
@@ -709,6 +708,7 @@ impl ClipEditor {
                 axis::draw_ruler(&painter, ruler, &view, &time.bars, None, false);
                 painter.text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, format!("{} clips", clips.len()), FontId::proportional(10.0), theme::text_dim());
                 let response = ui.interact(ruler, ui.id().with("timeline_ruler"), Sense::click_and_drag());
+                super::widgets::name_area(&response, "Ruler");
                 if (response.clicked() || response.dragged())
                     && let Some(pos) = response.interact_pointer_pos()
                 {
@@ -972,6 +972,7 @@ impl ClipEditor {
         session.people.place_in_time(ui, On::Velocity(target), velocity, velocity, &roll.axis);
 
         let response = ui.interact(grid, ui.id().with("timeline_grid"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Notes");
         if response.is_pointer_button_down_on() || response.clicked() {
             session.focus = Focus::Editor;
         }
@@ -1215,6 +1216,7 @@ impl ClipEditor {
             }
         }
         let tags = ui.interact(strip, ui.id().with("timeline_tags"), Sense::click());
+        super::widgets::name_area(&tags, "Clips");
         if tags.clicked()
             && let Some(pos) = tags.interact_pointer_pos()
         {

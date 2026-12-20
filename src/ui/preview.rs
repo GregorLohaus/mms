@@ -732,6 +732,7 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
             cell(ui, format!("{:.1} / {}", beat, crate::model::format_tempo(beats)), "Where it is in its loop, and how long the loop is, in beats".to_string());
             // The rest of the row is the position in the loop, to click or drag.
             let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), Sense::click_and_drag());
+            response.widget_info(|| egui::WidgetInfo::slider(true, beat, "Place in the loop"));
             if beats > 0.0 {
                 let frac = (beat / beats).clamp(0.0, 1.0) as f32;
                 ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 0.0, theme::accent().gamma_multiply(0.35));
@@ -817,6 +818,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     widgets::join_above(ui);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::click());
+    widgets::name_area(&response, "Picture");
     // Black to the panel's edges, the picture letterboxed in it.
     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
     session.people.place_whole(ui, On::Picture, canvas(rect), rect);

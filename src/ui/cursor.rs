@@ -226,6 +226,11 @@ fn shapes(icon: CursorIcon, trim: Option<Trim>) -> Parts {
     parts
 }
 
+/// Where the cursor is painted, where it is: over everything, and what else is painted there before.
+pub fn layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Debug, egui::Id::new("mms_cursor"))
+}
+
 pub fn paint(ctx: &egui::Context) {
     let icon = ctx.output(|o| o.cursor_icon);
     let trim = ctx.data_mut(|d| d.remove_temp::<Option<Trim>>(trim_id())).flatten();
@@ -246,9 +251,9 @@ pub fn paint(ctx: &egui::Context) {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        use eframe::egui::{LayerId, Order, Pos2, Shape, Stroke};
+        use eframe::egui::{Pos2, Shape, Stroke};
         ctx.set_cursor_icon(CursorIcon::None);
-        let painter = ctx.layer_painter(LayerId::new(Order::Debug, egui::Id::new("mms_cursor")));
+        let painter = ctx.layer_painter(layer());
         let at = pos2(at.x.round() + 0.5, at.y.round() + 0.5);
         for part in parts {
             match part {

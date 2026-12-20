@@ -181,6 +181,7 @@ impl Strip {
         // Each strip its own: an editor shows one per lane of clips.
         let strip_id = ui.id().with(("slice_strip", lanes.iter().map(|l| l.id.0).collect::<Vec<_>>()));
         let response = ui.interact(rect, strip_id, Sense::click_and_drag());
+        super::widgets::name_area(&response, "Slices");
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
         let bypass = keymap::active(ui, Action::SnapBypass);

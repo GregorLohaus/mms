@@ -110,6 +110,7 @@ pub struct Strip {
 impl Strip {
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, axis: &TimeAxis, project: &mut Project, session: &mut Session, bypass: bool) {
         let response = ui.interact(rect, ui.id().with("sections"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Sections");
         let meters = project.meters();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());

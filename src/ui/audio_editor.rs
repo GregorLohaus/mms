@@ -674,6 +674,7 @@ impl AudioEditor {
         };
 
         let response = ui.interact(canvas, ui.id().with(("media_lane", track_id)), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Audio and video clips");
         if response.is_pointer_button_down_on() || response.clicked() {
             session.focus = Focus::Editor;
         }

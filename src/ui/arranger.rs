@@ -693,6 +693,7 @@ impl Arranger {
 
     fn ruler(&mut self, ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, bypass: bool) {
         let response = ui.interact(rect, ui.id().with("ruler"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Ruler");
         let painter = ui.painter_at(rect);
         axis::draw_ruler(&painter, rect, &self.axis, &project.bars(), Some(project.loop_range), session.transport.looping);
         let in_loop_strip = |y: f32| y < rect.top() + 9.0;
@@ -741,6 +742,7 @@ impl Arranger {
     #[allow(clippy::too_many_arguments)]
     fn content(&mut self, ui: &mut Ui, rect: Rect, rows: &[Row], project: &mut Project, session: &mut Session, bypass: bool, video: &mut MediaCache) {
         let response = ui.interact(rect, ui.id().with("content"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Clips");
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
         for row in rows {
@@ -1508,6 +1510,7 @@ impl Arranger {
                     let chosen = session.selection.selected_tracks();
                     let selected = chosen.contains(&track.id);
                     let response = ui.interact(visible, ui.id().with(("track_header", track.id)), Sense::click_and_drag());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &track.name));
                     if response.dragged() {
                         let ids = if selected && chosen.len() > 1 { chosen.clone() } else { vec![id] };
                         response.dnd_set_drag_payload(TrackDrag(ids));
@@ -1589,18 +1592,9 @@ impl Arranger {
                     p.rect_filled(Rect::from_min_size(pos2(left, rect.top()), vec2(4.0, rect.height())), 0.0, track.color);
                     let mut text_x = left + 12.0;
                     if track.group {
-                        let arrow = Rect::from_center_size(pos2(left + 16.0, rect.top() + 12.0), vec2(16.0, 16.0));
-                        let toggle = ui.interact(arrow.intersect(visible), ui.id().with(("group_toggle", id)), Sense::click());
-                        if toggle.clicked() {
+                        if widgets::fold_toggle(ui, &p, pos2(left + 16.0, rect.top() + 12.0), ui.id().with(("group_toggle", id)), track.collapsed).clicked() {
                             track.collapsed = !track.collapsed;
                         }
-                        let c = arrow.center();
-                        let shape = if track.collapsed {
-                            vec![c + vec2(-3.0, -5.0), c + vec2(4.0, 0.0), c + vec2(-3.0, 5.0)]
-                        } else {
-                            vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)]
-                        };
-                        p.add(egui::Shape::convex_polygon(shape, if toggle.hovered() { theme::text() } else { theme::text_dim() }, Stroke::NONE));
                         text_x += 16.0;
                     }
                     p.text(
@@ -1639,6 +1633,7 @@ impl Arranger {
                         let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
                         child.set_clip_rect(visible);
                         child.spacing_mut().item_spacing.x = 3.0;
+                        widgets::name(&child, chips.intersect(visible), &track.name);
                         let was = track.automation_open;
                         widgets::chip(&mut child, &mut track.automation_open, "A", theme::accent()).on_hover_text("Automation lanes");
                         if track.automation_open && !was && track.automation.is_empty() {
@@ -1657,6 +1652,7 @@ impl Arranger {
                     let target = t.automation[lane].target;
                     let selected = session.selection.lane == Some((t.id, lane));
                     let response = ui.interact(visible, ui.id().with(("lane_header", t.id, lane)), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, t.param_label(target)));
                     if response.clicked() {
                         session.open_lane(t.id, lane, Some(crate::ui::layout::View::Arranger));
                         session.focus = Focus::Arranger;
@@ -1867,6 +1863,7 @@ impl Arranger {
         painter.rect_stroke(view, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(140)), StrokeKind::Inside);
 
         let response = ui.interact(rect, ui.id().with("overview"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Overview");
         let beat_at = |x: f32| ((x - inner.left()) / inner.width()) as f64 * total;
         if let Some(pos) = response.interact_pointer_pos()
             && (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())

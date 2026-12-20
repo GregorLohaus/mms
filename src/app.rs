@@ -1097,8 +1097,7 @@ impl eframe::App for App {
         }
         self.paste_key.restore(&mut raw_input.events);
         let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
-        crate::report::keys(&raw_input.events, typing);
-        self.report_escape(ctx, &mut raw_input.events);
+        self.report_input(ctx, &mut raw_input.events, typing);
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
             raw_input.events = rest;
@@ -1150,7 +1149,10 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("transport")
             .exact_height(transport::HEIGHT)
             .frame(Frame::new().fill(theme::header()).inner_margin(0))
-            .show(ctx, |ui| transport::show(ui, title_bar, project, session, history, audio));
+            .show(ctx, |ui| {
+                crate::ui::widgets::name(ui, ui.max_rect(), "Top bar");
+                transport::show(ui, title_bar, project, session, history, audio);
+            });
 
         if crate::keymap::hints() {
             egui::TopBottomPanel::bottom("global_hints")
@@ -1162,6 +1164,7 @@ impl eframe::App for App {
                     let scope = if session.keys.on { Scope::KeyboardMidi } else { Scope::Global };
                     let height = hints::height(ui, scope, ui.available_width(), 2);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+                    crate::ui::widgets::name(ui, rect, "Shortcuts");
                     hints::bar(ui, rect, scope);
                 });
         }
@@ -1244,6 +1247,13 @@ impl eframe::App for App {
                 layout::stack(ui, dock_id("center"), rect, &mut layout.center, true, &shown, &mut draw);
                 ui.advance_cursor_after_rect(rect);
             });
+
+        // Their edges, to resize them by, are egui's, which has no names for them.
+        for (dock, edge) in [("left", "Edge of the left panels"), ("right", "Edge of the right panels"), ("bottom", "Edge of the bottom panels")] {
+            if let Some(response) = ctx.read_response(dock_id(dock).with("__resize")) {
+                crate::ui::widgets::name_line(&response, edge);
+            }
+        }
 
         let mut requests = Vec::new();
         for floating in layout.windows.iter_mut().filter(|w| shown(&w.panel)) {
@@ -1400,9 +1410,6 @@ impl Panels<'_> {
                 (open, def.tabs.clone())
             }
         };
-        if ui.rect_contains_pointer(rect) {
-            crate::report::over(view.label());
-        }
         // A click anywhere in a panel makes it the one that shows its view, from the next frame on.
         let key = panel.key();
         if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
@@ -1418,6 +1425,7 @@ impl Panels<'_> {
             let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TAB_BAR_H));
             ui.painter().rect_filled(bar, 0.0, theme::panel_dark());
             let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            crate::ui::widgets::name(&row, bar, &format!("{} bar", panel.label()));
             if tabs.len() > 1 {
                 crate::ui::widgets::bar(&mut row, |ui| {
                     for tab in &tabs {
@@ -1456,6 +1464,7 @@ impl Panels<'_> {
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(margin.left as f32, margin.top as f32), area.max - egui::vec2(margin.right as f32, margin.bottom as f32));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(view));
         let ui = &mut ui;
+        crate::ui::widgets::name(ui, area, view.label());
         self.session.people.enter(ui, view, rect);
         // Clicking the views that edit the selection takes the keyboard from the arranger.
         if view.edits_selection() && ui.rect_contains_pointer(inner) && ui.input(|i| i.pointer.any_pressed()) {

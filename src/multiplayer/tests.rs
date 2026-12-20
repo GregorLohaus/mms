@@ -417,7 +417,7 @@ fn joining_takes_the_code_and_the_password() {
     ben.line.say(Said::State(state.clone()));
     let got = anna.told("the state", |t| if let Told::State(s) = t { Some(s.clone()) } else { None });
     assert_eq!((got.device, got.number, got.state), (77, 1, state.state));
-    let report = Report { message: "It clicks".into(), text: "…".into(), project: Err("too big".into()), picture: Some(vec![3; 500_000].into()) };
+    let report = Report { message: "It clicks".into(), text: "…".into(), project: Err("too big".into()), window: Some(vec![3; 500_000].into()), shots: vec![(2, vec![4; 100].into())] };
     ben.line.say(Said::Report(Box::new(report.clone())));
     let (from, got) = anna.next("the report", |e| if let Event::Report(from, report) = e { Some((from, report)) } else { None });
     assert_eq!((from.name.as_str(), from.system.as_str(), *got), ("Ben", "a test", report));

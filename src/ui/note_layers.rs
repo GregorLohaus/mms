@@ -71,6 +71,7 @@ pub fn band(ui: &mut Ui, band: Rect, visible: Rect, axis: &TimeAxis, layers: &mu
         }
         let id = ui.id().with(("note_layer", layer.id));
         let response = ui.interact(r, id, Sense::click_and_drag());
+        super::widgets::name_area(&response, &format!("{} layer", layer.kind.label()));
         let edge_at = |x: f32| if (x - full.left()).abs() <= EDGE { Some(Grab::Start) } else if (x - full.right()).abs() <= EDGE { Some(Grab::End) } else { None };
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())

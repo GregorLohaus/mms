@@ -139,6 +139,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     ui.spacing_mut().item_spacing.y = 0.0;
+    widgets::name(&ui, ui.clip_rect(), &format!("Modulators of {}", track.devices[index].name));
     let mut folded = false;
     widgets::fold_heading_row(&mut ui, &format!("Modulators · {}", track.devices[index].modulators.len()), &mut folded, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

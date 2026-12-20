@@ -51,6 +51,7 @@ impl TitleBar {
         let bar = ui.available_rect_before_wrap();
         let Some(window) = &self.window else { return bar };
         let response = ui.interact(bar, ui.id().with("title_bar"), Sense::click_and_drag());
+        super::widgets::name_area(&response, "Title bar");
         if response.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             self.moved_from.set(response.interact_pointer_pos());

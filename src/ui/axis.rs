@@ -461,6 +461,7 @@ pub fn loop_bar(
     use eframe::egui::{CursorIcon, Sense, StrokeKind};
     let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
     let response = ui.interact(ruler, id, Sense::click_and_drag());
+    crate::ui::widgets::name_area(&response, "Loop of the clip");
     let before = *region;
     let edge_at = |x: f32, r: Option<(f64, f64)>| -> Option<LoopGrab> {
         let (a, b) = r?;
@@ -525,14 +526,6 @@ pub fn loop_bar(
     }
     response.on_hover_text("Clip loop · drag to draw · drag ends or middle to adjust · double-click to remove");
     *region != before
-}
-
-pub fn loop_toggle(ui: &mut eframe::egui::Ui, rect: Rect, enabled: bool, id: eframe::egui::Id) -> bool {
-    let response = ui.interact(rect, id, eframe::egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    let color = if enabled { theme::clip_loop() } else if response.hovered() { theme::text() } else { theme::text_dim() };
-    painter.text(rect.center(), Align2::CENTER_CENTER, "LOOP", FontId::proportional(10.0), color);
-    response.on_hover_text(if enabled { "Turn clip looping off" } else { "Loop the clip" }).clicked()
 }
 
 #[cfg(test)]

@@ -66,6 +66,7 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
                 let (rect, response) = ui.allocate_exact_size(vec2(PAD_W, PAD_H), Sense::click());
                 let color = source_color(pad.source);
                 let on = *selected == i;
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &pad.name));
                 let painter = ui.painter_at(rect);
                 painter.rect_filled(rect, 0.0, if on { color.gamma_multiply(0.35) } else { theme::bg() });
                 widgets::outline(&painter, rect);
@@ -365,6 +366,7 @@ fn patterns(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, chosen: 
     cell_strip(ui, timing.len(), |ui, k| knob(ui, track, device, timing[k].0, timing[k].1, color, session));
     let n = p.length;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), dm::PADS as f32 * ROW_H), Sense::click());
+    widgets::name_area(&response, "Steps");
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::bg());
     let grid = Rect::from_min_max(pos2(rect.left() + NAMES_W, rect.top()), rect.max);

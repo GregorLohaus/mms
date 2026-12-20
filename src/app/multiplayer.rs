@@ -781,7 +781,7 @@ impl App {
                 Ok(())
             }
             Request::Report => {
-                self.open_report(ctx);
+                self.open_report(ctx, false);
                 Ok(())
             }
             Request::Replace { devices, with } => self.replace_plugins(&devices, with.as_ref()),

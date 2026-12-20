@@ -8,6 +8,7 @@ use super::theme;
 use super::widgets::{self, Form, block_in_row};
 use crate::media_cache::MediaCache;
 use crate::model::{ModSource, Modulator, ParamTarget, Project, Track, Uid, poly};
+use crate::multiplayer::On;
 use crate::session::{FileDrag, Session};
 
 const OSC_W: f32 = 300.0;
@@ -759,18 +760,23 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 // Edge to edge, the editor's blocks sharing their lines.
                 ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
                 let track = &mut project.tracks[index];
-                super::window::fitted_body(ui, id, |ui| match name.as_str() {
-                    "Time" => super::time_editor::body(ui, track, device, session, &time, beats_per_bar),
-                    "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
-                    "Drum Synth" => super::drum_editor::body(ui, track, device, session),
-                    "String Synth" => super::string_editor::body(ui, track, device, session),
-                    "Wind Synth" => super::wind_editor::body(ui, track, device, session),
-                    "Acid Synth" => super::acid_editor::body(ui, track, device, session, &time, scale),
-                    "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media, &time, tempo),
-                    "Ducker" => super::duck_editor::body(ui, track, device, session, &keys),
-                    "Polysynth" => polysynth_body(ui, track, device, session, media),
-                    name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(ui, track, device, session, name, tempo, media),
-                    _ => {}
+                super::window::fitted_body(ui, id, |ui| {
+                    let (top_left, shown) = (ui.cursor().min, ui.clip_rect());
+                    session.people.enter(ui, super::layout::View::Devices, shown);
+                    session.people.place(ui, On::Window(device), shown, shown, |p| ((p.x - top_left.x) as f64, p.y - top_left.y), |x, y| top_left + vec2(x as f32, y));
+                    match name.as_str() {
+                        "Time" => super::time_editor::body(ui, track, device, session, &time, beats_per_bar),
+                        "Kick Synth" => super::kick_editor::body(ui, track, device, session, media),
+                        "Drum Synth" => super::drum_editor::body(ui, track, device, session),
+                        "String Synth" => super::string_editor::body(ui, track, device, session),
+                        "Wind Synth" => super::wind_editor::body(ui, track, device, session),
+                        "Acid Synth" => super::acid_editor::body(ui, track, device, session, &time, scale),
+                        "Drum Machine" => super::drum_machine_editor::body(ui, track, device, session, media, &time, tempo),
+                        "Ducker" => super::duck_editor::body(ui, track, device, session, &keys),
+                        "Polysynth" => polysynth_body(ui, track, device, session, media),
+                        name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(ui, track, device, session, name, tempo, media),
+                        _ => {}
+                    }
                 });
             });
         if !keep {

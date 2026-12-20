@@ -105,7 +105,7 @@ key-pick <device> [off]   (the next click on its track's picture in the Preview 
 modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
-session [host <password> | join <code> <password> | leave | kick <person>]   (editing a project together: alone it tells how it goes and who is in it; host gives the code others join with; leaving one's own ends it)
+session [host <password> | join <code> <password> | leave | kick <person> | find <person>]   (editing a project together: alone it tells how it goes, who is in it and where they are; find goes there; host gives the code others join with; leaving one's own ends it)
 missing-plugins | replace-plugin <device> <built-in device|plugin name|none> | keep-replacement <device>   (what plays in place of a plugin where that isn't installed; kept, it takes its place for everyone)
 show-multiplayer [off]
 report [message]   (opens the box that tells a Claude Code session what went wrong, the message written in it: in a dev build, or in the session of a host who runs one)
@@ -2857,14 +2857,14 @@ impl App {
                     ok("")
                 }
                 Some("leave") => ok(self.leave_session()?),
-                Some("kick") => {
+                Some(what @ ("kick" | "find")) => {
                     let who = args.get(2).ok_or("missing person")?;
                     let people = self.multiplayer.as_ref().map_or(&[][..], |m| &m.people);
                     let seat = people.iter().find(|p| p.name.eq_ignore_ascii_case(who) || p.seat.to_string() == *who).ok_or_else(|| format!("no {who} here"))?.seat;
-                    self.remove_person(seat)?;
+                    if what == "kick" { self.remove_person(seat)? } else { self.find_person(seat)? }
                     ok("")
                 }
-                _ => return Err("expected host|join|leave|kick".into()),
+                _ => return Err("expected host|join|leave|kick|find".into()),
             },
             "show-multiplayer" => {
                 self.session.multiplayer.open = args.get(1).map(String::as_str) != Some("off");

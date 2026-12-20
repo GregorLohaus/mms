@@ -13,6 +13,7 @@ use crate::compositor::{self, Effect, Image, Layer, Pixels, Scene};
 use crate::keymap::{self, Action};
 use crate::media_cache::MediaCache;
 use crate::model::{ClipContent, ClipKind, Drawing, FRAME_ASPECT, Project, Steady, Stroke, Uid};
+use crate::multiplayer::On;
 use crate::session::{Backdrop, Focus, PaintTool, Session, Snap};
 
 const BEFORE: [f32; 4] = [0.35, 0.6, 1.0, 0.45];
@@ -225,6 +226,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let (_, response) = ui.allocate_exact_size(area.size(), Sense::drag());
     ui.painter().rect_filled(area, 0.0, theme::panel_dark());
     let frame = fit(area.shrink(8.0));
+    session.people.place_whole(ui, On::Frame(id), frame, area);
     // Where no slice plays, the first stroke fills the gap with a slice of its own to paint in.
     let gap = gap_at(project, id, session.transport.playhead);
     let beat = match beat {

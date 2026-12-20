@@ -2,9 +2,11 @@
 //! see who is in it; and the window about plugins that aren't on this computer, where something
 //! else can be put in for each.
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, Ui};
 
-use super::{theme, widgets, window};
+use super::{people, theme, widgets, window};
 use crate::keymap::{self, Action};
 use crate::model::{Device, DeviceKind, PluginFormat, Track, Uid};
 use crate::multiplayer::{HOST, Person, Phase, Transfer};
@@ -17,6 +19,8 @@ pub enum Request {
     Join { code: String, password: String },
     Leave,
     Remove(u8),
+    /// Goes to where someone is in the project.
+    Find(u8),
     /// Something to stand in for plugins where they aren't installed, or nothing.
     Replace { devices: Vec<Uid>, with: Option<Replacement> },
     /// What stands in for plugins takes their place for everyone.
@@ -51,6 +55,8 @@ pub struct Now {
     pub code: Option<String>,
     pub seat: u8,
     pub people: Vec<Person>,
+    /// Where the others are in the project, in words, by their seats.
+    pub places: HashMap<u8, String>,
     pub transfers: Vec<Transfer>,
     /// The host's Claude takes reports of what went wrong.
     pub reports: bool,
@@ -73,6 +79,18 @@ pub struct Windows {
     pub joining: Option<Phase>,
     pub missing: Vec<Missing>,
     pub show_missing: bool,
+}
+
+impl Now {
+    fn place(&self, person: &Person) -> &str {
+        self.places.get(&person.seat).map_or("", |at| at)
+    }
+
+    /// How the host is connected to someone, and what they run mms on.
+    fn behind(person: &Person) -> String {
+        let way = person.way.map_or(String::new(), |w| format!(" · {w}"));
+        format!("{}{way}", person.system)
+    }
 }
 
 impl Windows {
@@ -186,14 +204,21 @@ fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &
             (_, true) => format!("{} (host)", person.name),
             _ => person.name.clone(),
         };
-        let way = person.way.map_or(String::new(), |w| format!(" · {w}"));
+        let other = person.seat != now.seat;
         form.row(&who, |ui| {
             widgets::line_with_buttons(
                 ui,
-                |ui| widgets::note_cell(ui, format!("{}{way}", person.system), 0.0),
                 |ui| {
-                    if host && person.seat != HOST && widgets::segment(ui, false, "×").on_hover_text(format!("Remove {} from the session", person.name)).clicked() {
+                    let at = now.place(person);
+                    let cell = widgets::note_cell_of(ui, people::color(person.seat), if at.is_empty() { Now::behind(person) } else { at.into() });
+                    cell.on_hover_text(Now::behind(person))
+                },
+                |ui| {
+                    if host && other && widgets::segment(ui, false, "×").on_hover_text(format!("Remove {} from the session", person.name)).clicked() {
                         *request = Some(Request::Remove(person.seat));
+                    }
+                    if other && widgets::segment(ui, false, "Go To").on_hover_text(format!("Show what {} is looking at", person.name)).clicked() {
+                        *request = Some(Request::Find(person.seat));
                     }
                 },
             );
@@ -221,25 +246,40 @@ fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &
     }
 }
 
-/// How the top bar shows a session: how many are in it, its window opening on a click.
+/// How much of a name the top bar shows, and for how many others: of more, their first letters.
+const NAME_LEN: usize = 14;
+const NAMED: usize = 3;
+
+/// How the top bar shows a session: that there is one, its window opening on a click; then who else
+/// is in it, each in the colour of their cursor, a click going to where they are.
 pub fn bar_item(ui: &mut Ui, session: &mut Session) {
     let w = &mut session.multiplayer;
     let (text, color, tip) = match (&w.now, &w.joining) {
-        (Some(now), _) => {
-            let names: Vec<&str> = now.people.iter().map(|p| p.name.as_str()).collect();
-            let (color, tip) = match &now.phase {
-                Phase::Trouble(why) => (theme::arm(), why.clone()),
-                _ => (theme::accent(), names.join(", ")),
-            };
-            (format!("Shared · {}", names.len().max(1)), color, tip)
-        }
-        (None, Some(_)) => ("Joining…".to_string(), theme::text_dim(), String::new()),
+        (Some(now), _) => match &now.phase {
+            Phase::Trouble(why) => ("Shared", theme::arm(), why.as_str()),
+            _ if now.people.len() < 2 => ("Shared", theme::accent(), "No one else is in it yet"),
+            _ => ("Shared", theme::accent(), ""),
+        },
+        (None, Some(_)) => ("Joining…", theme::text_dim(), ""),
         (None, None) => return,
     };
     let button = widgets::bar_button(ui, w.open, egui::RichText::new(text).color(color));
     let button = if tip.is_empty() { button } else { button.on_hover_text(tip) };
     if button.clicked() {
         w.open = !w.open;
+    }
+    let Some(now) = &w.now else { return };
+    let named = now.people.len() <= NAMED + 1;
+    for person in now.people.iter().filter(|p| p.seat != now.seat) {
+        let short = match person.name.char_indices().nth(NAME_LEN) {
+            _ if !named => person.name.chars().take(1).collect(),
+            Some((end, _)) => format!("{}…", person.name[..end].trim_end()),
+            None => person.name.clone(),
+        };
+        let tip = [person.name.as_str(), now.place(person), &Now::behind(person), "Click to go there"].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+        if widgets::bar_button_of(ui, people::color(person.seat), &short).on_hover_text(tip).clicked() {
+            w.request = Some(Request::Find(person.seat));
+        }
     }
 }
 
@@ -324,7 +364,7 @@ pub fn stand_in_rows(ui: &mut Ui, track: &Track, device: &Device, session: &mut 
     if let Some(original) = device.stands_in_for.and_then(|id| track.devices.iter().find(|d| d.id == id)) {
         let text = match device.on() || !device.enabled || !original.enabled {
             true => format!("In place of {}, where that isn't installed", original.name),
-            false => format!("Silent here, as {} is installed. It plays in its place where it isn't", original.name),
+            false => format!("Silent here: {} is installed, and this plays in its place where it isn't", original.name),
         };
         widgets::note_row(ui, text);
         widgets::table_row(ui, |ui| {

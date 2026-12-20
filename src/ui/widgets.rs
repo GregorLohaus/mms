@@ -304,6 +304,31 @@ pub fn bar_button(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) 
     flat_button(ui, selected, text.into().size(BAR_TEXT).into(), 0.0, height, theme::accent())
 }
 
+/// How wide a `dot` is with the space after it.
+const DOT_W: f32 = 12.0;
+
+/// A dot in the colour of whom or what stands beside it, from `left` on.
+fn dot(painter: &egui::Painter, left: Pos2, color: Color32) {
+    painter.circle_filled(left + vec2(3.5, 0.0), 3.5, color);
+}
+
+/// A `bar_button` for someone or something with a colour, which a dot before its text shows.
+pub fn bar_button_of(ui: &mut Ui, color: Color32, text: &str) -> Response {
+    let height = ui.available_height();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(text, DOT_W, egui::TextFormat { font_id: FontId::proportional(BAR_TEXT), color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
+    let response = flat_button(ui, false, job.into(), 0.0, height, theme::accent());
+    dot(ui.painter(), pos2(response.rect.left() + 10.0, response.rect.center().y), color);
+    response
+}
+
+/// A `note_cell` for someone or something with a colour, which a dot before its text shows.
+pub fn note_cell_of(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Response {
+    let (cell, _) = ui.allocate_exact_size(vec2(DOT_W, theme::ROW_H), Sense::hover());
+    dot(ui.painter(), pos2(cell.left() + 9.0, cell.center().y), color);
+    note_cell(ui, text, 0.0)
+}
+
 /// Text in a bar saying what is shown under it (the track or the clip a panel edits), cut short
 /// with "…" where the bar has no room for it.
 pub fn bar_label(ui: &mut Ui, text: impl Into<String>) -> Response {

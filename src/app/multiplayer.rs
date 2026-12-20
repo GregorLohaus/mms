@@ -16,15 +16,22 @@ use crate::file::xml::Element;
 use crate::history::{History, describe};
 use crate::media_store;
 use crate::model::{Device, PluginFormat, Project, Uid, ids};
-use crate::multiplayer::{self, Code, Copy, Event, HOST, Hosting, Line, Person, Phase, Report, Said, State, Told, Welcome, Who};
+use crate::multiplayer::{self, Code, Copy, Cursor, Event, HOST, Hosting, Line, On, Person, Phase, Report, Said, Spot, State, Told, Welcome, Who};
 use crate::report::Notice;
-use crate::session::Selection;
+use crate::session::{ClipView, Selection};
+use crate::ui::layout::View;
 use crate::ui::multiplayer::{Missing, Now, Replacement, Request};
+use crate::ui::people;
 
 /// How often the states of plugins whose windows are open are looked at, at most, and how many
 /// times as long as that takes is left between.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 const LOOK_COST: u32 = 40;
+
+/// How often the others are told where one is, at most: while the mouse moves, and while only the
+/// playhead does.
+const POINT_EVERY: Duration = Duration::from_millis(40);
+const PLAY_EVERY: Duration = Duration::from_millis(100);
 
 /// How long a message of the app's own stays before one of a session's goes over it.
 const OWN_NEWS: Duration = Duration::from_secs(3);
@@ -39,6 +46,12 @@ pub(super) struct Multiplayer {
     /// Every id the others have given is below it.
     next_id: u64,
     pub(super) people: Vec<Person>,
+    /// Where the others are, by their seats.
+    cursors: HashMap<u8, Cursor>,
+    /// One of them is somewhere else than when they were last drawn.
+    moved: bool,
+    /// Where the others were last told one is, and when.
+    pointed: Option<(Cursor, Instant)>,
     /// The project's name at the host's.
     #[cfg(feature = "report")]
     pub(super) title: String,
@@ -165,6 +178,9 @@ impl Multiplayer {
             seat: welcome.seat,
             next_id: welcome.next_id,
             people: Vec::new(),
+            cursors: HashMap::new(),
+            moved: false,
+            pointed: None,
             #[cfg(feature = "report")]
             title: welcome.project.clone(),
             reports: welcome.reports,
@@ -240,6 +256,7 @@ impl Multiplayer {
                 let (came, left) = (named(people, &self.people), named(&self.people, people));
                 let first = self.people.is_empty();
                 self.people = people.clone();
+                self.cursors.retain(|seat, _| people.iter().any(|p| p.seat == *seat));
                 self.news = match (came.is_empty(), left.is_empty()) {
                     (false, _) if !first => Some(format!("{} joined", came.join(" and "))),
                     (_, false) => Some(format!("{} left", left.join(" and "))),
@@ -253,8 +270,16 @@ impl Multiplayer {
                     self.line.say(Said::State(state));
                 }
                 welcome.states.iter().for_each(|state| self.states.hear(state));
+                self.cursors.clear();
+                self.pointed = None;
                 self.asked.clear();
                 self.look_for_files = true;
+            }
+            Told::Cursor { seat, cursor } => {
+                if cursor.is_somewhere() {
+                    self.cursors.insert(*seat, *cursor);
+                    self.moved = true;
+                }
             }
             Told::Reported(result) => self.reported = Some(result.clone()),
             Told::Notice { title, text } => self.notices.push(Notice { key: text.clone(), title: title.clone(), text: text.clone(), attach: None }),
@@ -268,6 +293,11 @@ impl Multiplayer {
         for event in self.line.events() {
             self.take(event);
         }
+        if !self.is_host() && self.line.phase() != Phase::Open {
+            // Who knows where they are while the connection is lost; the room tells once it is back.
+            self.moved |= !self.cursors.is_empty();
+            self.cursors.clear();
+        }
         if std::mem::take(&mut self.look_for_files) {
             let lacking: Vec<String> = media_in(self.copy.room()).into_iter().filter(|id| !self.asked.contains(id) && media_store::resolve(id).is_none()).collect();
             if !lacking.is_empty() {
@@ -276,6 +306,24 @@ impl Multiplayer {
             }
         }
         self.news.take()
+    }
+
+    /// Tells the others where one is, if that is somewhere else than they know. Gives how long to
+    /// wait where that was only just.
+    fn point(&mut self, cursor: Cursor) -> Option<Duration> {
+        if let Some((told, at)) = &self.pointed {
+            if *told == cursor {
+                return None;
+            }
+            let playing = Cursor { playhead: cursor.playhead, ..*told } == cursor && cursor.playing;
+            let every = if playing { PLAY_EVERY } else { POINT_EVERY };
+            if let Some(wait) = every.checked_sub(at.elapsed()).filter(|w| !w.is_zero()) {
+                return Some(wait);
+            }
+        }
+        self.pointed = Some((cursor, Instant::now()));
+        self.line.say(Said::Cursor(cursor));
+        None
     }
 
     /// Sends what was done here and takes in what others did, unless it is to `wait`. Says whether
@@ -300,12 +348,13 @@ impl Multiplayer {
         Ok(changed)
     }
 
-    fn now(&self) -> Now {
+    fn now(&self, project: &Project) -> Now {
         Now {
             phase: self.line.phase(),
             code: self.hosting.as_ref().map(|h| h.code.to_string()),
             seat: self.seat,
             people: self.people.clone(),
+            places: self.cursors.iter().map(|(seat, cursor)| (*seat, people::describe(cursor, project))).collect(),
             transfers: self.line.transfers(),
             reports: self.reports,
         }
@@ -391,11 +440,12 @@ impl App {
                 None => self.session.multiplayer.error.as_ref().map_or("not shared".into(), |e| format!("not shared: {e}")),
             };
         };
-        let now = m.now();
+        let now = m.now(&self.project);
         let mut out = format!("{}{}", phase(now.phase), now.code.map_or(String::new(), |c| format!(" code={c}")));
         for p in &now.people {
             let who = if p.seat == now.seat { " (you)" } else { "" };
-            out += &format!("\nperson {} {}{who} · {}{}", p.seat, p.name, p.system, p.way.map_or(String::new(), |w| format!(" · {w}")));
+            let at = now.places.get(&p.seat).filter(|at| !at.is_empty()).map_or(String::new(), |at| format!(" · at {at}"));
+            out += &format!("\nperson {} {}{who} · {}{}{at}", p.seat, p.name, p.system, p.way.map_or(String::new(), |w| format!(" · {w}")));
         }
         for t in &now.transfers {
             out += &format!("\nfile {} {} {}/{}", if t.up { "to others" } else { "to here" }, t.name, t.done, t.size);
@@ -413,6 +463,39 @@ impl App {
             Some(_) => Err("Only the host can do that".into()),
             None => Err("This project isn't shared".into()),
         }
+    }
+
+    /// Goes to where in the project someone else is: what their mouse points at, else their
+    /// playhead.
+    pub(super) fn find_person(&mut self, seat: u8) -> Result<(), String> {
+        let m = self.multiplayer.as_ref().ok_or("This project isn't shared")?;
+        let name = m.people.iter().find(|p| p.seat == seat && seat != m.seat).map(|p| p.name.clone()).ok_or("There is no one else with that number")?;
+        let cursor = m.cursors.get(&seat).copied().ok_or_else(|| format!("Where {name} is isn't known yet"))?;
+        let (view, spot) = match (cursor.view, cursor.spot) {
+            (Some(view), Some(spot)) => (view, spot),
+            _ => (View::Arranger, Spot { on: On::Ruler, x: cursor.playhead, y: 0.5 }),
+        };
+        let session = &mut self.session;
+        // These show what is selected.
+        if matches!(view, View::Editor | View::Devices | View::Automation | View::Paint)
+            && let Some(track) = people::track_of(spot.on, &self.project)
+        {
+            session.selection.track = Some(track);
+            session.selection.tracks.clear();
+        }
+        match spot.on {
+            On::Lane(track, lane) if view == View::Automation => session.selection.lane = Some((track, lane)),
+            On::Frame(clip) => session.selection.editor_clip = Some(clip),
+            _ if view == View::Editor => session.clip_view = ClipView::Timeline,
+            _ => {}
+        }
+        // As when one scrolls away from the playhead oneself.
+        if session.transport.playing && spot.beat().is_some() {
+            session.transport.follow = false;
+        }
+        session.go_to_view(view);
+        session.people.look_for(view, spot);
+        Ok(())
     }
 
     /// Opens the project of the session being joined once it is there.
@@ -465,9 +548,25 @@ impl App {
     pub(super) fn sync_multiplayer(&mut self, ctx: &egui::Context) {
         self.multiplayer_requests(ctx);
         self.arrive();
-        let mut news: Vec<String> = self.parked.iter_mut().flatten().filter_map(|p| p.multiplayer.as_mut()?.listen()).collect();
+        let mut news: Vec<String> = Vec::new();
+        for m in self.parked.iter_mut().flatten().filter_map(|p| p.multiplayer.as_mut()) {
+            news.extend(m.listen());
+            // One isn't in it while another project is in front.
+            let playhead = m.pointed.map_or(0.0, |(told, _)| told.playhead);
+            if let Some(wait) = m.point(Cursor { playhead, ..Default::default() }) {
+                ctx.request_repaint_after(wait);
+            }
+        }
         if let Some(mut m) = self.multiplayer.take() {
             news.extend(m.listen());
+            let (view, spot) = self.session.people.mine();
+            let transport = &self.session.transport;
+            if let Some(wait) = m.point(Cursor { view, spot, playhead: transport.playhead, playing: transport.playing }) {
+                ctx.request_repaint_after(wait);
+            }
+            if std::mem::take(&mut m.moved) {
+                ctx.request_repaint();
+            }
             // Not under the mouse, and not into what is being recorded to.
             let wait = ctx.input(|i| i.pointer.any_down()) || self.recorder.is_some();
             let mut bench = Bench { history: &mut self.history, project: &mut self.project, selection: &mut self.session.selection };
@@ -510,8 +609,10 @@ impl App {
             self.audio.resync();
         }
         self.find_missing();
+        let others = self.multiplayer.iter().flat_map(|m| m.people.iter().filter(|p| p.seat != m.seat).map(|p| (p.seat, p.name.clone(), m.cursors.get(&p.seat).copied().unwrap_or_default())));
+        self.session.people.set(others, &self.project);
         let panel = &mut self.session.multiplayer;
-        panel.now = self.multiplayer.as_ref().map(|m| m.now());
+        panel.now = self.multiplayer.as_ref().map(|m| m.now(&self.project));
         panel.joining = self.joining.as_ref().map(|line| line.phase());
         if panel.open && panel.now.as_ref().is_some_and(|n| !n.transfers.is_empty()) {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -673,6 +774,12 @@ impl App {
             Request::Join { code, password } => self.join_session(&code, &password),
             Request::Leave => self.leave_session().map(|said| self.session.status = Some((said.into(), Instant::now()))),
             Request::Remove(seat) => self.remove_person(seat),
+            Request::Find(seat) => {
+                if let Err(why) = self.find_person(seat) {
+                    self.session.status = Some((why, Instant::now()));
+                }
+                Ok(())
+            }
             Request::Report => {
                 self.open_report(ctx);
                 Ok(())

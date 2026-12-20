@@ -8,6 +8,7 @@ use crate::compositor::{self, look};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::{Flow, MediaCache, Peaks};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, PictureMode, Project, Track, Uid};
+use crate::multiplayer::On;
 use crate::session::{PreviewCommand, Session};
 
 fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4], color: Color32) {
@@ -818,6 +819,7 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     let (rect, response) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::click());
     // Black to the panel's edges, the picture letterboxed in it.
     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+    session.people.place_whole(ui, On::Picture, canvas(rect), rect);
     media.set_live(session.transport.playing);
     let shown = composite(ui, rect, project, playhead, None, media);
     widgets::outline(ui.painter(), rect);

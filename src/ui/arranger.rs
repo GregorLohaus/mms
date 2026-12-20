@@ -10,6 +10,7 @@ use super::axis::{self, TimeAxis};
 use super::cursor::Grip;
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
+use crate::multiplayer::{On, Spot};
 use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
 
 struct TrackDrop {
@@ -585,8 +586,12 @@ impl Arranger {
         if session.transport.playing && sideways && self.axis.px_per_beat == before.px_per_beat && self.axis.scroll != before.scroll {
             session.transport.follow = false;
         }
+        if let Some(spot) = session.people.sought() {
+            self.reveal(project, content, spot);
+        }
         let rows = self.rows(project, content);
         let bypass = keymap::active(ui, Action::SnapBypass);
+        self.show_people(ui, ruler.union(strip), headers, content, &rows, project, session);
 
         self.ruler(ui, ruler, project, session, bypass);
         self.sections.show(ui, strip, &self.axis, project, session, bypass);
@@ -620,11 +625,17 @@ impl Arranger {
         });
 
         let painter = ui.painter_at(content.union(ruler));
+        for (color, beat, playing) in session.people.playheads() {
+            if playing {
+                axis::draw_playhead_in(&painter, content, &self.axis, beat, color.gamma_multiply(0.6));
+            }
+            axis::draw_playhead_marker(&painter, ruler, &self.axis, beat, color);
+        }
         axis::draw_playhead(&painter, content, &self.axis, session.transport.playhead);
         if let Some(cue) = session.transport.cue {
             axis::draw_cue_marker(&painter, ruler, &self.axis, cue);
         }
-        axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead);
+        axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead, theme::playhead());
         painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0_f32, theme::separator()));
 
         self.dropped_files(ui, content, &rows, project, session, video);
@@ -634,6 +645,49 @@ impl Arranger {
         }
         if self.panning {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+    }
+
+    /// Where what the others' cursors may be on shows.
+    #[allow(clippy::too_many_arguments)]
+    fn show_people(&self, ui: &Ui, ruler: Rect, headers: Rect, content: Rect, rows: &[Row], project: &Project, session: &mut Session) {
+        let people = &mut session.people;
+        people.place_in_time(ui, On::Ruler, ruler, ruler, &self.axis);
+        for row in rows {
+            let track = project.tracks[row.track()].id;
+            match *row {
+                Row::Track { rect, .. } => {
+                    people.place_in_time(ui, On::Track(track), rect, content, &self.axis);
+                    let head = Rect::from_x_y_ranges(headers.x_range(), rect.y_range());
+                    people.place_whole(ui, On::Head(track), head, headers);
+                }
+                Row::Lane { lane, rect, .. } => people.place_in_time(ui, On::Lane(track, lane), rect, content, &self.axis),
+            }
+        }
+        let end = rows.last().map_or(content.top(), |r| r.rect().bottom());
+        let below = Rect::from_x_y_ranges(content.x_range(), end..=content.bottom().max(end));
+        people.place(ui, On::Below, below, content, |p| (self.axis.beat(p.x), p.y - end), |x, y| pos2(self.axis.x(x), end + y));
+    }
+
+    /// Scrolls to a place in the song where it isn't in sight.
+    fn reveal(&mut self, project: &Project, content: Rect, spot: Spot) {
+        if let Some(beat) = spot.beat() {
+            self.axis.reveal(content, beat);
+        }
+        // Inside a folded group, the group's row.
+        let mut track = super::people::track_of(spot.on, project).and_then(|id| project.track_index(id));
+        while let Some(index) = track.filter(|i| project.hidden(*i)) {
+            track = project.tracks[index].parent.and_then(|id| project.track_index(id));
+        }
+        // Its lane where that shows, else the track itself, which comes first.
+        let shows = |r: &&Row| match r {
+            Row::Track { index, .. } => Some(*index) == track,
+            Row::Lane { track: index, lane, .. } => Some(*index) == track && matches!(spot.on, On::Lane(_, l) if l == *lane),
+        };
+        if let Some(rect) = self.rows(project, content).iter().rfind(shows).map(|r| r.rect())
+            && (rect.top() < content.top() || rect.bottom() > content.bottom())
+        {
+            self.scroll_y = (self.scroll_y + rect.center().y - content.center().y).max(0.0);
         }
     }
 
@@ -1778,7 +1832,11 @@ impl Arranger {
         let content_h = self.total_height(project).max(content.height()).max(1.0);
         let sy = inner.height() / content_h;
         let mut y = inner.top();
+        // Where the others are in the song: a mark on the track, at the beat they point at.
+        let people: Vec<(Color32, Uid, f64)> = session.people.in_the_song(project).collect();
+        let mut marks = Vec::new();
         for (index, track) in project.tracks.iter().enumerate() {
+            marks.extend(people.iter().filter(|p| p.1 == track.id).map(|p| (p.0, bx(p.2), y)));
             if project.hidden(index) {
                 continue;
             }
@@ -1789,6 +1847,10 @@ impl Arranger {
                 painter.rect_filled(r, 0.0, if clip.muted { color.gamma_multiply(0.35) } else { color.gamma_multiply(0.85) });
             }
             y += (self.track_height(track) + self.shown_lanes(track) as f32 * LANE_H) * sy;
+        }
+        for (color, x, y) in marks {
+            painter.vline(x.round() + 0.5, inner.y_range(), Stroke::new(1.0_f32, color.gamma_multiply(0.5)));
+            painter.circle_filled(pos2(x, (y + 2.0).clamp(inner.top() + 3.0, inner.bottom() - 3.0)), 3.0, color);
         }
         if session.transport.looping {
             let (a, b) = project.loop_range;

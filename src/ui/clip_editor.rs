@@ -13,6 +13,7 @@ use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
 use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid};
+use crate::multiplayer::{On, Spot};
 use crate::session::{Focus, Session, TimeSelection};
 
 const GUTTER: f32 = 56.0;
@@ -596,6 +597,9 @@ impl ClipEditor {
             }
             None => {}
         }
+        if let Some(beat) = session.people.sought().and_then(|s| s.beat()) {
+            self.roll.axis.reveal(ruler, beat);
+        }
         let midi_rect = lanes.iter().zip(&rects).zip(&folded).find(|((l, _), f)| l.0 == LaneKey::Midi && !**f).map(|((_, r), _)| *r);
         let in_midi = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| midi_rect.is_some_and(|r| r.contains(p)));
         let mut dummy = 0.0;
@@ -612,6 +616,7 @@ impl ClipEditor {
             arranger.scroll = self.roll.axis.beat(arranger.left);
         }
         let view = self.roll.axis.clone();
+        session.people.place_in_time(ui, On::Ruler, ruler, ruler, &view);
 
         let mut toggle = None;
         for (((key, ids), rect), folded) in lanes.iter().zip(&rects).zip(&folded) {
@@ -629,6 +634,7 @@ impl ClipEditor {
                 }
                 LaneKey::Midi => self.midi_lane(ui, rect, project, session, ids, &tracks_in, single),
                 LaneKey::Track(track) => {
+                    session.people.place_in_time(ui, On::Clips(*track), canvas, canvas, &view);
                     self.audio.lane(ui, canvas, project, session, media, *track, ids, &view, single, folded, analysis.as_ref(), &mut self.time_anchor, &tracks_in, &lane_at);
                     let painter = ui.painter_at(gutter);
                     painter.rect_filled(gutter, 0.0, theme::panel());
@@ -663,6 +669,7 @@ impl ClipEditor {
                 let Some(param) = track.param(target).cloned() else { continue };
                 let label = track.param_label(target);
                 let id = ui.id().with(("timeline_automation", track.id, l));
+                session.people.place_in_time(ui, On::Lane(track.id, l), canvas, canvas, &view);
                 let response = super::automation::lane_editor(ui, canvas, id, &mut track.automation[l].points, &param, &view, session.grid.snap(view.px_per_beat), color, &time.bars, session.tool != crate::session::Tool::Time, true);
                 if response.is_pointer_button_down_on() {
                     session.focus = Focus::Editor;
@@ -952,8 +959,17 @@ impl ClipEditor {
                 self.roll.scroll_y = (top - 1.0) * self.roll.note_h - ((grid.height() - (bottom - top + 3.0) * self.roll.note_h) / 2.0).max(0.0);
             }
         }
+        if let Some(Spot { on: On::Notes(track), y: pitch, .. }) = session.people.sought()
+            && track == target
+        {
+            self.roll.reveal(grid, pitch);
+        }
         self.roll.scroll_y = self.roll.scroll_y.clamp(0.0, (self.roll.row_count() as f32 * self.roll.note_h - grid.height()).max(0.0));
         self.roll.selected = combined.iter().enumerate().filter(|(_, n)| session.selection.notes.contains(&n.id)).map(|(i, _)| i).collect();
+
+        let roll = &self.roll;
+        session.people.place(ui, On::Notes(target), grid, grid, |p| (roll.axis.beat(p.x), roll.pitch_at(grid, p.y)), |x, y| pos2(roll.axis.x(x), roll.y_at(grid, y)));
+        session.people.place_in_time(ui, On::Velocity(target), velocity, velocity, &roll.axis);
 
         let response = ui.interact(grid, ui.id().with("timeline_grid"), Sense::click_and_drag());
         if response.is_pointer_button_down_on() || response.clicked() {

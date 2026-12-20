@@ -11,6 +11,7 @@ use super::axis::{self, TimeAxis};
 use super::{theme, widgets};
 use crate::model::{AutomationPoint, AutomationShape, DEFAULT_HANDLES, Param, ParamTarget, Project, insert_point, sort_points};
 use crate::model::automation_segment as segment;
+use crate::multiplayer::On;
 use crate::session::{Focus, Session, Snap};
 use crate::keymap::{self, Action};
 
@@ -500,6 +501,9 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
 
     let mut view = arranger.axis.clone();
     view.left = editor.left();
+    if let Some(beat) = session.people.sought().and_then(|s| s.beat()) {
+        view.reveal(ruler, beat);
+    }
     let mut dummy = 0.0;
     axis::wheel(ui, Rect::from_min_max(ruler.min, editor.max), &mut view, &mut dummy);
     arranger.axis.scroll = view.scroll;
@@ -507,9 +511,11 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
 
     let painter = ui.painter_at(ruler);
     axis::draw_ruler(&painter, ruler, &view, &time.bars, None, false);
+    session.people.place_in_time(ui, On::Ruler, ruler, ruler, &view);
 
     match selected_lane {
         Some(index) => {
+            session.people.place_in_time(ui, On::Lane(track_id, index), editor, editor, &view);
             let target = track.automation[index].target;
             let Some(param) = track.param(target).cloned() else { return };
             let color = track.color;

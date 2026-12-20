@@ -1,6 +1,6 @@
 use super::Uid;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ParamTarget {
     Volume,
     Pan,

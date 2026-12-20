@@ -4,12 +4,14 @@
 //! change goes through, so all are made in one order. Each person's mms, the host's own too, has a
 //! `Copy` of it: what is done here shows at once and goes to the room; what others do comes from
 //! there and goes under what the room hasn't got yet. Changes are those of the undo history
-//! (`crate::changes`), which name what they are about by its id.
+//! (`crate::changes`), which name what they are about by its id. Where each one's mouse and playhead
+//! are goes to the others too (`Cursor`), without being kept anywhere.
 //!
 //! The others reach the host by a code and a password, from any network and with nothing to set up
 //! on a router (`net`). Media files and the states of plugins go along.
 
 mod copy;
+mod cursor;
 mod net;
 mod room;
 #[cfg(test)]
@@ -25,6 +27,7 @@ use crate::changes::Op;
 use crate::file::xml::Element;
 
 pub use copy::Copy;
+pub use cursor::{Cursor, On, Spot};
 pub use net::{Event, Hosting, Line, Phase, Transfer, Who, finish, host, join};
 pub use room::states_of;
 pub use wire::{Report, Said, State, Told, Welcome};

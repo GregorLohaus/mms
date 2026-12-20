@@ -1359,6 +1359,7 @@ impl eframe::App for App {
         self.video.collect();
         self.sync_audio(ctx);
         self.report(ctx);
+        self.session.people.paint(ctx);
         cursor::paint(ctx);
     }
 
@@ -1455,6 +1456,7 @@ impl Panels<'_> {
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(margin.left as f32, margin.top as f32), area.max - egui::vec2(margin.right as f32, margin.bottom as f32));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(view));
         let ui = &mut ui;
+        self.session.people.enter(ui, view, rect);
         // Clicking the views that edit the selection takes the keyboard from the arranger.
         if view.edits_selection() && ui.rect_contains_pointer(inner) && ui.input(|i| i.pointer.any_pressed()) {
             self.session.focus = Focus::Editor;

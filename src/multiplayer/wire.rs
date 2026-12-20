@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::Person;
+use super::{Cursor, Person};
 use crate::changes::Op;
 use crate::file::xml::Element;
 
@@ -52,6 +52,8 @@ pub enum Said {
     State(State),
     /// It lacks the files of these media.
     Want(Vec<String>),
+    /// Where they are now.
+    Cursor(Cursor),
     Report(Box<Report>),
     /// The host alone: someone is to leave.
     Remove(u8),
@@ -87,6 +89,8 @@ pub enum Told {
     Refused(String),
     State(State),
     People(Vec<Person>),
+    /// Where someone else is now.
+    Cursor { seat: u8, cursor: Cursor },
     /// The room wants the files of these media, if it has them.
     Want(Vec<String>),
     Reported(Result<(), String>),

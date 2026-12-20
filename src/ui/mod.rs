@@ -26,6 +26,7 @@ pub mod mixer;
 pub mod modulators;
 pub mod multiplayer;
 pub mod paint;
+pub mod people;
 pub mod note_layers;
 pub mod piano_roll;
 pub mod presets;

@@ -171,21 +171,24 @@ File → Multiplayer… shares the project in front, or joins someone else's. Th
 
 The host's mms keeps the project; a guest gets it in a tab of its own, and keeps it as an unsaved copy once the session is over. Each edit goes to the others as it is made, and everyone's undo takes back only their own. Samples, videos and other media are sent along, as are the states of plugins. What each person sees and hears for themselves stays theirs: the selection, playback, the loop, solo, record arming, track heights, folded devices, zoom and layout. What others do waits while you drag something or record. A guest whose connection is lost comes back by itself for five minutes.
 
+The top bar names the others, each in a colour of their own, and their cursors move in the views with their names on them. A cursor is on what it points at (a beat on a track, a note, a knob, a point of the picture), so it is at the same place in the song for everyone, however each has scrolled, zoomed and laid out theirs. Where that isn't on one's screen, it stands, paler, on the track's row in the arranger, its group's or its name. The arranger's ruler shows everyone's playhead, with a line down the tracks while they play, and the overview where each one points. Clicking a name, or Go To in the window, goes to where they are.
+
 A plugin that isn't on one's computer isn't loaded there; it stays in the project with its settings. A window lists such plugins when a project is joined or opened, each with a menu of what to put in its place, which is also on the plugin's card in the device panel. That plays only where the plugin is missing, so it changes nothing for those who have it, until it is told to be used for everyone.
 
 | Command | Behavior / payload |
 | --- | --- |
-| `session` | How the session of the project in front goes: `open`, what is wrong, or `not shared`, with the code for its host; then a line for each person (seat, name, system and how they are connected) and for each file on its way. |
+| `session` | How the session of the project in front goes: `open`, what is wrong, or `not shared`, with the code for its host; then a line for each person (seat, name, system, how they are connected and where they are in the project) and for each file on its way. |
 | `session host <password>` | Shares the project in front and returns the code at once. Others can join when `session` says `open`. |
 | `session join <code> <password>` | Starts joining; `session` tells how far it is, and why it failed. The project opens in a tab when it is there. |
 | `session leave` | Leaves the session, or ends it for everyone as its host, or stops joining. |
+| `session find <person>` | Goes to where someone is, by name or seat: what their mouse points at, else their playhead. |
 | `session kick <person>` | Removes someone, by name or seat. For the host. |
 | `missing-plugins` | The plugins of the project in front that aren't installed: format and id, name, devices, tracks and what plays in their place. |
 | `replace-plugin <device> <name>\|none` | Has a built-in device or an installed plugin of the same kind play in place of the plugin `device` where that isn't installed. |
 | `keep-replacement <device>` | What plays in place of the plugin `device` takes its place for everyone. |
 | `show-multiplayer [off]` | Opens or closes the window. |
 
-Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side](src/app/multiplayer.rs), [the windows](src/ui/multiplayer.rs).
+Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side](src/app/multiplayer.rs), [the windows](src/ui/multiplayer.rs), [the others' cursors](src/ui/people.rs).
 
 ## Tracks, selection, and arrangement editing
 

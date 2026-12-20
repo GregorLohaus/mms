@@ -3,6 +3,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, ScrollArea, Sense, Shape
 use super::devices::param_knob;
 use super::{theme, widgets};
 use crate::model::{ParamTarget, Project, Uid};
+use crate::multiplayer::On;
 use crate::session::Session;
 
 const STRIP_W: f32 = 100.0;
@@ -81,7 +82,8 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
         ui.spacing_mut().item_spacing.x = 4.0;
         let row = ui.available_width();
         ui.add_space(((row - 26.0 - 14.0 - 22.0 - 8.0) * 0.5).max(0.0));
-        widgets::fader(ui, &mut track.volume, automated, height);
+        let fader = widgets::fader(ui, &mut track.volume, automated, height);
+        session.people.place_whole(ui, On::Param(id, ParamTarget::Volume), fader.rect, ui.clip_rect());
         let (meter, _) = ui.allocate_exact_size(vec2(14.0, height), Sense::hover());
         peak_db = widgets::stereo_meter(ui, meter.shrink2(vec2(0.0, 6.0)), egui::Id::new(("meter_hold", id)), peak);
         let (scale, _) = ui.allocate_exact_size(vec2(22.0, height), Sense::hover());
@@ -118,6 +120,7 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
 fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: &mut Session, reserve: f32) {
     let (id, group) = (project.tracks[index].id, project.tracks[index].group);
     let selected = session.selection.track == Some(id);
+    session.people.place_whole(ui, On::Strip(id), rect, ui.clip_rect());
     let response = ui.interact(rect, ui.id().with(("strip", id)), Sense::click());
     if response.clicked() {
         session.selection.track = Some(id);
@@ -156,6 +159,7 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
 fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, reserve: f32) {
     let master: Uid = project.master.id;
     let selected = session.selection.track == Some(master);
+    session.people.place_whole(ui, On::Strip(master), rect, ui.clip_rect());
     let response = ui.interact(rect, ui.id().with("master_strip"), Sense::click());
     if response.clicked() {
         session.selection.track = Some(master);

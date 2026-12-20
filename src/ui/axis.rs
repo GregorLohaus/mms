@@ -1,4 +1,4 @@
-use eframe::egui::{Align2, FontId, Painter, Pos2, Rect, Stroke, pos2};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, pos2};
 
 use super::theme;
 use crate::model::Bars;
@@ -108,6 +108,15 @@ impl TimeAxis {
     pub fn follow(&mut self, rect: Rect, beat: f64) {
         let (start, end) = self.visible(rect);
         self.scroll = (beat - (end - start) * 0.5).max(0.0);
+    }
+
+    /// Scrolls to `beat` unless it is well in sight in `rect` already.
+    pub fn reveal(&mut self, rect: Rect, beat: f64) {
+        let (start, end) = self.visible(rect);
+        let edge = (end - start) * 0.05;
+        if beat < start + edge || beat > end - edge {
+            self.follow(rect, beat);
+        }
     }
 
     fn grid_step(&self, beats_per_bar: f64, min_px: f32) -> f64 {
@@ -307,22 +316,24 @@ pub fn draw_ruler(
 /// The playhead's line down `rect`, on a pixel's middle as the grid's lines are, so that moving it
 /// stays one sharp line rather than smearing across two.
 pub fn draw_playhead(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) {
+    draw_playhead_in(painter, rect, axis, beat, theme::playhead());
+}
+
+/// A playhead's line in `color`, as someone else's has theirs.
+pub fn draw_playhead_in(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64, color: Color32) {
     let x = axis.x(beat).round() + 0.5;
     if x >= rect.left() && x <= rect.right() {
-        painter.line_segment(
-            [pos2(x, rect.top()), pos2(x, rect.bottom())],
-            Stroke::new(1.0_f32, theme::playhead()),
-        );
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
     }
 }
 
-pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) {
+pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64, color: Color32) {
     let x = axis.x(beat).round() + 0.5;
     if x >= rect.left() && x <= rect.right() {
         let b = rect.bottom();
         painter.add(eframe::egui::Shape::convex_polygon(
             vec![Pos2::new(x - 5.0, b - 8.0), Pos2::new(x + 5.0, b - 8.0), Pos2::new(x, b)],
-            theme::playhead(),
+            color,
             Stroke::NONE,
         ));
     }

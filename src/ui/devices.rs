@@ -5,6 +5,7 @@ use eframe::egui::{
 
 use super::{theme, widgets};
 use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
+use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::Session;
 
@@ -39,8 +40,10 @@ pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, c
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
     let modulating = super::modulators::takes_over(ui, track, session);
+    let on = On::Param(track.id, target);
     let Some(param) = track.param_mut(target) else { return };
     let mut response = widgets::knob_labeled(ui, param, automated, color, label, &mods, !modulating);
+    session.people.place_whole(ui, on, response.rect, ui.clip_rect());
     if !modulating {
         response = response.on_hover_text(param.name.clone());
     }
@@ -252,10 +255,12 @@ fn param_row(ui: &mut Ui, track: &mut Track, target: ParamTarget, accent: Color3
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
     let modulating = super::modulators::takes_over(ui, track, session);
+    let on = On::Param(track.id, target);
     let Some(param) = track.param_mut(target) else { return };
     let options = param.labels.len();
     let sense = if options >= 2 && !modulating { Sense::click() } else { Sense::click_and_drag() };
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, theme::ROW_H), sense);
+    session.people.place_whole(ui, on, rect, ui.clip_rect());
     let shown = automated.unwrap_or(param.value);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::panel());
@@ -878,6 +883,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 (d.id, d.kind, d.name.clone(), card_params(d), d.plugin.as_ref().map(|p| p.format))
                             };
                             let accent = kind_color(kind);
+                            session.people.place_whole(ui, On::Device(id), rect, ui.clip_rect());
                             card_frame(ui, rect, if dragging == Some(index) { theme::select() } else { accent });
                             let folded = track.devices[index].folded;
                             if folded && flow == Flow::Across {

@@ -48,7 +48,7 @@ impl Someone {
             true
         };
         let (tx, mut seat) = tokio::sync::oneshot::channel();
-        room.take(Input::Join { name: name.into(), system: "a test".into(), out: Box::new(out), seat: tx });
+        room.take(Input::Join { key: None, name: name.into(), system: "a test".into(), out: Box::new(out), seat: tx });
         let seat = seat.try_recv().unwrap().expect("there is a seat");
         let Told::Welcome(welcome) = &*coming.lock().unwrap().pop_front().unwrap() else { panic!("the project comes first") };
         assert_eq!(welcome.seat, seat);
@@ -222,6 +222,27 @@ fn what_was_on_its_way_when_the_connection_was_lost_arrives_once() {
 }
 
 #[test]
+fn everyone_knows_where_the_others_are() {
+    let mut room = Room::new(&Project::demo(), "Demo".into(), false);
+    let [anna, ben] = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name));
+    let at = |beat: f64| Cursor { spot: Some(Spot { on: On::Ruler, x: beat, y: 0.5 }), ..Default::default() };
+    let told = |p: &Someone| p.coming.lock().unwrap().iter().filter_map(|t| if let Told::Cursor { seat, cursor } = &**t { Some((*seat, *cursor)) } else { None }).collect::<Vec<_>>();
+    for beat in [4.0, 5.0] {
+        room.take(Input::Said { seat: anna.seat, said: Said::Cursor(at(beat)) });
+    }
+    assert_eq!(told(&ben), [(anna.seat, at(4.0)), (anna.seat, at(5.0))]);
+    assert!(told(&anna).is_empty(), "where one is oneself is no news");
+    // Numbers that aren't a place are seen as none by whoever gets them.
+    let nowhere = [f64::NAN, f64::INFINITY, -1e300].map(|x| Cursor { spot: Some(Spot { on: On::Ruler, x, y: 0.5 }), ..Default::default() });
+    assert!(at(1e6).is_somewhere() && nowhere.iter().all(|c| !c.is_somewhere()) && !Cursor { playhead: f64::NAN, ..Default::default() }.is_somewhere());
+    // Who comes later hears where the others are now, after who they are.
+    let cleo = Someone::join(&mut room, "Cleo");
+    assert_eq!(told(&cleo), [(anna.seat, at(5.0))]);
+    assert!(matches!(&**cleo.coming.lock().unwrap().front().unwrap(), Told::People(people) if people.len() == 3));
+    ids::take_seat(None);
+}
+
+#[test]
 fn what_is_each_persons_own_stays_theirs() {
     let mut room = Room::new(&Project::demo(), "Demo".into(), false);
     let mut people: Vec<Someone> = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name)).into();
@@ -281,7 +302,7 @@ fn a_room_takes_nothing_that_breaks_the_project() {
     let device = anna.tracks[0].devices.iter().find(|d| d.id == Uid(5001)).expect("a device");
     assert!(!String::from_utf8(room.doc().to_xml()).unwrap().contains("theirs.vst3") && device.plugin.as_ref().is_none_or(|p| !p.path.to_string_lossy().contains("theirs")));
     for op in diff(room.doc().clone(), &before, personal) {
-        assert!(op.path().iter().any(|k| *k == track), "nothing else changed: {op}");
+        assert!(op.path().contains(&track), "nothing else changed: {op}");
     }
     ids::take_seat(None);
 }
@@ -392,7 +413,7 @@ fn joining_takes_the_code_and_the_password() {
     assert_eq!((by, ops), (welcome.seat, vec![op]));
     ben.told("that it went in", |t| matches!(t, Told::Taken(_)).then_some(()));
     // A state too long to go with what is said comes as well, and a report with a picture.
-    let state = State { device: 77, number: 0, state: (0..400_000u32).map(|i| (i * 31 >> 7) as u8).collect::<Vec<_>>().into() };
+    let state = State { device: 77, number: 0, state: (0..400_000u32).map(|i| ((i * 31) >> 7) as u8).collect::<Vec<_>>().into() };
     ben.line.say(Said::State(state.clone()));
     let got = anna.told("the state", |t| if let Told::State(s) = t { Some(s.clone()) } else { None });
     assert_eq!((got.device, got.number, got.state), (77, 1, state.state));
@@ -432,7 +453,7 @@ fn a_lost_connection_is_made_again() {
     let tempo = |to: &str| Said::Change(vec![Op::Set { path: vec!["project".into()], key: "tempo".into(), old: None, new: Some(to.into()) }]);
     ben.line.say(tempo("50"));
     let second = ben.welcome();
-    assert_ne!(first.seat, second.seat);
+    assert_eq!(first.seat, second.seat, "he is who he was");
     assert_eq!(ben.line.phase(), Phase::Open);
     assert_eq!(anna.people(2)[1].name, "Ben", "he is there once");
     ben.line.say(tempo("60"));

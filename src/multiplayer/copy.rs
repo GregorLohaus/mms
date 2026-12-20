@@ -61,7 +61,7 @@ impl Copy {
                     return Some(Said::Change(unsure));
                 }
             }
-            Told::State(_) | Told::People(_) | Told::Want(_) | Told::Reported(_) | Told::Notice { .. } => {}
+            Told::State(_) | Told::People(_) | Told::Cursor { .. } | Told::Want(_) | Told::Reported(_) | Told::Notice { .. } => {}
         }
         None
     }

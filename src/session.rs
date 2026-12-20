@@ -713,6 +713,8 @@ pub struct Session {
     pub project_request: Option<ProjectRequest>,
     /// The windows for editing together, and what they asked for.
     pub multiplayer: crate::ui::multiplayer::Windows,
+    /// The others in the session of the project in front, and their cursors.
+    pub people: crate::ui::people::People,
 }
 
 impl Session {
@@ -876,6 +878,7 @@ impl Default for Session {
             front_project: 0,
             project_request: None,
             multiplayer: Default::default(),
+            people: Default::default(),
         }
     }
 }
@@ -926,6 +929,13 @@ impl Session {
             self.tabs.insert(panel.name.clone(), view);
         }
         self.layouts.reveal(view, &self.tabbed_panels);
+    }
+
+    /// Brings a view up as `show_view` does, but from another layout that has it rather than adding
+    /// it to this one.
+    pub fn go_to_view(&mut self, view: crate::ui::layout::View) {
+        self.layouts.go_to(view, &self.tabbed_panels);
+        self.show_view(view);
     }
 
     /// Which panel (by key) shows each view in the current layout: of the panels that have it open,

@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use iroh::EndpointId;
+
 use super::wire::{Report, Said, State, Told, Welcome};
-use super::{HOST, PLACES, Person, Way, personal, shareable, shared};
+use super::{Cursor, HOST, PLACES, Person, Way, personal, shareable, shared};
 use crate::changes::{Op, apply, diff};
 use crate::file::xml::Element;
 use crate::file::{document, media_in, read_document};
@@ -30,7 +32,8 @@ pub type Outbox = Box<dyn Fn(Out) -> bool + Send>;
 
 /// What happens to a room.
 pub enum Input {
-    Join { name: String, system: String, out: Outbox, seat: tokio::sync::oneshot::Sender<Result<u8, String>> },
+    /// Someone comes in: a guest with the `key` of their end of the connection.
+    Join { key: Option<EndpointId>, name: String, system: String, out: Outbox, seat: tokio::sync::oneshot::Sender<Result<u8, String>> },
     Said { seat: u8, said: Said },
     /// A file has come into the media store.
     File(String),
@@ -42,6 +45,8 @@ pub enum Input {
 struct Member {
     person: Person,
     out: Outbox,
+    /// Where they were last, for those who come in later.
+    cursor: Option<Cursor>,
 }
 
 pub struct Room {
@@ -62,6 +67,8 @@ pub struct Room {
     /// The seat given last: one is given again only once the others have been, as whoever had it may
     /// come back.
     last: u8,
+    /// Who had each seat last.
+    seats: HashMap<u8, EndpointId>,
 }
 
 impl Room {
@@ -69,7 +76,7 @@ impl Room {
     pub fn new(project: &Project, name: String, reports: bool) -> Self {
         let states = states_of(project).into_iter().map(|s| (s.device, s)).collect();
         let doc = shared(document(project, &Selection::default(), false));
-        Self { doc, project: project.clone(), states, members: Vec::new(), brought: HashMap::new(), waiting: HashMap::new(), name, reports, last: 0 }
+        Self { doc, project: project.clone(), states, members: Vec::new(), brought: HashMap::new(), waiting: HashMap::new(), name, reports, last: 0, seats: HashMap::new() }
     }
 
     /// Starts it on a thread of its own, which ends once it is closed.
@@ -91,8 +98,8 @@ impl Room {
     /// Deals with one thing that happened; false when that was the end of it.
     pub fn take(&mut self, input: Input) -> bool {
         match input {
-            Input::Join { name, system, out, seat } => {
-                let joined = self.join(name, system, out);
+            Input::Join { key, name, system, out, seat } => {
+                let joined = self.join(key, name, system, out);
                 let _ = seat.send(joined);
             }
             Input::Said { seat, said } => self.hear(seat, said),
@@ -123,11 +130,21 @@ impl Room {
         self.members.iter().find(|m| m.person.seat == HOST).map_or("The host", |m| &m.person.name)
     }
 
-    fn join(&mut self, name: String, system: String, out: Outbox) -> Result<u8, String> {
+    fn join(&mut self, key: Option<EndpointId>, name: String, system: String, out: Outbox) -> Result<u8, String> {
         let taken = |seat: u8| self.members.iter().any(|m| m.person.seat == seat);
         let places = PLACES as u8;
-        let seat = (0..places).map(|k| (self.last + k) % places + 1).find(|s| !taken(*s)).ok_or_else(|| format!("{places} people are in this session already, as many as fit"))?;
-        self.last = seat;
+        // Whoever is back after their connection was lost has the seat they had, so their colour too.
+        let had = self.seats.iter().find(|(seat, k)| Some(**k) == key && !taken(**seat)).map(|(seat, _)| *seat);
+        let seat = match had {
+            Some(seat) => seat,
+            None => {
+                let next = (0..places).map(|k| (self.last + k) % places + 1).find(|s| !taken(*s)).ok_or_else(|| format!("{places} people are in this session already, as many as fit"))?;
+                self.last = next;
+                next
+            }
+        };
+        self.seats.remove(&seat);
+        self.seats.extend(key.map(|key| (seat, key)));
         let name = self.free_name(&name, seat);
         let welcome = Welcome {
             seat,
@@ -138,8 +155,12 @@ impl Room {
             reports: self.reports,
         };
         out(Out::Told(Told::Welcome(Box::new(welcome)).into()));
-        self.members.push(Member { person: Person { seat, name, system, way: None }, out });
+        let cursors: Vec<Told> = self.members.iter().filter_map(|m| Some(Told::Cursor { seat: m.person.seat, cursor: m.cursor? })).collect();
+        self.members.push(Member { person: Person { seat, name, system, way: None }, out, cursor: None });
         self.tell_people();
+        for cursor in cursors {
+            self.tell(cursor, |s| s == seat);
+        }
         Ok(seat)
     }
 
@@ -207,6 +228,12 @@ impl Room {
                         self.waiting.entry(id.clone()).or_default().insert(seat);
                         self.ask_for(&id, seat);
                     }
+                }
+            }
+            Said::Cursor(cursor) => {
+                if let Some(m) = self.members.iter_mut().find(|m| m.person.seat == seat) {
+                    m.cursor = Some(cursor);
+                    self.tell(Told::Cursor { seat, cursor }, |s| s != seat);
                 }
             }
             Said::Report(report) => {

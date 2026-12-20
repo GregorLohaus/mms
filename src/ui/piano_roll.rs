@@ -163,6 +163,26 @@ impl PianoRoll {
         self.pitch_of_row(self.y_row(grid, y))
     }
 
+    /// The pitch at `y`, each row reaching half a semitone either way of its own.
+    pub(super) fn pitch_at(&self, grid: Rect, y: f32) -> f32 {
+        let row = (y - grid.top() + self.scroll_y) / self.note_h;
+        self.pitch_of_row(row.floor() as i32) as f32 + 0.5 - (row - row.floor())
+    }
+
+    /// Where `pitch_at` gives `pitch`.
+    pub(super) fn y_at(&self, grid: Rect, pitch: f32) -> f32 {
+        let key = pitch.round();
+        self.row_y(grid, self.row_of(key) + 0.5 - (pitch - key))
+    }
+
+    /// Scrolls to `pitch` unless it is in sight in `grid`.
+    pub(super) fn reveal(&mut self, grid: Rect, pitch: f32) {
+        let y = self.y_at(grid, pitch);
+        if !grid.shrink2(egui::vec2(0.0, self.note_h)).y_range().contains(y) {
+            self.scroll_y += y - grid.center().y;
+        }
+    }
+
     /// The y of the middle of a (possibly fractional) pitch's row.
     fn pitch_cy(&self, grid: Rect, pitch: f32) -> f32 {
         self.row_y(grid, self.row_of(pitch)) + self.note_h / 2.0 + 0.5
@@ -1112,6 +1132,22 @@ impl PianoRoll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_on_the_notes_is_the_same_pitch_folded_or_not() {
+        let grid = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 300.0));
+        let all = PianoRoll { scroll_y: 700.0, ..Default::default() };
+        let folded = PianoRoll { rows: Some(vec![67, 64, 60, 55]), ..Default::default() };
+        for y in [0.5, 13.0, 25.0, 40.0] {
+            for roll in [&all, &folded] {
+                assert!((roll.y_at(grid, roll.pitch_at(grid, y)) - y).abs() < 1e-3, "{y}");
+            }
+        }
+        // A quarter down the row of 64, it is there in both.
+        let pitch = folded.pitch_at(grid, 15.0);
+        assert!((pitch - 64.25).abs() < 1e-4, "{pitch}");
+        assert!((all.y_at(grid, pitch) - (all.pitch_y(grid, 64) + 3.0)).abs() < 1e-3);
+    }
 
     #[test]
     fn folded_rows_map_both_ways_and_drags_move_by_rows() {

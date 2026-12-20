@@ -339,6 +339,11 @@ impl Layout {
         [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center].into_iter().find(|d| self.dock(*d).iter().any(|s| s.panel == *panel))
     }
 
+    /// Whether one of its panels has `view`.
+    fn has(&self, view: View, tabbed: &[TabbedPanel]) -> bool {
+        self.panels().any(|p| p.views(tabbed).contains(&view))
+    }
+
     /// Every placed panel, docked or in a window.
     pub fn panels(&self) -> impl Iterator<Item = &Panel> {
         [&self.left, &self.right, &self.bottom, &self.center].into_iter().flatten().map(|s| &s.panel).chain(self.windows.iter().map(|w| &w.panel))
@@ -546,11 +551,18 @@ impl Layouts {
         self.current = (self.current + 1) % self.list.len();
     }
 
+    /// Goes to the first layout that has `view`, unless the current one does or none.
+    pub fn go_to(&mut self, view: View, tabbed: &[TabbedPanel]) {
+        if !self.current().has(view, tabbed) {
+            self.current = self.list.iter().position(|l| l.has(view, tabbed)).unwrap_or(self.current);
+        }
+    }
+
     /// Makes sure the current layout shows `view`: when none of its panels has it, places the first
     /// tabbed panel that does, or else the view on its own, where it usually goes.
     pub fn reveal(&mut self, view: View, tabbed: &[TabbedPanel]) {
         let layout = self.current_mut();
-        if Panel::all(tabbed).iter().any(|p| p.views(tabbed).contains(&view) && layout.place_of(p).is_some()) {
+        if layout.has(view, tabbed) {
             return;
         }
         let panel = tabbed.iter().find(|t| t.tabs.contains(&view)).map_or(Panel::View(view), |t| Panel::Tabs(t.name.clone()));
@@ -787,6 +799,24 @@ mod tests {
         assert!(layout.left.iter().all(|s| s.panel != browser));
         layout.remove(&browser);
         assert_eq!(layout.place_of(&browser), None);
+    }
+
+    #[test]
+    fn a_view_is_gone_to_where_a_layout_has_it() {
+        let tabbed = TabbedPanel::defaults();
+        let mut layouts = Layouts::default();
+        let names = |l: &Layouts| l.list.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&layouts), ["Arrange", "Mix"]);
+        layouts.go_to(View::Mixer, &tabbed);
+        assert_eq!(layouts.current().name, "Mix");
+        layouts.go_to(View::Devices, &tabbed);
+        assert_eq!(layouts.current().name, "Mix", "it has the devices too");
+        layouts.go_to(View::Arranger, &tabbed);
+        assert_eq!(layouts.current().name, "Arrange");
+        // One that none has stays to be added here.
+        layouts.list.iter_mut().for_each(|l| l.remove(&Panel::View(View::Mixer)));
+        layouts.go_to(View::Mixer, &tabbed);
+        assert_eq!(layouts.current().name, "Arrange");
     }
 
     #[test]

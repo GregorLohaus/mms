@@ -105,11 +105,24 @@ fn double_arrow(parts: &mut Parts, angle: f32, from: f32) {
     pointer(parts, angle + PI, from);
 }
 
+/// The pointer's corners around its tip, which is the hot spot: the notch in its foot between them.
+const ARROW: [Vec2; 4] = [vec2(0.0, 0.0), vec2(0.0, 14.5), vec2(4.0, 10.6), vec2(10.4, 10.4)];
+
 /// The pointer: a slanted arrowhead with its tip on the hot spot.
 fn arrow(parts: &mut Parts) {
-    let notch = vec2(4.0, 10.6);
-    fill(parts, &[vec2(0.0, 0.0), vec2(0.0, 14.5), notch]);
-    fill(parts, &[vec2(0.0, 0.0), notch, vec2(10.4, 10.4)]);
+    let [tip, foot, notch, wing] = ARROW;
+    fill(parts, &[tip, foot, notch]);
+    fill(parts, &[tip, notch, wing]);
+}
+
+/// Someone else's pointer, its tip at `at`.
+pub fn paint_pointer(painter: &egui::Painter, at: egui::Pos2, color: Color32) {
+    let [tip, foot, notch, wing] = ARROW.map(|v| at + v);
+    for half in [vec![tip, foot, notch], vec![tip, notch, wing]] {
+        painter.add(egui::Shape::convex_polygon(half, color, egui::Stroke::NONE));
+    }
+    // Where the halves meet, both are feathered.
+    painter.line_segment([tip + vec2(0.6, 1.6), notch], egui::Stroke::new(1.0_f32, color));
 }
 
 /// A rectangle with rounded corners, as a polygon.

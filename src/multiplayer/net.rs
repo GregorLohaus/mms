@@ -336,7 +336,7 @@ pub fn host_over(route: Route, project: &Project, title: String, who: Who, passw
         waker();
         sent
     };
-    let _ = room.send(Input::Join { name: who.name, system: who.system, out: Box::new(out), seat: oneshot::channel().0 });
+    let _ = room.send(Input::Join { key: None, name: who.name, system: who.system, out: Box::new(out), seat: oneshot::channel().0 });
     let stop = Arc::new(Notify::new());
     #[cfg(test)]
     let (address_tx, address) = channel();
@@ -533,7 +533,7 @@ async fn let_in(conn: &Connection, tx: SendStream, rx: RecvStream, who: Who, doo
         }
     };
     let (seat_tx, seat) = oneshot::channel();
-    let _ = door.room.send(Input::Join { name: who.name, system: who.system, out: Box::new(outbox), seat: seat_tx });
+    let _ = door.room.send(Input::Join { key: Some(conn.remote_id()), name: who.name, system: who.system, out: Box::new(outbox), seat: seat_tx });
     let seat = match seat.await {
         Ok(Ok(seat)) => seat,
         Ok(Err(why)) => return conn.close(OVER.into(), why.as_bytes()),

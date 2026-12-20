@@ -1507,6 +1507,7 @@ impl Arranger {
                         response.dnd_set_drag_payload(TrackDrag(ids));
                     }
                     if response.clicked() || response.double_clicked() {
+                        // Adding to the selection only selects: the panel beside stays on what it shows.
                         if keymap::active(ui, Action::AddToSelection) {
                             session.selection.toggle_track(track.id);
                         } else {
@@ -1514,9 +1515,9 @@ impl Arranger {
                             session.selection.time = None;
                             session.selection.tracks.clear();
                             session.selection.track = Some(track.id);
+                            session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Arranger);
                         }
                         session.focus = Focus::Arranger;
-                        session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Arranger);
                     }
                     response.context_menu(|ui| {
                         if crate::ui::widgets::menu_item(ui, "Show Volume Automation").clicked() {

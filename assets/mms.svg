@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>mms</title>
+  <desc>Two clips crossfade into an m that stands on three level meters, in the colours of the app's dark theme.</desc>
+  <defs>
+    <!-- Edges lie on multiples of 32, so they are sharp from 32 pixels up. -->
+    <g id="meter">
+      <rect y="480" width="128" height="64"/>
+      <rect y="576" width="128" height="64"/>
+      <rect y="672" width="128" height="64"/>
+    </g>
+  </defs>
+
+  <!-- The shape of every Mac app's icon: 824 wide, in the middle of 1024. -->
+  <path id="tile" fill="#17191c" stroke="#3a3d42" stroke-width="4" d="
+    M384,102 L640,102 C721.2,102 761.8,102 805.5,115.8 C853.2,133.2 890.8,170.8 908.2,218.5 C922,262.2 922,302.8 922,384
+    L922,640 C922,721.2 922,761.8 908.2,805.5 C890.8,853.2 853.2,890.8 805.5,908.2 C761.8,922 721.2,922 640,922
+    L384,922 C302.8,922 262.2,922 218.5,908.2 C170.8,890.8 133.2,853.2 115.8,805.5 C102,761.8 102,721.2 102,640
+    L102,384 C102,302.8 102,262.2 115.8,218.5 C133.2,170.8 170.8,133.2 218.5,115.8 C262.2,102 302.8,102 384,102 Z"/>
+
+  <g id="clip" fill="#58c4ad">
+    <path d="M224,448 A176,176 0 0 1 512,312.24 V424 L448,448 A48,48 0 0 0 352,448 Z"/>
+    <use href="#meter" x="224"/>
+  </g>
+  <g id="next-clip" fill="#f0c674">
+    <path d="M800,448 A176,176 0 0 0 512,312.24 V424 L576,448 A48,48 0 0 1 672,448 Z"/>
+    <use href="#meter" x="672"/>
+  </g>
+  <!-- Where both sound. It lies over the ends of the two, so that no gap shows between them. -->
+  <g id="crossfade" fill="#f5f2d2">
+    <path d="M448,448 A176,176 0 0 1 512,312.24 A176,176 0 0 1 576,448 Z"/>
+    <use href="#meter" x="448"/>
+  </g>
+</svg>

@@ -4,6 +4,30 @@ mms exposes a local Unix-domain control socket while the desktop app is running.
 
 This reference was checked against the implementation and the running app's `help` output on 2026-10-18. It documents the current command handlers, including their defaults and limitations; it is not a proposed API. Runtime checks for this documentation were limited to inspection commands. Behavior of editing commands below was checked in source, not exhaustively exercised against the open project.
 
+## Install
+
+On a Mac with Apple Silicon:
+
+```sh
+brew install --cask gregorlohaus/tap/mms
+```
+
+This also puts the `mms` command in the PATH, to send commands (`mms --send state`) or to open a project (`mms song.mmsp`), and installs `ffmpeg`, with which mms reads and writes audio and video files. mms looks for `ffmpeg` beside its own executable first, then in the PATH, then where Homebrew has it, as an app started from the Finder isn't told of that in its PATH.
+
+## Release
+
+Pushing a tag releases the version it names:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` is built and put on a release, and the cask in [the tap](https://github.com/GregorLohaus/homebrew-tap) is pointed at it. The version in `Cargo.toml` is only that of builds made by hand. Releases are signed ad hoc, not notarized, so the cask takes the quarantine flag off the app; a zip downloaded by hand has to be approved in System Settings.
+
+`scripts/bundle-macos.sh` builds the same `mms.app` here, in `target/bundle`. It draws the icon from [assets/mms.svg](assets/mms.svg) with `resvg` (`brew install resvg`).
+
+Sources: [the pipeline](.github/workflows/release.yml), [the bundle](scripts/bundle-macos.sh), [the cask](scripts/homebrew-cask.sh).
+
 ## Connect
 
 Use the same mms executable as the running app:

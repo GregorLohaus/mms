@@ -57,6 +57,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ui::title_bar::viewport(eframe::egui::ViewportBuilder::default())
             .with_title("mms")
+            // Else egui's own takes the place of the one mms.app has.
+            .with_icon(eframe::egui::IconData::default())
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0]),
         renderer: platform::RENDERER,

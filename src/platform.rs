@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -57,20 +58,27 @@ pub fn system() -> String {
         .clone()
 }
 
-fn bundled(program: &std::ffi::OsStr) -> Option<PathBuf> {
-    let name = PathBuf::from(program);
+/// Where a program started by its name is looked for, in this order: beside mms, where the PATH says,
+/// and where Homebrew has it, as an app that the Finder starts isn't told of that in its PATH.
+fn program_dirs(exe: Option<&Path>, path: &OsStr) -> Vec<PathBuf> {
+    let homebrew: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin"] } else { &[] };
+    let beside = exe.and_then(Path::parent).map(Path::to_path_buf);
+    beside.into_iter().chain(std::env::split_paths(path)).chain(homebrew.iter().map(PathBuf::from)).collect()
+}
+
+fn find(program: &OsStr) -> Option<PathBuf> {
+    let name = Path::new(program);
     if name.components().count() != 1 {
         return None;
     }
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let candidate = dir.join(&name).with_extension(std::env::consts::EXE_EXTENSION);
-    candidate.is_file().then_some(candidate)
+    let dirs = program_dirs(std::env::current_exe().ok().as_deref(), &std::env::var_os("PATH").unwrap_or_default());
+    dirs.iter().map(|dir| dir.join(name).with_extension(std::env::consts::EXE_EXTENSION)).find(|p| p.is_file())
 }
 
-pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub fn command(program: impl AsRef<OsStr>) -> Command {
     let program = program.as_ref();
     #[allow(unused_mut)]
-    let mut command = Command::new(bundled(program).as_deref().map_or(program, |p| p.as_os_str()));
+    let mut command = Command::new(find(program).as_deref().map_or(program, |p| p.as_os_str()));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -149,4 +157,15 @@ pub fn open_path(path: &Path) {
         "xdg-open"
     };
     let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_found_without_homebrew_in_the_path() {
+        let dirs = program_dirs(Some(Path::new("/Applications/mms.app/Contents/MacOS/mms")), OsStr::new("/usr/bin:/bin"));
+        assert_eq!(dirs, ["/Applications/mms.app/Contents/MacOS", "/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
 }

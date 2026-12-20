@@ -621,6 +621,44 @@ mod tests {
         assert_eq!(l.iter().position(|v| *v != 0.0), Some(PARTITION));
     }
 
+    /// How long a ringing takes to fall 60 dB, by the energy it has still to come: three times as
+    /// long as that takes to fall from 5 dB down to 25 (its T20).
+    fn t60(x: &[f32], rate: f32) -> f32 {
+        let mut left: Vec<f64> = x.iter().rev().scan(0.0, |sum, v| {
+            *sum += (*v as f64).powi(2);
+            Some(*sum)
+        }).collect();
+        left.reverse();
+        let below = |db: f64| left.iter().position(|e| 10.0 * (e / left[0]).log10() < db).unwrap() as f32 / rate;
+        (below(-25.0) - below(-5.0)) * 3.0
+    }
+
+    #[test]
+    fn the_impulse_response_presets_bring_their_space() {
+        // Measured when they were made: Wooden Room 0.52 s, Steel Plate 1.80, Concert Hall 1.92,
+        // Stone Church 3.24, each with its sides apart (correlation under 0.07).
+        let rate = 48000.0f32;
+        let expected = [("IR · Wooden Room", 0.4..0.65), ("IR · Steel Plate", 1.55..2.05), ("IR · Concert Hall", 1.65..2.2), ("IR · Stone Church", 2.9..3.6)];
+        for (name, range) in expected {
+            let preset = crate::presets::built_in_named("Reverb", name).unwrap_or_else(|| panic!("no {name}"));
+            let mut device = crate::model::Device::create("Reverb", crate::model::Uid(1)).unwrap();
+            preset.apply(&mut device);
+            let mode = &device.params[r::MODE];
+            assert_eq!(mode.denormalize(mode.value).round() as usize, r::CONVOLUTION, "{name} convolves");
+            let path = device.samples[0].as_ref().and_then(|m| m.path.clone()).unwrap_or_else(|| panic!("{name} brings its response"));
+            let response = Arc::new(crate::audio_data::decode(&path, rate as u32).unwrap());
+            ensure_impulse(&response, rate as u32);
+            let params = values(&[(r::MODE, r::CONVOLUTION as f32), (r::MIX, 100.0), (r::LOW_CUT, 20.0), (r::HIGH_CUT, 20000.0)]);
+            let (l, rr) = ring(&params, rate, response.duration() as f32 + 0.2, &[Some(response.clone())]);
+            let wet: Vec<f32> = l[PARTITION..].iter().zip(&rr[PARTITION..]).map(|(a, b)| (a + b) / 2.0).collect();
+            let t = t60(&wet, rate);
+            assert!(range.contains(&t), "{name} rings {t:.2} s");
+            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
+            let correlation = dot(&l, &rr) / (dot(&l, &l) * dot(&rr, &rr)).sqrt();
+            assert!(correlation.abs() < 0.15, "{name}'s sides: {correlation:.2}");
+        }
+    }
+
     #[test]
     fn it_is_late_only_when_convolving() {
         use crate::model::{Device, Uid};

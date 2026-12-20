@@ -4,7 +4,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use super::axis::{SongTime, Steps};
-use super::synth_editor::{knob, load_row, value, waveform};
+use super::synth_editor::{NO_SAMPLE, knob, load_row, value, waveform};
 use super::widgets::{List, Table};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
@@ -140,7 +140,7 @@ fn sound(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit, p
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(pad).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
         let (painter, graph) = table.graph("Sample", SAMPLE_H, Sense::hover());
-        waveform(&painter, graph.rect, buffer.as_deref(), color.gamma_multiply(0.8));
+        waveform(&painter, graph.rect, buffer.as_deref(), color.gamma_multiply(0.8), NO_SAMPLE);
         let loaded = load_row(table, "Load a sample for the pad", "An audio file for the pad to play, or drop one on it", sample.as_ref());
         if let Some(path) = widgets::file_drop(&graph, color).or(loaded) {
             load_sample(track, device, pad, path, kit);

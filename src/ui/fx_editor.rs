@@ -531,8 +531,8 @@ fn room(painter: &egui::Painter, rect: Rect, size: f32, decay: f32, damping: f32
     painter.circle_filled(project(listener), 5.0, theme::text());
 }
 
-/// Gives the reverb an impulse response to convolve with.
-fn load_impulse(track: &mut Track, device: Uid, path: std::path::PathBuf) {
+/// Gives the reverb an impulse response to convolve with, switching it to Convolution.
+pub fn load_impulse(track: &mut Track, device: Uid, path: std::path::PathBuf) {
     if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
         if d.samples.is_empty() {
             d.samples.push(None);
@@ -560,9 +560,9 @@ fn reverb(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
             let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
             let (painter, graph) = table.graph("Impulse response", 120.0, Sense::hover());
             let rect = graph.rect;
-            if !super::synth_editor::waveform(&painter, rect.shrink(4.0), buffer.as_deref(), color) {
-                widgets::placeholder(&painter, rect, "Load an impulse response, or drop an audio file here");
-            } else if let Some(b) = &buffer {
+            if super::synth_editor::waveform(&painter, rect.shrink(4.0), buffer.as_deref(), color, "Load an impulse response, or drop an audio file here")
+                && let Some(b) = &buffer
+            {
                 // How much of it plays.
                 let length = value(track, device, r::LENGTH, playhead) / 100.0;
                 let at = rect.left() + 4.0 + (rect.width() - 8.0) * length;

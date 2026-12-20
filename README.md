@@ -400,6 +400,14 @@ The editor's step grid shades its rows by the project's scale at the playhead, a
 
 Each is an undoable action. The pattern is saved with the project and in the Acid Synth's presets.
 
+### Reverb
+
+A hall (Freeverb's combs and allpasses after early reflections), or in **Convolution** a recorded space played for every sound that goes in: its impulse response, loaded or dropped on the editor, is its one sample, resampled to the output's rate and scaled so a sound comes out about as loud as it went in. The built-in presets whose names start `IR ·` bring an impulse response of their own (a wooden room, a concert hall, a stone church, a steel plate), made for mms: early reflections off the walls of a room of that size, then a tail of noise decaying in each octave over its own time, the highs sooner.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `reverb-impulse <device> <path>` | Gives the Reverb an impulse response (an audio file) and switches it to Convolution. An undoable action. |
+
 ### Presets
 
 | Command | Behavior / payload |

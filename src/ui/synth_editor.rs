@@ -72,10 +72,14 @@ fn wave_preview(painter: &egui::Painter, rect: Rect, picture: &crate::audio::syn
     }
 }
 
-/// A sample's waveform across `rect`, a pixel column at a time; or, without one, how to give it one.
-pub(super) fn waveform(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, color: Color32) -> bool {
+/// What an oscillator's or a pad's sample area says to do while it has none.
+pub(super) const NO_SAMPLE: &str = "Drop a sample here or load one";
+
+/// A sample's waveform across `rect`, a pixel column at a time; or, without one, `empty`: how to
+/// give it one.
+pub(super) fn waveform(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, color: Color32, empty: &str) -> bool {
     let Some(b) = buffer else {
-        widgets::placeholder(painter, rect, "Drop a sample here or load one");
+        widgets::placeholder(painter, rect, empty);
         return false;
     };
     let len = b.len() as f64;
@@ -92,7 +96,7 @@ pub(super) fn waveform(painter: &egui::Painter, rect: Rect, buffer: Option<&crat
 }
 
 fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
-    if !waveform(painter, rect, buffer, color.gamma_multiply(0.8)) {
+    if !waveform(painter, rect, buffer, color.gamma_multiply(0.8), NO_SAMPLE) {
         return;
     }
     let x = rect.left() + start * rect.width();
@@ -107,7 +111,7 @@ fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::au
 /// how many overlap.
 #[allow(clippy::too_many_arguments)]
 fn granular_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, position: f32, spray: f32, size_ms: f32, density: f32, view: Option<&crate::audio::synth::GrainView>, color: Color32) {
-    if !waveform(painter, rect, buffer, color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 })) {
+    if !waveform(painter, rect, buffer, color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 }), NO_SAMPLE) {
         return;
     }
     let x = |f: f32| rect.left() + f * rect.width();

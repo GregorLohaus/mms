@@ -124,6 +124,7 @@ kick-sample <track> <path>
 synth-table <track> <osc> basic|pulse|harmonic|formant|sync|fm|sample
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
+reverb-impulse <device> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-info | preview-stop [close]
@@ -1198,6 +1199,20 @@ impl App {
                     return Err("oscillator is 0, 1 or 2".into());
                 }
                 device.load_oscillator_sample(osc, path);
+                ok("")
+            }
+            "reverb-impulse" => {
+                let (t, d) = self.device(args, 1)?;
+                if d.name != "Reverb" || d.plugin.is_some() {
+                    return Err(format!("device {} is no Reverb", d.id.0));
+                }
+                let id = d.id;
+                let path = PathBuf::from(args.get(2..).filter(|a| !a.is_empty()).ok_or("missing path")?.join(" "));
+                if !path.is_file() {
+                    return Err(format!("no file {}", path.display()));
+                }
+                crate::ui::fx_editor::load_impulse(&mut self.project.tracks[t], id, path);
+                self.session.action_label = Some("Load Impulse Response".into());
                 ok("")
             }
             "probes-offline" => {

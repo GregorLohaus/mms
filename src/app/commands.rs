@@ -108,7 +108,7 @@ projects | project <n> | close-project [discard]   (new and open make tabs)
 session [host <password> | join <code> <password> | leave | kick <person> | find <person>]   (editing a project together: alone it tells how it goes, who is in it and where they are; find goes there; host gives the code others join with; leaving one's own ends it)
 missing-plugins | replace-plugin <device> <built-in device|plugin name|none> | keep-replacement <device>   (what plays in place of a plugin where that isn't installed; kept, it takes its place for everyone)
 show-multiplayer [off]
-report [message]   (opens the box that tells a Claude Code session what went wrong, the message written in it: in a dev build, or in the session of a host who runs one)
+report [message]   (opens the box that tells those who make mms what went wrong, or in a dev build a Claude Code session, the message written in it)
 settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
@@ -399,7 +399,7 @@ impl App {
         let Some(command) = args.first().map(String::as_str) else {
             return err("empty command");
         };
-        crate::report::note(format!("socket: {line}"));
+        crate::report::command(line, &args);
         match self.run(ctx, command, &args) {
             Ok(reply) => reply,
             Err(e) => err(e),
@@ -412,7 +412,7 @@ impl App {
             "ping" => ok("pong"),
             "help" => ok(HELP),
             "report" => {
-                self.report_with(ctx, args[1..].join(" "))?;
+                self.report_with(ctx, args[1..].join(" "));
                 ok("")
             }
             "state" => ok(self.state()),
@@ -2845,7 +2845,7 @@ impl App {
                 }
             }
             "session" => match args.get(1).map(String::as_str) {
-                None => ok(self.session_text()),
+                None => ok(self.session_text(true)),
                 Some("host") => {
                     let password = args.get(2).ok_or("missing password")?;
                     let code = self.host_session(password, cfg!(feature = "report"))?;

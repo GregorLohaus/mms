@@ -3287,6 +3287,7 @@ dependencies = [
 name = "mms"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bincode",
  "cc",
  "clap-sys",
@@ -3303,9 +3304,11 @@ dependencies = [
  "png",
  "pollster",
  "quick-xml 0.41.0",
+ "reqwest",
  "rfd",
  "rtrb",
  "rustfft",
+ "rustls",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -4678,6 +4681,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",

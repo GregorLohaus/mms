@@ -1,7 +1,7 @@
 //! The report box (see `crate::report`): what the app notes of itself each frame, the state it
 //! puts in a report, the box the message is written in, the pictures of the window it can have, and
-//! the notices about what came of it. In a session, a guest's report goes to the host, whose mms
-//! starts Claude there.
+//! the notices about what came of it. Where it goes from here is up to the build (`To`). In a session
+//! whose host takes reports, a guest's goes to them, whose mms starts Claude there.
 
 use std::fmt::Write;
 use std::sync::mpsc::{Receiver, channel};
@@ -20,6 +20,8 @@ use crate::report::screen::{self, Screen};
 use crate::report::{self, Moment, Notice, Shot};
 #[cfg(feature = "report")]
 use crate::report::claude::{self, Agent, Halt};
+#[cfg(not(feature = "report"))]
+use crate::report::server;
 use crate::session::{ClipView, Focus};
 use crate::ui::pick_area::{Picked, Picker};
 use crate::ui::{widgets, window};
@@ -71,6 +73,28 @@ enum To {
     /// A session on this one, going on or new.
     #[cfg(feature = "report")]
     Here(Option<String>),
+    /// Those who make mms, by the report server.
+    #[cfg(not(feature = "report"))]
+    Makers,
+}
+
+impl To {
+    /// Where one goes that no host takes.
+    #[cfg(feature = "report")]
+    const HERE: Self = Self::Here(None);
+    #[cfg(not(feature = "report"))]
+    const HERE: Self = Self::Makers;
+
+    /// What goes along, so that whoever sends it knows.
+    fn says(&self) -> &'static str {
+        match self {
+            #[cfg(not(feature = "report"))]
+            Self::Makers => {
+                "Those who make mms get it, with what you did last, the project without its sounds and videos, how the app is when you send it, and how its window was when this opened. Passwords aren't in it, but names of people and files can be."
+            }
+            _ => "Goes with what you did last, the project, how the app is when you send it, and how its window was when this opened.",
+        }
+    }
 }
 
 /// What the app was like last frame, to note what changed.
@@ -91,8 +115,8 @@ enum Sending {
     Packing(Receiver<Box<crate::multiplayer::Report>>),
     /// With the host, who says whether they took it.
     There,
-    #[cfg(feature = "report")]
-    Here(Receiver<Result<String, String>>),
+    /// On its way from here. What there is to say comes once it is there.
+    Away(Receiver<Result<String, String>>),
 }
 
 #[derive(Default)]
@@ -165,15 +189,12 @@ impl App {
         }
         self.report_notices(ctx);
         let host = self.multiplayer.as_ref().and_then(|m| m.takes_reports()).map(String::from);
-        report::turn(cfg!(feature = "report") || host.is_some());
-        if !report::is_on() {
-            return self.reporter.close();
-        }
         let (view, spot) = self.session.people.mine();
         report::pointer(ctx, screen.as_ref(), view.map(|v| v.label()), || spot.map(|s| Words(&self.project).spot(s)));
         self.note_changes();
-        for (action, pick) in [(Action::ReportArea, true), (Action::Report, false)] {
-            if ctx.input_mut(|i| keymap::pressed(i, action)) {
+        let asked = std::mem::take(&mut self.session.report_request);
+        for (action, pick, asked) in [(Action::ReportArea, true, false), (Action::Report, false, asked)] {
+            if ctx.input_mut(|i| keymap::pressed(i, action)) || asked {
                 self.open_report(ctx, pick);
             }
         }
@@ -202,7 +223,7 @@ impl App {
             self.session.people.gather();
         }
         // What was clicked is known by its name.
-        if looking || report::is_on() && events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
+        if looking || events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
             screen::ask(ctx);
         }
     }
@@ -295,7 +316,7 @@ impl App {
         if picture.is_none() && looking.wait > 0 {
             return ctx.request_repaint();
         }
-        let (look, pick) = (looking.look.take().map(|l| Look { picture, ..l }), looking.pick);
+        let (look, pick) = (looking.look.take().map(|l| l.pictured(picture)), looking.pick);
         self.reporter.open();
         let Some(look) = look else { return };
         if self.reporter.window.is_none() {
@@ -387,7 +408,7 @@ impl App {
                 let _ = writeln!(history, "    … {} more", entry.ops.len() - OPS);
             }
         }
-        let mut queries: Vec<String> = ["state", "clips", "sections", "layout", "settings", "projects", "exports", "render-status", "session", "missing-plugins"].map(String::from).to_vec();
+        let mut queries: Vec<String> = ["state", "clips", "sections", "layout", "settings", "projects", "exports", "render-status", "missing-plugins"].map(String::from).to_vec();
         let clips = session.selection.clips.iter().chain(&session.selection.editor_clip).collect::<std::collections::BTreeSet<_>>();
         for clip in clips.into_iter().take(4) {
             queries.extend(["notes", "note-layer", "clip-slice", "markers"].map(|query| format!("{query} {}", clip.0)));
@@ -397,7 +418,11 @@ impl App {
                 queries.extend(["params", "modulators"].map(|query| format!("{query} {}", device.id.0)));
             }
         }
-        let mut state = vec![("What has the keyboard, what is open and what is selected".to_string(), self.focus_state()), (format!("The last {ENTRIES} entries of the undo history"), history)];
+        let mut state = vec![
+            ("What has the keyboard, what is open and what is selected".to_string(), self.focus_state()),
+            (format!("The last {ENTRIES} entries of the undo history"), history),
+            ("`session`".into(), self.session_text(false)),
+        ];
         for query in queries {
             // A query that doesn't go with what is selected (the notes of an audio clip) is left out.
             let args = crate::control::split(&query);
@@ -410,25 +435,22 @@ impl App {
         state
     }
 
-    /// `host`: whose Claude takes reports, for a guest in a session of someone who runs a dev build.
+    /// `host`: whose Claude takes reports too, for a guest in a session of someone who runs a dev build.
     fn report_box(&mut self, ctx: &egui::Context, host: Option<String>) {
         let reporter = &mut self.reporter;
+        if host.is_none() && reporter.to == To::Host {
+            reporter.to = To::HERE;
+        }
         #[cfg(feature = "report")]
-        {
-            if host.is_none() && reporter.to == To::Host {
-                reporter.to = To::Here(None);
-            }
-            if let Some(agents) = reporter.listing.as_ref().and_then(|l| l.try_recv().ok()) {
-                reporter.agents = agents;
-                reporter.listing = None;
-            }
+        if let Some(agents) = reporter.listing.as_ref().and_then(|l| l.try_recv().ok()) {
+            reporter.agents = agents;
+            reporter.listing = None;
         }
         // How it went: a message for the status line once it is there, or why it isn't.
         let there = host.as_ref().map(|h| format!("Sent to Claude on {h}'s computer"));
         let sent: Option<Result<String, String>> = match &reporter.sending {
             None => None,
-            #[cfg(feature = "report")]
-            Some(Sending::Here(result)) => result.try_recv().ok().map(|r| r.map(|session| format!("Sent to Claude: session {session}"))),
+            Some(Sending::Away(result)) => result.try_recv().ok(),
             Some(Sending::Packing(_) | Sending::There) if there.is_none() => Some(Err("The session is over, so it didn't get to the host".into())),
             Some(Sending::Packing(packed)) => {
                 if let (Ok(report), Some(m)) = (packed.try_recv(), &self.multiplayer) {
@@ -471,22 +493,25 @@ impl App {
                 let pictures: Vec<_> = reporter.shots.iter().map(|(shot, picture)| widgets::Pictured { mark: Shot::mark(shot.number), picture }).collect();
                 let field = table.pictured_text(&mut reporter.message, &pictures);
                 reporter.field = Some(field.id);
-                let hosts = host.as_ref().map(|h| format!("Claude on {h}'s computer"));
+                let mut choices: Vec<(To, String)> = host.iter().map(|h| (To::Host, format!("Claude on {h}'s computer"))).collect();
                 #[cfg(feature = "report")]
-                table.row("To", |ui| {
-                    let agents = reporter.agents.iter().map(|a| (To::Here(Some(a.id.clone())), if a.running { format!("{} (a copy)", a.name) } else { a.name.clone() }));
-                    let here = std::iter::once((To::Here(None), if hosts.is_some() { "New session here" } else { "New session" }.to_string()));
-                    let choices: Vec<_> = hosts.map(|h| (To::Host, h)).into_iter().chain(here).chain(agents).collect();
-                    let to = reporter.to.clone();
-                    widgets::Dropdown::new("report_to").show_value(ui, &mut reporter.to, choices);
-                    reporter.opened |= reporter.to != to;
-                });
+                {
+                    choices.push((To::HERE, if host.is_some() { "New session here" } else { "New session" }.into()));
+                    choices.extend(reporter.agents.iter().map(|a| (To::Here(Some(a.id.clone())), if a.running { format!("{} (a copy)", a.name) } else { a.name.clone() })));
+                }
                 #[cfg(not(feature = "report"))]
-                table.text("To", hosts.unwrap_or_default());
+                choices.push((To::HERE, server::name()));
+                if cfg!(feature = "report") || host.is_some() {
+                    let to = reporter.to.clone();
+                    table.row("To", |ui| widgets::Dropdown::new("report_to").show_value(ui, &mut reporter.to, choices));
+                    reporter.opened |= reporter.to != to;
+                } else {
+                    table.text("To", choices.remove(0).1);
+                }
                 if std::mem::take(&mut reporter.opened) {
                     field.request_focus();
                 }
-                table.note("Goes with what you did last, the project, how the app is when you send it, and how its window was when this opened.");
+                table.note(reporter.to.says());
                 if let Some(error) = &reporter.error {
                     table.warning(error);
                 }
@@ -508,7 +533,7 @@ impl App {
                 To::Host => {
                     let (tx, packed) = channel();
                     std::thread::spawn(move || {
-                        let _ = tx.send(Box::new(moment.for_host(&message)));
+                        let _ = tx.send(Box::new(moment.packed(&message)));
                         waker();
                     });
                     reporter.sending = Some(Sending::Packing(packed));
@@ -520,7 +545,7 @@ impl App {
                     std::thread::spawn(move || {
                         let sent = claude::send(&claude::Report::Here { message, moment: moment.into() }, to.as_deref());
                         let session = sent.as_ref().ok().cloned();
-                        let _ = tx.send(sent);
+                        let _ = tx.send(sent.map(|session| format!("Sent to Claude: session {session}")));
                         waker();
                         let Some(short) = session else { return };
                         claude::watch(&short, |name, halt| {
@@ -528,7 +553,17 @@ impl App {
                             waker();
                         });
                     });
-                    reporter.sending = Some(Sending::Here(result));
+                    reporter.sending = Some(Sending::Away(result));
+                }
+                #[cfg(not(feature = "report"))]
+                To::Makers => {
+                    let (tx, result) = channel();
+                    std::thread::spawn(move || {
+                        let sent = server::send(&moment.packed(&message));
+                        let _ = tx.send(sent.map(|id| format!("Thank you, the report is there: {id}")));
+                        waker();
+                    });
+                    reporter.sending = Some(Sending::Away(result));
                 }
             }
         } else if !open && !sending {
@@ -609,14 +644,10 @@ impl App {
     }
 
     /// Opens the box over the control socket, `message` written in it.
-    pub(super) fn report_with(&mut self, ctx: &egui::Context, message: String) -> Result<(), String> {
-        if !report::is_on() {
-            return Err("Reports need a dev build (--features report), here or at the host of a session this is in".into());
-        }
+    pub(super) fn report_with(&mut self, ctx: &egui::Context, message: String) {
         if !message.is_empty() {
             self.reporter.message = message;
         }
         self.open_report(ctx, false);
-        Ok(())
     }
 }

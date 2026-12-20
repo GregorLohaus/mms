@@ -427,7 +427,7 @@ impl App {
     }
 
     /// How the session of the project in front goes, for the control socket.
-    pub(super) fn session_text(&self) -> String {
+    pub(super) fn session_text(&self, with_code: bool) -> String {
         let phase = |phase: Phase| match phase {
             Phase::Starting => "connecting".to_string(),
             Phase::Coming(done) => format!("getting the project {:.0}%", done * 100.0),
@@ -441,7 +441,7 @@ impl App {
             };
         };
         let now = m.now(&self.project);
-        let mut out = format!("{}{}", phase(now.phase), now.code.map_or(String::new(), |c| format!(" code={c}")));
+        let mut out = format!("{}{}", phase(now.phase), now.code.filter(|_| with_code).map_or(String::new(), |c| format!(" code={c}")));
         for p in &now.people {
             let who = if p.seat == now.seat { " (you)" } else { "" };
             let at = now.places.get(&p.seat).filter(|at| !at.is_empty()).map_or(String::new(), |at| format!(" · at {at}"));
@@ -546,7 +546,7 @@ impl App {
     /// Once a frame, when what was done here is in the history: sends it to the others and takes in
     /// what they did, in every project open.
     pub(super) fn sync_multiplayer(&mut self, ctx: &egui::Context) {
-        self.multiplayer_requests(ctx);
+        self.multiplayer_requests();
         self.arrive();
         let mut news: Vec<String> = Vec::new();
         for m in self.parked.iter_mut().flatten().filter_map(|p| p.multiplayer.as_mut()) {
@@ -764,7 +764,7 @@ impl App {
     }
 
     /// Carries out what the windows asked for.
-    fn multiplayer_requests(&mut self, ctx: &egui::Context) {
+    fn multiplayer_requests(&mut self) {
         let Some(request) = self.session.multiplayer.request.take() else { return };
         let done = match request {
             Request::Host { password } => {
@@ -778,10 +778,6 @@ impl App {
                 if let Err(why) = self.find_person(seat) {
                     self.session.status = Some((why, Instant::now()));
                 }
-                Ok(())
-            }
-            Request::Report => {
-                self.open_report(ctx, false);
                 Ok(())
             }
             Request::Replace { devices, with } => self.replace_plugins(&devices, with.as_ref()),

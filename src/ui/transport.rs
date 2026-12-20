@@ -300,13 +300,16 @@ fn file_menu(ui: &mut Ui, session: &mut Session) {
             (FileAction::Close, "Close Project", Action::CloseProject),
             (FileAction::Quit, "Quit", Action::Quit),
         ] {
-            // These two sit just above Quit.
+            // These sit just above Quit.
             if action == FileAction::Quit {
                 if widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
                     session.show_render = true;
                 }
                 if widgets::menu_item(ui, "Multiplayer…").clicked() {
                     session.multiplayer.open = true;
+                }
+                if widgets::menu_item_shortcut(ui, format!("{}…", crate::report::BOX), &keymap::text(Action::Report)).clicked() {
+                    session.report_request = true;
                 }
             }
             if widgets::menu_item_shortcut(ui, label, &keymap::text(shortcut)).clicked() {

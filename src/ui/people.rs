@@ -161,9 +161,6 @@ impl People {
     /// place on it at a point of the screen, `from` the point of a place. What lies on something else
     /// comes after it.
     pub fn place(&mut self, ui: &Ui, on: On, rect: Rect, within: Rect, to: impl Fn(Pos2) -> (f64, f32), from: impl Fn(f64, f32) -> Pos2) {
-        if self.others.is_empty() && !crate::report::is_on() {
-            return;
-        }
         // These scroll as a whole, and a device's card its parameters too.
         if matches!(self.view, Some(View::Mixer | View::Devices)) && self.sought().is_some_and(|s| holds(on, s.on)) {
             ui.scroll_to_rect(rect.expand(theme::ROW_H), None);
@@ -479,7 +476,6 @@ mod tests {
 
     #[test]
     fn all_that_shows_is_gathered_as_far_as_it_is_in_sight() {
-        crate::report::turn(true);
         let (_, [drums, ..]) = song();
         let ctx = egui::Context::default();
         let mut people = People::default();

@@ -224,7 +224,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             });
         });
         for scope in Scope::ALL {
-            let specs: Vec<_> = keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope) && s.works()).collect();
+            let specs: Vec<_> = keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope)).collect();
             if specs.is_empty() {
                 continue;
             }

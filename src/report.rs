@@ -1,20 +1,23 @@
-//! Tells a Claude Code session what went wrong, with what was done just before it and the state the
-//! app was in: in dev builds (`--features report`), and for the guests of one who hosts a session
-//! with such a build, whose reports go to Claude on the host's computer.
+//! Tells those who make mms what went wrong, with what was done just before it and the state the app
+//! was in. Dev builds (`--features report`) tell a Claude Code session on this computer (`claude`),
+//! all others the report server (`server`). The guests of one who hosts a session with a dev build
+//! can tell Claude on the host's computer instead.
 //!
 //! The app notes what is done in it as it goes (`note`). When the report box opens, the window is
 //! looked at (`Look`): a picture of it, and in words what is on it and has the keyboard. The message
 //! can have pictures of parts of it too (`Shot`). Sending it takes a `Moment`: those, the notes, the
-//! app's state and the project. From there it goes to `claude`, or over the session to the host's.
+//! app's state and the project. From there it goes to `claude` or `server`, or over the session to the
+//! host's `claude`.
 
 #[cfg(feature = "report")]
 pub mod claude;
 pub mod look;
 pub mod place;
 pub mod screen;
+#[cfg(not(feature = "report"))]
+pub mod server;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
@@ -23,10 +26,13 @@ use eframe::egui::{self, ColorImage, Event, Id, LayerId, Order, Pos2};
 use screen::Screen;
 
 /// What the report box is called. What is done in it isn't noted.
-pub const BOX: &str = "Report to Claude";
+pub const BOX: &str = if cfg!(feature = "report") { "Report to Claude" } else { "Report a Problem" };
 
 /// How many notes are kept.
 const KEPT: usize = 400;
+
+/// How many pictures of parts of the window a report has that goes to another computer.
+const SHOTS: usize = 20;
 
 struct Note {
     text: String,
@@ -42,20 +48,6 @@ struct Log {
 }
 
 static LOG: Mutex<Log> = Mutex::new(Log { notes: VecDeque::new(), press: None });
-
-/// Whether a report can be sent from here, so notes are kept for one.
-static ON: AtomicBool = AtomicBool::new(cfg!(feature = "report"));
-
-pub fn is_on() -> bool {
-    ON.load(Ordering::Relaxed)
-}
-
-/// Says whether a report can be sent from here. The notes go once it can't.
-pub fn turn(on: bool) {
-    if ON.swap(on, Ordering::Relaxed) && !on {
-        log().notes.clear();
-    }
-}
 
 fn log() -> MutexGuard<'static, Log> {
     LOG.lock().unwrap_or_else(|e| e.into_inner())
@@ -89,17 +81,24 @@ impl Log {
 
 /// Notes something done in the app, or that it did.
 pub fn note(text: impl Into<String>) {
-    if is_on() {
-        log().add(text.into());
-    }
+    log().add(text.into());
+}
+
+/// Notes a command that came over the socket, of `words`. Not the code and the password that let
+/// others into a session, and of what is typed only that it is.
+pub fn command(line: &str, words: &[String]) {
+    let kept = match words.first().map(String::as_str) {
+        Some("session") => 2,
+        Some("type") => 1,
+        _ => usize::MAX,
+    };
+    let said = if kept < words.len() { words[..kept].join(" ") } else { line.to_string() };
+    note(format!("socket: {said}"));
 }
 
 /// Notes the keys in a frame's raw input, before anything takes them. Text typed into a field is
 /// noted only as typing.
 pub fn keys(events: &[Event], typing: bool) {
-    if !is_on() {
-        return;
-    }
     let mut log = log();
     for event in events {
         match event {
@@ -216,16 +215,15 @@ impl Moment {
         out
     }
 
-    /// As it goes to the host of a session, with `message`. Takes a moment: call it off the UI's
-    /// thread.
-    pub fn for_host(&self, message: &str) -> crate::multiplayer::Report {
+    /// As it goes to another computer, with `message`. Takes a moment: call it off the UI's thread.
+    pub fn packed(&self, message: &str) -> crate::multiplayer::Report {
         let png = |picture: &ColorImage| crate::control::png(picture).ok().map(Into::into);
         crate::multiplayer::Report {
             message: message.into(),
             text: self.text(),
             project: self.project.clone().map(Into::into),
             window: self.window.as_ref().and_then(|(_, picture)| png(picture.as_ref()?)),
-            shots: self.shots.iter().filter_map(|s| Some((s.number, png(&s.picture)?))).collect(),
+            shots: self.shots.iter().take(SHOTS).filter_map(|s| Some((s.number, png(&s.picture)?))).collect(),
         }
     }
 }
@@ -262,10 +260,16 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_is_not_kept() {
-        turn(true);
+    fn typed_text_and_what_lets_others_in_are_not_kept() {
         keys(&[Event::Text("secret words".into())], true);
+        for line in ["session host hunter2", "session join 7K2QF-M4XDP hunter2", "session", "type hunter2", "track-name 1 Choir"] {
+            command(line, &crate::control::split(line));
+        }
         let text = log().text(Instant::now());
         assert!(text.contains("typing in a text field") && !text.contains("secret"), "{text}");
+        for noted in ["session host\n", "session join\n", "session\n", "type\n", "track-name 1 Choir\n"] {
+            assert!(text.contains(&format!("socket: {noted}")), "{noted} in {text}");
+        }
+        assert!(!text.contains("hunter2") && !text.contains("7K2QF"), "{text}");
     }
 }

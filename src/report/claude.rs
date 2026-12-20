@@ -7,14 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{Moment, Shot};
+use super::{Moment, SHOTS, Shot};
 use crate::multiplayer::{self, Person};
 
 /// The repository this was built from, where the sessions run.
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
-
-/// How many pictures of parts of their window a guest's report may have.
-const GUESTS_SHOTS: usize = 20;
 
 /// What went wrong, for whom.
 pub enum Report {
@@ -63,7 +60,7 @@ impl Report {
     fn shots(&self) -> Vec<u32> {
         match self {
             Self::Here { moment, .. } => moment.shots.iter().map(|s| s.number).collect(),
-            Self::Guest { report, .. } => report.shots.iter().take(GUESTS_SHOTS).map(|s| s.0).collect(),
+            Self::Guest { report, .. } => report.shots.iter().take(SHOTS).map(|s| s.0).collect(),
         }
     }
 
@@ -97,7 +94,7 @@ impl Report {
                 files.extend(here.project.as_ref().ok().map(|p| (format!("host-{project}"), p.clone())));
                 files.extend(report.project.as_ref().ok().map(|p| (project, p.to_vec())));
                 files.extend(report.window.as_ref().map(|p| ("window.png".to_string(), p.to_vec())));
-                files.extend(report.shots.iter().take(GUESTS_SHOTS).map(|(number, p)| (shot_file(*number), p.to_vec())));
+                files.extend(report.shots.iter().take(SHOTS).map(|(number, p)| (shot_file(*number), p.to_vec())));
                 let others = if others.is_empty() { "nobody else".to_string() } else { others.join(", ") };
                 let way = from.way.map_or("not known".to_string(), |w| format!("{w} there and back"));
                 let origin = format!(
@@ -374,7 +371,7 @@ mod tests {
         names.sort();
         names.retain(|n| !n.starts_with("screenshot-"));
         assert_eq!(names, ["host-project.mmsp", "host.md", "project.mmsp", "report.md", "window.png"]);
-        assert_eq!(files.len() - names.len(), GUESTS_SHOTS, "no more than that many of a guest's pictures");
+        assert_eq!(files.len() - names.len(), SHOTS, "no more than that many of a guest's pictures");
         assert!(prompt.contains("[Screenshot 20] is /r/2/screenshot-20.png\n") && !prompt.contains("[Screenshot 21]"), "{prompt}");
     }
 }

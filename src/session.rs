@@ -608,6 +608,8 @@ pub struct Session {
     pub focus: Focus,
     pub show_audio_settings: bool,
     pub file_request: Option<FileAction>,
+    /// The report box is asked for.
+    pub report_request: bool,
     pub action_label: Option<String>,
     pub tool: Tool,
     pub history_jump: Option<usize>,
@@ -814,6 +816,7 @@ impl Default for Session {
             focus: Focus::Arranger,
             show_audio_settings: false,
             file_request: None,
+            report_request: false,
             action_label: None,
             tool: Tool::Pointer,
             history_jump: None,

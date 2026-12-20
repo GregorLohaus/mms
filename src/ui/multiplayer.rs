@@ -12,6 +12,7 @@ use crate::keymap::{self, Action};
 use crate::model::{Device, DeviceKind, PluginFormat, Track, Uid};
 use crate::multiplayer::{HOST, Person, Phase, Transfer};
 use crate::plugin::PluginInfo;
+use crate::report::screen::hide;
 use crate::session::Session;
 
 /// What the windows ask the app for.
@@ -26,8 +27,6 @@ pub enum Request {
     Replace { devices: Vec<Uid>, with: Option<Replacement> },
     /// What stands in for plugins takes their place for everyone.
     Keep(Vec<Uid>),
-    /// The box to tell the host what went wrong.
-    Report,
 }
 
 #[derive(Clone)]
@@ -105,10 +104,10 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
     if session.multiplayer.open {
         let open = window::dialog(ctx, "Multiplayer", |_| {}, |ui| {
             let project = session.projects.get(session.front_project).map_or(String::new(), |p| p.name.clone());
-            let w = &mut session.multiplayer;
+            let (w, report) = (&mut session.multiplayer, &mut session.report_request);
             widgets::table(ui, |table| {
                 if let Some(now) = &w.now {
-                    connected(table, now, &project, &w.password, &mut w.request);
+                    connected(table, now, &project, &w.password, &mut w.request, report);
                 } else if let Some(phase) = &w.joining {
                     joining(table, phase, &mut w.request);
                 } else {
@@ -136,8 +135,9 @@ fn start(table: &mut Table<'_>, w: &mut Windows, project: &str) {
     }
     let entered = |field: &egui::Response, table: &mut Table<'_>| field.lost_focus() && table.ui().input(|i| i.key_pressed(egui::Key::Enter));
     if w.join {
-        table.row("Code", |ui| widgets::text_field(ui, &mut w.code, "From the host"));
+        hide(&table.row("Code", |ui| widgets::text_field(ui, &mut w.code, "From the host")));
         let password = table.row("Password", |ui| widgets::text_field(ui, &mut w.password, "From the host"));
+        hide(&password);
         table.note("Their project opens in a tab of its own, with its samples, and what either of you does shows for both.");
         let ready = !w.code.trim().is_empty() && !w.password.trim().is_empty();
         if table.button("Join", ready).clicked() || (ready && entered(&password, table)) {
@@ -146,6 +146,7 @@ fn start(table: &mut Table<'_>, w: &mut Windows, project: &str) {
     } else {
         table.text("Project", project);
         let password = table.row("Password", |ui| widgets::text_field(ui, &mut w.password, "One to tell the others"));
+        hide(&password);
         if cfg!(feature = "report") {
             let mut takes = !w.no_reports;
             if table.switch("Reports to Claude", &mut takes).changed() {
@@ -174,7 +175,8 @@ fn joining(table: &mut Table<'_>, phase: &Phase, request: &mut Option<Request>) 
     }
 }
 
-fn connected(table: &mut Table<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>) {
+/// `report` asks for the box to tell the host what went wrong.
+fn connected(table: &mut Table<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>, report: &mut bool) {
     let host = now.code.is_some();
     table.text("Project", project);
     if let Some(code) = &now.code {
@@ -182,10 +184,10 @@ fn connected(table: &mut Table<'_>, now: &Now, project: &str, password: &str, re
             if widgets::at_end(ui, |ui| widgets::segment(ui, false, "Copy").on_hover_text("Others type it, with the password, under File → Multiplayer… → Join").clicked()) {
                 ui.ctx().copy_text(code.clone());
             }
-            widgets::text_cell(ui, code);
+            hide(&widgets::text_cell(ui, code));
         });
         if !password.is_empty() {
-            table.text("Password", password);
+            hide(&table.text("Password", password));
         }
     }
     match &now.phase {
@@ -232,7 +234,7 @@ fn connected(table: &mut Table<'_>, now: &Now, project: &str, password: &str, re
     if now.reports && !host {
         let label = format!("Something Went Wrong… ({})", keymap::text(Action::Report));
         if table.button(&label, true).on_hover_text("Tells the host's Claude what went wrong, with what you did last and how things are here").clicked() {
-            *request = Some(Request::Report);
+            *report = true;
         }
     }
     if table.button(if host { "Stop Sharing" } else { "Leave" }, true).clicked() {

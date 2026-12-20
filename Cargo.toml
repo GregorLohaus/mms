@@ -22,7 +22,7 @@ vst3 = "0.3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 pollster = "0.4"
 toml = "0.9"
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 # Editing a project together over the internet (src/multiplayer).
 # Without its "portmapper", which asks the router to open a port: not every router takes that well, and
 # the two ends reach one another without.
@@ -30,6 +30,11 @@ iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 spake2 = { version = "0.4", features = ["getrandom"] }
 sha2 = "0.10"
+# Sending a report of what went wrong (src/report/server.rs): what iroh does HTTPS with, which trusts
+# the certificates that the system does.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+base64 = "0.22"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -59,8 +64,8 @@ pulseaudio = ["cpal/pulseaudio"]
 jack = ["cpal/jack"]
 asio = ["cpal/asio"]
 realtime = ["cpal/realtime-dbus"]
-# For developing mms: a box to tell a Claude Code session what went wrong (src/report.rs).
-report = ["dep:serde_json"]
+# For developing mms: reports of what went wrong go to a Claude Code session here (src/report.rs).
+report = []
 
 [profile.dev]
 opt-level = 1

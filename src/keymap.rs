@@ -211,13 +211,6 @@ pub struct Spec {
     pub defaults: Vec<Binding>,
 }
 
-impl Spec {
-    /// Whether it does anything now, so it is worth listing.
-    pub fn works(&self) -> bool {
-        !self.action.reports() || crate::report::is_on()
-    }
-}
-
 const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation];
 const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Slices];
 
@@ -276,8 +269,8 @@ pub fn specs() -> &'static [Spec] {
             key(Action::Open, "open", "Open", global, &[(ctrl, Key::O)]),
             key(Action::New, "new", "New", global, &[(ctrl, Key::N)]),
             key(Action::Render, "render", "Render", global, &[(ctrl, Key::R)]),
-            key(Action::Report, "report", "Report to Claude", global, &[(ctrl_shift, Key::R)]),
-            key(Action::ReportArea, "report.area", "Screenshot for Claude", global, &[(ctrl_shift, Key::A)]),
+            key(Action::Report, "report", crate::report::BOX, global, &[(ctrl_shift, Key::R)]),
+            key(Action::ReportArea, "report.area", if cfg!(feature = "report") { "Screenshot for Claude" } else { "Screenshot for a Report" }, global, &[(ctrl_shift, Key::A)]),
             key(Action::Quit, "quit", "Quit", global, &[(ctrl, Key::Q)]),
             key(Action::CloseProject, "project.close", "Close Project", global, &[(ctrl, Key::W)]),
             key(Action::KeyboardMidi, "keyboard-midi", "Keyboard MIDI", &[Scope::Global, Scope::KeyboardMidi], &[(ctrl_shift, Key::M)]),

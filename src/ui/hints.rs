@@ -76,7 +76,7 @@ fn fill_rows(widths: &[f32], width: f32, most: usize, end: f32) -> Vec<usize> {
 /// The shortcuts of `scope` in the rows of a bar `width` wide, `most` at most, and then those there
 /// is no room for.
 fn rows(ui: &Ui, scope: Scope, width: f32, most: usize) -> (Vec<Vec<Action>>, Vec<Action>) {
-    let mut all = keymap::specs().iter().filter(|s| s.scopes.contains(&scope) && s.works()).map(|s| s.action).collect::<Vec<_>>().into_iter();
+    let mut all = keymap::specs().iter().filter(|s| s.scopes.contains(&scope)).map(|s| s.action).collect::<Vec<_>>().into_iter();
     let widths: Vec<f32> = all.clone().map(|a| widgets::shortcut_width(ui, &keys(a), keymap::spec(a).label)).collect();
     let room = width - widgets::heading_width(ui, scope.label());
     let rows = fill_rows(&widths, room, most, widgets::aside_width(ui, &more(widths.len())));

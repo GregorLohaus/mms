@@ -3,10 +3,11 @@
 //! which the widgets name themselves in (`widgets::name`, `Response::widget_info`). As that takes
 //! egui time, only a frame that is to be read makes one (`ask`).
 //!
-//! What stands in text fields is never in here, only that there is one.
+//! What stands in text fields is never in here, only that there is one, nor what is to be kept out of
+//! reports (`hide`).
 
 use eframe::egui::accesskit::{Node, Role, Toggled};
-use eframe::egui::{self, Id, IdMap, LayerId, Order, Pos2, Rect, pos2};
+use eframe::egui::{self, Id, IdMap, LayerId, Order, Pos2, Rect, Response, pos2};
 
 /// How much of something is to be in an area, each way across, for it to be one of those in it.
 const MOSTLY: f32 = 0.5;
@@ -19,12 +20,14 @@ const TEXT: usize = 80;
 const DEEP: usize = 64;
 
 /// Who has egui make the tree, kept in its memory.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Tree {
     /// This frame's is to be read.
     asked: bool,
     /// A screen reader reads each frame's.
     reader: bool,
+    /// Where this frame shows what isn't to be read.
+    hidden: Vec<Rect>,
 }
 
 impl Tree {
@@ -37,6 +40,12 @@ impl Tree {
 pub fn ask(ctx: &egui::Context) {
     Tree::of(ctx, |t| t.asked = true);
     ctx.enable_accesskit();
+}
+
+/// Keeps what `shown` says out of reports, also out of their pictures of this frame: what lets
+/// someone into a session is for nobody else.
+pub fn hide(shown: &Response) {
+    Tree::of(&shown.ctx, |t| t.hidden.push(shown.rect.expand(1.0)));
 }
 
 /// Whether `rect` is mostly in `area`, or `area` in it, each way across.
@@ -98,6 +107,8 @@ pub struct Screen {
     /// What had the keyboard.
     focused: Option<Id>,
     pointer: Option<Pos2>,
+    /// Where it showed what isn't for reports.
+    pub hidden: Vec<Rect>,
 }
 
 /// How large `rect` is, in points.
@@ -167,11 +178,12 @@ impl Screen {
     /// tree is made for screen readers too, and goes on being made where one reads it.
     pub fn read(ctx: &egui::Context) -> Option<Self> {
         let made = ctx.viewport(|v| v.this_pass.accesskit_state.is_some());
-        let Tree { asked, reader } = Tree::of(ctx, |t| {
+        let Tree { asked, reader, hidden } = Tree::of(ctx, |t| {
             if !t.asked {
                 t.reader = made;
             }
-            std::mem::replace(t, Tree { asked: false, ..*t })
+            let reader = t.reader;
+            std::mem::replace(t, Tree { reader, ..Default::default() })
         });
         if !asked {
             return None;
@@ -220,6 +232,7 @@ impl Screen {
                     if holds {
                         holders.insert(w.id, parts.len());
                     }
+                    let name = if kind == "text" && hidden.iter().any(|h| h.contains(rect.center())) { "(kept out of reports)".into() } else { name };
                     let edge = edge(*layer, w.id);
                     let listed = edge.is_none() && node.role() != Role::Splitter && (holds || !kind.is_empty() || !name.is_empty());
                     let name = edge.map_or(name, String::from);
@@ -227,7 +240,7 @@ impl Screen {
                     parts.push(Part { id: w.id, parent, layer: *layer, rect, holds, kind, name, value, on, disabled: node.is_disabled(), listed });
                 }
             }
-            Some(Self { parts, layers, focused, pointer })
+            Some(Self { parts, layers, focused, pointer, hidden })
         })
     }
 

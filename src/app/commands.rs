@@ -72,6 +72,7 @@ tab editor|devices|automation|<any view>
 tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name> <new> | remove <name>]
 automation <track>
 show-automation on|off
+expand-automation [on|off]   (opens or closes the lanes of every track that has some, as A in the arranger; without on|off, opens them unless they all are open and shown)
 automation-lane <track> volume|pan|<device> <param index>
 automation-point <track> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
@@ -758,6 +759,17 @@ impl App {
             "show-automation" => {
                 self.session.show_automation = args.get(1).map(String::as_str) != Some("off");
                 ok("")
+            }
+            "expand-automation" => {
+                let open = match args.get(1).map(String::as_str) {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    None => None,
+                    Some(_) => return Err("expected on|off".into()),
+                };
+                let open = crate::ops::expand_automation(&mut self.project, &mut self.session.show_automation, open).ok_or("no track has automation lanes")?;
+                self.session.action_label = Some(if open { "Expand All Automation" } else { "Collapse All Automation" }.into());
+                ok(if open { "on" } else { "off" })
             }
             "automation-lane" => {
                 let t = self.track_index(args, 1)?;

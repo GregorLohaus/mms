@@ -244,6 +244,7 @@ Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side]
 | `join` | Joins the clips in the time selection into one clip of exactly that range on each of its tracks, and selects them (Cmd+J in the arranger). Where none of the tracks has a clip in the range, each gets an empty MIDI clip of it; groups hold none, and a muted clip there is not covered up. Returns the new clips' IDs. |
 | `split` | With a time selection: splits at both selection boundaries on the time-selection tracks and selects clips inside. Otherwise splits selected clips at the playhead; if no clips are selected, uses clips crossing the playhead on the selected track. |
 | `slice <clip> <beat>` | Splits the specified clip at an absolute arrangement beat and selects the new right-hand clip. |
+| `expand-automation [on\|off]` | Opens or closes the automation lanes of every track that has some (A in the arranger; a track's own **A** button does it for that track), and with `on` shows lanes at all, as `show-automation on` does. Without `on\|off` it opens them unless they are all open and shown, then closes them. Each is a step of the history. Replies `on` or `off`; `error no track has automation lanes` where none has. |
 
 `delete-time`, `duplicate-time`, and time-selection `split` require a stored time selection. The split/slice handlers can report `error nothing to do`. A successful time-range command does not necessarily imply any material was affected (for example, the track set may be empty).
 
@@ -654,7 +655,7 @@ The current dispatcher has no direct command for:
 
 - Adding, deleting or editing individual arranged MIDI notes; creating an empty clip; setting clip start/length/offset/name/color.
 - Renaming, removing or reordering tracks; setting track/master volume, pan, mute, solo or arm.
-- Creating or editing automation lanes/points, enabling/disabling/reordering devices, or addressing master-track devices.
+- Enabling/disabling/reordering devices, or addressing master-track devices.
 - Changing time signature, audio host/device/sample rate, or auto-warp settings.
 - Clearing only the time selection, or querying all UI geometry/selection fields.
 - Text input, clipboard payloads, mouse-wheel scrolling, or operating-system mouse/keyboard events.

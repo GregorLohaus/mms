@@ -1627,7 +1627,7 @@ impl Arranger {
                         child.spacing_mut().item_spacing.x = 3.0;
                         widgets::name(&child, chips.intersect(visible), &track.name);
                         let was = track.automation_open;
-                        widgets::chip(&mut child, &mut track.automation_open, "A", theme::accent()).on_hover_text("Automation lanes");
+                        widgets::chip(&mut child, &mut track.automation_open, "A", theme::accent()).on_hover_text(format!("Automation lanes ({}: every track's)", keymap::text(Action::ExpandAutomation)));
                         if track.automation_open && !was && track.automation.is_empty() {
                             track.ensure_lane(ParamTarget::Volume);
                         }
@@ -1956,6 +1956,12 @@ impl Arranger {
             && let Some(id) = session.selection.track.filter(|t| project.track(*t).is_some_and(|t| t.group))
         {
             apply_group_action(project, session, GroupAction::Ungroup(id));
+        }
+        if pressed(Action::ExpandAutomation) {
+            match crate::ops::expand_automation(project, &mut session.show_automation, None) {
+                Some(open) => session.action_label = Some(if open { "Expand All Automation" } else { "Collapse All Automation" }.into()),
+                None => session.status = Some(("No track has automation lanes yet".into(), std::time::Instant::now())),
+            }
         }
         let (delete, duplicate, all, escape, mute, split, loop_range, join) = (
             pressed(Action::ClipDelete),

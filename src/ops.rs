@@ -258,11 +258,55 @@ pub fn paste(project: &mut Project, selection: &mut Selection, board: &Clipboard
     made
 }
 
+/// Opens (`Some(true)`) or closes the automation lanes of every track that has some; without
+/// `open`, opens them all unless they all are and `shown`, then closes them. Opening them shows
+/// lanes at all (`shown`, the session's). Says which it did, or nothing when no track has a lane.
+pub fn expand_automation(project: &mut Project, shown: &mut bool, open: Option<bool>) -> Option<bool> {
+    let tracks: Vec<_> = project.tracks.iter_mut().filter(|t| !t.automation.is_empty()).collect();
+    if tracks.is_empty() {
+        return None;
+    }
+    let open = open.unwrap_or_else(|| !*shown || tracks.iter().any(|t| !t.automation_open));
+    for track in tracks {
+        track.automation_open = open;
+    }
+    *shown |= open;
+    Some(open)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::ClipKind;
     use crate::session::TimeSelection;
+
+    #[test]
+    fn expanding_automation_opens_every_track_with_lanes_then_closes_them() {
+        let mut p = Project::empty();
+        let a = p.add_track("A");
+        let b = p.add_track("B");
+        let bare = p.add_track("Bare");
+        p.track_mut(a).unwrap().ensure_lane(crate::model::ParamTarget::Volume);
+        p.track_mut(b).unwrap().ensure_lane(crate::model::ParamTarget::Pan);
+        p.track_mut(a).unwrap().automation_open = true;
+        let open = |p: &Project| [a, b, bare].map(|t| p.track(t).unwrap().automation_open);
+        let mut shown = true;
+        assert_eq!(expand_automation(&mut p, &mut shown, None), Some(true));
+        assert_eq!(open(&p), [true, true, false]);
+        assert_eq!(expand_automation(&mut p, &mut shown, None), Some(false));
+        assert_eq!(open(&p), [false, false, false]);
+        assert!(shown);
+        assert_eq!(expand_automation(&mut p, &mut shown, Some(false)), Some(false));
+        assert_eq!(expand_automation(&mut p, &mut shown, Some(true)), Some(true));
+        assert_eq!(open(&p), [true, true, false]);
+        // All open but none shown: the lanes are shown, not closed.
+        shown = false;
+        assert_eq!(expand_automation(&mut p, &mut shown, None), Some(true));
+        assert!(shown);
+        let mut empty = Project::empty();
+        empty.add_track("Bare");
+        assert_eq!(expand_automation(&mut empty, &mut shown, None), None);
+    }
 
     #[test]
     fn copied_clips_paste_at_the_target_track_keeping_their_layout() {

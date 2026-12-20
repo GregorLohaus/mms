@@ -73,6 +73,8 @@ pub enum Action {
     GridCoarser,
     GridToggle,
     ToggleAutomation,
+    /// Opens the automation lanes of every track that has some, or closes them all.
+    ExpandAutomation,
     ToggleLayers,
     ToggleExpression,
     ClipDelete,
@@ -304,6 +306,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::UnlinkClips, "clip.unlink", "Unlink Clips", arranger, &[(ctrl_shift, Key::K)]),
             key(Action::Group, "track.group", "Group", arranger, &[(ctrl, Key::G)]),
             key(Action::Ungroup, "track.ungroup", "Ungroup", arranger, &[(ctrl_shift, Key::G)]),
+            key(Action::ExpandAutomation, "automation.expand-all", "Expand All Automation", arranger, &[(none, Key::A)]),
             key(Action::NoteDelete, "note.delete", "Delete", notes, &[(none, Key::Delete), (none, Key::Backspace)]),
             key(Action::NoteDuplicate, "note.duplicate", "Duplicate", notes, &[(ctrl, Key::D)]),
             key(Action::NoteUp, "note.up", "Up", notes, &[(none, Key::ArrowUp)]),

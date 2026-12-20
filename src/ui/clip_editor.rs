@@ -308,6 +308,12 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
                     // where it is in the content (the editor shows it from the clip's origin).
                     let c = before.start - sources[*slot].origin;
                     let (a, b) = (s.play(c), s.play(c + before.length));
+                    // The slice ends the note where it ends (or the clip does): lengthened past
+                    // that, it is heard no longer, and the original isn't lengthened again each frame.
+                    let shown = project.clip(ids[*slot]).map_or(f64::INFINITY, |c| c.visible_content().1);
+                    let end = sources[*slot].origin + s.end().min(shown);
+                    let lengthened = (n.start - before.start).abs() < 1e-9 && n.end() > end.max(before.end()) + 1e-9;
+                    let n = if lengthened { &Note { length: end.max(before.end()) - n.start, ..n.clone() } } else { n };
                     apply_heard(&mut per[*slot], *note, s.reversed, (a.min(b), a.max(b)), before, n);
                 }
             }
@@ -1427,6 +1433,34 @@ mod tests {
     }
 
     #[test]
+    fn a_heard_note_lengthened_past_its_slice_stops_where_the_slice_does() {
+        let mut project = Project::empty();
+        let track = project.add_track("A");
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 8.0);
+        let extent = clip.visible_content();
+        if let ClipContent::Midi(m) = &mut clip.content {
+            m.add(Note::new(60, 1.0, 0.5, 0.8));
+            m.slices.cut(2.0, extent).unwrap();
+        }
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let sources = vec![source(&project, id)];
+        let original = |p: &Project| match &p.clip(id).unwrap().content {
+            ClipContent::Midi(m) => (m.notes[0].start, m.notes[0].end()),
+            _ => unreachable!(),
+        };
+        // Dragged to 3 frame after frame, each from what the editor showed the frame before.
+        for _ in 0..5 {
+            let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+            let (n, slice) = m.slices.heard_notes(&m.notes, 0.0, 8.0).remove(0);
+            let owner = HashMap::from([(100, Owner { slot: 0, note: n.id, heard: Some((slice.unwrap(), Note { id: 100, ..n.clone() })) })]);
+            let combined = vec![Note { id: 100, length: 2.0, ..n }];
+            scatter(&mut project, &[id], &sources, &owner, &combined, None, true, &mut |_, _, n| n);
+        }
+        assert_eq!(original(&project), (1.0, 2.0), "as far as its slice plays, once");
+    }
+
+    #[test]
     fn a_lone_clip_keeps_its_own_note_ids() {
         let mut project = Project::empty();
         let track = project.add_track("A");
@@ -1505,6 +1539,61 @@ mod tests {
         session.selection.notes.clear();
         frame(&mut project, &mut session, &[egui::Key::Delete]);
         assert!(pitches(&project).is_empty());
+    }
+
+    #[test]
+    fn picked_notes_lengthened_past_their_takes_stretch_are_heard_as_drawn() {
+        use crate::model::{MidiData, Take};
+        // Two takes comped: 3 from beat 8 to 12, 7 after it. Three notes of take 3 in its last beat.
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 32.0);
+        let ClipContent::Midi(m) = &mut clip.content else { unreachable!() };
+        let chord = [59, 64, 68].iter().enumerate().map(|(i, p)| Note { id: 42 + i as u32, ..Note::new(*p, 11.0, 1.0, 0.8) }).collect();
+        m.takes.push(Take { id: 3, notes: chord });
+        m.takes.push(Take { id: 7, notes: vec![Note { id: 1, ..Note::new(71, 14.0, 1.0, 0.8) }] });
+        m.comp_range(7, 0.0, 32.0);
+        m.comp_range(3, 8.0, 12.0);
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let midi = |p: &Project| match &p.clip(id).unwrap().content {
+            ClipContent::Midi(m) => m.clone(),
+            _ => unreachable!(),
+        };
+        let mut session = Session { focus: Focus::Editor, ..Default::default() };
+        session.selection.track = Some(track);
+        let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
+        let mut frame = |project: &mut Project, session: &mut Session, editor: &mut ClipEditor, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, project, session, &mut media, id));
+            });
+        };
+        frame(&mut project, &mut session, &mut editor, Vec::new());
+        session.selection.notes = (42..45).map(|n| MidiData::comped_id(3, n, 0)).collect();
+        frame(&mut project, &mut session, &mut editor, Vec::new());
+        // The middle one's end dragged a beat on, a little a frame.
+        let r = editor.roll.note_rect(editor.roll.grid, &Note::new(64, 11.0, 1.0, 0.8));
+        let at = pos2(r.right() - 2.0, r.center().y);
+        let to = pos2(editor.roll.axis.x_written(13.0), at.y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut project, &mut session, &mut editor, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut project, &mut session, &mut editor, vec![button(at, true)]);
+        for k in 1..=20 {
+            frame(&mut project, &mut session, &mut editor, vec![egui::Event::PointerMoved(at + (to - at) * (k as f32 / 20.0))]);
+        }
+        frame(&mut project, &mut session, &mut editor, vec![button(to, false)]);
+        frame(&mut project, &mut session, &mut editor, Vec::new());
+        let m = midi(&project);
+        let take = |t: u32| m.takes.iter().find(|x| x.id == t).unwrap().notes.iter().map(|n| (n.pitch, n.start, n.end())).collect::<Vec<_>>();
+        assert_eq!(take(3), vec![(59, 11.0, 13.0), (64, 11.0, 13.0), (68, 11.0, 13.0)], "all three, once each, as far as they were dragged");
+        assert_eq!(take(7), vec![(71, 14.0, 15.0)]);
+        assert_eq!(m.take_at(12.5), 3, "take 3 plays as far as its notes now reach");
+        assert_eq!(m.take_at(13.2), 7);
+        let heard: Vec<(u8, f64, f64)> = m.comped().iter().filter(|n| n.start >= 11.0 && n.start < 12.0).map(|n| (n.pitch, n.start, n.end())).collect();
+        assert_eq!(heard, take(3), "and are heard as they are drawn");
+        assert_eq!(session.selection.notes.len(), 3, "still picked");
+        assert_eq!(session.action_label.as_deref(), Some("Resize 3 Notes"), "the step is named for the notes, not the comp");
     }
 }
 

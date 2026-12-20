@@ -578,7 +578,9 @@ impl MidiData {
 
     /// Takes the comped notes as edited back into the takes they come from: a changed note changes
     /// its take's (only as it moved, grew and was re-pitched where only part of it plays), a missing
-    /// one leaves its take, and a new one goes into the take playing where it starts.
+    /// one leaves its take, and a new one goes into the take playing where it starts. A note
+    /// lengthened past where its take plays takes its take along: the comp picks it as far as the
+    /// note now reaches, so it is heard as it was drawn.
     pub fn set_comped(&mut self, edited: Vec<Note>) {
         if self.comp.is_empty() {
             self.notes = edited;
@@ -588,6 +590,7 @@ impl MidiData {
         let mut seen = std::collections::HashSet::new();
         // A note playing in parts changes once, however many of its parts were edited.
         let mut changed = std::collections::HashSet::new();
+        let mut reached = Vec::new();
         for n in edited {
             let Some(old) = before.get(&n.id) else {
                 self.add_comped(n);
@@ -599,8 +602,19 @@ impl MidiData {
             }
             let (take, id) = Self::take_of(old.id);
             let Some(t) = self.take_notes_mut(take).and_then(|notes| notes.iter_mut().find(|x| x.id == id)) else { continue };
+            let lengthened = (n.start - old.start).abs() < 1e-9 && n.end() > old.end() + 1e-9;
+            if lengthened {
+                reached.push((take, old.end(), n.end()));
+            }
             if (t.start - old.start).abs() < 1e-9 && (t.length - old.length).abs() < 1e-9 {
                 *t = Note { id, ..n };
+            } else if lengthened && t.end() > old.end() + 1e-9 {
+                // Its part was cut where another take's stretch began: the comp shows more of it,
+                // and only past its own end does it get longer.
+                t.length = t.length.max(n.end() - t.start);
+                t.pitch = n.pitch;
+                t.velocity = n.velocity;
+                t.pan = n.pan;
             } else {
                 let (moved, grown) = (n.start - old.start, n.end() - old.end());
                 t.start += moved;
@@ -615,6 +629,9 @@ impl MidiData {
             if let Some(notes) = self.take_notes_mut(take) {
                 notes.retain(|x| x.id != local);
             }
+        }
+        for (take, from, to) in reached {
+            self.comp_range(take, from, to);
         }
     }
 
@@ -1841,6 +1858,34 @@ mod comp_tests {
         m.set_comped(edited);
         assert_eq!(m.takes[0].notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![72, 76, 79], "the edit and the note drawn in the take's stretch are the take's");
         assert_eq!(shape(&m.notes), vec![(48, 3.0, 3.5)], "taking a part away takes its note; one drawn elsewhere is a drawn note");
+    }
+
+    #[test]
+    fn a_note_lengthened_past_where_its_take_plays_takes_its_take_along() {
+        let mut m = comped();
+        // The take's 74 lengthened from 1.75 to 2.5, past the end of its take's stretch (2), frame
+        // after frame as a drag does: each from what the comp played the frame before.
+        for _ in 0..5 {
+            let mut edited = m.comped();
+            let high = edited.iter_mut().find(|n| n.pitch == 74).unwrap();
+            high.length = 1.25;
+            m.set_comped(edited);
+        }
+        assert_eq!(shape(&m.takes[0].notes), vec![(72, 0.0, 4.0), (74, 1.25, 2.5)], "lengthened once, not again each frame");
+        assert_eq!(m.comp, vec![CompSegment { start: 1.0, end: 2.5, take: 1 }], "its take plays as far as it now does");
+        assert_eq!(shape(&m.comped()), vec![(60, 0.0, 1.0), (72, 1.0, 2.5), (74, 1.25, 2.5), (60, 2.5, 4.0)]);
+        // Shortened, it ends sooner; moved, it goes where it is put.
+        let mut edited = m.comped();
+        edited.iter_mut().find(|n| n.pitch == 74).unwrap().length = 0.25;
+        m.set_comped(edited);
+        assert_eq!(shape(&m.takes[0].notes)[1], (74, 1.25, 1.5));
+        assert_eq!(m.comp, vec![CompSegment { start: 1.0, end: 2.5, take: 1 }], "the comp stays");
+        // A drawn note lengthened into a take's stretch gets it back for the drawn notes.
+        let mut edited = m.comped();
+        edited.iter_mut().find(|n| n.pitch == 60 && n.start < 1.0).unwrap().length = 1.5;
+        m.set_comped(edited);
+        assert_eq!(shape(&m.notes), vec![(60, 0.0, 4.0)], "the drawn note was cut by the comp, so it grows by what was added to its part");
+        assert_eq!(m.comp, vec![CompSegment { start: 1.5, end: 2.5, take: 1 }]);
     }
 
     #[test]

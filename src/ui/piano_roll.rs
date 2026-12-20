@@ -73,6 +73,8 @@ pub struct PianoRoll {
     pub(super) labels: std::collections::HashMap<u8, String>,
     /// Asked for from the keyboard: fold or unfold.
     pub(super) fold_toggle: bool,
+    /// Where the notes were last shown.
+    pub(super) grid: Rect,
 }
 
 impl Default for PianoRoll {
@@ -95,6 +97,7 @@ impl Default for PianoRoll {
             rows: None,
             labels: std::collections::HashMap::new(),
             fold_toggle: false,
+            grid: Rect::NOTHING,
         }
     }
 }
@@ -256,6 +259,7 @@ impl PianoRoll {
     pub(super) fn interact(&mut self, ui: &mut Ui, response: &egui::Response, grid: Rect, notes: &mut Vec<Note>, session: &mut Session, bypass: bool) {
         let snap = session.grid.snap(self.axis.px_per_beat);
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
+        self.grid = grid;
         self.slice_hint = None;
         self.cut_marks.clear();
         // The slice tool cuts the notes it's clicked or drawn across; with its shortcut, the clip
@@ -372,11 +376,17 @@ impl PianoRoll {
                                 items: self.selected.iter().map(|i| (*i, notes[*i].start, notes[*i].pitch)).collect(),
                             }
                         }
-                        Edge::Right => Drag::Resize {
-                            primary: index,
-                            items: self.selected.iter().map(|i| (*i, notes[*i].length)).collect(),
-                            start: notes[index].start,
-                        },
+                        Edge::Right => {
+                            // Named for what it does: lengthening into another take's stretch
+                            // changes the comp too, which would name the step otherwise.
+                            let n = self.selected.len();
+                            session.action_label = Some(if n == 1 { "Resize Note".into() } else { format!("Resize {n} Notes") });
+                            Drag::Resize {
+                                primary: index,
+                                items: self.selected.iter().map(|i| (*i, notes[*i].length)).collect(),
+                                start: notes[index].start,
+                            }
+                        }
                     }
                 }
                 None => Drag::Marquee {
@@ -401,9 +411,13 @@ impl PianoRoll {
                     let bottom = items.iter().map(|i| row(i.2)).max().unwrap_or(0);
                     let last = self.row_count() as i32 - 1;
                     let rows = (self.y_row(grid, pos.y) - row((*anchor_pitch).clamp(0, 127) as u8)).clamp(-top, last - bottom);
+                    // A note can leave what the editor shows under the pointer (moved out of the
+                    // stretch its take plays in a comp), and those after it move up.
                     for (i, start, pitch) in items {
-                        notes[*i].start = start + delta;
-                        notes[*i].pitch = self.pitch_of_row(row(*pitch) + rows).clamp(0, 127) as u8;
+                        if let Some(n) = notes.get_mut(*i) {
+                            n.start = start + delta;
+                            n.pitch = self.pitch_of_row(row(*pitch) + rows).clamp(0, 127) as u8;
+                        }
                     }
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
@@ -413,7 +427,9 @@ impl PianoRoll {
                     let new_len = (snap.apply(self.axis.written(pos.x), bypass) - start).max(min);
                     let delta = new_len - primary_len;
                     for (i, len) in items {
-                        notes[*i].length = (len + delta).max(min);
+                        if let Some(n) = notes.get_mut(*i) {
+                            n.length = (len + delta).max(min);
+                        }
                     }
                     self.last_length = new_len;
                     super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);

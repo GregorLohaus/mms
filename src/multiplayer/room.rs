@@ -199,14 +199,14 @@ impl Room {
 
     fn hear(&mut self, seat: u8, said: Said) {
         match said {
-            Said::Change(ops) => {
+            Said::Change { ops, label } => {
                 let ops = shareable(ops);
                 match self.change(&ops) {
                     Ok(fixes) => {
                         self.bring(seat, &ops);
                         let all: Vec<Op> = ops.into_iter().chain(fixes.iter().cloned()).collect();
                         self.tell(Told::Taken(fixes), |s| s == seat);
-                        self.tell(Told::Change { by: seat, ops: all }, |s| s != seat);
+                        self.tell(Told::Change { by: seat, ops: all, label }, |s| s != seat);
                     }
                     Err(why) => self.tell(Told::Refused(why), |s| s == seat),
                 }

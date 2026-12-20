@@ -50,7 +50,8 @@ pub struct Report {
 /// What a person's mms tells the room.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Said {
-    Change(Vec<Op>),
+    /// What was done, and what the steps of the history that did it are called.
+    Change { ops: Vec<Op>, label: String },
     State(State),
     /// It lacks the files of these media.
     Want(Vec<String>),
@@ -83,8 +84,8 @@ pub struct Welcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Told {
     Welcome(Box<Welcome>),
-    /// Someone else changed the project.
-    Change { by: u8, ops: Vec<Op> },
+    /// Someone else changed the project, by the steps `label` names.
+    Change { by: u8, ops: Vec<Op>, label: String },
     /// Its own oldest change on the way went in, with what was put right after it.
     Taken(Vec<Op>),
     /// That change wasn't taken, and why.

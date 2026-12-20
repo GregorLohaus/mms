@@ -987,6 +987,7 @@ enum Lead<'a> {
 pub struct ListRow<'a> {
     label: &'a str,
     detail: String,
+    by: Option<(&'a str, Color32)>,
     lead: Lead<'a>,
     indent: f32,
     selected: bool,
@@ -997,7 +998,7 @@ pub struct ListRow<'a> {
 
 impl<'a> ListRow<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { label, detail: String::new(), lead: Lead::Nothing, indent: 0.0, selected: false, dim: false, accent: theme::accent(), sense: Sense::click() }
+        Self { label, detail: String::new(), by: None, lead: Lead::Nothing, indent: 0.0, selected: false, dim: false, accent: theme::accent(), sense: Sense::click() }
     }
 
     /// Whether it is the one chosen.
@@ -1008,6 +1009,11 @@ impl<'a> ListRow<'a> {
     /// Text at its end saying more about it.
     pub fn detail(self, detail: impl Into<String>) -> Self {
         Self { detail: detail.into(), ..self }
+    }
+
+    /// Who made it, someone else in their colour, before its detail.
+    pub fn by(self, name: &'a str, color: Color32) -> Self {
+        Self { by: Some((name, color)), ..self }
     }
 
     /// A folder, open or not.
@@ -1066,6 +1072,14 @@ impl<'a> ListRow<'a> {
             let galley = painter.layout_no_wrap(self.detail, FontId::proportional(NOTE_TEXT), theme::text_dim());
             end -= galley.size().x;
             painter.galley(pos2(end, y - galley.size().y / 2.0), galley, theme::text_dim());
+            end -= INDENT;
+        }
+        if let Some((name, color)) = self.by {
+            let galley = painter.layout_no_wrap(name.to_string(), FontId::proportional(NOTE_TEXT), color);
+            end -= galley.size().x;
+            painter.galley(pos2(end, y - galley.size().y / 2.0), galley, color);
+            end -= DOT_W;
+            dot(&painter, pos2(end + 1.0, y), color);
             end -= INDENT;
         }
         let color = if self.dim && !self.selected && !hovered { theme::text_dim() } else { theme::text() };

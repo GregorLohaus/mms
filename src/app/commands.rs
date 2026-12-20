@@ -145,7 +145,7 @@ clip-loop <clip> [<start> <end> | off]
 quantize <clip> [strength 0..1]
 marker-add <clip> <beat> | marker-move <clip> <marker> <beat> | marker-remove <clip> <marker>   (audio, video and animation clips)
 snap Off|1/1|1/2|1/4|1/8|1/16|1/32 (add D for dotted, T for triplet: 1/8T) | finer | coarser
-history [entry]
+history [entry]   (in a shared project, others' steps come among one's own, unnumbered, as - <label> (<n> ops) by <name>: only one's own are gone to)
 history-jump <n>
 tool pointer|time|pen|erase|slice
 select-time <start> <end> <track>... | select-lane-time <start> <end> <track> <lane> [<track> <lane>...]
@@ -2960,10 +2960,22 @@ impl App {
             }
             "history" => {
                 let mut out = String::new();
-                let _ = writeln!(out, "{} entries cursor={}", self.history.entries().len(), self.history.cursor());
-                for (i, e) in self.history.entries().iter().enumerate() {
-                    let mark = if i + 1 == self.history.cursor() { ">" } else { " " };
-                    let _ = writeln!(out, "{mark}{} {} ({} ops) parent={}", i + 1, e.label, e.ops.len(), e.parent);
+                let (entries, theirs) = (self.history.entries(), self.history.theirs());
+                let others = if theirs.is_empty() { String::new() } else { format!(" others={}", theirs.len()) };
+                let _ = writeln!(out, "{} entries cursor={}{others}", entries.len(), self.history.cursor());
+                for row in self.history.rows() {
+                    match row {
+                        crate::history::Row::Mine(0) => {}
+                        crate::history::Row::Mine(p) => {
+                            let e = &entries[p - 1];
+                            let mark = if p == self.history.cursor() { ">" } else { " " };
+                            let _ = writeln!(out, "{mark}{p} {} ({} ops) parent={}", e.label, e.ops.len(), e.parent);
+                        }
+                        crate::history::Row::Theirs(k) => {
+                            let t = &theirs[k];
+                            let _ = writeln!(out, " - {} ({} ops) by {}", t.label, t.ops.len(), t.by);
+                        }
+                    }
                 }
                 ok(out.trim_end().to_string())
             }

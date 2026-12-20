@@ -16,7 +16,29 @@ pub struct Entry {
     pub parent: usize,
 }
 
-fn now_ms() -> u64 {
+/// A step someone else took in a project shared with them: shown in its place among one's own, but
+/// not one's own to take back or go to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theirs {
+    /// Their seat in the session, which gives their colour, and their name.
+    pub seat: u8,
+    pub by: String,
+    pub label: String,
+    pub time: u64,
+    pub ops: Vec<Op>,
+    /// How many of one's own entries there were when it came.
+    pub after: usize,
+}
+
+/// A row of the history as it tells what was done, in the order it was: one's own entry at a
+/// position (0 for where it starts), or someone else's step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row {
+    Mine(usize),
+    Theirs(usize),
+}
+
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -117,6 +139,11 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
     }
 }
 
+/// Whether `op` changes the project, not only what is selected.
+fn in_project(op: &Op) -> bool {
+    op.path().first().is_none_or(|key| key != "selection")
+}
+
 /// What a step that only set attributes set.
 fn set(ops: &[Op]) -> Option<Vec<(&[String], &str)>> {
     let mut out = ops.iter().map(|op| if let Op::Set { path, key, .. } = op { Some((path.as_slice(), key.as_str())) } else { None }).collect::<Option<Vec<_>>>()?;
@@ -124,12 +151,12 @@ fn set(ops: &[Op]) -> Option<Vec<(&[String], &str)>> {
     Some(out)
 }
 
-fn mergeable(a: &[Op], b: &[Op]) -> bool {
+pub fn mergeable(a: &[Op], b: &[Op]) -> bool {
     set(a).is_some_and(|x| set(b).is_some_and(|y| x == y))
 }
 
 /// Puts `next`, which set the same as `ops` did, into them.
-fn merge(ops: &mut Vec<Op>, next: Vec<Op>) {
+pub fn merge(ops: &mut Vec<Op>, next: Vec<Op>) {
     for op in next {
         let Op::Set { path, key, new, .. } = op else { continue };
         if let Some(Op::Set { new: target, .. }) = ops.iter_mut().find(|o| matches!(o, Op::Set { path: p, key: k, .. } if *p == path && *k == key)) {
@@ -139,18 +166,24 @@ fn merge(ops: &mut Vec<Op>, next: Vec<Op>) {
     ops.retain(|op| !matches!(op, Op::Set { old, new, .. } if old == new));
 }
 
+/// How soon after a step one that sets the same again goes into it, in milliseconds.
+pub const MERGE_WINDOW: u64 = 1500;
+
 pub struct History {
     entries: Vec<Entry>,
     cursor: usize,
     active: HashMap<usize, usize>,
     doc: Element,
     stable: (Project, Selection),
-    merge_window: u64,
     jumps: u64,
     revision: u64,
     /// Once others have changed the project too: its entries tell only what was done here, and it
     /// doesn't go back before this one, which made the project they share.
     shared: Option<usize>,
+    /// What others did meanwhile, in the order it came.
+    theirs: Vec<Theirs>,
+    /// What the steps taken here since others were last told are called.
+    told: Vec<String>,
 }
 
 pub fn base() -> Element {
@@ -188,10 +221,11 @@ impl History {
             entries,
             doc: written(project, selection),
             stable: (project.clone(), selection.clone()),
-            merge_window: 1500,
             jumps: 0,
             revision: 0,
             shared: None,
+            theirs: Vec::new(),
+            told: Vec::new(),
         }
     }
 
@@ -209,6 +243,7 @@ impl History {
         let cursor = saved.cursor.min(saved.entries.len());
         let mut history = Self::of(saved.entries, cursor, project, selection);
         history.shared = saved.shared;
+        history.theirs = saved.theirs;
         for (i, e) in history.entries.iter().enumerate() {
             history.active.insert(e.parent, i + 1);
         }
@@ -253,6 +288,24 @@ impl History {
         &self.entries
     }
 
+    /// The steps others took in the project, in the order they came.
+    pub fn theirs(&self) -> &[Theirs] {
+        &self.theirs
+    }
+
+    /// Everything that was done, one's own and others', in the order it was.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::with_capacity(self.entries.len() + self.theirs.len() + 1);
+        let mut theirs = self.theirs.iter().enumerate().peekable();
+        for position in 0..=self.entries.len() {
+            rows.push(Row::Mine(position));
+            while let Some((i, _)) = theirs.next_if(|(_, t)| t.after <= position || position == self.entries.len()) {
+                rows.push(Row::Theirs(i));
+            }
+        }
+        rows
+    }
+
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -280,11 +333,14 @@ impl History {
         }
         self.revision += 1;
         let label = label.unwrap_or_else(|| describe(&ops, &self.doc));
+        if ops.iter().any(in_project) {
+            self.tell(label.clone());
+        }
         let time = now_ms();
         let merged = self.cursor > 0
             && self.cursor == self.entries.len()
             && self.entries.last().is_some_and(|last| {
-                last.label == label && time.saturating_sub(last.time) < self.merge_window && mergeable(&last.ops, &ops)
+                last.label == label && time.saturating_sub(last.time) < MERGE_WINDOW && mergeable(&last.ops, &ops)
             });
         if merged {
             let last = self.entries.last_mut().unwrap();
@@ -294,6 +350,8 @@ impl History {
                 let parent = last.parent;
                 self.entries.pop();
                 self.active.retain(|_, c| *c <= self.entries.len());
+                let len = self.entries.len();
+                self.theirs.iter_mut().rev().take_while(|t| t.after > len).for_each(|t| t.after = len);
                 self.cursor = parent;
                 return;
             }
@@ -324,12 +382,24 @@ impl History {
             made.push((position, changes::redo(&mut doc, &self.entries[position - 1].ops)));
         }
         let changed = made.iter().any(|(_, ops)| !ops.is_empty());
+        let (back, forth) = (made.len() - descent.len(), descent.len());
+        let label = |position: usize| &self.entries[position - 1].label;
+        let said = match (back, forth) {
+            (1, 0) => format!("Undo {}", label(self.cursor)),
+            (n, 0) => format!("Undo {n} Steps"),
+            (0, 1) => format!("Redo {}", label(target)),
+            (0, n) => format!("Redo {n} Steps"),
+            _ => format!("Go to {}", label(target)),
+        };
         (*project, *selection) = read(&doc, project)?;
         self.stable = (project.clone(), selection.clone());
         self.doc = doc;
         self.cursor = target;
         self.jumps += 1;
         self.revision += 1;
+        if made.iter().any(|(_, ops)| ops.iter().any(in_project)) {
+            self.tell(said);
+        }
         for (position, ops) in made {
             self.entries[position - 1].ops = ops;
         }
@@ -367,6 +437,43 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         self.redo_target().is_some()
+    }
+
+    /// Notes that a step called `label` was taken here, for the others.
+    fn tell(&mut self, label: String) {
+        if self.shared.is_some() && !self.told.contains(&label) {
+            self.told.push(label);
+        }
+    }
+
+    /// What the steps taken here since the last time are called, for others: their changes go to
+    /// them together.
+    pub fn told(&mut self) -> String {
+        let told = self.told.join(", ");
+        self.told.clear();
+        told
+    }
+
+    /// Notes the step called `label` that the person in `seat`, `by`, took at `time`, which made
+    /// `ops`. One that sets again what their last did, quickly after it, goes into that.
+    pub fn hear(&mut self, seat: u8, by: String, label: String, ops: Vec<Op>, time: u64) {
+        // Theirs is among the last few if it is quick enough to go into: others take only so many
+        // steps meanwhile.
+        let start = self.theirs.len().saturating_sub(64);
+        let last = self.theirs[start..].iter().rposition(|t| t.seat == seat).map(|i| start + i).filter(|i| {
+            let t = &self.theirs[*i];
+            t.label == label && time.saturating_sub(t.time) < MERGE_WINDOW && mergeable(&t.ops, &ops)
+        });
+        if let Some(i) = last {
+            let t = &mut self.theirs[i];
+            merge(&mut t.ops, ops);
+            t.time = time;
+            if t.ops.is_empty() {
+                self.theirs.remove(i);
+            }
+            return;
+        }
+        self.theirs.push(Theirs { seat, by, label, time, ops, after: self.entries.len() });
     }
 
     /// From here on others change the project too.
@@ -423,6 +530,7 @@ pub struct Saved {
     pub entries: Vec<Entry>,
     pub cursor: usize,
     shared: Option<usize>,
+    pub theirs: Vec<Theirs>,
 }
 
 pub fn to_element(history: &History) -> Element {
@@ -432,6 +540,15 @@ pub fn to_element(history: &History) -> Element {
         .attr_opt("shared", history.shared)
         .children(history.entries.iter().map(|e| {
             Element::new("entry").attr("label", &e.label).attr("parent", e.parent).attr("time", e.time).children(e.ops.iter().map(Op::to_element))
+        }))
+        .children(history.theirs.iter().map(|t| {
+            Element::new("theirs")
+                .attr("seat", t.seat)
+                .attr("by", &t.by)
+                .attr("label", &t.label)
+                .attr("after", t.after)
+                .attr("time", t.time)
+                .children(t.ops.iter().map(Op::to_element))
         }))
 }
 
@@ -448,7 +565,18 @@ pub fn from_element(el: &Element) -> Result<Option<Saved>, String> {
             parent: e.parse_or("parent", i)?.min(i),
         });
     }
-    Ok(Some(Saved { cursor: el.parse_or("cursor", entries.len())?, shared: el.get("shared").map(|_| el.parse("shared")).transpose()?, entries }))
+    let mut theirs = Vec::new();
+    for t in el.all("theirs") {
+        theirs.push(Theirs {
+            seat: t.parse_or("seat", 0)?,
+            by: t.get("by").unwrap_or("Someone").to_string(),
+            label: t.get("label").unwrap_or("Edit").to_string(),
+            time: t.parse_or("time", 0)?,
+            ops: t.children.iter().map(Op::from_element).collect::<Result<_, _>>()?,
+            after: t.parse_or("after", entries.len())?.min(entries.len()),
+        });
+    }
+    Ok(Some(Saved { cursor: el.parse_or("cursor", entries.len())?, shared: el.get("shared").map(|_| el.parse("shared")).transpose()?, entries, theirs }))
 }
 
 #[cfg(test)]
@@ -629,6 +757,33 @@ mod tests {
         history.commit(&project, &selection, false, None);
         assert_eq!(history.entries().len(), 2);
         assert_eq!(history.entries()[1].label, "Move Clip");
+    }
+
+    #[test]
+    fn others_steps_are_noted_in_their_place_and_merge_as_ones_own() {
+        let mut project = Project::demo();
+        let mut selection = Selection::default();
+        let mut history = History::start(&project, &selection, "Join");
+        history.share();
+        let volume = |v: &str| vec![Op::Set { path: vec!["project".into(), "tracks".into(), "track#2".into()], key: "volume".into(), old: None, new: Some(v.into()) }];
+        let t = now_ms();
+        history.hear(2, "Ben".into(), "Volume".into(), volume("0.1"), t);
+        history.hear(2, "Ben".into(), "Volume".into(), volume("0.2"), t + 100);
+        // Someone else's, and his later on, are steps of their own.
+        history.hear(3, "Cleo".into(), "Volume".into(), volume("0.3"), t + 200);
+        history.hear(2, "Ben".into(), "Volume".into(), volume("0.4"), t + 100 + MERGE_WINDOW);
+        project.tempo = 99.0;
+        history.commit(&project, &selection, false, None);
+        history.hear(3, "Cleo".into(), "Add Note".into(), Vec::new(), t + 300);
+        let theirs: Vec<(&str, &str)> = history.theirs().iter().map(|t| (t.by.as_str(), t.label.as_str())).collect();
+        assert_eq!(theirs, [("Ben", "Volume"), ("Cleo", "Volume"), ("Ben", "Volume"), ("Cleo", "Add Note")]);
+        assert!(matches!(&history.theirs()[0].ops[..], [Op::Set { new: Some(v), .. }] if v == "0.2"));
+        assert_eq!(history.rows(), [Row::Mine(0), Row::Mine(1), Row::Theirs(0), Row::Theirs(1), Row::Theirs(2), Row::Mine(2), Row::Theirs(3)]);
+        // What was done here is told once, as it was called, and only once shared.
+        assert_eq!(history.told(), "Tempo");
+        history.undo(&mut project, &mut selection);
+        assert_eq!((history.told().as_str(), history.told().as_str()), ("Undo Tempo", ""));
+        assert!(!history.can_undo(), "nothing before the project was shared");
     }
 
     #[test]

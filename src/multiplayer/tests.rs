@@ -222,6 +222,47 @@ fn what_was_on_its_way_when_the_connection_was_lost_arrives_once() {
 }
 
 #[test]
+fn everyone_sees_the_steps_of_all_but_takes_back_only_their_own() {
+    use crate::history::{self, Row};
+    let mut room = Room::new(&Project::demo(), "Demo".into(), false);
+    let mut people: Vec<Someone> = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name)).into();
+    settle(&mut room, &mut people);
+    let (anna, ben) = (people[0].seat, people[1].seat);
+    people[0].project.tempo = 100.0;
+    settle(&mut room, &mut people);
+    ids::take_seat(Some(ben as u64));
+    people[1].project.add_track("Ben's");
+    settle(&mut room, &mut people);
+    // A knob he turns over many frames is one step of his.
+    for i in 0..30 {
+        people[1].project.tracks[0].volume.value = i as f32 / 30.0;
+        settle(&mut room, &mut people);
+    }
+    let theirs = |p: &Someone| p.history.theirs().iter().map(|t| (t.seat, t.by.clone(), t.label.clone())).collect::<Vec<_>>();
+    assert_eq!(theirs(&people[0]), [(ben, "Ben".into(), "Add Track".into()), (ben, "Ben".into(), "Volume".into())]);
+    assert_eq!(theirs(&people[1]), [(anna, "Anna".into(), "Tempo".into())]);
+    // In the order it was done.
+    assert_eq!(people[0].history.rows(), [Row::Mine(0), Row::Mine(1), Row::Mine(2), Row::Theirs(0), Row::Theirs(1)]);
+    assert_eq!(people[1].history.rows(), [Row::Mine(0), Row::Mine(1), Row::Theirs(0), Row::Mine(2), Row::Mine(3)]);
+    // Anna takes back her tempo, not his track, and no more than that.
+    let a = &mut people[0];
+    a.history.undo(&mut a.project, &mut a.selection);
+    assert!(!a.history.can_undo());
+    settle(&mut room, &mut people);
+    for p in &people {
+        assert_eq!((p.project.tempo, p.project.tracks.len()), (Project::demo().tempo, Project::demo().tracks.len() + 1));
+    }
+    assert_eq!(theirs(&people[1])[1], (anna, "Anna".into(), "Undo Tempo".into()));
+    // What she saw stays with her copy of the project once she saves it.
+    let a = &people[0];
+    let saved = history::from_element(&history::to_element(&a.history)).unwrap().unwrap();
+    let restored = History::restore(saved, &a.project, &a.selection);
+    assert_eq!((restored.theirs(), restored.rows()), (a.history.theirs(), a.history.rows()));
+    assert!(!restored.can_undo() && restored.replay(1).is_err());
+    ids::take_seat(None);
+}
+
+#[test]
 fn everyone_knows_where_the_others_are() {
     let mut room = Room::new(&Project::demo(), "Demo".into(), false);
     let [anna, ben] = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name));
@@ -294,7 +335,7 @@ fn a_room_takes_nothing_that_breaks_the_project() {
     ];
     for ops in said {
         ids::take_seat(Some(0));
-        room.take(Input::Said { seat: people[1].seat, said: Said::Change(ops) });
+        room.take(Input::Said { seat: people[1].seat, said: Said::Change { ops, label: String::new() } });
     }
     settle(&mut room, &mut people[..1]);
     let anna = &people[0].project;
@@ -408,9 +449,9 @@ fn joining_takes_the_code_and_the_password() {
     assert_eq!(ben.line.phase(), Phase::Open);
     // What one does the other hears, and is told it went in.
     let op = Op::Set { path: vec!["project".into()], key: "tempo".into(), old: None, new: Some("99".into()) };
-    ben.line.say(Said::Change(vec![op.clone()]));
-    let (by, ops) = anna.told("Ben's change", |t| if let Told::Change { by, ops } = t { Some((*by, ops.clone())) } else { None });
-    assert_eq!((by, ops), (welcome.seat, vec![op]));
+    ben.line.say(Said::Change { ops: vec![op.clone()], label: "Tempo".into() });
+    let (by, ops, label) = anna.told("Ben's change", |t| if let Told::Change { by, ops, label } = t { Some((*by, ops.clone(), label.clone())) } else { None });
+    assert_eq!((by, ops, label.as_str()), (welcome.seat, vec![op], "Tempo"));
     ben.told("that it went in", |t| matches!(t, Told::Taken(_)).then_some(()));
     // A state too long to go with what is said comes as well, and a report with a picture.
     let state = State { device: 77, number: 0, state: (0..400_000u32).map(|i| ((i * 31) >> 7) as u8).collect::<Vec<_>>().into() };
@@ -450,7 +491,7 @@ fn a_lost_connection_is_made_again() {
     hosting.lose_everyone();
     wait("noticing", || matches!(ben.line.phase(), Phase::Trouble(_)).then_some(()));
     // Said into the void: it isn't said again when the connection is back, as the copy does that.
-    let tempo = |to: &str| Said::Change(vec![Op::Set { path: vec!["project".into()], key: "tempo".into(), old: None, new: Some(to.into()) }]);
+    let tempo = |to: &str| Said::Change { ops: vec![Op::Set { path: vec!["project".into()], key: "tempo".into(), old: None, new: Some(to.into()) }], label: "Tempo".into() };
     ben.line.say(tempo("50"));
     let second = ben.welcome();
     assert_eq!(first.seat, second.seat, "he is who he was");
@@ -500,7 +541,7 @@ fn guest_with_files() {
     let (_, clip) = with_file(&mut project, "Voice.wav", &contents(2));
     let before = doc(&project);
     project.tracks[0].clips.push(clip);
-    ben.line.say(Said::Change(shareable(diff(before, &doc(&project), personal))));
+    ben.line.say(Said::Change { ops: shareable(diff(before, &doc(&project), personal)), label: "Add Clip".into() });
     ben.told("that it went in", |t| matches!(t, Told::Taken(_)).then_some(()));
     assert_eq!(ben.over("the session is"), "Anna stopped sharing the project");
 }

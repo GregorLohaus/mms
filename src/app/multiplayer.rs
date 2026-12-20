@@ -244,10 +244,11 @@ impl Multiplayer {
             self.line.say(said);
         }
         match &*told {
-            Told::Change { by, ops } => {
+            Told::Change { by, ops, label } => {
                 self.states.turned.extend(devices_turned(ops));
                 self.look_for_files |= ops.iter().any(|op| !matches!(op, Op::Set { key, .. } if key != "media"));
-                self.news = Some(format!("{}: {}", self.name_of(*by), describe(ops, self.copy.room())));
+                let label = if label.is_empty() { describe(ops, self.copy.room()) } else { label.clone() };
+                self.news = Some(format!("{}: {label}", self.name_of(*by)));
             }
             Told::Refused(why) => self.news = Some(format!("The last change didn't go to the others: {why}")),
             Told::State(state) => self.states.hear(state),
@@ -332,7 +333,7 @@ impl Multiplayer {
         bench.project.reserve_ids(self.next_id);
         let before = bench.history.jumps();
         if let Some(said) = self.copy.sync(bench.history, bench.project, bench.selection, wait)? {
-            if let Said::Change(ops) = &said {
+            if let Said::Change { ops, .. } = &said {
                 self.states.mine.extend(plugins_in(ops));
             }
             self.line.say(said);

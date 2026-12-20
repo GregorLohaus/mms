@@ -102,6 +102,9 @@ impl To {
 struct Seen {
     project: usize,
     entries: usize,
+    cursor: usize,
+    /// How many steps others took, as far as the history here knows.
+    theirs: usize,
     jumps: u64,
     playing: bool,
     recording: bool,
@@ -234,6 +237,8 @@ impl App {
         let now = Seen {
             project: self.front,
             entries: entries.len(),
+            cursor: self.history.cursor(),
+            theirs: self.history.theirs().len(),
             jumps: self.history.jumps(),
             playing: transport.playing,
             recording: transport.recording,
@@ -246,7 +251,9 @@ impl App {
         }
         if now.project != was.project {
             report::note(format!("project \"{}\" in front", self.display_name()));
-        } else if now.jumps != was.jumps {
+        } else if let Some(theirs) = self.history.theirs().last().filter(|_| now.theirs > was.theirs) {
+            report::note(format!("{} took a step: {} ({} changes)", theirs.by, theirs.label, theirs.ops.len()));
+        } else if now.jumps != was.jumps && (now.cursor != was.cursor || now.entries == was.entries) {
             report::note(format!("history went to entry {} of {}", self.history.cursor(), entries.len()));
         } else if let Some(last) = entries.last().filter(|_| now.entries > was.entries) {
             report::note(format!("edit {}: {} ({} changes)", entries.len(), last.label, last.ops.len()));
@@ -397,15 +404,27 @@ impl App {
     fn report_state(&mut self, ctx: &egui::Context) -> Vec<(String, String)> {
         let session = &self.session;
         let mut history = String::new();
-        let entries = self.history.entries();
+        let (entries, theirs) = (self.history.entries(), self.history.theirs());
         let _ = writeln!(history, "at entry {} of {}", self.history.cursor(), entries.len());
-        for (i, entry) in entries.iter().enumerate().skip(entries.len().saturating_sub(ENTRIES)) {
-            let _ = writeln!(history, "{} {} (after {})", i + 1, entry.label, entry.parent);
-            for op in entry.ops.iter().take(OPS) {
+        let rows = self.history.rows();
+        for row in rows.iter().skip(rows.len().saturating_sub(ENTRIES)) {
+            let ops = match *row {
+                crate::history::Row::Mine(0) => continue,
+                crate::history::Row::Mine(p) => {
+                    let entry = &entries[p - 1];
+                    let _ = writeln!(history, "{p} {} (after {})", entry.label, entry.parent);
+                    &entry.ops
+                }
+                crate::history::Row::Theirs(k) => {
+                    let _ = writeln!(history, "- {} (by {})", theirs[k].label, theirs[k].by);
+                    &theirs[k].ops
+                }
+            };
+            for op in ops.iter().take(OPS) {
                 let _ = writeln!(history, "    {op}");
             }
-            if entry.ops.len() > OPS {
-                let _ = writeln!(history, "    … {} more", entry.ops.len() - OPS);
+            if ops.len() > OPS {
+                let _ = writeln!(history, "    … {} more", ops.len() - OPS);
             }
         }
         let mut queries: Vec<String> = ["state", "clips", "sections", "layout", "settings", "projects", "exports", "render-status", "missing-plugins"].map(String::from).to_vec();

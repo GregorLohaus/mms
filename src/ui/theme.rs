@@ -297,6 +297,8 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.separator);
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.0 };
+    // Whatever the system is in: egui keeps a style for each, and these are the only ones set.
+    ctx.set_theme(if is_dark() { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.set_visuals(visuals);
     ctx.style_mut(|s| {
         s.spacing.window_margin = egui::Margin::symmetric(8, 6);
@@ -359,5 +361,14 @@ mod tests {
         assert_eq!(p.bg, Palette::DARK.bg);
         assert_eq!(problems.len(), 2);
         assert!(parse("[colors]").is_err(), "a theme needs a name");
+    }
+
+    #[test]
+    fn the_colours_are_mms_own_also_where_the_system_is_in_light_mode() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let _ = ctx.run(egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() }, |_| {});
+        let style = ctx.style();
+        assert_eq!((style.visuals.extreme_bg_color, style.spacing.interact_size.y), (current().panel_dark, ROW_H));
     }
 }

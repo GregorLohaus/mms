@@ -1,0 +1,336 @@
+//! Editing a project together: the window to host the one in front or join someone else's, and to
+//! see who is in it; and the window about plugins that aren't on this computer, where something
+//! else can be put in for each.
+
+use eframe::egui::{self, Ui};
+
+use super::{theme, widgets, window};
+use crate::keymap::{self, Action};
+use crate::model::{Device, DeviceKind, PluginFormat, Track, Uid};
+use crate::multiplayer::{HOST, Person, Phase, Transfer};
+use crate::plugin::PluginInfo;
+use crate::session::Session;
+
+/// What the windows ask the app for.
+pub enum Request {
+    Host { password: String },
+    Join { code: String, password: String },
+    Leave,
+    Remove(u8),
+    /// Something to stand in for plugins where they aren't installed, or nothing.
+    Replace { devices: Vec<Uid>, with: Option<Replacement> },
+    /// What stands in for plugins takes their place for everyone.
+    Keep(Vec<Uid>),
+    /// The box to tell the host what went wrong.
+    Report,
+}
+
+#[derive(Clone)]
+pub enum Replacement {
+    BuiltIn(String),
+    Plugin(PluginInfo),
+}
+
+/// A plugin in the project in front that isn't on this computer.
+pub struct Missing {
+    pub key: String,
+    pub name: String,
+    pub format: PluginFormat,
+    pub kind: DeviceKind,
+    pub devices: Vec<Uid>,
+    /// The tracks they are on.
+    pub tracks: Vec<String>,
+    /// What stands in for them, where that is the same for all.
+    pub stand_in: Option<String>,
+}
+
+/// How the session of the project in front is going.
+pub struct Now {
+    pub phase: Phase,
+    /// What others join with, for the host.
+    pub code: Option<String>,
+    pub seat: u8,
+    pub people: Vec<Person>,
+    pub transfers: Vec<Transfer>,
+    /// The host's Claude takes reports of what went wrong.
+    pub reports: bool,
+}
+
+/// What the windows show, and what is typed into them.
+#[derive(Default)]
+pub struct Windows {
+    pub open: bool,
+    /// Join someone else's, rather than host one.
+    pub join: bool,
+    pub code: String,
+    pub password: String,
+    /// Dev builds: guests' reports aren't taken.
+    pub no_reports: bool,
+    pub request: Option<Request>,
+    pub error: Option<String>,
+    pub now: Option<Now>,
+    /// How far joining a session is.
+    pub joining: Option<Phase>,
+    pub missing: Vec<Missing>,
+    pub show_missing: bool,
+}
+
+impl Windows {
+    /// Whether a session hosted from here takes guests' reports: dev builds can start Claude.
+    pub fn takes_reports(&self) -> bool {
+        cfg!(feature = "report") && !self.no_reports
+    }
+}
+
+pub fn show(ctx: &egui::Context, session: &mut Session) {
+    if session.multiplayer.open {
+        let open = window::dialog(ctx, "Multiplayer", |_| {}, |ui| {
+            let project = session.projects.get(session.front_project).map_or(String::new(), |p| p.name.clone());
+            let w = &mut session.multiplayer;
+            widgets::form(ui, |form| {
+                if let Some(now) = &w.now {
+                    connected(form, now, &project, &w.password, &mut w.request);
+                } else if let Some(phase) = &w.joining {
+                    joining(form, phase, &mut w.request);
+                } else {
+                    start(form, w, &project);
+                }
+                if let Some(error) = &w.error {
+                    form.warning(error);
+                }
+            });
+        });
+        session.multiplayer.open = open;
+    }
+    missing(ctx, session);
+}
+
+fn start(form: &mut widgets::Form<'_>, w: &mut Windows, project: &str) {
+    if let Some(picked) = form.choices(&["Host", "Join"], Some(w.join as usize)) {
+        w.join = picked == 1;
+        w.error = None;
+    }
+    let settings = crate::config::settings();
+    let mut name = settings.name.clone();
+    if form.row("Your name", |ui| widgets::text_field(ui, &mut name, &settings.person())).changed() {
+        crate::config::edit_settings(|s| s.name = name);
+    }
+    let entered = |field: &egui::Response, form: &mut widgets::Form<'_>| field.lost_focus() && form.ui().input(|i| i.key_pressed(egui::Key::Enter));
+    if w.join {
+        form.row("Code", |ui| widgets::text_field(ui, &mut w.code, "From the host"));
+        let password = form.row("Password", |ui| widgets::text_field(ui, &mut w.password, "From the host"));
+        form.note("Their project opens in a tab of its own, with its samples, and what either of you does shows for both.");
+        let ready = !w.code.trim().is_empty() && !w.password.trim().is_empty();
+        if form.button("Join", ready).clicked() || (ready && entered(&password, form)) {
+            w.request = Some(Request::Join { code: w.code.clone(), password: w.password.clone() });
+        }
+    } else {
+        form.text("Project", project);
+        let password = form.row("Password", |ui| widgets::text_field(ui, &mut w.password, "One to tell the others"));
+        if cfg!(feature = "report") {
+            let mut takes = !w.no_reports;
+            if form.switch("Reports to Claude", &mut takes) {
+                w.no_reports = !takes;
+            }
+        }
+        form.note("Everyone with the code you get and this password can edit the project with you, from anywhere. There is nothing to set up on a router.");
+        if w.takes_reports() {
+            form.note("Dev build: their reports of what went wrong start a Claude session here.");
+        }
+        let ready = !w.password.trim().is_empty();
+        if form.button("Host", ready).clicked() || (ready && entered(&password, form)) {
+            w.request = Some(Request::Host { password: w.password.clone() });
+        }
+    }
+}
+
+fn joining(form: &mut widgets::Form<'_>, phase: &Phase, request: &mut Option<Request>) {
+    match phase {
+        Phase::Coming(done) => form.line(|ui| ui.add(egui::ProgressBar::new(*done).text("Getting the project…").desired_width(ui.available_width()))),
+        Phase::Trouble(why) => form.text("", why),
+        _ => form.text("", "Looking for the host…"),
+    };
+    if form.button("Cancel", true).clicked() {
+        *request = Some(Request::Leave);
+    }
+}
+
+fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>) {
+    let host = now.code.is_some();
+    form.text("Project", project);
+    if let Some(code) = &now.code {
+        form.row("Code", |ui| {
+            widgets::line_with_buttons(
+                ui,
+                |ui| widgets::text_cell(ui, code, 0.0),
+                |ui| {
+                    if widgets::segment(ui, false, "Copy").on_hover_text("Others type it, with the password, under File → Multiplayer… → Join").clicked() {
+                        ui.ctx().copy_text(code.clone());
+                    }
+                },
+            );
+        });
+        if !password.is_empty() {
+            form.text("Password", password);
+        }
+    }
+    match &now.phase {
+        Phase::Starting => form.note("Connecting…"),
+        Phase::Trouble(why) => form.warning(why),
+        _ => {}
+    }
+    form.heading("People");
+    for person in &now.people {
+        let who = match (person.seat == now.seat, person.seat == HOST) {
+            (true, _) => format!("{} (you)", person.name),
+            (_, true) => format!("{} (host)", person.name),
+            _ => person.name.clone(),
+        };
+        let way = person.way.map_or(String::new(), |w| format!(" · {w}"));
+        form.row(&who, |ui| {
+            widgets::line_with_buttons(
+                ui,
+                |ui| widgets::note_cell(ui, format!("{}{way}", person.system), 0.0),
+                |ui| {
+                    if host && person.seat != HOST && widgets::segment(ui, false, "×").on_hover_text(format!("Remove {} from the session", person.name)).clicked() {
+                        *request = Some(Request::Remove(person.seat));
+                    }
+                },
+            );
+        });
+    }
+    if now.people.iter().any(|p| p.way.is_some_and(|w| w.relay)) {
+        form.note("Relayed: the two networks don't let them connect straight to one another, so it goes through a server, encrypted. Large files take longer.");
+    }
+    if !now.transfers.is_empty() {
+        form.heading("Files on their way");
+        for t in &now.transfers {
+            let done = if t.size == 0 { 1.0 } else { t.done as f32 / t.size as f32 };
+            let text = format!("{} {} · {:.1} of {:.1} MB", if t.up { "⏶" } else { "⏷" }, t.name, t.done as f64 / 1e6, t.size as f64 / 1e6);
+            form.line(|ui| ui.add(egui::ProgressBar::new(done).text(text).desired_width(ui.available_width())));
+        }
+    }
+    if now.reports && !host {
+        let label = format!("Something Went Wrong… ({})", keymap::text(Action::Report));
+        if form.button(&label, true).on_hover_text("Tells the host's Claude what went wrong, with what you did last and how things are here").clicked() {
+            *request = Some(Request::Report);
+        }
+    }
+    if form.button(if host { "Stop Sharing" } else { "Leave" }, true).clicked() {
+        *request = Some(Request::Leave);
+    }
+}
+
+/// How the top bar shows a session: how many are in it, its window opening on a click.
+pub fn bar_item(ui: &mut Ui, session: &mut Session) {
+    let w = &mut session.multiplayer;
+    let (text, color, tip) = match (&w.now, &w.joining) {
+        (Some(now), _) => {
+            let names: Vec<&str> = now.people.iter().map(|p| p.name.as_str()).collect();
+            let (color, tip) = match &now.phase {
+                Phase::Trouble(why) => (theme::arm(), why.clone()),
+                _ => (theme::accent(), names.join(", ")),
+            };
+            (format!("Shared · {}", names.len().max(1)), color, tip)
+        }
+        (None, Some(_)) => ("Joining…".to_string(), theme::text_dim(), String::new()),
+        (None, None) => return,
+    };
+    let button = widgets::bar_button(ui, w.open, egui::RichText::new(text).color(color));
+    let button = if tip.is_empty() { button } else { button.on_hover_text(tip) };
+    if button.clicked() {
+        w.open = !w.open;
+    }
+}
+
+/// The rows of a menu that puts something in for a plugin of `kind`. Gives what was picked.
+pub fn replacements(ui: &mut Ui, kind: DeviceKind, plugins: &[PluginInfo], now: Option<&str>) -> Option<Option<Replacement>> {
+    let mut picked = None;
+    if widgets::menu_choice(ui, now.is_none(), "Nothing").clicked() {
+        picked = Some(None);
+    }
+    widgets::menu_heading(ui, "Built in");
+    for name in Device::catalog(kind) {
+        if widgets::menu_choice(ui, now == Some(name), *name).clicked() {
+            picked = Some(Some(Replacement::BuiltIn(name.to_string())));
+        }
+    }
+    let mut plugins = plugins.iter().filter(|p| p.kind() == kind).peekable();
+    if plugins.peek().is_some() {
+        widgets::menu_heading(ui, "Plugins");
+    }
+    for info in plugins {
+        if widgets::menu_choice(ui, now == Some(&info.name), format!("{}  ·  {}  ·  {}", info.name, info.vendor, info.format.label())).clicked() {
+            picked = Some(Some(Replacement::Plugin(info.clone())));
+        }
+    }
+    picked
+}
+
+fn missing(ctx: &egui::Context, session: &mut Session) {
+    let w = &mut session.multiplayer;
+    if !w.show_missing || w.missing.is_empty() {
+        w.show_missing = false;
+        return;
+    }
+    let shared = w.now.is_some();
+    let plugins = &session.plugin_list;
+    let request = &mut w.request;
+    let mut done = false;
+    let open = window::dialog(ctx, "Missing Plugins", |_| {}, |ui| {
+        widgets::form(ui, |form| {
+            form.warning("These plugins aren't installed on this computer, so they aren't loaded and nothing of theirs is heard or seen here.");
+            form.note(match shared {
+                true => "They stay in the project for those who have them. What you replace one with plays only where it isn't installed.",
+                false => "They stay in the project with their settings. What you replace one with plays only where it isn't installed.",
+            });
+        });
+        for m in &w.missing {
+            widgets::form(ui, |form| {
+                form.title(&m.name, &format!("{} · {}", m.format.label(), m.tracks.join(", ")), |_| {});
+                form.row("Replace with", |ui| {
+                    widgets::Dropdown::new(("replace", &m.key)).show(ui, m.stand_in.as_deref().unwrap_or("Nothing"), |ui| {
+                        if let Some(with) = replacements(ui, m.kind, plugins, m.stand_in.as_deref()) {
+                            *request = Some(Request::Replace { devices: m.devices.clone(), with });
+                        }
+                    });
+                });
+                if m.stand_in.is_some() && form.button("Use It for Everyone", true).on_hover_text(format!("Takes {} out of the project", m.name)).clicked() {
+                    *request = Some(Request::Keep(m.devices.clone()));
+                }
+            });
+        }
+        widgets::form(ui, |form| done = form.buttons(&["Done"]).is_some());
+    });
+    w.show_missing = open && !done;
+}
+
+/// The rows of the card of a plugin that isn't installed: that, and the menu that replaces it.
+pub fn missing_rows(ui: &mut Ui, track: &Track, device: &Device, session: &mut Session) {
+    widgets::warning_row(ui, "Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan, or replace it here.");
+    let now = track.stand_in(device.id).map(|d| d.name.as_str());
+    widgets::table_row(ui, |ui| {
+        let text = now.map_or("Replace With…".into(), |name| format!("Replaced with {name}"));
+        widgets::Dropdown::new(("replace", device.id)).show(ui, text, |ui| {
+            if let Some(with) = replacements(ui, device.kind, &session.plugin_list, now) {
+                session.multiplayer.request = Some(Request::Replace { devices: vec![device.id], with });
+            }
+        });
+    });
+}
+
+/// The rows of the card of what stands in for a plugin.
+pub fn stand_in_rows(ui: &mut Ui, track: &Track, device: &Device, session: &mut Session) {
+    if let Some(original) = device.stands_in_for.and_then(|id| track.devices.iter().find(|d| d.id == id)) {
+        let text = match device.on() || !device.enabled || !original.enabled {
+            true => format!("In place of {}, where that isn't installed", original.name),
+            false => format!("Silent here, as {} is installed. It plays in its place where it isn't", original.name),
+        };
+        widgets::note_row(ui, text);
+        widgets::table_row(ui, |ui| {
+            if widgets::fill_segment(ui, false, "Use It for Everyone").on_hover_text(format!("Takes {} out of the project", original.name)).clicked() {
+                session.multiplayer.request = Some(Request::Keep(vec![original.id]));
+            }
+        });
+    }
+}

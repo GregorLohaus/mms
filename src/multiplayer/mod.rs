@@ -26,6 +26,7 @@ use crate::file::xml::Element;
 
 pub use copy::Copy;
 pub use net::{Event, Hosting, Line, Phase, Transfer, Who, finish, host, join};
+pub use room::states_of;
 pub use wire::{Report, Said, State, Told, Welcome};
 
 /// How many can be in a room, the host among them: the first seat is the room's own, for what it

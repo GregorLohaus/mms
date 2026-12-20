@@ -6,6 +6,7 @@ use eframe::egui::{self, ViewportCommand};
 use super::App;
 use crate::control::split;
 use crate::model::{ClipContent, Device, PluginFormat, Uid};
+use crate::ui::multiplayer::Replacement;
 
 pub enum Reply {
     Now(String),
@@ -104,11 +105,15 @@ key-pick <device> [off]   (the next click on its track's picture in the Preview 
 modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
+session [host <password> | join <code> <password> | leave | kick <person>]   (editing a project together: alone it tells how it goes and who is in it; host gives the code others join with; leaving one's own ends it)
+missing-plugins | replace-plugin <device> <built-in device|plugin name|none> | keep-replacement <device>   (what plays in place of a plugin where that isn't installed; kept, it takes its place for everyone)
+show-multiplayer [off]
+report [message]   (opens the box that tells a Claude Code session what went wrong, the message written in it: in a dev build, or in the session of a host who runs one)
 settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
-settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|oversampling|render-oversampling (off|2x|4x)|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|oversampling|render-oversampling (off|2x|4x)|name|relay|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -358,7 +363,11 @@ impl App {
                     d.kind.key(),
                     kind,
                     d.params.len(),
-                    if d.enabled { "" } else { " disabled" },
+                    match (d.enabled, d.stands_in_for) {
+                        (false, _) => " disabled".to_string(),
+                        (true, Some(original)) => format!(" standing-in-for={}{}", original.0, if d.on() { "" } else { " (not needed here)" }),
+                        (true, None) => String::new(),
+                    },
                     d.branch.map_or(String::new(), |b| format!(" output={}:{}", b.source.0, b.output + 1)),
                     editor,
                     error,
@@ -390,7 +399,6 @@ impl App {
         let Some(command) = args.first().map(String::as_str) else {
             return err("empty command");
         };
-        #[cfg(feature = "report")]
         crate::report::note(format!("socket: {line}"));
         match self.run(ctx, command, &args) {
             Ok(reply) => reply,
@@ -402,11 +410,9 @@ impl App {
         let transport = &mut self.session.transport;
         Ok(match command {
             "ping" => ok("pong"),
-            "help" if cfg!(feature = "report") => ok(format!("{HELP}\nreport [message]   (opens the box that tells a Claude Code session what went wrong, the message written in it)")),
             "help" => ok(HELP),
-            #[cfg(feature = "report")]
             "report" => {
-                self.report_with(ctx, args[1..].join(" "));
+                self.report_with(ctx, args[1..].join(" "))?;
                 ok("")
             }
             "state" => ok(self.state()),
@@ -1550,6 +1556,8 @@ impl App {
                         self.audio.set_oversampling(c.oversampling);
                     }
                     Some("render-oversampling") => c.render_oversampling = crate::config::Oversampling::from_key(value).ok_or("expected off|2x|4x")?,
+                    Some("name") => c.name = value.clone(),
+                    Some("relay") => c.relay = value.clone(),
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
@@ -1558,7 +1566,7 @@ impl App {
                     Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
                     Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity|oversampling|render-oversampling|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity|oversampling|render-oversampling|name|relay|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
                 crate::config::set_settings(c);
                 ok("")
@@ -2835,6 +2843,65 @@ impl App {
                     Some(e) => return Err(e),
                     None => ok(""),
                 }
+            }
+            "session" => match args.get(1).map(String::as_str) {
+                None => ok(self.session_text()),
+                Some("host") => {
+                    let password = args.get(2).ok_or("missing password")?;
+                    let code = self.host_session(password, cfg!(feature = "report"))?;
+                    self.session.multiplayer.password = password.clone();
+                    ok(code)
+                }
+                Some("join") => {
+                    self.join_session(args.get(2).ok_or("missing code")?, args.get(3).ok_or("missing password")?)?;
+                    ok("")
+                }
+                Some("leave") => ok(self.leave_session()?),
+                Some("kick") => {
+                    let who = args.get(2).ok_or("missing person")?;
+                    let people = self.multiplayer.as_ref().map_or(&[][..], |m| &m.people);
+                    let seat = people.iter().find(|p| p.name.eq_ignore_ascii_case(who) || p.seat.to_string() == *who).ok_or_else(|| format!("no {who} here"))?.seat;
+                    self.remove_person(seat)?;
+                    ok("")
+                }
+                _ => return Err("expected host|join|leave|kick".into()),
+            },
+            "show-multiplayer" => {
+                self.session.multiplayer.open = args.get(1).map(String::as_str) != Some("off");
+                ok("")
+            }
+            "missing-plugins" => ok(self
+                .session
+                .multiplayer
+                .missing
+                .iter()
+                .map(|m| {
+                    let devices = m.devices.iter().map(|d| d.0.to_string()).collect::<Vec<_>>().join(",");
+                    format!("{} {} devices={devices} tracks={:?} replaced-with={}", m.key, m.name, m.tracks, m.stand_in.as_deref().unwrap_or("nothing"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")),
+            "replace-plugin" => {
+                let device = Uid(arg(args, 1, "device id")?);
+                let name = args.get(2).ok_or("missing name, or none")?;
+                let kind = self.project.tracks.iter().chain(std::iter::once(&self.project.master)).flat_map(|t| &t.devices).find(|d| d.id == device && d.plugin.is_some()).ok_or("no such plugin")?.kind;
+                let with = match name.as_str() {
+                    "none" => None,
+                    name => Some(
+                        Device::catalog(kind)
+                            .iter()
+                            .find(|n| n.eq_ignore_ascii_case(name))
+                            .map(|n| Replacement::BuiltIn(n.to_string()))
+                            .or_else(|| self.session.plugin_list.iter().find(|p| p.kind() == kind && p.name.eq_ignore_ascii_case(name)).cloned().map(Replacement::Plugin))
+                            .ok_or_else(|| format!("no {name} to put in its place"))?,
+                    ),
+                };
+                self.replace_plugins(&[device], with.as_ref())?;
+                ok("")
+            }
+            "keep-replacement" => {
+                self.keep_replacements(&[Uid(arg(args, 1, "device id")?)]);
+                ok("")
             }
             "projects" => ok(self
                 .project_tabs()

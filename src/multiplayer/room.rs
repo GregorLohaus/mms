@@ -67,13 +67,7 @@ pub struct Room {
 impl Room {
     /// A room with `project` in it, whose plugins are in the states it has.
     pub fn new(project: &Project, name: String, reports: bool) -> Self {
-        let states = project
-            .tracks
-            .iter()
-            .chain(std::iter::once(&project.master))
-            .flat_map(|t| &t.devices)
-            .filter_map(|d| Some((d.id.0, State { device: d.id.0, number: 0, state: d.plugin.as_ref()?.state.as_ref()?.to_vec().into() })))
-            .collect();
+        let states = states_of(project).into_iter().map(|s| (s.device, s)).collect();
         let doc = shared(document(project, &Selection::default(), false));
         Self { doc, project: project.clone(), states, members: Vec::new(), brought: HashMap::new(), waiting: HashMap::new(), name, reports, last: 0 }
     }
@@ -227,8 +221,9 @@ impl Room {
                 }
                 self.remove(who);
             }
-            Said::Tell { seat: who, text } if seat == HOST => self.tell(Told::Notice(text), |s| s == who),
-            Said::Remove(_) | Said::Tell { .. } => {}
+            Said::Reported { seat: who, result } if seat == HOST => self.tell(Told::Reported(result), |s| s == who),
+            Said::Tell { seat: who, title, text } if seat == HOST => self.tell(Told::Notice { title, text }, |s| s == who),
+            Said::Remove(_) | Said::Reported { .. } | Said::Tell { .. } => {}
         }
     }
 
@@ -283,6 +278,12 @@ impl Room {
     pub fn doc(&self) -> &Element {
         &self.doc
     }
+}
+
+/// The states `project` has its plugins in, as a room starts with them.
+pub fn states_of(project: &Project) -> Vec<State> {
+    let devices = project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices);
+    devices.filter_map(|d| Some(State { device: d.id.0, number: 0, state: d.plugin.as_ref()?.state.as_ref()?.to_vec().into() })).collect()
 }
 
 /// The clips that are somewhere else in `after` than in `before`, or new.

@@ -711,6 +711,8 @@ pub struct Session {
     pub projects: Vec<ProjectTab>,
     pub front_project: usize,
     pub project_request: Option<ProjectRequest>,
+    /// The windows for editing together, and what they asked for.
+    pub multiplayer: crate::ui::multiplayer::Windows,
 }
 
 impl Session {
@@ -873,6 +875,7 @@ impl Default for Session {
             projects: Vec::new(),
             front_project: 0,
             project_request: None,
+            multiplayer: Default::default(),
         }
     }
 }

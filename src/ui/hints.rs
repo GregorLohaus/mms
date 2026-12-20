@@ -42,7 +42,7 @@ fn place(ui: &Ui, scope: Scope, rect: Rect, max_rows: usize, reserve: f32) -> (V
     let (mut x, mut row) = (start, 0usize);
     let mut placed = Vec::new();
     let mut hidden = Vec::new();
-    for spec in keymap::specs().iter().filter(|s| s.scopes.contains(&scope)) {
+    for spec in keymap::specs().iter().filter(|s| s.scopes.contains(&scope) && s.works()) {
         if !hidden.is_empty() {
             hidden.push(spec.action);
             continue;

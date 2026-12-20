@@ -152,6 +152,13 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             });
             form.row("Video quality (CRF)", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.video_quality, 14..=35))).on_hover_text("Lower is better quality and larger files");
         });
+        widgets::form(ui, |form| {
+            form.heading("Multiplayer");
+            let user = crate::platform::user();
+            form.row("Your name", |ui| widgets::text_field(ui, &mut settings.name, &user)).on_hover_text("What the others see when you edit a project together");
+            form.row("Relay", |ui| widgets::text_field(ui, &mut settings.relay, "Public ones"))
+                .on_hover_text("Where two computers can't reach one another directly, what they say goes through a relay, encrypted. The address of an iroh relay of your own makes that faster");
+        });
         if config != before {
             crate::config::set_settings(config);
         }
@@ -225,7 +232,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             });
         });
         for scope in Scope::ALL {
-            let specs: Vec<_> = keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope)).collect();
+            let specs: Vec<_> = keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope) && s.works()).collect();
             if specs.is_empty() {
                 continue;
             }

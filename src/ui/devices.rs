@@ -949,6 +949,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     });
                                 });
                                 if !folded {
+                                    super::multiplayer::stand_in_rows(&mut ui, track, &track.devices[index], session);
                                     match format {
                                         Some(format) => {
                                             widgets::heading_row(&mut ui, &format!("{} · {}", format.label(), kind.label()), |ui| {
@@ -991,7 +992,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 .as_ref()
                                                 .is_some_and(|p| crate::plugin::locate(p.format, &p.id, &p.path).is_some());
                                             if !installed && !session.scanning_plugins {
-                                                widgets::warning_row(&mut ui, "Not installed on this computer. Its settings are kept; put the plugin in a plugin folder and rescan.");
+                                                super::multiplayer::missing_rows(&mut ui, track, &track.devices[index], session);
                                             } else if let Some(error) = plugins.errors.get(&id) {
                                                 widgets::table_row(&mut ui, |ui| {
                                                     if plugins.crashed(id) && widgets::segment(ui, false, "Reload").on_hover_text("Start it again, in the state it was last saved in").clicked() {

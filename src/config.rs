@@ -57,6 +57,12 @@ pub struct Settings {
     pub oversampling: Oversampling,
     /// The same when rendering, bouncing and exporting, where time matters less than while playing.
     pub render_oversampling: Oversampling,
+    /// What others see one as when editing a project together; empty for the name one is logged in
+    /// with on this computer.
+    pub name: String,
+    /// The address of a relay of one's own (iroh-relay), for when two computers can't reach one
+    /// another directly; empty for the public ones.
+    pub relay: String,
 }
 
 /// How many times faster than the output built-in devices may run what they shape (a synth's
@@ -156,7 +162,16 @@ impl Default for Settings {
             clip_opacity: 1.0,
             oversampling: Oversampling::Four,
             render_oversampling: Oversampling::Four,
+            name: String::new(),
+            relay: String::new(),
         }
+    }
+}
+
+impl Settings {
+    /// What others see one as.
+    pub fn person(&self) -> String {
+        Some(self.name.trim()).filter(|n| !n.is_empty()).map_or_else(crate::platform::user, String::from)
     }
 }
 

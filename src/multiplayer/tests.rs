@@ -400,8 +400,10 @@ fn joining_takes_the_code_and_the_password() {
     ben.line.say(Said::Report(Box::new(report.clone())));
     let (from, got) = anna.next("the report", |e| if let Event::Report(from, report) = e { Some((from, report)) } else { None });
     assert_eq!((from.name.as_str(), from.system.as_str(), *got), ("Ben", "a test", report));
-    anna.line.say(Said::Tell { seat: from.seat, text: "Fixed".into() });
-    ben.told("the answer", |t| (*t == Told::Notice("Fixed".into())).then_some(()));
+    anna.line.say(Said::Reported { seat: from.seat, result: Ok(()) });
+    ben.told("that it was taken", |t| (*t == Told::Reported(Ok(()))).then_some(()));
+    anna.line.say(Said::Tell { seat: from.seat, title: "Done".into(), text: "Fixed".into() });
+    ben.told("the answer", |t| (*t == Told::Notice { title: "Done".into(), text: "Fixed".into() }).then_some(()));
     // Two with one name are told apart.
     let mut other = End::new(join_over(route.clone(), &hosting.code, "snare roll", who("Ben"), waker()));
     let people = other.people(3);

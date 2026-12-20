@@ -23,11 +23,13 @@ pub struct Copy {
     here: Element,
     /// The room has told of something the project here hasn't got.
     behind: bool,
+    /// The history's revision that `here` is.
+    seen: Option<u64>,
 }
 
 impl Copy {
     pub fn new(room: Element) -> Self {
-        Self { here: room.clone(), room, pending: VecDeque::new(), behind: false }
+        Self { here: room.clone(), room, pending: VecDeque::new(), behind: false, seen: None }
     }
 
     /// The room told something. Gives what to say to it in turn.
@@ -59,7 +61,7 @@ impl Copy {
                     return Some(Said::Change(unsure));
                 }
             }
-            Told::State(_) | Told::People(_) | Told::Want(_) | Told::Notice(_) => {}
+            Told::State(_) | Told::People(_) | Told::Want(_) | Told::Reported(_) | Told::Notice { .. } => {}
         }
         None
     }
@@ -69,22 +71,18 @@ impl Copy {
         self.behind = true;
     }
 
-    /// Whether the room has told of something the project here hasn't got.
-    pub fn is_behind(&self) -> bool {
-        self.behind
-    }
-
     /// Gives what was done here since the last time, for the room, and takes in what others did,
     /// unless it is to `wait`. Neither while too much is on its way to the room already.
     pub fn sync(&mut self, history: &mut History, project: &mut Project, selection: &mut Selection, wait: bool) -> Result<Option<Said>, String> {
-        if self.pending.len() >= ON_THE_WAY {
+        let news = self.behind && !wait;
+        if self.pending.len() >= ON_THE_WAY || (!news && self.seen == Some(history.revision())) {
             return Ok(None);
         }
         let ops = shareable(turn(&mut self.here, history.doc(), personal));
         if !ops.is_empty() {
             self.pending.push_back(ops.clone());
         }
-        if self.behind && !wait {
+        if news {
             self.behind = false;
             self.here = self.room.clone();
             for ops in &self.pending {
@@ -93,11 +91,11 @@ impl Copy {
             let news = diff(history.doc().clone(), &self.here, personal);
             history.take_in(project, selection, |doc| apply(doc, &news))?;
         }
+        self.seen = Some(history.revision());
         Ok((!ops.is_empty()).then_some(Said::Change(ops)))
     }
 
     /// The project as the room has it, as far as it has told.
-    #[cfg(test)]
     pub fn room(&self) -> &Element {
         &self.room
     }

@@ -92,7 +92,7 @@ pub fn finish() {
 pub enum Event {
     Told(Arc<Told>),
     /// A media's file has come.
-    File(String),
+    File(#[cfg_attr(not(test), expect(dead_code))] String),
     /// To the host: what went wrong for someone.
     Report(Person, Box<Report>),
 }
@@ -219,6 +219,16 @@ impl Line {
                 let _ = out.send((self.visit, Outgoing::Message(said)));
             }
         }
+    }
+
+    /// For a thread of the host's that has something to say later.
+    #[cfg(feature = "report")]
+    pub fn speaker(&self) -> Option<impl Fn(Said) + Send + 'static> {
+        let Say::Here(room) = &self.say else { return None };
+        let room = room.clone();
+        Some(move |said| {
+            let _ = room.send(Input::Said { seat: HOST, said });
+        })
     }
 
     /// What came since it was last asked.

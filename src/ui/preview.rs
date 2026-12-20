@@ -121,7 +121,7 @@ pub const GENERATOR_SIZE: [usize; 2] = [1280, 720];
 pub const GENERATOR_FPS: f64 = 30.0;
 
 pub fn generates(track: &Track) -> bool {
-    track.devices.iter().find(|d| d.enabled && d.plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx)).is_some_and(|d| d.generator())
+    track.devices.iter().find(|d| d.on() && d.plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx)).is_some_and(|d| d.generator())
 }
 
 fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {

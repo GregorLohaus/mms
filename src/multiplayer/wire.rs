@@ -55,8 +55,10 @@ pub enum Said {
     Report(Box<Report>),
     /// The host alone: someone is to leave.
     Remove(u8),
-    /// The host alone: something to show someone.
-    Tell { seat: u8, text: String },
+    /// The host alone: whether someone's report was taken, or why not.
+    Reported { seat: u8, result: Result<(), String> },
+    /// The host alone: something to show someone until they close it.
+    Tell { seat: u8, title: String, text: String },
 }
 
 /// The project for someone who has come in.
@@ -87,7 +89,8 @@ pub enum Told {
     People(Vec<Person>),
     /// The room wants the files of these media, if it has them.
     Want(Vec<String>),
-    Notice(String),
+    Reported(Result<(), String>),
+    Notice { title: String, text: String },
 }
 
 /// How a stream for one thing starts: a file's bytes follow, or a message.

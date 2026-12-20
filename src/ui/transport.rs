@@ -13,6 +13,7 @@ pub enum BarItem {
     Logo,
     File,
     Projects,
+    Multiplayer,
     Layouts,
     Panels,
     Undo,
@@ -35,10 +36,11 @@ pub enum BarItem {
 }
 
 impl BarItem {
-    pub const ALL: [BarItem; 22] = [
+    pub const ALL: [BarItem; 23] = [
         BarItem::Logo,
         BarItem::File,
         BarItem::Projects,
+        BarItem::Multiplayer,
         BarItem::Layouts,
         BarItem::Panels,
         BarItem::Undo,
@@ -65,6 +67,7 @@ impl BarItem {
             BarItem::Logo => "logo",
             BarItem::File => "file",
             BarItem::Projects => "projects",
+            BarItem::Multiplayer => "multiplayer",
             BarItem::Layouts => "layouts",
             BarItem::Panels => "panels",
             BarItem::Undo => "undo",
@@ -92,6 +95,7 @@ impl BarItem {
             BarItem::Logo => "Name",
             BarItem::File => "File menu",
             BarItem::Projects => "Project tabs",
+            BarItem::Multiplayer => "Shared project",
             BarItem::Layouts => "Layout tabs",
             BarItem::Panels => "Panels menu",
             BarItem::Undo => "Undo and redo",
@@ -208,9 +212,14 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
                 (FileAction::Close, "Close Project", Action::CloseProject),
                 (FileAction::Quit, "Quit", Action::Quit),
             ] {
-                // Render sits just above Quit.
-                if action == FileAction::Quit && crate::ui::widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
-                    session.show_render = true;
+                // These two sit just above Quit.
+                if action == FileAction::Quit {
+                    if crate::ui::widgets::menu_item_shortcut(ui, "Render…", &keymap::text(Action::Render)).clicked() {
+                        session.show_render = true;
+                    }
+                    if crate::ui::widgets::menu_item(ui, "Multiplayer…").clicked() {
+                        session.multiplayer.open = true;
+                    }
                 }
                 if crate::ui::widgets::menu_item_shortcut(ui, label, &keymap::text(shortcut)).clicked() {
                     session.file_request = Some(action);
@@ -220,6 +229,9 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
     });
     if on(BarItem::Projects) {
         bar(ui, |ui| project_tabs(ui, session));
+    }
+    if on(BarItem::Multiplayer) {
+        bar(ui, |ui| super::multiplayer::bar_item(ui, session));
     }
     bar(ui, |ui| {
         if on(BarItem::Layouts) {

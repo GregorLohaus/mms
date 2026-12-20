@@ -27,7 +27,7 @@ fn is_plugin(d: &Device) -> bool {
 /// The switched-on video devices of the track in order, and how many of them run before it is
 /// composited: all up to its last OFX plugin.
 fn chain(track: &Track) -> (Vec<&Device>, usize) {
-    let devices: Vec<&Device> = track.devices.iter().filter(|d| d.enabled && (is_plugin(d) || d.plugin.is_none())).collect();
+    let devices: Vec<&Device> = track.devices.iter().filter(|d| d.on() && (is_plugin(d) || d.plugin.is_none())).collect();
     let before = devices.iter().rposition(|d| is_plugin(d)).map_or(0, |i| i + 1);
     (devices, before)
 }

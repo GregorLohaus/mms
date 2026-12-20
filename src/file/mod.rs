@@ -171,6 +171,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         .attr("enabled", d.enabled)
         .attr_opt("sidechain", d.sidechain.map(|s| s.key()))
         .attr_opt("branch", d.branch.map(|b| format!("{} {}", b.source.0, b.output)))
+        .attr_opt("standsInFor", d.stands_in_for.map(|o| o.0))
         .attr_opt("preset", d.preset.as_deref())
         .attr("folded", d.folded)
         .attr("modulatorsFolded", d.modulators_folded)
@@ -286,6 +287,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         let (source, output) = v.split_once(' ')?;
         Some(crate::model::Branch { source: Uid(source.parse().ok()?), output: output.parse().ok()? })
     });
+    let stands_in_for = d.get("standsInFor").and_then(|v| v.parse().ok()).map(Uid);
     let folded = d.parse_or("folded", false)?;
     let modulators_folded = d.parse_or("modulatorsFolded", false)?;
     let Some(format) = d.get("pluginFormat") else {
@@ -296,6 +298,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         device.sidechain = d.get("sidechain").and_then(crate::model::Sidechain::parse);
         device.preset = d.get("preset").map(str::to_string);
         device.branch = branch;
+        device.stands_in_for = stands_in_for;
         device.folded = folded;
         device.modulators_folded = modulators_folded;
         device.inputs = inputs;
@@ -367,6 +370,8 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         pattern: None,
         kit: None,
         branch,
+        stands_in_for,
+        spare: Default::default(),
         name: d.req("type")?.to_string(),
         kind: d.get("kind").and_then(DeviceKind::from_key).unwrap_or(DeviceKind::AudioFx),
         enabled: d.parse_or("enabled", true)?,
@@ -1035,7 +1040,6 @@ pub fn to_bytes(project: &Project, selection: &Selection, history: Option<&Histo
 }
 
 /// The project file without the media in it, which only opens whole where they are.
-#[cfg(feature = "report")]
 pub fn without_media(project: &Project, selection: &Selection, history: &History) -> Result<Vec<u8>, String> {
     Ok(write_archive(std::io::Cursor::new(Vec::new()), project, selection, Some(history), false)?.into_inner())
 }
@@ -1332,6 +1336,8 @@ mod tests {
             pattern: None,
             kit: None,
             branch: None,
+            stands_in_for: None,
+            spare: Default::default(),
             preset: None,
             folded: true,
             modulators_folded: true,

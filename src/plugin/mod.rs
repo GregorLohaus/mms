@@ -77,6 +77,11 @@ pub fn locate(format: PluginFormat, id: &str, path: &std::path::Path) -> Option<
     known().lock().unwrap().iter().find(|p| p.format == format && p.id == id).map(|p| p.path.clone())
 }
 
+/// Whether `plugin` is on this computer.
+pub fn installed(plugin: &PluginRef) -> bool {
+    locate(plugin.format, &plugin.id, &plugin.path).is_some()
+}
+
 fn missing(format: PluginFormat, id: &str) -> String {
     format!("{} plugin \"{id}\" is not installed on this computer. Put it in a plugin folder and rescan.", format.label())
 }
@@ -354,7 +359,12 @@ struct Slot {
     editor: Option<Editor>,
     next_idle: Instant,
     pushed: HashMap<u32, f64>,
+    /// Until when what it says of its parameters is only about the state it was just put into.
+    settling: Option<Instant>,
 }
+
+/// How long a plugin may take to say how its parameters are after it was put into a state.
+const SETTLES: Duration = Duration::from_millis(500);
 
 pub struct PluginHost {
     clap: clap_host::Loader,
@@ -481,6 +491,7 @@ impl PluginHost {
                 editor: None,
                 next_idle: Instant::now(),
                 pushed: HashMap::new(),
+                settling: None,
             },
         );
     }
@@ -503,6 +514,8 @@ impl PluginHost {
             pattern: None,
             kit: None,
             branch: None,
+            stands_in_for: None,
+            spare: Default::default(),
             preset: None,
             folded: false,
             modulators_folded: false,
@@ -724,6 +737,9 @@ impl PluginHost {
             if now >= slot.next_idle || slot.editor.is_some() {
                 events.clear();
                 let wait = slot.instance.idle(&mut events);
+                if slot.settling.take_if(|until| now > *until).is_none() && slot.settling.is_some() {
+                    events.retain(|e| matches!(e, PluginEvent::Restart));
+                }
                 for event in &events {
                     match event {
                         PluginEvent::Value { id: pid, plain } => {
@@ -801,6 +817,24 @@ impl PluginHost {
             }
         }
         project
+    }
+
+    /// The state a loaded plugin is in.
+    pub fn state(&mut self, id: Uid) -> Option<Vec<u8>> {
+        self.slots.get_mut(&id)?.instance.save_state()
+    }
+
+    /// Puts a plugin into `state`, as someone else has it, now or when it loads. Its parameters
+    /// take the project's values after it (see `push_params`), which are newer than it.
+    pub fn set_state(&mut self, id: Uid, state: &Arc<[u8]>) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            self.graveyard.insert(id, state.clone());
+            return;
+        };
+        if slot.instance.load_state(state) {
+            slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
+            slot.settling = Some(Instant::now() + SETTLES);
+        }
     }
 
     /// Unloads every plugin, for a project going into the background. Says what state each was

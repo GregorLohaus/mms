@@ -305,6 +305,10 @@ pub struct Device {
     /// Set for an effect in a parallel chain: the device output it takes, ahead of the chain the
     /// track's other effects make on the outputs mixed.
     pub branch: Option<Branch>,
+    /// The plugin it stands in for, right before it in its chain: it plays only on computers that
+    /// plugin isn't installed on (see `Project::spare_stand_ins`).
+    pub stands_in_for: Option<Uid>,
+    pub spare: Spare,
     /// The preset it was last set from (loaded or saved as), by name; none for one never set from
     /// one.
     pub preset: Option<String>,
@@ -312,6 +316,17 @@ pub struct Device {
     pub folded: bool,
     /// Its modulators folded to a strip beside it in the device panel.
     pub modulators_folded: bool,
+}
+
+/// Whether a stand-in isn't needed, as what it stands in for plays here. It says nothing about the
+/// project, which is the same one wherever it is open.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spare(bool);
+
+impl PartialEq for Spare {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Whether a device of `kind` keeps a chain of `kinds` in order (note effects, instruments, audio
@@ -470,6 +485,16 @@ pub struct VideoInput {
 }
 
 impl Device {
+    /// Whether it plays: it is on, and it isn't standing in for a plugin that plays itself.
+    pub fn on(&self) -> bool {
+        self.enabled && !self.spare.0
+    }
+
+    /// Says whether that changed anything.
+    pub(super) fn set_spare(&mut self, spare: bool) -> bool {
+        std::mem::replace(&mut self.spare.0, spare) != spare
+    }
+
     pub fn generator(&self) -> bool {
         !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
     }
@@ -1823,6 +1848,8 @@ impl Device {
             pattern: (name == "Acid Synth").then(super::Pattern::starter),
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             branch: None,
+            stands_in_for: None,
+            spare: Spare::default(),
             preset: None,
             folded: false,
             modulators_folded: false,

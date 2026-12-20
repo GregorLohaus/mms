@@ -1025,6 +1025,8 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         pattern: None,
         kit: None,
         branch: None,
+            stands_in_for: None,
+            spare: Default::default(),
             preset: None,
             folded: false,
             modulators_folded: false,
@@ -1257,7 +1259,7 @@ impl Rack {
     /// Unloads the plugins of devices that were removed or disabled.
     pub fn retain(&mut self, project: &crate::model::Project) {
         let devices = || project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.plugin.as_ref().is_some_and(|p| p.format == PluginFormat::Ofx));
-        let live: HashSet<Uid> = devices().filter(|d| d.enabled).map(|d| d.id).collect();
+        let live: HashSet<Uid> = devices().filter(|d| d.on()).map(|d| d.id).collect();
         if live == self.live {
             return;
         }
@@ -1266,11 +1268,27 @@ impl Rack {
         self.outputs.retain(|t, _| tracks.contains(t));
         self.disabled.retain(|d, _| present.contains(d));
         self.states.retain(|d, _| present.contains(d));
+        self.tell_live(live);
+    }
+
+    /// Has only the plugins of these devices loaded.
+    fn tell_live(&mut self, live: HashSet<Uid>) {
         self.live = live.clone();
         if remote::in_process() {
             let _ = worker().send(Job::Retain(live));
         } else {
             remote::retain(&live);
+        }
+    }
+
+    /// Puts a plugin into `state`, as someone else has it: it is made again in it when its picture
+    /// is next drawn.
+    pub fn set_state(&mut self, device: Uid, state: &Arc<[u8]>) {
+        self.states.insert(device, state.clone());
+        let mut others = self.live.clone();
+        // The next `retain` has it again.
+        if others.remove(&device) {
+            self.tell_live(others);
         }
     }
 

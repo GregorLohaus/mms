@@ -207,7 +207,7 @@ fn nearest(sources: &[Source], beat: f64) -> usize {
 /// instrument on the track plays something of its own on (a drum machine's pads), else the scale's
 /// notes at the playhead, else none; and always the notes there are, so none is hidden.
 fn fold(project: &Project, track: Uid, notes: &[Note], playhead: f64) -> (Vec<u8>, HashMap<u8, String>) {
-    let advertised: Vec<(u8, String)> = project.track(track).map_or_else(Vec::new, |t| t.devices.iter().filter(|d| d.enabled).filter_map(|d| d.played_notes()).flatten().collect());
+    let advertised: Vec<(u8, String)> = project.track(track).map_or_else(Vec::new, |t| t.devices.iter().filter(|d| d.on()).filter_map(|d| d.played_notes()).flatten().collect());
     let mut pitches: BTreeSet<u8> = notes.iter().map(|n| n.pitch).collect();
     if !advertised.is_empty() {
         pitches.extend(advertised.iter().map(|a| a.0));

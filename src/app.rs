@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Frame, Key, Margin, ViewportCommand};
 
 mod commands;
+mod multiplayer;
 mod preview;
 mod projects;
-#[cfg(feature = "report")]
 mod report;
 
 use crate::audio::AudioEngine;
@@ -52,6 +52,18 @@ pub struct App {
     paste_key: crate::keymap::PasteKey,
     input_replies: Vec<std::sync::mpsc::Sender<String>>,
     path: Option<PathBuf>,
+    /// What the project is called while it has no file: its host's name for it.
+    name: Option<String>,
+    /// The session the project in front is shared in.
+    multiplayer: Option<Box<multiplayer::Multiplayer>>,
+    /// The session being joined, until its project is there.
+    joining: Option<crate::multiplayer::Line>,
+    /// When the status message was last one of a session's.
+    news_at: Option<std::time::Instant>,
+    /// The plugins that aren't on this computer that were told of already.
+    warned: std::collections::HashSet<String>,
+    /// What the missing plugins were last looked for in.
+    missing_for: Option<(usize, u64, u64, usize)>,
     saved: Project,
     pending: Option<FileAction>,
     file_error: Option<String>,
@@ -65,7 +77,6 @@ pub struct App {
     /// the front one is (its state is in the fields above).
     parked: Vec<Option<Box<projects::Parked>>>,
     front: usize,
-    #[cfg(feature = "report")]
     reporter: report::Reporter,
 }
 
@@ -134,6 +145,12 @@ impl App {
             paste_key: Default::default(),
             input_replies: Vec::new(),
             path: None,
+            name: None,
+            multiplayer: None,
+            joining: None,
+            news_at: None,
+            warned: Default::default(),
+            missing_for: None,
             pending: None,
             file_error: None,
             allow_close: false,
@@ -142,7 +159,6 @@ impl App {
             title_bar: crate::ui::title_bar::TitleBar::new(cc),
             parked: vec![None],
             front: 0,
-            #[cfg(feature = "report")]
             reporter: Default::default(),
         };
         app.session.selection = selection;
@@ -153,8 +169,10 @@ impl App {
         app
     }
 
+    /// Whether closing it loses something: a project joined is its host's as long as that lasts.
     fn dirty(&self) -> bool {
-        self.project != self.saved
+        let kept = self.path.is_none() && self.multiplayer.as_ref().is_some_and(|m| m.is_kept());
+        !kept && self.project != self.saved
     }
 
     fn replace_project(&mut self, project: Project, selection: crate::session::Selection, history: History, path: Option<PathBuf>) {
@@ -162,6 +180,11 @@ impl App {
             self.session.transport.pause();
         }
         self.session.transport.seek(0.0);
+        self.multiplayer = None;
+        self.take_seat();
+        self.name = None;
+        self.warned.clear();
+        self.missing_for = None;
         self.history = history;
         self.saved = project.clone();
         self.project = project;
@@ -249,11 +272,7 @@ impl App {
         match (&self.path, choose) {
             (Some(path), false) => self.save_to(path.clone()),
             _ => {
-                let name = self
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or("Untitled.mmsp".into(), |n| n.to_string_lossy().into_owned());
+                let name = format!("{}.{}", self.display_name(), file::EXTENSION);
                 match self.file_dialog().set_file_name(name).save_file() {
                     Some(path) => self.save_to(path),
                     None => false,
@@ -279,7 +298,7 @@ impl App {
             FileAction::Close => self.close_front(),
             // Asked about (or saved) the project in front: it goes, and Quit moves on to the next
             // with unsaved changes until there are none.
-            FileAction::Quit if self.any_dirty() => {
+            FileAction::Quit if self.any_unfinished() => {
                 self.close_front();
                 self.request(ctx, FileAction::Quit);
             }
@@ -292,10 +311,10 @@ impl App {
 
     fn request(&mut self, ctx: &egui::Context, action: FileAction) {
         if action == FileAction::Quit {
-            self.show_first_dirty();
+            self.show_first_unfinished();
         }
         let discards = matches!(action, FileAction::Close | FileAction::Quit);
-        if discards && self.dirty() {
+        if discards && (self.dirty() || !self.guests().is_empty()) {
             self.pending = Some(action);
         } else {
             self.perform(ctx, action);
@@ -303,7 +322,7 @@ impl App {
     }
 
     fn file_ui(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.any_dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.any_unfinished() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.request(ctx, FileAction::Quit);
         }
@@ -311,23 +330,32 @@ impl App {
             self.request(ctx, action);
         }
         if let Some(action) = self.pending {
-            let name = self.display_name();
+            let (name, dirty, guests) = (self.display_name(), self.dirty(), self.guests().join(", "));
             let mut choice = None;
             egui::Modal::new(egui::Id::new("unsaved")).frame(modal_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(360.0);
                 widgets::form(ui, |form| {
-                    form.heading("Unsaved changes");
-                    form.paragraph(format!("Save changes to \"{name}\"?"));
-                    form.note("Your changes will be lost if you don't save them.");
-                    match form.buttons(&["Save", "Don't Save", "Cancel"]) {
-                        Some(0) => choice = Some(true),
-                        Some(1) => choice = Some(false),
-                        Some(_) => self.pending = None,
-                        None => {}
+                    form.heading(if dirty { "Unsaved changes" } else { "Shared project" });
+                    form.paragraph(if dirty { format!("Save changes to \"{name}\"?") } else { format!("Close \"{name}\"?") });
+                    if dirty {
+                        form.note("Your changes will be lost if you don't save them.");
+                    }
+                    if !guests.is_empty() {
+                        form.note(format!("Closing it ends the session for those in it: {guests}."));
+                    }
+                    let answers: &[(&str, Option<bool>)] = match dirty {
+                        true => &[("Save", Some(true)), ("Don't Save", Some(false)), ("Cancel", None)],
+                        false => &[("Close", Some(false)), ("Cancel", None)],
+                    };
+                    if let Some(picked) = form.buttons(&answers.iter().map(|a| a.0).collect::<Vec<_>>()) {
+                        choice = answers[picked].1;
+                        if choice.is_none() {
+                            self.pending = None;
+                        }
                     }
                 });
                 if ui.input(|i| i.key_pressed(Key::Enter)) {
-                    choice = Some(true);
+                    choice = Some(dirty);
                 }
                 if ui.input(|i| i.key_pressed(Key::Escape)) {
                     self.pending = None;
@@ -369,7 +397,9 @@ impl App {
         self.path
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned())
+            .map(|n| n.to_string_lossy().into_owned())
+            .or_else(|| self.name.clone())
+            .unwrap_or("Untitled".into())
     }
 
     fn serve_control(&mut self, ctx: &egui::Context) {
@@ -1067,11 +1097,8 @@ impl eframe::App for App {
         }
         self.paste_key.restore(&mut raw_input.events);
         let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
-        #[cfg(feature = "report")]
-        {
-            crate::report::keys(&raw_input.events, typing);
-            self.report_escape(ctx, &mut raw_input.events);
-        }
+        crate::report::keys(&raw_input.events, typing);
+        self.report_escape(ctx, &mut raw_input.events);
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
             raw_input.events = rest;
@@ -1144,6 +1171,7 @@ impl eframe::App for App {
         crate::ui::settings::show(ctx, session);
         crate::ui::synth_editor::show(ctx, project, session, video);
         crate::ui::render_dialog::show(ctx, project, session, &name);
+        crate::ui::multiplayer::show(ctx, session);
         let mut browser_actions = Vec::new();
 
         use crate::ui::layout::{self, Panel};
@@ -1316,6 +1344,7 @@ impl eframe::App for App {
         if let Some(target) = session.history_jump.take() {
             let _ = history.jump(target, project, &mut session.selection);
         }
+        self.sync_multiplayer(ctx);
         self.file_ui(ctx);
         self.run_exports();
         self.run_render(ctx);
@@ -1329,9 +1358,12 @@ impl eframe::App for App {
         self.sync_plugins(ctx);
         self.video.collect();
         self.sync_audio(ctx);
-        #[cfg(feature = "report")]
         self.report(ctx);
         cursor::paint(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.leave_all();
     }
 }
 
@@ -1367,7 +1399,6 @@ impl Panels<'_> {
                 (open, def.tabs.clone())
             }
         };
-        #[cfg(feature = "report")]
         if ui.rect_contains_pointer(rect) {
             crate::report::over(view.label());
         }

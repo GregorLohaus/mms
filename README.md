@@ -35,11 +35,13 @@ Sources: [entry point](src/main.rs), [socket server and client](src/control.rs),
 
 ## Report to Claude (dev builds)
 
-For developing mms: `cargo run --features report` adds a box (Cmd+Shift+R, or `report [message]` over the socket) that tells a [Claude Code](https://claude.com/claude-code) session what went wrong. Without the feature none of it is built.
+For developing mms: `cargo run --features report` adds a box (Cmd+Shift+R, or `report [message]` over the socket) that tells a [Claude Code](https://claude.com/claude-code) session what went wrong. Without the feature mms can't start Claude, and the box is only there in a session whose host runs such a build (see [Multiplayer](#multiplayer)).
 
 Opening the box takes the moment as it is: what was done last (keys, shortcuts, clicks and drags with the view they were in, widgets worked, edits, socket commands, messages shown; text typed into fields is noted only as typing), the app's state with more of the selected clips and track, the project with its undo history (media referenced, not copied), and a picture of the window without the box. Cmd+Enter writes it to `target/reports/<time>/` and starts `claude --bg` in this repository with the message and where that folder is, as a new session or going on with one picked under To (one that is open somewhere is copied). Escape closes the box and keeps the message. The box only sends: the session is told that nobody answers it, so that it decides for itself and finishes rather than wait, and that work on the code, in a worktree or not, is only finished once it is merged into the local `main` and its worktree deleted, with nothing pushed. When it has finished, failed or been stopped, or waits for something only you can give it (a permission), a notice at the bottom right of the window says so until you close it, with the command that opens the session. mms asks `claude agents` every five seconds while a session it sent to is working, and forgets about them when it quits. `claude agents` lists the sessions, `claude attach <id>` opens one; they run with your own Claude Code permissions.
 
-Sources: [the log and sending](src/report.rs), [the box](src/app/report.rs).
+A guest in a session you host gets the box too, whatever build they run, unless you turn Reports to Claude off when you start it. What they send comes over the session to your mms, which writes it to the same folder and starts a new `claude --bg` in this repository. Its `report.md` says who it is from, what they run mms on, how they are connected and who else was there, then what they did and how their mms was; beside it are their picture and their project, and `host.md` and `host-project.mmsp`: your own mms at that moment. The session is told that a guest wrote it, that it says what went wrong for them and doesn't speak for you, and that their mms can't be reached from here. Three are looked into at a time; the guest is told whether theirs was taken, and when Claude has finished with it. A guest who runs a dev build themselves can send theirs to a session of their own instead.
+
+Sources: [the log and what is sent](src/report.rs), [Claude's sessions](src/report/claude.rs), [the box](src/app/report.rs).
 
 ## Wire protocol and replies
 
@@ -162,6 +164,28 @@ Sources: [handlers](src/app/commands.rs), [transport](src/session.rs).
 History commits are made by the app update, not explicitly once per socket command. Do not assume a one-to-one mapping between commands and undo entries, particularly with concurrent clients or ongoing UI interaction/recording.
 
 Sources: [document lifecycle](src/app.rs), [archive format and saving](src/file/mod.rs), [history](src/history.rs).
+
+## Multiplayer
+
+File → Multiplayer… shares the project in front, or joins someone else's. The host sets a password and gets a code of ten letters and digits; whoever types both joins, up to seven people with the host, from any network. Nothing is set up on a router: the two computers connect straight to one another with the help of public servers ([iroh](https://www.iroh.computer)), or through a relay where their networks don't allow that. Everything is encrypted from one mms to the other; the servers see addresses and how much is sent, not what. The password itself is never sent. A relay of your own goes under Settings → Multiplayer. Everyone needs the same version of mms.
+
+The host's mms keeps the project; a guest gets it in a tab of its own, and keeps it as an unsaved copy once the session is over. Each edit goes to the others as it is made, and everyone's undo takes back only their own. Samples, videos and other media are sent along, as are the states of plugins. What each person sees and hears for themselves stays theirs: the selection, playback, the loop, solo, record arming, track heights, folded devices, zoom and layout. What others do waits while you drag something or record. A guest whose connection is lost comes back by itself for five minutes.
+
+A plugin that isn't on one's computer isn't loaded there; it stays in the project with its settings. A window lists such plugins when a project is joined or opened, each with a menu of what to put in its place, which is also on the plugin's card in the device panel. That plays only where the plugin is missing, so it changes nothing for those who have it, until it is told to be used for everyone.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `session` | How the session of the project in front goes: `open`, what is wrong, or `not shared`, with the code for its host; then a line for each person (seat, name, system and how they are connected) and for each file on its way. |
+| `session host <password>` | Shares the project in front and returns the code at once. Others can join when `session` says `open`. |
+| `session join <code> <password>` | Starts joining; `session` tells how far it is, and why it failed. The project opens in a tab when it is there. |
+| `session leave` | Leaves the session, or ends it for everyone as its host, or stops joining. |
+| `session kick <person>` | Removes someone, by name or seat. For the host. |
+| `missing-plugins` | The plugins of the project in front that aren't installed: format and id, name, devices, tracks and what plays in their place. |
+| `replace-plugin <device> <name>\|none` | Has a built-in device or an installed plugin of the same kind play in place of the plugin `device` where that isn't installed. |
+| `keep-replacement <device>` | What plays in place of the plugin `device` takes its place for everyone. |
+| `show-multiplayer [off]` | Opens or closes the window. |
+
+Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side](src/app/multiplayer.rs), [the windows](src/ui/multiplayer.rs).
 
 ## Tracks, selection, and arrangement editing
 
@@ -522,6 +546,8 @@ Source: [export implementation](src/export.rs), [export scheduling/status](src/a
 | `input-quantize` | `true`/`on` enables recording note-start quantization; anything else disables. |
 | `oversampling` | `off`, `2x` or `4x` (the default): the most times faster than the output built-in devices may run what they shape while playing: the Polysynth's voices, the Distortion's shaping, the Acid Synth's oscillator, ladder and drive, and the copy the Limiter finds peaks between samples on. Kept in `config.toml`, not the project. |
 | `render-oversampling` | The same for renders, bounces and exports. |
+| `name` | What others see you as in a session; empty for the name you are logged in with. Kept in `config.toml`. |
+| `relay` | The address of an iroh relay of your own; empty for the public ones. Kept in `config.toml`. |
 
 These settings belong to the project and are saved with it. Audio device/host configuration, sample rate, and `auto_warp` are not exposed by this command.
 

@@ -1,7 +1,7 @@
 //! Several projects open at once, one in each tab. The project in front lives in the app's own
 //! fields and has the audio engine; the others wait in `Parked`, with their plugins unloaded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +11,8 @@ use crate::model::{Project, Shared, Uid};
 use crate::session::{FileAction, ProjectRequest, ProjectTab, ProjectView};
 use crate::ui::arranger::Arranger;
 use crate::ui::editor::Editor;
+
+use super::multiplayer::Multiplayer;
 
 /// A project in a tab behind the one in front: everything it needs to come back as it was.
 pub(super) struct Parked {
@@ -26,15 +28,29 @@ pub(super) struct Parked {
     seen_jumps: u64,
     /// Its plugins' states when they were unloaded.
     plugins: HashMap<Uid, Arc<[u8]>>,
+    name: Option<String>,
+    pub(super) multiplayer: Option<Box<Multiplayer>>,
+    warned: HashSet<String>,
 }
 
-fn name_of(path: Option<&Path>) -> String {
-    path.and_then(|p| p.file_stem()).map_or("Untitled".into(), |n| n.to_string_lossy().into_owned())
+impl Parked {
+    fn dirty(&self) -> bool {
+        let kept = self.path.is_none() && self.multiplayer.as_ref().is_some_and(|m| m.is_kept());
+        !kept && self.project != self.saved
+    }
+
+    fn unfinished(&self) -> bool {
+        self.dirty() || self.multiplayer.as_ref().is_some_and(|m| m.is_host() && !m.others().is_empty())
+    }
+}
+
+fn name_of(path: Option<&Path>, name: Option<&str>) -> String {
+    path.and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).or(name.map(String::from)).unwrap_or("Untitled".into())
 }
 
 impl App {
     /// Why the project in front can't go into the background just now, if it can't.
-    fn busy(&self) -> Option<&'static str> {
+    pub(super) fn busy(&self) -> Option<&'static str> {
         if self.recorder.is_some() {
             Some("Stop recording first")
         } else if self.bounce.is_some() || !self.clip_renders.is_empty() {
@@ -62,6 +78,9 @@ impl App {
             placed: std::mem::take(&mut self.placed),
             seen_jumps: self.seen_jumps,
             plugins,
+            name: self.name.take(),
+            multiplayer: self.multiplayer.take(),
+            warned: std::mem::take(&mut self.warned),
         }
     }
 
@@ -77,6 +96,11 @@ impl App {
         self.links = parked.links;
         self.placed = parked.placed;
         self.seen_jumps = parked.seen_jumps;
+        self.name = parked.name;
+        self.multiplayer = parked.multiplayer;
+        self.take_seat();
+        self.warned = parked.warned;
+        self.missing_for = None;
     }
 
     /// Brings tab `index` to the front.
@@ -101,7 +125,7 @@ impl App {
     /// Makes room for a project opened from a file: a tab of its own, unless the one in front is
     /// an untouched project with no file, which gives way to it. The caller fills it.
     pub(super) fn make_room(&mut self) -> Result<(), String> {
-        if self.path.is_none() && !self.dirty() && self.history.entries().len() <= 1 {
+        if self.path.is_none() && self.multiplayer.is_none() && !self.dirty() && self.history.entries().len() <= 1 {
             self.audio.swap_project(HashMap::new());
             self.video.ofx.unload_all();
             return Ok(());
@@ -146,17 +170,17 @@ impl App {
         self.unpark(*next);
     }
 
-    /// Whether any open project has unsaved changes.
-    pub(super) fn any_dirty(&self) -> bool {
-        self.dirty() || self.parked.iter().flatten().any(|p| p.project != p.saved)
+    /// Whether any open project has unsaved changes, or others in it who would lose it.
+    pub(super) fn any_unfinished(&self) -> bool {
+        self.dirty() || !self.guests().is_empty() || self.parked.iter().flatten().any(|p| p.unfinished())
     }
 
-    /// Brings forward the first project with unsaved changes, so Quit can ask about it.
-    pub(super) fn show_first_dirty(&mut self) {
-        if self.dirty() {
+    /// Brings forward the first of those, so Quit can ask about it.
+    pub(super) fn show_first_unfinished(&mut self) {
+        if self.dirty() || !self.guests().is_empty() {
             return;
         }
-        if let Some(index) = self.parked.iter().position(|p| p.as_ref().is_some_and(|p| p.project != p.saved)) {
+        if let Some(index) = self.parked.iter().position(|p| p.as_ref().is_some_and(|p| p.unfinished())) {
             let _ = self.show_project(index);
         }
     }
@@ -166,8 +190,8 @@ impl App {
         self.parked
             .iter()
             .map(|p| match p {
-                Some(p) => ProjectTab { name: name_of(p.path.as_deref()), path: p.path.clone(), dirty: p.project != p.saved },
-                None => ProjectTab { name: name_of(self.path.as_deref()), path: self.path.clone(), dirty: self.dirty() },
+                Some(p) => ProjectTab { name: name_of(p.path.as_deref(), p.name.as_deref()), path: p.path.clone(), dirty: p.dirty() },
+                None => ProjectTab { name: self.display_name(), path: self.path.clone(), dirty: self.dirty() },
             })
             .collect()
     }

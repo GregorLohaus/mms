@@ -302,6 +302,8 @@ fn plugins_run_where_their_track_and_settings_put_them() {
         pattern: None,
         kit: None,
         branch: None,
+            stands_in_for: None,
+            spare: Default::default(),
             preset: None,
             folded: false,
             modulators_folded: false,

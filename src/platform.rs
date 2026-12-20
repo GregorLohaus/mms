@@ -36,6 +36,27 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
+/// The name one is logged in with.
+pub fn user() -> String {
+    ["USER", "USERNAME"].iter().find_map(|name| std::env::var(name).ok()).filter(|name| !name.trim().is_empty()).unwrap_or("Someone".into())
+}
+
+/// What this computer runs, as someone else reads it: "macOS 26.5, aarch64".
+pub fn system() -> String {
+    static SYSTEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SYSTEM
+        .get_or_init(|| {
+            let said = |program: &str, args: &[&str]| command(program).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
+            let name = match std::env::consts::OS {
+                "macos" => said("sw_vers", &["-productVersion"]).map(|v| format!("macOS {v}")),
+                "windows" => said("cmd", &["/c", "ver"]),
+                _ => std::fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|n| n.trim_matches('"').to_string()))),
+            };
+            format!("{}, {}", name.unwrap_or(std::env::consts::OS.into()), std::env::consts::ARCH)
+        })
+        .clone()
+}
+
 fn bundled(program: &std::ffi::OsStr) -> Option<PathBuf> {
     let name = PathBuf::from(program);
     if name.components().count() != 1 {

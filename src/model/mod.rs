@@ -208,9 +208,9 @@ impl Track {
         self.devices.insert(at, device);
     }
 
-    /// Takes a device out, and the parallel chains on its outputs with it.
+    /// Takes a device out, and the parallel chains on its outputs and what stands in for it with it.
     pub fn remove_device(&mut self, id: Uid) {
-        let gone: Vec<Uid> = self.devices.iter().filter(|d| d.id == id || d.branch.is_some_and(|b| b.source == id)).map(|d| d.id).collect();
+        let gone: Vec<Uid> = self.devices.iter().filter(|d| d.id == id || d.stands_in_for == Some(id) || d.branch.is_some_and(|b| b.source == id)).map(|d| d.id).collect();
         let gone = |device: Uid| gone.contains(&device);
         self.devices.retain(|d| !gone(d.id));
         self.automation
@@ -290,7 +290,43 @@ impl Track {
         let mut device = self.devices.remove(from);
         device.branch = branch;
         let slot = if from < slot { slot - 1 } else { slot };
+        let id = device.id;
         self.devices.insert(slot.min(self.devices.len()), device);
+        // What stands in for it goes along.
+        if let Some(i) = self.devices.iter().position(|d| d.stands_in_for == Some(id)) {
+            let stand_in = self.devices.remove(i);
+            self.put_after(id, stand_in);
+        }
+    }
+
+    /// What stands in for `device` where it isn't installed.
+    pub fn stand_in(&self, device: Uid) -> Option<&Device> {
+        self.devices.iter().find(|d| d.stands_in_for == Some(device))
+    }
+
+    /// Has `stand_in` play in place of the plugin `device` where that isn't installed, rather than
+    /// what did; None for nothing.
+    pub fn set_stand_in(&mut self, device: Uid, stand_in: Option<Device>) {
+        if let Some(old) = self.stand_in(device).map(|d| d.id) {
+            self.remove_device(old);
+        }
+        if let Some(stand_in) = stand_in {
+            self.put_after(device, Device { stands_in_for: Some(device), ..stand_in });
+        }
+    }
+
+    /// Has what stands in for `device` take its place everywhere.
+    pub fn keep_stand_in(&mut self, device: Uid) {
+        if let Some(stand_in) = self.devices.iter_mut().find(|d| d.stands_in_for == Some(device)) {
+            stand_in.stands_in_for = None;
+            self.remove_device(device);
+        }
+    }
+
+    fn put_after(&mut self, device: Uid, next: Device) {
+        let Some(i) = self.devices.iter().position(|d| d.id == device) else { return };
+        let branch = self.devices[i].branch;
+        self.devices.insert(i + 1, Device { branch, ..next });
     }
 }
 
@@ -501,6 +537,7 @@ impl Project {
                         Sidechain::Chain(b) => Sidechain::Chain(Branch { source: follow(b.source), ..b }),
                     });
                     device.branch = device.branch.map(|b| Branch { source: follow(b.source), ..b });
+                    device.stands_in_for = device.stands_in_for.map(follow);
                     for input in &mut device.inputs {
                         input.source = input.source.map(follow);
                     }
@@ -605,7 +642,11 @@ impl Project {
         for track in self.tracks.iter_mut().chain(std::iter::once(&mut self.master)) {
             track.clips.retain(|c| seen.insert(c.id));
             track.devices.retain(|d| seen.insert(d.id));
-            while let Some(i) = track.devices.iter().position(|d| d.branch.is_some_and(|b| b.source == d.id || !track.devices.iter().any(|s| s.id == b.source))) {
+            let lost = |devices: &[Device]| {
+                let there = |id: Uid| devices.iter().any(|d| d.id == id);
+                devices.iter().position(|d| d.branch.map(|b| b.source).into_iter().chain(d.stands_in_for).any(|on| on == d.id || !there(on)))
+            };
+            while let Some(i) = lost(&track.devices) {
                 track.devices.remove(i);
             }
         }
@@ -635,6 +676,20 @@ impl Project {
         }
         self.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
         self.sections.dedup_by(|b, a| a.start == b.start);
+    }
+
+    /// Sees to it that each stand-in plays only where what it stands in for is on and isn't
+    /// `installed`. Says whether that changed anything.
+    pub fn spare_stand_ins(&mut self, installed: impl Fn(&PluginRef) -> bool) -> bool {
+        let mut changed = false;
+        for track in self.tracks.iter_mut().chain(std::iter::once(&mut self.master)) {
+            for i in 0..track.devices.len() {
+                let Some(original) = track.devices[i].stands_in_for else { continue };
+                let needed = track.devices.iter().find(|d| d.id == original).is_none_or(|d| d.enabled && d.plugin.as_ref().is_some_and(|p| !installed(p)));
+                changed |= track.devices[i].set_spare(!needed);
+            }
+        }
+        changed
     }
 
     pub fn ungroup(&mut self, group: Uid) {
@@ -1408,6 +1463,51 @@ mod tests {
         track.remove_device(machine);
         assert_eq!(ids(track, None), vec![comp, echo], "its chains go with it");
         assert!(track.devices.iter().all(|d| d.branch.is_none()) && track.automation.is_empty());
+    }
+
+    #[test]
+    fn a_stand_in_plays_only_where_its_plugin_is_missing() {
+        let mut p = Project::empty();
+        let track = p.add_track("Bass");
+        let device = |p: &mut Project, name: &str| {
+            let id = p.new_id();
+            Device::create(name, id).unwrap()
+        };
+        let mut serum = device(&mut p, "EQ");
+        serum.plugin = Some(PluginRef { format: PluginFormat::Vst3, id: "serum".into(), path: Default::default(), state: None });
+        let (serum, eq, delay) = (serum.clone(), device(&mut p, "EQ"), device(&mut p, "Delay"));
+        let (original, stand_in) = (serum.id, eq.id);
+        let t = p.track_mut(track).unwrap();
+        t.devices = vec![serum, delay];
+        t.set_stand_in(original, Some(eq));
+        let order = |p: &Project| p.track(track).unwrap().devices.iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(order(&p)[..2], [original, stand_in], "it is right after it");
+        let heard = |p: &Project| p.track(track).unwrap().devices.iter().filter(|d| d.on()).map(|d| d.id).collect::<Vec<_>>();
+        assert!(p.spare_stand_ins(|_| true) && !p.spare_stand_ins(|_| true), "it says what changed");
+        assert!(!heard(&p).contains(&stand_in));
+        assert!(p.spare_stand_ins(|_| false));
+        assert!(heard(&p).contains(&stand_in));
+        p.track_mut(track).unwrap().devices[0].enabled = false;
+        p.spare_stand_ins(|_| false);
+        assert!(!heard(&p).contains(&stand_in), "off as what it stands in for is");
+        // It goes where the plugin goes, and is saved with it.
+        p.track_mut(track).unwrap().move_to_chain(0, None, 3);
+        assert_eq!(order(&p)[1..], [original, stand_in]);
+        let doc = crate::file::document(&p, &Default::default(), false);
+        assert_eq!(crate::file::document(&crate::file::read_document(&doc).unwrap().0, &Default::default(), false), doc);
+        let copy = p.duplicate_tracks(&[track])[0];
+        let copied = p.track(copy).unwrap();
+        assert_eq!(copied.devices[2].stands_in_for, Some(copied.devices[1].id), "a copy's stands in for the copied one");
+        // Another takes its place; kept, it is a device as any other; or it goes with the plugin.
+        let mut kept = p.clone();
+        kept.track_mut(track).unwrap().keep_stand_in(original);
+        assert!(!order(&kept).contains(&original) && kept.track(track).unwrap().devices.iter().all(|d| d.stands_in_for.is_none()));
+        let reverb = device(&mut p, "Reverb");
+        let reverb_id = reverb.id;
+        p.track_mut(track).unwrap().set_stand_in(original, Some(reverb));
+        assert_eq!(order(&p)[1..], [original, reverb_id]);
+        p.track_mut(track).unwrap().remove_device(original);
+        assert_eq!(order(&p).len(), 1);
     }
 
     fn project() -> (Project, Uid, Uid) {

@@ -334,7 +334,7 @@ impl Builder<'_> {
     /// How late a device makes its sound: a plugin's latency, a built-in device's lookahead; none
     /// while it is off.
     fn latency(&self, d: &crate::model::Device) -> u32 {
-        match (d.enabled, &d.plugin) {
+        match (d.on(), &d.plugin) {
             (false, _) => 0,
             (true, Some(_)) => self.plugins.as_ref().map_or(0, |p| p.latency(d.id)),
             (true, None) => d.builtin_latency(self.sample_rate),
@@ -466,7 +466,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 .collect();
             Some(DeviceSlot {
                 id: d.id,
-                enabled: d.enabled,
+                enabled: d.on(),
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
                 // A chain's is found once every track is in (see `build`).
                 sidechain: match d.sidechain {

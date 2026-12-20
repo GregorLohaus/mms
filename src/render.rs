@@ -141,7 +141,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
             ClipContent::Midi(_) | ClipContent::Animation(_) => None,
         })
-        .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.enabled).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
+        .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
     paths.dedup();
@@ -169,7 +169,7 @@ pub fn clip_project(project: &Project, clip: Uid) -> Project {
 pub fn clip_has_effects(project: &Project, clip: Uid) -> bool {
     let Some(track) = project.clip_track(clip) else { return false };
     let video = project.clip(clip).is_some_and(|c| c.kind() == ClipKind::Video);
-    video && track.devices.iter().any(|d| d.enabled && d.kind == crate::model::DeviceKind::VideoFx)
+    video && track.devices.iter().any(|d| d.on() && d.kind == crate::model::DeviceKind::VideoFx)
 }
 
 pub fn decoding(project: &Project, media: &mut MediaCache) -> usize {
@@ -396,7 +396,7 @@ impl Layer {
 }
 
 fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
-    track.devices.iter().filter(|d| d.enabled).flat_map(|d| crate::ofx::stage_inputs(d).into_iter().map(|i| i.1))
+    track.devices.iter().filter(|d| d.on()).flat_map(|d| crate::ofx::stage_inputs(d).into_iter().map(|i| i.1))
 }
 
 fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {

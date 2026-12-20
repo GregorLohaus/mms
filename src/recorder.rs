@@ -16,7 +16,7 @@ fn shapes(project: &Project, track: Uid) -> Vec<Shape> {
     track
         .devices
         .iter()
-        .filter(|d| d.enabled && d.plugin.is_none())
+        .filter(|d| d.on() && d.plugin.is_none())
         .filter_map(|d| {
             let value = |i: usize| d.params.get(i).map_or(0.0, |p| p.denormalize(p.value));
             match d.name.as_str() {

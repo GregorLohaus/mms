@@ -147,6 +147,7 @@ pub struct History {
     stable: (Project, Selection),
     merge_window: u64,
     jumps: u64,
+    revision: u64,
     /// Once others have changed the project too: its entries tell only what was done here, and it
     /// doesn't go back before this one, which made the project they share.
     shared: Option<usize>,
@@ -189,6 +190,7 @@ impl History {
             stable: (project.clone(), selection.clone()),
             merge_window: 1500,
             jumps: 0,
+            revision: 0,
             shared: None,
         }
     }
@@ -255,6 +257,11 @@ impl History {
         self.cursor
     }
 
+    /// Goes up whenever the project as of its last step changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The project as of its last step, as XML.
     pub fn doc(&self) -> &Element {
         &self.doc
@@ -271,6 +278,7 @@ impl History {
         if ops.is_empty() {
             return;
         }
+        self.revision += 1;
         let label = label.unwrap_or_else(|| describe(&ops, &self.doc));
         let time = now_ms();
         let merged = self.cursor > 0
@@ -321,6 +329,7 @@ impl History {
         self.doc = doc;
         self.cursor = target;
         self.jumps += 1;
+        self.revision += 1;
         for (position, ops) in made {
             self.entries[position - 1].ops = ops;
         }
@@ -379,6 +388,7 @@ impl History {
         self.doc = written(&p, &s);
         self.stable = (p, s);
         self.jumps += 1;
+        self.revision += 1;
         (*project, *selection) = self.stable.clone();
         if !editing.is_empty() {
             let mut doc = self.doc.clone();

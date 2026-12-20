@@ -24,7 +24,6 @@ mod ops;
 mod plugin;
 mod recorder;
 mod render;
-#[cfg(feature = "report")]
 mod report;
 mod session;
 mod ui;

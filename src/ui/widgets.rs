@@ -97,7 +97,7 @@ pub fn outline(painter: &egui::Painter, rect: Rect) {
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
 }
 
-/// Moves what comes next in `ui` up to share the line under what is above it (a form, a canvas),
+/// Moves what comes next in `ui` up to share the line under what is above it (a table, a canvas),
 /// whatever space `ui` leaves between its items.
 pub fn join_above(ui: &mut Ui) {
     ui.add_space(-ui.spacing().item_spacing.y - 1.0);
@@ -922,8 +922,8 @@ impl<'a> ListRow<'a> {
 
 /// A drop-down: a button showing the current choice that opens the list of choices, as
 /// `menu_choice` rows. `show_value` picks one of a list of values; `show` takes any rows (headings,
-/// separators, choices that do more than set a value). It looks the same wherever it is: in a form
-/// row, laid out from its start, it takes the rest of the row, as the form's other controls do;
+/// separators, choices that do more than set a value). It looks the same wherever it is: in a table
+/// row, laid out from its start, it takes the rest of the row, as the table's other controls do;
 /// elsewhere (a bar, among a row's trailing buttons) it is as wide as its longest choice.
 pub struct Dropdown {
     id: egui::Id,
@@ -1026,7 +1026,7 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
 }
 
-/// Marks `ui` as a row of a table (a form's, a device card's), whose drop-downs and text fields
+/// Marks `ui` as a row of a table (a dialog's, a device card's), whose drop-downs and text fields
 /// take the rest of it. The mark is in the spacing `ui` hands down (egui's own combo width, which
 /// `Dropdown` sets itself and otherwise leaves unused), so the row's nested layouts carry it too.
 pub fn mark_row(ui: &mut Ui) {
@@ -1175,7 +1175,7 @@ struct PanelState {
     at: Option<Pos2>,
 }
 
-/// A panel of controls (settings, a form, a list to edit) that `opener` opens, `id` telling it from
+/// A panel of controls (settings, a table, a list to edit) that `opener` opens, `id` telling it from
 /// others. Unlike a menu it stays open while its controls are used, the drop-down lists and menus
 /// they open over it included, and closes on a click anywhere else, on its opener again (one that
 /// opens below), or Escape. Every popup holding more than one-click choices is one.
@@ -1230,40 +1230,40 @@ fn clicked_away(ctx: &egui::Context, layer: egui::LayerId) -> bool {
     }
 }
 
-/// The inside of a popup that holds more than rows (a form, checkboxes, a grid): with a margin,
+/// The inside of a popup that holds more than rows (a table, checkboxes, a grid): with a margin,
 /// since menus themselves have none so that their rows reach the edges.
 pub fn popup_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new().inner_margin(egui::Margin::same(8)).show(ui, add).inner
 }
 
-/// How wide the column of labels in a form is at most; in a narrow panel it is a share of the width.
+/// How wide the column of labels in a table is at most; in a narrow panel it is a share of the width.
 const LABEL_W: f32 = 140.0;
 
-/// A form laid out like a table, as in Settings or the Inspector: rows one `theme::ROW_H` high,
+/// A table, as in Settings or the Inspector: rows one `theme::ROW_H` high,
 /// each a label in a cell of its own and the controls in cells beside it, with a thin line between
 /// rows and between cells. Controls are outlined, so laying them one point over each other makes
 /// neighbouring outlines one shared line.
-pub fn form(ui: &mut Ui, add: impl FnOnce(&mut Form<'_>)) {
+pub fn table(ui: &mut Ui, add: impl FnOnce(&mut Table<'_>)) {
     let label_w = (ui.available_width() * 0.42).clamp(64.0, LABEL_W);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = -1.0;
-        add(&mut Form { ui, label_w, headed: false });
+        add(&mut Table { ui, label_w, headed: false });
     });
 }
 
 /// The room a knob takes in a table: its dial and its name under it.
 pub const KNOB_CELL: egui::Vec2 = vec2(64.0, 72.0);
 
-/// A block of a table `width` wide: a form whose rows `add` puts one under another, with a line
+/// A block of a table `width` wide, whose rows `add` puts one under another, with a line
 /// round it. Blocks side by side or above one another (with an item spacing of -1) share their
-/// lines, as a form's rows do.
-pub fn block(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Form<'_>)) -> Response {
+/// lines, as a table's rows do.
+pub fn block(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Table<'_>)) -> Response {
     block_at_least(ui, width, 0.0, add).0
 }
 
 /// A `block` as tall as the tallest sharing its `row`, so a row of them lines up. egui lays out
 /// in one pass, so each records its own height and the row takes last pass's tallest.
-pub fn block_in_row(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce(&mut Form<'_>)) -> Response {
+pub fn block_in_row(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce(&mut Table<'_>)) -> Response {
     let pass = ui.ctx().cumulative_pass_nr();
     let (mut seen, mut tallest, mut settled) = ui.data(|d| d.get_temp::<(u64, f32, f32)>(row)).unwrap_or((pass, 0.0, 0.0));
     if seen != pass {
@@ -1279,14 +1279,14 @@ pub fn block_in_row(ui: &mut Ui, width: f32, row: egui::Id, add: impl FnOnce(&mu
 }
 
 /// A block at least `height` tall, and how tall its rows are.
-fn block_at_least(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Form<'_>)) -> (Response, f32) {
+fn block_at_least(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Table<'_>)) -> (Response, f32) {
     let label_w = (width * 0.42).clamp(64.0, LABEL_W);
     let inner = ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_width(width);
         // From the top: egui measures a minimum height from where the next widget would go.
         ui.set_min_height(height);
         ui.spacing_mut().item_spacing.y = -1.0;
-        ui.scope(|ui| add(&mut Form { ui, label_w, headed: false })).response.rect.height()
+        ui.scope(|ui| add(&mut Table { ui, label_w, headed: false })).response.rect.height()
     });
     outline(ui.painter(), inner.response.rect);
     (inner.response, inner.inner)
@@ -1473,15 +1473,15 @@ fn text_row(ui: &mut Ui, text: egui::RichText) {
     outline(ui.painter(), block.response.rect);
 }
 
-pub struct Form<'a> {
+pub struct Table<'a> {
     ui: &'a mut Ui,
     label_w: f32,
     /// Whether it has had a heading.
     headed: bool,
 }
 
-impl Form<'_> {
-    /// Calls the form what its heading says, unless it has several.
+impl Table<'_> {
+    /// Calls the table what its heading says, unless it has several.
     fn name_by(&mut self, heading: &str) {
         let several = std::mem::replace(&mut self.headed, true);
         name(self.ui, None, if several { "" } else { heading });
@@ -1493,7 +1493,7 @@ impl Form<'_> {
         self.cells(Some(label), add)
     }
 
-    /// A row without a label: cells across the whole form, like a list's entries or its buttons.
+    /// A row without a label: cells across the whole table, like a list's entries or its buttons.
     pub fn line<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
         self.cells(None, add)
     }
@@ -1527,7 +1527,7 @@ impl Form<'_> {
         cell_grid(self.ui, count, add);
     }
 
-    /// A cell across the whole form as tall as what `add` puts in it (a graph, a grid of steps),
+    /// A cell across the whole table as tall as what `add` puts in it (a graph, a grid of steps),
     /// outlined like a row.
     pub fn area<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
         let width = self.ui.available_width();
@@ -1557,12 +1557,12 @@ impl Form<'_> {
         field
     }
 
-    /// The form's own `Ui`, for what has no row of its own.
+    /// The table's own `Ui`, for what has no row of its own.
     pub fn ui(&mut self) -> &mut Ui {
         self.ui
     }
 
-    /// A heading over the rows that follow: a row of dim small capitals across the whole form.
+    /// A heading over the rows that follow: a row of dim small capitals across the whole table.
     pub fn heading(&mut self, text: &str) {
         self.name_by(text);
         let width = self.ui.available_width();
@@ -1572,23 +1572,23 @@ impl Form<'_> {
         outline(painter, rect);
     }
 
-    /// Text across the whole form, as the body of a message (a question, what it is about), that
+    /// Text across the whole table, as the body of a message (a question, what it is about), that
     /// wraps onto as many lines as it needs.
     pub fn paragraph(&mut self, text: impl Into<String>) {
         text_row(self.ui, egui::RichText::new(text).color(theme::text()));
     }
 
-    /// A note across the whole form explaining the rows round it: see `note_row`.
+    /// A note across the whole table explaining the rows round it: see `note_row`.
     pub fn note(&mut self, text: impl Into<String>) {
         note_row(self.ui, text);
     }
 
-    /// A note across the whole form saying something is wrong.
+    /// A note across the whole table saying something is wrong.
     pub fn warning(&mut self, text: impl Into<String>) {
         warning_row(self.ui, text);
     }
 
-    /// The form's title line, as a list's or a panel's: `heading` in small capitals, then
+    /// The table's title line, as a list's or a panel's: `heading` in small capitals, then
     /// `detail` (a count, what is shown) after a dot, and the buttons `buttons` adds at the end of
     /// the line, from the right (so the first it adds is the last).
     pub fn title(&mut self, heading: &str, detail: &str, buttons: impl FnOnce(&mut Ui)) -> Response {
@@ -1668,7 +1668,7 @@ impl Form<'_> {
     }
 }
 
-/// A form line with buttons at its end, laid out from the right by `buttons` (so the first one
+/// A table's line with buttons at its end, laid out from the right by `buttons` (so the first one
 /// it adds is the last on the line), and the cell `cell` adds (a `text_cell`) filling the rest.
 pub fn line_with_buttons<R>(ui: &mut Ui, cell: impl FnOnce(&mut Ui) -> Response, buttons: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1689,7 +1689,7 @@ pub fn warning_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response
     cell_of(ui, warning_text(text), room)
 }
 
-/// Text in a cell of a form row, left-aligned and cut short with "…", leaving `room` at the row's
+/// Text in a cell of a table's row, left-aligned and cut short with "…", leaving `room` at the row's
 /// end for the cells after it.
 pub fn text_cell(ui: &mut Ui, text: impl Into<String>, room: f32) -> Response {
     cell_of(ui, text.into(), room)
@@ -1705,7 +1705,7 @@ fn cell_of(ui: &mut Ui, text: impl Into<egui::WidgetText>, room: f32) -> Respons
     .inner
 }
 
-/// Puts a slider in the rest of a form row: its bar filling the row but for a cell at the end for
+/// Puts a slider in the rest of a table's row: its bar filling the row but for a cell at the end for
 /// its value.
 pub fn fill_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
     const VALUE_W: f32 = 72.0;
@@ -1714,7 +1714,7 @@ pub fn fill_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
     ui.add(slider)
 }
 
-/// Puts `widget` in the rest of a form row, filling it.
+/// Puts `widget` in the rest of a table's row, filling it.
 pub fn fill(ui: &mut Ui, widget: impl egui::Widget) -> Response {
     let size = vec2(ui.available_width(), theme::ROW_H);
     ui.spacing_mut().slider_width = size.x;
@@ -1912,7 +1912,7 @@ mod tests {
                 egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers }
             };
             let _ = ctx.run(egui::RawInput { events: keys.iter().map(key).collect(), ..Default::default() }, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| form(ui, |form| field = Some(form.pictured_text(text, &pictures).id)));
+                egui::CentralPanel::default().show(ctx, |ui| table(ui, |table| field = Some(table.pictured_text(text, &pictures).id)));
             });
             field.unwrap()
         };

@@ -28,13 +28,13 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         };
     }
 
-    widgets::form(ui, |form| {
-        form.heading("Output");
-        form.row("Driver", |ui| {
+    widgets::table(ui, |table| {
+        table.heading("Output");
+        table.row("Driver", |ui| {
             let choices = std::iter::once((None, "Automatic")).chain(hosts.iter().map(|h| (Some(*h), audio::host_name(*h))));
             widgets::Dropdown::new("audio_host").show_value(ui, &mut settings.host, choices);
         });
-        form.row("Device", |ui| {
+        table.row("Device", |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked() {
                     cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
@@ -45,7 +45,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                 });
             });
         });
-        form.row("Buffer", |ui| {
+        table.row("Buffer", |ui| {
             widgets::Dropdown::new("audio_buffer").show_value(ui, &mut settings.buffer, BufferSize::OPTIONS.map(|o| (o, o.label())));
         });
     });
@@ -59,11 +59,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         engine.restart();
     }
 
-    widgets::form(ui, |form| {
+    widgets::table(ui, |table| {
         use crate::config::Oversampling;
-        form.heading("Quality");
+        table.heading("Quality");
         let config = crate::config::settings();
-        form.row("Oversampling", |ui| {
+        table.row("Oversampling", |ui| {
             for o in Oversampling::ALL {
                 let hint = "How many times faster than the output built-in instruments and effects may run what they shape, so what the shaping adds above what the output can hold is filtered away instead of folding back as harsh tones. Higher sounds cleaner and costs more DSP load.";
                 if widgets::segment(ui, config.oversampling == o, o.label()).on_hover_text(hint).clicked() && config.oversampling != o {
@@ -72,7 +72,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                 }
             }
         });
-        form.row("When rendering", |ui| {
+        table.row("When rendering", |ui| {
             for o in Oversampling::ALL {
                 if widgets::segment(ui, config.render_oversampling == o, o.label()).on_hover_text("The same for renders, bounces and exports, which needn't keep up with playing").clicked() {
                     crate::config::edit_settings(|c| c.render_oversampling = o);
@@ -81,31 +81,31 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         });
     });
 
-    widgets::form(ui, |form| {
-        form.heading("Engine");
+    widgets::table(ui, |table| {
+        table.heading("Engine");
         match &engine.status {
             Some(status) => {
-                form.text("Driver", &status.host);
-                form.text("Device", &status.device);
-                form.text("Format", format!("{} Hz · {} ch · {}", status.sample_rate, status.channels, status.format));
-                form.text(
+                table.text("Driver", &status.host);
+                table.text("Device", &status.device);
+                table.text("Format", format!("{} Hz · {} ch · {}", status.sample_rate, status.channels, status.format));
+                table.text(
                     "Buffer",
                     status.buffer.map_or("Driver default".into(), |n| format!("{n} samples ({:.1} ms)", n as f32 / status.sample_rate as f32 * 1000.0)),
                 );
                 let delay = engine.output_delay();
-                form.text("Output delay", if delay > 0 { format!("{:.1} ms ({delay} samples)", delay as f32 / status.sample_rate as f32 * 1000.0) } else { "Not reported".into() })
+                table.text("Output delay", if delay > 0 { format!("{:.1} ms ({delay} samples)", delay as f32 / status.sample_rate as f32 * 1000.0) } else { "Not reported".into() })
                     .on_hover_text("How long the device takes to play what mms gives it, as its driver reports; the playhead waits for it");
-                form.text("DSP load", format!("{:.0}%", engine.load() * 100.0));
-                form.text("Dropouts", engine.xruns().to_string());
+                table.text("DSP load", format!("{:.0}%", engine.load() * 100.0));
+                table.text("Dropouts", engine.xruns().to_string());
             }
             None => {
-                form.line(|ui| widgets::note_cell(ui, "Audio engine stopped", 0.0));
+                table.line(|ui| widgets::note_cell(ui, "Audio engine stopped", 0.0));
             }
         }
         if let Some(error) = &engine.error {
-            form.line(|ui| widgets::warning_cell(ui, error, 0.0).on_hover_text(error));
+            table.line(|ui| widgets::warning_cell(ui, error, 0.0).on_hover_text(error));
         }
-        form.line(|ui| {
+        table.line(|ui| {
             if widgets::segment(ui, false, "Restart").clicked() {
                 engine.restart();
             }
@@ -115,14 +115,14 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         });
     });
 
-    widgets::form(ui, |form| {
-        form.heading("MIDI inputs");
+    widgets::table(ui, |table| {
+        table.heading("MIDI inputs");
         if midi.ports.is_empty() {
-            form.line(|ui| widgets::note_cell(ui, "No MIDI devices found", 0.0));
+            table.line(|ui| widgets::note_cell(ui, "No MIDI devices found", 0.0));
         }
         let mut toggle = None;
         for port in &midi.ports {
-            form.row(&port.name, |ui| {
+            table.row(&port.name, |ui| {
                 if widgets::segment(ui, port.enabled, if port.enabled { "On" } else { "Off" }).clicked() {
                     toggle = Some((port.name.clone(), !port.enabled));
                 }
@@ -135,10 +135,10 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             midi.set_enabled(&name, enabled);
         }
         if let Some(error) = &midi.error {
-            form.line(|ui| widgets::warning_cell(ui, error, 0.0).on_hover_text(error));
+            table.line(|ui| widgets::warning_cell(ui, error, 0.0).on_hover_text(error));
         }
         let mpe = midi.mpe();
-        let flipped = form.row("MPE", |ui| {
+        let flipped = table.row("MPE", |ui| {
             widgets::segment(ui, mpe, if mpe { "On" } else { "Off" })
                 .on_hover_text("Each note on its own channel with per-note pitch bend (±48 semitones), pressure and CC 74 timbre. Off folds every channel onto one.")
                 .clicked()
@@ -146,7 +146,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         if flipped {
             midi.set_mpe(!mpe);
         }
-        form.line(|ui| widgets::note_cell(ui, "Input plays the open device editor's track, else the selected track.", 0.0));
+        table.line(|ui| widgets::note_cell(ui, "Input plays the open device editor's track, else the selected track.", 0.0));
     });
     });
     session.show_audio_settings = open;

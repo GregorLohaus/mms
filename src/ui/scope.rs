@@ -111,8 +111,8 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
             }
         }
     });
-    widgets::form(ui, |form| {
-        form.line(|ui| {
+    widgets::table(ui, |table| {
+        table.line(|ui| {
             for show in Show::ALL {
                 let tip = match show {
                     Show::Sum => "Every Scope device's sound added up",
@@ -138,8 +138,8 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
         return;
     }
     // A chip for each device, in its track's colour: a click shows or hides it, Alt-click shows it alone.
-    widgets::form(ui, |form| {
-        form.line(|ui| {
+    widgets::table(ui, |table| {
+        table.line(|ui| {
             for (id, track, color) in &devices {
                 let on = !panel.hidden.contains(id);
                 let response = widgets::segment_in(ui, on, track, *color)

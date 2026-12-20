@@ -162,8 +162,8 @@ fn legend(ui: &mut Ui) {
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
     let color = theme::solo();
-    super::widgets::block(ui, WIDTH, |form| {
-        form.heading_with("Sidechain", |ui| {
+    super::widgets::block(ui, WIDTH, |table| {
+        table.heading_with("Sidechain", |ui| {
             if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
                 sidechain_picker(ui, d, sources);
             }
@@ -171,12 +171,12 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             legend(ui);
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), true, true));
+        table.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), true, true));
         let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
-        form.area(|ui| duck_graph(ui, track, device, color, live, 92.0));
+        table.area(|ui| duck_graph(ui, track, device, color, live, 92.0));
         let knobs = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High")];
-        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
-        form.note("Drag the dot for depth, the ring for the curve");
+        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+        table.note("Drag the dot for depth, the ring for the curve");
     });
 }
 

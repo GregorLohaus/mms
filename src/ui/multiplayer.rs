@@ -105,16 +105,16 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         let open = window::dialog(ctx, "Multiplayer", |_| {}, |ui| {
             let project = session.projects.get(session.front_project).map_or(String::new(), |p| p.name.clone());
             let w = &mut session.multiplayer;
-            widgets::form(ui, |form| {
+            widgets::table(ui, |table| {
                 if let Some(now) = &w.now {
-                    connected(form, now, &project, &w.password, &mut w.request);
+                    connected(table, now, &project, &w.password, &mut w.request);
                 } else if let Some(phase) = &w.joining {
-                    joining(form, phase, &mut w.request);
+                    joining(table, phase, &mut w.request);
                 } else {
-                    start(form, w, &project);
+                    start(table, w, &project);
                 }
                 if let Some(error) = &w.error {
-                    form.warning(error);
+                    table.warning(error);
                 }
             });
         });
@@ -123,61 +123,61 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
     missing(ctx, session);
 }
 
-fn start(form: &mut widgets::Form<'_>, w: &mut Windows, project: &str) {
-    if let Some(picked) = form.choices(&["Host", "Join"], Some(w.join as usize)) {
+fn start(table: &mut widgets::Table<'_>, w: &mut Windows, project: &str) {
+    if let Some(picked) = table.choices(&["Host", "Join"], Some(w.join as usize)) {
         w.join = picked == 1;
         w.error = None;
     }
     let settings = crate::config::settings();
     let mut name = settings.name.clone();
-    if form.row("Your name", |ui| widgets::text_field(ui, &mut name, &settings.person())).changed() {
+    if table.row("Your name", |ui| widgets::text_field(ui, &mut name, &settings.person())).changed() {
         crate::config::edit_settings(|s| s.name = name);
     }
-    let entered = |field: &egui::Response, form: &mut widgets::Form<'_>| field.lost_focus() && form.ui().input(|i| i.key_pressed(egui::Key::Enter));
+    let entered = |field: &egui::Response, table: &mut widgets::Table<'_>| field.lost_focus() && table.ui().input(|i| i.key_pressed(egui::Key::Enter));
     if w.join {
-        form.row("Code", |ui| widgets::text_field(ui, &mut w.code, "From the host"));
-        let password = form.row("Password", |ui| widgets::text_field(ui, &mut w.password, "From the host"));
-        form.note("Their project opens in a tab of its own, with its samples, and what either of you does shows for both.");
+        table.row("Code", |ui| widgets::text_field(ui, &mut w.code, "From the host"));
+        let password = table.row("Password", |ui| widgets::text_field(ui, &mut w.password, "From the host"));
+        table.note("Their project opens in a tab of its own, with its samples, and what either of you does shows for both.");
         let ready = !w.code.trim().is_empty() && !w.password.trim().is_empty();
-        if form.button("Join", ready).clicked() || (ready && entered(&password, form)) {
+        if table.button("Join", ready).clicked() || (ready && entered(&password, table)) {
             w.request = Some(Request::Join { code: w.code.clone(), password: w.password.clone() });
         }
     } else {
-        form.text("Project", project);
-        let password = form.row("Password", |ui| widgets::text_field(ui, &mut w.password, "One to tell the others"));
+        table.text("Project", project);
+        let password = table.row("Password", |ui| widgets::text_field(ui, &mut w.password, "One to tell the others"));
         if cfg!(feature = "report") {
             let mut takes = !w.no_reports;
-            if form.switch("Reports to Claude", &mut takes) {
+            if table.switch("Reports to Claude", &mut takes) {
                 w.no_reports = !takes;
             }
         }
-        form.note("Everyone with the code you get and this password can edit the project with you, from anywhere. There is nothing to set up on a router.");
+        table.note("Everyone with the code you get and this password can edit the project with you, from anywhere. There is nothing to set up on a router.");
         if w.takes_reports() {
-            form.note("Dev build: their reports of what went wrong start a Claude session here.");
+            table.note("Dev build: their reports of what went wrong start a Claude session here.");
         }
         let ready = !w.password.trim().is_empty();
-        if form.button("Host", ready).clicked() || (ready && entered(&password, form)) {
+        if table.button("Host", ready).clicked() || (ready && entered(&password, table)) {
             w.request = Some(Request::Host { password: w.password.clone() });
         }
     }
 }
 
-fn joining(form: &mut widgets::Form<'_>, phase: &Phase, request: &mut Option<Request>) {
+fn joining(table: &mut widgets::Table<'_>, phase: &Phase, request: &mut Option<Request>) {
     match phase {
-        Phase::Coming(done) => form.line(|ui| ui.add(egui::ProgressBar::new(*done).text("Getting the project…").desired_width(ui.available_width()))),
-        Phase::Trouble(why) => form.text("", why),
-        _ => form.text("", "Looking for the host…"),
+        Phase::Coming(done) => table.line(|ui| ui.add(egui::ProgressBar::new(*done).text("Getting the project…").desired_width(ui.available_width()))),
+        Phase::Trouble(why) => table.text("", why),
+        _ => table.text("", "Looking for the host…"),
     };
-    if form.button("Cancel", true).clicked() {
+    if table.button("Cancel", true).clicked() {
         *request = Some(Request::Leave);
     }
 }
 
-fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>) {
+fn connected(table: &mut widgets::Table<'_>, now: &Now, project: &str, password: &str, request: &mut Option<Request>) {
     let host = now.code.is_some();
-    form.text("Project", project);
+    table.text("Project", project);
     if let Some(code) = &now.code {
-        form.row("Code", |ui| {
+        table.row("Code", |ui| {
             widgets::line_with_buttons(
                 ui,
                 |ui| widgets::text_cell(ui, code, 0.0),
@@ -189,15 +189,15 @@ fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &
             );
         });
         if !password.is_empty() {
-            form.text("Password", password);
+            table.text("Password", password);
         }
     }
     match &now.phase {
-        Phase::Starting => form.note("Connecting…"),
-        Phase::Trouble(why) => form.warning(why),
+        Phase::Starting => table.note("Connecting…"),
+        Phase::Trouble(why) => table.warning(why),
         _ => {}
     }
-    form.heading("People");
+    table.heading("People");
     for person in &now.people {
         let who = match (person.seat == now.seat, person.seat == HOST) {
             (true, _) => format!("{} (you)", person.name),
@@ -205,7 +205,7 @@ fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &
             _ => person.name.clone(),
         };
         let other = person.seat != now.seat;
-        form.row(&who, |ui| {
+        table.row(&who, |ui| {
             widgets::line_with_buttons(
                 ui,
                 |ui| {
@@ -225,23 +225,23 @@ fn connected(form: &mut widgets::Form<'_>, now: &Now, project: &str, password: &
         });
     }
     if now.people.iter().any(|p| p.way.is_some_and(|w| w.relay)) {
-        form.note("Relayed: the two networks don't let them connect straight to one another, so it goes through a server, encrypted. Large files take longer.");
+        table.note("Relayed: the two networks don't let them connect straight to one another, so it goes through a server, encrypted. Large files take longer.");
     }
     if !now.transfers.is_empty() {
-        form.heading("Files on their way");
+        table.heading("Files on their way");
         for t in &now.transfers {
             let done = if t.size == 0 { 1.0 } else { t.done as f32 / t.size as f32 };
             let text = format!("{} {} · {:.1} of {:.1} MB", if t.up { "⏶" } else { "⏷" }, t.name, t.done as f64 / 1e6, t.size as f64 / 1e6);
-            form.line(|ui| ui.add(egui::ProgressBar::new(done).text(text).desired_width(ui.available_width())));
+            table.line(|ui| ui.add(egui::ProgressBar::new(done).text(text).desired_width(ui.available_width())));
         }
     }
     if now.reports && !host {
         let label = format!("Something Went Wrong… ({})", keymap::text(Action::Report));
-        if form.button(&label, true).on_hover_text("Tells the host's Claude what went wrong, with what you did last and how things are here").clicked() {
+        if table.button(&label, true).on_hover_text("Tells the host's Claude what went wrong, with what you did last and how things are here").clicked() {
             *request = Some(Request::Report);
         }
     }
-    if form.button(if host { "Stop Sharing" } else { "Leave" }, true).clicked() {
+    if table.button(if host { "Stop Sharing" } else { "Leave" }, true).clicked() {
         *request = Some(Request::Leave);
     }
 }
@@ -318,29 +318,29 @@ fn missing(ctx: &egui::Context, session: &mut Session) {
     let request = &mut w.request;
     let mut done = false;
     let open = window::dialog(ctx, "Missing Plugins", |_| {}, |ui| {
-        widgets::form(ui, |form| {
-            form.warning("These plugins aren't installed on this computer, so they aren't loaded and nothing of theirs is heard or seen here.");
-            form.note(match shared {
+        widgets::table(ui, |table| {
+            table.warning("These plugins aren't installed on this computer, so they aren't loaded and nothing of theirs is heard or seen here.");
+            table.note(match shared {
                 true => "They stay in the project for those who have them. What you replace one with plays only where it isn't installed.",
                 false => "They stay in the project with their settings. What you replace one with plays only where it isn't installed.",
             });
         });
         for m in &w.missing {
-            widgets::form(ui, |form| {
-                form.title(&m.name, &format!("{} · {}", m.format.label(), m.tracks.join(", ")), |_| {});
-                form.row("Replace with", |ui| {
+            widgets::table(ui, |table| {
+                table.title(&m.name, &format!("{} · {}", m.format.label(), m.tracks.join(", ")), |_| {});
+                table.row("Replace with", |ui| {
                     widgets::Dropdown::new(("replace", &m.key)).show(ui, m.stand_in.as_deref().unwrap_or("Nothing"), |ui| {
                         if let Some(with) = replacements(ui, m.kind, plugins, m.stand_in.as_deref()) {
                             *request = Some(Request::Replace { devices: m.devices.clone(), with });
                         }
                     });
                 });
-                if m.stand_in.is_some() && form.button("Use It for Everyone", true).on_hover_text(format!("Takes {} out of the project", m.name)).clicked() {
+                if m.stand_in.is_some() && table.button("Use It for Everyone", true).on_hover_text(format!("Takes {} out of the project", m.name)).clicked() {
                     *request = Some(Request::Keep(m.devices.clone()));
                 }
             });
         }
-        widgets::form(ui, |form| done = form.buttons(&["Done"]).is_some());
+        widgets::table(ui, |table| done = table.buttons(&["Done"]).is_some());
     });
     w.show_missing = open && !done;
 }

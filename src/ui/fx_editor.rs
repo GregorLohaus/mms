@@ -70,8 +70,8 @@ fn eq(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let bands = EqBand::read(&params);
     let selected_key = ui.id().with(("eq_selected", device));
     let mut selected: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(selected_key)).flatten().filter(|i| bands[*i].is_some());
-    block(ui, WIDTH, |form| {
-        let ui = form.ui();
+    block(ui, WIDTH, |table| {
+        let ui = table.ui();
         title(ui, "EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type and slope");
         let (rect, plot) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H), Sense::click());
         name_area(&plot, "Graph");
@@ -233,8 +233,8 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
     ui.horizontal_top(|ui| {
-        block(ui, SIDE_W, |form| {
-            let ui = form.ui();
+        block(ui, SIDE_W, |table| {
+            let ui = table.ui();
             title(ui, "CURVE", "input to output level");
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::drag());
             let painter = ui.painter_at(rect);
@@ -268,8 +268,8 @@ fn compressor(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             }
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{threshold:.1} dB  {ratio:.1}:1"), FontId::monospace(10.0), theme::text_dim());
         });
-        block(ui, WIDTH - SIDE_W + 1.0, |form| {
-            let ui = form.ui();
+        block(ui, WIDTH - SIDE_W + 1.0, |table| {
+            let ui = table.ui();
             title(ui, "LEVELS", "input, output and gain reduction");
             live_scope(ui, device, session, ui.available_width(), true);
             knobs(ui, track, device, session, &[(c::THRESHOLD, "Threshold"), (c::RATIO, "Ratio"), (c::KNEE, "Knee"), (c::ATTACK, "Attack"), (c::RELEASE, "Release"), (c::MAKEUP, "Makeup"), (c::KEY_CUT, "Key Cut"), (c::MIX, "Mix")], color);
@@ -300,8 +300,8 @@ fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
     ui.horizontal_top(|ui| {
-        block(ui, SIDE_W, |form| {
-            let ui = form.ui();
+        block(ui, SIDE_W, |table| {
+            let ui = table.ui();
             title(ui, "CURVE", "drag the knee for gain and ceiling");
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::drag());
             let painter = ui.painter_at(rect);
@@ -333,8 +333,8 @@ fn limiter(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             }
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("+{gain:.1} dB  ceiling {ceiling:.1} dB"), FontId::monospace(10.0), theme::text_dim());
         });
-        block(ui, WIDTH - SIDE_W + 1.0, |form| {
-            let ui = form.ui();
+        block(ui, WIDTH - SIDE_W + 1.0, |table| {
+            let ui = table.ui();
             title(ui, "LEVELS", "input, output and gain reduction");
             live_scope(ui, device, session, ui.available_width(), true);
             knobs(ui, track, device, session, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release"), (limiter::LINK, "Link")], color);
@@ -348,8 +348,8 @@ fn transient_shaper(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut S
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
     ui.horizontal_top(|ui| {
-        block(ui, SIDE_W, |form| {
-            let ui = form.ui();
+        block(ui, SIDE_W, |table| {
+            let ui = table.ui();
             title(ui, "HIT", "as it comes in and goes out");
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
             let painter = ui.painter_at(rect);
@@ -368,8 +368,8 @@ fn transient_shaper(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut S
             }
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("attack {:+.0}%  sustain {:+.0}%", params[transient::ATTACK], params[transient::SUSTAIN]), FontId::monospace(10.0), theme::text_dim());
         });
-        block(ui, WIDTH - SIDE_W + 1.0, |form| {
-            let ui = form.ui();
+        block(ui, WIDTH - SIDE_W + 1.0, |table| {
+            let ui = table.ui();
             title(ui, "LEVELS", "input, output and gain");
             live_scope(ui, device, session, ui.available_width(), true);
             knobs(ui, track, device, session, &[(transient::ATTACK, "Attack"), (transient::SUSTAIN, "Sustain"), (transient::OUTPUT, "Output"), (transient::MIX, "Mix")], color);
@@ -380,8 +380,8 @@ fn transient_shaper(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut S
 fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let playhead = session.transport.playhead;
     let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
-    block(ui, WIDTH, |form| {
-        let ui = form.ui();
+    block(ui, WIDTH, |table| {
+        let ui = table.ui();
         title(ui, "BANDS", "drag the crossovers; each band compresses on its own");
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_H * 0.75), Sense::drag());
         let painter = ui.painter_at(rect);
@@ -418,15 +418,15 @@ fn multiband(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session)
     });
     ui.horizontal_top(|ui| {
         for (b, color) in colors.into_iter().enumerate() {
-            block(ui, (WIDTH + 2.0) / 3.0, |form| {
-                let ui = form.ui();
+            block(ui, (WIDTH + 2.0) / 3.0, |table| {
+                let ui = table.ui();
                 heading_row(ui, mb::BANDS[b], |_| {});
                 knobs(ui, track, device, session, &[(mb::band(b, mb::THRESHOLD), "Threshold"), (mb::band(b, mb::RATIO), "Ratio"), (mb::band(b, mb::GAIN), "Gain")], color);
             });
         }
     });
-    block(ui, WIDTH, |form| {
-        let ui = form.ui();
+    block(ui, WIDTH, |table| {
+        let ui = table.ui();
         knobs(ui, track, device, session, &[(mb::ATTACK, "Attack"), (mb::RELEASE, "Release"), (mb::KNEE, "Knee"), (mb::MIX, "Mix"), (mb::OUTPUT, "Output")], theme::text_dim());
         lookahead_row(ui, track, device, mb::LOOKAHEAD, session, theme::text_dim());
     });
@@ -438,8 +438,8 @@ fn delay(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, tem
     let color = theme::solo();
     let right = theme::accent();
     let label = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(String::new(), |p| p.format(p.value));
-    block(ui, WIDTH, |form| {
-        let ui = form.ui();
+    block(ui, WIDTH, |table| {
+        let ui = table.ui();
         title(ui, "ECHOES", "drag the first echo for the time, the second for the feedback");
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::drag());
         let painter = ui.painter_at(rect);
@@ -593,11 +593,11 @@ fn reverb(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, me
     let color = theme::violet();
     let (size, decay, damping) = (value(track, device, r::SIZE, playhead), value(track, device, r::DECAY, playhead), value(track, device, r::DAMPING, playhead));
     let mode = value(track, device, r::MODE, playhead).round() as usize;
-    let response = block(ui, WIDTH, |form| {
-        form.heading_with("Reverb", |ui| {
+    let response = block(ui, WIDTH, |table| {
+        table.heading_with("Reverb", |ui| {
             super::synth_editor::choice(ui, track, device, r::MODE, &r::MODES, color);
         });
-        let ui = form.ui();
+        let ui = table.ui();
         if mode == r::CONVOLUTION {
             title(ui, "IMPULSE RESPONSE", "a space as recorded, played for every sound that goes in");
             let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
@@ -679,8 +679,8 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
     let playhead = session.transport.playhead;
     let color = theme::arm();
     ui.horizontal_top(|ui| {
-        block(ui, SIDE_W, |form| {
-            let ui = form.ui();
+        block(ui, SIDE_W, |table| {
+            let ui = table.ui();
             title(ui, "SHAPE", "input to output, driven");
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
             let painter = ui.painter_at(rect);
@@ -703,8 +703,8 @@ fn distortion(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
             }
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} +{drive_db:.0} dB", d::MODES[mode.min(d::MODES.len() - 1)]), FontId::monospace(10.0), theme::text_dim());
         });
-        block(ui, WIDTH - SIDE_W + 1.0, |form| {
-            let ui = form.ui();
+        block(ui, WIDTH - SIDE_W + 1.0, |table| {
+            let ui = table.ui();
             title(ui, "LEVELS", "input and output");
             live_scope(ui, device, session, ui.available_width(), false);
             heading_row(ui, "Mode", |ui| {
@@ -769,8 +769,8 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let phase = chorus_phase(ui, session, device);
     let row = egui::Id::new(("chorus_row", device));
     ui.horizontal_top(|ui| {
-        block_in_row(ui, SIDE_W, row, |form| {
-            let ui = form.ui();
+        block_in_row(ui, SIDE_W, row, |table| {
+            let ui = table.ui();
             title(ui, "MOTION", "further out is later");
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_width()), Sense::hover());
             let painter = ui.painter_at(rect);
@@ -778,8 +778,8 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             chorus_loop(&painter, rect, shape, depth, voices, spread, phase, [color, right]);
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} · {rate:.2} Hz", ch::SHAPES[shape.min(1)]), FontId::monospace(10.0), theme::text_dim());
         });
-        block_in_row(ui, WIDTH - SIDE_W + 1.0, row, |form| {
-            let ui = form.ui();
+        block_in_row(ui, WIDTH - SIDE_W + 1.0, row, |table| {
+            let ui = table.ui();
             title(ui, "COPIES", "how late each is over two turns; drag for the Delay and Depth");
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::drag());
             let painter = ui.painter_at(rect);
@@ -850,8 +850,8 @@ fn chorus(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
             });
         });
     });
-    block(ui, WIDTH, |form| {
-        let ui = form.ui();
+    block(ui, WIDTH, |table| {
+        let ui = table.ui();
         title(ui, "TONE", "the band the copies sing in; below the Low Cut the sound stays as it was");
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::drag());
         let painter = ui.painter_at(rect);

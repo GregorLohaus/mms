@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui
 
 use super::synth_editor::{choice, knob};
 use super::theme;
-use super::widgets::{Form, block, block_in_row};
+use super::widgets::{Table, block, block_in_row};
 use crate::audio::winds::{length, preview};
 use crate::audio_data::AudioBuffer;
 use crate::model::{Track, Uid, winds as w};
@@ -128,26 +128,26 @@ fn bore_picture(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
     painter.text(pos2(bars.left(), rect.bottom() - 2.0), Align2::LEFT_BOTTOM, say, FontId::proportional(9.0), theme::text_dim());
 }
 
-fn knobs(form: &mut Form<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32, list: &[(usize, &str)]) {
-    form.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, color, session));
+fn knobs(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32, list: &[(usize, &str)]) {
+    table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, color, session));
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
     let color = theme::accent();
     let breath = theme::clip_loop();
-    block(ui, GRAPH_W, |form| {
-        form.area(|ui| graph(ui, track, device, breath));
-        form.area(|ui| bore_picture(ui, track, device, color));
+    block(ui, GRAPH_W, |table| {
+        table.area(|ui| graph(ui, track, device, breath));
+        table.area(|ui| bore_picture(ui, track, device, color));
     });
     let row = egui::Id::new(("wind_row", device));
     let kind = super::synth_editor::value(track, device, w::INSTRUMENT, session.transport.playhead).round() as usize;
     ui.horizontal_top(|ui| {
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Blown");
-            form.line(|ui| {
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading("Blown");
+            table.line(|ui| {
                 choice(ui, track, device, w::INSTRUMENT, &w::INSTRUMENTS, color);
             });
-            form.row("Register", |ui| {
+            table.row("Register", |ui| {
                 choice(ui, track, device, w::REGISTER, &w::REGISTERS, color);
             });
             let embouchure = match kind {
@@ -155,9 +155,9 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                 w::BRASS => "Lips",
                 _ => "Reed",
             };
-            knobs(form, track, device, session, color, &[(w::EMBOUCHURE, embouchure), (w::TONE, "Tone")]);
+            knobs(table, track, device, session, color, &[(w::EMBOUCHURE, embouchure), (w::TONE, "Tone")]);
             if kind == w::BRASS {
-                form.row("Mute", |ui| {
+                table.row("Mute", |ui| {
                     choice(ui, track, device, w::MUTE, &w::MUTES, color);
                 });
             }
@@ -167,32 +167,32 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
                 w::CONE => "Reed: how stiff; a softer one gives more. A cone sounds every harmonic; Auto takes the octave key from F4",
                 _ => "Reed: how stiff; a softer one gives more and speaks sooner. Auto overblows to the twelfth above its break",
             };
-            form.note(about);
+            table.note(about);
         });
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Breath");
-            knobs(form, track, device, session, breath, &[(w::BREATH, "Breath"), (w::NOISE, "Noise"), (w::ATTACK, "Attack"), (w::RELEASE, "Release"), (w::TONGUE, "Tongue"), (w::FLUTTER, "Flutter"), (w::GROWL, "Growl")]);
-            form.note("A note's pressure blows harder. Tongue pushes the breath at the onset, harder at higher velocity; Flutter is a flutter tongue, Growl a note sung into the bore");
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading("Breath");
+            knobs(table, track, device, session, breath, &[(w::BREATH, "Breath"), (w::NOISE, "Noise"), (w::ATTACK, "Attack"), (w::RELEASE, "Release"), (w::TONGUE, "Tongue"), (w::FLUTTER, "Flutter"), (w::GROWL, "Growl")]);
+            table.note("A note's pressure blows harder. Tongue pushes the breath at the onset, harder at higher velocity; Flutter is a flutter tongue, Growl a note sung into the bore");
         });
         let vibrato = theme::violet();
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Vibrato");
-            knobs(form, track, device, session, vibrato, &[(w::VIBRATO, "Depth"), (w::VIBRATO_RATE, "Rate")]);
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading("Vibrato");
+            knobs(table, track, device, session, vibrato, &[(w::VIBRATO, "Depth"), (w::VIBRATO_RATE, "Rate")]);
             let about = match kind {
                 w::FLUTE => "A flute's vibrato is the breath, swelling the note; it comes in a third of a second after the onset",
                 w::BRASS => "Brass vibrato is the lips, moving the pitch more than the level; it comes in a third of a second after the onset",
                 _ => "Half breath, half pitch, as a reed player's; it comes in a third of a second after the onset",
             };
-            form.note(about);
+            table.note(about);
         });
         let play = theme::text_dim();
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading_with("Play", |ui| {
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading_with("Play", |ui| {
                 choice(ui, track, device, w::VOICES, &w::VOICE_MODES, play);
             });
-            knobs(form, track, device, session, play, &[(w::GLIDE, "Glide"), (w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
-            form.note("Mono and Legato play one note, a new one retuning the bore over the Glide while the breath goes on (Mono tongues it again); the note let go falls back to the key still held");
-            super::synth_editor::mpe(form, track, device, session);
+            knobs(table, track, device, session, play, &[(w::GLIDE, "Glide"), (w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
+            table.note("Mono and Legato play one note, a new one retuning the bore over the Glide while the breath goes on (Mono tongues it again); the note let go falls back to the key still held");
+            super::synth_editor::mpe(table, track, device, session);
         });
     });
 }

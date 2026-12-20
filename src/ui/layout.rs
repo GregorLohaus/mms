@@ -650,12 +650,12 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
     let mut request = None;
     // Every place a panel can go, and Off, as equal columns.
     let places: Vec<(Option<Dock>, &str)> = Dock::ALL.into_iter().map(|d| (Some(d), d.label())).chain([(None, "Off")]).collect();
-    widgets::form(ui, |form| {
-        form.heading("Panels");
-        form.row("", |ui| widgets::columns(ui, places.len(), |ui, k| widgets::column_heading(ui, places[k].1)));
+    widgets::table(ui, |table| {
+        table.heading("Panels");
+        table.row("", |ui| widgets::columns(ui, places.len(), |ui, k| widgets::column_heading(ui, places[k].1)));
         for panel in Panel::all(tabbed) {
             let place = layout.place_of(&panel);
-            form.row(&panel.label(), |ui| {
+            table.row(&panel.label(), |ui| {
                 widgets::columns(ui, places.len(), |ui, k| {
                     let (dock, label) = places[k];
                     let here = place == dock;
@@ -672,7 +672,7 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
                 });
             });
         }
-        form.line(|ui| widgets::note_cell(ui, "Drag the lines between panels to resize them.", 0.0));
+        table.line(|ui| widgets::note_cell(ui, "Drag the lines between panels to resize them.", 0.0));
     });
     request
 }
@@ -683,10 +683,10 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
 pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
     use super::widgets;
     let (mut changed, mut rename, mut remove) = (false, None, None);
-    widgets::form(ui, |form| {
-        form.heading("Tabbed panels");
+    widgets::table(ui, |table| {
+        table.heading("Tabbed panels");
         for i in 0..session.tabbed_panels.len() {
-            form.line(|ui| {
+            table.line(|ui| {
                 let panel = &mut session.tabbed_panels[i];
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::segment(ui, false, "×").on_hover_text("Delete this panel").clicked() {
@@ -749,14 +749,14 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
                 });
             });
         }
-        form.line(|ui| {
+        table.line(|ui| {
             if widgets::segment(ui, false, "+ New Tabbed Panel").clicked() {
                 let name = TabbedPanel::free_name(&session.tabbed_panels, "Panel", None);
                 session.tabbed_panels.push(TabbedPanel { name, tabs: Vec::new() });
                 changed = true;
             }
         });
-        form.line(|ui| widgets::note_cell(ui, "A new panel shows in the table above once it has a tab.", 0.0));
+        table.line(|ui| widgets::note_cell(ui, "A new panel shows in the table above once it has a tab.", 0.0));
     });
     if let Some((i, name)) = rename {
         rename_tabbed(session, i, &name);

@@ -161,28 +161,28 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
     egui::ScrollArea::vertical().id_salt(("animation_controls", clip_id)).auto_shrink([false, false]).show(&mut child, |ui| {
         let Some(clip) = project.clip_mut(clip_id) else { return };
         let (length, offset) = (clip.length, clip.offset);
-        widgets::form(ui, |form| {
-            close = panel_heading(form, "Animation clip", closable);
+        widgets::table(ui, |table| {
+            close = panel_heading(table, "Animation clip", closable);
             if closable {
-                form.text("Name", &clip.name);
+                table.text("Name", &clip.name);
             }
             let ClipContent::Animation(drawing) = &mut clip.content else { return };
             let frames = drawing.frames.len();
-            form.text("Frames", frames.to_string());
+            table.text("Frames", frames.to_string());
             let mut looped = clip.loop_region.is_some();
-            if form.switch("Loop", &mut looped) {
+            if table.switch("Loop", &mut looped) {
                 clip.loop_region = looped.then_some((offset, offset + length));
                 label = Some("Clip Loop");
             }
-            form.heading("Warp");
-            form.row("Markers", |ui| {
+            table.heading("Warp");
+            table.row("Markers", |ui| {
                 widgets::note_cell(ui, drawing.markers.len().to_string(), 60.0);
                 if ui.add_enabled_ui(!drawing.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker: the frames come where they were drawn").clicked() {
                     drawing.markers.clear();
                     label = Some("Reset Warp");
                 }
             });
-            if fade_rows(form, &mut clip.fade_in, &mut clip.fade_out, length) {
+            if fade_rows(table, &mut clip.fade_in, &mut clip.fade_out, length) {
                 label = Some("Fade");
             }
         });
@@ -194,9 +194,9 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
 }
 
 /// The panel's first row: what it is, and a cross that closes it when it can be.
-fn panel_heading(form: &mut widgets::Form<'_>, text: &str, closable: bool) -> bool {
+fn panel_heading(table: &mut widgets::Table<'_>, text: &str, closable: bool) -> bool {
     let mut close = false;
-    form.heading_with(text, |ui| {
+    table.heading_with(text, |ui| {
         if closable {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 close = widgets::segment(ui, false, "×").on_hover_text("Close the clip settings").clicked();
@@ -207,10 +207,10 @@ fn panel_heading(form: &mut widgets::Form<'_>, text: &str, closable: bool) -> bo
 }
 
 /// A clip's fade in and out, in beats, each a row. Says whether either changed.
-fn fade_rows(form: &mut widgets::Form<'_>, fade_in: &mut f64, fade_out: &mut f64, length: f64) -> bool {
-    form.heading("Fades");
-    let a = form.row("Fade in", |ui| widgets::fill(ui, egui::DragValue::new(fade_in).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
-    let b = form.row("Fade out", |ui| widgets::fill(ui, egui::DragValue::new(fade_out).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
+fn fade_rows(table: &mut widgets::Table<'_>, fade_in: &mut f64, fade_out: &mut f64, length: f64) -> bool {
+    table.heading("Fades");
+    let a = table.row("Fade in", |ui| widgets::fill(ui, egui::DragValue::new(fade_in).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
+    let b = table.row("Fade out", |ui| widgets::fill(ui, egui::DragValue::new(fade_out).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
     a || b
 }
 
@@ -357,34 +357,34 @@ impl AudioEditor {
             let (mut fade_in, mut fade_out) = (clip.fade_in, clip.fade_out);
             let mut looped = clip.loop_region.is_some();
             let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut clip.content else { return };
-            widgets::form(ui, |form| {
-                close = panel_heading(form, if video { "Video clip" } else { "Audio clip" }, closable);
+            widgets::table(ui, |table| {
+                close = panel_heading(table, if video { "Video clip" } else { "Audio clip" }, closable);
                 if closable {
-                    form.text("Name", clip_name);
+                    table.text("Name", clip_name);
                 }
                 let name = m.path.as_ref().and_then(|p| p.file_name()).map_or("No file".into(), |n| n.to_string_lossy().into_owned());
-                form.text("File", name);
+                table.text("File", name);
                 match (&a.buffer, &a.error) {
-                    (Some(b), _) => form.text("Audio", format!("{} Hz · {}", b.rate, axis::format_time(b.duration()))),
-                    (None, _) if !a.has_audio => form.text("Audio", "No audio"),
-                    (None, Some(e)) => form.row("Audio", |ui| widgets::warning_cell(ui, e, 0.0)),
-                    _ => form.text("Audio", "Decoding…"),
+                    (Some(b), _) => table.text("Audio", format!("{} Hz · {}", b.rate, axis::format_time(b.duration()))),
+                    (None, _) if !a.has_audio => table.text("Audio", "No audio"),
+                    (None, Some(e)) => table.row("Audio", |ui| widgets::warning_cell(ui, e, 0.0)),
+                    _ => table.text("Audio", "Decoding…"),
                 };
-                form.row("Gain", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2)));
-                if form.switch("Loop", &mut looped) {
+                table.row("Gain", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2)));
+                if table.switch("Loop", &mut looped) {
                     label = Some("Clip Loop");
                 }
 
-                form.heading("Stretch");
+                table.heading("Stretch");
                 let modes: Vec<&str> = StretchMode::ALL.iter().map(|m| m.label()).collect();
-                if let Some(i) = form.choices(&modes, StretchMode::ALL.iter().position(|x| *x == m.stretch))
+                if let Some(i) = table.choices(&modes, StretchMode::ALL.iter().position(|x| *x == m.stretch))
                     && m.stretch != StretchMode::ALL[i]
                 {
                     m.stretch = StretchMode::ALL[i];
                     label = Some("Stretch Mode");
                 }
                 if m.warped() {
-                    form.row("Timing", |ui| {
+                    table.row("Timing", |ui| {
                         widgets::note_cell(ui, "Warped", 60.0);
                         if widgets::segment(ui, false, "Reset").on_hover_text("Remove every warp marker: back to the stretch").clicked() {
                             m.markers.clear();
@@ -392,7 +392,7 @@ impl AudioEditor {
                         }
                     });
                 } else if let Some(mut tempo) = m.tempo.filter(|_| m.stretched()) {
-                    form.row("File tempo", |ui| {
+                    table.row("File tempo", |ui| {
                         // The button at the row's end, the tempo filling the rest.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::segment(ui, false, "Unstretch").on_hover_text("Play the file as it is").clicked() {
@@ -412,7 +412,7 @@ impl AudioEditor {
                         Some(Some(g)) => Some(warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb).2),
                         _ => None,
                     };
-                    if form.button("Stretch to Song", found.is_some() && m.stretch != StretchMode::Off).on_hover_text("Play the whole file at the song's tempo, from the tempo found in it").clicked()
+                    if table.button("Stretch to Song", found.is_some() && m.stretch != StretchMode::Off).on_hover_text("Play the whole file at the song's tempo, from the tempo found in it").clicked()
                         && let Some(bpm) = found
                     {
                         let duration = a.buffer.as_ref().map_or(0.0, |b| b.duration());
@@ -422,9 +422,9 @@ impl AudioEditor {
                 }
 
                 if video {
-                    form.heading("Picture");
+                    table.heading("Picture");
                     let modes: Vec<&str> = PictureMode::ALL.iter().map(|m| m.label()).collect();
-                    if let Some(i) = form.choices(&modes, PictureMode::ALL.iter().position(|x| *x == m.picture))
+                    if let Some(i) = table.choices(&modes, PictureMode::ALL.iter().position(|x| *x == m.picture))
                         && m.picture != PictureMode::ALL[i]
                     {
                         m.picture = PictureMode::ALL[i];
@@ -432,25 +432,25 @@ impl AudioEditor {
                     }
                     match &a.flow {
                         Some(Flow::Rendering(p)) => {
-                            form.text("Flow", format!("Rendering {:.0}%", p * 100.0));
-                            form.ui().ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                            table.text("Flow", format!("Rendering {:.0}%", p * 100.0));
+                            table.ui().ctx().request_repaint_after(std::time::Duration::from_millis(250));
                         }
                         Some(Flow::Ready(_)) => {
-                            form.text("Flow", "Ready");
+                            table.text("Flow", "Ready");
                         }
                         Some(Flow::Failed(e)) => {
-                            form.row("Flow", |ui| widgets::warning_cell(ui, e.to_string(), 0.0));
+                            table.row("Flow", |ui| widgets::warning_cell(ui, e.to_string(), 0.0));
                         }
                         None => {}
                     }
                 }
 
-                form.heading("Groove");
+                table.heading("Groove");
                 let current = match self.groove {
                     Groove::Beats => 0,
                     Groove::Hits => 1,
                 };
-                if let Some(i) = form.choices(&["Beats", "Hits"], Some(current)) {
+                if let Some(i) = table.choices(&["Beats", "Hits"], Some(current)) {
                     self.groove = if i == 0 { Groove::Beats } else { Groove::Hits };
                 }
                 let grid_size = match self.snap {
@@ -467,15 +467,15 @@ impl AudioEditor {
                                 format!("{bpm:.2} BPM {} · {} beats", if g.steady { "steady" } else { "varying" }, beats.len())
                             }
                         };
-                        form.text("Found", detected);
-                        form.row("Tempo", |ui| {
+                        table.text("Found", detected);
+                        table.row("Tempo", |ui| {
                             for (factor, text) in [(-1, "½×"), (0, "1×"), (1, "2×")] {
                                 if widgets::segment(ui, self.tempo_factor == factor, text).on_hover_text("Fix half- or double-time detection").clicked() {
                                     self.tempo_factor = factor;
                                 }
                             }
                         });
-                        form.row("Downbeat", |ui| {
+                        table.row("Downbeat", |ui| {
                             if widgets::segment(ui, false, "◀").clicked() {
                                 self.downbeat_shift -= 1;
                             }
@@ -484,8 +484,8 @@ impl AudioEditor {
                                 self.downbeat_shift += 1;
                             }
                         });
-                        form.switch("Align to bar", &mut self.align_bars);
-                        if form.button("Warp to Grid", matches!(a.grid, Some(Some(_)))).on_hover_text("Stretch the detected beats onto the song's grid").clicked()
+                        table.switch("Align to bar", &mut self.align_bars);
+                        if table.button("Warp to Grid", matches!(a.grid, Some(Some(_)))).on_hover_text("Stretch the detected beats onto the song's grid").clicked()
                             && let Some(Some(g)) = &a.grid
                         {
                             let (beats, down, bpm) = warp_beats(g, self.tempo_factor, self.downbeat_shift, bpb);
@@ -494,19 +494,19 @@ impl AudioEditor {
                         }
                     }
                     Groove::Hits => {
-                        form.row("Band", |ui| {
+                        table.row("Band", |ui| {
                             widgets::Dropdown::new("hit_band").show_value(ui, &mut self.band, Band::ALL.map(|b| (b, b.label())));
                         });
-                        form.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
-                        form.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
-                        form.row("Strength", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+                        table.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+                        table.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
+                        table.row("Strength", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
                         let found = match (&a.transients, a.has_audio) {
                             (Some(t), _) => format!("{} hits → {} grid", t.len(), self.snap.label()),
                             (None, true) => "Analysing…".to_string(),
                             (None, false) => "Needs audio".to_string(),
                         };
-                        form.text("Found", found);
-                        if form.button("Quantize Hits", a.transients.is_some()).on_hover_text("Move the detected hits toward the grid by the strength").clicked()
+                        table.text("Found", found);
+                        if table.button("Quantize Hits", a.transients.is_some()).on_hover_text("Move the detected hits toward the grid by the strength").clicked()
                             && let Some(t) = &a.transients
                         {
                             apply = Some(Apply::Quantize(t.clone(), grid_size));
@@ -514,8 +514,8 @@ impl AudioEditor {
                         }
                     }
                 }
-                form.switch("Preview", &mut self.preview);
-                form.row("Markers", |ui| {
+                table.switch("Preview", &mut self.preview);
+                table.row("Markers", |ui| {
                     widgets::note_cell(ui, m.markers.len().to_string(), 60.0);
                     if ui.add_enabled_ui(!m.markers.is_empty(), |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker").clicked() {
                         m.markers.clear();
@@ -523,17 +523,17 @@ impl AudioEditor {
                     }
                 });
 
-                form.heading("Slices");
+                table.heading("Slices");
                 let reversed = m.slices.iter().filter(|s| s.reversed).count();
                 let count = if m.slices.is_empty() { "None".to_string() } else { format!("{}{}", m.slices.len(), if reversed > 0 { " · some reversed" } else { "" }) };
-                form.row("Slices", |ui| {
+                table.row("Slices", |ui| {
                     widgets::note_cell(ui, count, 70.0);
                     if ui.add_enabled_ui(!m.slices.is_empty(), |ui| widgets::segment(ui, false, "Unslice")).inner.on_hover_text("Take every slice away: the clip plays its original as it is").clicked() {
                         m.slices.clear();
                         label = Some("Clear Slices");
                     }
                 });
-                if fade_rows(form, &mut fade_in, &mut fade_out, length) {
+                if fade_rows(table, &mut fade_in, &mut fade_out, length) {
                     label = Some("Fade");
                 }
             });

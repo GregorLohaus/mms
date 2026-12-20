@@ -179,23 +179,23 @@ enum Request {
 /// A row choosing the layer's grid from the snap values, dotted or a triplet, as segments: a
 /// dropdown would open a popup of its own, and a click in it would count as outside the settings
 /// and close them.
-fn grid_row(form: &mut super::widgets::Form<'_>, label: &str, grid: &mut f64, session: &mut Session) {
-    if form.row(label, |ui| super::widgets::division_segments(ui, grid, &crate::session::Grid::values())) {
+fn grid_row(table: &mut super::widgets::Table<'_>, label: &str, grid: &mut f64, session: &mut Session) {
+    if table.row(label, |ui| super::widgets::division_segments(ui, grid, &crate::session::Grid::values())) {
         session.action_label = Some("Layer Settings".into());
     }
 }
 
 /// A row with a slider over a fraction, shown in percent.
-fn percent_row(form: &mut super::widgets::Form<'_>, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, session: &mut Session) {
+fn percent_row(table: &mut super::widgets::Table<'_>, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, session: &mut Session) {
     let slider = egui::Slider::new(value, range).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0));
-    if form.row(label, |ui| super::widgets::fill_slider(ui, slider)).changed() {
+    if table.row(label, |ui| super::widgets::fill_slider(ui, slider)).changed() {
         session.action_label = Some("Layer Settings".into());
     }
 }
 
 /// A switch row, On or Off.
-fn switch_row(form: &mut super::widgets::Form<'_>, label: &str, on: &mut bool) -> bool {
-    form.row(label, |ui| {
+fn switch_row(table: &mut super::widgets::Table<'_>, label: &str, on: &mut bool) -> bool {
+    table.row(label, |ui| {
         let clicked = super::widgets::segment(ui, *on, if *on { "On" } else { "Off" }).clicked();
         if clicked {
             *on = !*on;
@@ -204,36 +204,36 @@ fn switch_row(form: &mut super::widgets::Form<'_>, label: &str, on: &mut bool) -
     })
 }
 
-/// A layer's settings, the ones its kind uses, as a form, and the actions on it as rows.
+/// A layer's settings, the ones its kind uses, as a table, and the actions on it as rows.
 fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
     use crate::model::note_ops::{Direction, Pattern, beats};
-    use super::widgets::{form, menu_heading, menu_item};
+    use super::widgets::{table, menu_heading, menu_item};
     ui.set_width(470.0);
     menu_heading(ui, &format!("{} layer", layer.kind.label()));
     let changed = |session: &mut Session| session.action_label = Some("Layer Settings".into());
-    form(ui, |form| {
-        if switch_row(form, "On", &mut layer.enabled) {
+    table(ui, |table| {
+        if switch_row(table, "On", &mut layer.enabled) {
             session.action_label = Some("Toggle Layer".into());
         }
         let s = &mut layer.settings;
         match layer.kind {
             LayerKind::Quantize => {
-                grid_row(form, "Grid", &mut layer.grid, session);
+                grid_row(table, "Grid", &mut layer.grid, session);
                 let before = s.pattern;
-                form.row("Pattern", |ui| super::widgets::Dropdown::new(("quantize_pattern", layer.id)).show_value(ui, &mut s.pattern, Pattern::ALL.map(|p| (p, p.label()))))
+                table.row("Pattern", |ui| super::widgets::Dropdown::new(("quantize_pattern", layer.id)).show_value(ui, &mut s.pattern, Pattern::ALL.map(|p| (p, p.label()))))
                     .on_hover_text("The feel notes are pulled to on the grid: straight, its triplets, every second step late (Swing, Shuffle, Dotted) or early (Push)");
                 if s.pattern != before {
                     changed(session);
                 }
-                percent_row(form, "Strength", &mut s.strength, 0.0..=1.0, session);
-                if switch_row(form, "Note ends", &mut s.ends) {
+                percent_row(table, "Strength", &mut s.strength, 0.0..=1.0, session);
+                if switch_row(table, "Note ends", &mut s.ends) {
                     changed(session);
                 }
-                percent_row(form, "Velocity", &mut s.accent, 0.0..=1.0, session);
+                percent_row(table, "Velocity", &mut s.accent, 0.0..=1.0, session);
             }
             LayerKind::Arpeggiate => {
-                grid_row(form, "Rate", &mut layer.grid, session);
-                form.row("Direction", |ui| {
+                grid_row(table, "Rate", &mut layer.grid, session);
+                table.row("Direction", |ui| {
                     for d in Direction::ALL {
                         if super::widgets::segment(ui, s.direction == d, d.label()).clicked() && s.direction != d {
                             s.direction = d;
@@ -241,10 +241,10 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
                         }
                     }
                 });
-                if form.row("Octaves", |ui| super::widgets::fill_slider(ui, egui::Slider::new(&mut s.octaves, 1..=4))).changed() {
+                if table.row("Octaves", |ui| super::widgets::fill_slider(ui, egui::Slider::new(&mut s.octaves, 1..=4))).changed() {
                     changed(session);
                 }
-                percent_row(form, "Gate", &mut s.gate, 0.05..=1.0, session);
+                percent_row(table, "Gate", &mut s.gate, 0.05..=1.0, session);
             }
             LayerKind::Legato => {
                 let slider = egui::Slider::new(&mut s.gap, -0.25..=0.25).step_by(1.0 / 64.0).custom_formatter(|v, _| match v {
@@ -252,19 +252,19 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
                     v if v < -1e-9 => format!("{} overlap", beats(-v)),
                     _ => "none".into(),
                 });
-                if form.row("Gap", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
+                if table.row("Gap", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
                     changed(session);
                 }
             }
             LayerKind::Slide => {
-                percent_row(form, "Glide", &mut s.glide, 0.05..=1.0, session);
+                percent_row(table, "Glide", &mut s.glide, 0.05..=1.0, session);
             }
             LayerKind::Strum => {
                 let slider = egui::Slider::new(&mut s.spread, 0.0..=0.25).step_by(1.0 / 96.0).custom_formatter(|v, _| if v > 1e-9 { beats(v) } else { "none".into() });
-                if form.row("Spread", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Time from one note of a chord to the next").changed() {
+                if table.row("Spread", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Time from one note of a chord to the next").changed() {
                     changed(session);
                 }
-                form.row("Direction", |ui| {
+                table.row("Direction", |ui| {
                     for d in Direction::ALL {
                         if super::widgets::segment(ui, s.direction == d, d.strum_label()).clicked() && s.direction != d {
                             s.direction = d;
@@ -277,16 +277,16 @@ fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: O
                     v if v < -1e-9 => format!("{:.0}% softer", v * 100.0),
                     _ => "even".into(),
                 });
-                if form.row("Velocity", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("How much louder (right) or softer (left) each later note of a strum comes, up to this by the last").changed() {
+                if table.row("Velocity", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("How much louder (right) or softer (left) each later note of a strum comes, up to this by the last").changed() {
                     changed(session);
                 }
             }
             LayerKind::Humanize => {
-                percent_row(form, "Velocity", &mut s.velocity, 0.0..=0.5, session);
-                percent_row(form, "Pan", &mut s.pan, 0.0..=0.5, session);
-                percent_row(form, "Pressure", &mut s.pressure, 0.0..=0.5, session);
-                percent_row(form, "Timbre", &mut s.timbre, 0.0..=0.5, session);
-                if form.row("Variation", |ui| super::widgets::segment(ui, false, format!("{} · Another", s.seed + 1))).on_hover_text("Vary the notes another way").clicked() {
+                percent_row(table, "Velocity", &mut s.velocity, 0.0..=0.5, session);
+                percent_row(table, "Pan", &mut s.pan, 0.0..=0.5, session);
+                percent_row(table, "Pressure", &mut s.pressure, 0.0..=0.5, session);
+                percent_row(table, "Timbre", &mut s.timbre, 0.0..=0.5, session);
+                if table.row("Variation", |ui| super::widgets::segment(ui, false, format!("{} · Another", s.seed + 1))).on_hover_text("Vary the notes another way").clicked() {
                     s.seed = s.seed.wrapping_add(1);
                     changed(session);
                 }

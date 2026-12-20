@@ -10,8 +10,8 @@ const LANE_W: f32 = 12.0;
 pub fn show(ui: &mut Ui, session: &mut Session, history: &History) {
     let entries = history.entries();
     let cursor = history.cursor();
-    widgets::form(ui, |form| {
-        form.title("History", &format!("{} steps", entries.len()), |ui| {
+    widgets::table(ui, |table| {
+        table.title("History", &format!("{} steps", entries.len()), |ui| {
             if ui.add_enabled_ui(history.can_redo(), |ui| widgets::segment(ui, false, "Redo")).inner.clicked() {
                 session.history_jump = history.redo_target();
             }

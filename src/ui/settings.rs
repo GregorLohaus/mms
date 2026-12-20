@@ -6,17 +6,17 @@ use crate::model::AudioExport;
 use crate::session::Session;
 
 /// Theme and waveform colouring. These belong to the user, not the project, so they live outside it.
-/// A switch row in a form, On or Off. Says whether it was flipped.
-fn switch(form: &mut widgets::Form<'_>, label: &str, on: &mut bool) -> bool {
-    form.switch(label, on)
+/// A switch row in a table, On or Off. Says whether it was flipped.
+fn switch(table: &mut widgets::Table<'_>, label: &str, on: &mut bool) -> bool {
+    table.switch(label, on)
 }
 
 fn appearance(ui: &mut egui::Ui) {
     let themes = theme::themes();
     let current = theme::name();
-    widgets::form(ui, |form| {
-        form.heading("Appearance");
-        form.row("Theme", |ui| {
+    widgets::table(ui, |table| {
+        table.heading("Appearance");
+        table.row("Theme", |ui| {
             // The buttons at the end of the row, the drop-down filling the rest.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::button(ui, "Open Folder").on_hover_text("Put .toml themes here; template.toml.example lists every colour").clicked()
@@ -49,7 +49,7 @@ fn appearance(ui: &mut egui::Ui) {
                 });
             });
         });
-        form.row("Waveforms", |ui| {
+        table.row("Waveforms", |ui| {
             let now = theme::wave_colors();
             for colors in theme::WaveColors::ALL {
                 if widgets::segment(ui, now == colors, colors.label()).clicked() && now != colors {
@@ -57,14 +57,14 @@ fn appearance(ui: &mut egui::Ui) {
                 }
             }
         });
-        form.row("Clip opacity", |ui| {
+        table.row("Clip opacity", |ui| {
             let mut opacity = (crate::config::settings().clip_opacity * 100.0).round();
             let slider = egui::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0);
             if widgets::fill_slider(ui, slider).on_hover_text("How solid clips are in the arranger; lower lets the grid show through them").changed() {
                 crate::config::edit_settings(|c| c.clip_opacity = (opacity.round() / 100.0).clamp(0.0, 1.0));
             }
         });
-        form.row("Device parameters", |ui| {
+        table.row("Device parameters", |ui| {
             let now = crate::config::settings().device_params;
             for params in crate::config::DeviceParams::ALL {
                 let hint = match params {
@@ -81,8 +81,8 @@ fn appearance(ui: &mut egui::Ui) {
 
 /// A folder in a list: a line with its path (red when it is missing) and the buttons `buttons`
 /// adds at its end, from the right.
-fn folder_line(form: &mut widgets::Form<'_>, dir: &std::path::Path, buttons: impl FnOnce(&mut egui::Ui)) {
-    form.line(|ui| {
+fn folder_line(table: &mut widgets::Table<'_>, dir: &std::path::Path, buttons: impl FnOnce(&mut egui::Ui)) {
+    table.line(|ui| {
         let path = dir.display().to_string();
         let cell = |ui: &mut egui::Ui| if dir.is_dir() { widgets::text_cell(ui, path.clone(), 0.0) } else { widgets::warning_cell(ui, path.clone(), 0.0) };
         widgets::line_with_buttons(ui, cell, buttons).0.on_hover_text(&path);
@@ -103,12 +103,12 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         let mut config = crate::config::settings();
         let before = config.clone();
         let settings = &mut config;
-        widgets::form(ui, |form| {
-            form.heading("Browser folders");
+        widgets::table(ui, |table| {
+            table.heading("Browser folders");
             let (mut remove, mut swap) = (None, None);
             let count = settings.browser_folders.len();
             for (i, root) in settings.browser_folders.iter().enumerate() {
-                folder_line(form, root, |ui| {
+                folder_line(table, root, |ui| {
                     if widgets::segment(ui, false, "×").on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
@@ -126,7 +126,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             if let Some((a, b)) = swap {
                 settings.browser_folders.swap(a, b);
             }
-            form.line(|ui| {
+            table.line(|ui| {
                 if widgets::segment(ui, false, "+ Add Folder…").clicked()
                     && let Some(dir) = rfd::FileDialog::new().set_title("Add browser folder").pick_folder()
                     && !settings.browser_folders.contains(&dir)
@@ -135,28 +135,28 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                 }
             });
         });
-        widgets::form(ui, |form| {
-            form.heading("Preview and import");
-            switch(form, "Play when selected", &mut settings.preview_autoplay);
-            form.row("Preview volume", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1)));
-            switch(form, "Stretch on import", &mut settings.auto_stretch);
+        widgets::table(ui, |table| {
+            table.heading("Preview and import");
+            switch(table, "Play when selected", &mut settings.preview_autoplay);
+            table.row("Preview volume", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1)));
+            switch(table, "Stretch on import", &mut settings.auto_stretch);
         });
-        widgets::form(ui, |form| {
-            form.heading("Export");
-            form.row("Audio clips as", |ui| {
+        widgets::table(ui, |table| {
+            table.heading("Export");
+            table.row("Audio clips as", |ui| {
                 for format in AudioExport::ALL {
                     if widgets::segment(ui, settings.audio_export == format, format.key().to_uppercase()).clicked() {
                         settings.audio_export = format;
                     }
                 }
             });
-            form.row("Video quality (CRF)", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.video_quality, 14..=35))).on_hover_text("Lower is better quality and larger files");
+            table.row("Video quality (CRF)", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.video_quality, 14..=35))).on_hover_text("Lower is better quality and larger files");
         });
-        widgets::form(ui, |form| {
-            form.heading("Multiplayer");
+        widgets::table(ui, |table| {
+            table.heading("Multiplayer");
             let user = crate::platform::user();
-            form.row("Your name", |ui| widgets::text_field(ui, &mut settings.name, &user)).on_hover_text("What the others see when you edit a project together");
-            form.row("Relay", |ui| widgets::text_field(ui, &mut settings.relay, "Public ones"))
+            table.row("Your name", |ui| widgets::text_field(ui, &mut settings.name, &user)).on_hover_text("What the others see when you edit a project together");
+            table.row("Relay", |ui| widgets::text_field(ui, &mut settings.relay, "Public ones"))
                 .on_hover_text("Where two computers can't reach one another directly, what they say goes through a relay, encrypted. The address of an iroh relay of your own makes that faster");
         });
         if config != before {
@@ -165,11 +165,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         let mut changed = false;
         let searched_key = egui::Id::new("settings_always_searched");
         let mut searched: bool = ui.data(|d| d.get_temp(searched_key)).unwrap_or(false);
-        widgets::form(ui, |form| {
-            form.heading("Plugin folders");
+        widgets::table(ui, |table| {
+            table.heading("Plugin folders");
             let mut remove = None;
             for (i, dir) in session.plugin_paths.iter().enumerate() {
-                folder_line(form, dir, |ui| {
+                folder_line(table, dir, |ui| {
                     if widgets::segment(ui, false, "×").on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
@@ -179,7 +179,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                 session.plugin_paths.remove(i);
                 changed = true;
             }
-            form.line(|ui| {
+            table.line(|ui| {
                 if widgets::segment(ui, false, "+ Add Folder…").on_hover_text("CLAP, VST3 and OFX plugins in this folder and up to three levels below are scanned").clicked()
                     && let Some(dir) = rfd::FileDialog::new().set_title("Add plugin folder").pick_folder()
                     && !session.plugin_paths.contains(&dir)
@@ -192,11 +192,11 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     session.rescan_plugins = true;
                 }
             });
-            switch(form, "Always searched", &mut searched);
+            switch(table, "Always searched", &mut searched);
             if searched {
                 for format in [crate::model::PluginFormat::Clap, crate::model::PluginFormat::Vst3, crate::model::PluginFormat::Ofx] {
                     for dir in crate::plugin::scan::search_paths(format) {
-                        form.row(format.label(), |ui| widgets::note_cell(ui, dir.display().to_string(), 0.0));
+                        table.row(format.label(), |ui| widgets::note_cell(ui, dir.display().to_string(), 0.0));
                     }
                 }
             }
@@ -208,24 +208,24 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                 Err(e) => session.plugin_error = Some(format!("Could not save plugin folders: {e}")),
             }
         }
-        widgets::form(ui, |form| {
+        widgets::table(ui, |table| {
             use super::transport::BarItem;
-            form.heading("Top bar");
+            table.heading("Top bar");
             let settings = crate::config::settings();
             for item in BarItem::ALL {
                 let mut shown = item.shown(&settings);
-                if switch(form, item.label(), &mut shown) {
+                if switch(table, item.label(), &mut shown) {
                     item.set_shown(shown);
                 }
             }
         });
-        widgets::form(ui, |form| {
-            form.heading("Shortcuts");
+        widgets::table(ui, |table| {
+            table.heading("Shortcuts");
             let mut hints = keymap::hints();
-            if switch(form, &format!("Hint bars ({})", keymap::text(Action::Hints)), &mut hints) {
+            if switch(table, &format!("Hint bars ({})", keymap::text(Action::Hints)), &mut hints) {
                 keymap::set_hints(hints);
             }
-            form.line(|ui| {
+            table.line(|ui| {
                 if widgets::segment(ui, false, "Reset All").on_hover_text("Every shortcut back to its default").clicked() {
                     keymap::reset(None);
                 }
@@ -236,10 +236,10 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             if specs.is_empty() {
                 continue;
             }
-            widgets::form(ui, |form| {
-                form.heading(scope.label());
+            widgets::table(ui, |table| {
+                table.heading(scope.label());
                 for spec in specs {
-                    form.row(spec.label, |ui| {
+                    table.row(spec.label, |ui| {
                         hints::keycap(ui, spec.action);
                     });
                 }

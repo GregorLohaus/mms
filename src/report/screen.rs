@@ -54,7 +54,7 @@ struct Part {
     layer: LayerId,
     /// The part of the screen it has, as far as it isn't scrolled out of sight.
     rect: Rect,
-    /// It has others in it: a window, a panel, a device's card, a form.
+    /// It has others in it: a window, a panel, a device's card, a table.
     holds: bool,
     /// What it is, unless its name says it.
     kind: &'static str,
@@ -398,10 +398,10 @@ pub mod tests {
                 panel.put(Rect::from_min_size(OVER.center(), vec2(80.0, 20.0)), egui::Button::new("Under the window"));
             });
             egui::Window::new("Render").title_bar(false).default_rect(OVER).show(ctx, |ui| {
-                widgets::form(ui, |form| {
-                    form.heading("Output");
-                    form.row("File", |ui| widgets::text_field(ui, &mut self.secret, "a name"));
-                    form.row("Format", |ui| widgets::Dropdown::new("format").show_value(ui, &mut 1, [(1, "WAV".to_string()), (2, "MP4".to_string())]));
+                widgets::table(ui, |table| {
+                    table.heading("Output");
+                    table.row("File", |ui| widgets::text_field(ui, &mut self.secret, "a name"));
+                    table.row("Format", |ui| widgets::Dropdown::new("format").show_value(ui, &mut 1, [(1, "WAV".to_string()), (2, "MP4".to_string())]));
                 });
             });
         }

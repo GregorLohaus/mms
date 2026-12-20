@@ -23,8 +23,8 @@ const STEP: f32 = 1.0 / (time::REACH as f32 * 8.0);
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, beats_per_bar: u32) {
     let color = theme::accent();
     let Some(length) = track.devices.iter().find(|d| d.id == device).and_then(|d| d.cycle.as_ref()).map(|c| c.length) else { return };
-    widgets::block(ui, WIDTH, |form| {
-        form.heading_with("Cycle", |ui| {
+    widgets::block(ui, WIDTH, |table| {
+        table.heading_with("Cycle", |ui| {
             widgets::Dropdown::new(("time_length", device))
                 .show(ui, mod_length_label(length, beats_per_bar), |ui| {
                     let values: Vec<_> = mod_lengths(beats_per_bar).into_iter().filter(|v| v.beats <= (LONGEST_BARS * beats_per_bar) as f64).collect();
@@ -39,11 +39,11 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                 .on_hover_text("How long a cycle is; it repeats from the song's start");
         });
         let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
-        form.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), false, false));
-        form.area(|ui| map(ui, track, device, session, time));
+        table.area(|ui| scope(ui, device, session.probes.get(&device), seen, session.hearing(device), vec2(WIDTH, SCOPE_H), false, false));
+        table.area(|ui| map(ui, track, device, session, time));
         let knobs = [(time::SMOOTH, "Smooth"), (time::MIX, "Mix")];
-        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
-        form.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, two plays it backwards), rising it catches up. Smooth fades over jumps.");
+        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+        table.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, two plays it backwards), rising it catches up. Smooth fades over jumps.");
     });
 }
 

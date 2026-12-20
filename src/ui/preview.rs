@@ -650,8 +650,8 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     let path = preview.path.clone();
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let mut close = false;
-    widgets::form(ui, |form| {
-        form.title("Preview", &name, |ui| {
+    widgets::table(ui, |table| {
+        table.title("Preview", &name, |ui| {
             if widgets::segment(ui, false, "Timeline").on_hover_text("Back to the timeline preview").clicked() {
                 close = true;
             }
@@ -711,8 +711,8 @@ fn file_panel(ui: &mut Ui, session: &mut Session, media: &mut MediaCache) {
     }
     widgets::outline(&painter, canvas);
     widgets::join_above(ui);
-    widgets::form(ui, |form| {
-        form.line(|ui| {
+    widgets::table(ui, |table| {
+        table.line(|ui| {
             if widgets::toggle_segment(ui, preview.playing(), "⏸", "▶").on_hover_text(if preview.playing() { "Pause" } else { "Play, from the song's next beat" }).clicked() {
                 command = Some(if preview.playing() { preview.pause() } else { preview.play() });
             }
@@ -809,8 +809,8 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
     }
     let playhead = session.transport.playhead;
     let seconds = project.beats_to_seconds(playhead);
-    widgets::form(ui, |form| {
-        form.title("Preview", "", |ui| {
+    widgets::table(ui, |table| {
+        table.title("Preview", "", |ui| {
             ui.add_space(9.0);
             widgets::readout(ui, super::axis::format_time(seconds));
         });
@@ -837,9 +837,9 @@ pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut 
         .map(|(t, c)| format!("{} · {}", t.name, c.name))
         .collect();
     if !active.is_empty() {
-        widgets::form(ui, |form| {
+        widgets::table(ui, |table| {
             for line in active {
-                form.line(|ui| widgets::note_cell(ui, line, 0.0));
+                table.line(|ui| widgets::note_cell(ui, line, 0.0));
             }
         });
     }

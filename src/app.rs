@@ -334,20 +334,20 @@ impl App {
             let mut choice = None;
             egui::Modal::new(egui::Id::new("unsaved")).frame(modal_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(360.0);
-                widgets::form(ui, |form| {
-                    form.heading(if dirty { "Unsaved changes" } else { "Shared project" });
-                    form.paragraph(if dirty { format!("Save changes to \"{name}\"?") } else { format!("Close \"{name}\"?") });
+                widgets::table(ui, |table| {
+                    table.heading(if dirty { "Unsaved changes" } else { "Shared project" });
+                    table.paragraph(if dirty { format!("Save changes to \"{name}\"?") } else { format!("Close \"{name}\"?") });
                     if dirty {
-                        form.note("Your changes will be lost if you don't save them.");
+                        table.note("Your changes will be lost if you don't save them.");
                     }
                     if !guests.is_empty() {
-                        form.note(format!("Closing it ends the session for those in it: {guests}."));
+                        table.note(format!("Closing it ends the session for those in it: {guests}."));
                     }
                     let answers: &[(&str, Option<bool>)] = match dirty {
                         true => &[("Save", Some(true)), ("Don't Save", Some(false)), ("Cancel", None)],
                         false => &[("Close", Some(false)), ("Cancel", None)],
                     };
-                    if let Some(picked) = form.buttons(&answers.iter().map(|a| a.0).collect::<Vec<_>>()) {
+                    if let Some(picked) = table.buttons(&answers.iter().map(|a| a.0).collect::<Vec<_>>()) {
                         choice = answers[picked].1;
                         if choice.is_none() {
                             self.pending = None;
@@ -374,10 +374,10 @@ impl App {
         if let Some(error) = self.file_error.clone() {
             egui::Modal::new(egui::Id::new("file_error")).frame(modal_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(380.0);
-                widgets::form(ui, |form| {
-                    form.heading("Error");
-                    form.warning(error);
-                    if form.buttons(&["OK"]).is_some() {
+                widgets::table(ui, |table| {
+                    table.heading("Error");
+                    table.warning(error);
+                    if table.buttons(&["OK"]).is_some() {
                         self.file_error = None;
                     }
                 });

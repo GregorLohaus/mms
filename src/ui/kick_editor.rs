@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use super::synth_editor::{choice, knob, toggle, value};
 use super::theme;
-use super::widgets::{self, Form, Handle, block, block_in_row};
+use super::widgets::{self, Table, Handle, block, block_in_row};
 use crate::audio::kick::{amp_at, pitch_at, preview};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
@@ -261,12 +261,12 @@ pub fn load_click(track: &mut Track, device: Uid, path: PathBuf) {
     set(track, device, kick::CLICK_TYPE, kick::SAMPLE_CLICK as f32);
 }
 
-fn knobs(form: &mut Form<'_>, track: &mut Track, device: Uid, session: &mut Session, list: &[(usize, &str, Color32)]) {
-    form.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, list[k].2, session));
+fn knobs(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, list: &[(usize, &str, Color32)]) {
+    table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, list[k].2, session));
 }
 
-fn note(form: &mut Form<'_>, text: &str) {
-    form.note(text);
+fn note(table: &mut Table<'_>, text: &str) {
+    table.note(text);
 }
 
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, media: &mut MediaCache) {
@@ -275,20 +275,20 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
     let playhead = session.transport.playhead;
     let (amp, pitch, bend, knock, fx, rumble, play) = (theme::accent(), theme::clip_loop(), theme::violet(), theme::solo(), theme::violet(), theme::clip_loop(), theme::text_dim());
     ui.horizontal_top(|ui| {
-        block(ui, GRAPH_W, |form| {
-            form.heading_with("Hit", |ui| {
+        block(ui, GRAPH_W, |table| {
+            table.heading_with("Hit", |ui| {
                 widgets::caption(ui, "the sub's envelope, its pitch and the bend under it");
             });
-            form.area(|ui| graph(ui, track, device, session, &samples));
-            knobs(form, track, device, session, &[(kick::SUB_LEVEL, "Level", amp), (kick::PITCH, "Pitch", amp), (kick::SHAPE, "Shape", amp), (kick::ATTACK, "Attack", amp), (kick::HOLD, "Hold", amp), (kick::DECAY, "Decay", amp), (kick::CURVE, "Curve", amp)]);
+            table.area(|ui| graph(ui, track, device, session, &samples));
+            knobs(table, track, device, session, &[(kick::SUB_LEVEL, "Level", amp), (kick::PITCH, "Pitch", amp), (kick::SHAPE, "Shape", amp), (kick::ATTACK, "Attack", amp), (kick::HOLD, "Hold", amp), (kick::DECAY, "Decay", amp), (kick::CURVE, "Curve", amp)]);
         });
         ui.vertical(|ui| {
-            let response = block(ui, SIDE_W, |form| {
-                form.heading("Click");
-                form.line(|ui| click_choice(ui, track, device, click.is_some(), session));
-                form.area(|ui| click_preview(ui, track, device, &samples));
+            let response = block(ui, SIDE_W, |table| {
+                table.heading("Click");
+                table.line(|ui| click_choice(ui, track, device, click.is_some(), session));
+                table.area(|ui| click_preview(ui, track, device, &samples));
                 if value(track, device, kick::CLICK_TYPE, playhead).round() as usize == kick::SAMPLE_CLICK {
-                    form.line(|ui| {
+                    table.line(|ui| {
                         if widgets::segment(ui, false, "Load…").clicked()
                             && let Some(path) = pick_sample()
                         {
@@ -300,7 +300,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                         widgets::caption(ui, name);
                     });
                 }
-                knobs(form, track, device, session, &[(kick::CLICK_LEVEL, "Level", theme::arm()), (kick::CLICK_DECAY, "Decay", theme::arm()), (kick::CLICK_TONE, "Tone", theme::arm())]);
+                knobs(table, track, device, session, &[(kick::CLICK_LEVEL, "Level", theme::arm()), (kick::CLICK_DECAY, "Decay", theme::arm()), (kick::CLICK_TONE, "Tone", theme::arm())]);
             });
             if response.dnd_hover_payload::<FileDrag>().is_some() {
                 ui.painter().rect_stroke(response.rect, 0.0, Stroke::new(2.0_f32, theme::arm()), egui::StrokeKind::Inside);
@@ -309,47 +309,47 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                 load_click(track, device, file.0.clone());
                 session.action_label = Some("Load Click Sample".into());
             }
-            block(ui, SIDE_W, |form| {
-                form.heading("Knock");
-                knobs(form, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
-                note(form, "The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
+            block(ui, SIDE_W, |table| {
+                table.heading("Knock");
+                knobs(table, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
+                note(table, "The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
             });
         });
     });
     let row = egui::Id::new(("kick_row", device));
     ui.horizontal_top(|ui| {
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Pitch");
-            knobs(form, track, device, session, &[(kick::SWEEP, "Sweep", pitch), (kick::SWEEP_TIME, "Time", pitch), (kick::SWEEP_CURVE, "Curve", pitch), (kick::BEND, "Bend", bend), (kick::BEND_TIME, "Bend Time", bend), (kick::GLIDE, "Glide", play)]);
-            form.row("Key track", |ui| {
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading("Pitch");
+            knobs(table, track, device, session, &[(kick::SWEEP, "Sweep", pitch), (kick::SWEEP_TIME, "Time", pitch), (kick::SWEEP_CURVE, "Curve", pitch), (kick::BEND, "Bend", bend), (kick::BEND_TIME, "Bend Time", bend), (kick::GLIDE, "Glide", play)]);
+            table.row("Key track", |ui| {
                 toggle(ui, track, device, kick::KEY_TRACK, "K", amp);
                 widgets::caption(ui, "from C1");
             });
-            note(form, "The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note played over one still held slides into it over the Glide");
+            note(table, "The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note played over one still held slides into it over the Glide");
         });
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading_with("Gate", |ui| {
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading_with("Gate", |ui| {
                 choice(ui, track, device, kick::GATE, &["Off", "On"], amp);
             });
-            knobs(form, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
-            note(form, "Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
+            knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
+            note(table, "Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
         });
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Velocity to");
-            knobs(form, track, device, session, &[(kick::VEL_SWEEP, "Sweep", pitch), (kick::VEL_CLICK, "Click", theme::arm()), (kick::VEL_DRIVE, "Drive", fx), (kick::VEL_DECAY, "Decay", amp)]);
-            note(form, "What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading("Velocity to");
+            knobs(table, track, device, session, &[(kick::VEL_SWEEP, "Sweep", pitch), (kick::VEL_CLICK, "Click", theme::arm()), (kick::VEL_DRIVE, "Drive", fx), (kick::VEL_DECAY, "Decay", amp)]);
+            note(table, "What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
         });
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading_with("Drive", |ui| {
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading_with("Drive", |ui| {
                 choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, fx);
             });
-            knobs(form, track, device, session, &[(kick::PUNCH, "Punch", fx), (kick::DRIVE, "Drive", fx), (kick::CRUSH, "Crush", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx)]);
-            note(form, "Punch is a short push of the first moments into the drive; Low Cut takes out what the system can't play");
+            knobs(table, track, device, session, &[(kick::PUNCH, "Punch", fx), (kick::DRIVE, "Drive", fx), (kick::CRUSH, "Crush", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx)]);
+            note(table, "Punch is a short push of the first moments into the drive; Low Cut takes out what the system can't play");
         });
-        block_in_row(ui, CARD_W, row, |form| {
-            form.heading("Rumble");
-            knobs(form, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
-            note(form, "A dark tail under the hit, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
+        block_in_row(ui, CARD_W, row, |table| {
+            table.heading("Rumble");
+            knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
+            note(table, "A dark tail under the hit, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
         });
     });
 }

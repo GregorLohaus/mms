@@ -461,21 +461,21 @@ impl App {
         // Before the text field takes it as a new line.
         let mut send = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let mut open = window::dialog(ctx, report::BOX, |_| {}, |ui| {
-            widgets::form(ui, |form| {
+            widgets::table(ui, |table| {
                 if sending {
-                    form.ui().disable();
+                    table.ui().disable();
                 }
-                form.heading_with("What went wrong", |ui| {
+                table.heading_with("What went wrong", |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         pick = widgets::segment(ui, false, "Screenshot").on_hover_text(format!("Pick a part of the window to show here ({}, also with this closed)", keymap::text(Action::ReportArea))).clicked();
                     });
                 });
                 let pictures: Vec<_> = reporter.shots.iter().map(|(shot, picture)| widgets::Pictured { mark: Shot::mark(shot.number), picture }).collect();
-                let field = form.pictured_text(&mut reporter.message, &pictures);
+                let field = table.pictured_text(&mut reporter.message, &pictures);
                 reporter.field = Some(field.id);
                 let hosts = host.as_ref().map(|h| format!("Claude on {h}'s computer"));
                 #[cfg(feature = "report")]
-                form.row("To", |ui| {
+                table.row("To", |ui| {
                     let agents = reporter.agents.iter().map(|a| (To::Here(Some(a.id.clone())), if a.running { format!("{} (a copy)", a.name) } else { a.name.clone() }));
                     let here = std::iter::once((To::Here(None), if hosts.is_some() { "New session here" } else { "New session" }.to_string()));
                     let choices: Vec<_> = hosts.map(|h| (To::Host, h)).into_iter().chain(here).chain(agents).collect();
@@ -484,16 +484,16 @@ impl App {
                     reporter.opened |= reporter.to != to;
                 });
                 #[cfg(not(feature = "report"))]
-                form.text("To", hosts.unwrap_or_default());
+                table.text("To", hosts.unwrap_or_default());
                 if std::mem::take(&mut reporter.opened) {
                     field.request_focus();
                 }
-                form.note("Goes with what you did last, the project, how the app is when you send it, and how its window was when this opened.");
+                table.note("Goes with what you did last, the project, how the app is when you send it, and how its window was when this opened.");
                 if let Some(error) = &reporter.error {
-                    form.warning(error);
+                    table.warning(error);
                 }
                 let label = if sending { "Sending…" } else { "Send (Cmd+Enter)" };
-                send |= form.button(label, !reporter.message.trim().is_empty()).clicked();
+                send |= table.button(label, !reporter.message.trim().is_empty()).clicked();
             });
         });
         open &= !std::mem::take(&mut reporter.escaped);
@@ -596,12 +596,12 @@ impl App {
                 .show(ctx, |ui| {
                     ui.set_width(NOTICE_W);
                     open = !window::header(ui, &notice.title, None, |_| {});
-                    widgets::form(ui, |form| {
-                        form.paragraph(&notice.text);
+                    widgets::table(ui, |table| {
+                        table.paragraph(&notice.text);
                         if let Some(attach) = &notice.attach
-                            && form.button(&format!("Copy \"{attach}\""), true).on_hover_text("Run it in a terminal to read the answer").clicked()
+                            && table.button(&format!("Copy \"{attach}\""), true).on_hover_text("Run it in a terminal to read the answer").clicked()
                         {
-                            form.ui().ctx().copy_text(attach.clone());
+                            table.ui().ctx().copy_text(attach.clone());
                         }
                     });
                 });

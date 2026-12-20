@@ -461,8 +461,8 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
     let shown = selected_lane.or(if track.automation.is_empty() { None } else { Some(0) });
     let mut select = None;
     let mut add = None;
-    widgets::form(&mut list_ui, |form| {
-        form.title("Lanes", &track.automation.len().to_string(), |ui| {
+    widgets::table(&mut list_ui, |table| {
+        table.title("Lanes", &track.automation.len().to_string(), |ui| {
             let response = widgets::segment(ui, false, "+ Lane").on_hover_text("Automate another parameter");
             egui::Popup::menu(&response).id(response.id.with("lanes")).show(|ui| {
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {

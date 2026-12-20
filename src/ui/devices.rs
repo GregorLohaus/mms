@@ -79,16 +79,16 @@ pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sid
 fn extras_editor(ui: &mut Ui, device: &mut Device) -> bool {
     let id = device.id;
     let mut changed = false;
-    widgets::form(ui, |form| {
+    widgets::table(ui, |table| {
         for (slot, extra) in device.extras.iter_mut().enumerate() {
             match extra.mode.as_str() {
                 "curves" => {
-                    form.heading(&extra.label);
-                    changed |= form.area(|ui| super::curve_editor::show(ui, extra, (id, slot)));
+                    table.heading(&extra.label);
+                    changed |= table.area(|ui| super::curve_editor::show(ui, extra, (id, slot)));
                 }
-                "label" => form.note(&extra.text),
+                "label" => table.note(&extra.text),
                 mode => {
-                    form.row(&extra.label.clone(), |ui| {
+                    table.row(&extra.label.clone(), |ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if matches!(mode, "file" | "folder") && widgets::button(ui, "…").on_hover_text("Browse").clicked() {
                                 let dialog = rfd::FileDialog::new();
@@ -113,10 +113,10 @@ fn extras_editor(ui: &mut Ui, device: &mut Device) -> bool {
 
 fn input_pickers(ui: &mut Ui, device: &mut Device, sources: &[(Uid, String)]) {
     let id = device.id;
-    widgets::form(ui, |form| {
+    widgets::table(ui, |table| {
         for (slot, input) in device.inputs.iter_mut().enumerate().filter(|(_, i)| !i.main) {
             let label = if input.mask && !input.label.to_lowercase().contains("mask") { format!("{} (mask)", input.label) } else { input.label.clone() };
-            form.row(&label, |ui| {
+            table.row(&label, |ui| {
                 let none = if input.optional { "None" } else { "None (required)" };
                 let choices = std::iter::once((None, none.to_string())).chain(sources.iter().map(|(t, n)| (Some(*t), n.clone())));
                 widgets::Dropdown::new(("video_input", id, slot))

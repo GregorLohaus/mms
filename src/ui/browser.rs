@@ -189,8 +189,8 @@ impl Browser {
 
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> Vec<Action> {
         let mut actions = Vec::new();
-        super::widgets::form(ui, |form| {
-            form.title("Browser", "", |ui| {
+        super::widgets::table(ui, |table| {
+            table.title("Browser", "", |ui| {
                 if super::widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
                     self.refresh(None);
                 }
@@ -198,7 +198,7 @@ impl Browser {
                     session.show_settings = true;
                 }
             });
-            form.line(|ui| super::widgets::text_field(ui, &mut self.filter, "Filter files"));
+            table.line(|ui| super::widgets::text_field(ui, &mut self.filter, "Filter files"));
         });
         let needle = self.filter.to_lowercase();
         super::widgets::join_above(ui);
@@ -209,8 +209,8 @@ impl Browser {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let folders = crate::config::settings().browser_folders;
                 if folders.is_empty() {
-                    super::widgets::form(ui, |form| {
-                        form.line(|ui| super::widgets::note_cell(ui, "No folders yet. Add some in Settings.", 0.0));
+                    super::widgets::table(ui, |table| {
+                        table.line(|ui| super::widgets::note_cell(ui, "No folders yet. Add some in Settings.", 0.0));
                     });
                 }
                 for root in &folders {
@@ -220,8 +220,8 @@ impl Browser {
                         kind: None,
                     };
                     if !root.is_dir() {
-                        super::widgets::form(ui, |form| {
-                            form.line(|ui| super::widgets::warning_cell(ui, format!("{} (missing)", root.display()), 0.0));
+                        super::widgets::table(ui, |table| {
+                            table.line(|ui| super::widgets::warning_cell(ui, format!("{} (missing)", root.display()), 0.0));
                         });
                         continue;
                     }

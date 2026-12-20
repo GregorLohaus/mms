@@ -163,9 +163,9 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
             let note_by_note = track.devices[index].takes_expression();
             let mapping = session.mapping == Some((device, m));
             let targets = track.devices[index].modulators[m].targets.len();
-            widgets::form(ui, |form| {
+            widgets::table(ui, |table| {
                 // Named in its colour, which marks the parameters it moves.
-                form.title_in(&format!("Mod {}", m + 1), "", tint, |ui| {
+                table.title_in(&format!("Mod {}", m + 1), "", tint, |ui| {
                     if widgets::segment(ui, false, "×").on_hover_text("Remove the modulator").clicked() {
                         remove = Some(m);
                     }
@@ -179,7 +179,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
                     }
                 });
                 // What moves it, and for a cycle how long it is, sharing a line.
-                form.line(|ui| {
+                table.line(|ui| {
                     let half = (ui.available_width() / 2.0).round();
                     let width = if source == ModSource::Cycle { half } else { ui.available_width() };
                     ui.allocate_ui(vec2(width, theme::ROW_H), |ui| {

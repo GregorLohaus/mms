@@ -176,14 +176,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     };
     let tweens = index.is_some_and(|i| drawing.frames[i].tween);
     let mut edit = None;
-    widgets::form(ui, |form| {
+    widgets::table(ui, |table| {
         let what = match (beat, index) {
             (None, _) if gap_at(project, id, session.transport.playhead).is_some() => "a gap between slices".to_string(),
             (None, _) => "playhead outside the clip".to_string(),
             (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
             (Some(_), None) => "new frame".to_string(),
         };
-        form.title("Paint", &format!("{name} · {what}"), |ui| {
+        table.title("Paint", &format!("{name} · {what}"), |ui| {
             if index.is_some() && widgets::segment(ui, false, "Delete Frame").on_hover_text("Take this frame away; the one before holds on").clicked() {
                 edit = Some(Edit::Delete);
             }
@@ -205,7 +205,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
                 session.brush.backdrop = if song { Backdrop::Paper } else { Backdrop::Song };
             }
         });
-        form.line(|ui| brush_controls(ui, session));
+        table.line(|ui| brush_controls(ui, session));
     });
     widgets::join_above(ui);
     if let (Some(edit), Some(b), Some(ClipContent::Animation(drawing))) = (edit, beat, project.clip_mut(id).map(|c| &mut c.content)) {

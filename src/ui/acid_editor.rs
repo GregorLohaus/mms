@@ -177,18 +177,18 @@ fn grid(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time
 /// `scale`: the project's at the playhead.
 pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, scale: Option<Scale>) {
     let color = theme::accent();
-    block(ui, WIDTH, |form| {
-        form.heading_with("Sound", |ui| {
+    block(ui, WIDTH, |table| {
+        table.heading_with("Sound", |ui| {
             choice(ui, track, device, acid::WAVE, &acid::WAVES, color);
         });
         let knobs = [(acid::TUNE, "Tune"), (acid::CUTOFF, "Cutoff"), (acid::RESONANCE, "Reso"), (acid::ENV_MOD, "Env Mod"), (acid::DECAY, "Decay"), (acid::ACCENT, "Accent"), (acid::SLIDE, "Slide"), (acid::DRIVE, "Drive"), (acid::VOLUME, "Volume")];
-        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
+        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, color, session));
     });
     let Some(mut p) = pattern(track, device) else { return };
     let seq = theme::clip_loop();
     let snap = value(track, device, acid::SNAP, session.transport.playhead) >= 0.5;
-    block(ui, WIDTH, |form| {
-        form.heading_with("Sequencer", |ui| {
+    block(ui, WIDTH, |table| {
+        table.heading_with("Sequencer", |ui| {
             choice(ui, track, device, acid::SEQUENCER, &acid::SEQUENCERS, seq);
             ui.add_space(8.0);
             widgets::caption(
@@ -201,8 +201,8 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             );
         });
         let knobs = [(acid::RATE, "Rate"), (acid::FEEL, "Feel"), (acid::GATE, "Gate")];
-        form.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, seq, session));
-        form.row(&format!("{} steps", p.length), |ui| {
+        table.grid(knobs.len(), |ui, k| knob(ui, track, device, knobs[k].0, knobs[k].1, seq, session));
+        table.row(&format!("{} steps", p.length), |ui| {
             if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
                 p.set_length(p.length - 1);
             }
@@ -233,7 +233,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
                 p.clear();
             }
         });
-        form.row("Scale", |ui| {
+        table.row("Scale", |ui| {
             if widgets::segment_in(ui, snap, "Snap", seq).on_hover_text("Every note it plays to the nearest of the project's scale where it plays, and notes drawn here only in it").clicked()
                 && let Some(param) = track.param_mut(ParamTarget::Device { device, param: acid::SNAP })
             {
@@ -248,7 +248,7 @@ pub fn body(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, 
             widgets::caption(ui, text);
         });
         set_pattern(track, device, session, p);
-        form.area(|ui| grid(ui, track, device, session, time, p, scale, snap));
-        form.note("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.");
+        table.area(|ui| grid(ui, track, device, session, time, p, scale, snap));
+        table.note("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.");
     });
 }

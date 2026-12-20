@@ -509,6 +509,24 @@ impl MidiData {
         self.comp.iter().find(|s| beat >= s.start - 1e-9 && beat < s.end - 1e-9).map_or(0, |s| s.take)
     }
 
+    /// Which take the comp plays from `a` to `b`, from `a`: each stretch of it, the drawn notes'
+    /// (0) too.
+    pub fn comp_over(&self, a: f64, b: f64) -> Vec<CompSegment> {
+        let mut out = Vec::new();
+        let mut from = a;
+        for s in self.comp.iter().filter(|s| s.end > a + 1e-9 && s.start < b - 1e-9) {
+            if s.start > from + 1e-9 {
+                out.push(CompSegment { start: from - a, end: s.start - a, take: 0 });
+            }
+            out.push(CompSegment { start: s.start.max(a) - a, end: s.end.min(b) - a, take: s.take });
+            from = s.end.min(b);
+        }
+        if b > from + 1e-9 {
+            out.push(CompSegment { start: from - a, end: b - a, take: 0 });
+        }
+        out
+    }
+
     fn take_notes_mut(&mut self, take: u32) -> Option<&mut Vec<Note>> {
         if take == 0 { Some(&mut self.notes) } else { self.takes.iter_mut().find(|t| t.id == take).map(|t| &mut t.notes) }
     }
@@ -645,9 +663,16 @@ impl MidiData {
 
     /// Writes `notes` (from 0) at `at` of the content for `length`, as drawn, over the notes heard
     /// starting there: through the slices into the takes they play from, as an edit through the
-    /// editor goes (a gap getting a slice of its own, inside `extent`). Says whether anything
-    /// changed.
-    pub fn write_notes(&mut self, at: f64, length: f64, notes: &[Note], extent: (f64, f64)) -> bool {
+    /// editor goes (a gap getting a slice of its own, inside `extent`). With `takes` (from 0, see
+    /// `comp_over`), unsliced, the comp first picks those takes there, so the notes go into them.
+    /// Says whether anything changed.
+    pub fn write_notes(&mut self, at: f64, length: f64, notes: &[Note], extent: (f64, f64), takes: &[CompSegment]) -> bool {
+        let comp = self.comp.clone();
+        if self.slices.is_empty() {
+            for s in takes {
+                self.comp_range(s.take, at + s.start, at + s.end);
+            }
+        }
         let comped = self.comped();
         let inside = |n: &Note| n.start >= at - 1e-9 && n.start < at + length - 1e-9;
         let mut edited = comped.clone();
@@ -672,7 +697,7 @@ impl MidiData {
             }
         }
         if edited == comped {
-            return false;
+            return self.comp != comp;
         }
         self.set_comped(edited);
         true
@@ -1152,6 +1177,9 @@ pub struct RangeBoard {
     pub played: Option<Material>,
     pub sliced: SliceBoard,
     pub layers: Vec<super::note_ops::NoteLayer>,
+    /// Which take the notes played from over the range, an unsliced MIDI clip's (0 the drawn
+    /// notes): pasted back into that clip, they go into those takes, which the comp picks there.
+    pub takes: Vec<CompSegment>,
 }
 
 /// What a clip's slices play from, shared by every kind of clip: copying slices with it, setting it
@@ -1255,7 +1283,11 @@ impl ClipContent {
                 .collect(),
             _ => Vec::new(),
         };
-        RangeBoard { length: b - a, played, sliced: SliceBoard { slices, material, origin: a, from: None }, layers }
+        let takes = match self {
+            ClipContent::Midi(m) if m.slices.is_empty() => m.comp_over(a, b),
+            _ => Vec::new(),
+        };
+        RangeBoard { length: b - a, played, sliced: SliceBoard { slices, material, origin: a, from: None }, layers, takes }
     }
 
     /// Pastes `board` at `at` of the content: as written, notes or frames over what was there, or
@@ -1264,7 +1296,7 @@ impl ClipContent {
     /// anything was pasted. The layers are the caller's to add, with ids of their own.
     pub fn paste_range(&mut self, board: &RangeBoard, at: f64, extent: (f64, f64), sliced: bool, linked: bool) -> bool {
         match (sliced, &board.played, &mut *self) {
-            (false, Some(Material::Notes(notes)), ClipContent::Midi(m)) => m.write_notes(at, board.length, notes, extent),
+            (false, Some(Material::Notes(notes)), ClipContent::Midi(m)) => m.write_notes(at, board.length, notes, extent, if linked { &board.takes } else { &[] }),
             (false, Some(Material::Frames(frames)), ClipContent::Animation(d)) if d.slices.is_empty() && !d.warped() => {
                 let end = at + board.length;
                 // What shows after the range shows on there as it did.
@@ -1858,6 +1890,59 @@ mod comp_tests {
         m.set_comped(edited);
         assert_eq!(m.takes[0].notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![72, 76, 79], "the edit and the note drawn in the take's stretch are the take's");
         assert_eq!(shape(&m.notes), vec![(48, 3.0, 3.5)], "taking a part away takes its note; one drawn elsewhere is a drawn note");
+    }
+
+    #[test]
+    fn notes_pasted_go_into_the_takes_they_were_copied_from_which_the_comp_then_picks() {
+        // Take 1 over the first bar, take 2 over the second, the drawn notes after.
+        let notes = |ns: &[(u32, u8, f64)]| ns.iter().map(|(id, p, s)| note(*id, *p, *s, 0.5)).collect::<Vec<_>>();
+        let mut m = MidiData { notes: notes(&[(1, 48, 8.0), (2, 50, 9.0)]), ..Default::default() };
+        m.takes.push(Take { id: 1, notes: notes(&[(1, 60, 0.0), (2, 62, 1.0), (3, 64, 5.0)]) });
+        m.takes.push(Take { id: 2, notes: notes(&[(1, 72, 4.0), (2, 74, 5.0), (3, 76, 6.5)]) });
+        m.comp_range(1, 0.0, 4.0);
+        m.comp_range(2, 4.0, 8.0);
+        let mut c = ClipContent::Midi(m);
+        let midi = |c: &ClipContent| match c {
+            ClipContent::Midi(m) => m.clone(),
+            _ => unreachable!(),
+        };
+        let take = |m: &MidiData, t: u32| shape(&m.takes.iter().find(|x| x.id == t).unwrap().notes);
+        let board = c.copy_range(0.0, 2.0);
+        assert_eq!(board.takes, vec![CompSegment { start: 0.0, end: 2.0, take: 1 }]);
+        // Into the clip it came from, at the second bar, where take 2 plays.
+        assert!(c.paste_range(&board, 4.0, (0.0, 16.0), false, true));
+        let m = midi(&c);
+        assert_eq!(take(&m, 1), vec![(60, 0.0, 0.5), (62, 1.0, 1.5), (60, 4.0, 4.5), (62, 5.0, 5.5)], "the take they came from has them, its 64 at 5 gone under them");
+        assert_eq!(take(&m, 2), vec![(72, 4.0, 4.5), (74, 5.0, 5.5), (76, 6.5, 7.0)], "the take that played there keeps its notes");
+        assert_eq!(m.comp_over(4.0, 8.0), vec![CompSegment { start: 0.0, end: 2.0, take: 1 }, CompSegment { start: 2.0, end: 4.0, take: 2 }], "and the comp picks it over the pasted range");
+        assert_eq!(shape(&m.comped()).into_iter().filter(|n| n.1 >= 4.0 && n.1 < 6.0).collect::<Vec<_>>(), vec![(60, 4.0, 4.5), (62, 5.0, 5.5)], "what plays is what was pasted");
+        // Drawn notes copied and pasted over take 1: into the drawn notes, which then play there.
+        let board = c.copy_range(8.0, 10.0);
+        assert_eq!(board.takes, vec![CompSegment { start: 0.0, end: 2.0, take: 0 }]);
+        assert!(c.paste_range(&board, 1.0, (0.0, 16.0), false, true));
+        let m = midi(&c);
+        let mut drawn = shape(&m.notes);
+        drawn.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(drawn, vec![(48, 1.0, 1.5), (50, 2.0, 2.5), (48, 8.0, 8.5), (50, 9.0, 9.5)]);
+        assert_eq!(take(&m, 1)[1], (62, 1.0, 1.5), "take 1's note there stays in it, no longer picked");
+        assert_eq!(m.take_at(0.5), 1);
+        assert_eq!(m.take_at(1.5), 0);
+        assert_eq!(m.take_at(3.5), 1);
+        // A range over two takes pastes each part into its own.
+        let board = c.copy_range(5.0, 7.0);
+        assert_eq!(board.takes, vec![CompSegment { start: 0.0, end: 1.0, take: 1 }, CompSegment { start: 1.0, end: 2.0, take: 2 }]);
+        assert!(c.paste_range(&board, 12.0, (0.0, 16.0), false, true));
+        let m = midi(&c);
+        assert_eq!(take(&m, 1).last(), Some(&(62, 12.0, 12.5)));
+        assert_eq!(take(&m, 2).last(), Some(&(76, 13.5, 14.0)));
+        assert_eq!(m.comp_over(12.0, 14.0), board.takes);
+        // Into another clip, which hasn't those takes, they go where its comp plays, as before.
+        let mut other = ClipContent::Midi(MidiData { takes: vec![Take { id: 2, notes: Vec::new() }], comp: vec![CompSegment { start: 0.0, end: 8.0, take: 2 }], ..Default::default() });
+        let board = c.copy_range(0.0, 2.0);
+        assert!(other.paste_range(&board, 0.0, (0.0, 8.0), false, false));
+        let o = midi(&other);
+        assert_eq!(o.comp, vec![CompSegment { start: 0.0, end: 8.0, take: 2 }]);
+        assert_eq!(take(&o, 2), vec![(60, 0.0, 0.5), (48, 1.0, 1.5)], "what played there, from take 1 and the drawn notes");
     }
 
     #[test]

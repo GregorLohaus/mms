@@ -140,7 +140,7 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
                     match op {
                         TimeOp::Delete if plain => delete_notes(&mut m.notes, a, b),
                         TimeOp::Delete => {
-                            m.write_notes(a, b - a, &[], extent);
+                            m.write_notes(a, b - a, &[], extent, &[]);
                         }
                         TimeOp::Duplicate if k == 0 => duplicates.push((*id, a, b)),
                         _ => {}

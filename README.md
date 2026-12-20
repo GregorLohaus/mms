@@ -485,7 +485,7 @@ A time range selected inside clips (the time tool in the editor) works on what p
 | Keys | What it does |
 | --- | --- |
 | Cmd+C | Copies the range: as it plays (notes or frames, written) and as slices with what they play, with the layers over it. |
-| Cmd+V | Pastes as written at the start of the time selection, else the playhead: notes or frames over the ones starting there, through any slices there (a gap gets a slice of its own). A file can't be written, so audio and video paste sliced. |
+| Cmd+V | Pastes as written at the start of the time selection, else the playhead: notes or frames over the ones starting there, through any slices there (a gap gets a slice of its own). Notes pasted into the unsliced clip they were copied from go into the takes they played from, and the comp picks those takes over the pasted range, so what plays there is what was pasted (the takes that played there before keep their notes); into another clip they go into the take its comp plays there. A file can't be written, so audio and video paste sliced. |
 | Cmd+Shift+V | Pastes sliced, over what is there: into the clip it was copied from, linked slices playing the same material (Unlink gives them their own); into another clip, slices with a copy of their own. |
 | Delete | Deletes what plays in the range, cutting the notes that cross its edges. |
 | Cmd+D | Duplicates the range as written, right after it, over what was there. |

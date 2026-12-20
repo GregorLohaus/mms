@@ -580,6 +580,35 @@ impl PianoRoll {
         }
     }
 
+    /// Paints what Key Filters make of `filtered` notes, each with the pitch it sounds at and its
+    /// colour: one they drop veiled and struck through, one they move faintly on the row it sounds
+    /// on, outlined and joined to the note by a dashed line.
+    pub(super) fn paint_key_filtered(&self, painter: &egui::Painter, grid: Rect, filtered: &[(Note, Option<u8>, Color32)]) {
+        for (note, to, color) in filtered {
+            let r = self.note_rect(grid, note);
+            let Some(pitch) = to else {
+                if r.intersects(grid) {
+                    painter.rect_filled(r, 0.0, theme::bg().gamma_multiply(0.7));
+                    painter.line_segment([pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)], Stroke::new(1.5_f32, theme::arm()));
+                }
+                continue;
+            };
+            let heard = self.note_rect(grid, &Note { pitch: *pitch, ..note.clone() });
+            if !r.union(heard).intersects(grid) {
+                continue;
+            }
+            painter.rect_filled(heard, 0.0, color.gamma_multiply(0.3));
+            let outline = [heard.left_top(), heard.right_top(), heard.right_bottom(), heard.left_bottom(), heard.left_top()];
+            painter.add(egui::Shape::dashed_line(&outline, Stroke::new(1.0_f32, *color), 3.0, 2.0));
+            let x = r.left() + 1.5;
+            let (from, onto) = if heard.center().y < r.center().y { (r.top(), heard.bottom()) } else { (r.bottom(), heard.top()) };
+            painter.add(egui::Shape::dashed_line(&[pos2(x, from), pos2(x, onto)], Stroke::new(1.0_f32, *color), 2.0, 2.0));
+            if heard.width() > 28.0 && self.note_h >= 10.0 {
+                painter.with_clip_rect(heard.intersect(grid)).text(pos2(heard.left() + 3.0, heard.center().y), Align2::LEFT_CENTER, self.label(*pitch), FontId::proportional(9.0), *color);
+            }
+        }
+    }
+
     pub(super) fn paint_marquee(&self, painter: &egui::Painter, pointer: Option<Pos2>) {
         if let Some(beat) = self.slice_hint {
             let clip = painter.clip_rect();

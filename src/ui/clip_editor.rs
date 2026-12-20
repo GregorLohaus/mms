@@ -222,6 +222,24 @@ fn fold(project: &Project, track: Uid, notes: &[Note], playhead: f64) -> (Vec<u8
     (pitches.into_iter().rev().collect(), labels)
 }
 
+/// What `track`'s Key Filters make of `notes` (song beats): by place among them, each note they
+/// change and the pitch it sounds at in the scale where it starts, None for one they drop.
+fn key_filtered<'a>(project: &Project, track: Uid, notes: impl Iterator<Item = &'a Note>) -> Vec<(usize, Option<u8>)> {
+    let keys: Vec<usize> = project.track(track).map_or_else(Vec::new, |t| t.devices.iter().filter_map(|d| d.key_filter()).collect());
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let meters = project.meters();
+    let mask = |beat: f64| meters[meters.partition_point(|m| m.start <= beat + 1e-9).saturating_sub(1)].scale.map_or(0, |s| s.mask());
+    notes
+        .enumerate()
+        .filter_map(|(i, n)| {
+            let to = crate::audio::dsp::key_filtered(n.pitch, mask(n.start), &keys);
+            (to != Some(n.pitch)).then_some((i, to))
+        })
+        .collect()
+}
+
 /// Which note of which clip a note in the editor is. A sliced clip's notes show as heard: each
 /// with the slice it is heard through and how it was laid out, so an edit to it goes to the note of
 /// the original it plays.
@@ -1093,6 +1111,10 @@ impl ClipEditor {
             }
             note_layers::paint_results(&painter, grid, &self.roll, &results, session.show_expression.then_some(session.expression));
         }
+        // What the track's Key Filters make of the notes, and of what the layers move.
+        let played: Vec<(&Note, Color32)> = combined.iter().zip(colors.iter().copied()).chain(results.iter().filter(|r| r.0.moved).map(|(r, color)| (&r.note, *color))).collect();
+        let filtered: Vec<(Note, Option<u8>, Color32)> = key_filtered(project, target, played.iter().map(|p| p.0)).into_iter().map(|(i, to)| (played[i].0.clone(), to, played[i].1)).collect();
+        self.roll.paint_key_filtered(&painter, grid, &filtered);
         if session.selection.time_tracks.contains(&target) {
             time_tools::paint_band(&painter, grid, &self.roll.axis, session.selection.time, 0.0);
         }
@@ -1265,6 +1287,29 @@ mod fold_tests {
         assert_eq!(rows, expected);
         assert_eq!(labels.get(&36).map(String::as_str), Some("Kick"));
         assert_eq!(labels.get(&24).map(String::as_str), Some("Pattern 1"));
+    }
+
+    #[test]
+    fn the_editor_shows_where_the_key_filter_moves_notes_and_which_it_drops() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        project.scale = Scale::parse("C major");
+        // From bar 3 on, D major: C# is in it, F# too.
+        project.add_section(8.0);
+        let mut d = project.meter_at(8.0);
+        d.scale = Scale::parse("D major");
+        project.set_meter_at(8.0, d);
+        let notes = [Note::new(60, 0.0, 1.0, 0.8), Note::new(61, 1.0, 1.0, 0.8), Note::new(66, 2.0, 1.0, 0.8), Note::new(61, 8.0, 1.0, 0.8), Note::new(60, 9.0, 1.0, 0.8)];
+        assert!(key_filtered(&project, track, notes.iter()).is_empty(), "no Key Filter, nothing changes");
+        let id = project.new_id();
+        project.track_mut(track).unwrap().devices.push(Device::create("Key Filter", id).unwrap());
+        // Nearest, a tie going down: C# to C, F# to F; in D major C goes to B.
+        assert_eq!(key_filtered(&project, track, notes.iter()), vec![(1, Some(60)), (2, Some(65)), (4, Some(59))]);
+        let filter = &mut project.track_mut(track).unwrap().devices[0];
+        filter.params[0].value = filter.params[0].normalize(3.0);
+        assert_eq!(key_filtered(&project, track, notes.iter()), vec![(1, None), (2, None), (4, None)], "Remove drops them");
+        project.track_mut(track).unwrap().devices[0].enabled = false;
+        assert!(key_filtered(&project, track, notes.iter()).is_empty(), "a Key Filter that is off changes nothing");
     }
 }
 

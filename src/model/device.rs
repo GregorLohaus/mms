@@ -1491,6 +1491,12 @@ impl Device {
         self.kit.as_ref().map(|k| k.played_notes())
     }
 
+    /// For a Key Filter that plays, the mode it puts notes in the scale with (see
+    /// `audio::dsp::snap_to_scale`); None for any other device.
+    pub fn key_filter(&self) -> Option<usize> {
+        (self.name == "Key Filter" && self.plugin.is_none() && self.on()).then(|| self.params.first().map_or(0.0, |p| p.denormalize(p.value)).round().max(0.0) as usize)
+    }
+
     /// The device's outputs by name, when it has more than one for parallel chains to take: a drum
     /// machine's pads. None for one with a single output.
     pub fn outputs(&self) -> Vec<String> {

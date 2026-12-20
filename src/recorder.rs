@@ -18,9 +18,11 @@ fn shapes(project: &Project, track: Uid) -> Vec<Shape> {
         .iter()
         .filter(|d| d.on() && d.plugin.is_none())
         .filter_map(|d| {
+            if let Some(mode) = d.key_filter() {
+                return Some(Shape::Key { mode });
+            }
             let value = |i: usize| d.params.get(i).map_or(0.0, |p| p.denormalize(p.value));
             match d.name.as_str() {
-                "Key Filter" => Some(Shape::Key { mode: value(0).round().max(0.0) as usize }),
                 "Quantize" => Some(Shape::Quantize {
                     grid: crate::model::note_value(value(0), value(3)),
                     amount: (value(1) as f64 / 100.0).clamp(0.0, 1.0),

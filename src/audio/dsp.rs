@@ -717,6 +717,12 @@ pub fn snap_to_scale(pitch: u8, mask: u16, mode: usize) -> Option<u8> {
     chosen.map(|q| q as u8)
 }
 
+/// The pitch a note plays at after Key Filters in `modes`, one after the other, with the scale
+/// `mask`: None where one of them drops it.
+pub fn key_filtered(pitch: u8, mask: u16, modes: &[usize]) -> Option<u8> {
+    modes.iter().try_fold(pitch, |p, mode| snap_to_scale(p, mask, *mode))
+}
+
 pub struct KeyFilter {
     mapped: [Option<u8>; 128],
     count: [u8; 128],

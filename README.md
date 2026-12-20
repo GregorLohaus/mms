@@ -455,10 +455,13 @@ A time range selected inside clips (the time tool in the editor) works on what p
 | Cmd+C | Copies the range: as it plays (notes or frames, written) and as slices with what they play, with the layers over it. |
 | Cmd+V | Pastes as written at the start of the time selection, else the playhead: notes or frames over the ones starting there, through any slices there (a gap gets a slice of its own). A file can't be written, so audio and video paste sliced. |
 | Cmd+Shift+V | Pastes sliced, over what is there: into the clip it was copied from, linked slices playing the same material (Unlink gives them their own); into another clip, slices with a copy of their own. |
+| Delete | Deletes what plays in the range, cutting the notes that cross its edges. |
 | Cmd+D | Duplicates the range as written, right after it, over what was there. |
 | Cmd+Shift+D | Duplicates the range sliced: cuts it into slices and places linked copies right after it, playing the same material. |
 
 `clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]` does the same over the socket, in content beats. Copying and pasting clips, time and slices use mms's own clipboard and leave the system's as it was: Cmd+V pastes whatever the system clipboard holds.
+
+While notes are picked, Delete (or Backspace) and Cmd+D are theirs: they delete or duplicate only the picked notes, and the range stays as it was.
 
 Notes' expression curves (MPE: pitch slide, pressure, timbre) are drawn over them in the editor. They are edited only in **MPE** mode: the MPE button in the editor's header, or E in the editor (Escape leaves it). There, clicks on a note add, move and shape the shown curve's points while the notes hold still. Outside it the curves only show, and clicks select, move and resize the notes.
 

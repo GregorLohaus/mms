@@ -67,12 +67,16 @@ pub fn paint_slice(painter: &Painter, x: f32, top: f32, bottom: f32) {
     painter.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(1.5_f32, theme::select()));
 }
 
+/// The key pressed for a time range in the editor. Picked notes keep Delete and Duplicate for
+/// themselves: the range has them only while no note is picked.
 pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) -> Option<TimeOp> {
     if session.focus != Focus::Editor || session.selection.time.is_none() || ui.ctx().wants_keyboard_input() {
         return None;
     }
+    let picked = !session.selection.notes.is_empty();
     [(delete, TimeOp::Delete), (duplicate, TimeOp::Duplicate), (Action::Split, TimeOp::Split), (Action::LoopSelection, TimeOp::Loop)]
         .into_iter()
+        .filter(|(_, op)| !(picked && matches!(op, TimeOp::Delete | TimeOp::Duplicate)))
         .find(|(action, _)| ui.ctx().input_mut(|i| keymap::pressed(i, *action)))
         .map(|(_, op)| op)
 }

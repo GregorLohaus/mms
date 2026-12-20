@@ -1417,6 +1417,50 @@ mod tests {
         let axis = TimeAxis::at(0.0, 4.0, 10.0);
         assert_eq!(axis.shifted(7.0).x(3.0), axis.x(10.0));
     }
+
+    #[test]
+    fn backspace_deletes_the_picked_note_and_not_the_time_range_around_it() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 16.0);
+        if let ClipContent::Midi(m) = &mut clip.content {
+            for (pitch, start) in [(60, 0.0), (62, 4.0), (64, 8.0)] {
+                m.add(Note::new(pitch, start, 1.0, 0.8));
+            }
+        }
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let pitches = |p: &Project| match &p.clip(id).unwrap().content {
+            ClipContent::Midi(m) => m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(),
+            _ => unreachable!(),
+        };
+        // The whole clip's time selected (in the arranger, say), then one note picked.
+        let mut session = Session { focus: Focus::Editor, ..Default::default() };
+        session.selection.track = Some(track);
+        session.selection.time = Some(TimeSelection { start: 0.0, end: 16.0 });
+        session.selection.time_tracks = [track].into();
+        let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
+        let mut frame = |project: &mut Project, session: &mut Session, keys: &[egui::Key]| {
+            let events = keys.iter().map(|key| egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).collect();
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, project, session, &mut media, id));
+            });
+        };
+        frame(&mut project, &mut session, &[]);
+        let picked = match &project.clip(id).unwrap().content {
+            ClipContent::Midi(m) => m.notes.iter().find(|n| n.pitch == 62).unwrap().id,
+            _ => unreachable!(),
+        };
+        session.selection.notes = [picked].into();
+        frame(&mut project, &mut session, &[egui::Key::Backspace]);
+        assert_eq!(pitches(&project), vec![60, 64], "only the picked note goes");
+        assert_eq!(session.selection.time, Some(TimeSelection { start: 0.0, end: 16.0 }), "the range stays");
+        // With no note picked, the range has Delete.
+        session.selection.notes.clear();
+        frame(&mut project, &mut session, &[egui::Key::Delete]);
+        assert!(pitches(&project).is_empty());
+    }
 }
 
 /// The corner beside the lane under the notes: which of the notes' values the lane shows, and which

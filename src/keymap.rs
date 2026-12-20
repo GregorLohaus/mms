@@ -195,6 +195,13 @@ impl Binding {
     }
 }
 
+impl Action {
+    /// Whether it makes a report on the app.
+    fn reports(self) -> bool {
+        matches!(self, Self::Report | Self::ReportArea)
+    }
+}
+
 pub struct Spec {
     pub action: Action,
     pub id: &'static str,
@@ -207,7 +214,7 @@ pub struct Spec {
 impl Spec {
     /// Whether it does anything now, so it is worth listing.
     pub fn works(&self) -> bool {
-        !matches!(self.action, Action::Report | Action::ReportArea) || crate::report::is_on()
+        !self.action.reports() || crate::report::is_on()
     }
 }
 
@@ -353,19 +360,28 @@ pub fn spec(action: Action) -> &'static Spec {
     specs().iter().find(|s| s.action == action).expect("every action has a spec")
 }
 
+/// Which keys are for something that is open, and so no shortcuts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Taken {
+    Nothing,
+    /// Escape, which leaves it: a field typed in, or a menu or a panel of settings that is open.
+    Escape,
+    /// All of them: a question has to be answered first. Only a report on it can be made.
+    All,
+}
+
 pub struct Keymap {
     bindings: HashMap<Action, Vec<Binding>>,
     hints: bool,
     capture: Option<Action>,
     seen: Modifiers,
-    /// Escape leaves something, as `escape_leaves` was told.
-    leaves: bool,
+    taken: Taken,
 }
 
 fn state() -> MutexGuard<'static, Keymap> {
     static STATE: OnceLock<Mutex<Keymap>> = OnceLock::new();
     STATE
-        .get_or_init(|| Mutex::new(Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE, leaves: false }))
+        .get_or_init(|| Mutex::new(Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE, taken: Taken::Nothing }))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -475,18 +491,22 @@ pub fn reset(action: Option<Action>) {
     save(&s);
 }
 
-/// Says, before each frame, whether Escape leaves something in it: a field typed in, or a menu, a
-/// panel of settings or a question that is open. It is for that alone then, and no shortcut.
-pub fn escape_leaves(something: bool) {
-    state().leaves = something;
+/// Says, before each frame, which keys are no shortcuts in it.
+pub fn set_taken(taken: Taken) {
+    state().taken = taken;
+}
+
+/// Whether the shortcuts of `action` are listened to now.
+fn heard(s: &Keymap, action: Action) -> bool {
+    s.capture.is_none() && (s.taken != Taken::All || action.reports())
 }
 
 pub fn pressed(i: &mut InputState, action: Action) -> bool {
     let s = state();
-    if s.capture.is_some() {
+    if !heard(&s, action) {
         return false;
     }
-    let (list, leaves) = (current(&s, action), s.leaves);
+    let (list, leaves) = (current(&s, action), s.taken != Taken::Nothing);
     drop(s);
     match press_of(&i.events, i.modifiers, &list, leaves) {
         Some(index) => {
@@ -694,6 +714,17 @@ mod tests {
         assert_eq!(key_press(&again[0], Modifiers::COMMAND | Modifiers::SHIFT), Some((Key::V, Modifiers::COMMAND | Modifiers::SHIFT)));
     }
 
+    fn keymap(taken: Taken) -> Keymap {
+        Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE, taken }
+    }
+
+    #[test]
+    fn a_question_takes_every_shortcut_but_those_of_a_report_on_it() {
+        let heard = |taken| specs().iter().filter(|s| heard(&keymap(taken), s.action)).map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(heard(Taken::All), ["report", "report.area"]);
+        assert_eq!((heard(Taken::Nothing).len(), heard(Taken::Escape).len()), (specs().len(), specs().len()));
+    }
+
     #[test]
     fn escape_is_no_shortcut_while_it_leaves_something() {
         let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
@@ -725,7 +756,7 @@ mod tests {
 
     #[test]
     fn taking_a_used_shortcut_swaps_it() {
-        let mut s = Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE, leaves: false };
+        let mut s = keymap(Taken::Nothing);
         assign_in(&mut s, Action::Record, Binding::key(Modifiers::NONE, Key::Space));
         assert!(current(&s, Action::Record)[0].same(&Binding::key(Modifiers::NONE, Key::Space)));
         assert!(current(&s, Action::Play)[0].same(&Binding::key(Modifiers::NONE, Key::R)));

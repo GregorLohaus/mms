@@ -13,7 +13,7 @@ use crate::control::{Request, Server};
 use commands::Reply;
 use crate::file;
 use crate::history::History;
-use crate::keymap::{Action, Scope};
+use crate::keymap::{Action, Scope, Taken};
 use crate::model::Project;
 use crate::plugin::PluginEvent;
 use crate::plugin::scan::Scanner;
@@ -1098,8 +1098,9 @@ impl eframe::App for App {
         self.paste_key.restore(&mut raw_input.events);
         let typing = crate::ui::widgets::typed_in(ctx).is_some();
         self.report_input(ctx, &mut raw_input.events, typing);
-        let question = ctx.memory(|m| m.top_modal_layer().is_some());
-        crate::keymap::escape_leaves(typing || question || crate::ui::widgets::popup_open(ctx));
+        let leaves = typing || crate::ui::widgets::popup_open(ctx);
+        let taken = if crate::ui::widgets::question_open(ctx) { Taken::All } else if leaves { Taken::Escape } else { Taken::Nothing };
+        crate::keymap::set_taken(taken);
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
             raw_input.events = rest;

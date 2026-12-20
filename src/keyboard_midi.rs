@@ -72,7 +72,7 @@ impl KeyboardMidi {
     /// whether it played anything.
     pub fn handle(&mut self, ctx: &Context, live: &LiveSender) -> bool {
         let typing = ctx.wants_keyboard_input();
-        if !self.on || !ctx.input(|i| i.focused) {
+        if !self.on || !ctx.input(|i| i.focused) || crate::ui::widgets::question_open(ctx) {
             self.release_all(live);
             return false;
         }
@@ -135,10 +135,40 @@ impl KeyboardMidi {
         format!("Keyboard MIDI: A plays {}, velocity {}", crate::ui::piano_roll::note_name(self.base), self.velocity)
     }
 
-    /// Lets go of every note still held: when the mode is turned off or the window loses focus.
+    /// Lets go of every note still held: when the mode is turned off, the window loses focus or a
+    /// question opens.
     fn release_all(&mut self, live: &LiveSender) {
         for (_, pitch) in self.held.drain(..) {
             live.send(LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui;
+
+    #[test]
+    fn a_question_silences_the_keys() {
+        let ctx = Context::default();
+        let mut keys = KeyboardMidi { on: true, ..Default::default() };
+        let mut frame = |question: bool, pressed: &[Key]| {
+            let press = |key: &Key| Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let input = egui::RawInput { events: pressed.iter().map(press).collect(), focused: true, ..Default::default() };
+            let mut played = false;
+            let _ = ctx.run(input, |ctx| {
+                played = keys.handle(ctx, &LiveSender::default());
+                if question {
+                    egui::Modal::new(egui::Id::new("question")).show(ctx, |ui| ui.label("Save?"));
+                }
+            });
+            (played, keys.held.len())
+        };
+        assert_eq!(frame(false, &[Key::A]), (true, 1));
+        assert_eq!(frame(true, &[]), (false, 1), "it opens");
+        assert_eq!(frame(true, &[Key::S]), (false, 0), "what is held is let go, and nothing plays");
+        frame(false, &[]);
+        assert_eq!(frame(false, &[Key::D]), (true, 1), "answered, they play again");
     }
 }

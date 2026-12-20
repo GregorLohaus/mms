@@ -1366,6 +1366,12 @@ pub fn popup_open(ctx: &egui::Context) -> bool {
     egui::Popup::is_any_open(ctx) || ctx.data(|d| d.get_temp::<u64>(egui::Id::new("panel_shown"))).is_some_and(|pass| pass + 1 >= now)
 }
 
+/// Whether a question is open over the window, with all of it behind that out of reach until it is
+/// answered.
+pub fn question_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
 /// Whether a click this pass landed off the panel on `layer` and off every popup over it (a
 /// drop-down's list, a menu one of its controls opened).
 fn clicked_away(ctx: &egui::Context, layer: egui::LayerId) -> bool {

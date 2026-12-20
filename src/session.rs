@@ -189,11 +189,13 @@ pub enum ClipView {
 }
 
 /// Where the keyboard's editing shortcuts go: the arranger, or the Editor (also taken by
-/// clicking the Devices or Automation view, so the arranger's shortcuts stay out of the way there).
+/// clicking the Automation view, so the arranger's shortcuts stay out of the way there).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Focus {
     Arranger,
     Editor,
+    /// The device panel, whose keys copy, paste and remove the devices picked in it.
+    Devices,
     /// The Paint panel, whose keys step through frames and pick tools.
     Paint,
 }
@@ -331,6 +333,8 @@ pub struct Selection {
     pub time_tracks: BTreeSet<Uid>,
     /// Or the automation lanes it takes the curves of, by track and lane index.
     pub time_lanes: BTreeSet<(Uid, usize)>,
+    /// The devices picked in the device panel, all on one track.
+    pub devices: BTreeSet<Uid>,
 }
 
 impl Selection {
@@ -367,8 +371,27 @@ impl Selection {
         }
     }
 
+    /// Picks the device `id` on `track` alone, or with `additive` adds it to those picked on that
+    /// track, or takes it out.
+    pub fn select_device(&mut self, track: &crate::model::Track, id: Uid, additive: bool) {
+        if additive {
+            self.devices.retain(|d| track.devices.iter().any(|x| x.id == *d));
+            if !self.devices.remove(&id) {
+                self.devices.insert(id);
+            }
+        } else {
+            self.devices = BTreeSet::from([id]);
+        }
+    }
+
+    /// The devices picked that are on `track`, in its order.
+    pub fn devices_on<'a>(&self, track: &'a crate::model::Track) -> Vec<&'a crate::model::Device> {
+        track.devices.iter().filter(|d| self.devices.contains(&d.id)).collect()
+    }
+
     pub fn prune(&mut self, project: &Project) {
         self.clips.retain(|id| project.locate_clip(*id).is_some());
+        self.devices.retain(|id| project.tracks.iter().chain(std::iter::once(&project.master)).any(|t| t.devices.iter().any(|d| d.id == *id)));
         self.tracks.retain(|id| project.track(*id).is_some());
         if let Some(id) = self.editor_clip
             && project.locate_clip(id).is_none()
@@ -620,6 +643,8 @@ pub struct Session {
     pub render_request: Option<PathBuf>,
     pub bounce_request: bool,
     pub clipboard: Option<crate::ops::Clipboard>,
+    /// Devices copied in the device panel, for pasting onto a track.
+    pub device_clipboard: Option<crate::model::DeviceBoard>,
     pub synth_editors: std::collections::BTreeSet<Uid>,
     /// The drum machine pads whose sounds are open in their synth's editor: the machine and the pad.
     pub pad_editors: std::collections::BTreeSet<(Uid, usize)>,
@@ -827,6 +852,7 @@ impl Default for Session {
             render_request: None,
             bounce_request: false,
             clipboard: None,
+            device_clipboard: None,
             synth_editors: Default::default(),
             pad_editors: Default::default(),
             open_outputs: Default::default(),

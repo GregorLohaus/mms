@@ -287,6 +287,27 @@ A device with several outputs (a Drum Machine: one per pad, after its level and 
 
 Devices are inserted in kind order: note effects, instruments, audio effects, video effects; new devices of the same kind follow existing ones. The socket has no device-reorder or enable/disable command. Parameter writes set the stored value; existing automation can override the value used during playback.
 
+### Copying devices
+
+In the device panel a click on a device's card (on its name or anywhere nothing else on it takes the click) picks it, and Shift-click adds a device to those picked, or takes it out; Shift-click on a folded device's name picks it rather than unfolding it. Picked cards are tinted and outlined in the theme's accent. Clicking in the device panel gives it the keyboard's editing shortcuts, as clicking the arranger or the editor does theirs, and they act on the devices picked on the track it shows:
+
+| Keys | What they do |
+| --- | --- |
+| Cmd+C | Copies them, each with everything it carries: its parameters, its plugin's state as it is now, its samples, its kit, pattern, curves and files, its modulators, and the parallel chains on its outputs with their devices (and what stands in for a plugin with it). |
+| Cmd+X | Copies them and takes them out. |
+| Cmd+V | Pastes copies onto the track the panel shows, with ids of their own, in the order they had, as one step of the history (in a shared project, an edit like any other). The first goes right after the last device picked on that track and each next after the one before it, where its kind keeps that chain in order (note effects, instruments, audio effects, video effects; into a parallel chain only what it takes, and no device with chains of its own); one that can't go there, and every one when nothing is picked there, goes at the end of its kind in the track's own chain. The copies are then the devices picked, so pasting again puts the next copies after them. |
+| Delete, Backspace | Removes them, with their parallel chains. |
+| Cmd+A | Picks every device on the track. |
+| Escape | Picks none. |
+
+A copy leaves off what it took from the track it lands on (a sidechain from that track or one of its parallel chains, a video input of its picture) and the modulator mappings to devices not copied with it; mappings to the track's volume and pan stay. Automation lanes belong to the track and are not copied. The devices copied stay on mms's own clipboard, apart from the clips', so they can be pasted onto tracks of another open project too. Which devices are picked is part of the selection, saved with the project and stepped through by Undo, as the clips picked are.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `select-devices [<device>...]` | Picks the devices, all on one track, which it selects; with none, none. `state` marks them `selected`. |
+| `copy-devices` \| `cut-devices` | Copies the devices picked (cut: and removes them) as Cmd+C and Cmd+X do. Replies with their names. |
+| `paste-devices <track> [after <device>]` | Pastes the devices last copied onto the track, as Cmd+V does: after the device given (on that track), else each at the end of its kind. Replies with the ids of the copies, which are then picked. |
+
 ### Built-in catalog and parameter order
 
 Built-in devices compute in 64 bit: their filters, envelopes, oscillators and delay lines keep their state and do their arithmetic in double precision, taking and giving the 32-bit blocks passed between devices (which plugins take too). A 40 Hz EQ bell at 96 kHz adds nothing measurable (more than 94 dB under the signal; in 32 bit it added noise 59 dB under). Their parameters glide: an automated or modulated value is given once a block (64 samples), and each device moves from where it was to where it is across the block (filters a 16-sample stretch at a time), so a swept gain or cutoff doesn't buzz at the block rate (an LFO on the EQ's output left a buzz 46 dB under a tone; now more than 80). The thread that renders, live or offline, treats denormals (numbers below the float format's usual range, which a tail dying away to silence is made of and many processors are slow on) as zero.

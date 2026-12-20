@@ -595,6 +595,7 @@ fn selection_element(s: &Selection) -> Element {
         .attr_opt("timeStart", s.time.map(|t| t.start))
         .attr_opt("timeEnd", s.time.map(|t| t.end))
         .attr_opt("timeTracks", ids_string(s.time_tracks.iter()))
+        .attr_opt("devices", ids_string(s.devices.iter()))
 }
 
 fn parse_ids<T: std::str::FromStr>(s: Option<&str>) -> Result<Vec<T>, String> {
@@ -613,6 +614,7 @@ fn read_selection(el: Option<&Element>) -> Result<Selection, String> {
         editor_clip: el.get("clip").map(|v| v.parse().map(Uid)).transpose().map_err(|_| "invalid selection clip")?,
         notes: parse_ids::<u32>(el.get("notes"))?.into_iter().collect(),
         time_tracks: parse_ids::<u64>(el.get("timeTracks"))?.into_iter().map(Uid).collect(),
+        devices: parse_ids::<u64>(el.get("devices"))?.into_iter().map(Uid).collect(),
         ..Selection::default()
     };
     if let Some((t, l)) = el.get("lane").and_then(|v| v.split_once(':')) {

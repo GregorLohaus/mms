@@ -142,6 +142,12 @@ pub enum Action {
     PaintEraser,
     PaintLine,
     PaintSong,
+    DeviceCopy,
+    DeviceCut,
+    DevicePaste,
+    DeviceDelete,
+    DeviceSelectAll,
+    DeviceDeselect,
     Report,
     ReportArea,
 }
@@ -215,6 +221,8 @@ pub struct Spec {
 
 const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation];
 const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Slices];
+/// Where things are picked one by one, Shift adding to them.
+const PICKING: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Slices, Scope::Devices];
 
 pub fn specs() -> &'static [Spec] {
     static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
@@ -245,6 +253,7 @@ pub fn specs() -> &'static [Spec] {
         // The picked slices, else those in a time range inside clips.
         let joins: &'static [Scope] = &[Scope::Slices, Scope::NoteEditor, Scope::AudioEditor];
         let paint: &'static [Scope] = &[Scope::Paint];
+        let devices: &'static [Scope] = &[Scope::Devices];
         vec![
             key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
             key(Action::FrameNext, "paint.next", "Next Frame", paint, &[(none, Key::ArrowRight)]),
@@ -335,9 +344,15 @@ pub fn specs() -> &'static [Spec] {
             key(Action::SliceDuplicate, "slice.duplicate", "Duplicate", slices, &[(ctrl, Key::D)]),
             key(Action::SliceJoin, "slice.join", "Join Slices", joins, &[(ctrl, Key::J)]),
             key(Action::SliceDelete, "slice.delete", "Delete", slices, &[(none, Key::Delete), (none, Key::Backspace)]),
+            key(Action::DeviceCopy, "device.copy", "Copy", devices, &[(ctrl, Key::C)]),
+            key(Action::DeviceCut, "device.cut", "Cut", devices, &[(ctrl, Key::X)]),
+            key(Action::DevicePaste, "device.paste", "Paste", devices, &[(ctrl, Key::V)]),
+            key(Action::DeviceDelete, "device.delete", "Delete", devices, &[(none, Key::Delete), (none, Key::Backspace)]),
+            key(Action::DeviceSelectAll, "device.select-all", "Select All", devices, &[(ctrl, Key::A)]),
+            key(Action::DeviceDeselect, "device.deselect", "Deselect", devices, &[(none, Key::Escape)]),
             // Shift as other drags' variants are; Option frees it from the grid, as it does them.
             gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", shift),
-            gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", EDITORS, "Click", shift),
+            gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", PICKING, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", clips, "Click", shift),
             gesture(Action::SliceClip, "slice-clip", "Slice Only the Clip", notes, "Click", shift),

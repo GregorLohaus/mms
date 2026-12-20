@@ -1,11 +1,12 @@
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Response, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 
 use super::theme;
-use super::widgets::{self, Handle, List, Table};
-use crate::model::{Branch, Device, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
+use super::widgets::{self, Handle, List, Pick, Table};
+use crate::keymap;
+use crate::model::{Branch, Device, DeviceBoard, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
-use crate::session::Session;
+use crate::session::{Focus, Selection, Session};
 
 fn kind_color(kind: DeviceKind) -> Color32 {
     match kind {
@@ -561,13 +562,6 @@ fn plus(painter: &egui::Painter, center: egui::Pos2, half: f32, width: f32, colo
     painter.line_segment([center - vec2(0.0, half), center + vec2(0.0, half)], Stroke::new(width, color));
 }
 
-fn card_frame(ui: &Ui, rect: Rect, accent: Color32) {
-    let painter = ui.painter();
-    painter.rect(rect, 0.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-    // Edge to edge, over the card's top line, so cards side by side meet in one line of colours.
-    painter.line_segment([pos2(rect.left(), rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
-}
-
 /// The rows of the `item`'s card called `name`, edge to edge, sharing their lines with each other and
 /// the card's. Gives where they end: down a tall panel they may run past the card, which is then made
 /// as tall as they are.
@@ -643,7 +637,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     let sources: Vec<(Uid, String)> = project.tracks.iter().filter(|t| t.id != track_id).map(|t| (t.id, t.name.clone())).collect();
     let keys = key_sources(project, track_id);
     let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
-    if session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Escape leaves mapping modulators first, and only then lets the devices go.
+    let leaves_mapping = session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if leaves_mapping {
         session.mapping = None;
     }
     {
@@ -690,13 +686,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                     // Each card's content, where it ends: down a tall panel, the card is as tall as that.
                     let bottom = match item {
                         Item::Track => {
-                            card_frame(ui, rect, track.color);
-                            Some(card(ui, rect, flow, item, &track.name.clone(), |table| {
+                            let name = track.name.clone();
+                            Some(widgets::card(ui, item, rect, &name, track.color, Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
                                 table.line(|ui| widgets::title_cell(ui, &track.name, true));
                                 table.heading("Track");
                                 let targets = [ParamTarget::Volume, ParamTarget::Pan];
                                 table.grid(targets.len(), |ui, k| param_knob(ui, track, targets[k], theme::accent(), session));
-                            }))
+                            })).0)
                         }
                         Item::Gap(slot) => {
                             let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot.0, slot.1)), Sense::click());
@@ -718,8 +714,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let accent = kind_color(track.devices[index].kind);
                             let word = track.devices[index].output_word();
                             let adds = if track.devices[index].chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
-                            card_frame(ui, rect, accent);
-                            Some(card(ui, rect, flow, item, &format!("{word}s of {}", track.devices[index].name), |table| {
+                            let name = format!("{word}s of {}", track.devices[index].name);
+                            Some(widgets::card(ui, item, rect, &name, accent, Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
                                 table.title_with(&format!("{word}s"), "", |ui| {
                                     let open = session.open_outputs.iter().any(|b| b.source == id);
                                     if open && widgets::segment(ui, false, "Fold").on_hover_text("Fold the chain shown").clicked() {
@@ -751,23 +747,22 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         }
                                     }
                                 });
-                            }))
+                            })).0)
                         }
                         Item::Mix(index) => {
-                            card_frame(ui, rect, kind_color(track.devices[index].kind));
-                            Some(card(ui, rect, flow, item, &format!("Mix of {}", track.devices[index].name), |table| {
+                            let name = format!("Mix of {}", track.devices[index].name);
+                            Some(widgets::card(ui, item, rect, &name, kind_color(track.devices[index].kind), Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
                                 table.heading("Mix");
                                 table.note("The outputs, mixed, go on through the track's chain");
-                            }))
+                            })).0)
                         }
                         Item::Branch(branch) => {
                             let source = track.devices.iter().find(|d| d.id == branch.source);
                             let accent = source.map_or(theme::accent(), |d| kind_color(d.kind));
                             let word = source.map_or("Output", Device::output_word);
                             let instruments = source.is_some_and(|d| d.chain_kind() == ChainKind::Instruments);
-                            card_frame(ui, rect, accent);
                             let name = track.devices.iter().position(|d| d.id == branch.source).and_then(|i| track.listed_outputs(i).into_iter().find(|o| o.0 == branch.output)).map_or(String::new(), |o| o.1);
-                            Some(card(ui, rect, flow, item, &name, |table| {
+                            Some(widgets::card(ui, item, rect, &name, accent, Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
                                 table.title_with(&format!("{word} {}", branch.output + 1), "", |ui| {
                                     if widgets::segment(ui, false, "Fold").on_hover_text("Fold this output's chain; its effects keep playing").clicked() {
                                         session.open_outputs.remove(&branch);
@@ -782,7 +777,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     (false, 1) => "1 effect, then mixed".to_string(),
                                     (false, n) => format!("{n} effects, then mixed"),
                                 });
-                            }))
+                            })).0)
                         }
                         Item::Device(index) => {
                             let (id, kind, name, format) = {
@@ -791,7 +786,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             };
                             let accent = kind_color(kind);
                             session.people.place_whole(ui, On::Device(id), rect, ui.clip_rect());
-                            card_frame(ui, rect, if dragging == Some(index) { theme::select() } else { accent });
+                            let top = if dragging == Some(index) { theme::select() } else { accent };
+                            let picked = Pick::By(session.selection.devices.contains(&id));
+                            let adds = keymap::active(ui, keymap::Action::AddToSelection);
+                            // Its title clicked, or Shift-clicked a folded device's name, which a
+                            // click unfolds: they take the clicks the card would.
+                            let mut named = false;
+                            let (bottom, clicked) = widgets::card(ui, item, rect, &name, top, picked, |ui| {
                             let folded = track.devices[index].folded;
                             if folded && flow == Flow::Across {
                                 // A strip: its arrow, its switch and its name, which unfolds it or drags it.
@@ -803,7 +804,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 });
                                 track.devices[index].enabled = enabled;
                                 label.dnd_set_drag_payload(DeviceDrag(index));
-                                if arrow.clicked() || label.on_hover_cursor(CursorIcon::Grab).on_hover_text("Click to expand; drag to reorder").clicked() {
+                                let label = label.on_hover_cursor(CursorIcon::Grab).on_hover_text("Click to expand, Shift-click to pick; drag to reorder");
+                                if label.clicked() && adds {
+                                    named = true;
+                                } else if arrow.clicked() || label.clicked() {
                                     track.devices[index].folded = false;
                                 }
                                 None
@@ -845,7 +849,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 super::modulators::add(track, index, session, beats_per_bar);
                                             }
                                         });
-                                        widgets::title_handle(ui, &name, enabled, DeviceDrag(index)).on_hover_text("Drag to reorder");
+                                        named |= widgets::title_handle(ui, &name, enabled, DeviceDrag(index)).on_hover_text("Click to pick, Shift-click to pick more; drag to reorder").clicked();
                                     });
                                     if folded {
                                         return;
@@ -940,6 +944,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     controls(table, track, index, accent, session, flow, bars);
                                 }))
                             }
+                            });
+                            if named || clicked.is_some_and(|c| c.clicked()) {
+                                session.selection.select_device(track, id, adds);
+                            }
+                            bottom
                         }
                     };
                     if flow == Flow::Down
@@ -1058,6 +1067,92 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         }
         None => {}
     }
+    if session.focus == Focus::Devices && !ui.ctx().wants_keyboard_input() {
+        shortcuts(ui, project, session, plugins, track_id, !leaves_mapping);
+    }
+}
+
+/// The device panel's keys, on the devices picked on the track `track` it shows.
+fn shortcuts(ui: &Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost, track: Uid, escape: bool) {
+    let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
+    let now = std::time::Instant::now();
+    let cut = pressed(keymap::Action::DeviceCut);
+    if cut || pressed(keymap::Action::DeviceCopy) {
+        match copy(project, track, &session.selection, plugins) {
+            Some(board) => {
+                session.status = Some((format!("{} {}", if cut { "Cut" } else { "Copied" }, board.describe()), now));
+                session.device_clipboard = Some(board);
+                if cut {
+                    let n = remove_picked(project, session, track);
+                    session.action_label = Some(counted("Cut", n));
+                }
+            }
+            None => session.status = Some(("Click a device to pick it, Shift-click to pick more".into(), now)),
+        }
+    }
+    if pressed(keymap::Action::DevicePaste) {
+        let after = project.track(track).and_then(|t| session.selection.devices_on(t).last().map(|d| d.id));
+        if let Err(e) = paste(project, session, track, after) {
+            session.status = Some((e.into(), now));
+        }
+    }
+    if pressed(keymap::Action::DeviceDelete) {
+        let n = remove_picked(project, session, track);
+        if n > 0 {
+            session.action_label = Some(counted("Remove", n));
+        }
+    }
+    if pressed(keymap::Action::DeviceSelectAll)
+        && let Some(t) = project.track(track)
+    {
+        session.selection.devices = t.devices.iter().map(|d| d.id).collect();
+    }
+    if escape && pressed(keymap::Action::DeviceDeselect) {
+        session.selection.devices.clear();
+    }
+}
+
+/// "Paste Device", "Paste 3 Devices".
+pub fn counted(verb: &str, n: usize) -> String {
+    if n == 1 { format!("{verb} Device") } else { format!("{verb} {n} Devices") }
+}
+
+/// Copies the devices picked on the track `track`, each plugin in the state it is in now, with
+/// what goes along with each (see `Track::copy_devices`).
+pub fn copy(project: &Project, track: Uid, selection: &Selection, plugins: &mut PluginHost) -> Option<DeviceBoard> {
+    let mut board = project.track(track)?.copy_devices(&selection.devices)?;
+    for device in &mut board.devices {
+        if let (Some(plugin), Some(state)) = (device.plugin.as_mut(), plugins.state(device.id)) {
+            plugin.state = Some(state.into());
+        }
+    }
+    Some(board)
+}
+
+/// Pastes the devices last copied onto the track `track` (after `after`, see
+/// `Project::paste_devices`) as a step of the history, and picks the copies.
+pub fn paste(project: &mut Project, session: &mut Session, track: Uid, after: Option<Uid>) -> Result<Vec<Uid>, &'static str> {
+    let board = session.device_clipboard.clone().ok_or("No devices copied: pick some and copy them first")?;
+    let made = project.paste_devices(track, &board, after);
+    let t = project.track(track).ok_or("No such track")?;
+    // The parallel chain they went into shows.
+    for branch in t.devices.iter().filter(|d| made.contains(&d.id)).filter_map(|d| d.branch) {
+        session.show_output(branch);
+    }
+    session.selection.devices = made.iter().copied().collect();
+    session.action_label = Some(counted("Paste", made.len()));
+    Ok(made)
+}
+
+/// Removes the devices picked on the track `track`, with their parallel chains; says how many.
+pub fn remove_picked(project: &mut Project, session: &mut Session, track: Uid) -> usize {
+    let Some(t) = project.track_mut(track) else { return 0 };
+    let ids: Vec<Uid> = session.selection.devices_on(t).iter().map(|d| d.id).collect();
+    for id in &ids {
+        t.remove_device(*id);
+    }
+    session.selection.prune(project);
+    ids.len()
 }
 
 #[cfg(test)]

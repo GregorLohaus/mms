@@ -154,6 +154,9 @@ impl Words<'_> {
             };
             lines.push(format!("{} notes: {}", s.notes.len(), listed(s.notes.iter().map(note))));
         }
+        if !s.devices.is_empty() {
+            lines.push(format!("devices: {}", listed(s.devices.iter().map(|id| self.device(*id)))));
+        }
         if let Some(time) = s.time {
             let on = s.time_tracks.iter().map(|id| self.track(*id)).chain(s.time_lanes.iter().map(|(id, lane)| self.on(On::Lane(*id, *lane))));
             lines.push(format!("time: bars {} to {} on {}", self.time(time.start), self.time(time.end), listed(on)));

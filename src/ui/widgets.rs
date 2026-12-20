@@ -2163,6 +2163,40 @@ pub fn fold_arrow(painter: &egui::Painter, c: Pos2, folded: bool, hovered: bool)
 /// How wide a `folded_strip` is.
 pub const FOLDED_W: f32 = 26.0;
 
+/// Whether a card can be picked, and is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    /// Not something picked, as a track's own card.
+    No,
+    /// One that a click picks, and whether it is picked.
+    By(bool),
+}
+
+/// A card, as the device panel's: its ground and outline, with a line of `accent` along its top
+/// edge to edge, so cards side by side meet in one line of colours; then what `add` puts on it.
+/// One that can be picked takes the clicks on it that nothing on it takes (the response, named
+/// `name`), and picked it is tinted and outlined in the theme's accent, over what is on it.
+pub fn card<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &str, accent: Color32, pick: Pick, add: impl FnOnce(&mut Ui) -> R) -> (R, Option<Response>) {
+    let painter = ui.painter().clone();
+    painter.rect(rect, 0.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
+    painter.line_segment([pos2(rect.left(), rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
+    // Taken before what is on it, so that is over it and takes its own clicks first.
+    let response = match pick {
+        Pick::No => None,
+        Pick::By(picked) => {
+            let response = ui.interact(rect, ui.id().with(("card", id_salt)), Sense::click());
+            response.widget_info(|| WidgetInfo::selected(WidgetType::Other, true, picked, name));
+            Some(response)
+        }
+    };
+    let inner = add(ui);
+    if pick == Pick::By(true) {
+        painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.12));
+        painter.rect_stroke(rect, 0.0, Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Inside);
+    }
+    (inner, response)
+}
+
 /// Something folded to a strip `FOLDED_W` wide (a device, its modulators), `id_salt` telling it
 /// from others, filling `rect`: its fold arrow at the top, then the cells `add` puts under it, one
 /// row high, then `text` running down the rest, dim when `dim` (a device switched off). Says how its
@@ -2249,11 +2283,12 @@ pub fn title_cell(ui: &mut Ui, title: &str, on: bool) -> Response {
 }
 
 /// A `title_cell` that what it names is dragged by, as a `T` (see `dropped`): all of the cell takes
-/// hold of it. What is dragged shows by a `drag_label`.
+/// hold of it. What is dragged shows by a `drag_label`. A click on it is the caller's (a device's
+/// title picks the device).
 pub fn title_handle<T: std::any::Any + Send + Sync>(ui: &mut Ui, title: &str, on: bool, dragged: T) -> Response {
     let (cell, id) = (ui.available_rect_before_wrap(), ui.next_auto_id().with("handle"));
     title_cell(ui, title, on);
-    let handle = ui.interact(cell, id, Sense::drag());
+    let handle = ui.interact(cell, id, Sense::click_and_drag());
     name_area(&handle, "Title");
     handle.dnd_set_drag_payload(dragged);
     handle

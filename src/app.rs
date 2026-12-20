@@ -1475,7 +1475,7 @@ impl Panels<'_> {
         self.session.people.enter(ui, view, rect);
         // Clicking the views that edit the selection takes the keyboard from the arranger.
         if view.edits_selection() && ui.rect_contains_pointer(inner) && ui.input(|i| i.pointer.any_pressed()) {
-            self.session.focus = Focus::Editor;
+            self.session.focus = if view == View::Devices { Focus::Devices } else { Focus::Editor };
         }
         // The views with shortcuts of their own list them in a bar along their bottom.
         let scope = match view {

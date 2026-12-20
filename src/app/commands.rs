@@ -87,6 +87,9 @@ add-device <track> <builtin name> [output <device> <output from 1>]   (with outp
 device-chain <device> main|<source device> <output> [position from 1]   (moves an audio effect into a parallel chain on an output, or into the track's chain)
 outputs <device> [<output> open|close]   (a multi-output device's outputs and their parallel chains; open shows that output's chain in the device panel in place of any other of the device's, close folds it)
 remove-device <device>
+select-devices [<device>...]   (picks devices on one track, as clicking and Shift-clicking them in the device panel does; with none, none)
+copy-devices | cut-devices   (the devices picked, with their parallel chains, parameters, plugin states, samples and modulators; gives their names)
+paste-devices <track> [after <device>]   (copies of the devices last copied, with ids of their own, each after the device given or the one pasted there before it where its kind fits, else at the end of its kind; gives the ids of the copies, which are then picked)
 device-enable <device> on|off
 device-fold <device> [device|modulators on|off]   (folds a device in the device panel to its name, its outputs and their chains with it, or its modulators to a strip, as steps of the undo history; without more, says which are folded)
 ofx-hosts | ofx-restart <device>
@@ -359,7 +362,7 @@ impl App {
                     .map_or(String::new(), |e| format!(" error=\"{e}\""));
                 let _ = writeln!(
                     out,
-                    "  device id={} \"{}\" {} {} params={}{}{}{}{}{}{}",
+                    "  device id={} \"{}\" {} {} params={}{}{}{}{}{}{}{}",
                     d.id.0,
                     d.name,
                     d.kind.key(),
@@ -381,7 +384,8 @@ impl App {
                         crate::plugin::Process::Shared => "",
                         crate::plugin::Process::Own(_) => " process=own",
                         crate::plugin::Process::Track(_) => " process=track",
-                    }
+                    },
+                    if self.session.selection.devices.contains(&d.id) { " selected" } else { "" }
                 );
             }
         }
@@ -2216,6 +2220,52 @@ impl App {
                 self.project.tracks[t].remove_device(id);
                 self.session.selection.prune(&self.project);
                 ok("")
+            }
+            "select-devices" => {
+                let mut picked = std::collections::BTreeSet::new();
+                let mut on = None;
+                for i in 1..args.len() {
+                    let (t, d) = self.device(args, i)?;
+                    if on.is_some_and(|o| o != t) {
+                        return Err("the devices picked are all on one track".into());
+                    }
+                    on = Some(t);
+                    picked.insert(d.id);
+                }
+                self.session.selection.devices = picked;
+                if let Some(t) = on {
+                    self.session.selection.track = Some(self.project.tracks[t].id);
+                }
+                ok("")
+            }
+            "copy-devices" | "cut-devices" => {
+                let picked = &self.session.selection.devices;
+                let track = self.project.tracks.iter().find(|t| t.devices.iter().any(|d| picked.contains(&d.id))).map(|t| t.id).ok_or("no devices selected (select-devices)")?;
+                let board = crate::ui::devices::copy(&self.project, track, &self.session.selection, &mut self.audio.plugins).ok_or("no devices selected")?;
+                let names = board.names().join(", ");
+                self.session.device_clipboard = Some(board);
+                if command == "cut-devices" {
+                    let n = crate::ui::devices::remove_picked(&mut self.project, &mut self.session, track);
+                    self.session.action_label = Some(crate::ui::devices::counted("Cut", n));
+                }
+                ok(names)
+            }
+            "paste-devices" => {
+                let t = self.track_index(args, 1)?;
+                let after = match args.get(2).map(String::as_str) {
+                    None => None,
+                    Some("after") => {
+                        let (at, d) = self.device(args, 3)?;
+                        if at != t {
+                            return Err("that device is on another track".into());
+                        }
+                        Some(d.id)
+                    }
+                    Some(other) => return Err(format!("expected after <device>, not {other}")),
+                };
+                let track = self.project.tracks[t].id;
+                let made = crate::ui::devices::paste(&mut self.project, &mut self.session, track, after)?;
+                ok(made.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(" "))
             }
             "editor" => {
                 let (t, d) = self.device(args, 1)?;

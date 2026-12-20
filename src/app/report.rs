@@ -364,7 +364,8 @@ impl App {
             "editing shortcuts go to: {}",
             match session.focus {
                 Focus::Arranger => "the Arranger",
-                Focus::Editor => "the Editor (or Devices, Automation)",
+                Focus::Editor => "the Editor (or Automation)",
+                Focus::Devices => "Devices",
                 Focus::Paint => "Paint",
             }
         )];

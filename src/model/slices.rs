@@ -131,6 +131,20 @@ pub fn make_room<T: Span>(list: Vec<T>, (a, b): (f64, f64), keep: impl Fn(&T) ->
     (kept, tails)
 }
 
+/// Puts `list` in order and cuts back each where the next begins: what two people cut at the same
+/// time lies over one another, and cut back that way has both their cuts.
+pub fn untangle<T: Span>(list: &mut Vec<T>) {
+    list.sort_by(|a, b| a.span().0.total_cmp(&b.span().0));
+    let starts: Vec<f64> = list.iter().skip(1).map(|s| s.span().0).chain([f64::INFINITY]).collect();
+    for (s, next) in list.iter_mut().zip(starts) {
+        let (start, end) = s.span();
+        if end > next {
+            *s = s.part(start, next);
+        }
+    }
+    list.retain(|s| s.span().1 > s.span().0);
+}
+
 /// Joins neighbours in `list` (in order) that meet and that `join` makes one of.
 pub fn merge<T: Span>(list: &mut Vec<T>, join: impl Fn(&T, &T) -> Option<T>) {
     let mut out: Vec<T> = Vec::with_capacity(list.len());
@@ -187,7 +201,7 @@ impl std::ops::Deref for Slices {
 impl Slices {
     /// Slices read back as they were saved, with the cuts reversing made (see `reversed_cuts`).
     pub fn from_saved(mut list: Vec<Slice>, extent: (f64, f64), auto: Vec<f64>) -> Self {
-        list.sort_by(|a, b| a.start.total_cmp(&b.start));
+        untangle(&mut list);
         let next = list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         Self { list, extent, next, auto }
     }

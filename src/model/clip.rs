@@ -506,6 +506,13 @@ impl MidiData {
     /// Picks take `take` to play from `start` to `end` of the content (0 the drawn notes), over
     /// what the comp picked there, as a slice placed over others makes room. Nothing is copied: the
     /// takes stay as they were.
+    /// Sets the comp as it was saved, leaving out takes there are none of.
+    pub fn set_comp(&mut self, mut segments: Vec<CompSegment>) {
+        segments.retain(|s| self.takes.iter().any(|t| t.id == s.take));
+        super::slices::untangle(&mut segments);
+        self.comp = segments;
+    }
+
     pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
         if end <= start + 1e-9 || (take != 0 && !self.takes.iter().any(|t| t.id == take)) {
             return;
@@ -889,6 +896,13 @@ pub fn warp_beat(markers: &[WarpMarker], source: f64, seconds_per_beat: f64) -> 
     let i = markers.partition_point(|m| m.source <= source).saturating_sub(1).min(markers.len() - 2);
     let (b0, s0, slope) = segment(markers, i);
     b0 + (source - s0) / slope.max(1e-12)
+}
+
+/// `markers` as they were saved, in order: of two that cross, as two people's can, the later goes.
+pub fn saved_markers(mut markers: Vec<WarpMarker>) -> Vec<WarpMarker> {
+    markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    markers.dedup_by(|b, a| b.beat <= a.beat || b.source <= a.source);
+    markers
 }
 
 /// A fresh id for a marker among `markers`.

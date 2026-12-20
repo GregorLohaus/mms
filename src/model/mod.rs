@@ -15,7 +15,7 @@ mod settings;
 mod slices;
 
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part};
+pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
@@ -594,6 +594,47 @@ impl Project {
             self.tracks.insert(at + k, t);
         }
         true
+    }
+
+    /// Puts right what can be at odds once several people have changed the project at the same time,
+    /// though each change was fine where it was made: a track in a group that is gone, or away from
+    /// it in the list, a device on an output of one that is gone, the same thing in two places.
+    pub fn tidy(&mut self) {
+        let mut seen = std::collections::HashSet::from([self.master.id]);
+        self.tracks.retain(|t| seen.insert(t.id));
+        for track in self.tracks.iter_mut().chain(std::iter::once(&mut self.master)) {
+            track.clips.retain(|c| seen.insert(c.id));
+            track.devices.retain(|d| seen.insert(d.id));
+            while let Some(i) = track.devices.iter().position(|d| d.branch.is_some_and(|b| b.source == d.id || !track.devices.iter().any(|s| s.id == b.source))) {
+                track.devices.remove(i);
+            }
+        }
+        let groups: std::collections::HashSet<Uid> = self.tracks.iter().filter(|t| t.group).map(|t| t.id).collect();
+        for t in &mut self.tracks {
+            t.parent = t.parent.filter(|p| groups.contains(p));
+        }
+        for i in 0..self.tracks.len() {
+            if self.is_inside(self.tracks[i].id, self.tracks[i].id) {
+                self.tracks[i].parent = None;
+            }
+        }
+        // Each group with all that is in it right after it, as they come.
+        let mut inside: HashMap<Option<Uid>, Vec<usize>> = HashMap::new();
+        for (i, t) in self.tracks.iter().enumerate().rev() {
+            inside.entry(t.parent).or_default().push(i);
+        }
+        let mut next = inside.remove(&None).unwrap_or_default();
+        let mut order = Vec::with_capacity(self.tracks.len());
+        while let Some(i) = next.pop() {
+            order.push(i);
+            next.extend(inside.remove(&Some(self.tracks[i].id)).unwrap_or_default());
+        }
+        if !order.is_sorted() {
+            let mut tracks: Vec<Option<Track>> = std::mem::take(&mut self.tracks).into_iter().map(Some).collect();
+            self.tracks = order.into_iter().filter_map(|i| tracks[i].take()).collect();
+        }
+        self.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
+        self.sections.dedup_by(|b, a| a.start == b.start);
     }
 
     pub fn ungroup(&mut self, group: Uid) {

@@ -134,7 +134,9 @@ fn read_drum_pattern(el: &Element) -> Result<DrumPattern, String> {
 
 /// The media an element says is `id`, where it is here: `file`, its name, for one not known here.
 pub fn media_ref(id: &str, file: Option<&str>) -> MediaRef {
-    let path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(|| file.map(PathBuf::from));
+    // Only a name: a file isn't played from wherever another computer says one is.
+    let name = || Path::new(file?).file_name().map(PathBuf::from);
+    let path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(name);
     MediaRef { id: Some(id.to_string()), path, ..Default::default() }
 }
 
@@ -372,7 +374,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         plugin: Some(PluginRef {
             format,
             id: d.req("pluginId")?.to_string(),
-            path: PathBuf::from(d.req("pluginPath")?),
+            path: PathBuf::from(d.get("pluginPath").unwrap_or_default()),
             state: d.get("state").and_then(blobs).map(Into::into),
         }),
     }))
@@ -383,7 +385,8 @@ fn warp_element(m: &crate::model::WarpMarker) -> Element {
 }
 
 fn read_warp(el: &Element) -> Result<Vec<crate::model::WarpMarker>, String> {
-    el.all("warp").map(|w| Ok(crate::model::WarpMarker { id: w.parse("id")?, beat: w.parse("beat")?, source: w.parse("source")? })).collect()
+    let markers = el.all("warp").map(|w| Ok(crate::model::WarpMarker { id: w.parse("id")?, beat: w.parse("beat")?, source: w.parse("source")? })).collect::<Result<_, String>>()?;
+    Ok(crate::model::saved_markers(markers))
 }
 
 fn note_element(n: &Note) -> Element {
@@ -500,6 +503,13 @@ fn collect_media(el: &Element, out: &mut std::collections::BTreeMap<String, Stri
     for child in &el.children {
         collect_media(child, out);
     }
+}
+
+/// The media in an element, by id.
+pub fn media_in(el: &Element) -> Vec<String> {
+    let mut media = std::collections::BTreeMap::new();
+    collect_media(el, &mut media);
+    media.into_keys().collect()
 }
 
 fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
@@ -682,7 +692,7 @@ struct Ids(u64);
 impl Ids {
     fn read(&mut self, el: &Element) -> Result<Uid, String> {
         let id: u64 = el.parse("id")?;
-        self.0 = self.0.max(id + 1);
+        self.0 = self.0.max(id.checked_add(1).ok_or("an id out of range")?);
         Ok(Uid(id))
     }
 }
@@ -707,7 +717,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
     clip.muted = el.parse_or("muted", false)?;
     clip.link = el.get("link").and_then(|v| v.parse::<u64>().ok()).map(|l| {
         // New ids are handed out past every link too, so a fresh link never merges with a saved one.
-        ids.0 = ids.0.max(l + 1);
+        ids.0 = ids.0.max(l.saturating_add(1));
         Uid(l)
     });
     if el.get("loopStart").is_some() {
@@ -721,9 +731,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             for t in el.all("take") {
                 midi.takes.push(crate::model::Take { id: t.parse("id")?, notes: read_notes(t)? });
             }
-            for c in el.all("comp") {
-                midi.comp.push(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? });
-            }
+            midi.set_comp(el.all("comp").map(|c| Ok(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? })).collect::<Result<_, String>>()?);
             for l in el.all("layer") {
                 midi.layers.push(read_layer(l, ids)?);
             }
@@ -750,13 +758,8 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             drawing.sort();
         }
         ClipContent::Audio(media) | ClipContent::Video(media) => {
-            match (el.get("media"), el.get("path")) {
-                (Some(id), _) => {
-                    media.id = Some(id.to_string());
-                    media.path = crate::media_store::resolve(id).or_else(|| crate::media_store::known(id)).or_else(|| el.get("file").map(PathBuf::from));
-                }
-                (None, Some(path)) => media.set_path(PathBuf::from(path)),
-                (None, None) => {}
+            if let Some(id) = el.get("media") {
+                *media = media_ref(id, el.get("file"));
             }
             media.gain = el.parse_or("gain", 1.0)?;
             media.stretch = el.get("stretch").and_then(crate::model::StretchMode::from_key).unwrap_or(crate::model::StretchMode::Off);
@@ -897,16 +900,16 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
     let el = root.find("project").ok_or("Missing <project>")?;
     let mut ids = Ids(1);
     let mut project = Project::empty();
-    project.tempo = el.parse("tempo")?;
-    project.beats_per_bar = el.parse("beatsPerBar")?;
-    project.loop_range = (el.parse("loopStart")?, el.parse("loopEnd")?);
+    project.tempo = el.parse::<f64>("tempo")?.clamp(1.0, 999.0);
+    project.beats_per_bar = el.parse::<u32>("beatsPerBar")?.max(1);
+    project.loop_range = (el.parse_or("loopStart", project.loop_range.0)?, el.parse_or("loopEnd", project.loop_range.1)?);
     project.swing = el.parse_or("swing", 0.0f64)?.clamp(0.0, 1.0);
     project.swing_unit = el.parse_or("swingUnit", crate::model::SWING_UNIT)?;
     project.scale = read_scale(el)?;
     for m in el.all("section") {
         project.sections.push(crate::model::Section {
             start: m.parse("start")?,
-            beats_per_bar: m.parse("beatsPerBar")?,
+            beats_per_bar: m.parse::<u32>("beatsPerBar")?.max(1),
             swing: m.parse_or("swing", 0.0f64)?.clamp(0.0, 1.0),
             swing_unit: m.parse_or("swingUnit", crate::model::SWING_UNIT)?,
             scale: read_scale(m)?,
@@ -920,6 +923,7 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
         project.master = read_track(master, &mut ids, blobs)?;
     }
     project.settings = read_settings(el.find("settings"))?;
+    project.tidy();
     project.reserve_ids(ids.0.max(el.parse_or("nextId", 0)?));
     let selection = read_selection(root.find("selection"))?;
     Ok((project, selection))
@@ -1042,9 +1046,7 @@ fn extract_media<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), Stri
     for name in names {
         let mut parts = name.splitn(3, '/').skip(1);
         let (Some(id), Some(file)) = (parts.next(), parts.next()) else { continue };
-        // Its id names a folder of the store: one that isn't letters and digits could be another.
-        let named = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric());
-        if !named || file.is_empty() || crate::media_store::resolve(id).is_some() {
+        if file.is_empty() || crate::media_store::resolve(id).is_some() {
             continue;
         }
         let Some(target) = crate::media_store::extract_target(id, file) else { continue };

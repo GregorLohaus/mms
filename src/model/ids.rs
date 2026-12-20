@@ -29,7 +29,7 @@ pub fn next_inside(from: u32) -> u32 {
 
 /// The first of them past every id in `taken`.
 pub fn past(taken: impl Iterator<Item = u32>) -> u32 {
-    next_inside(taken.max().map_or(1, |last| last + 1))
+    next_inside(taken.max().map_or(1, |last| last.saturating_add(1)))
 }
 
 /// The id `n` after `first`, when `first` is this computer's.

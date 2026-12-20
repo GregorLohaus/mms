@@ -121,7 +121,34 @@ pub fn adopt(id: &str, path: &Path) {
     save(&reg);
 }
 
+/// Where in the store a file `name` that came from elsewhere goes as the media `id`; none for an id
+/// that isn't letters and digits, which could name another folder.
 pub fn extract_target(id: &str, name: &str) -> Option<PathBuf> {
-    let clean: String = name.chars().map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c }).collect();
-    Some(store_dir()?.join(id).join(if clean.is_empty() { "media".into() } else { clean }))
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    // As it can be called on every system, its start and its extension kept where it is too long.
+    let clean: String = name.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    let clean = clean.trim_matches([' ', '.']);
+    let (stem, extension) = clean.rsplit_once('.').map_or((clean, String::new()), |(stem, e)| (stem, format!(".{}", e.chars().take(16).collect::<String>())));
+    let stem: String = stem.chars().take(60).collect();
+    Some(store_dir()?.join(id).join(if stem.is_empty() { format!("media{extension}") } else { stem + &extension }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_from_elsewhere_stays_in_its_folder() {
+        let store = store_dir().unwrap();
+        let name = |name: &str| extract_target("abc123", name).unwrap();
+        assert_eq!(name("Kick 01.wav"), store.join("abc123").join("Kick 01.wav"));
+        for odd in ["../../evil.sh", "/etc/passwd", "..", "C:\\x\\y.wav", "", ".", "a\0b.wav", &"long".repeat(100)] {
+            let path = name(odd);
+            assert_eq!(path.parent(), Some(store.join("abc123").as_path()), "{odd}");
+            assert!(path.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.') && n.len() < 100), "{path:?}");
+        }
+        assert!(["", "../up", "a/b", "a b"].iter().all(|id| extract_target(id, "x.wav").is_none()));
+    }
 }

@@ -456,7 +456,11 @@ mod tests {
             ("add track", Box::new(|p, _| {
                 p.add_track("Extra");
             })),
-            ("reorder", Box::new(|p, _| p.tracks.swap(0, 2))),
+            ("reorder", Box::new(|p, _| {
+                // The one added stays the last.
+                let id = p.tracks[p.tracks.len() - 2].id;
+                assert!(p.shift_track(id, true));
+            })),
             ("new clip", Box::new(|p, s| {
                 let clip = p.new_clip(ClipKind::Midi, 2.0, 4.0);
                 s.clips = [clip.id].into();

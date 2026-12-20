@@ -454,26 +454,30 @@ pub type Ignore = fn(kind: &str, attr: Option<&str>) -> bool;
 
 /// What makes `b` out of `a`.
 pub fn diff(mut a: Element, b: &Element, ignore: Ignore) -> Vec<Op> {
-    let places = homes(&a)
+    turn(&mut a, b, ignore)
+}
+
+/// Makes `a` what `b` is, and says what did it.
+pub fn turn(a: &mut Element, b: &Element, ignore: Ignore) -> Vec<Op> {
+    let places = homes(a)
         .into_iter()
         .flat_map(|home| {
-            let children = find(&a, &home).map_or(Vec::new(), |el| el.children.iter().map(name).collect());
+            let children = find(a, &home).map_or(Vec::new(), |el| el.children.iter().map(name).collect());
             children.into_iter().map(move |key| (key, home.clone()))
         })
         .collect();
     let stay = homes(b).iter().filter_map(|home| find(b, home)).flat_map(|el| el.children.iter().map(name)).collect();
-    let mut differ = Differ { editor: Editor::new(&mut a), ops: Vec::new(), places, stay, gone: Vec::new(), ignore };
+    let mut differ = Differ { editor: Editor::new(a), ops: Vec::new(), places, stay, gone: Vec::new(), ignore };
     differ.children(&mut Vec::new(), b);
     // What was on a track that goes has been taken from it by now, where it stays.
     for (path, key) in std::mem::take(&mut differ.gone) {
         differ.remove(path, key);
     }
-    let ops = differ.ops;
-    debug_assert!(same(&a, b, ignore), "the changes make the one out of the other");
-    ops
+    differ.ops
 }
 
 /// Whether two versions have the same in them, however their attributes are ordered.
+#[cfg(test)]
 pub fn same(a: &Element, b: &Element, ignore: Ignore) -> bool {
     let attrs = |a: &Element, b: &Element| a.attrs.iter().all(|(k, v)| b.get(k) == Some(v) || ignore(&a.name, Some(k)));
     let kept = |el: &Element| -> Vec<usize> { (0..el.children.len()).filter(|i| !ignore(&el.children[*i].name, None)).collect() };
@@ -952,6 +956,76 @@ mod tests {
             let clips = project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id).chain(t.devices.iter().map(|d| d.id)).chain([t.id]));
             assert!(clips.into_iter().all(|id: Uid| seen.insert(id)), "seed {seed}: every id once");
         }
+    }
+
+    #[test]
+    fn what_two_people_did_at_once_holds_together() {
+        let mut base = Project::demo();
+        let (t, c) = base.tracks.iter().enumerate().find_map(|(t, track)| Some((t, track.clips.iter().position(|c| c.kind() == ClipKind::Midi)?))).unwrap();
+        base.tracks[t].clips[c].content.slices_mut().begin((0.0, 4.0));
+        let start = doc(&base);
+        let by = |seat: u64, edit: &dyn Fn(&mut Project)| {
+            ids::take_seat(Some(seat));
+            let mut p = read_document(&start).unwrap().0;
+            edit(&mut p);
+            ids::take_seat(None);
+            diff(start.clone(), &doc(&p), nothing)
+        };
+        let both = |one: Vec<Op>, other: Vec<Op>| {
+            let read = |a: &[Op], b: &[Op]| {
+                let mut both = start.clone();
+                apply(&mut both, a);
+                apply(&mut both, b);
+                read_document(&both).unwrap().0
+            };
+            (read(&one, &other), read(&other, &one))
+        };
+        // Both cut the same slice: it has both cuts, whoever was first.
+        let cut = |seat, beat| by(seat, &|p: &mut Project| {
+            p.tracks[t].clips[c].content.slices_mut().cut(beat, (0.0, 4.0)).unwrap();
+        });
+        let (a, b) = both(cut(1, 1.0), cut(2, 2.0));
+        for p in [a, b] {
+            let slices: Vec<(f64, f64, f64)> = p.tracks[t].clips[c].content.slices().iter().map(|s| (s.start, s.length, s.source)).collect();
+            assert_eq!(slices, [(0.0, 1.0, 0.0), (1.0, 1.0, 1.0), (2.0, 2.0, 2.0)]);
+        }
+        // One groups two tracks while the other deletes the group's neighbour and moves one of them.
+        let ids: Vec<Uid> = base.tracks.iter().map(|t| t.id).collect();
+        let group = by(1, &|p| {
+            p.group_tracks(&[ids[0], ids[2]]).unwrap();
+        });
+        let moved = by(2, &|p| {
+            p.move_tracks(&[ids[2]], None, None);
+            p.remove_track(ids[1]);
+        });
+        let (a, b) = both(group, moved);
+        for p in [a, b] {
+            for (i, track) in p.tracks.iter().enumerate() {
+                let Some(parent) = track.parent else { continue };
+                let g = p.track_index(parent).expect("its group is there");
+                assert!(g < i && i < p.block_end(g), "{} is in its group's block", track.name);
+            }
+            assert!(p.track(ids[1]).is_none() && ids[2..].iter().all(|id| p.track(*id).is_some()));
+        }
+        // One takes a drum machine away while the other puts an effect on one of its outputs.
+        let track = base.add_track("Kit");
+        let machine = base.new_id();
+        base.track_mut(track).unwrap().insert_device(Device::create("Drum Machine", machine).unwrap());
+        let start = doc(&base);
+        let change = |edit: &dyn Fn(&mut Project)| {
+            let mut p = read_document(&start).unwrap().0;
+            edit(&mut p);
+            diff(start.clone(), &doc(&p), nothing)
+        };
+        let gone = change(&|p| p.track_mut(track).unwrap().remove_device(machine));
+        let added = change(&|p| {
+            let echo = Device::create("Delay", p.new_id()).unwrap();
+            p.track_mut(track).unwrap().insert_in_chain(echo, Some(crate::model::Branch { source: machine, output: 1 }), 0);
+        });
+        let mut both = start.clone();
+        apply(&mut both, &gone);
+        apply(&mut both, &added);
+        assert!(read_document(&both).unwrap().0.track(track).unwrap().devices.is_empty(), "no effect is left on an output that is gone");
     }
 
     #[test]

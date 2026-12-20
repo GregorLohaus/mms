@@ -7,7 +7,26 @@ use quick_xml::{Reader, Writer, XmlVersion};
 pub struct Element {
     pub name: String,
     pub attrs: Vec<(String, String)>,
+    #[serde(deserialize_with = "children_within_depth")]
     pub children: Vec<Element>,
+}
+
+/// How deep an element sent from another computer may nest: a project takes ten levels or so, and
+/// one nested without end would run out of stack.
+const DEPTH: usize = 64;
+
+fn children_within_depth<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Element>, D::Error> {
+    thread_local! {
+        static AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let depth = AT.get();
+    if depth >= DEPTH {
+        return Err(serde::de::Error::custom("elements nested too deep"));
+    }
+    AT.set(depth + 1);
+    let children = serde::Deserialize::deserialize(from);
+    AT.set(depth);
+    children
 }
 
 impl Element {
@@ -55,8 +74,12 @@ impl Element {
 
     pub fn parse<T: FromStr>(&self, key: &str) -> Result<T, String> {
         let raw = self.req(key)?;
+        // Rust also reads "NaN" and "inf", which are no place or size for anything.
+        let endless = raw.trim_start_matches(['+', '-']).starts_with(['n', 'N', 'i', 'I']);
         raw.parse()
-            .map_err(|_| format!("<{}> has an invalid \"{key}\": {raw}", self.name))
+            .ok()
+            .filter(|_| !endless)
+            .ok_or_else(|| format!("<{}> has an invalid \"{key}\": {raw}", self.name))
     }
 
     pub fn parse_or<T: FromStr>(&self, key: &str, default: T) -> Result<T, String> {
@@ -167,8 +190,33 @@ fn escape_attribute(value: &str) -> String {
             '\n' => out.push_str("&#10;"),
             '\r' => out.push_str("&#13;"),
             '\t' => out.push_str("&#9;"),
+            // XML can't hold these at all: a file with one would not open again.
+            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
             c => out.push(c),
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_text_is_read_back_and_no_number_is_endless() {
+        let el = Element::new("clip").attr("name", "a\u{1}b <\"&'>\n\tc").attr("start", "NaN").attr("length", "-inf").attr("offset", "1.5");
+        let back = Element::from_xml(&String::from_utf8(el.to_xml()).unwrap()).unwrap();
+        assert_eq!(back.get("name"), Some("ab <\"&'>\n\tc"));
+        assert!(back.parse::<f64>("start").is_err() && back.parse::<f64>("length").is_err());
+        assert_eq!(back.parse::<f64>("offset"), Ok(1.5));
+    }
+
+    #[test]
+    fn nothing_nested_without_end_comes_in() {
+        let nested = |n: usize| (0..n).fold(Element::new("in"), |el, _| Element::new("out").child(el));
+        let sent = |el: &Element| bincode::deserialize::<Element>(&bincode::serialize(el).unwrap());
+        assert_eq!(sent(&nested(20)).unwrap(), nested(20));
+        assert!(sent(&nested(200)).is_err());
+        assert_eq!(sent(&nested(20)).unwrap(), nested(20), "one refused doesn't count against the next");
+    }
 }

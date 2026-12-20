@@ -307,10 +307,7 @@ pub fn draw_ruler(
             );
         }
     }
-    painter.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, theme::separator()),
-    );
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::separator()));
 }
 
 /// The playhead's line down `rect`, on a pixel's middle as the grid's lines are, so that moving it

@@ -106,7 +106,7 @@ impl App {
     /// Brings tab `index` to the front.
     pub(super) fn show_project(&mut self, index: usize) -> Result<(), String> {
         if index >= self.parked.len() {
-            return Err(format!("no project {}", index + 1));
+            return Err(format!("no project {}", index.wrapping_add(1)));
         }
         if index == self.front {
             return Ok(());

@@ -600,28 +600,19 @@ impl Arranger {
         self.headers(ui, headers, &rows, project, session);
         self.map(ui, map, map_corner, content, project, session);
 
-        let painter = ui.painter_at(corner);
-        painter.rect_filled(corner, 0.0, theme::header());
-        painter.line_segment([corner.left_bottom(), corner.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
-        // A bar of full-height cells: add a track, how many there are, and whether lanes show.
-        let bar = Rect::from_min_max(corner.min, pos2(corner.right(), corner.bottom() - 1.0));
-        let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        corner_ui.spacing_mut().item_spacing.x = 0.0;
-        if widgets::bar_button(&mut corner_ui, false, "+ Track").on_hover_text("Add a track").clicked() {
-            let n = project.tracks.len() + 1;
-            let id = project.add_track(format!("Track {n}"));
-            session.selection.track = Some(id);
-        }
-        corner_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let lanes = widgets::bar_button(ui, session.show_automation, "A").on_hover_text(format!("Show automation lanes ({})", keymap::text(Action::ToggleAutomation)));
-            if lanes.clicked() {
-                session.show_automation = !session.show_automation;
+        // Beside the ruler: add a track, how many there are, and whether their lanes show.
+        widgets::corner(ui, "corner", corner, |ui| {
+            if widgets::segment(ui, false, "+ Track").on_hover_text("Add a track").clicked() {
+                let n = project.tracks.len() + 1;
+                let id = project.add_track(format!("Track {n}"));
+                session.selection.track = Some(id);
             }
-            ui.painter().vline(lanes.rect.left() + 0.5, lanes.rect.y_range(), Stroke::new(1.0_f32, theme::separator()));
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                widgets::note_cell(ui, format!("{} tracks", project.tracks.len()));
+            widgets::at_end(ui, |ui| {
+                if widgets::segment(ui, session.show_automation, "A").on_hover_text(format!("Show automation lanes ({})", keymap::text(Action::ToggleAutomation))).clicked() {
+                    session.show_automation = !session.show_automation;
+                }
             });
+            widgets::note_cell(ui, format!("{} tracks", project.tracks.len()));
         });
 
         let painter = ui.painter_at(content.union(ruler));
@@ -636,7 +627,7 @@ impl Arranger {
             axis::draw_cue_marker(&painter, ruler, &self.axis, cue);
         }
         axis::draw_playhead_marker(&painter, ruler, &self.axis, session.transport.playhead, theme::playhead());
-        painter.line_segment([pos2(content.left(), ruler.top()), pos2(content.left(), full.bottom())], Stroke::new(1.0_f32, theme::separator()));
+        ui.painter().vline(content.left() - 0.5, ruler.top()..=full.bottom(), Stroke::new(1.0_f32, theme::separator()));
 
         self.dropped_files(ui, content, &rows, project, session, video);
 
@@ -1816,11 +1807,10 @@ impl Arranger {
     }
 
     fn map(&mut self, ui: &mut Ui, rect: Rect, corner: Rect, content: Rect, project: &Project, session: &mut Session) {
-        let painter = ui.painter_at(rect.union(corner));
-        painter.rect_filled(corner, 0.0, theme::panel());
-        painter.text(pos2(corner.left() + 10.0, corner.center().y), Align2::LEFT_CENTER, "Overview", FontId::proportional(10.5), theme::text_dim());
+        widgets::lane_name(ui, ui.id().with("overview"), corner, None, "Overview");
+        let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
-        painter.line_segment([pos2(corner.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0_f32, theme::separator()));
+        painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
         let inner = Rect::from_min_max(pos2(rect.left(), rect.top() + 3.0), pos2(rect.right(), rect.bottom() - 2.0));
         let (view_a, view_b) = self.axis.visible(content);
         let total = (project.end_beat().max(view_b).max(16.0) * 1.02).max(1.0);

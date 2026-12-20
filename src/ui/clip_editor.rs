@@ -6,8 +6,8 @@ use super::audio_editor::{AudioEditor, CONTROLS_W};
 use super::axis::{self, TimeAxis};
 use super::note_layers;
 use super::piano_roll::{PianoRoll, TAKE_H};
-use super::theme;
 use super::time_tools::{self, TimeOp};
+use super::{theme, widgets};
 use crate::keymap::{self, Action};
 use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
@@ -379,7 +379,7 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
     };
     let response = ui.interact(row, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), title));
-    super::widgets::fold_arrow(&painter, pos2(row.left() + 10.0, row.center().y), folded, response.hovered());
+    widgets::fold_arrow(&painter, pos2(row.left() + 10.0, row.center().y), folded, response.hovered());
     painter.text(pos2(row.left() + 17.0, row.center().y), Align2::LEFT_CENTER, title, FontId::proportional(10.5), theme::text());
     response.on_hover_text(if folded { "Expand this lane" } else { "Collapse this lane to a small strip" }).clicked()
 }
@@ -421,7 +421,7 @@ impl ClipEditor {
                 1 => "This track has no clips yet",
                 _ => "These tracks have no clips yet",
             };
-            super::widgets::placeholder(ui.painter(), full, text);
+            widgets::placeholder(ui.painter(), full, text);
             return;
         }
         self.show(ui, project, session, media, tracks, clips, false, Some(follow));
@@ -673,24 +673,19 @@ impl ClipEditor {
                     session.focus = Focus::Editor;
                 }
                 axis::click_locate(ui, &response, &view, session, |b| b);
-                let painter = ui.painter_at(gutter);
-                painter.rect_filled(gutter, 0.0, theme::panel());
-                painter.rect_filled(Rect::from_min_size(gutter.min, vec2(3.0, gutter.height())), 0.0, color);
-                painter.with_clip_rect(gutter.shrink2(vec2(4.0, 0.0))).text(pos2(gutter.left() + 7.0, gutter.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(9.5), theme::text_dim());
-                ui.interact(gutter, id.with("label"), Sense::hover()).on_hover_text(format!("{track_name} · {label}"));
-                ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
+                widgets::lane_name(ui, id.with("name"), gutter, Some(color), &param.name).on_hover_text(format!("{track_name} · {label}"));
+                ui.painter().hline(canvas.x_range(), canvas.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
             }
         }
         let corner = Rect::from_min_max(pos2(left, full.top()), pos2(ruler.left(), ruler.bottom()));
-        let painter = ui.painter_at(corner.union(ruler));
-        painter.rect_filled(corner, 0.0, theme::header());
+        let painter = ui.painter_at(ruler);
         let unrolled = clips.first().filter(|_| single).and_then(|id| project.clip(*id)).map(|c| (c.id, c.start - c.offset, c.offset, c.length, c.loop_region));
         match unrolled {
             Some((id, shift, offset, length, mut region)) => {
                 axis::draw_ruler(&painter, ruler, &view, &time.bars, region.is_none().then_some((offset + shift, offset + length + shift)), true);
                 let dragged = axis::loop_bar(ui, ruler, &view.shifted(shift), &mut region, session.grid.snap(view.px_per_beat), ui.id().with(("clip_loop", id)));
                 let hint = if region.is_some() { "Turn clip looping off" } else { "Loop the clip" };
-                let toggled = super::widgets::corner_switch(ui, corner, region.is_some(), "Loop", theme::clip_loop()).on_hover_text(hint).clicked();
+                let toggled = widgets::corner(ui, "corner", corner, |ui| widgets::fill_segment_in(ui, region.is_some(), "Loop", theme::clip_loop())).on_hover_text(hint).clicked();
                 if toggled {
                     region = match region {
                         Some(_) => None,
@@ -706,9 +701,9 @@ impl ClipEditor {
             }
             None => {
                 axis::draw_ruler(&painter, ruler, &view, &time.bars, None, false);
-                painter.text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, format!("{} clips", clips.len()), FontId::proportional(10.0), theme::text_dim());
+                widgets::corner(ui, "corner", corner, |ui| widgets::note_cell(ui, format!("{} clips", clips.len())));
                 let response = ui.interact(ruler, ui.id().with("timeline_ruler"), Sense::click_and_drag());
-                super::widgets::name_area(&response, "Ruler");
+                widgets::name_area(&response, "Ruler");
                 if (response.clicked() || response.dragged())
                     && let Some(pos) = response.interact_pointer_pos()
                 {
@@ -972,7 +967,7 @@ impl ClipEditor {
         session.people.place_in_time(ui, On::Velocity(target), velocity, velocity, &roll.axis);
 
         let response = ui.interact(grid, ui.id().with("timeline_grid"), Sense::click_and_drag());
-        super::widgets::name_area(&response, "Notes");
+        widgets::name_area(&response, "Notes");
         if response.is_pointer_button_down_on() || response.clicked() {
             session.focus = Focus::Editor;
         }
@@ -1111,8 +1106,7 @@ impl ClipEditor {
                 session.action_label = Some(done.into());
             }
             let corner = Rect::from_min_max(pos2(area.left(), slices_row.top()), pos2(slices_row.left(), slices_row.bottom()));
-            ui.painter().rect_filled(corner, 0.0, theme::panel());
-            ui.painter().text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, "Slices", FontId::proportional(10.0), theme::text_dim());
+            widgets::lane_name(ui, ui.id().with("slices"), corner, None, "Slices");
         }
         let mut top = bands.top();
         for (clip_id, height) in &layered {
@@ -1136,8 +1130,7 @@ impl ClipEditor {
         }
         if bands_h > 0.0 {
             let corner = Rect::from_min_max(pos2(area.left(), bands.top()), pos2(bands.left(), bands.bottom()));
-            ui.painter().rect_filled(corner, 0.0, theme::panel());
-            ui.painter().text(pos2(corner.left() + 6.0, corner.center().y), Align2::LEFT_CENTER, "Layers", FontId::proportional(10.0), theme::text_dim());
+            widgets::lane_name(ui, ui.id().with("layers"), corner, None, "Layers");
         }
         if !single {
             self.target_strip(ui, strip, project, session, &strip_sources);
@@ -1216,7 +1209,7 @@ impl ClipEditor {
             }
         }
         let tags = ui.interact(strip, ui.id().with("timeline_tags"), Sense::click());
-        super::widgets::name_area(&tags, "Clips");
+        widgets::name_area(&tags, "Clips");
         if tags.clicked()
             && let Some(pos) = tags.interact_pointer_pos()
         {
@@ -1434,10 +1427,10 @@ fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
     painter.hline(corner.x_range(), corner.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
     let cell = Rect::from_min_size(corner.min, vec2(corner.width(), theme::ROW_H));
     let lane = &mut session.note_lane;
-    super::widgets::Dropdown::new("note_lane")
+    widgets::Dropdown::new("note_lane")
         .show_in(ui, cell, lane.label(), |ui| {
             for choice in NoteLane::ALL {
-                super::widgets::menu_value(ui, lane, choice, choice.label());
+                widgets::menu_value(ui, lane, choice, choice.label());
             }
         })
         .on_hover_text("What the lane shows: each note's velocity, or its pan");
@@ -1448,17 +1441,17 @@ fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
     let shown = session.show_expression;
     let label = if shown { session.expression.label() } else { "No curves" };
     let tip = format!("The expression curve drawn over the notes, its points edited there. {}", keymap::hint(Action::ToggleExpression));
-    super::widgets::Dropdown::new("curve_picker")
+    widgets::Dropdown::new("curve_picker")
         .show_in(ui, cell, label, |ui| {
             for kind in crate::model::ExpressionKind::ALL {
-                if super::widgets::menu_choice(ui, shown && session.expression == kind, kind.label()).clicked() {
+                if widgets::menu_choice(ui, shown && session.expression == kind, kind.label()).clicked() {
                     session.expression = kind;
                     session.show_expression = true;
                     ui.close();
                 }
             }
             ui.separator();
-            if super::widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
+            if widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
                 session.show_expression = !shown;
                 session.expression_edit &= session.show_expression;
                 ui.close();

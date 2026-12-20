@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
-use super::theme;
+use super::{theme, widgets};
 use crate::model::{Bars, NOTE_NAMES, Project, Scale, ScaleKind, Section};
 use crate::session::Session;
 
@@ -10,28 +10,28 @@ pub const STRIP_H: f32 = 16.0;
 pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
     let before = *scale;
     let text = scale.map_or("No Scale".to_string(), |s| s.label());
-    crate::ui::widgets::Dropdown::new("scale")
+    widgets::Dropdown::new("scale")
         .show(ui, text, |ui| {
             let root = scale.map_or(0, |s| s.root);
-            crate::ui::widgets::menu_heading(ui, "Key");
+            widgets::menu_heading(ui, "Key");
             // The twelve keys, two rows of six.
             for (row, names) in NOTE_NAMES.as_chunks::<6>().0.iter().enumerate() {
-                crate::ui::widgets::columns(ui, names.len(), |ui, k| {
+                widgets::columns(ui, names.len(), |ui, k| {
                     let i = row * 6 + k;
                     let selected = scale.is_some_and(|s| s.root as usize == i);
-                    if crate::ui::widgets::menu_choice(ui, selected, names[k]).clicked() {
+                    if widgets::menu_choice(ui, selected, names[k]).clicked() {
                         let kind = scale.map_or(ScaleKind::Major, |s| s.kind);
                         *scale = Some(Scale { root: i as u8, kind });
                     }
                 });
             }
-            if crate::ui::widgets::menu_choice(ui, scale.is_none(), "No Scale").clicked() {
+            if widgets::menu_choice(ui, scale.is_none(), "No Scale").clicked() {
                 *scale = None;
                 ui.close();
             }
             for kind in ScaleKind::ALL {
                 let selected = scale.is_some_and(|s| s.kind == kind);
-                if crate::ui::widgets::menu_choice(ui, selected, kind.label()).clicked() {
+                if widgets::menu_choice(ui, selected, kind.label()).clicked() {
                     *scale = Some(Scale { root, kind });
                     ui.close();
                 }
@@ -42,7 +42,7 @@ pub fn scale_menu(ui: &mut Ui, scale: &mut Option<Scale>) -> bool {
 }
 
 pub fn time_signature(ui: &mut Ui, meter: &mut Section) -> bool {
-    ui.add(egui::DragValue::new(&mut meter.beats_per_bar).range(1..=16).suffix("/4")).on_hover_text("Time signature").changed()
+    widgets::number_cell(ui, egui::DragValue::new(&mut meter.beats_per_bar).range(1..=16).suffix("/4")).on_hover_text("Time signature").changed()
 }
 
 /// The note values a section can swing.
@@ -51,43 +51,26 @@ pub fn swing_units() -> Vec<crate::model::division::Value> {
 }
 
 /// How much the section swings, and which note value: every second one on the grid comes late as
-/// it plays.
-pub fn swing(ui: &mut Ui, meter: &mut Section) -> bool {
+/// it plays. `called` is before the amount, where nothing else says what it is.
+pub fn swing(ui: &mut Ui, meter: &mut Section, called: &str) -> bool {
     let mut swing = meter.swing * 100.0;
     let units = swing_units();
     let unit = crate::model::division::label(meter.swing_unit, &units);
-    let changed = ui
-        .add(egui::DragValue::new(&mut swing).range(0.0..=100.0).speed(0.5).fixed_decimals(0).prefix("Swing ").suffix("%"))
+    let changed = widgets::number_cell(ui, egui::DragValue::new(&mut swing).range(0.0..=100.0).speed(0.5).fixed_decimals(0).prefix(called).suffix("%"))
         .on_hover_text(format!("Every second {unit} of everything on the grid comes late as it plays: notes, warped audio and video, drawings and automation. 100% is a triplet feel."))
         .changed();
     if changed {
         meter.swing = (swing / 100.0).clamp(0.0, 1.0);
     }
     let mut picked = false;
-    crate::ui::widgets::Dropdown::new("swing_unit")
+    widgets::Dropdown::new("swing_unit")
         .show(ui, unit, |ui| {
             for v in &units {
-                picked |= crate::ui::widgets::menu_value(ui, &mut meter.swing_unit, v.beats, v.name.as_str()).changed();
+                picked |= widgets::menu_value(ui, &mut meter.swing_unit, v.beats, v.name.as_str()).changed();
             }
         })
         .on_hover_text("The note value that swings");
     changed || picked
-}
-
-pub fn meter_widgets(ui: &mut Ui, meter: &mut Section) -> bool {
-    let mut changed = time_signature(ui, meter);
-    changed |= swing(ui, meter);
-    changed |= scale_menu(ui, &mut meter.scale);
-    changed
-}
-
-pub fn edit_at(ui: &mut Ui, project: &mut Project, beat: f64) -> bool {
-    let mut meter = project.meter_at(beat);
-    let changed = meter_widgets(ui, &mut meter);
-    if changed {
-        project.set_meter_at(beat, meter);
-    }
-    changed
 }
 
 fn describe(m: &Section) -> String {
@@ -110,7 +93,7 @@ pub struct Strip {
 impl Strip {
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, axis: &TimeAxis, project: &mut Project, session: &mut Session, bypass: bool) {
         let response = ui.interact(rect, ui.id().with("sections"), Sense::click_and_drag());
-        super::widgets::name_area(&response, "Sections");
+        widgets::name_area(&response, "Sections");
         let meters = project.meters();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
@@ -182,27 +165,33 @@ impl Strip {
         response.clone().on_hover_text("Sections: time signature, swing and scale · click to edit · double-click to add a change · drag a marker to move it");
 
         let Some((start, beat)) = self.menu else { return };
-        crate::ui::widgets::panel(&response, response.id.with("section"), crate::ui::widgets::Opener::AtPointer(egui::PointerButton::Primary), |ui| {
+        widgets::panel(&response, response.id.with("section"), widgets::Opener::AtPointer(egui::PointerButton::Primary), |ui| {
+            /// How wide the panel is: room for the longest name of a scale.
+            const PANEL_W: f32 = 280.0;
+            ui.set_width(PANEL_W);
             let bars = project.bars();
             let label = if start > 0.0 { format!("From bar {}", bars.format_bar(start)) } else { "Song start".to_string() };
-            crate::ui::widgets::menu_heading(ui, &label);
-            crate::ui::widgets::popup_body(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if edit_at(ui, project, start) {
-                        session.action_label = Some("Edit Section".into());
-                    }
-                });
+            widgets::menu_heading(ui, &label);
+            let mut meter = project.meter_at(start);
+            let changed = widgets::table(ui, |table| {
+                let signature = table.row("Time signature", |ui| time_signature(ui, &mut meter));
+                let swing = table.row("Swing", |ui| swing(ui, &mut meter, ""));
+                table.row("Scale", |ui| scale_menu(ui, &mut meter.scale)) || swing || signature
             });
+            if changed {
+                project.set_meter_at(start, meter);
+                session.action_label = Some("Edit Section".into());
+            }
             let at = bars.snap_to_bar(beat);
             if at > 0.0
                 && meters.iter().all(|m| (m.start - at).abs() > 1e-6)
-                && crate::ui::widgets::menu_item(ui, format!("Add change at bar {}", bars.format_bar(at))).clicked()
+                && widgets::menu_item(ui, format!("Add change at bar {}", bars.format_bar(at))).clicked()
                 && let Some(added) = project.add_section(at)
             {
                 self.menu = Some((added, added));
                 session.action_label = Some("Add Section".into());
             }
-            if start > 0.0 && crate::ui::widgets::menu_item(ui, "Remove change").clicked() {
+            if start > 0.0 && widgets::menu_item(ui, "Remove change").clicked() {
                 project.remove_section(start);
                 session.action_label = Some("Remove Section".into());
                 self.menu = None;

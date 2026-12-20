@@ -257,7 +257,7 @@ pub fn bar_item(ui: &mut Ui, session: &mut Session) {
         (None, Some(_)) => ("Joining…", theme::text_dim(), ""),
         (None, None) => return,
     };
-    let button = widgets::bar_button(ui, w.open, egui::RichText::new(text).color(color));
+    let button = widgets::status_segment(ui, w.open, text, color);
     let button = if tip.is_empty() { button } else { button.on_hover_text(tip) };
     if button.clicked() {
         w.open = !w.open;
@@ -271,7 +271,7 @@ pub fn bar_item(ui: &mut Ui, session: &mut Session) {
             None => person.name.clone(),
         };
         let tip = [person.name.as_str(), now.place(person), &Now::behind(person), "Click to go there"].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-        if widgets::bar_button_of(ui, people::color(person.seat), &short).on_hover_text(tip).clicked() {
+        if widgets::segment_of(ui, people::color(person.seat), &short).on_hover_text(tip).clicked() {
             w.request = Some(Request::Find(person.seat));
         }
     }

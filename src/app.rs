@@ -1421,32 +1421,28 @@ impl Panels<'_> {
         let header = tabs.len() > 1 || view.edits_selection();
         let mut area = rect;
         if header {
-            // A bar across the top: the tabs as full-height buttons, then what the view edits.
+            // A bar across the top: the tabs, then what the view edits.
             let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TAB_BAR_H));
-            ui.painter().rect_filled(bar, 0.0, theme::panel_dark());
-            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            crate::ui::widgets::name(&row, bar, &format!("{} bar", panel.label()));
-            if tabs.len() > 1 {
-                crate::ui::widgets::bar(&mut row, |ui| {
+            crate::ui::widgets::panel_bar(ui, ("tabs", &key), bar, |ui| {
+                crate::ui::widgets::name(ui, bar, &format!("{} bar", panel.label()));
+                if let Panel::Tabs(name) = panel
+                    && tabs.len() > 1
+                {
                     for tab in &tabs {
-                        if crate::ui::widgets::tab_button(ui, *tab == view, tab.label()).clicked()
-                            && let Panel::Tabs(name) = panel
-                        {
+                        if crate::ui::widgets::tab_button(ui, *tab == view, tab.label()).clicked() {
                             self.session.tabs.insert(name.clone(), *tab);
                             self.session.view_owners.insert(*tab, key.clone());
                         }
                     }
-                });
-            }
-            if view.edits_selection() {
-                row.add_space(10.0);
-                if view == View::Editor {
-                    self.editor.header(&mut row, self.project, self.session);
-                } else if let Some(track) = self.session.selection.track.and_then(|id| self.project.track(id)) {
-                    crate::ui::widgets::bar_label(&mut row, &track.name);
                 }
-            }
-            ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::separator()));
+                if view == View::Editor {
+                    self.editor.header(ui, self.project, self.session);
+                } else if view.edits_selection()
+                    && let Some(track) = self.session.selection.track.and_then(|id| self.project.track(id))
+                {
+                    crate::ui::widgets::text_cell(ui, &track.name);
+                }
+            });
             // The device panel's cards start on the bar's line, sharing it as table rows do.
             let gap = if view == View::Devices { -1.0 } else { 2.0 };
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);

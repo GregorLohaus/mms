@@ -1,8 +1,9 @@
 //! The Editor view: the focused clip on its own, or every clip of the selected tracks at its place in the song.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
 
 use super::clip_editor::{self, ClipEditor};
+use super::widgets;
 use crate::keymap::Scope;
 use crate::media_cache::MediaCache;
 use crate::model::{ClipKind, Project};
@@ -36,8 +37,8 @@ impl Editor {
         }
     }
 
-    /// The header row after the panel's tabs: what is being edited, then the switch between one
-    /// clip and the timeline at the right end.
+    /// What the bar over the panel has after its tabs: what is being edited, and at its end the
+    /// switches for how.
     pub fn header(&mut self, ui: &mut Ui, project: &Project, session: &mut Session) {
         let no_clip = no_clip(project, session);
         let context = if Self::timeline(project, session) {
@@ -51,20 +52,7 @@ impl Editor {
         } else {
             session.selection.editor_clip.and_then(|id| project.clip(id)).map(|c| format!("{} · {}", c.kind().label(), c.name))
         };
-        // The switches go at the right end; the text gives way to them.
-        const RESERVE: f32 = 236.0;
-        if let Some(text) = context {
-            ui.scope(|ui| {
-                ui.set_max_width((ui.available_width() - RESERVE).max(0.0));
-                super::widgets::bar_label(ui, text);
-            });
-        }
-        // In a panel too narrow for it, the switch is left out rather than drawn over the tabs.
-        if ui.available_width() < RESERVE - 10.0 {
-            return;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
+        widgets::at_end(ui, |ui| {
             for (mode, label, tip) in [
                 (ClipView::Timeline, "Timeline", "Edit every clip of the selected tracks at its place in the song"),
                 (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
@@ -72,7 +60,7 @@ impl Editor {
                 let on = if no_clip { mode == ClipView::Timeline } else { session.clip_view == mode };
                 let enabled = !(no_clip && mode == ClipView::Clip);
                 let tip = if enabled { tip } else { "Click a clip to edit it on its own" };
-                let clicked = ui.add_enabled_ui(enabled, |ui| super::widgets::bar_button(ui, on, label).on_hover_text(tip).on_disabled_hover_text(tip).clicked()).inner;
+                let clicked = ui.add_enabled_ui(enabled, |ui| widgets::segment(ui, on, label).on_hover_text(tip).on_disabled_hover_text(tip).clicked()).inner;
                 if clicked && !on {
                     session.clip_view = mode;
                     session.selection.notes.clear();
@@ -80,24 +68,26 @@ impl Editor {
             }
             let midi = Self::timeline(project, session) || session.selection.editor_clip.and_then(|id| project.clip(id)).is_some_and(|c| c.kind() == crate::model::ClipKind::Midi);
             if midi {
-                ui.add_space(8.0);
                 let tip = format!(
                     "Show only the rows that matter: the notes the instrument names (a drum machine's pads and patterns), else the scale's notes, and always the notes there are. {}",
                     crate::keymap::hint(crate::keymap::Action::NoteFold)
                 );
-                if super::widgets::bar_button(ui, session.fold, "Fold").on_hover_text(tip).clicked() {
+                if widgets::segment(ui, session.fold, "Fold").on_hover_text(tip).clicked() {
                     session.fold = !session.fold;
                 }
                 let tip = format!(
                     "Edit the notes' expression curves (MPE): clicks on the notes add, move and shape the shown curve's points while the notes hold still. {}",
                     crate::keymap::hint(crate::keymap::Action::ExpressionEdit)
                 );
-                if super::widgets::bar_button(ui, session.expression_edit, "MPE").on_hover_text(tip).clicked() {
+                if widgets::segment(ui, session.expression_edit, "MPE").on_hover_text(tip).clicked() {
                     session.expression_edit = !session.expression_edit;
                     session.focus = crate::session::Focus::Editor;
                 }
             }
         });
+        if let Some(context) = context {
+            widgets::text_cell(ui, context);
+        }
     }
 
     /// `arranger`: the arranger's time, which the timeline mode follows.

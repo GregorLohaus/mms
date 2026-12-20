@@ -67,7 +67,9 @@ impl TitleBar {
         // The system's points are egui's without the interface's zoom.
         let zoom = ui.ctx().zoom_factor();
         let width = window.center_buttons(f64::from(bar.height() * zoom)) as f32 / zoom;
-        bar.with_min_x(bar.left() + width)
+        let rest = bar.with_min_x(bar.left() + width);
+        ui.painter().vline(rest.left() - 0.5, rest.y_range(), egui::Stroke::new(1.0_f32, super::theme::separator()));
+        rest
     }
 
     /// Lets go of the bar once the system moves the window: the system keeps the button's release

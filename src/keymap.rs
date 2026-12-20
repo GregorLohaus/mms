@@ -364,6 +364,20 @@ pub enum Taken {
     Escape,
     /// All of them: a question has to be answered first. Only a report on it can be made.
     All,
+    /// Those without Command or Ctrl, and Escape: a drop-down's list is open, and they go through
+    /// it (arrows, letters typed to find a choice, Enter).
+    List,
+}
+
+impl Taken {
+    /// Whether a press of `key` with `modifiers` can be a shortcut while this is taken.
+    fn lets(self, key: Key, modifiers: Modifiers) -> bool {
+        match self {
+            Taken::Nothing => true,
+            Taken::Escape | Taken::All => key != Key::Escape,
+            Taken::List => key != Key::Escape && (modifiers.command || modifiers.ctrl),
+        }
+    }
 }
 
 pub struct Keymap {
@@ -502,9 +516,9 @@ pub fn pressed(i: &mut InputState, action: Action) -> bool {
     if !heard(&s, action) {
         return false;
     }
-    let (list, leaves) = (current(&s, action), s.taken != Taken::Nothing);
+    let (list, taken) = (current(&s, action), s.taken);
     drop(s);
-    match press_of(&i.events, i.modifiers, &list, leaves) {
+    match press_of(&i.events, i.modifiers, &list, taken) {
         Some(index) => {
             i.events.remove(index);
             crate::report::note(format!("  shortcut {} ({})", spec(action).label, spec(action).id));
@@ -514,10 +528,10 @@ pub fn pressed(i: &mut InputState, action: Action) -> bool {
     }
 }
 
-/// Which of `events` presses one of `bindings`. Where Escape `leaves` something, it presses none.
-fn press_of(events: &[Event], held: Modifiers, bindings: &[Binding], leaves: bool) -> Option<usize> {
+/// Which of `events` presses one of `bindings`, of the keys that are shortcuts while `taken` is.
+fn press_of(events: &[Event], held: Modifiers, bindings: &[Binding], taken: Taken) -> Option<usize> {
     let presses = |key, modifiers: Modifiers| bindings.iter().any(|b| b.key == Some(key) && modifiers.matches_exact(b.mods));
-    events.iter().position(|e| key_press(e, held).is_some_and(|(key, modifiers)| !(leaves && key == Key::Escape) && presses(key, modifiers)))
+    events.iter().position(|e| key_press(e, held).is_some_and(|(key, modifiers)| taken.lets(key, modifiers) && presses(key, modifiers)))
 }
 
 fn key_press(e: &Event, held: Modifiers) -> Option<(Key, Modifiers)> {
@@ -725,9 +739,18 @@ mod tests {
     fn escape_is_no_shortcut_while_it_leaves_something() {
         let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let events = [press(Key::Escape), press(Key::M)];
-        let of = |key, leaves| press_of(&events, Modifiers::NONE, &[Binding::key(Modifiers::NONE, key)], leaves);
-        assert_eq!((of(Key::Escape, false), of(Key::M, false)), (Some(0), Some(1)));
-        assert_eq!((of(Key::Escape, true), of(Key::M, true)), (None, Some(1)));
+        let of = |key, taken| press_of(&events, Modifiers::NONE, &[Binding::key(Modifiers::NONE, key)], taken);
+        assert_eq!((of(Key::Escape, Taken::Nothing), of(Key::M, Taken::Nothing)), (Some(0), Some(1)));
+        assert_eq!((of(Key::Escape, Taken::Escape), of(Key::M, Taken::Escape)), (None, Some(1)));
+    }
+
+    #[test]
+    fn an_open_list_takes_the_keys_without_command() {
+        let press = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let events = [press(Key::ArrowDown, Modifiers::NONE), press(Key::Space, Modifiers::NONE), press(Key::A, Modifiers::SHIFT), press(Key::Z, Modifiers::COMMAND)];
+        let of = |key, mods| press_of(&events, Modifiers::NONE, &[Binding::key(mods, key)], Taken::List);
+        assert_eq!((of(Key::ArrowDown, Modifiers::NONE), of(Key::Space, Modifiers::NONE), of(Key::A, Modifiers::SHIFT)), (None, None, None));
+        assert_eq!(of(Key::Z, Modifiers::COMMAND), Some(3));
     }
 
     #[test]

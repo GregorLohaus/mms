@@ -71,7 +71,8 @@ impl KeyboardMidi {
     /// Takes the keys that play out of this frame's input and sends their notes to `live`. Says
     /// whether it played anything.
     pub fn handle(&mut self, ctx: &Context, live: &LiveSender) -> bool {
-        let typing = ctx.wants_keyboard_input();
+        // A drop-down's open list takes the letters as typed to find a choice.
+        let typing = ctx.wants_keyboard_input() || crate::ui::widgets::list_open(ctx);
         if !self.on || !ctx.input(|i| i.focused) || crate::ui::widgets::question_open(ctx) {
             self.release_all(live);
             return false;

@@ -32,17 +32,17 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         table.heading("Output");
         table.row("Driver", |ui| {
             let choices = std::iter::once((None, "Automatic")).chain(hosts.iter().map(|h| (Some(*h), audio::host_name(*h))));
-            widgets::Dropdown::new("audio_host").show_value(ui, &mut settings.host, choices);
+            widgets::Dropdown::new("audio_host").picks_on_enter().show_value(ui, &mut settings.host, choices);
         });
         table.row("Device", |ui| {
             if widgets::at_end(ui, |ui| widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked()) {
                 cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
             }
             let choices = std::iter::once((None, "Default".to_string())).chain(cache.devices.iter().map(|n| (Some(n.clone()), n.clone())));
-            widgets::Dropdown::new("audio_device").show_value(ui, &mut settings.device, choices);
+            widgets::Dropdown::new("audio_device").picks_on_enter().show_value(ui, &mut settings.device, choices);
         });
         table.row("Buffer", |ui| {
-            widgets::Dropdown::new("audio_buffer").show_value(ui, &mut settings.buffer, BufferSize::OPTIONS.map(|o| (o, o.label())));
+            widgets::Dropdown::new("audio_buffer").picks_on_enter().show_value(ui, &mut settings.buffer, BufferSize::OPTIONS.map(|o| (o, o.label())));
         });
     });
 

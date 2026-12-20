@@ -860,9 +860,9 @@ enum MenuEnd<'a> {
 const SUBMENU_ARROW: f32 = 8.0;
 
 /// A row of a menu, a dropdown's list or a popup: the menu's full width and one row high, with a
-/// thin line under it and a tint when hovered; when `selected`, tinted with an accent bar at its
-/// start. Rows sit with no space between, so this sets the menu's spacing so.
-fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -> Response {
+/// thin line under it and a tint when hovered or `keyed` (the keys have gone to it); when
+/// `selected`, tinted with an accent bar at its start. Rows sit with no space between, so this sets the menu's spacing so.
+fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, keyed: bool, end: MenuEnd) -> Response {
     ui.spacing_mut().item_spacing.y = 0.0;
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
     let hint = match end {
@@ -882,7 +882,7 @@ fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, galley.text()));
     let open = matches!(end, MenuEnd::Submenu) && egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(response.id));
-    let lit = enabled && (response.hovered() || open);
+    let lit = enabled && (response.hovered() || open || keyed);
     row_fill(painter, rect, selected, lit, theme::accent());
     let color = if !enabled { theme::text_dim().gamma_multiply(0.5) } else if selected || lit { theme::text() } else { theme::text_dim() };
     painter.galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, color);
@@ -900,13 +900,13 @@ fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, end: MenuEnd) -
 
 /// A row in a menu that opens `content` beside it as a submenu while it is hovered (or clicked).
 pub fn submenu<R>(ui: &mut Ui, text: impl Into<String>, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    let response = menu_row(ui, text.into().into(), false, MenuEnd::Submenu);
+    let response = menu_row(ui, text.into().into(), false, false, MenuEnd::Submenu);
     egui::containers::menu::SubMenu::new().show(ui, &response, content).map(|r| r.inner)
 }
 
 /// An action in a menu.
 pub fn menu_item(ui: &mut Ui, text: impl Into<String>) -> Response {
-    menu_row(ui, text.into().into(), false, MenuEnd::Nothing)
+    menu_row(ui, text.into().into(), false, false, MenuEnd::Nothing)
 }
 
 /// A `menu_choice` with the buttons `end` adds `at_end` of its row (what deletes it).
@@ -924,12 +924,23 @@ pub fn menu_choice_with(ui: &mut Ui, selected: bool, text: impl Into<String>, en
 
 /// An action in a menu with its shortcut at the end of the row.
 pub fn menu_item_shortcut(ui: &mut Ui, text: impl Into<String>, shortcut: &str) -> Response {
-    menu_row(ui, text.into().into(), false, MenuEnd::Shortcut(shortcut))
+    menu_row(ui, text.into().into(), false, false, MenuEnd::Shortcut(shortcut))
 }
 
-/// An option in a menu or a dropdown's list, marked when it is the one chosen.
+/// An option in a menu or a dropdown's list, marked when it is the one chosen. In a drop-down's list
+/// the keys go to it too: one they pick is clicked, as by the pointer.
 pub fn menu_choice(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
-    menu_row(ui, text.into().into(), selected, MenuEnd::Nothing)
+    let text = text.into();
+    let keyed = if ui.is_enabled() { keyed_choice(ui.ctx(), &text, selected) } else { Keyed::default() };
+    let mut response = menu_row(ui, text.into(), selected, keyed.lit, MenuEnd::Nothing);
+    if keyed.picked {
+        // As egui marks a click by keys on a widget that has the focus.
+        response.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+    if let Some(align) = keyed.shown {
+        response.scroll_to_me(align);
+    }
+    response
 }
 
 /// A `menu_choice` that sets `current` to `value` when picked.
@@ -1069,8 +1080,23 @@ impl<'a> ListRow<'a> {
 /// separators, choices that do more than set a value). It looks the same wherever it is: in a table
 /// row, laid out from its start, it takes the rest of the row, as the table's other controls do;
 /// elsewhere (a bar, among a row's trailing buttons) it is as wide as its longest choice.
+///
+/// Its open list is worked by keys as well (see `keyed_list`): each choice they go to is picked at
+/// once, unless the drop-down `picks_on_enter`.
 pub struct Dropdown {
     id: egui::Id,
+    picks: Picks,
+}
+
+/// When the keys pick a choice of a drop-down's open list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Picks {
+    /// Each one they go to, at once: what it does shows as they go (a theme, a scale, a grid).
+    #[default]
+    AsTheyGo,
+    /// Only the one they went to when Enter is pressed: they light it until then, and Escape
+    /// leaves the list without any.
+    OnEnter,
 }
 
 /// How tall a drop-down's list grows before it scrolls.
@@ -1078,7 +1104,15 @@ const DROPDOWN_LIST_H: f32 = 420.0;
 
 impl Dropdown {
     pub fn new(id_salt: impl std::hash::Hash) -> Self {
-        Self { id: egui::Id::new(id_salt) }
+        Self { id: egui::Id::new(id_salt), picks: Picks::AsTheyGo }
+    }
+
+    /// The keys pick from its list only on Enter, going through it lit until then: for choices that
+    /// do too much to be picked one after another on the way (open an audio device, put in a
+    /// plugin for everyone in a session, analyse a file again).
+    pub fn picks_on_enter(mut self) -> Self {
+        self.picks = Picks::OnEnter;
+        self
     }
 
     /// The drop-down showing `text`, its list made of the rows `add` puts in it.
@@ -1128,7 +1162,7 @@ impl Dropdown {
     /// parameter's row, with its name and its value and `dropdown_arrow`): it opens under `button`
     /// when that is clicked, as tall as any drop-down's before it scrolls.
     pub fn list(self, button: &Response, add: impl FnOnce(&mut Ui)) {
-        egui::Popup::menu(button).id(button.id.with(self.id)).show(|ui| long_list(ui, add));
+        egui::Popup::menu(button).id(button.id.with(self.id)).show(|ui| keyed_list(ui, self.picks, |ui| long_list(ui, add)));
     }
 
     /// `widest`: how wide the longest choice's text is.
@@ -1136,10 +1170,218 @@ impl Dropdown {
         let s = ui.spacing();
         let fitted = widest + 2.0 * s.button_padding.x + s.icon_spacing + s.icon_width;
         let width = if fills_row(ui) { ui.available_width() } else { fitted };
-        let cell = egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).show_ui(ui, add).response;
+        let cell = egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).show_ui(ui, |ui| keyed_list(ui, self.picks, add)).response;
         sides(ui, cell.rect);
         cell
     }
+}
+
+/// How long after a letter typed in a drop-down's list the next one adds to it: "au" typed quickly
+/// finds Autumn, where "a" and then "u" a while after go to the next choice starting with each.
+const TYPED_FOR: f64 = 1.0;
+
+/// What the keys have done in a drop-down's open list, kept between passes.
+#[derive(Clone, Default)]
+struct ListKeys {
+    /// The pass it was last drawn in, and the one it opened in.
+    pass: u64,
+    opened: u64,
+    /// Its choices then, in order: what each says, and whether it is marked as the one chosen.
+    choices: Vec<(String, bool)>,
+    /// The choice the keys went to last.
+    at: Option<usize>,
+    /// What has been typed to find a choice, and when the last of it was.
+    typed: String,
+    typed_at: f64,
+}
+
+/// The choices of the drop-down list being drawn, as `menu_choice` adds them, and what the keys do
+/// to them in this pass.
+#[derive(Clone, Default)]
+struct ListDrawn {
+    choices: Vec<(String, bool)>,
+    /// The one picked, as if clicked.
+    pick: Option<usize>,
+    /// The one the keys went to, scrolled into view.
+    show: Option<usize>,
+    /// The one lit as the keys' own, where they pick only on Enter.
+    lit: Option<usize>,
+    /// The list has just opened: the chosen one is scrolled to its middle.
+    show_chosen: bool,
+}
+
+fn list_drawn_id() -> egui::Id {
+    egui::Id::new("list_drawn")
+}
+
+fn list_shown_id() -> egui::Id {
+    egui::Id::new("list_shown")
+}
+
+/// A step the keys take in a list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ListStep {
+    By(isize),
+    First,
+    Last,
+}
+
+/// Where `step` goes from `at` in a list of `len` choices. From none, down goes to the first and up
+/// to the last; a step stops at either end.
+fn stepped(len: usize, at: Option<usize>, step: ListStep) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    Some(match (step, at) {
+        (ListStep::First, _) => 0,
+        (ListStep::Last, _) => last,
+        (ListStep::By(n), None) => {
+            if n > 0 {
+                0
+            } else {
+                last
+            }
+        }
+        (ListStep::By(n), Some(at)) => at.saturating_add_signed(n).min(last),
+    })
+}
+
+/// The one of `labels` that `typed` goes to from `at`: the first from there on that starts with all
+/// of it, else, where it is one letter typed once or again and again, the next after `at` that
+/// starts with that letter. Upper and lower case are the same.
+fn typed_to(labels: &[&str], at: Option<usize>, typed: &str) -> Option<usize> {
+    let n = labels.len();
+    let typed = typed.to_lowercase();
+    let first = typed.chars().next()?;
+    let from = |start: usize, with: &str| (0..n).map(|k| (start + k) % n).find(|&i| labels[i].to_lowercase().starts_with(with));
+    if typed.chars().count() > 1
+        && let Some(i) = from(at.unwrap_or(0), &typed)
+    {
+        return Some(i);
+    }
+    if typed.chars().all(|c| c == first) {
+        return from(at.map_or(0, |a| a + 1), &first.to_string());
+    }
+    None
+}
+
+/// A drop-down's open list, `add` drawing its rows, worked by keys too. Up and Down (Home, End,
+/// Page Up and Down) go from choice to choice, and letters typed to the next choice starting with
+/// them. As `picks` says, each choice the keys go to is picked at once, as a click on it picks it,
+/// the list staying open to go on, and Enter closes it; or the one they went to is lit, and Enter
+/// picks it and closes the list. Escape closes it without more. It opens with its choice in view.
+/// While it is open the keys it uses are no shortcuts (see `list_open`).
+fn keyed_list<R>(ui: &mut Ui, picks: Picks, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let key = ui.id().with("keys");
+    let (pass, now) = (ctx.cumulative_pass_nr(), ui.input(|i| i.time));
+    let kept: Option<ListKeys> = ctx.data(|d| d.get_temp(key)).filter(|k: &ListKeys| k.pass + 1 >= pass);
+    let mut keys = kept.unwrap_or(ListKeys { opened: pass, ..Default::default() });
+    let choices = std::mem::take(&mut keys.choices);
+    let labels: Vec<&str> = choices.iter().map(|(label, _)| label.as_str()).collect();
+    let chosen = keys.at.filter(|&i| i < choices.len()).or_else(|| choices.iter().position(|(_, marked)| *marked));
+    let page = (DROPDOWN_LIST_H / theme::ROW_H) as isize - 1;
+    let (mut at, mut enter) = (chosen, false);
+    ui.input_mut(|i| {
+        let command = i.modifiers.command || i.modifiers.ctrl;
+        i.events.retain(|e| match e {
+            egui::Event::Key { key, pressed, modifiers, .. } if !(modifiers.command || modifiers.ctrl) => {
+                let step = match key {
+                    egui::Key::ArrowDown => ListStep::By(1),
+                    egui::Key::ArrowUp => ListStep::By(-1),
+                    egui::Key::PageDown => ListStep::By(page),
+                    egui::Key::PageUp => ListStep::By(-page),
+                    egui::Key::Home => ListStep::First,
+                    egui::Key::End => ListStep::Last,
+                    egui::Key::Enter => {
+                        enter |= *pressed;
+                        return false;
+                    }
+                    _ => return true,
+                };
+                if *pressed {
+                    at = stepped(labels.len(), at, step);
+                    keys.typed.clear();
+                }
+                false
+            }
+            egui::Event::Text(text) if !command => {
+                if now - keys.typed_at > TYPED_FOR {
+                    keys.typed.clear();
+                }
+                // A space only goes on with what is being typed ("Ayu D…").
+                if !keys.typed.is_empty() || !text.trim().is_empty() {
+                    keys.typed.push_str(text);
+                    keys.typed_at = now;
+                    at = typed_to(&labels, at, &keys.typed).or(at);
+                }
+                false
+            }
+            _ => true,
+        });
+    });
+    let went = at.filter(|_| at != chosen);
+    keys.at = went.or(keys.at);
+    // A choice already marked is only gone to: picking it again could take it back (a feel of the
+    // grid's).
+    let pick = match picks {
+        Picks::AsTheyGo => went,
+        Picks::OnEnter => at.filter(|_| enter),
+    };
+    let drawn = ListDrawn {
+        pick: pick.filter(|&i| !choices[i].1),
+        show: went,
+        lit: keys.at.filter(|_| picks == Picks::OnEnter),
+        // Its first pass only measures it, unseen, and isn't scrolled.
+        show_chosen: pass <= keys.opened + 1,
+        ..Default::default()
+    };
+    ctx.data_mut(|d| d.insert_temp(list_drawn_id(), Some(drawn)));
+    let inner = add(ui);
+    let drawn = ctx.data_mut(|d| d.get_temp_mut_or_default::<Option<ListDrawn>>(list_drawn_id()).take()).unwrap_or_default();
+    keys.choices = drawn.choices;
+    keys.pass = pass;
+    ctx.data_mut(|d| {
+        d.insert_temp(key, keys);
+        d.insert_temp(list_shown_id(), pass);
+    });
+    if enter {
+        ui.close();
+    }
+    inner
+}
+
+/// What the keys do to a choice of the drop-down list being drawn, if one is.
+#[derive(Default)]
+struct Keyed {
+    picked: bool,
+    lit: bool,
+    /// Scrolled into view, and where to in it.
+    shown: Option<Option<egui::Align>>,
+}
+
+/// Adds the choice `label` to the drop-down list being drawn, if one is, and says what the keys do
+/// to it.
+fn keyed_choice(ctx: &egui::Context, label: &str, marked: bool) -> Keyed {
+    ctx.data_mut(|d| {
+        let Some(drawn) = d.get_temp_mut_or_default::<Option<ListDrawn>>(list_drawn_id()).as_mut() else { return Keyed::default() };
+        let index = drawn.choices.len();
+        drawn.choices.push((label.to_string(), marked));
+        let shown = if drawn.show == Some(index) || drawn.pick == Some(index) {
+            Some(None)
+        } else if drawn.show_chosen && marked {
+            drawn.show_chosen = false;
+            Some(Some(egui::Align::Center))
+        } else {
+            None
+        };
+        Keyed { picked: drawn.pick == Some(index), lit: drawn.lit == Some(index), shown }
+    })
+}
+
+/// Whether a drop-down's list is open, or was in the last pass: the keys it uses are its own, no
+/// shortcuts and no notes played.
+pub fn list_open(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(list_shown_id())).is_some_and(|pass| pass + 1 >= now)
 }
 
 /// A list of rows in a popup (a drop-down's choices, a device's presets), scrolling once it is as
@@ -2650,6 +2892,115 @@ mod tests {
         assert!(popup_open(&ctx));
         assert!(drawn(&ctx, &escape, &mut draw).1.is_none(), "with nothing open in it, the panel is left");
         assert!(!popup_open(&ctx));
+    }
+
+    #[test]
+    fn keys_step_through_a_list_and_stop_at_its_ends() {
+        assert_eq!(stepped(5, Some(2), ListStep::By(1)), Some(3));
+        assert_eq!(stepped(5, Some(4), ListStep::By(1)), Some(4));
+        assert_eq!(stepped(5, Some(0), ListStep::By(-1)), Some(0));
+        assert_eq!(stepped(5, Some(1), ListStep::By(10)), Some(4));
+        assert_eq!((stepped(5, None, ListStep::By(1)), stepped(5, None, ListStep::By(-1))), (Some(0), Some(4)));
+        assert_eq!((stepped(5, Some(2), ListStep::First), stepped(5, Some(2), ListStep::Last)), (Some(0), Some(4)));
+        assert_eq!(stepped(0, None, ListStep::By(1)), None);
+    }
+
+    #[test]
+    fn a_letter_typed_goes_to_the_next_choice_starting_with_it() {
+        let themes = ["Dark", "Adwaita Dark", "Amberwood", "Ao", "Autumn", "Autumn Night", "Ayu Dark", "Beans", "bogster"];
+        let to = |at, typed| typed_to(&themes, at, typed);
+        // One letter: the next starting with it, round from the end.
+        assert_eq!(to(Some(0), "a"), Some(1));
+        assert_eq!(to(Some(1), "a"), Some(2));
+        assert_eq!(to(Some(6), "a"), Some(1));
+        assert_eq!(to(None, "d"), Some(0));
+        // Again and again: each next one.
+        assert_eq!(to(Some(2), "aa"), Some(3));
+        // Upper and lower case alike.
+        assert_eq!(to(Some(7), "B"), Some(8));
+        // A few letters: the first from here that starts with them all, this one too.
+        assert_eq!(to(Some(1), "au"), Some(4));
+        assert_eq!(to(Some(4), "autumn"), Some(4));
+        assert_eq!(to(Some(4), "autumn n"), Some(5));
+        assert_eq!(to(Some(4), "ayu d"), Some(6));
+        assert_eq!((to(Some(2), "xy"), to(Some(2), "x"), to(Some(2), "")), (None, None, None));
+        assert_eq!(typed_to(&[], None, "a"), None);
+    }
+
+    #[test]
+    fn keys_pick_from_an_open_drop_downs_list_as_clicks_do() {
+        let ctx = egui::Context::default();
+        let names = ["Dark", "Adwaita Dark", "Amberwood", "Ao", "Beans", "Carbon"];
+        let (theme, picks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let draw = |ui: &mut Ui| {
+            let mut chosen = theme.get();
+            let response = Dropdown::new("theme").show_value(ui, &mut chosen, names.iter().enumerate().map(|(i, n)| (i, *n)));
+            if response.changed() {
+                picks.set(picks.get() + 1);
+            }
+            theme.set(chosen);
+            response.rect.center()
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let down = key(egui::Key::ArrowDown, Default::default());
+        let at = drawn(&ctx, &[], draw);
+        drawn(&ctx, &[egui::Event::PointerMoved(at), button(at, true), button(at, false)], draw);
+        assert!(list_open(&ctx));
+        // Each step picks at once, as a click does, and the list stays open to go on.
+        drawn(&ctx, std::slice::from_ref(&down), draw);
+        assert_eq!((theme.get(), picks.get()), (1, 1));
+        drawn(&ctx, &[down.clone(), down.clone()], draw);
+        assert_eq!((theme.get(), picks.get()), (3, 3));
+        drawn(&ctx, &[key(egui::Key::ArrowUp, Default::default())], draw);
+        assert_eq!(theme.get(), 2);
+        drawn(&ctx, &[egui::Event::Text("c".into())], draw);
+        assert_eq!(theme.get(), 5);
+        drawn(&ctx, &[key(egui::Key::Home, Default::default())], draw);
+        assert_eq!((theme.get(), list_open(&ctx)), (0, true));
+        // A key with Command is left for the shortcuts.
+        let undo = key(egui::Key::Z, egui::Modifiers::COMMAND);
+        let _ = ctx.run(egui::RawInput { events: vec![undo.clone()], ..Default::default() }, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| draw(ui));
+            assert!(ctx.input(|i| i.events.contains(&undo)));
+        });
+        // Enter closes it, with what the keys picked kept.
+        drawn(&ctx, &[key(egui::Key::Enter, Default::default())], draw);
+        assert!(!egui::Popup::is_any_open(&ctx) && !list_open(&ctx));
+        assert_eq!((theme.get(), picks.get()), (0, 6));
+    }
+
+    #[test]
+    fn where_a_drop_down_picks_on_enter_the_keys_only_light_a_choice_until_then() {
+        let ctx = egui::Context::default();
+        let names = ["Default", "MacBook Speakers", "Studio Display", "USB Interface"];
+        let (device, picks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let draw = |ui: &mut Ui| {
+            let mut chosen = device.get();
+            let response = Dropdown::new("device").picks_on_enter().show_value(ui, &mut chosen, names.iter().enumerate().map(|(i, n)| (i, *n)));
+            if response.changed() {
+                picks.set(picks.get() + 1);
+            }
+            device.set(chosen);
+            response.rect.center()
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let at = drawn(&ctx, &[], draw);
+        let open = [egui::Event::PointerMoved(at), button(at, true), button(at, false)];
+        drawn(&ctx, &open, draw);
+        drawn(&ctx, &[key(egui::Key::ArrowDown), key(egui::Key::ArrowDown)], draw);
+        drawn(&ctx, &[egui::Event::Text("u".into())], draw);
+        assert_eq!((device.get(), picks.get(), list_open(&ctx)), (0, 0, true));
+        // Enter picks the one lit, as a click on it would, and closes the list.
+        drawn(&ctx, &[key(egui::Key::Enter)], draw);
+        assert_eq!((device.get(), picks.get()), (3, 1));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        // Escape leaves it without picking.
+        drawn(&ctx, &open, draw);
+        drawn(&ctx, &[key(egui::Key::Home), key(egui::Key::Escape)], draw);
+        assert_eq!((device.get(), picks.get()), (3, 1));
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     #[test]

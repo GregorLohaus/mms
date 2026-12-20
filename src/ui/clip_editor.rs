@@ -1536,14 +1536,12 @@ fn lane_picker(ui: &mut Ui, corner: Rect, session: &mut Session) {
                 if widgets::menu_choice(ui, shown && session.expression == kind, kind.label()).clicked() {
                     session.expression = kind;
                     session.show_expression = true;
-                    ui.close();
                 }
             }
             ui.separator();
             if widgets::menu_choice(ui, !shown, "Hide Curves").clicked() {
                 session.show_expression = !shown;
                 session.expression_edit &= session.show_expression;
-                ui.close();
             }
         })
         .on_hover_text(tip);

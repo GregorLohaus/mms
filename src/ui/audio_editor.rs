@@ -483,7 +483,7 @@ impl AudioEditor {
                     }
                     Groove::Hits => {
                         table.row("Band", |ui| {
-                            widgets::Dropdown::new("hit_band").show_value(ui, &mut self.band, Band::ALL.map(|b| (b, b.label())));
+                            widgets::Dropdown::new("hit_band").picks_on_enter().show_value(ui, &mut self.band, Band::ALL.map(|b| (b, b.label())));
                         });
                         table.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
                         table.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));

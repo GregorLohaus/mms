@@ -612,6 +612,7 @@ Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src
 | `click <x> <y> [right] [double] [shift\|ctrl\|alt ...]` | Injects pointer movement followed by button press/release. Defaults to left button; `right` chooses secondary; `double` emits two press/release sequences. Flags may be combined. |
 | `drag <x1> <y1> <x2> <y2> [steps] [shift\|ctrl\|alt ...]` | Injects a left-button drag with interpolated pointer movement. Defaults to 12 steps when missing/unparsable; minimum 1. |
 | `key <name> [shift\|ctrl\|cmd\|alt ...]` | Injects key-down and key-up events with `repeat=false`. Names are parsed by egui's `Key::from_name`. `ctrl` sets both Control and the command modifier; `cmd` sets the command modifier alone (Command on macOS), as the app's Cmd shortcuts expect. With `cmd`, `C` and `X` arrive as copy and cut, and `V`'s key-down is left out, as macOS sends them when the system clipboard holds no text; the app pastes from its own clipboard all the same. |
+| `type <text>` | Injects `text` as one text event, as typed: into the field being typed in, or, in an open drop-down's list, to find a choice. |
 
 Input batches are fed into the app's raw input, one batch per GUI update. The reply is deferred until the input queue has drained; it reports event injection, not that a specific widget action succeeded. Coordinates, focus, scroll position, zoom and current tool determine the result. These are app-internal egui events, not general desktop automation or guaranteed input to native plugin windows.
 
@@ -627,6 +628,8 @@ The locked egui 0.33.3 dependency accepts these key names (plus aliases listed a
 - Other aliases: `Down`/`Left`/`Right`/`Up` and `⏷`/`⏴`/`⏵`/`⏶`; `Esc`; `Return`; `Help` for Insert; `Equal`/`NumpadEqual`; `Backquote`/`Grave`; Unicode `−` for Minus; a literal space for Space.
 
 For example, `key Space` invokes the app's play/pause shortcut when focus allows it; `key Z ctrl` invokes undo under the same condition. The `Copy`, `Cut`, and `Paste` key names produce key events, not clipboard payload events.
+
+A drop-down's open list is worked by keys as well as clicks: `ArrowDown`/`ArrowUp` (and `Home`, `End`, `PageUp`, `PageDown`) go from choice to choice, and letters typed (`type a`) go to the next choice starting with them, a few typed within a second to one starting with all of them (`type au` finds Autumn). Each choice gone to is picked at once, exactly as a click on it, so a theme shows as you go and a project setting lands in the history as the click would; the list stays open. `Enter` closes it, as `Escape` does. Lists whose choice does too much to be picked on the way only light the choice the keys go to, and `Enter` picks it (`Escape` leaves without): the audio driver, device and buffer, which open the audio device again, a missing plugin's replacement, which goes to everyone in a session, and the band hits are found in, which analyses the file again. While it is open, keys without Command or Ctrl are its own: they are no shortcuts and play no notes.
 
 Sources: [input construction](src/app/commands.rs), [event delivery and screenshot handling](src/app.rs), [PNG writer](src/control.rs), egui 0.33.3 `src/data/key.rs` in the dependency pinned by [Cargo.lock](Cargo.lock).
 

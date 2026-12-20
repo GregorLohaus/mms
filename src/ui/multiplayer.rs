@@ -325,7 +325,7 @@ fn missing(ctx: &egui::Context, session: &mut Session) {
             widgets::table(ui, |table| {
                 table.title(&m.name, &format!("{} · {}", m.format.label(), m.tracks.join(", ")));
                 table.row("Replace with", |ui| {
-                    widgets::Dropdown::new(("replace", &m.key)).show(ui, m.stand_in.as_deref().unwrap_or("Nothing"), |ui| {
+                    widgets::Dropdown::new(("replace", &m.key)).picks_on_enter().show(ui, m.stand_in.as_deref().unwrap_or("Nothing"), |ui| {
                         if let Some(with) = replacements(ui, m.kind, plugins, m.stand_in.as_deref()) {
                             *request = Some(Request::Replace { devices: m.devices.clone(), with });
                         }
@@ -347,7 +347,7 @@ pub fn missing_rows(table: &mut Table<'_>, track: &Track, device: &Device, sessi
     let now = track.stand_in(device.id).map(|d| d.name.as_str());
     table.line(|ui| {
         let text = now.map_or("Replace With…".into(), |name| format!("Replaced with {name}"));
-        widgets::Dropdown::new(("replace", device.id)).show(ui, text, |ui| {
+        widgets::Dropdown::new(("replace", device.id)).picks_on_enter().show(ui, text, |ui| {
             if let Some(with) = replacements(ui, device.kind, &session.plugin_list, now) {
                 session.multiplayer.request = Some(Request::Replace { devices: vec![device.id], with });
             }

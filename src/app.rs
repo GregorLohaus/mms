@@ -1099,7 +1099,15 @@ impl eframe::App for App {
         let typing = crate::ui::widgets::typed_in(ctx).is_some();
         self.report_input(ctx, &mut raw_input.events, typing);
         let leaves = typing || crate::ui::widgets::popup_open(ctx);
-        let taken = if crate::ui::widgets::question_open(ctx) { Taken::All } else if leaves { Taken::Escape } else { Taken::Nothing };
+        let taken = if crate::ui::widgets::question_open(ctx) {
+            Taken::All
+        } else if crate::ui::widgets::list_open(ctx) {
+            Taken::List
+        } else if leaves {
+            Taken::Escape
+        } else {
+            Taken::Nothing
+        };
         crate::keymap::set_taken(taken);
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));

@@ -8,6 +8,7 @@ pub mod drum_machine;
 mod drawing;
 pub mod ids;
 mod join;
+mod launcher;
 mod meter;
 mod modulator;
 pub mod pattern;
@@ -17,6 +18,9 @@ mod settings;
 mod slices;
 
 pub use bank::Banked;
+pub use launcher::{Slot, looped};
+#[cfg(test)]
+pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
@@ -360,6 +364,8 @@ pub struct Project {
     pub settings: Settings,
     /// The clip bank: every clip that has been on the timeline, as it was last (see `bank`).
     pub bank: Vec<Banked>,
+    /// The Clip Launcher's slots that hold a clip (see `launcher`).
+    pub slots: Vec<Slot>,
 }
 
 impl Project {
@@ -377,6 +383,7 @@ impl Project {
             sections: Vec::new(),
             settings: Settings::default(),
             bank: Vec::new(),
+            slots: Vec::new(),
         };
         project.master.id = project.new_id();
         project
@@ -732,6 +739,9 @@ impl Project {
     pub fn remove_track(&mut self, id: Uid) {
         if let Some(index) = self.track_index(id) {
             self.take_block(index);
+            // Its slots in the launcher go with it.
+            let tracks: std::collections::HashSet<Uid> = self.tracks.iter().map(|t| t.id).collect();
+            self.slots.retain(|s| tracks.contains(&s.track));
         }
     }
 

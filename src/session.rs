@@ -14,6 +14,10 @@ pub struct TrackDrag(pub Vec<Uid>);
 /// (`Project::clip_from_bank`).
 pub struct BankDrag(pub Uid);
 
+/// A slot of the Clip Launcher being dragged, by its track and row: where it is dropped on another
+/// slot takes its clip (moved, or copied with the copy modifier held).
+pub struct SlotDrag(pub Uid, pub usize);
+
 pub enum PreviewCommand {
     /// Plays the file previewed from a point of its loop, in beats; None starts it on the song's
     /// next beat.
@@ -640,6 +644,8 @@ pub struct Session {
     pub action_label: Option<String>,
     /// The entry of the clip bank chosen last.
     pub bank_chosen: Option<Uid>,
+    /// What the Clip Launcher plays, each person's own.
+    pub launch: crate::launch::Launch,
     pub tool: Tool,
     pub history_jump: Option<usize>,
     pub preview_file: Option<FilePreview>,
@@ -850,6 +856,7 @@ impl Default for Session {
             report_request: false,
             action_label: None,
             bank_chosen: None,
+            launch: Default::default(),
             tool: Tool::Pointer,
             history_jump: None,
             preview_file: None,

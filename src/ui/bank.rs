@@ -164,3 +164,57 @@ fn row(table: &mut Table<'_>, project: &Project, entry: &Banked, track_color: Op
     });
     response.on_hover_text(format!("{} · drag it onto the arranger, or double-click to put it at the playhead", kind.label()));
 }
+
+/// How wide the list a bank entry is picked from is, with room for a name and a picture.
+const PICK_W: f32 = 320.0;
+/// How tall that list grows before it scrolls.
+const PICK_H: f32 = 360.0;
+
+/// The bank's entries to pick one from, under the tracks their clips were last on, as the panel
+/// lists them; typing in the field over them keeps those whose name, or whose track's, has it. For
+/// what takes a clip of the bank (a slot of the Clip Launcher). Gives the one clicked.
+pub fn pick(ui: &mut Ui, project: &Project, video: &mut MediaCache) -> Option<Uid> {
+    ui.set_width(PICK_W);
+    let key = egui::Id::new("bank_pick_search");
+    let mut search: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    let spb = project.seconds_per_beat();
+    let ctx = ui.ctx().clone();
+    let mut picked = None;
+    widgets::table(ui, |table| {
+        let count = project.bank.len();
+        table.title("Clip Bank", &format!("{count} clip{}", if count == 1 { "" } else { "s" }));
+        if project.bank.is_empty() {
+            table.note("Every clip that has been on the timeline comes into the bank, to be picked here.");
+            return;
+        }
+        let field = table.line(|ui| widgets::text_field(ui, &mut search, "Search"));
+        if field.ctx.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        let needle = search.to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&needle);
+        let (there, gone) = groups(project);
+        List::new("bank_pick").up_to(PICK_H).show(table, |table| {
+            for group in there.iter().chain(&gone) {
+                let entries: Vec<&&Banked> = group.entries.iter().filter(|e| needle.is_empty() || has(&e.clip.name) || has(&group.name)).collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                table.heading(&group.name);
+                for entry in entries {
+                    let clip = &entry.clip;
+                    let kind = clip.kind();
+                    let color = clip.tint(group.color.unwrap_or_else(|| kind.default_color()));
+                    let looks = Looks::of(&ctx, video, clip, spb);
+                    let draw = |painter: &egui::Painter, rect: egui::Rect| paint_preview(painter, rect, clip, color, &looks);
+                    let row = ListRow::new(&clip.name).badge(kind.badge(), kind.default_color()).indent(INDENT).detail(length_label(clip.length, project.beats_per_bar)).picture(&draw).show(table);
+                    if row.clicked() {
+                        picked = Some(entry.id());
+                    }
+                }
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(key, if picked.is_some() { String::new() } else { search }));
+    picked
+}

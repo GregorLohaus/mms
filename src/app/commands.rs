@@ -66,6 +66,8 @@ link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
 bank | bank-place <entry> <track|new> <beat> | bank-remove <entry>...
+launcher | launcher-set <track> <row> <entry> | launcher-clear <track> <row> | launcher-move <track> <row> <to track> <to row> [copy]   (the Clip Launcher's slots, filled from the clip bank; rows from 0)
+launch <track> <row> | launch-row <row> | launcher-stop <track>|all | launcher-keys [on|off] | launcher-quantize [off|beat|bar|2bars|4bars]   (playing them: a group's column launches and stops its tracks')
 paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
 brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song | song-opacity <0..1>]   (the Paint panel's brush)
 set-media <clip> <path>
@@ -631,7 +633,7 @@ impl App {
                         layouts.current_mut().name = name;
                     }
                     Some("place") => {
-                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|paint|scope|preview|browser|history|bank) or a tabbed panel's name")?;
+                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|paint|scope|preview|browser|history|bank|launcher) or a tabbed panel's name")?;
                         let request = match args.get(3).map(String::as_str) {
                             Some("off") => Request::Hide(panel),
                             Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|bottom|center|window|off")?),
@@ -1316,6 +1318,111 @@ impl App {
                 }
                 self.session.action_label = Some("Remove from Clip Bank".into());
                 ok(removed.to_string())
+            }
+            "launcher" => {
+                let launch = &self.session.launch;
+                let playhead = self.session.transport.playhead;
+                let mut out = format!(
+                    "quantize={} keys={} window={},{} rows={}",
+                    launch.quantize.key(),
+                    if launch.keys { "on" } else { "off" },
+                    launch.window.0,
+                    launch.window.1,
+                    self.project.launcher_rows()
+                );
+                for (column, index) in crate::ui::launcher::columns(&self.project).into_iter().enumerate() {
+                    let t = &self.project.tracks[index];
+                    let _ = write!(out, "\ncolumn {column} track={index} \"{}\"{}", t.name, if t.group { " group" } else { "" });
+                }
+                for slot in &self.project.slots {
+                    let Some(index) = self.project.track_index(slot.track) else { continue };
+                    let c = &slot.clip;
+                    let state = match launch.state(slot.track, slot.row, playhead).0 {
+                        crate::launch::State::Idle => "idle",
+                        crate::launch::State::Queued => "queued",
+                        crate::launch::State::Playing => "playing",
+                        crate::launch::State::Recording => "recording",
+                        crate::launch::State::Stopping => "stopping",
+                    };
+                    let _ = write!(out, "\nslot track={index} row={} clip={} {} \"{}\" length={} {state}", slot.row, c.id.0, c.kind().label(), c.name, c.length);
+                }
+                for q in &launch.queued {
+                    let what = q.row.map_or("stop".to_string(), |r| format!("launch row={r}"));
+                    let _ = write!(out, "\nqueued track={} {what} at={}", self.project.track_index(q.track).map_or("-".into(), |t| t.to_string()), q.at);
+                }
+                ok(out)
+            }
+            "launcher-set" => {
+                let track = self.project.tracks[self.track_index(args, 1)?].id;
+                let row: usize = arg(args, 2, "row")?;
+                let entry = Uid(arg(args, 3, "bank entry id")?);
+                self.project.bank_entry(entry).ok_or_else(|| format!("no bank entry {}", entry.0))?;
+                let id = self.project.fill_slot(track, row, entry).ok_or("a group's column holds no clips")?;
+                self.session.action_label = Some("Fill Slot".into());
+                ok(id.0.to_string())
+            }
+            "launcher-clear" => {
+                let track = self.project.tracks[self.track_index(args, 1)?].id;
+                let row: usize = arg(args, 2, "row")?;
+                if !self.project.clear_slot(track, row) {
+                    return Err("the slot is empty".into());
+                }
+                self.session.action_label = Some("Clear Slot".into());
+                ok("")
+            }
+            "launcher-move" => {
+                let from = (self.project.tracks[self.track_index(args, 1)?].id, arg(args, 2, "row")?);
+                let to = (self.project.tracks[self.track_index(args, 3)?].id, arg(args, 4, "row")?);
+                let copy = match args.get(5).map(String::as_str) {
+                    Some("copy") => true,
+                    None => false,
+                    _ => return Err("expected copy".into()),
+                };
+                let id = self.project.move_slot(from, to, copy).ok_or("nothing to move there: an empty slot, the same one, or a group's")?;
+                self.session.action_label = Some(if copy { "Copy Slot" } else { "Move Slot" }.into());
+                ok(id.0.to_string())
+            }
+            "launch" => {
+                let track = self.project.tracks[self.track_index(args, 1)?].id;
+                let row: usize = arg(args, 2, "row")?;
+                if !self.session.launch.launch(&self.project, &mut self.session.transport, track, row) {
+                    return Err("the slot is empty".into());
+                }
+                let at = self.session.launch.queued.iter().rev().find(|q| q.row == Some(row)).map_or(0.0, |q| q.at);
+                ok(at.to_string())
+            }
+            "launch-row" => {
+                let row: usize = arg(args, 1, "row")?;
+                let launched = self.session.launch.launch_row(&self.project, &mut self.session.transport, row);
+                if launched == 0 {
+                    return Err("the row is empty".into());
+                }
+                ok(launched.to_string())
+            }
+            "launcher-stop" => {
+                match args.get(1).map(String::as_str) {
+                    Some("all") => self.session.launch.stop_all(&self.project, &self.session.transport),
+                    _ => {
+                        let track = self.project.tracks[self.track_index(args, 1)?].id;
+                        self.session.launch.stop(&self.project, &self.session.transport, track);
+                    }
+                }
+                ok("")
+            }
+            "launcher-keys" => {
+                match args.get(1).map(String::as_str) {
+                    Some("on") => self.session.launch.keys = true,
+                    Some("off") => self.session.launch.keys = false,
+                    None => {}
+                    _ => return Err("expected on|off".into()),
+                }
+                ok(if self.session.launch.keys { "on" } else { "off" })
+            }
+            "launcher-quantize" => {
+                if let Some(key) = args.get(1) {
+                    self.session.launch.quantize = crate::launch::Quantize::from_key(key).ok_or("expected off|beat|bar|2bars|4bars")?;
+                }
+                ok(self.session.launch.quantize.key())
             }
             "open-clip" => {
                 let id = Uid(arg(args, 1, "clip id")?);

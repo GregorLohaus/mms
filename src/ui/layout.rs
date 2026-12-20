@@ -27,10 +27,11 @@ pub enum View {
     Paint,
     Scope,
     Bank,
+    Launcher,
 }
 
 impl View {
-    pub const ALL: [View; 12] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Paint, View::Scope, View::Preview, View::Browser, View::History, View::Bank];
+    pub const ALL: [View; 13] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Paint, View::Scope, View::Preview, View::Browser, View::History, View::Bank, View::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -46,6 +47,7 @@ impl View {
             View::Paint => "Paint",
             View::Scope => "Scope",
             View::Bank => "Clip Bank",
+            View::Launcher => "Clip Launcher",
         }
     }
 
@@ -63,6 +65,7 @@ impl View {
             View::Paint => "paint",
             View::Scope => "scope",
             View::Bank => "bank",
+            View::Launcher => "launcher",
         }
     }
 
@@ -77,7 +80,7 @@ impl View {
 
     fn home(self) -> Dock {
         match self {
-            View::Arranger | View::Mixer => Dock::Center,
+            View::Arranger | View::Mixer | View::Launcher => Dock::Center,
             View::Inspector => Dock::Left,
             View::Editor | View::Devices | View::Automation | View::Paint | View::Scope => Dock::Bottom,
             View::Preview | View::Browser | View::History | View::Bank => Dock::Right,

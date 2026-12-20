@@ -1,0 +1,791 @@
+//! Playing the Clip Launcher's slots. This is each person's own, as the transport is: not part of
+//! the project, not shared, not in the history. A slot launched plays from the next bar (or what
+//! the launch quantize says) over and over until it is stopped, one at a time on a track; while it
+//! plays, the track's clips on the timeline are silent.
+//!
+//! What plays reaches the audio engine and the picture as clips of the arranger do: `heard` lays
+//! the slots playing out as clips on their tracks, over what is there, in a copy of the project
+//! that the engine and the compositor are given in place of the project itself. So a slot goes
+//! through its track's instruments, effects and picture as the track's own clips do.
+
+use crate::model::{Clip, Project, Uid, looped};
+use crate::session::Transport;
+
+/// Where launches and stops land: on the next of these from when they are made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Quantize {
+    /// At once.
+    Off,
+    Beat,
+    #[default]
+    Bar,
+    TwoBars,
+    FourBars,
+}
+
+impl Quantize {
+    pub const ALL: [Quantize; 5] = [Quantize::Off, Quantize::Beat, Quantize::Bar, Quantize::TwoBars, Quantize::FourBars];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quantize::Off => "None",
+            Quantize::Beat => "1 Beat",
+            Quantize::Bar => "1 Bar",
+            Quantize::TwoBars => "2 Bars",
+            Quantize::FourBars => "4 Bars",
+        }
+    }
+
+    /// As the socket names it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Quantize::Off => "off",
+            Quantize::Beat => "beat",
+            Quantize::Bar => "bar",
+            Quantize::TwoBars => "2bars",
+            Quantize::FourBars => "4bars",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|q| q.key() == key)
+    }
+}
+
+/// The ids of the clips laid out for slots playing: far above any a project gives out.
+const HEARD: u64 = 1 << 62;
+/// The id of the second part of one laid out in two.
+const SECOND: u64 = 1 << 61;
+/// How far a slot playing on is laid out at a time, in beats: once the song gets that far, further.
+const AHEAD: f64 = 256.0;
+/// How long before its beat a launch has to be made while the song plays, so the engine has it in
+/// time.
+const LEAD_SECONDS: f64 = 0.05;
+
+/// A slot playing.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Playing {
+    pub track: Uid,
+    pub row: usize,
+    /// Its clip, as the slot has it now.
+    pub clip: Clip,
+    /// Where it started: its loop goes round from there.
+    pub at: f64,
+    /// From where it is heard over the track's clips: where it started, or earlier where the song
+    /// went back (its loop came round, or it was moved), so it plays on there.
+    pub from: f64,
+    /// The id of its clip as it is laid out for the engine.
+    pub heard: Uid,
+    /// While the song records: from when this is recorded.
+    pub taken: Option<f64>,
+}
+
+/// A launch or stop waiting for its beat.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Queued {
+    pub track: Uid,
+    /// The row launched, None for a stop.
+    pub row: Option<usize>,
+    pub at: f64,
+    /// The beat comes once the song's loop has come round: it was past the loop's end.
+    pub wraps: bool,
+    pub heard: Uid,
+}
+
+/// What a slot played while the song recorded, to write into the timeline.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Taken {
+    pub track: Uid,
+    pub clip: Clip,
+    pub at: f64,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// How a slot plays, to show on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum State {
+    #[default]
+    Idle,
+    /// Launched, waiting for its beat.
+    Queued,
+    Playing,
+    /// Playing, and recorded into the timeline.
+    Recording,
+    /// Playing until a stop or another slot on its track takes over.
+    Stopping,
+}
+
+#[derive(Default)]
+pub struct Launch {
+    pub playing: Vec<Playing>,
+    pub queued: Vec<Queued>,
+    /// The computer keyboard launches slots: four rows of ten keys, over `window`.
+    pub keys: bool,
+    pub quantize: Quantize,
+    /// The column and row the keys' first key launches; the launcher shows where they reach.
+    pub window: (usize, usize),
+    /// What was recorded, written into the timeline once the recording ends.
+    pub taken: Vec<Taken>,
+    next: u64,
+    /// Where the song was last frame.
+    last: Option<f64>,
+    /// Whether the computer keyboard played notes, and launched slots, last frame: the one turned
+    /// on turns the other off.
+    seen: (bool, bool),
+}
+
+/// The first beat from `beat` on where `quantize` lets a launch land.
+pub fn boundary(project: &Project, beat: f64, quantize: Quantize) -> f64 {
+    let every = match quantize {
+        Quantize::Off => return beat,
+        Quantize::Beat => return (beat - 1e-9).ceil(),
+        Quantize::Bar => 1,
+        Quantize::TwoBars => 2,
+        Quantize::FourBars => 4,
+    };
+    let bars = project.bars();
+    let (mut index, mut start, _) = bars.bar_at(beat);
+    for _ in 0..64 {
+        if start >= beat - 1e-9 && index.rem_euclid(every) == 0 {
+            break;
+        }
+        start = bars.bar_end(start);
+        index = bars.bar_at(start).0;
+    }
+    start
+}
+
+/// How long a slot's clip takes to come round: its loop, or the whole clip.
+pub fn lap(clip: &Clip) -> f64 {
+    clip.active_loop().map_or(clip.length, |(a, b)| b - a).max(1e-6)
+}
+
+impl Launch {
+    fn fresh(&mut self) -> Uid {
+        self.next += 1;
+        Uid(HEARD | self.next)
+    }
+
+    /// Where something done now lands: the next beat the quantize allows, a moment ahead while the
+    /// song plays so the engine has it in time; round the song's loop at its start.
+    fn landing(&self, project: &Project, transport: &Transport) -> (f64, bool) {
+        let playhead = transport.playhead;
+        // Stopped, or starting this frame: what is launched starts with the song.
+        let starting = transport.commands.iter().any(|c| matches!(c, crate::session::TransportCommand::Play(_)));
+        if !transport.playing || starting {
+            return (boundary(project, playhead, self.quantize), false);
+        }
+        let at = boundary(project, playhead + project.seconds_to_beats(LEAD_SECONDS), self.quantize);
+        match looping(project, transport) {
+            Some((start, end)) if at >= end - 1e-9 => (boundary(project, start, self.quantize).min(end), true),
+            _ => (at, false),
+        }
+    }
+
+    fn queue(&mut self, track: Uid, row: Option<usize>, (at, wraps): (f64, bool)) {
+        self.queued.retain(|q| q.track != track);
+        let heard = self.fresh();
+        self.queued.push(Queued { track, row, at, wraps, heard });
+    }
+
+    /// The tracks a column launches: its own, or for a group the tracks in it.
+    fn tracks_of(project: &Project, track: Uid) -> Vec<Uid> {
+        let Some(index) = project.track_index(track) else { return Vec::new() };
+        if !project.tracks[index].group {
+            return vec![track];
+        }
+        (index + 1..project.block_end(index)).map(|i| &project.tracks[i]).filter(|t| !t.group).map(|t| t.id).collect()
+    }
+
+    /// Launches the slot at `row` of `track` (for a group, those of its tracks), the song starting
+    /// if it is stopped. Says whether there was anything to launch.
+    pub fn launch(&mut self, project: &Project, transport: &mut Transport, track: Uid, row: usize) -> bool {
+        let landing = self.landing(project, transport);
+        let tracks: Vec<Uid> = Self::tracks_of(project, track).into_iter().filter(|t| project.slot(*t, row).is_some()).collect();
+        for t in &tracks {
+            self.queue(*t, Some(row), landing);
+        }
+        if !tracks.is_empty() && !transport.playing {
+            transport.play();
+        }
+        !tracks.is_empty()
+    }
+
+    /// Launches every slot of `row`, and stops the tracks with none there: the row is what plays.
+    pub fn launch_row(&mut self, project: &Project, transport: &mut Transport, row: usize) -> usize {
+        let landing = self.landing(project, transport);
+        let mut launched = 0;
+        for t in project.tracks.iter().filter(|t| !t.group) {
+            if project.slot(t.id, row).is_some() {
+                self.queue(t.id, Some(row), landing);
+                launched += 1;
+            } else if self.playing.iter().any(|p| p.track == t.id) {
+                self.queue(t.id, None, landing);
+            } else {
+                self.queued.retain(|q| q.track != t.id);
+            }
+        }
+        if launched > 0 && !transport.playing {
+            transport.play();
+        }
+        launched
+    }
+
+    /// Stops what plays on `track` (for a group, on its tracks) at the next beat the quantize
+    /// allows; what waits to be launched there doesn't.
+    pub fn stop(&mut self, project: &Project, transport: &Transport, track: Uid) {
+        let landing = self.landing(project, transport);
+        for t in Self::tracks_of(project, track) {
+            self.queued.retain(|q| q.track != t);
+            if self.playing.iter().any(|p| p.track == t) {
+                self.queue(t, None, landing);
+            }
+        }
+    }
+
+    pub fn stop_all(&mut self, project: &Project, transport: &Transport) {
+        let landing = self.landing(project, transport);
+        self.queued.clear();
+        let tracks: Vec<Uid> = self.playing.iter().map(|p| p.track).collect();
+        for t in tracks {
+            self.queue(t, None, landing);
+        }
+    }
+
+    /// Whether anything plays or waits to.
+    pub fn busy(&self) -> bool {
+        !self.playing.is_empty() || !self.queued.is_empty()
+    }
+
+    fn end(&mut self, index: usize, beat: f64) {
+        let p = self.playing.remove(index);
+        if let Some(from) = p.taken
+            && beat > from + 1e-6
+        {
+            self.taken.push(Taken { track: p.track, clip: p.clip, at: p.at, from, to: beat });
+        }
+    }
+
+    /// Stops everything at once, as the song stops: where it was last.
+    pub fn halt(&mut self, playhead: f64) {
+        let at = self.last.unwrap_or(playhead);
+        while !self.playing.is_empty() {
+            self.end(0, at);
+        }
+        self.queued.clear();
+        self.last = None;
+    }
+
+    /// Brings what plays up to where the song is: launches and stops whose beat has come, the song
+    /// gone back, slots emptied, and what is recorded.
+    pub fn advance(&mut self, project: &Project, transport: &Transport) {
+        let playhead = transport.playhead;
+        if !transport.playing {
+            if self.busy() {
+                self.halt(playhead);
+            }
+            self.last = None;
+            return;
+        }
+        let last = self.last.replace(playhead);
+        // A slot emptied, or its track gone: it stops.
+        let mut i = 0;
+        while i < self.playing.len() {
+            match project.slot(self.playing[i].track, self.playing[i].row) {
+                Some(slot) => {
+                    if self.playing[i].clip != slot.clip {
+                        self.playing[i].clip = slot.clip.clone();
+                    }
+                    i += 1;
+                }
+                None => self.end(i, playhead),
+            }
+        }
+        self.queued.retain(|q| q.row.is_none_or(|row| project.slot(q.track, row).is_some()));
+        let loop_range = looping(project, transport);
+        // The song went back: its loop came round, or it was moved. What plays goes on from there,
+        // a recording of it as a new piece.
+        if let Some(last) = last
+            && playhead < last - 1e-6
+        {
+            let ended = match loop_range {
+                Some((_, end)) if last <= end + 1e-6 => end,
+                _ => last,
+            };
+            let mut pieces = Vec::new();
+            let bar = project.bars().bar_at(playhead).1;
+            for p in &mut self.playing {
+                if let Some(from) = p.taken {
+                    if ended > from + 1e-6 {
+                        pieces.push(Taken { track: p.track, clip: p.clip.clone(), at: p.at, from, to: ended });
+                    }
+                    p.taken = Some(playhead);
+                }
+                if playhead < p.from - 1e-9 {
+                    p.from = bar.min(playhead);
+                }
+            }
+            self.taken.extend(pieces);
+            for q in &mut self.queued {
+                q.wraps = false;
+            }
+        }
+        // Launches and stops whose beat has come.
+        let mut due: Vec<Queued> = Vec::new();
+        self.queued.retain(|q| {
+            let now = !q.wraps && q.at <= playhead + 1e-9;
+            if now {
+                due.push(q.clone());
+            }
+            !now
+        });
+        due.sort_by(|a, b| a.at.total_cmp(&b.at));
+        for q in due {
+            if let Some(i) = self.playing.iter().position(|p| p.track == q.track) {
+                self.end(i, q.at);
+            }
+            if let Some(row) = q.row
+                && let Some(slot) = project.slot(q.track, row)
+            {
+                let taken = transport.recording.then_some(q.at);
+                self.playing.push(Playing { track: q.track, row, clip: slot.clip.clone(), at: q.at, from: q.at, heard: q.heard, taken });
+            }
+        }
+        // The recording begins or ends while they play.
+        let mut pieces = Vec::new();
+        for p in &mut self.playing {
+            match (transport.recording, p.taken) {
+                (true, None) => p.taken = Some(playhead.max(p.at)),
+                (false, Some(from)) => {
+                    if playhead > from + 1e-6 {
+                        pieces.push(Taken { track: p.track, clip: p.clip.clone(), at: p.at, from, to: playhead });
+                    }
+                    p.taken = None;
+                }
+                _ => {}
+            }
+        }
+        self.taken.extend(pieces);
+        // In the song's loop, a slot is heard from the loop's start, so it plays on as the loop
+        // comes round.
+        if let Some((start, end)) = loop_range {
+            for p in &mut self.playing {
+                let wrapping = self.queued.iter().any(|q| q.track == p.track && q.wraps);
+                if !wrapping && p.from > start && p.from < end {
+                    p.from = start;
+                }
+            }
+        }
+    }
+
+    /// The clips laid out for what plays and waits to, by track: each a clip of the arranger over
+    /// the stretch of song it is heard in (see `heard`).
+    pub fn heard_clips(&self, project: &Project, transport: &Transport) -> Vec<(Uid, Clip)> {
+        let playhead = transport.playhead;
+        let ahead = |from: f64| from + ((playhead.max(from) - from) / AHEAD).floor() * AHEAD + 2.0 * AHEAD;
+        let mut out = Vec::new();
+        let mut lay = |track: Uid, clip: &Clip, origin: f64, from: f64, to: f64, id: Uid| {
+            if to - from > 1e-9 {
+                out.push((track, Clip { id, ..looped(clip, origin, from, to) }));
+            }
+        };
+        let slot_clip = |q: &Queued| q.row.and_then(|row| project.slot(q.track, row)).map(|s| &s.clip);
+        let second = |id: Uid| Uid(id.0 | SECOND);
+        for p in &self.playing {
+            match self.queued.iter().find(|q| q.track == p.track) {
+                None => lay(p.track, &p.clip, p.at, p.from, ahead(p.from), p.heard),
+                Some(q) if !q.wraps => {
+                    lay(p.track, &p.clip, p.at, p.from, q.at, p.heard);
+                    if let Some(clip) = slot_clip(q) {
+                        lay(q.track, clip, q.at, q.at, ahead(q.at), q.heard);
+                    }
+                }
+                // What follows comes once the song's loop has come round: till its end this plays
+                // on, then from the loop's start till that beat.
+                Some(q) => {
+                    let (start, end) = looping(project, transport).unwrap_or((q.at, f64::INFINITY));
+                    let cut = project.bars().bar_at(playhead).1.max(start).max(q.at);
+                    lay(p.track, &p.clip, p.at, p.from.max(cut), end, p.heard);
+                    lay(p.track, &p.clip, p.at, start, q.at, second(p.heard));
+                    if let Some(clip) = slot_clip(q) {
+                        lay(q.track, clip, q.at, q.at, cut, q.heard);
+                    }
+                }
+            }
+        }
+        for q in self.queued.iter().filter(|q| !self.playing.iter().any(|p| p.track == q.track)) {
+            let Some(clip) = slot_clip(q) else { continue };
+            let to = match q.wraps {
+                false => ahead(q.at),
+                true => project.bars().bar_at(playhead).1.max(q.at),
+            };
+            lay(q.track, clip, q.at, q.at, to, q.heard);
+        }
+        out
+    }
+
+    /// How the slot at `row` of `track` plays, and how far round its clip is while it does (0 to 1).
+    pub fn state(&self, track: Uid, row: usize, playhead: f64) -> (State, Option<f32>) {
+        let queued = self.queued.iter().find(|q| q.track == track);
+        if let Some(p) = self.playing.iter().find(|p| p.track == track && p.row == row) {
+            let progress = ((playhead - p.at).rem_euclid(lap(&p.clip)) / lap(&p.clip)) as f32;
+            let state = if queued.is_some() {
+                State::Stopping
+            } else if p.taken.is_some() {
+                State::Recording
+            } else {
+                State::Playing
+            };
+            return (state, Some(progress));
+        }
+        match queued {
+            Some(q) if q.row == Some(row) => (State::Queued, None),
+            _ => (State::Idle, None),
+        }
+    }
+
+    /// Keeps the computer keyboard to one of its modes: turning on launching turns off playing notes
+    /// and the other way round.
+    pub fn one_mode(&mut self, notes: &mut bool) {
+        let (was_notes, was_keys) = self.seen;
+        if *notes && self.keys {
+            if !was_keys {
+                *notes = false;
+            } else if !was_notes {
+                self.keys = false;
+            }
+        }
+        self.seen = (*notes, self.keys);
+    }
+}
+
+/// The song's loop while the song plays in it.
+fn looping(project: &Project, transport: &Transport) -> Option<(f64, f64)> {
+    let (start, end) = project.loop_range;
+    (transport.looping && end > start && transport.playhead >= start - 1e-9 && transport.playhead < end).then_some((start, end))
+}
+
+/// `project` as it is heard while the launcher plays: `clips` laid out on their tracks over what is
+/// there.
+pub fn heard(project: &Project, clips: &[(Uid, Clip)]) -> Project {
+    let mut heard = project.clone();
+    for (track, clip) in clips {
+        let Some(index) = heard.track_index(*track) else { continue };
+        heard.tracks[index].clips.push(clip.clone());
+        heard.settle(&[clip.id]);
+    }
+    heard
+}
+
+/// The project heard, made again only when the project or what plays changes.
+#[derive(Default)]
+pub struct Heard {
+    source: Option<Project>,
+    clips: Vec<(Uid, Clip)>,
+    project: Option<Project>,
+}
+
+impl Heard {
+    /// What the engine and the picture are given: `project` with `clips` laid out on it, or None
+    /// while nothing plays from the launcher.
+    pub fn update(&mut self, project: &Project, clips: Vec<(Uid, Clip)>) -> Option<&Project> {
+        if clips.is_empty() {
+            *self = Self::default();
+            return None;
+        }
+        if self.clips != clips || self.source.as_ref() != Some(project) {
+            self.project = Some(heard(project, &clips));
+            self.source = Some(project.clone());
+            self.clips = clips;
+        }
+        self.project.as_ref()
+    }
+
+    pub fn get(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+}
+
+/// Writes what was recorded into the timeline, each on its track. Gives the clips' ids.
+pub fn write(project: &mut Project, taken: Vec<Taken>) -> Vec<Uid> {
+    taken.into_iter().filter_map(|t| project.take_from_launcher(t.track, &t.clip, t.at, t.from, t.to)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ClipKind;
+
+    /// A project with tracks "A" and "B" (each with a clip of `kind` on the timeline) and a group, a
+    /// slot of `kind` four beats long in rows 0 and 1 of A and row 0 of B.
+    fn project(kind: ClipKind) -> Project {
+        let mut project = Project::empty();
+        let (a, b) = (project.add_track("A"), project.add_track("B"));
+        let group = project.add_track("Group");
+        project.track_mut(group).unwrap().group = true;
+        for (t, n) in [(0, 1), (1, 2)] {
+            let mut clip = project.new_clip(kind, 0.0, 64.0);
+            crate::model::launcher_fill(&mut clip, n);
+            project.tracks[t].clips.push(clip);
+        }
+        for (t, row, n) in [(a, 0, 3), (a, 1, 4), (b, 0, 5)] {
+            let mut clip = project.new_clip(kind, 0.0, 4.0);
+            crate::model::launcher_fill(&mut clip, n);
+            project.set_slot(t, row, clip);
+        }
+        project
+    }
+
+    fn playing(transport: &mut Transport, at: f64) {
+        transport.playhead = at;
+        transport.playing = true;
+        transport.commands.clear();
+    }
+
+    #[test]
+    fn launches_land_on_the_next_bar_one_slot_a_track() {
+        for kind in ClipKind::ALL {
+            let project = project(kind);
+            let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+            let mut launch = Launch::default();
+            let mut transport = Transport::default();
+            // Stopped: the song starts, the slot on the bar the playhead is on.
+            transport.playhead = 4.0;
+            assert!(launch.launch(&project, &mut transport, a, 0));
+            assert!(transport.playing, "{kind:?}: launching starts the song");
+            assert_eq!(launch.queued[0].at, 4.0);
+            launch.advance(&project, &transport);
+            assert_eq!(launch.state(a, 0, 4.0).0, State::Playing, "{kind:?}");
+            // Playing: the next bar, not the one the song is in.
+            playing(&mut transport, 5.5);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, a, 1);
+            assert_eq!((launch.queued[0].at, launch.state(a, 0, 5.5).0, launch.state(a, 1, 5.5).0), (8.0, State::Stopping, State::Queued), "{kind:?}");
+            // Just before a bar: too late for it, the one after.
+            playing(&mut transport, 7.99);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, b, 0);
+            assert_eq!(launch.queued.iter().find(|q| q.track == b).unwrap().at, 12.0, "{kind:?}");
+            playing(&mut transport, 8.1);
+            launch.advance(&project, &transport);
+            assert_eq!(launch.playing.iter().filter(|p| p.track == a).count(), 1, "{kind:?}: one a track");
+            assert_eq!((launch.state(a, 0, 8.1).0, launch.state(a, 1, 8.1).0), (State::Idle, State::Playing), "{kind:?}");
+            // The progress round its clip, from where it started.
+            assert!((launch.state(a, 1, 10.0).1.unwrap() - 0.5).abs() < 1e-6);
+            // Other quantizes.
+            launch.quantize = Quantize::Beat;
+            assert_eq!(launch.landing(&project, &transport).0, 9.0);
+            launch.quantize = Quantize::FourBars;
+            assert_eq!(launch.landing(&project, &transport).0, 16.0);
+            launch.quantize = Quantize::TwoBars;
+            assert_eq!(launch.landing(&project, &transport).0, 16.0, "bars 1, 3, 5: beats 0, 8, 16");
+            launch.quantize = Quantize::Off;
+            assert!((launch.landing(&project, &transport).0 - 8.2).abs() < 0.01);
+            // Stopped where the stop lands; the song stopping stops everything.
+            launch.quantize = Quantize::Bar;
+            launch.stop(&project, &transport, a);
+            playing(&mut transport, 12.0);
+            launch.advance(&project, &transport);
+            assert!(launch.playing.iter().all(|p| p.track == b), "{kind:?}");
+            transport.playing = false;
+            launch.advance(&project, &transport);
+            assert!(!launch.busy());
+        }
+    }
+
+    #[test]
+    fn a_row_launches_its_slots_and_stops_the_rest() {
+        let project = project(ClipKind::Midi);
+        let (a, b, group) = (project.tracks[0].id, project.tracks[1].id, project.tracks[2].id);
+        let mut launch = Launch::default();
+        let mut transport = Transport::default();
+        assert_eq!(launch.launch_row(&project, &mut transport, 0), 2);
+        launch.advance(&project, &transport);
+        assert_eq!(launch.playing.len(), 2);
+        playing(&mut transport, 1.0);
+        launch.launch_row(&project, &mut transport, 1);
+        assert_eq!(launch.queued.iter().map(|q| (q.track, q.row)).collect::<Vec<_>>(), [(a, Some(1)), (b, None)]);
+        // A group's column launches its tracks' slots.
+        let mut grouped = project.clone();
+        let index = grouped.track_index(b).unwrap();
+        grouped.tracks[index].parent = Some(group);
+        let at = grouped.track_index(group).unwrap();
+        let t = grouped.tracks.remove(index);
+        grouped.tracks.insert(at, t);
+        let mut launch = Launch::default();
+        assert!(launch.launch(&grouped, &mut transport, group, 0));
+        assert_eq!(launch.queued.iter().map(|q| q.track).collect::<Vec<_>>(), [b]);
+        assert!(!launch.launch(&grouped, &mut transport, group, 5), "nothing there");
+    }
+
+    #[test]
+    fn the_track_is_heard_from_its_slot_while_it_plays() {
+        for kind in ClipKind::ALL {
+            let project = project(kind);
+            let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+            let mut launch = Launch::default();
+            let mut transport = Transport::default();
+            playing(&mut transport, 2.0);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, a, 0);
+            let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
+            // Until the bar the timeline plays, then the slot over and over.
+            let clips: Vec<(f64, f64, bool)> = laid.tracks[0].clips.iter().map(|c| (c.start, c.end(), c.id.0 >= HEARD)).collect();
+            assert_eq!(clips, [(0.0, 4.0, false), (4.0, 4.0 + 2.0 * AHEAD, true)], "{kind:?}");
+            let slot = &laid.tracks[0].clips[1];
+            assert_eq!((slot.kind(), slot.loop_region), (kind, Some((0.0, 4.0))));
+            assert_eq!(laid.tracks[1], project.tracks[1], "{kind:?}: the others as they are");
+            // Stopped at bar 3: the timeline again from there.
+            playing(&mut transport, 5.0);
+            launch.advance(&project, &transport);
+            launch.stop(&project, &transport, a);
+            let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
+            let clips: Vec<(f64, f64)> = laid.tracks[0].clips.iter().map(|c| (c.start, c.end())).collect();
+            assert_eq!(clips, [(0.0, 4.0), (8.0, 64.0), (4.0, 8.0)], "{kind:?}");
+            assert_eq!(laid.tracks[0].clips[1].offset, 8.0, "{kind:?}: the timeline's clip from where it is");
+            // Another slot launched on a track that plays one: one after the other.
+            let mut launch = Launch::default();
+            launch.launch(&project, &mut transport, b, 0);
+            playing(&mut transport, 8.5);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, b, 0);
+            let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
+            let laid: Vec<(f64, f64, f64)> = laid.tracks[1].clips.iter().filter(|c| c.id.0 >= HEARD).map(|c| (c.start, c.end(), c.offset)).collect();
+            assert_eq!(laid, [(8.0, 12.0, 0.0), (12.0, 12.0 + 2.0 * AHEAD, 0.0)], "{kind:?}: launched again, from its start");
+        }
+    }
+
+    #[test]
+    fn the_picture_shows_the_slot_as_the_track_s_clips_would() {
+        for kind in [ClipKind::Video, ClipKind::Animation] {
+            let project = project(kind);
+            let a = project.tracks[0].id;
+            let mut launch = Launch::default();
+            let mut transport = Transport::default();
+            playing(&mut transport, 2.0);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, a, 0);
+            let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
+            let slot = &project.slot(a, 0).unwrap().clip;
+            // What the compositor draws of the track at a beat: the picture clip there.
+            let shown = |beat: f64| laid.tracks[0].clips.iter().find(|c| c.kind().is_picture() && beat >= c.start && beat < c.end()).unwrap();
+            assert!(shown(3.0).id.0 < HEARD, "{kind:?}: the timeline's before the bar");
+            for (beat, content) in [(6.0, 2.0), (9.5, 1.5), (103.0, 3.0)] {
+                let clip = shown(beat);
+                assert!(clip.id.0 >= HEARD, "{kind:?} at {beat}");
+                assert_eq!(clip.content_at(beat - clip.start), content, "{kind:?}: round its clip from where it started");
+                if kind == ClipKind::Animation {
+                    assert_eq!(crate::ui::preview::drawn_frame(clip, beat), crate::ui::preview::drawn_frame(slot, content), "the slot's drawing");
+                    assert!(crate::ui::preview::drawn_frame(clip, beat).is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_plays_on_round_the_songs_loop() {
+        let mut project = project(ClipKind::Audio);
+        project.loop_range = (0.0, 8.0);
+        let a = project.tracks[0].id;
+        let mut launch = Launch::default();
+        let mut transport = Transport::default();
+        transport.looping = true;
+        playing(&mut transport, 2.0);
+        launch.advance(&project, &transport);
+        launch.launch(&project, &mut transport, a, 0);
+        playing(&mut transport, 4.5);
+        launch.advance(&project, &transport);
+        assert_eq!(launch.playing[0].from, 0.0, "heard from the loop's start, to come round");
+        // Launched again past the loop's end: once round, at its start.
+        playing(&mut transport, 7.99);
+        launch.advance(&project, &transport);
+        launch.launch(&project, &mut transport, a, 1);
+        assert_eq!((launch.queued[0].at, launch.queued[0].wraps), (0.0, true));
+        let laid: Vec<(f64, f64)> = launch.heard_clips(&project, &transport).iter().map(|(_, c)| (c.start, c.end())).collect();
+        assert_eq!(laid, [(4.0, 8.0), (0.0, 4.0)], "this lap played on, the next from the loop's start");
+        playing(&mut transport, 7.995);
+        launch.advance(&project, &transport);
+        assert_eq!(launch.playing[0].row, 0, "not before it comes round");
+        playing(&mut transport, 0.02);
+        launch.advance(&project, &transport);
+        assert_eq!((launch.playing[0].row, launch.playing[0].at), (1, 0.0));
+    }
+
+    #[test]
+    fn what_plays_while_recording_is_taken_as_it_played() {
+        for kind in ClipKind::ALL {
+            let mut project = project(kind);
+            let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+            let mut launch = Launch::default();
+            let mut transport = Transport::default();
+            transport.recording = true;
+            launch.launch(&project, &mut transport, a, 0);
+            launch.launch(&project, &mut transport, b, 0);
+            assert!(launch.queued.iter().all(|q| q.at == 0.0), "{kind:?}: both with the song starting");
+            launch.advance(&project, &transport);
+            // A switched to its other slot at bar 3, B stopped at bar 4.
+            playing(&mut transport, 6.0);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, a, 1);
+            playing(&mut transport, 9.0);
+            launch.advance(&project, &transport);
+            launch.stop(&project, &transport, b);
+            playing(&mut transport, 13.0);
+            launch.advance(&project, &transport);
+            // The recording ends at 14 while A plays on.
+            playing(&mut transport, 14.0);
+            transport.recording = false;
+            launch.advance(&project, &transport);
+            assert_eq!(launch.playing.len(), 1);
+            let taken: Vec<(Uid, f64, f64)> = launch.taken.iter().map(|t| (t.track, t.from, t.to)).collect();
+            assert_eq!(taken, [(a, 0.0, 8.0), (b, 0.0, 12.0), (a, 8.0, 14.0)], "{kind:?}");
+            let ids = write(&mut project, std::mem::take(&mut launch.taken));
+            assert_eq!(ids.len(), 3);
+            for (id, (track, from, to)) in ids.iter().zip(taken) {
+                let clip = project.clip(*id).unwrap();
+                assert_eq!((project.clip_track(*id).unwrap().id, clip.start, clip.end(), clip.kind()), (track, from, to, kind), "{kind:?}");
+            }
+            // A's first slot twice round, looped; B's three times; A's second cut short.
+            let first = project.clip(ids[0]).unwrap();
+            assert_eq!((first.loop_region, first.pieces().len()), (Some((0.0, 4.0)), 2), "{kind:?}");
+            assert_eq!(project.clip(ids[2]).unwrap().pieces().len(), 2, "{kind:?}");
+            // Over what was there: A's timeline clip from 14 on, B's from 12 on.
+            let rest: Vec<(f64, f64)> = project.tracks[0].clips.iter().filter(|c| !ids.contains(&c.id)).map(|c| (c.start, c.end())).collect();
+            assert_eq!(rest, [(14.0, 64.0)], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_recording_round_the_loop_takes_each_lap() {
+        let mut project = project(ClipKind::Midi);
+        project.loop_range = (0.0, 8.0);
+        let a = project.tracks[0].id;
+        let mut launch = Launch::default();
+        let mut transport = Transport::default();
+        (transport.looping, transport.recording) = (true, true);
+        launch.launch(&project, &mut transport, a, 0);
+        launch.advance(&project, &transport);
+        playing(&mut transport, 7.9);
+        launch.advance(&project, &transport);
+        playing(&mut transport, 0.1);
+        launch.advance(&project, &transport);
+        transport.playing = false;
+        launch.advance(&project, &transport);
+        let taken: Vec<(f64, f64)> = launch.taken.iter().map(|t| (t.from, t.to)).collect();
+        assert_eq!(taken, [(0.0, 8.0)], "the lap round, then the moment of the next");
+    }
+
+    #[test]
+    fn the_keyboard_plays_notes_or_launches_not_both() {
+        let mut launch = Launch::default();
+        let mut notes = true;
+        launch.one_mode(&mut notes);
+        launch.keys = true;
+        launch.one_mode(&mut notes);
+        assert!(!notes, "launching turned on turns notes off");
+        notes = true;
+        launch.one_mode(&mut notes);
+        assert!(!launch.keys && notes, "and the other way round");
+    }
+}

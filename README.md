@@ -549,6 +549,34 @@ The bank is part of the project: it is saved in the `.mmsp`, with the media of t
 
 Sources: [the bank](src/model/bank.rs), [the panel](src/ui/bank.rs).
 
+## Clip launcher
+
+The Clip Launcher panel plays clips of the bank as a performance: a grid with a column for each track across the top, in the order of the tracks with their names and colours (a group's tracks hidden while it is folded, as in the mixer), and rows of slots going down, one empty row always below the last one filled (eight at least). It isn't in the built-in layouts: add it with Panels (`layout place launcher center`).
+
+A slot holds a clip of its own, a copy of a bank entry's, so it plays what that entry was, of any kind: MIDI, audio, video or animation. Drag an entry of the Clip Bank onto a slot, empty or full, to put its clip there; or click an empty slot (right-click a full one) for a list of the bank's entries under their tracks, with a field to search them by name, and pick one; a full slot's list also has Clear Slot. Drag a slot onto another to move its clip there, or hold the copy modifier (Cmd/Ctrl) to copy it. A group's column holds no clips. Which clip is in which slot is part of the project: it is saved in the `.mmsp` with the media of its audio and video clips, shared in a session, and each change is a step of the history. Deleting a track takes its slots with it, and Undo brings them back.
+
+Click a full slot to launch it: it plays from the next bar (or what Quantize in the panel's title says: none, a beat, one, two or four bars) over and over, round its loop, or the whole clip where it has none. One slot plays on a track at a time; launching another there takes over at the next bar, and the square under a column's name stops it there. A row's button at its start launches the row: its slots play and the tracks with nothing in it stop. A group's slot and stop button launch and stop its tracks'. Stop All stops everything. Launching with the song stopped starts it. While a slot plays on a track, the track's clips on the timeline are silent, until it is stopped there or the song stops. A slot playing shows how far round its clip is along its foot and is outlined; one waiting for its bar blinks. Playing the launcher is each person's own, as the transport is: it isn't shared in a session and isn't in the history.
+
+What plays goes through the track as its own clips do: MIDI through its note effects and instrument, audio through its effects, video and animation into its picture in the Preview. The launcher lays out what plays and waits to as clips of the arranger over the track's own (laid out ahead, and further as the song gets there), in a copy of the project that the audio engine and the Preview are given in place of the project itself. In the song's loop a slot plays on as the loop comes round; launching past the loop's end lands at its start once it comes round.
+
+Record while slots play (with no track selected to record notes into, Record records the launcher alone) and each slot is written into the timeline on its track for as long as it played, once the recording ends: a clip of its own kind from where it started (or where the recording began), looped as it played, over what was there. Switching or stopping a slot, or the song's loop coming round, ends a piece. It is one step of the history with what else was recorded.
+
+With Keys on in the panel's title (Cmd/Ctrl+Shift+L), the computer keyboard launches the slots in view: the row of digits 1 to 0, Q to P, A to ; and Z to / launch the first four rows in view, ten columns each from the first in view, as the key shown on each slot says. Meanwhile those keys play no notes and do no other shortcut; Space still plays and stops. Turning it on turns Keyboard MIDI off and the other way round. The keys are under Clip Launcher Keys in the shortcuts, to bind elsewhere.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `launcher` | The launch quantize, whether Keys is on, the column and row the keys start from, and how many rows there are; then each column, `column <n> track=<index> "<name>"` (`group` for a group); each full slot, `slot track=<index> row=<row> clip=<id> <kind> "<name>" length=<beats> idle\|queued\|playing\|recording\|stopping`; and what waits for its beat, `queued track=<index> launch row=<row>\|stop at=<beat>`. |
+| `launcher-set <track> <row> <entry>` | Puts a bank entry's clip in a slot (rows from 0). Returns the slot clip's ID. An undoable step. |
+| `launcher-clear <track> <row>` | Empties a slot. An undoable step. |
+| `launcher-move <track> <row> <to track> <to row> [copy]` | Moves a slot's clip to another slot, or copies it there as a clip of its own. Returns its ID. An undoable step. |
+| `launch <track> <row>` | Launches a slot (a group's: those of its tracks), the song starting if it is stopped. Returns the beat it starts at. |
+| `launch-row <row>` | Launches a row. Returns how many slots it launched. |
+| `launcher-stop <track>\|all` | Stops what plays on a track (a group's tracks), or everywhere, where the quantize lands. |
+| `launcher-keys [on\|off]` | The computer keyboard's launching. |
+| `launcher-quantize [off\|beat\|bar\|2bars\|4bars]` | Where launches and stops land. |
+
+Sources: [the slots](src/model/launcher.rs), [playing them](src/launch.rs), [the panel](src/ui/launcher.rs).
+
 ## Browser, import, and preview
 
 | Command | Behavior / payload |

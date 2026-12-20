@@ -2625,6 +2625,235 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     }
 }
 
+/// How big a slot of the Clip Launcher is, and the head of its column over it: what the launcher's
+/// grid lays its cells out by.
+pub const SLOT_SIZE: egui::Vec2 = vec2(116.0, 40.0);
+/// How tall the head of a column of the launcher is.
+pub const COLUMN_HEAD_H: f32 = 44.0;
+/// How wide the launcher's column of rows (their numbers and launch buttons) is.
+pub const SCENE_W: f32 = 52.0;
+
+/// How tall the bar along a slot's foot showing how far round its clip is.
+const SLOT_PROGRESS_H: f32 = 4.0;
+
+/// A play triangle in `rect`'s middle.
+fn play_glyph(painter: &egui::Painter, rect: Rect, color: Color32, filled: bool) {
+    let c = rect.center();
+    let points = vec![c + vec2(-3.5, -5.0), c + vec2(5.0, 0.0), c + vec2(-3.5, 5.0)];
+    match filled {
+        true => painter.add(Shape::convex_polygon(points, color, Stroke::NONE)),
+        false => painter.add(Shape::closed_line(points, Stroke::new(1.2_f32, color))),
+    };
+}
+
+/// A stop square in `rect`'s middle.
+fn stop_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
+    painter.rect_filled(Rect::from_center_size(rect.center(), vec2(8.0, 8.0)), 1.0, color);
+}
+
+/// Whether something blinking is lit now, at about two blinks a second; asks for the frames that
+/// blink it.
+fn blink(ui: &Ui) -> bool {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    (ui.input(|i| i.time) * 4.0) as i64 % 2 == 0
+}
+
+/// A slot of the Clip Launcher: empty, or its clip's kind, name and a small picture of it, with how
+/// it plays (a slot playing shows how far round it is, one waiting to start blinks) and the key that
+/// launches it. Built as a `ListRow` is, and drawn in the rectangle the launcher's grid gives it.
+pub struct SlotCell<'a> {
+    clip: Option<(&'a str, &'a str, Color32)>,
+    picture: Option<&'a Picture<'a>>,
+    launched: crate::launch::State,
+    progress: Option<f32>,
+    key: Option<String>,
+    /// Out of reach: a group's slot, which launches the slots of its tracks.
+    group: bool,
+}
+
+impl<'a> SlotCell<'a> {
+    pub fn empty() -> Self {
+        Self { clip: None, picture: None, launched: Default::default(), progress: None, key: None, group: false }
+    }
+
+    /// A slot holding a clip: its name, the badge of its kind and its colour.
+    pub fn clip(name: &'a str, badge: &'a str, color: Color32) -> Self {
+        Self { clip: Some((name, badge, color)), ..Self::empty() }
+    }
+
+    /// A group's slot, launching what its tracks hold in its row.
+    pub fn group(color: Color32, filled: bool) -> Self {
+        Self { clip: filled.then_some(("", "", color)), group: true, ..Self::empty() }
+    }
+
+    pub fn picture(self, draw: &'a Picture<'a>) -> Self {
+        Self { picture: Some(draw), ..self }
+    }
+
+    /// How it plays, and how far round its clip is while it does (0 to 1).
+    pub fn launched(self, state: crate::launch::State, progress: Option<f32>) -> Self {
+        Self { launched: state, progress, ..self }
+    }
+
+    /// The key that launches it.
+    pub fn key(self, key: Option<String>) -> Self {
+        Self { key, ..self }
+    }
+
+    pub fn show(self, ui: &mut Ui, rect: Rect, id: egui::Id) -> Response {
+        use crate::launch::State;
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let name = match self.clip {
+            Some((name, ..)) if !self.group => format!("Slot {name}"),
+            Some(_) => "Group slot".into(),
+            None => "Empty slot".into(),
+        };
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &name));
+        let painter = ui.painter_at(rect);
+        let cell = rect.shrink(1.0);
+        let hovered = response.hovered();
+        let lit = !matches!(self.launched, State::Queued) || blink(ui);
+        let playing = matches!(self.launched, State::Playing | State::Recording | State::Stopping);
+        let tone = if self.launched == State::Recording { theme::arm() } else { theme::live() };
+        let button = Rect::from_min_size(cell.min, vec2(18.0, cell.height()));
+        match self.clip {
+            None => {
+                painter.rect_filled(cell, 2.0, theme::panel_dark());
+                painter.rect_stroke(cell, 2.0, line(), egui::StrokeKind::Inside);
+                if hovered && !self.group {
+                    painter.rect_filled(cell, 2.0, hover_tint());
+                    painter.text(cell.center(), Align2::CENTER_CENTER, "+", FontId::proportional(BAR_TEXT), theme::text_dim());
+                }
+            }
+            Some((name, badge, color)) => {
+                let body = theme::clip_body(color, playing, false, 1.0);
+                painter.rect_filled(cell, 2.0, body);
+                if hovered {
+                    painter.rect_filled(cell, 2.0, hover_tint());
+                }
+                let ink = theme::contrast_text(body);
+                let glyph = if playing || (self.launched == State::Queued && lit) { tone } else { ink.gamma_multiply(0.7) };
+                play_glyph(&painter, button, glyph, playing || self.launched == State::Queued);
+                if !self.group {
+                    let text = Rect::from_min_max(pos2(button.right(), cell.top() + 2.0), pos2(cell.right() - 3.0, cell.top() + 14.0));
+                    painter.text(text.left_center(), Align2::LEFT_CENTER, badge, FontId::monospace(BADGE_TEXT), ink.gamma_multiply(0.7));
+                    small_text(&painter, text.with_min_x(text.left() + 24.0), name, ink);
+                    if let Some(draw) = self.picture {
+                        draw(&painter, Rect::from_min_max(pos2(button.right(), cell.top() + 16.0), pos2(cell.right() - 3.0, cell.bottom() - SLOT_PROGRESS_H - 2.0)));
+                    }
+                }
+            }
+        }
+        if let Some(progress) = self.progress {
+            let bar = Rect::from_min_max(pos2(cell.left() + 2.0, cell.bottom() - SLOT_PROGRESS_H - 1.0), pos2(cell.right() - 2.0, cell.bottom() - 1.0));
+            painter.rect_filled(bar, 0.0, theme::panel_dark());
+            painter.rect_filled(bar.with_max_x(bar.left() + bar.width() * progress.clamp(0.0, 1.0)), 0.0, tone);
+        }
+        if self.launched == State::Stopping && blink(ui) {
+            painter.rect_stroke(cell, 2.0, Stroke::new(1.0_f32, theme::text_dim()), egui::StrokeKind::Inside);
+        }
+        if playing || (self.launched == State::Queued && lit) {
+            painter.rect_stroke(cell, 2.0, Stroke::new(1.5_f32, tone), egui::StrokeKind::Inside);
+        }
+        if let Some(key) = &self.key {
+            let galley = painter.layout_no_wrap(key.clone(), FontId::monospace(BADGE_TEXT), theme::text());
+            let tag = Rect::from_min_size(pos2(cell.right() - galley.size().x - 6.0, cell.top() + 1.0), galley.size() + vec2(4.0, 0.0));
+            painter.rect_filled(tag, 2.0, theme::header());
+            painter.galley(tag.min + vec2(2.0, 0.0), galley, theme::text());
+        }
+        response
+    }
+}
+
+/// What the head of a column of the Clip Launcher was used for.
+pub struct ColumnHead {
+    /// Its name, which picks its track.
+    pub name: Response,
+    /// The stop button.
+    pub stop: Response,
+    /// A group's fold arrow.
+    pub fold: Option<Response>,
+}
+
+/// The head of a column of the Clip Launcher: its track's colour and name (a group's with its fold
+/// arrow) and the button stopping what plays there, lit while something does.
+pub struct ColumnHeadCell<'a> {
+    name: &'a str,
+    color: Color32,
+    fold: Option<bool>,
+    selected: bool,
+    playing: bool,
+}
+
+impl<'a> ColumnHeadCell<'a> {
+    pub fn new(name: &'a str, color: Color32) -> Self {
+        ColumnHeadCell { name, color, fold: None, selected: false, playing: false }
+    }
+
+    /// A group's, folded or not.
+    pub fn fold(mut self, folded: Option<bool>) -> Self {
+        self.fold = folded;
+        self
+    }
+
+    /// Its track is the one selected.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Something plays in it.
+    pub fn playing(mut self, playing: bool) -> Self {
+        self.playing = playing;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui, rect: Rect, id: egui::Id) -> ColumnHead {
+        let ColumnHeadCell { name, color, fold, selected, playing } = self;
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel() });
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 4.0)), 0.0, color);
+        outline(&painter, rect);
+        let mut x = rect.left() + INDENT;
+        let fold = fold.map(|folded| {
+            let toggle = fold_toggle(ui, &painter, pos2(x + 4.0, rect.top() + 16.0), id.with("fold"), folded);
+            x += 14.0;
+            toggle
+        });
+        let stop_rect = Rect::from_min_size(pos2(rect.left() + 2.0, rect.bottom() - 18.0), vec2(rect.width() - 4.0, 16.0));
+        let title = Rect::from_min_max(pos2(x, rect.top() + 6.0), pos2(rect.right() - 4.0, stop_rect.top() - 2.0));
+        let name_response = ui.interact(title, id.with("name"), Sense::click());
+        name_response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+        small_text(&painter, title, name, theme::text());
+        let stop = ui.interact(stop_rect, id.with("stop"), Sense::click());
+        stop.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), format!("Stop {name}")));
+        if stop.hovered() {
+            painter.rect_filled(stop_rect, 2.0, hover_tint());
+        }
+        stop_glyph(&painter, stop_rect, if playing { theme::text() } else { theme::text_dim().gamma_multiply(0.6) });
+        ColumnHead { name: name_response, stop: stop.on_hover_text("Stop what plays here, at the next bar"), fold }
+    }
+}
+
+/// A row's cell at the start of the Clip Launcher, at `rect`: its number and the button launching
+/// all of it, lit while one of its slots plays.
+pub fn scene_cell(ui: &mut Ui, rect: Rect, id: egui::Id, row: usize, filled: bool, playing: bool) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), format!("Launch row {}", row + 1)));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::panel());
+    if response.hovered() && filled {
+        painter.rect_filled(rect, 0.0, hover_tint());
+    }
+    outline(&painter, rect);
+    painter.text(pos2(rect.left() + INDENT, rect.center().y), Align2::LEFT_CENTER, (row + 1).to_string(), FontId::proportional(NOTE_TEXT), theme::text_dim());
+    if filled {
+        let button = Rect::from_min_size(pos2(rect.right() - 22.0, rect.top()), vec2(18.0, rect.height()));
+        play_glyph(&painter, button, if playing { theme::live() } else { theme::text_dim() }, playing);
+    }
+    response.on_hover_text("Launch this row: its slots play, the other tracks stop")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

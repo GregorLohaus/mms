@@ -18,10 +18,13 @@ pub enum Scope {
     Slices,
     /// While the computer keyboard plays notes, the only shortcuts that work.
     KeyboardMidi,
+    /// While the computer keyboard launches the Clip Launcher's slots: those keys, before any other
+    /// shortcut on them.
+    Launcher,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 10] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi];
+    pub const ALL: [Scope; 11] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -35,6 +38,7 @@ impl Scope {
             Scope::Paint => "Paint",
             Scope::Slices => "Slices",
             Scope::KeyboardMidi => "Keyboard MIDI",
+            Scope::Launcher => "Clip Launcher Keys",
         }
     }
 }
@@ -150,7 +154,16 @@ pub enum Action {
     DeviceDeselect,
     Report,
     ReportArea,
+    /// The Clip Launcher's computer keyboard mode on or off.
+    LauncherKeys,
+    /// Launches the slot of the keys' window: ten to a row, `LAUNCH_KEYS` in all.
+    Launch(u8),
 }
+
+/// How many slots the computer keyboard launches: four rows of ten.
+pub const LAUNCH_KEYS: usize = 40;
+/// How many slots of a row it reaches.
+pub const LAUNCH_COLUMNS: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Binding {
@@ -254,7 +267,21 @@ pub fn specs() -> &'static [Spec] {
         let joins: &'static [Scope] = &[Scope::Slices, Scope::NoteEditor, Scope::AudioEditor];
         let paint: &'static [Scope] = &[Scope::Paint];
         let devices: &'static [Scope] = &[Scope::Devices];
-        vec![
+        let launcher: &'static [Scope] = &[Scope::Launcher];
+        // The keys of the launcher's slots: the row of digits and the three of letters below it.
+        let rows: [[Key; LAUNCH_COLUMNS]; 4] = [
+            [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0],
+            [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P],
+            [Key::A, Key::S, Key::D, Key::F, Key::G, Key::H, Key::J, Key::K, Key::L, Key::Semicolon],
+            [Key::Z, Key::X, Key::C, Key::V, Key::B, Key::N, Key::M, Key::Comma, Key::Period, Key::Slash],
+        ];
+        let slots = (0..LAUNCH_KEYS).map(|n| {
+            let (row, column) = (n / LAUNCH_COLUMNS, n % LAUNCH_COLUMNS);
+            let id: &'static str = Box::leak(format!("launcher.slot-{}-{}", row + 1, column + 1).into_boxed_str());
+            let label: &'static str = Box::leak(format!("Launch Row {} Col {}", row + 1, column + 1).into_boxed_str());
+            key(Action::Launch(n as u8), id, label, launcher, &[(none, rows[row][column])])
+        });
+        let mut specs = vec![
             key(Action::FramePrevious, "paint.previous", "Previous Frame", paint, &[(none, Key::ArrowLeft)]),
             key(Action::FrameNext, "paint.next", "Next Frame", paint, &[(none, Key::ArrowRight)]),
             key(Action::DrawnPrevious, "paint.previous-drawn", "Previous Drawn Frame", paint, &[(shift, Key::ArrowLeft)]),
@@ -363,7 +390,10 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor], "Middle-Drag", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
             gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
-        ]
+            key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher], &[(ctrl_shift, Key::L)]),
+        ];
+        specs.extend(slots);
+        specs
     })
 }
 
@@ -474,7 +504,11 @@ pub fn cancel_capture() {
 }
 
 fn conflicts(a: &Spec, b: &Spec) -> bool {
+    // The launcher's keys go before every other shortcut while they launch, and are no shortcuts
+    // otherwise: they share keys with none.
+    let launches = |s: &Spec| s.scopes == [Scope::Launcher];
     a.action != b.action
+        && launches(a) == launches(b)
         && a.gesture.is_none()
         && b.gesture.is_none()
         && (a.scopes.contains(&Scope::Global) || b.scopes.contains(&Scope::Global) || a.scopes.iter().any(|s| b.scopes.contains(s)))

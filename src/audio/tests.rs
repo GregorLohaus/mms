@@ -1611,3 +1611,84 @@ fn a_device_reports_what_it_hears_with_the_song_stopped_and_then_falls_quiet() {
     live.rig.run(0.5);
     assert_eq!(count(&mut probes), 0, "and once it has died away the device falls quiet");
 }
+
+/// A project whose first track has a clip of `kind` on the timeline sounding low (a 220 Hz file, or
+/// A2 on its Polysynth) all through, and a slot of `kind` sounding high (880 Hz, A5), two beats long;
+/// with the files for both in the rig.
+fn launcher_project(kind: crate::model::ClipKind) -> (Project, Rig) {
+    use crate::model::{ClipContent, ClipKind, Note};
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let t = project.add_track("Launched");
+    let index = project.track_index(t).unwrap();
+    if kind == ClipKind::Midi {
+        let id = project.new_id();
+        project.tracks[index].devices.push(Device::create("Polysynth", id).unwrap());
+    }
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    let sound = |clip: &mut crate::model::Clip, hz: f32, pitch: u8, media: &mut crate::media_cache::MediaCache| match &mut clip.content {
+        ClipContent::Midi(m) => {
+            m.add(Note::new(pitch, 0.0, clip.length, 0.9));
+        }
+        ClipContent::Audio(m) | ClipContent::Video(m) => {
+            let path = std::path::PathBuf::from(format!("/virtual/{hz}.wav"));
+            let n = (SR * 10.0) as usize;
+            let sine: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * hz * i as f32 / SR).sin() * 0.5).collect();
+            media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, sine.clone(), sine));
+            m.path = Some(path);
+        }
+        ClipContent::Animation(_) => {}
+    };
+    let mut low = project.new_clip(kind, 0.0, 16.0);
+    sound(&mut low, 220.0, 45, &mut media);
+    project.tracks[index].clips.push(low);
+    let mut high = project.new_clip(kind, 0.0, 2.0);
+    sound(&mut high, 880.0, 81, &mut media);
+    project.set_slot(t, 0, high);
+    let mut rig = Rig::new();
+    rig.media = Some(media);
+    (project, rig)
+}
+
+#[test]
+fn a_track_plays_its_launched_slot_in_place_of_its_clips() {
+    use crate::launch::Launch;
+    use crate::model::ClipKind;
+    for kind in [ClipKind::Midi, ClipKind::Audio, ClipKind::Video] {
+        let (project, mut rig) = launcher_project(kind);
+        let track = project.tracks[0].id;
+        // Launched at beat 1 while the song plays: it comes in at bar 2 (beat 4, 2 s), then is
+        // stopped at bar 3 (beat 8, 4 s).
+        let mut launch = Launch::default();
+        let mut transport = crate::session::Transport::default();
+        transport.playing = true;
+        transport.playhead = 1.0;
+        launch.advance(&project, &transport);
+        launch.launch(&project, &mut transport, track, 0);
+        transport.playhead = 4.5;
+        launch.advance(&project, &transport);
+        launch.stop(&project, &transport, track);
+        let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport));
+        rig.sync(&heard, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 6.0);
+        let part = |a: f32, b: f32| &out[(a * SR) as usize..(b * SR) as usize];
+        let (before, slot, after) = (crossings(part(0.3, 1.9)), crossings(part(2.1, 3.9)), crossings(part(4.3, 5.9)));
+        assert!(before < 400.0 && after < 400.0, "{kind:?}: the timeline before and after: {before} {after}");
+        assert!(slot > 700.0, "{kind:?}: the slot in its place, the timeline silent: {slot}");
+        // Nothing of the low sound under it: averaged over two of the high one's periods, which
+        // takes that away, nothing is left.
+        let low = |signal: &[f32]| -> Vec<f32> { signal.windows(109).step_by(7).map(|w| w.iter().sum::<f32>() / 109.0).collect() };
+        let (under, alone) = (rms(&low(part(2.1, 3.9))), rms(&low(part(0.3, 1.9))));
+        assert!(under < 0.1 * alone, "{kind:?}: the timeline is silent while the slot plays: {under} of {alone}");
+        // Over and over: the second time round as the first.
+        let (first, second) = (rms(part(2.1, 2.9)), rms(part(3.1, 3.9)));
+        assert!(first > 0.05 && (first - second).abs() < 0.2 * first, "{kind:?}: {first} {second}");
+        // The other way: nothing launched, the timeline throughout.
+        let (project, mut rig) = launcher_project(kind);
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        let out = capture(&mut rig, 4.0);
+        assert!(crossings(&out[(2.1 * SR) as usize..(3.9 * SR) as usize]) < 400.0, "{kind:?}");
+    }
+}

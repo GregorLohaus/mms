@@ -235,6 +235,62 @@ fn everyone_has_the_same_clip_bank() {
 }
 
 #[test]
+fn everyone_has_the_same_clip_launcher() {
+    use crate::model::ClipKind;
+    for kind in ClipKind::ALL {
+        let mut room = Room::new(&Project::demo(), "Demo".into(), false);
+        let mut people: Vec<Someone> = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name)).into();
+        settle(&mut room, &mut people);
+        let slots = |people: &[Someone]| people.iter().map(|p| p.project.slots.clone()).collect::<Vec<_>>();
+        // Anna makes a clip, which comes into the bank, and puts it in a slot.
+        ids::take_seat(Some(people[0].seat as u64));
+        let mut clip = people[0].project.new_clip(kind, 400.0, 4.0);
+        crate::model::launcher_fill(&mut clip, 7);
+        people[0].project.tracks[1].clips.push(clip);
+        settle(&mut room, &mut people);
+        let entry = people[0].project.bank.last().unwrap().id();
+        let (a, b) = (people[0].project.tracks[1].id, people[0].project.tracks[2].id);
+        ids::take_seat(Some(people[0].seat as u64));
+        let id = people[0].project.fill_slot(a, 0, entry).unwrap();
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.slot(a, 0).is_some_and(|s| s.clip.id == id && s.clip.kind() == kind)), "{kind:?}");
+        // Ben moves it, Anna copies it back.
+        ids::take_seat(Some(people[1].seat as u64));
+        people[1].project.move_slot((a, 0), (b, 3), false).unwrap();
+        settle(&mut room, &mut people);
+        ids::take_seat(Some(people[0].seat as u64));
+        let copy = people[0].project.move_slot((b, 3), (a, 1), true).unwrap();
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.slot(b, 3).is_some() && p.project.slot(a, 1).is_some_and(|s| s.clip.id == copy)), "{kind:?}");
+        // Ben clears one, and takes that back.
+        ids::take_seat(Some(people[1].seat as u64));
+        people[1].project.clear_slot(b, 3);
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.slot(b, 3).is_none()), "{kind:?}");
+        let Someone { history, project, selection, .. } = &mut people[1];
+        history.undo(project, selection);
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.slot(b, 3).is_some()), "{kind:?}");
+        // Both fill the same slot at once: both have the same one there.
+        for (who, n) in [(0, 8), (1, 9)] {
+            ids::take_seat(Some(people[who].seat as u64));
+            let mut clip = people[who].project.new_clip(kind, 0.0, 2.0);
+            crate::model::launcher_fill(&mut clip, n);
+            people[who].project.set_slot(a, 5, clip);
+            people[who].frame(0);
+        }
+        settle(&mut room, &mut people);
+        let there: Vec<Uid> = people.iter().map(|p| p.project.slot(a, 5).unwrap().clip.id).collect();
+        assert_eq!(there[0], there[1], "{kind:?}");
+        assert_eq!(slots(&people)[0], slots(&people)[1], "{kind:?}");
+        for p in &people {
+            assert!(same(&doc(&p.project), room.doc(), personal), "{kind:?}: {}", difference(&doc(&p.project), room.doc()));
+        }
+    }
+    ids::take_seat(None);
+}
+
+#[test]
 fn what_was_on_its_way_when_the_connection_was_lost_arrives_once() {
     for (arrived, confirmed) in [(false, false), (true, false), (true, true)] {
         let mut room = Room::new(&Project::demo(), "Demo".into(), false);

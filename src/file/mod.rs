@@ -494,6 +494,15 @@ fn read_banked(el: &Element, ids: &mut Ids) -> Result<crate::model::Banked, Stri
     Ok(crate::model::Banked { clip: read_clip(el, ids)?, follows: Uid(el.parse("follows")?), track: Uid(el.parse("track")?), track_name: el.get("trackName").map(String::from) })
 }
 
+/// A clip of the Clip Launcher, with the place of its slot.
+fn slot_element(slot: &crate::model::Slot) -> Element {
+    clip_element(&slot.clip).attr("track", slot.track.0).attr("row", slot.row)
+}
+
+fn read_slot(el: &Element, ids: &mut Ids) -> Result<crate::model::Slot, String> {
+    Ok(crate::model::Slot { clip: read_clip(el, ids)?, track: Uid(el.parse("track")?), row: el.parse("row")? })
+}
+
 fn media_name(media: &crate::model::MediaRef) -> Option<String> {
     media.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
 }
@@ -698,6 +707,7 @@ pub fn document(project: &Project, selection: &Selection, with_state: bool) -> E
                 .child(Element::new("tracks").children(project.tracks.iter().map(|t| track_element("track", t, with_state))))
                 .child(track_element("master", &project.master, with_state))
                 .child(Element::new("bank").children(project.bank.iter().map(bank_element)))
+                .child(Element::new("launcher").children(project.slots.iter().map(slot_element)))
                 .child(settings_element(&project.settings)),
         )
         .child(selection_element(selection))
@@ -940,6 +950,7 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
         project.master = read_track(master, &mut ids, blobs)?;
     }
     project.bank = el.nested("bank", "clip").map(|c| read_banked(c, &mut ids)).collect::<Result<_, _>>()?;
+    project.slots = el.nested("launcher", "clip").map(|c| read_slot(c, &mut ids)).collect::<Result<_, _>>()?;
     project.settings = read_settings(el.find("settings"))?;
     project.tidy();
     project.reserve_ids(ids.0.max(el.parse_or("nextId", 0)?));

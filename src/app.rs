@@ -35,6 +35,8 @@ pub struct App {
     recorder: Option<(crate::recorder::Recorder, crate::session::Selection)>,
     placed: std::collections::HashMap<crate::model::Uid, (usize, f64, f64)>,
     seen_jumps: u64,
+    /// The project as the Clip Launcher has it heard, while it plays.
+    heard: crate::launch::Heard,
     scanner: Scanner,
     video: crate::media_cache::MediaCache,
     browser: crate::ui::browser::Browser,
@@ -117,6 +119,7 @@ impl App {
             recorder: None,
             placed: Default::default(),
             seen_jumps: 0,
+            heard: Default::default(),
             scanner: Scanner::start(waker.clone(), false),
             video: {
                 let mut video = crate::media_cache::MediaCache::new(waker.clone());
@@ -890,10 +893,26 @@ impl App {
             }
             return;
         }
+        // Recording only what the Clip Launcher plays: it ends as the song stops or Record is pressed again.
+        if self.session.transport.recording {
+            if request || stopped {
+                self.session.transport.recording = false;
+            }
+            return;
+        }
         if !request {
             return;
         }
         let Some(track) = self.session.selection.track.filter(|t| self.project.track(*t).is_some_and(|t| !t.group) && self.project.track_index(*t).is_some()) else {
+            // With no track to record notes into, what the launcher plays is recorded.
+            if !self.project.slots.is_empty() {
+                self.session.transport.recording = true;
+                if !self.session.transport.playing {
+                    let count_in = self.project.settings.count_in as f64 * self.project.bars().beats_per_bar(self.session.transport.playhead);
+                    self.session.transport.play_with(count_in);
+                }
+                return;
+            }
             self.session.status = Some(("Select a track (not a group) to record into".into(), std::time::Instant::now()));
             return;
         };
@@ -916,6 +935,21 @@ impl App {
         if !was_playing {
             let count_in = self.project.settings.count_in as f64 * self.project.bars().beats_per_bar(self.session.transport.playhead);
             self.session.transport.play_with(count_in);
+        }
+    }
+
+    /// Brings the Clip Launcher up to where the song is, and once a recording ends writes what its
+    /// slots played meanwhile into the timeline, in the same step of the history as what else was
+    /// recorded.
+    fn sync_launcher(&mut self) {
+        self.session.launch.advance(&self.project, &self.session.transport);
+        if self.session.transport.recording || self.session.launch.taken.is_empty() {
+            return;
+        }
+        let taken = std::mem::take(&mut self.session.launch.taken);
+        let ids = crate::launch::write(&mut self.project, taken);
+        if !ids.is_empty() && self.session.action_label.is_none() {
+            self.session.action_label = Some("Record Clip Launcher".into());
         }
     }
 
@@ -944,11 +978,14 @@ impl App {
             self.session.pattern_play = self.session.pattern_play.or_else(|| self.pattern_in_focus(ctx));
             self.sync_live();
         }
+        // What the launcher plays, laid out over the project for the engine and the picture.
+        let clips = self.session.launch.heard_clips(&self.project, &self.session.transport);
+        let heard = self.heard.update(&self.project, clips).unwrap_or(&self.project);
         let transport = &mut self.session.transport;
         self.video.poll_audio();
-        self.audio.sync(&self.project, transport.looping, &mut self.video);
+        self.audio.sync(heard, transport.looping, &mut self.video);
         self.video.ofx.retain(&self.project);
-        self.video.ofx.schedule(&self.project, transport.playhead);
+        self.video.ofx.schedule(heard, transport.playhead);
         if self.audio.is_running() {
             if transport.playing
                 && let Some(beat) = self.audio.playhead()
@@ -1128,6 +1165,7 @@ impl eframe::App for App {
         if ctx.options(|o| o.input_options.zoom_modifier) != zoom {
             ctx.options_mut(|o| o.input_options.zoom_modifier = zoom);
         }
+        crate::ui::launcher::keys(ctx, &self.project, &mut self.session);
         if self.session.keys.handle(ctx, &self.audio.live_sender()) {
             self.session.midi_activity.1 = Some(std::time::Instant::now());
         }
@@ -1137,6 +1175,7 @@ impl eframe::App for App {
         self.global_keys(ctx);
         self.project_requests(ctx);
         self.sync_recording();
+        self.sync_launcher();
         let name = self.display_name();
 
         let Self {
@@ -1154,6 +1193,7 @@ impl eframe::App for App {
             placed,
             seen_jumps,
             title_bar,
+            heard,
             ..
         } = self;
         arranger.follow_playhead(session);
@@ -1207,6 +1247,7 @@ impl eframe::App for App {
             browser: &mut *browser,
             browser_actions: &mut browser_actions,
             homes,
+            heard: heard.get(),
         };
         let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: &Panel| panels.draw(ui, rect, panel);
         let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
@@ -1401,6 +1442,8 @@ struct Panels<'a> {
     video: &'a mut crate::media_cache::MediaCache,
     browser: &'a mut crate::ui::browser::Browser,
     browser_actions: &'a mut Vec<crate::ui::browser::Action>,
+    /// The project as heard while the Clip Launcher plays: what the Preview shows.
+    heard: Option<&'a Project>,
     /// The panel (by key) each view shows in this frame: one at a time, since its widgets and
     /// state are one of each. See `Session::view_homes`.
     homes: std::collections::HashMap<crate::ui::layout::View, String>,
@@ -1460,7 +1503,7 @@ impl Panels<'_> {
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Bank | View::Preview | View::Paint | View::Scope => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Bank | View::Launcher | View::Preview | View::Paint | View::Scope => Margin::ZERO,
             v if v.edits_selection() => Margin::ZERO,
             _ => Margin::same(10),
         };
@@ -1486,7 +1529,7 @@ impl Panels<'_> {
             View::Devices => Some(Scope::Devices),
             View::Automation => Some(Scope::Automation),
             View::Paint => Some(Scope::Paint),
-            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Scope => None,
+            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Launcher | View::Scope => None,
         };
         let (main, bar) = match scope {
             Some(scope) => hints::split(ui, inner, scope),
@@ -1501,12 +1544,13 @@ impl Panels<'_> {
             View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, &mut self.arranger.axis),
             View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins),
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
-            View::Preview => crate::ui::preview::panel(view_ui, self.project, self.session, self.video),
+            View::Preview => crate::ui::preview::panel(view_ui, self.heard.unwrap_or(self.project), self.session, self.video),
             View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),
             View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
             View::Paint => crate::ui::paint::show(view_ui, self.project, self.session, self.video),
             View::Scope => crate::ui::scope::show(view_ui, self.project, self.session),
             View::Bank => crate::ui::bank::show(view_ui, self.project, self.session, self.video),
+            View::Launcher => crate::ui::launcher::show(view_ui, self.project, self.session, self.video),
         }
         if let (Some(bar), Some(scope)) = (bar, scope) {
             hints::bar(ui, bar, scope);

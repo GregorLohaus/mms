@@ -901,7 +901,7 @@ impl App {
             playhead: self.session.transport.playhead,
             looping: self.session.transport.looping,
             comping: self.project.settings.comping,
-            lap_base: if was_playing { self.audio.lap() } else { 0 },
+            lap_base: self.audio.lap(),
         };
         let before = self.session.selection.clone();
         let Some(rec) = crate::recorder::Recorder::start(&mut self.project, track, options) else { return };

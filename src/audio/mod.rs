@@ -98,6 +98,7 @@ pub struct Played {
     pub pitch: u8,
     pub velocity: f32,
     pub beat: f64,
+    /// How often the loop had come round when it was played, counted since the engine started.
     pub lap: u32,
     pub playing: bool,
     /// Set for MPE expression of the held note `pitch` (semitones of bend, or pressure or timbre

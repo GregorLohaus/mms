@@ -75,6 +75,8 @@ pub struct Recorder {
     pub comp: bool,
     created: bool,
     range: Option<(f64, f64)>,
+    /// Where in the loop recording began: the first lap is recorded from there.
+    from: f64,
     clip_start: f64,
     offset: f64,
     region: Option<(f64, f64)>,
@@ -146,6 +148,7 @@ impl Recorder {
             comp,
             created,
             range,
+            from: range.map_or(options.playhead, |(s, e)| if (s..e).contains(&options.playhead) { options.playhead } else { s }),
             clip_start,
             offset,
             region,
@@ -268,28 +271,50 @@ impl Recorder {
         laps
     }
 
-    fn write(&self, project: &mut Project, playhead: Option<f64>, grow_to: Option<f64>) -> usize {
-        let laps = self.takes(playhead);
+    /// The content lap `lap` was recorded over, recording now at `now`: the first lap from where
+    /// recording began, the last up to `now`, those between the whole loop, each stretched over
+    /// its `notes` (one quantized to before the start, say). A loop of the clip's own that the lap
+    /// wraps around gives two pieces.
+    fn recorded(&self, lap: u32, now: f64, notes: &[Note]) -> Vec<(f64, f64)> {
+        let Some((s, e)) = self.range else { return Vec::new() };
+        let a = if lap == 0 { self.from } else { s };
+        let b = if lap < self.lap || now < a { e } else { now.min(e) };
+        let (start, length) = (self.local(a), b - a);
+        let mut pieces = match self.region {
+            Some((rs, re)) if length >= re - rs - 1e-9 => vec![(rs, re)],
+            Some((rs, re)) if start + length > re => vec![(start, re), (rs, start + length - (re - rs))],
+            _ => vec![(start, start + length)],
+        };
+        for n in notes {
+            let away = |p: &&mut (f64, f64)| (p.0 - n.end()).max(n.start - p.1).max(0.0);
+            if let Some(p) = pieces.iter_mut().min_by(|x, y| away(x).total_cmp(&away(y))) {
+                *p = (p.0.min(n.start), p.1.max(n.end()));
+            }
+        }
+        pieces
+    }
+
+    fn write(&self, project: &mut Project, now: f64, sounding: bool) -> usize {
+        let laps = self.takes(sounding.then_some(now));
         let Some(clip) = project.clip_mut(self.clip) else { return 0 };
-        if self.range.is_none()
-            && let Some(beat) = grow_to
-        {
-            let end = if self.bars.is_bar_line(beat) { beat } else { self.bars.bar_end(beat) }.max(clip.end());
+        if self.range.is_none() {
+            let end = if self.bars.is_bar_line(now) { now } else { self.bars.bar_end(now) }.max(clip.end());
             clip.length = end - clip.start;
         }
-        let (offset, length) = (clip.offset, clip.length);
         let ClipContent::Midi(midi) = &mut clip.content else { return 0 };
         if self.comp {
-            // Each lap a take of its own beside the drawn notes and the takes before; the comp
-            // picks the last over the clip. Nothing is copied: the comp only chooses.
+            // Each lap a take of its own beside the drawn notes and the takes before, which the
+            // comp picks where the lap was recorded, a later lap over an earlier one; the comp
+            // stays as it was elsewhere. Nothing is copied: the comp only chooses.
             midi.takes = self.base_takes.clone();
             midi.comp = self.base_comp.clone();
             midi.notes = self.base.clone();
             for (lap, notes) in &laps {
-                midi.takes.push(Take { id: ids::later(self.first_take, *lap), notes: notes.clone() });
-            }
-            if let Some(lap) = laps.keys().last() {
-                midi.comp_range(ids::later(self.first_take, *lap), offset, offset + length);
+                let take = ids::later(self.first_take, *lap);
+                midi.takes.push(Take { id: take, notes: notes.clone() });
+                for (a, b) in self.recorded(*lap, now, notes) {
+                    midi.comp_range(take, a, b);
+                }
             }
         } else {
             let mut notes = self.base.clone();
@@ -304,7 +329,7 @@ impl Recorder {
     }
 
     pub fn update(&self, project: &mut Project, playhead: f64) {
-        self.write(project, Some(playhead), Some(playhead));
+        self.write(project, playhead, true);
     }
 
     pub fn finish(mut self, project: &mut Project, playhead: f64, quantize: Option<f64>) -> Option<String> {
@@ -320,7 +345,7 @@ impl Recorder {
                 n.start = (n.start / grid).round() * grid;
             }
         }
-        let count = self.write(project, None, Some(end));
+        let count = self.write(project, end, false);
         if count == 0 {
             if self.created {
                 project.remove_clips(&[self.clip]);
@@ -470,6 +495,7 @@ mod tests {
         let (mut project, track, mut rec) = setup(true, true);
         rec.feed(&[played(track, 60, 0.8, 4.0, 0), played(track, 60, 0.0, 4.5, 0), played(track, 61, 0.8, 6.0, 0), played(track, 61, 0.0, 6.5, 0)], 0);
         rec.feed(&[played(track, 70, 0.8, 4.0, 1), played(track, 70, 0.0, 4.5, 1), played(track, 71, 0.8, 6.0, 1), played(track, 71, 0.0, 6.5, 1)], 1);
+        rec.feed(&[], 2);
         let id = rec.clip;
         rec.finish(&mut project, 7.0, None);
         let Some(clip) = project.clip_mut(id) else { panic!() };
@@ -507,6 +533,83 @@ mod tests {
         let comped = m.comped();
         assert_eq!(comped.len(), 1);
         assert_eq!((comped[0].start, comped[0].end()), (0.5, 3.5));
+    }
+
+    /// A clip over the loop (4 to 8) with two takes, comped: take 1 over its first half, take 2
+    /// over the second.
+    fn comped_clip() -> (Project, Uid, Uid, [u32; 2]) {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        project.loop_range = (4.0, 8.0);
+        let mut clip = project.new_clip(ClipKind::Midi, 4.0, 4.0);
+        let ClipContent::Midi(m) = &mut clip.content else { panic!() };
+        for (id, pitch) in [(1, 60), (2, 72)] {
+            m.takes.push(Take { id, notes: vec![Note { id: 1, ..Note::new(pitch, 0.0, 4.0, 0.8) }] });
+        }
+        m.comp_range(1, 0.0, 2.0);
+        m.comp_range(2, 2.0, 4.0);
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        (project, track, id, [1, 2])
+    }
+
+    fn comp_of(project: &Project, id: Uid) -> Vec<(f64, f64, u32)> {
+        midi(project, id).comp.iter().map(|s| (s.start, s.end, s.take)).collect()
+    }
+
+    fn record(project: &mut Project, track: Uid, from: f64) -> Recorder {
+        Recorder::start(project, track, Options { playhead: from, looping: true, comping: true, lap_base: 0 }).unwrap()
+    }
+
+    #[test]
+    fn punching_in_comps_the_new_take_only_where_it_was_recorded() {
+        let (mut project, track, id, [one, two]) = comped_clip();
+        let mut rec = record(&mut project, track, 5.3);
+        rec.feed(&[played(track, 64, 0.8, 5.32, 0), played(track, 64, 0.0, 5.6, 0)], 0);
+        rec.update(&mut project, 5.8);
+        let new = midi(&project, id).takes[2].id;
+        assert!((comp_of(&project, id)[1].1 - 1.8).abs() < 1e-9, "while recording, the comp follows the playhead: {:?}", comp_of(&project, id));
+        // Quantized onto the beat before recording began: the comp reaches back to it.
+        assert_eq!(rec.finish(&mut project, 6.0, Some(1.0)).unwrap(), "Record MIDI");
+        assert_eq!(comp_of(&project, id), vec![(0.0, 1.0, one), (1.0, 2.0, new), (2.0, 4.0, two)]);
+    }
+
+    #[test]
+    fn recording_across_the_loop_end_comps_each_lap_where_it_played() {
+        let (mut project, track, id, [one, two]) = comped_clip();
+        let mut rec = record(&mut project, track, 7.0);
+        rec.feed(&[played(track, 64, 0.8, 7.2, 0), played(track, 64, 0.0, 7.5, 0)], 0);
+        rec.feed(&[played(track, 65, 0.8, 4.1, 1), played(track, 65, 0.0, 4.3, 1)], 1);
+        assert_eq!(rec.finish(&mut project, 4.5, None).unwrap(), "Record 2 Takes");
+        let m = midi(&project, id);
+        let (first, second) = (m.takes[2].id, m.takes[3].id);
+        assert_eq!(comp_of(&project, id), vec![(0.0, 0.5, second), (0.5, 2.0, one), (2.0, 3.0, two), (3.0, 4.0, first)]);
+    }
+
+    #[test]
+    fn a_whole_lap_comps_over_the_clip_and_later_laps_over_it() {
+        let (mut project, track, id, _) = comped_clip();
+        let mut rec = record(&mut project, track, 6.0);
+        rec.feed(&[played(track, 64, 0.8, 6.5, 0), played(track, 64, 0.0, 6.8, 0)], 0);
+        rec.feed(&[played(track, 65, 0.8, 4.5, 1), played(track, 65, 0.0, 4.8, 1)], 1);
+        rec.feed(&[played(track, 67, 0.8, 5.0, 2), played(track, 67, 0.0, 5.2, 2)], 2);
+        assert_eq!(rec.finish(&mut project, 5.5, None).unwrap(), "Record 3 Takes");
+        let m = midi(&project, id);
+        let (whole, last) = (m.takes[3].id, m.takes[4].id);
+        assert_eq!(comp_of(&project, id), vec![(0.0, 1.5, last), (1.5, 4.0, whole)]);
+    }
+
+    #[test]
+    fn a_lap_played_nothing_in_keeps_the_comp_before_it() {
+        let (mut project, track, id, [one, _]) = comped_clip();
+        let mut rec = record(&mut project, track, 6.0);
+        rec.feed(&[played(track, 64, 0.8, 6.5, 0), played(track, 64, 0.0, 6.8, 0)], 0);
+        rec.feed(&[], 1);
+        rec.feed(&[played(track, 67, 0.8, 4.2, 2), played(track, 67, 0.0, 4.4, 2)], 2);
+        assert_eq!(rec.finish(&mut project, 5.0, None).unwrap(), "Record 2 Takes");
+        let m = midi(&project, id);
+        let (first, last) = (m.takes[2].id, m.takes[3].id);
+        assert_eq!(comp_of(&project, id), vec![(0.0, 1.0, last), (1.0, 2.0, one), (2.0, 4.0, first)]);
     }
 
     #[test]

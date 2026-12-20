@@ -68,6 +68,8 @@ pub struct Renderer {
     scratch: Block,
     idle_beat: f64,
     count_in: Option<(f64, f64)>,
+    /// How often the loop has come round since the engine started. Never set back, so one who
+    /// reads it while stopped reads the count the next playing starts from.
     lap: u32,
     chase: bool,
     wrap_from: Option<f64>,
@@ -750,8 +752,6 @@ impl Renderer {
             match command {
                 Command::Play { count_in } => {
                     self.reset_all(false);
-                    self.lap = 0;
-                    self.shared.lap.store(0, Ordering::Release);
                     if count_in > 0.0 {
                         self.count_in = Some((count_in, 0.0));
                         self.shared.counting.store(true, Ordering::Release);

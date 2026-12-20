@@ -503,9 +503,6 @@ impl MidiData {
         if take == 0 { Some(&mut self.notes) } else { self.takes.iter_mut().find(|t| t.id == take).map(|t| &mut t.notes) }
     }
 
-    /// Picks take `take` to play from `start` to `end` of the content (0 the drawn notes), over
-    /// what the comp picked there, as a slice placed over others makes room. Nothing is copied: the
-    /// takes stay as they were.
     /// Sets the comp as it was saved, leaving out takes there are none of.
     pub fn set_comp(&mut self, mut segments: Vec<CompSegment>) {
         segments.retain(|s| self.takes.iter().any(|t| t.id == s.take));
@@ -513,6 +510,9 @@ impl MidiData {
         self.comp = segments;
     }
 
+    /// Picks take `take` to play from `start` to `end` of the content (0 the drawn notes), over
+    /// what the comp picked there, as a slice placed over others makes room. Nothing is copied: the
+    /// takes stay as they were.
     pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
         if end <= start + 1e-9 || (take != 0 && !self.takes.iter().any(|t| t.id == take)) {
             return;

@@ -513,6 +513,16 @@ fn played_notes_carry_playhead_and_loop_lap() {
     assert_eq!(played[1].lap, 1);
     assert!((played[1].beat - 1.0).abs() < 0.05, "off at {}", played[1].beat);
     assert_eq!(live.rig.shared.lap.load(Ordering::Relaxed), 1);
+    // Played again, the count goes on from there: read while stopped, it is what the next lap
+    // counts from, never one left over from before.
+    live.rig.commands.push(Command::Pause).ok();
+    live.rig.run(0.1);
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    live.rig.run(0.1);
+    live.note(62, 0.8);
+    live.rig.run(0.1);
+    assert_eq!(live.played().last().map(|p| (p.pitch, p.lap)), Some((62, 1)));
+    assert_eq!(live.rig.shared.lap.load(Ordering::Relaxed), 1);
 }
 
 #[test]

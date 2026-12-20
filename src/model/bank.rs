@@ -28,7 +28,14 @@ impl Banked {
     }
 }
 
-/// Whether `b` is the same as `a` for the bank: what it plays, what it is called and its colour.
+/// Whether `a` and `b` are one clip for the bank: the same in them and looped the same, however
+/// long they are and wherever they are trimmed, so copies cut to other lengths are one entry.
+fn same_clip(a: &Clip, b: &Clip) -> bool {
+    a.content == b.content && a.loop_region == b.loop_region
+}
+
+/// Whether `b` is the same as `a` to the last: how long, how trimmed, what it is called, its
+/// colour and fades. A clip that isn't has changed, and its entry takes its version.
 fn same_take(a: &Clip, b: &Clip) -> bool {
     a.identical(b) && a.name == b.name && a.color == b.color && a.fade_in == b.fade_in && a.fade_out == b.fade_out
 }
@@ -111,16 +118,16 @@ impl Project {
         let (followed, rest): (Vec<_>, Vec<_>) = changed.iter().partition(|(_, c)| self.bank.iter().any(|e| e.follows == c.id));
         for (track, clip) in followed.into_iter().chain(rest) {
             let following = self.bank.iter().position(|e| e.follows == clip.id);
-            match self.bank.iter().position(|e| e.clip.identical(clip)) {
+            match self.bank.iter().position(|e| same_clip(&e.clip, clip)) {
                 Some(same) => {
-                    if following == Some(same) {
-                        self.bank[same].clip = banked(clip, self.bank[same].id());
-                    } else if let Some(f) = following {
+                    if let Some(f) = following.filter(|f| *f != same) {
                         // It is another entry's clip now: its own is an older version.
                         lost.push(self.bank.remove(f).clip);
                     }
-                    let same = self.bank.iter().position(|e| e.clip.identical(clip)).expect("the entry is still there");
+                    let same = self.bank.iter().position(|e| same_clip(&e.clip, clip)).expect("the entry is still there");
                     let entry = &mut self.bank[same];
+                    // The version changed last, as long, trimmed and called as it is now.
+                    entry.clip = banked(clip, entry.id());
                     if !on_timeline.contains(&entry.follows) {
                         entry.follows = clip.id;
                     }
@@ -149,11 +156,11 @@ impl Project {
             .tracks
             .iter()
             .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
-            .filter(|(_, c)| lost.iter().any(|l| l.identical(c)))
+            .filter(|(_, c)| lost.iter().any(|l| same_clip(l, c)))
             .map(|(t, c)| (t, c.clone()))
             .collect();
         for (track, clip) in orphans {
-            if self.bank.iter().any(|e| e.clip.identical(&clip)) {
+            if self.bank.iter().any(|e| same_clip(&e.clip, &clip)) {
                 continue;
             }
             let id = self.new_id();
@@ -216,7 +223,7 @@ mod tests {
 
         fn entry_of(&self, id: Uid) -> &Banked {
             let clip = self.project.clip(id).unwrap();
-            self.project.bank.iter().find(|e| e.clip.identical(clip)).expect("the clip is in the bank")
+            self.project.bank.iter().find(|e| same_clip(&e.clip, clip)).expect("the clip is in the bank")
         }
     }
 
@@ -315,7 +322,32 @@ mod tests {
             edit(here.clip(id));
             here.step();
             assert_eq!(here.project.bank.len(), 2, "{kind:?}");
-            assert!(here.project.tracks[0].clips.iter().all(|c| here.project.bank.iter().any(|e| e.clip.identical(c))), "{kind:?}: every clip on the timeline is in it");
+            assert!(here.project.tracks[0].clips.iter().all(|c| here.project.bank.iter().any(|e| same_clip(&e.clip, c))), "{kind:?}: every clip on the timeline is in it");
+        }
+    }
+
+    #[test]
+    fn copies_cut_to_other_lengths_are_one_entry_as_trimmed_last() {
+        for kind in ClipKind::ALL {
+            let mut here = Here::new();
+            let id = here.add(0, kind, 1);
+            let copy = here.project.duplicate_clips(&[id])[0];
+            here.step();
+            let full = here.project.clip(id).unwrap().length;
+            let cut = here.clip(copy);
+            cut.length = full / 2.0;
+            cut.offset = full / 4.0;
+            here.step();
+            assert_eq!(here.project.bank.len(), 1, "{kind:?}: a copy cut shorter is the same clip");
+            let entry = &here.project.bank[0];
+            assert_eq!((entry.clip.length, entry.clip.offset), (full / 2.0, full / 4.0), "{kind:?}: the entry is the version cut last");
+            here.clip(id).length = full * 2.0;
+            here.step();
+            assert_eq!(here.project.bank.len(), 1, "{kind:?}");
+            assert_eq!(here.project.bank[0].clip.length, full * 2.0, "{kind:?}: and then the one made longer");
+            // Taking the step back gives the entry back the version it had.
+            here.undo();
+            assert_eq!(here.project.bank[0].clip.length, full / 2.0, "{kind:?}");
         }
     }
 

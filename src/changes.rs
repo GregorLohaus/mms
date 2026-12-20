@@ -213,11 +213,20 @@ fn travels(key: &str) -> bool {
     matches!(kind(key), "clip" | "device")
 }
 
+/// The lists of a track that hold what travels.
+const CARRYING: [&str; 2] = ["clips", "devices"];
+
+/// The keys of what travels along with `el`: itself, or what is on it.
+fn carried(el: &Element) -> impl Iterator<Item = String> + '_ {
+    let on_it = el.children.iter().filter(|c| el.name == "track" && CARRYING.contains(&c.name.as_str())).flat_map(|list| list.children.iter().map(name));
+    travels(&el.name).then(|| name(el)).into_iter().chain(on_it)
+}
+
 /// The lists in a project that hold what travels, by path.
 fn homes(root: &Element) -> Vec<Path> {
     let Some(project) = root.find("project") else { return Vec::new() };
     let mut out = Vec::new();
-    let mut add = |at: Vec<String>| out.extend(["clips", "devices"].map(|list| at.iter().cloned().chain([list.to_string()]).collect()));
+    let mut add = |at: Vec<String>| out.extend(CARRYING.map(|list| at.iter().cloned().chain([list.to_string()]).collect()));
     for track in project.nested("tracks", "track") {
         add(vec!["project".into(), "tracks".into(), name(track)]);
     }
@@ -324,11 +333,13 @@ struct Editor<'a> {
     /// From the root down to the element whose children were last looked up, so a run of changes
     /// in one place needn't start over.
     spots: Vec<Spot>,
+    /// The clips and devices there are, from the first one put in on: none may be there twice.
+    travelling: Option<HashSet<String>>,
 }
 
 impl<'a> Editor<'a> {
     fn new(root: &'a mut Element) -> Self {
-        Self { root, spots: vec![Spot::new(String::new(), 0)] }
+        Self { root, spots: vec![Spot::new(String::new(), 0)], travelling: None }
     }
 
     /// The children of the element at `path`, and how to find them. None when it isn't there.
@@ -355,6 +366,11 @@ impl<'a> Editor<'a> {
                 let i = spot.find(children, key)?;
                 let place = spot.place(children, i);
                 let element = spot.take(children, i);
+                if let Some(travelling) = &mut self.travelling {
+                    carried(&element).for_each(|key| {
+                        travelling.remove(&key);
+                    });
+                }
                 Some(Op::Remove { path: path.clone(), key: key.clone(), place, element })
             }
             Op::Move { path, key, to, to_place, .. } => self.take_to(path, key, to, to_place, rule),
@@ -377,18 +393,40 @@ impl<'a> Editor<'a> {
 
     fn insert(&mut self, path: &[String], key: &str, place: &Place, element: &Element, rule: Rule) -> Option<Op> {
         let (children, spot) = self.children(path)?;
-        if let Some(i) = spot.find(children, key) {
-            // Two people made the same: a lane for one parameter, a point at one beat.
-            if rule == Rule::Yield {
-                return None;
-            }
+        let there = spot.find(children, key);
+        // Two people made the same: a lane for one parameter, a point at one beat.
+        if there.is_some() && rule == Rule::Yield {
+            return None;
+        }
+        let here: HashSet<String> = there.map_or(HashSet::new(), |i| carried(&children[i]).collect());
+        let element = self.without_what_is_elsewhere(element, &here)?;
+        let (children, spot) = self.children(path)?;
+        if let Some(i) = there {
             let place = spot.place(children, i);
-            merge(&mut children[i], element);
-            return Some(Op::Insert { path: path.to_vec(), key: key.into(), place, element: element.clone() });
+            merge(&mut children[i], &element);
+            return Some(Op::Insert { path: path.to_vec(), key: key.into(), place, element });
         }
         let i = spot.index(children, place);
         spot.insert(children, i, element.clone());
-        Some(Op::Insert { path: path.to_vec(), key: spot.key(children, i), place: spot.place(children, i), element: element.clone() })
+        Some(Op::Insert { path: path.to_vec(), key: spot.key(children, i), place: spot.place(children, i), element })
+    }
+
+    /// `el`, which is put in where `here` is, without the clips and devices that are somewhere else:
+    /// someone took them there since it was taken out. None if it is one of them.
+    fn without_what_is_elsewhere(&mut self, el: &Element, here: &HashSet<String>) -> Option<Element> {
+        let mut el = el.clone();
+        if el.name != "track" && !travels(&el.name) {
+            return Some(el);
+        }
+        let root = &*self.root;
+        let there = self.travelling.get_or_insert_with(|| homes(root).iter().filter_map(|home| find(root, home)).flat_map(|list| list.children.iter().map(name)).collect());
+        if travels(&el.name) {
+            return (there.insert(name(&el)) || here.contains(&name(&el))).then_some(el);
+        }
+        for list in el.children.iter_mut().filter(|c| CARRYING.contains(&c.name.as_str())) {
+            list.children.retain(|c| there.insert(name(c)) || here.contains(&name(c)));
+        }
+        Some(el)
     }
 
     fn take_to(&mut self, path: &[String], key: &str, to: &[String], to_place: &Place, rule: Rule) -> Option<Op> {
@@ -473,7 +511,10 @@ pub fn turn(a: &mut Element, b: &Element, ignore: Ignore) -> Vec<Op> {
     for (path, key) in std::mem::take(&mut differ.gone) {
         differ.remove(path, key);
     }
-    differ.ops
+    let ops = differ.ops;
+    #[cfg(test)]
+    assert!(same(a, b, ignore), "the changes make the one out of the other");
+    ops
 }
 
 /// Whether two versions have the same in them, however their attributes are ordered.
@@ -622,7 +663,7 @@ impl Differ<'_> {
         let mut el = el.clone();
         if el.name == "track" {
             for list in &mut el.children {
-                if matches!(list.name.as_str(), "clips" | "devices") {
+                if CARRYING.contains(&list.name.as_str()) {
                     list.children.retain(|c| !self.places.contains_key(&name(c)));
                 }
             }
@@ -657,25 +698,25 @@ fn in_order(items: &[(usize, usize)]) -> HashSet<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::file::{document, read_document};
     use crate::model::{AutomationPoint, ClipContent, ClipKind, Device, Modulator, Note, ParamTarget, Project, Uid, ids};
     use crate::session::Selection;
 
-    fn nothing(_: &str, _: Option<&str>) -> bool {
+    pub fn nothing(_: &str, _: Option<&str>) -> bool {
         false
     }
 
-    fn doc(project: &Project) -> Element {
+    pub fn doc(project: &Project) -> Element {
         document(project, &Selection::default(), false)
     }
 
     /// Numbers that look random and are the same every time.
-    struct Dice(u64);
+    pub struct Dice(pub u64);
 
     impl Dice {
-        fn roll(&mut self, below: usize) -> usize {
+        pub fn roll(&mut self, below: usize) -> usize {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
@@ -688,7 +729,7 @@ mod tests {
     }
 
     /// One of the many things people do to a project, picked by the dice.
-    fn edit(p: &mut Project, dice: &mut Dice) {
+    pub fn edit(p: &mut Project, dice: &mut Dice) {
         let tracks = p.tracks.len();
         if tracks == 0 {
             p.add_track("First");

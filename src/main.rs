@@ -17,6 +17,7 @@ mod keymap;
 mod midi_file;
 mod midi_input;
 mod model;
+mod multiplayer;
 mod platform;
 mod ofx;
 mod ops;

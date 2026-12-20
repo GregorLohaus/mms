@@ -1096,8 +1096,10 @@ impl eframe::App for App {
             raw_input.events.extend(events);
         }
         self.paste_key.restore(&mut raw_input.events);
-        let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        let typing = crate::ui::widgets::typed_in(ctx).is_some();
         self.report_input(ctx, &mut raw_input.events, typing);
+        let question = ctx.memory(|m| m.top_modal_layer().is_some());
+        crate::keymap::escape_leaves(typing || question || crate::ui::widgets::popup_open(ctx));
         if !typing {
             let (tab, rest) = std::mem::take(&mut raw_input.events).into_iter().partition(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
             raw_input.events = rest;

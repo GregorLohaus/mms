@@ -619,11 +619,15 @@ fn bar_in<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, fill: Color
     inner
 }
 
+/// The field being typed in, if one is.
+pub fn typed_in(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(ctx, *id).is_some())
+}
+
 /// Draws the frame of the field in `ui` that is being typed in, if one is, once more: the cells after
 /// it have drawn the lines they share with it over that.
 fn frame_typed_in(ui: &Ui) {
-    let Some(field) = ui.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some()) else { return };
-    let Some(field) = ui.ctx().read_response(field) else { return };
+    let Some(field) = typed_in(ui.ctx()).and_then(|id| ui.ctx().read_response(id)) else { return };
     if field.layer_id == ui.layer_id() && ui.min_rect().contains_rect(field.interact_rect) {
         let painter = ui.painter().with_clip_rect(field.interact_rect);
         painter.rect_stroke(field.rect, 0.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
@@ -1310,12 +1314,15 @@ pub enum Opener {
 struct PanelState {
     open: bool,
     at: Option<Pos2>,
+    /// Whether a field was typed in or a list open over it when it last showed: Escape leaves that.
+    busy: bool,
 }
 
 /// A panel of controls (settings, a table, a list to edit) that `opener` opens, `id` telling it from
 /// others. Unlike a menu it stays open while its controls are used, the drop-down lists and menus
 /// they open over it included, and closes on a click anywhere else, on its opener again (one that
-/// opens below), or Escape. Every popup holding more than one-click choices is one.
+/// opens below), or Escape, once that has left a field typed in or a list open in it. Every popup
+/// holding more than one-click choices is one.
 pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let ctx = opener.ctx.clone();
     let key = id.with("panel");
@@ -1326,7 +1333,7 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
             state.open
         }
         Opener::AtPointer(button) if opener.clicked_by(button) => {
-            state = PanelState { open: true, at: opener.interact_pointer_pos() };
+            state = PanelState { open: true, at: opener.interact_pointer_pos(), busy: false };
             true
         }
         _ => false,
@@ -1340,8 +1347,11 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
         }
         let inner = popup.show(add);
         // Closed from inside (Escape, a row that closes it), or by a click away from it and from
-        // what it opened over itself; not by the click that opened it.
+        // what it opened over itself; not by the click that opened it, nor an Escape that left
+        // something in it.
+        open |= state.busy && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         state.open = open && inner.as_ref().is_some_and(|i| opened || !clicked_away(&ctx, i.response.layer_id));
+        state.busy = typed_in(&ctx).is_some() || egui::Popup::is_any_open(&ctx);
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("panel_shown"), pass));
         shown = inner.map(|i| i.inner);
@@ -2597,6 +2607,38 @@ mod tests {
         assert_eq!((response.rect.height(), painter.clip_rect()), (60.0, response.rect.shrink(1.0)));
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         assert!(nodes.iter().any(|(_, node)| node.label() == Some("Levels")));
+    }
+
+    #[test]
+    fn escape_leaves_a_field_or_a_list_in_a_panel_before_the_panel() {
+        let ctx = egui::Context::default();
+        let (mut name, mut pattern) = ("Lead".to_string(), 0);
+        let mut draw = |ui: &mut Ui| {
+            let opener = segment(ui, false, "Settings");
+            let inside = panel(&opener, opener.id.with("settings"), Opener::Below, |ui| {
+                table(ui, |table| {
+                    let field = table.row("Name", |ui| text_field(ui, &mut name, "").rect.center());
+                    let list = table.row("Pattern", |ui| Dropdown::new("pattern").show_value(ui, &mut pattern, [(0, "Grid"), (1, "Swing")]).rect.center());
+                    [field, list]
+                })
+            });
+            (opener.rect.center(), inside)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let click = |at| [egui::Event::PointerMoved(at), button(at, true), button(at, false)];
+        let escape = [egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        let open_in_it = || (typed_in(&ctx).is_some(), egui::Popup::is_any_open(&ctx));
+        let opener = drawn(&ctx, &[], &mut draw).0;
+        let [field, list] = drawn(&ctx, &click(opener), &mut draw).1.expect("a click opens it");
+        for (at, open) in [(field, (true, false)), (list, (false, true))] {
+            drawn(&ctx, &click(at), &mut draw);
+            assert_eq!(open_in_it(), open);
+            assert!(drawn(&ctx, &escape, &mut draw).1.is_some(), "the panel stays");
+            assert_eq!(open_in_it(), (false, false));
+        }
+        assert!(popup_open(&ctx));
+        assert!(drawn(&ctx, &escape, &mut draw).1.is_none(), "with nothing open in it, the panel is left");
+        assert!(!popup_open(&ctx));
     }
 
     #[test]

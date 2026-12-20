@@ -358,12 +358,14 @@ pub struct Keymap {
     hints: bool,
     capture: Option<Action>,
     seen: Modifiers,
+    /// Escape leaves something, as `escape_leaves` was told.
+    leaves: bool,
 }
 
 fn state() -> MutexGuard<'static, Keymap> {
     static STATE: OnceLock<Mutex<Keymap>> = OnceLock::new();
     STATE
-        .get_or_init(|| Mutex::new(Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE }))
+        .get_or_init(|| Mutex::new(Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE, leaves: false }))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -473,16 +475,20 @@ pub fn reset(action: Option<Action>) {
     save(&s);
 }
 
+/// Says, before each frame, whether Escape leaves something in it: a field typed in, or a menu, a
+/// panel of settings or a question that is open. It is for that alone then, and no shortcut.
+pub fn escape_leaves(something: bool) {
+    state().leaves = something;
+}
+
 pub fn pressed(i: &mut InputState, action: Action) -> bool {
     let s = state();
     if s.capture.is_some() {
         return false;
     }
-    let list = current(&s, action);
+    let (list, leaves) = (current(&s, action), s.leaves);
     drop(s);
-    let held = i.modifiers;
-    let hit = i.events.iter().position(|e| key_press(e, held).is_some_and(|(key, modifiers)| list.iter().any(|b| b.key == Some(key) && modifiers.matches_exact(b.mods))));
-    match hit {
+    match press_of(&i.events, i.modifiers, &list, leaves) {
         Some(index) => {
             i.events.remove(index);
             crate::report::note(format!("  shortcut {} ({})", spec(action).label, spec(action).id));
@@ -490,6 +496,12 @@ pub fn pressed(i: &mut InputState, action: Action) -> bool {
         }
         None => false,
     }
+}
+
+/// Which of `events` presses one of `bindings`. Where Escape `leaves` something, it presses none.
+fn press_of(events: &[Event], held: Modifiers, bindings: &[Binding], leaves: bool) -> Option<usize> {
+    let presses = |key, modifiers: Modifiers| bindings.iter().any(|b| b.key == Some(key) && modifiers.matches_exact(b.mods));
+    events.iter().position(|e| key_press(e, held).is_some_and(|(key, modifiers)| !(leaves && key == Key::Escape) && presses(key, modifiers)))
 }
 
 fn key_press(e: &Event, held: Modifiers) -> Option<(Key, Modifiers)> {
@@ -683,6 +695,15 @@ mod tests {
     }
 
     #[test]
+    fn escape_is_no_shortcut_while_it_leaves_something() {
+        let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let events = [press(Key::Escape), press(Key::M)];
+        let of = |key, leaves| press_of(&events, Modifiers::NONE, &[Binding::key(Modifiers::NONE, key)], leaves);
+        assert_eq!((of(Key::Escape, false), of(Key::M, false)), (Some(0), Some(1)));
+        assert_eq!((of(Key::Escape, true), of(Key::M, true)), (None, Some(1)));
+    }
+
+    #[test]
     fn ids_are_unique_and_every_action_has_a_default() {
         let mut ids: Vec<&str> = specs().iter().map(|s| s.id).collect();
         ids.sort_unstable();
@@ -704,7 +725,7 @@ mod tests {
 
     #[test]
     fn taking_a_used_shortcut_swaps_it() {
-        let mut s = Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE };
+        let mut s = Keymap { bindings: HashMap::new(), hints: true, capture: None, seen: Modifiers::NONE, leaves: false };
         assign_in(&mut s, Action::Record, Binding::key(Modifiers::NONE, Key::Space));
         assert!(current(&s, Action::Record)[0].same(&Binding::key(Modifiers::NONE, Key::Space)));
         assert!(current(&s, Action::Play)[0].same(&Binding::key(Modifiers::NONE, Key::R)));

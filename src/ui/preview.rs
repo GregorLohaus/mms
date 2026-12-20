@@ -658,8 +658,8 @@ fn file_panel(table: &mut Table<'_>, session: &mut Session, media: &mut MediaCac
         }
     })
     .on_hover_text(path.display().to_string());
-    // Leaves room under the picture for the row of controls.
-    let height = (table.width() * 9.0 / 16.0).min(table.room() - theme::ROW_H + 1.0).max(40.0);
+    // Leaves room under the picture for the rows of controls.
+    let height = (table.width() * 9.0 / 16.0).min(table.room() - widgets::rows_height(2)).max(40.0);
     let (painter, graph) = table.graph("Picture", height, Sense::hover());
     let canvas = graph.rect;
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
@@ -743,6 +743,11 @@ fn file_panel(table: &mut Table<'_>, session: &mut Session, media: &mut MediaCac
             }
         }
     });
+    // How loud it plays, the setting's; heard at once.
+    let mut volume = crate::config::settings().preview_volume;
+    if table.row("Volume", |ui| widgets::volume_slider(ui, &mut volume)).on_hover_text("How loud files play here, kept in the settings").changed() {
+        crate::config::edit_settings(|s| s.preview_volume = volume);
+    }
     if preview.playing() {
         table.ui().ctx().request_repaint();
     }

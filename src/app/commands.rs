@@ -1545,7 +1545,7 @@ impl App {
                 let on = value == "true" || value == "on";
                 match args.get(1).map(String::as_str) {
                     Some("autoplay") => c.preview_autoplay = on,
-                    Some("volume") => c.preview_volume = value.parse().map_err(|_| "invalid volume")?,
+                    Some("volume") => c.preview_volume = value.parse::<f32>().map_err(|_| "invalid volume")?.clamp(-60.0, 6.0),
                     Some("audio-export") => c.audio_export = crate::model::AudioExport::from_key(value).ok_or("expected wav|flac")?,
                     Some("video-quality") => c.video_quality = value.parse().map_err(|_| "invalid quality")?,
                     Some("auto-stretch") => c.auto_stretch = on,

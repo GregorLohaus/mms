@@ -1196,7 +1196,7 @@ fn a_previewed_file_starts_on_the_songs_next_beat() {
         }
         let ones = vec![0.5f32; 4800];
         let buffer = Arc::new(crate::audio_data::AudioBuffer::new(SR as u32, ones.clone(), ones));
-        rig.commands.push(Command::PreviewLoop { buffer, frames: 9600, gain: 1.0, from: 0, sync: true }).ok();
+        rig.commands.push(Command::PreviewLoop { buffer, frames: 9600, from: 0, sync: true }).ok();
         let out = capture(&mut rig, 1.0);
         let first = out.iter().position(|x| x.abs() > 0.25).expect("the preview plays");
         assert_eq!(first, wait, "playing {playing}");
@@ -1204,6 +1204,22 @@ fn a_previewed_file_starts_on_the_songs_next_beat() {
         let at = |frame: usize| out[wait + frame];
         assert!(at(100) > 0.25 && at(4900) == 0.0 && at(9700) > 0.25, "playing {playing}");
     }
+}
+
+#[test]
+fn the_previews_volume_is_heard_while_it_plays() {
+    let mut rig = Rig::new();
+    rig.sync(&Project::empty(), false);
+    let halves = vec![0.5f32; 48000];
+    let buffer = Arc::new(crate::audio_data::AudioBuffer::new(SR as u32, halves.clone(), halves));
+    rig.commands.push(Command::PreviewLoop { buffer, frames: 48000, from: 0, sync: true }).ok();
+    let loud = capture(&mut rig, 0.2);
+    // Turned down 20 dB while it plays: it glides there within a few blocks, without a jump.
+    rig.shared.preview_gain.0.store(0.1f32.to_bits(), Ordering::Relaxed);
+    let turned = capture(&mut rig, 0.2);
+    let (before, after) = (rms(&loud[4800..]), rms(&turned[4800..]));
+    assert!((before - 0.5).abs() < 0.02 && (after - 0.05).abs() < 0.005, "{before} {after}");
+    assert!(turned.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "it glides");
 }
 
 #[test]
@@ -1226,6 +1242,9 @@ fn preview_loops_are_stretched_to_the_song_and_a_whole_grid_long() {
         assert_eq!(out.len(), 48000);
         let f = crossings(&out.left[4800..43200]);
         assert!((f - expected).abs() < 4.0, "{mode:?}: {f} Hz");
+        // And its level: stretched, it is no louder than the file.
+        let ratio = rms(&out.left[4800..43200]) / rms(&source.left[4800..43200]);
+        assert!((0.8..1.1).contains(&ratio), "{mode:?}: level {ratio}");
     }
 }
 

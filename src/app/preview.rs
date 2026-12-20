@@ -49,6 +49,8 @@ impl super::App {
 
     pub(super) fn sync_preview(&mut self) {
         self.previewer.old.retain(|b| Arc::strong_count(b) > 1);
+        // Turned in the panel, the settings or over the socket, it is heard at once.
+        self.audio.set_preview_volume(crate::config::settings().preview_volume);
         match self.session.preview_command.take() {
             Some(PreviewCommand::Play(path, from)) => self.previewer.wanted = Some((path, from)),
             Some(PreviewCommand::Stop) => {
@@ -123,7 +125,7 @@ impl super::App {
         };
         self.previewer.wanted = None;
         let start = from.map_or(0, |beat| (crate::model::beats_to_seconds(beat, take.tempo) * rate as f64).round() as usize);
-        self.audio.preview_loop(buffer, frames, crate::config::settings().preview_volume, start, from.is_none());
+        self.audio.preview_loop(buffer, frames, start, from.is_none());
         if let Some(preview) = &mut self.session.preview_file {
             preview.at = from;
         }

@@ -2166,6 +2166,11 @@ pub fn fill_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
     ui.add(slider)
 }
 
+/// A volume in dB, from -60 to +6, as a `fill_slider` in the rest of a row.
+pub fn volume_slider(ui: &mut Ui, db: &mut f32) -> Response {
+    fill_slider(ui, egui::Slider::new(db, -60.0..=6.0).suffix(" dB").fixed_decimals(1))
+}
+
 /// How far something has come (from 0 to 1), as a bar across the rest of a row with `text` on it.
 pub fn progress(ui: &mut Ui, done: f32, text: impl Into<egui::WidgetText>) -> Response {
     let bar = egui::ProgressBar::new(done).text(text).corner_radius(0.0).fill(theme::accent().gamma_multiply(0.35));

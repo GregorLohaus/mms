@@ -126,8 +126,8 @@ pub enum Command {
     Halt,
     /// Plays a file being previewed, looping every `frames` frames (silent past the end of
     /// `buffer`): from a frame of it, or from its start on the song's next beat when `sync` and
-    /// the song is playing.
-    PreviewLoop { buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, gain: f32, from: usize, sync: bool },
+    /// the song is playing. It plays at the preview's volume (`Shared::preview_gain`).
+    PreviewLoop { buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, from: usize, sync: bool },
     PreviewStop,
 }
 
@@ -184,6 +184,17 @@ pub struct Shared {
     preview_frame: std::sync::atomic::AtomicI64,
     /// The most times faster than the output built-in devices may run, as the settings ask.
     oversample: Oversample,
+    /// How loud the file preview plays, as a gain (f32 bits), which it glides to while playing.
+    preview_gain: PreviewGain,
+}
+
+/// A gain for `Shared::preview_gain`, unity until the settings say otherwise.
+struct PreviewGain(AtomicU32);
+
+impl Default for PreviewGain {
+    fn default() -> Self {
+        Self(1f32.to_bits().into())
+    }
 }
 
 /// A factor for `Context::oversample`, the most there is until the settings say otherwise.
@@ -202,6 +213,10 @@ impl Shared {
 
     pub(crate) fn set_oversample(&self, oversampling: crate::config::Oversampling) {
         self.oversample.0.store(oversampling.factor(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn preview_gain(&self) -> f32 {
+        f32::from_bits(self.preview_gain.0.load(Ordering::Relaxed))
     }
 
     pub(crate) fn tapped(&self, device: Uid) -> bool {
@@ -338,6 +353,7 @@ impl AudioEngine {
             meters: HashMap::new(),
         };
         engine.set_oversampling(crate::config::settings().oversampling);
+        engine.set_preview_volume(crate::config::settings().preview_volume);
         engine.restart();
         engine
     }
@@ -537,9 +553,14 @@ impl AudioEngine {
     /// Plays `buffer` (at the output's rate) as the file preview, looping every `frames` frames:
     /// from frame `from`, or from its start on the song's next beat when `sync` and the song is
     /// playing.
-    pub fn preview_loop(&mut self, buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, gain_db: f32, from: usize, sync: bool) {
+    pub fn preview_loop(&mut self, buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, from: usize, sync: bool) {
         self.shared.preview_frame.store(-1, Ordering::Relaxed);
-        self.send(Command::PreviewLoop { buffer, frames: frames.max(1), gain: dsp::db_to_gain(gain_db as f64) as f32, from, sync });
+        self.send(Command::PreviewLoop { buffer, frames: frames.max(1), from, sync });
+    }
+
+    /// How loud the file preview plays, in dB: at once, also while it plays.
+    pub fn set_preview_volume(&self, db: f32) {
+        self.shared.preview_gain.0.store((dsp::db_to_gain(db as f64) as f32).to_bits(), Ordering::Relaxed);
     }
 
     /// Where the preview loop is, in its frames; None while it waits for the next beat.

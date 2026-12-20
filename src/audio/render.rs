@@ -17,6 +17,7 @@ struct PreviewLoop {
     buffer: Arc<AudioBuffer>,
     /// How long the loop is: silent past the end of the buffer.
     frames: i64,
+    /// The gain it plays at, gliding to the preview's volume as that is turned.
     gain: f32,
     /// The frame of it played next; below 0 while waiting for the song's next beat.
     at: i64,
@@ -771,9 +772,9 @@ impl Renderer {
                     self.reset_all(false);
                 }
                 Command::LiveTarget(target) => self.set_target(target),
-                Command::PreviewLoop { buffer, frames, gain, from, sync } => {
+                Command::PreviewLoop { buffer, frames, from, sync } => {
                     let at = if sync && self.playing && self.count_in.is_none() { -self.frames_to_next_beat() } else { (from % frames) as i64 };
-                    self.preview = Some(PreviewLoop { buffer, frames: frames as i64, gain, at });
+                    self.preview = Some(PreviewLoop { buffer, frames: frames as i64, gain: self.shared.preview_gain(), at });
                 }
                 Command::PreviewStop => self.preview = None,
                 Command::Halt => {
@@ -1186,6 +1187,8 @@ impl Renderer {
         let frames = data.len() / channels;
         self.buffer_start = self.frame;
         let mut done = 0;
+        // The preview's volume, which it glides to in about 10 ms rather than clicking.
+        let (volume, glide) = (self.shared.preview_gain(), 1.0 - (-1.0 / (0.01 * self.sample_rate)).exp());
         while done < frames {
             let len = self.slice_len(frames - done);
             self.render_slice(len);
@@ -1193,6 +1196,7 @@ impl Renderer {
             for i in 0..len {
                 let (mut l, mut r) = (block.l[i], block.r[i]);
                 if let Some(p) = &mut self.preview {
+                    p.gain += (volume - p.gain) * glide;
                     if p.at >= 0 && (p.at as usize) < p.buffer.len() {
                         l += p.buffer.left[p.at as usize] * p.gain;
                         r += p.buffer.right[p.at as usize] * p.gain;

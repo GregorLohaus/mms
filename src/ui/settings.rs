@@ -130,7 +130,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
         widgets::table(ui, |table| {
             table.heading("Preview and import");
             table.switch("Play when selected", &mut settings.preview_autoplay);
-            table.row("Preview volume", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut settings.preview_volume, -60.0..=6.0).suffix(" dB").fixed_decimals(1)));
+            table.row("Preview volume", |ui| widgets::volume_slider(ui, &mut settings.preview_volume));
             table.switch("Stretch on import", &mut settings.auto_stretch);
         });
         widgets::table(ui, |table| {

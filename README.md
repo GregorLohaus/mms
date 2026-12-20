@@ -578,7 +578,7 @@ Source: [export implementation](src/export.rs), [export scheduling/status](src/a
 | Key | Values and implementation behavior |
 | --- | --- |
 | `autoplay` | File-preview autoplay. Only `true` or `on` enables; any other value disables. |
-| `volume` | File-preview volume in dB, parsed as a float. Not track/master volume. No clamp in this handler. |
+| `volume` | File-preview volume in dB, clamped to −60–6 (−6 to start). Heard at once, also while a file plays. The same as the Volume row under the preview panel's controls and the Settings window's Preview volume. Not track/master volume. Kept in `config.toml`. |
 | `audio-export` | Exactly `wav` or `flac`. |
 | `video-quality` | Unsigned integer passed as FFmpeg CRF on video export. No range clamp in this handler. |
 | `metronome` | `true`/`on` enables; anything else disables. |
@@ -592,7 +592,7 @@ Source: [export implementation](src/export.rs), [export scheduling/status](src/a
 
 These settings belong to the project and are saved with it. Audio device/host configuration, sample rate, and `auto_warp` are not exposed by this command.
 
-Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src/model/settings.rs), [preview audio](src/app.rs).
+Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src/model/settings.rs), [preview audio](src/app/preview.rs).
 
 ## UI controls and screenshots
 

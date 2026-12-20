@@ -1,0 +1,313 @@
+// Generates stereo impulse responses for the Reverb's built-in convolution presets.
+// Early reflections by image sources in a shoebox room (per-band wall reflection), a late tail of
+// independent noise per side split into octave bands, each decaying over its own T60, faded in
+// where the reflections thin out and matched to their level and colour there.
+// Writes raw f32le stereo to out/<name>.f32 at the rate given.
+use std::f64::consts::PI;
+use std::io::Write;
+
+const C: f64 = 343.0;
+/// Crossover points between the octave bands (9 bands centred 63 .. 16k).
+const SPLITS: [f64; 8] = [88.0, 177.0, 354.0, 707.0, 1414.0, 2828.0, 5657.0, 11314.0];
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn gauss(&mut self) -> f64 {
+        let (u, v) = (self.next().max(1e-12), self.next());
+        (-2.0 * u.ln()).sqrt() * (2.0 * PI * v).cos()
+    }
+}
+
+/// Butterworth 2nd-order lowpass, run twice (LR4), over a buffer.
+fn lowpass(x: &[f64], fc: f64, rate: f64) -> Vec<f64> {
+    let w = 2.0 * PI * fc / rate;
+    let (s, c) = (w.sin(), w.cos());
+    let alpha = s / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
+    let a0 = 1.0 + alpha;
+    let (b0, b1, b2) = ((1.0 - c) / 2.0 / a0, (1.0 - c) / a0, (1.0 - c) / 2.0 / a0);
+    let (a1, a2) = (-2.0 * c / a0, (1.0 - alpha) / a0);
+    let mut y = x.to_vec();
+    for _ in 0..2 {
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for v in y.iter_mut() {
+            let x0 = *v;
+            let out = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = out;
+            *v = out;
+        }
+    }
+    y
+}
+
+/// Splits into bands that sum back to exactly `x`.
+fn split(x: &[f64], rate: f64) -> Vec<Vec<f64>> {
+    let mut rest = x.to_vec();
+    let mut bands = Vec::new();
+    for &f in SPLITS.iter() {
+        let low = lowpass(&rest, f, rate);
+        for (r, l) in rest.iter_mut().zip(&low) {
+            *r -= l;
+        }
+        bands.push(low);
+    }
+    bands.push(rest);
+    bands
+}
+
+struct Space {
+    name: &'static str,
+    /// Room dimensions, source, the two microphones; none for a plate.
+    room: Option<([f64; 3], [f64; 3], [[f64; 3]; 2])>,
+    /// Wall reflection (amplitude) per band.
+    beta: [f64; 9],
+    t60: [f64; 9],
+    /// When the tail has taken over from the reflections, in seconds.
+    mix: f64,
+    /// Length, in seconds.
+    length: f64,
+    /// Tail level per band for a plate (no reflections to match).
+    tilt: [f64; 9],
+    /// What the floor gives back of a bounce (seats, pews), beside the walls' beta.
+    floor: f64,
+    /// How loud the reflections are against the tail they lead into.
+    early: f64,
+    seed: u64,
+}
+
+fn render(space: &Space, rate: f64) -> [Vec<f32>; 2] {
+    let n = (space.length * rate) as usize;
+    let mut rng = Rng(space.seed);
+    let mut out: [Vec<f64>; 2] = [vec![0.0; n], vec![0.0; n]];
+    // Early reflections, per band, per side.
+    let mut er_bands: [Vec<Vec<f64>>; 2] = [vec![vec![0.0; n]; 9], vec![vec![0.0; n]; 9]];
+    let mut first: f64 = space.mix;
+    if let Some((dims, src, mics)) = space.room {
+        let tmax = space.mix * 1.3;
+        for side in 0..2 {
+            let mic = mics[side];
+            let direct = (0..3).map(|a| (src[a] - mic[a]).powi(2)).sum::<f64>().sqrt();
+            let mut taps: Vec<Vec<f64>> = vec![vec![0.0; n]; 9];
+            let lim: Vec<i64> = (0..3).map(|a| (C * tmax / (2.0 * dims[a])).ceil() as i64 + 1).collect();
+            for mx in -lim[0]..=lim[0] {
+                for my in -lim[1]..=lim[1] {
+                    for mz in -lim[2]..=lim[2] {
+                        for p in 0..8 {
+                            let m = [mx, my, mz];
+                            let q = [p & 1, (p >> 1) & 1, (p >> 2) & 1];
+                            let mut order = 0;
+                            let mut d2 = 0.0;
+                            let mut floors = 0;
+                            for a in 0..3 {
+                                let img = (1.0 - 2.0 * q[a] as f64) * src[a] + 2.0 * m[a] as f64 * dims[a];
+                                d2 += (img - mic[a]).powi(2);
+                                order += (m[a] - q[a] as i64).abs() + m[a].abs();
+                                if a == 2 {
+                                    floors = (m[a] - q[a] as i64).abs();
+                                }
+                            }
+                            if order == 0 {
+                                continue; // no direct sound: the device's Mix has the dry
+                            }
+                            let d = d2.sqrt();
+                            // From when the direct sound would be heard.
+                            let t = (d - direct) / C;
+                            if t > tmax {
+                                continue;
+                            }
+                            first = first.min(t);
+                            // Fades out as the tail takes over.
+                            let fade = if t < space.mix * 0.7 { 1.0 } else { (1.0 - (t - space.mix * 0.7) / (tmax - space.mix * 0.7)).clamp(0.0, 1.0) };
+                            let at = t * rate;
+                            let i = at.floor() as usize;
+                            let frac = at - i as f64;
+                            if i + 1 >= n {
+                                continue;
+                            }
+                            // Random sign of the scatter, a little.
+                            let sign = if rng.next() < 0.15 { -1.0 } else { 1.0 };
+                            for b in 0..9 {
+                                let g = space.beta[b].powi(order as i32) * space.floor.powi(floors as i32) * direct / d * fade * sign;
+                                taps[b][i] += g * (1.0 - frac);
+                                taps[b][i + 1] += g * frac;
+                            }
+                        }
+                    }
+                }
+            }
+            for b in 0..9 {
+                er_bands[side][b] = split(&taps[b], rate).swap_remove(b);
+            }
+        }
+    }
+    // The tail: per band, matched to the reflections' level just before they fade.
+    let w0 = ((space.mix * 0.4) * rate) as usize;
+    let w1 = ((space.mix * 0.7) * rate) as usize;
+    for side in 0..2 {
+        // Each band from noise of its own, so neighbours decaying apart don't cancel where they meet.
+        let bands: Vec<Vec<f64>> = (0..9).map(|b| {
+            let noise: Vec<f64> = (0..n).map(|_| rng.gauss()).collect();
+            split(&noise, rate).swap_remove(b)
+        }).collect();
+        for (b, band) in bands.iter().enumerate() {
+            let k = 6.907755 / space.t60[b];
+            let level = if space.room.is_some() {
+                let er = &er_bands[side][b][w0..w1];
+                let er_rms = (er.iter().map(|v| v * v).sum::<f64>() / er.len() as f64).sqrt();
+                let nb = &band[w0..w1];
+                let nb_rms = (nb.iter().map(|v| v * v).sum::<f64>() / nb.len() as f64).sqrt();
+                // The reflections' level at the middle of the window, carried back to t=0 of the
+                // tail's decay, so the tail meets them.
+                let mid = (space.mix * 0.55) as f64;
+                er_rms / nb_rms * (k * mid).exp()
+            } else {
+                space.tilt[b]
+            };
+            for i in 0..n {
+                let t = i as f64 / rate;
+                let onset = if space.room.is_some() {
+                    let x = ((t - first) / (space.mix - first)).clamp(0.0, 1.0);
+                    x * x * (3.0 - 2.0 * x)
+                } else {
+                    (t / 0.004).min(1.0)
+                };
+                let tail_out = 1.0 - ((t - space.length * 0.85) / (space.length * 0.15)).clamp(0.0, 1.0);
+                let fade_out = 0.5 - 0.5 * (PI * tail_out).cos();
+                out[side][i] += band[i] * level * (-k * t).exp() * onset * fade_out;
+            }
+        }
+        if space.room.is_some() {
+            for b in 0..9 {
+                for i in 0..n {
+                    out[side][i] += er_bands[side][b][i] * space.early;
+                }
+            }
+        }
+    }
+    // Lows under 30 Hz off, then the peak to -0.5 dBFS.
+    for side in 0..2 {
+        let low = lowpass(&out[side], 30.0, rate);
+        for (v, l) in out[side].iter_mut().zip(&low) {
+            *v -= l;
+        }
+    }
+    let peak = out.iter().flat_map(|s| s.iter()).fold(0.0f64, |m, v| m.max(v.abs()));
+    let g = 10f64.powf(-0.5 / 20.0) / peak;
+    [out[0].iter().map(|v| (v * g) as f32).collect(), out[1].iter().map(|v| (v * g) as f32).collect()]
+}
+
+/// Per band, the T30 from the Schroeder decay of a stereo f32le file; and the sides' correlation.
+fn analyze(path: &str, rate: f64) {
+    let bytes = std::fs::read(path).unwrap();
+    let v: Vec<f64> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect();
+    let l: Vec<f64> = v.iter().step_by(2).copied().collect();
+    let r: Vec<f64> = v.iter().skip(1).step_by(2).copied().collect();
+    let (ll, rr, lr) = l.iter().zip(&r).fold((0.0, 0.0, 0.0), |(a, b, c), (x, y)| (a + x * x, b + y * y, c + x * y));
+    let n50 = (0.05 * rate) as usize;
+    let e50: f64 = l[..n50].iter().chain(&r[..n50]).map(|v| v * v).sum();
+    let peak = l.iter().chain(&r).fold(0.0f64, |m, v| m.max(v.abs()));
+    let rms = ((ll + rr) / (2.0 * l.len() as f64)).sqrt();
+    print!("{path}: {:.2}s corr {:.2} C50 {:.1} dB crest {:.1} dB | T30", l.len() as f64 / rate, lr / (ll * rr).sqrt(), 10.0 * (e50 / (ll + rr - e50)).log10(), 20.0 * (peak / rms).log10());
+    let bl = split(&l, rate);
+    let br = split(&r, rate);
+    let centres = ["63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+    for b in 0..9 {
+        let e: Vec<f64> = bl[b].iter().zip(&br[b]).map(|(x, y)| x * x + y * y).collect();
+        let mut edc = vec![0.0; e.len()];
+        let mut acc = 0.0;
+        for i in (0..e.len()).rev() {
+            acc += e[i];
+            edc[i] = acc;
+        }
+        let total = edc[0].max(1e-30);
+        let db = |i: usize| 10.0 * (edc[i] / total).log10();
+        let t5 = (0..e.len()).find(|&i| db(i) < -5.0);
+        let t35 = (0..e.len()).find(|&i| db(i) < -35.0);
+        match (t5, t35) {
+            (Some(from), Some(to)) => print!(" {}:{:.2}", centres[b], (to - from) as f64 / rate * 2.0),
+            _ => print!(" {}:-", centres[b]),
+        }
+    }
+    println!();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("analyze") {
+        let rate: f64 = args[3].parse().unwrap();
+        analyze(&args[2], rate);
+        return;
+    }
+    let rate: f64 = args.get(1).map_or(48000.0, |a| a.parse().unwrap());
+    let flat = [1.0; 9];
+    let spaces = [
+        Space {
+            name: "wooden-room",
+            room: Some(([6.5, 5.0, 3.2], [2.1, 1.6, 1.5], [[4.3, 3.2, 1.6], [4.6, 3.5, 1.6]])),
+            beta: [0.72, 0.78, 0.84, 0.86, 0.86, 0.84, 0.8, 0.72, 0.62],
+            t60: [0.7, 0.68, 0.6, 0.55, 0.5, 0.46, 0.4, 0.32, 0.24],
+            mix: 0.035,
+            length: 0.9,
+            tilt: flat,
+            floor: 0.8,
+            early: 0.8,
+            seed: 0x9e3779b97f4a7c15,
+        },
+        Space {
+            name: "concert-hall",
+            room: Some(([40.0, 26.0, 17.0], [8.0, 13.0, 2.0], [[24.0, 12.0, 4.0], [24.0, 14.0, 4.0]])),
+            beta: [0.9, 0.9, 0.9, 0.89, 0.88, 0.86, 0.83, 0.76, 0.66],
+            t60: [2.5, 2.4, 2.25, 2.1, 2.0, 1.8, 1.5, 1.1, 0.7],
+            mix: 0.09,
+            length: 2.8,
+            tilt: flat,
+            floor: 0.5,
+            early: 1.0,
+            seed: 0x2545f4914f6cdd1d,
+        },
+        Space {
+            name: "stone-church",
+            room: Some(([55.0, 22.0, 20.0], [10.0, 11.0, 2.0], [[32.0, 10.0, 3.0], [32.0, 12.0, 3.0]])),
+            beta: [0.94, 0.95, 0.95, 0.95, 0.94, 0.92, 0.88, 0.8, 0.7],
+            t60: [4.0, 4.3, 4.3, 4.0, 3.7, 3.2, 2.5, 1.7, 1.0],
+            mix: 0.12,
+            length: 4.2,
+            tilt: flat,
+            floor: 0.7,
+            early: 1.0,
+            seed: 0x853c49e6748fea9b,
+        },
+        Space {
+            name: "steel-plate",
+            room: None,
+            beta: flat,
+            t60: [1.3, 1.6, 1.85, 2.0, 2.0, 1.95, 1.8, 1.5, 1.1],
+            mix: 0.0,
+            length: 2.3,
+            // About pink, the highs lifted a little: a plate is bright.
+            tilt: [2.8, 2.0, 1.41, 1.0, 0.75, 0.6, 0.5, 0.42, 0.3],
+            floor: 1.0,
+            early: 0.0,
+            seed: 0xda942042e4dd58b5,
+        },
+    ];
+    for space in &spaces {
+        let [l, r] = render(space, rate);
+        let mut f = std::fs::File::create(format!("out/{}.f32", space.name)).unwrap();
+        let mut bytes = Vec::with_capacity(l.len() * 8);
+        for (a, b) in l.iter().zip(&r) {
+            bytes.extend_from_slice(&a.to_le_bytes());
+            bytes.extend_from_slice(&b.to_le_bytes());
+        }
+        f.write_all(&bytes).unwrap();
+        println!("{} {} frames", space.name, l.len());
+    }
+}

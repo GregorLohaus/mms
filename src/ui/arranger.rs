@@ -656,8 +656,7 @@ impl Arranger {
             }
         }
         let end = rows.last().map_or(content.top(), |r| r.rect().bottom());
-        let below = Rect::from_x_y_ranges(content.x_range(), end..=content.bottom().max(end));
-        people.place(ui, On::Below, below, content, |p| (self.axis.beat(p.x), p.y - end), |x, y| pos2(self.axis.x(x), end + y));
+        people.place_below(ui, end, content, &self.axis);
     }
 
     /// Scrolls to a place in the song where it isn't in sight.

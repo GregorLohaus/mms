@@ -183,19 +183,26 @@ impl People {
                 gathered.push(Shown { view: self.view, layer, rect, from, to });
             }
         }
+        if !within.is_positive() {
+            return;
+        }
         for other in &mut self.others {
             // What was scrolled or zoomed here takes the cursors on it along at once.
             if let Some(drawn) = other.drawn.as_mut().filter(|d| d.to.spot.on == on && d.to.layer == layer && d.to.within == within) {
-                let now = from(drawn.to.spot.x, drawn.to.spot.y);
+                let now = in_sight(within, from(drawn.to.spot.x, drawn.to.spot.y));
                 drawn.at += now - drawn.to.at;
                 drawn.to.at = now;
             }
             let Some(step) = other.spots.iter().position(|s| s.on == on) else { continue };
             let spot = other.spots[step];
-            let rank = step * 2 + (other.cursor.view != self.view) as usize;
+            let mut rank = step * 2 + (other.cursor.view != self.view) as usize;
             let at = from(spot.x, spot.y);
-            if within.contains(at) && other.found.is_none_or(|f| rank < f.rank) {
-                other.found = Some(Found { rank, spot, at, within, layer });
+            // Scrolled out of sight, it is at the edge towards it, after all that is in sight.
+            if !within.contains(at) {
+                rank += 2 * other.spots.len();
+            }
+            if other.found.is_none_or(|f| rank < f.rank) {
+                other.found = Some(Found { rank, spot, at: in_sight(within, at), within, layer });
             }
         }
     }
@@ -204,6 +211,16 @@ impl People {
     pub fn place_in_time(&mut self, ui: &Ui, on: On, rect: Rect, within: Rect, axis: &TimeAxis) {
         let height = rect.height().max(1.0);
         self.place(ui, on, rect, within, |p| (axis.beat(p.x), (p.y - rect.top()) / height), |x, y| pos2(axis.x(x), rect.top() + y * height));
+    }
+
+    /// `place` for the song's time on `axis` under the arranger's last track, from `top` down to the
+    /// bottom of `within`. However far down others point, here it is as far down as there is room;
+    /// where a pointer doesn't fit, it is out of sight.
+    pub fn place_below(&mut self, ui: &Ui, top: f32, within: Rect, axis: &TimeAxis) {
+        let rect = Rect::from_x_y_ranges(within.x_range(), top..=within.bottom().max(top));
+        let lowest = rect.bottom() - super::cursor::POINTER_SIZE.y;
+        let y = move |y: f32| if lowest < top { rect.bottom() + 1.0 } else { (top + y).min(lowest) };
+        self.place(ui, On::Below, rect, within, |p| (axis.beat(p.x), p.y - top), |x, dy| pos2(axis.x(x), y(dy)));
     }
 
     /// `place` for what is the same for everyone, if not as large.
@@ -267,6 +284,15 @@ fn points_at(ui: &Ui, rect: Rect) -> bool {
     ui.input(|i| i.pointer.has_pointer()) && ui.rect_contains_pointer(rect)
 }
 
+/// `at`, or where it is out of `within`, the nearest place there where a pointer shows whole.
+fn in_sight(within: Rect, at: Pos2) -> Pos2 {
+    if within.contains(at) {
+        return at;
+    }
+    let size = super::cursor::POINTER_SIZE.min(within.size());
+    Rect::from_min_max(within.min, within.max - size).clamp(at)
+}
+
 /// Someone's cursor, their name beside it on the side that has room.
 fn paint_cursor(painter: &Painter, at: Pos2, name: &str, color: Color32) {
     super::cursor::paint_pointer(painter, at, color);
@@ -308,9 +334,12 @@ fn with_stand_ins(spot: Spot, project: &Project) -> Vec<Spot> {
     if let On::Window(device) | On::Param(_, ParamTarget::Device { device, .. }) = spot.on {
         add(On::Device(device), 0.5, 0.04);
     }
-    // The groups it is in show for it where they are folded.
+    // The groups it is in show for it where they are folded; under the tracks, the last one does.
     let mut tracks: Vec<Uid> = Vec::new();
-    let mut next = track_of(spot.on, project);
+    let mut next = match spot.on {
+        On::Below => project.tracks.last().map(|t| t.id),
+        on => track_of(on, project),
+    };
     while let Some(id) = next.filter(|id| !tracks.contains(id)) {
         tracks.push(id);
         next = project.track(id).and_then(|t| t.parent);
@@ -405,10 +434,37 @@ mod tests {
         let (mine, theirs) = frame(&ctx, &mut people, None, |ui, people| people.place_in_time(ui, On::Track(drums), row, SCREEN, &axis));
         assert_eq!(theirs, Some(pos2(380.0, 310.0)));
         assert_eq!(mine, (None, None), "the mouse has left the window");
-        // Scrolled past, it isn't drawn over what is beside the row.
+        // Scrolled past, it is at the row's edge towards it, paler, not over what is beside the row.
         let axis = TimeAxis::at(200.0, 20.0, 20.0);
         let (_, theirs) = frame(&ctx, &mut people, None, |ui, people| people.place_in_time(ui, On::Track(drums), row, row, &axis));
-        assert_eq!(theirs, None);
+        assert_eq!(theirs, Some(pos2(200.0, 310.0)));
+        assert!(people.others[0].drawn.as_ref().is_some_and(|d| d.to.rank > 1));
+    }
+
+    #[test]
+    fn a_track_out_of_sight_is_at_the_edge_towards_it() {
+        let (project, [drums, group, bass]) = song();
+        let ctx = egui::Context::default();
+        let mut people = People::default();
+        let axis = TimeAxis::at(100.0, 0.0, 10.0);
+        // An arranger scrolled down so far that only the last track's row shows, its name beside it.
+        let (headers, content) = (Rect::from_min_max(Pos2::ZERO, pos2(100.0, 300.0)), Rect::from_min_max(pos2(100.0, 0.0), pos2(1000.0, 300.0)));
+        let arranger = |ui: &mut Ui, people: &mut People| {
+            for (i, id) in [drums, group, bass].into_iter().enumerate() {
+                let top = (i as f32 - 2.0) * 100.0;
+                people.place_in_time(ui, On::Track(id), Rect::from_min_max(pos2(100.0, top), pos2(1000.0, top + 100.0)), content, &axis);
+                people.place_whole(ui, On::Head(id), Rect::from_min_max(pos2(0.0, top), pos2(100.0, top + 100.0)), headers);
+            }
+        };
+        // Ben points at the first track, whose row and name are above.
+        people.set(ben(at(On::Track(drums), 8.0, 0.5)), &project);
+        assert_eq!(frame(&ctx, &mut people, None, arranger).1, Some(pos2(180.0, 0.0)));
+        // At his own track it is itself.
+        people.set(ben(at(On::Track(bass), 8.0, 0.5)), &project);
+        for _ in 0..60 {
+            frame(&ctx, &mut people, None, arranger);
+        }
+        assert_eq!(frame(&ctx, &mut people, None, arranger).1, Some(pos2(180.0, 50.0)));
     }
 
     #[test]
@@ -447,6 +503,32 @@ mod tests {
         assert!(theirs.is_some_and(|p| head.contains(p)));
         // And nothing where nothing of it shows.
         assert_eq!(frame(&ctx, &mut people, None, |_, _| {}).1, None);
+    }
+
+    #[test]
+    fn under_the_tracks_is_as_far_down_as_there_is_room() {
+        let (project, [drums, group, bass]) = song();
+        let ctx = egui::Context::default();
+        let mut people = People::default();
+        let axis = TimeAxis::at(0.0, 0.0, 10.0);
+        let arranger = |bottom: f32| {
+            let axis = axis.clone();
+            move |ui: &mut Ui, people: &mut People| {
+                let content = Rect::from_min_max(Pos2::ZERO, pos2(1000.0, bottom));
+                for (i, id) in [drums, group, bass].into_iter().enumerate() {
+                    people.place_in_time(ui, On::Track(id), Rect::from_min_size(pos2(0.0, i as f32 * 100.0), vec2(1000.0, 100.0)), content, &axis);
+                }
+                people.place_below(ui, 300.0, content, &axis);
+            }
+        };
+        // Ben has room under his tracks, and points far down there.
+        people.set(ben(at(On::Below, 8.0, 250.0)), &project);
+        // Here there is less of it.
+        assert_eq!(frame(&ctx, &mut people, None, arranger(400.0)).1, Some(pos2(80.0, 400.0 - super::super::cursor::POINTER_SIZE.y)));
+        // And none: the last track's row stands in for it.
+        let drawn = frame(&ctx, &mut people, None, arranger(300.0)).1;
+        assert_eq!(drawn, Some(pos2(80.0, 250.0)));
+        assert_eq!(people.others[0].drawn.as_ref().map(|d| d.to.rank > 1), Some(true), "paler");
     }
 
     #[test]
@@ -513,10 +595,15 @@ mod tests {
                 }
             });
         };
-        assert_eq!(frame(&ctx, &mut people, None, mixer).1, None, "it is out of sight");
+        let rank = |people: &People| people.others[0].drawn.as_ref().map(|d| d.to.rank);
+        frame(&ctx, &mut people, None, mixer);
+        assert!(rank(&people).is_some_and(|r| r > 1), "it is out of sight, at the edge");
         people.look_for(View::Mixer, spot);
-        let found = (0..60).find_map(|_| frame(&ctx, &mut people, None, mixer).1);
-        assert!(found.is_some_and(|at| SCREEN.contains(at)), "{found:?}");
+        let found = (0..60).find(|_| {
+            frame(&ctx, &mut people, None, mixer);
+            rank(&people) == Some(0)
+        });
+        assert!(found.is_some());
         // What never comes up isn't scrolled to whenever it does.
         people.look_for(View::Devices, spot);
         for _ in 0..6 {

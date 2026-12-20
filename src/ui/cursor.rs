@@ -108,6 +108,9 @@ fn double_arrow(parts: &mut Parts, angle: f32, from: f32) {
 /// The pointer's corners around its tip, which is the hot spot: the notch in its foot between them.
 const ARROW: [Vec2; 4] = [vec2(0.0, 0.0), vec2(0.0, 14.5), vec2(4.0, 10.6), vec2(10.4, 10.4)];
 
+/// How far the pointer reaches right and down from its tip.
+pub const POINTER_SIZE: Vec2 = vec2(ARROW[3].x, ARROW[1].y);
+
 /// The pointer: a slanted arrowhead with its tip on the hot spot.
 fn arrow(parts: &mut Parts) {
     let [tip, foot, notch, wing] = ARROW;

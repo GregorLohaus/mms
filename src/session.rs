@@ -10,6 +10,10 @@ pub struct ClipDrag(pub Vec<Uid>);
 
 pub struct TrackDrag(pub Vec<Uid>);
 
+/// An entry of the clip bank being dragged, by its id: where it is dropped takes it as a new clip
+/// (`Project::clip_from_bank`).
+pub struct BankDrag(pub Uid);
+
 pub enum PreviewCommand {
     /// Plays the file previewed from a point of its loop, in beats; None starts it on the song's
     /// next beat.
@@ -634,6 +638,8 @@ pub struct Session {
     /// The report box is asked for.
     pub report_request: bool,
     pub action_label: Option<String>,
+    /// The entry of the clip bank chosen last.
+    pub bank_chosen: Option<Uid>,
     pub tool: Tool,
     pub history_jump: Option<usize>,
     pub preview_file: Option<FilePreview>,
@@ -843,6 +849,7 @@ impl Default for Session {
             file_request: None,
             report_request: false,
             action_label: None,
+            bank_chosen: None,
             tool: Tool::Pointer,
             history_jump: None,
             preview_file: None,

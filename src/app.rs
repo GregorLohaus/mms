@@ -97,6 +97,7 @@ impl App {
         };
         let mut project = Project::demo();
         crate::demo::attach_media(&mut project);
+        project.update_bank(&Project::empty());
         let selection = crate::session::Selection {
             track: project.tracks.first().map(|t| t.id),
             ..Default::default()
@@ -1459,7 +1460,7 @@ impl Panels<'_> {
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Preview | View::Paint | View::Scope => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Bank | View::Preview | View::Paint | View::Scope => Margin::ZERO,
             v if v.edits_selection() => Margin::ZERO,
             _ => Margin::same(10),
         };
@@ -1485,7 +1486,7 @@ impl Panels<'_> {
             View::Devices => Some(Scope::Devices),
             View::Automation => Some(Scope::Automation),
             View::Paint => Some(Scope::Paint),
-            View::Inspector | View::Preview | View::Browser | View::History | View::Scope => None,
+            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Scope => None,
         };
         let (main, bar) = match scope {
             Some(scope) => hints::split(ui, inner, scope),
@@ -1505,6 +1506,7 @@ impl Panels<'_> {
             View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
             View::Paint => crate::ui::paint::show(view_ui, self.project, self.session, self.video),
             View::Scope => crate::ui::scope::show(view_ui, self.project, self.session),
+            View::Bank => crate::ui::bank::show(view_ui, self.project, self.session, self.video),
         }
         if let (Some(bar), Some(scope)) = (bar, scope) {
             hints::bar(ui, bar, scope);

@@ -600,7 +600,7 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
             if !valid {
                 return None;
             }
-            if response.dnd_release_payload::<DeviceDrag>().is_some() {
+            if widgets::released::<DeviceDrag>(response).is_some() {
                 *action = Some(Action::Move(from, slot));
             }
         }

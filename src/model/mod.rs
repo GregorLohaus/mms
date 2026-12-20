@@ -1,4 +1,5 @@
 mod automation;
+mod bank;
 mod clip;
 mod device;
 mod device_board;
@@ -15,6 +16,7 @@ mod scale;
 mod settings;
 mod slices;
 
+pub use bank::Banked;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
@@ -356,6 +358,8 @@ pub struct Project {
     pub swing_unit: f64,
     pub sections: Vec<Section>,
     pub settings: Settings,
+    /// The clip bank: every clip that has been on the timeline, as it was last (see `bank`).
+    pub bank: Vec<Banked>,
 }
 
 impl Project {
@@ -372,6 +376,7 @@ impl Project {
             swing_unit: SWING_UNIT,
             sections: Vec::new(),
             settings: Settings::default(),
+            bank: Vec::new(),
         };
         project.master.id = project.new_id();
         project

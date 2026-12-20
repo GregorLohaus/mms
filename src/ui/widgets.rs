@@ -380,6 +380,13 @@ pub fn dropped<T: std::any::Any + Send + Sync>(area: &Response, color: Color32) 
         let painter = area.ctx.layer_painter(area.layer_id).with_clip_rect(area.interact_rect);
         painter.rect_stroke(area.rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
     }
+    released::<T>(area)
+}
+
+/// What is let go of over `area`, if a `T` was: what is of another kind stays for whatever takes
+/// that, where egui's own `dnd_release_payload` would drop it.
+pub fn released<T: std::any::Any + Send + Sync>(area: &Response) -> Option<std::sync::Arc<T>> {
+    area.dnd_hover_payload::<T>()?;
     area.dnd_release_payload::<T>()
 }
 
@@ -994,11 +1001,24 @@ pub struct ListRow<'a> {
     dim: bool,
     accent: Color32,
     sense: Sense,
+    picture: Option<&'a Picture<'a>>,
 }
+
+/// What draws a small picture in the rectangle it is given.
+pub type Picture<'a> = dyn Fn(&egui::Painter, Rect) + 'a;
+
+/// How wide the small picture at the end of a `ListRow` is.
+const ROW_PICTURE_W: f32 = 84.0;
 
 impl<'a> ListRow<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { label, detail: String::new(), by: None, lead: Lead::Nothing, indent: 0.0, selected: false, dim: false, accent: theme::accent(), sense: Sense::click() }
+        Self { label, detail: String::new(), by: None, lead: Lead::Nothing, indent: 0.0, selected: false, dim: false, accent: theme::accent(), sense: Sense::click(), picture: None }
+    }
+
+    /// A small picture of what it is (a clip's notes or wave) at its end, after its detail, which
+    /// `draw` draws in the rectangle it is given.
+    pub fn picture(self, draw: &'a Picture<'a>) -> Self {
+        Self { picture: Some(draw), ..self }
     }
 
     /// Whether it is the one chosen.
@@ -1068,6 +1088,13 @@ impl<'a> ListRow<'a> {
             }
         };
         let mut end = rect.right() - INDENT;
+        if let Some(draw) = self.picture {
+            let area = Rect::from_min_max(pos2(end - ROW_PICTURE_W, rect.top() + 3.0), pos2(end, rect.bottom() - 3.0));
+            if area.left() > x + INDENT * 6.0 {
+                draw(&painter, area);
+                end = area.left() - INDENT;
+            }
+        }
         if !self.detail.is_empty() {
             let galley = painter.layout_no_wrap(self.detail, FontId::proportional(NOTE_TEXT), theme::text_dim());
             end -= galley.size().x;

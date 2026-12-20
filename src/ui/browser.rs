@@ -32,11 +32,12 @@ impl Kind {
     }
 
     fn badge(self) -> (&'static str, Color32) {
-        match self {
-            Kind::Audio => ("AUD", ClipKind::Audio.default_color()),
-            Kind::Video => ("VID", ClipKind::Video.default_color()),
-            Kind::Midi => ("MID", ClipKind::Midi.default_color()),
-        }
+        let kind = match self {
+            Kind::Audio => ClipKind::Audio,
+            Kind::Video => ClipKind::Video,
+            Kind::Midi => ClipKind::Midi,
+        };
+        (kind.badge(), kind.default_color())
     }
 }
 

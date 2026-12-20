@@ -72,6 +72,12 @@ fn titled(name: &str) -> String {
 /// Says what `ops` did, which made `after`.
 pub fn describe(ops: &[Op], after: &Element) -> String {
     let content: Vec<&Op> = ops.iter().filter(|op| op.path().first().is_none_or(|key| key != "selection")).collect();
+    // What the clip bank takes in goes with the step that made it, which says what was done.
+    let banked = |op: &&Op| op.path().get(1).is_some_and(|key| key == "bank");
+    let content: Vec<&Op> = match content.iter().all(banked) {
+        true if !content.is_empty() => return if content.iter().all(|op| matches!(op, Op::Remove { .. })) { "Remove from Clip Bank".into() } else { "Edit Clip Bank".into() },
+        _ => content.into_iter().filter(|op| !banked(op)).collect(),
+    };
     // The first that is one of these, and how many of its kind there are with it.
     let first = |wanted: fn(&Op) -> bool| {
         let found = content.iter().copied().find(|op| wanted(op))?;
@@ -320,10 +326,14 @@ impl History {
         &self.doc
     }
 
-    pub fn commit(&mut self, project: &Project, selection: &Selection, interacting: bool, label: Option<String>) {
+    /// Makes what changed since the last step a step, called `label` or by what it did. The clip
+    /// bank takes in the clips it made or changed as part of it, so taking it back takes that back
+    /// too.
+    pub fn commit(&mut self, project: &mut Project, selection: &Selection, interacting: bool, label: Option<String>) {
         if interacting || (self.stable.0 == *project && self.stable.1 == *selection) {
             return;
         }
+        project.update_bank(&self.stable.0);
         self.stable = (project.clone(), selection.clone());
         let next = written(project, selection);
         let ops = diff(std::mem::replace(&mut self.doc, Element::new("")), &next, nothing);
@@ -655,7 +665,7 @@ mod tests {
         let mut states = vec![(project.clone(), selection.clone())];
         for (name, edit) in edits() {
             edit(&mut project, &mut selection);
-            history.commit(&project, &selection, false, Some(name.to_string()));
+            history.commit(&mut project, &selection, false, Some(name.to_string()));
             states.push((project.clone(), selection.clone()));
         }
         assert_eq!(history.entries().len(), states.len());
@@ -683,10 +693,10 @@ mod tests {
         let mut selection = Selection::default();
         let mut history = History::start(&project, &selection, "Demo");
         project.tempo = 100.0;
-        history.commit(&project, &selection, false, None);
+        history.commit(&mut project, &selection, false, None);
         history.undo(&mut project, &mut selection);
         project.tempo = 90.0;
-        history.commit(&project, &selection, false, None);
+        history.commit(&mut project, &selection, false, None);
         assert_eq!(history.entries().len(), 3);
         assert_eq!(history.entries()[2].parent, 1);
         assert!(!history.can_redo());
@@ -711,7 +721,7 @@ mod tests {
         let mut history = History::start(&project, &selection, "Demo");
         for i in 0..20 {
             project.tracks[0].volume.value = i as f32 / 20.0;
-            history.commit(&project, &selection, false, None);
+            history.commit(&mut project, &selection, false, None);
         }
         assert_eq!(history.entries().len(), 2);
         assert_eq!(history.entries()[1].label, "Volume");
@@ -732,7 +742,7 @@ mod tests {
         ];
         for (edit, label) in steps {
             edit(&mut project.tracks[7].devices[0]);
-            history.commit(&project, &selection, false, None);
+            history.commit(&mut project, &selection, false, None);
             assert_eq!(history.entries().last().unwrap().label, label);
         }
         assert_eq!(history.entries().len(), 4);
@@ -751,10 +761,10 @@ mod tests {
         let mut history = History::start(&project, &selection, "Demo");
         for i in 0..5 {
             project.tracks[1].clips[0].start = i as f64;
-            history.commit(&project, &selection, true, None);
+            history.commit(&mut project, &selection, true, None);
         }
         assert_eq!(history.entries().len(), 1);
-        history.commit(&project, &selection, false, None);
+        history.commit(&mut project, &selection, false, None);
         assert_eq!(history.entries().len(), 2);
         assert_eq!(history.entries()[1].label, "Move Clip");
     }
@@ -773,7 +783,7 @@ mod tests {
         history.hear(3, "Cleo".into(), "Volume".into(), volume("0.3"), t + 200);
         history.hear(2, "Ben".into(), "Volume".into(), volume("0.4"), t + 100 + MERGE_WINDOW);
         project.tempo = 99.0;
-        history.commit(&project, &selection, false, None);
+        history.commit(&mut project, &selection, false, None);
         history.hear(3, "Cleo".into(), "Add Note".into(), Vec::new(), t + 300);
         let theirs: Vec<(&str, &str)> = history.theirs().iter().map(|t| (t.by.as_str(), t.label.as_str())).collect();
         assert_eq!(theirs, [("Ben", "Volume"), ("Cleo", "Volume"), ("Ben", "Volume"), ("Cleo", "Add Note")]);
@@ -793,7 +803,7 @@ mod tests {
         let mut history = History::start(&project, &selection, "Demo");
         for (name, edit) in edits() {
             edit(&mut project, &mut selection);
-            history.commit(&project, &selection, false, Some(name.to_string()));
+            history.commit(&mut project, &selection, false, Some(name.to_string()));
         }
         history.undo(&mut project, &mut selection);
         let bytes = crate::file::to_bytes(&project, &selection, Some(&history)).unwrap();

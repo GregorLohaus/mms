@@ -65,6 +65,7 @@ clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <s
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
+bank | bank-place <entry> <track|new> <beat> | bank-remove <entry>...
 paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
 brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song | song-opacity <0..1>]   (the Paint panel's brush)
 set-media <clip> <path>
@@ -630,7 +631,7 @@ impl App {
                         layouts.current_mut().name = name;
                     }
                     Some("place") => {
-                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|preview|browser|history) or a tabbed panel's name")?;
+                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|paint|scope|preview|browser|history|bank) or a tabbed panel's name")?;
                         let request = match args.get(3).map(String::as_str) {
                             Some("off") => Request::Hide(panel),
                             Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|bottom|center|window|off")?),
@@ -1274,6 +1275,47 @@ impl App {
                 self.project.tracks[t].clips.push(clip);
                 self.project.settle(&[id]);
                 ok(id.0.to_string())
+            }
+            "bank" => {
+                let mut out = String::new();
+                for e in &self.project.bank {
+                    let c = &e.clip;
+                    let track = match self.project.track_index(e.track) {
+                        Some(t) => format!("track={t} \"{}\"", self.project.tracks[t].name),
+                        None => format!("deleted \"{}\"", e.track_name.as_deref().unwrap_or("")),
+                    };
+                    let what = match &c.content {
+                        crate::model::ClipContent::Midi(m) => format!("notes={}", m.notes.len()),
+                        crate::model::ClipContent::Audio(m) | crate::model::ClipContent::Video(m) => format!("media={}", m.path.as_ref().map_or("-".into(), |p| p.display().to_string())),
+                        crate::model::ClipContent::Animation(d) => format!("frames={}", d.frames.len()),
+                    };
+                    let _ = writeln!(out, "{} {track} {} \"{}\" length={} follows={} {what}", e.id().0, c.kind().label(), c.name, c.length, e.follows.0);
+                }
+                ok(out.trim_end().to_string())
+            }
+            "bank-place" => {
+                let entry = Uid(arg(args, 1, "bank entry id")?);
+                let track = match args.get(2).map(String::as_str) {
+                    Some("new") => None,
+                    _ => Some(self.track_index(args, 2)?),
+                };
+                let beat: f64 = arg(args, 3, "beat")?;
+                let id = self.project.place_from_bank(entry, track, beat).ok_or_else(|| format!("no bank entry {}", entry.0))?;
+                self.project.settle(&[id]);
+                self.session.action_label = Some("Add Clip from Bank".into());
+                ok(id.0.to_string())
+            }
+            "bank-remove" => {
+                let ids: Vec<Uid> = (1..args.len()).map(|i| arg(args, i, "bank entry id").map(Uid)).collect::<Result<_, _>>()?;
+                if ids.is_empty() {
+                    return Err("missing bank entry id".into());
+                }
+                let removed = self.project.remove_from_bank(&ids);
+                if removed == 0 {
+                    return Err("no such bank entry".into());
+                }
+                self.session.action_label = Some("Remove from Clip Bank".into());
+                ok(removed.to_string())
             }
             "open-clip" => {
                 let id = Uid(arg(args, 1, "clip id")?);

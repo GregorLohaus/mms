@@ -66,7 +66,7 @@ impl Someone {
             let Some(told) = self.coming.lock().unwrap().pop_front() else { break };
             self.going.extend(self.copy.hear(&told));
         }
-        self.history.commit(&self.project, &self.selection, false, None);
+        self.history.commit(&mut self.project, &self.selection, false, None);
         let said = self.copy.sync(&mut self.history, &mut self.project, &mut self.selection, false).unwrap();
         self.going.extend(said);
     }
@@ -170,6 +170,66 @@ fn clips_two_people_put_in_one_place_dont_lie_over_one_another() {
         places.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(places, [(300.0, 304.0), (304.0, 308.0), (308.0, 316.0)]);
         assert_eq!(p.project.track(track).unwrap().clips.iter().filter(|c| c.id.0 % ids::SEATS == 0 && c.start == 308.0).count(), 1, "the room made it");
+    }
+    ids::take_seat(None);
+}
+
+#[test]
+fn everyone_has_the_same_clip_bank() {
+    use crate::model::ClipKind;
+    for kind in ClipKind::ALL {
+        let mut room = Room::new(&Project::demo(), "Demo".into(), false);
+        let mut people: Vec<Someone> = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name)).into();
+        settle(&mut room, &mut people);
+        let banks = |people: &[Someone]| people.iter().map(|p| p.project.bank.clone()).collect::<Vec<_>>();
+        let start = people[0].project.bank.len();
+        // Anna makes a clip: it comes into everyone's bank.
+        ids::take_seat(Some(people[0].seat as u64));
+        let mut clip = people[0].project.new_clip(kind, 400.0, 4.0);
+        match &mut clip.content {
+            ClipContent::Midi(m) => {
+                m.add(crate::model::Note::new(61, 0.0, 1.0, 0.7));
+            }
+            ClipContent::Audio(m) | ClipContent::Video(m) => *m = MediaRef { id: Some("abc123".into()), path: Some("take.wav".into()), ..MediaRef::default() },
+            ClipContent::Animation(d) => d.frames.push(crate::model::Frame { beat: 0.0, strokes: Arc::new(Vec::new()), tween: false }),
+        }
+        let id = clip.id;
+        people[0].project.tracks[1].clips.push(clip);
+        settle(&mut room, &mut people);
+        let bank = banks(&people);
+        assert_eq!(bank[0].len(), start + 1, "{kind:?}");
+        assert_eq!(bank[0], bank[1], "{kind:?}");
+        let entry = bank[0].last().unwrap().id();
+        // Ben edits it: the entry is made anew for both.
+        ids::take_seat(Some(people[1].seat as u64));
+        people[1].project.clip_mut(id).unwrap().name = "Ben's".into();
+        settle(&mut room, &mut people);
+        for p in &people {
+            assert_eq!(p.project.bank_entry(entry).map(|e| e.clip.name.as_str()), Some("Ben's"), "{kind:?}");
+        }
+        // Anna deletes it: it stays in both banks.
+        ids::take_seat(Some(people[0].seat as u64));
+        people[0].project.remove_clips(&[id]);
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.clip(id).is_none() && p.project.bank_entry(entry).is_some()), "{kind:?}");
+        // Ben puts it back from the bank, then takes that back.
+        ids::take_seat(Some(people[1].seat as u64));
+        let placed = people[1].project.place_from_bank(entry, Some(0), 500.0).unwrap();
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.clip(placed).is_some_and(|c| c.kind() == kind)), "{kind:?}");
+        assert_eq!(banks(&people)[0], banks(&people)[1]);
+        let Someone { history, project, selection, .. } = &mut people[1];
+        history.undo(project, selection);
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.clip(placed).is_none() && p.project.bank_entry(entry).is_some()), "{kind:?}");
+        // Anna takes it out of the bank.
+        people[0].project.remove_from_bank(&[entry]);
+        settle(&mut room, &mut people);
+        assert!(people.iter().all(|p| p.project.bank_entry(entry).is_none()), "{kind:?}");
+        assert_eq!(banks(&people)[0], banks(&people)[1]);
+        for p in &people {
+            assert!(same(&doc(&p.project), room.doc(), personal), "{kind:?}: {}", difference(&doc(&p.project), room.doc()));
+        }
     }
     ids::take_seat(None);
 }

@@ -27,6 +27,16 @@ impl ClipKind {
         }
     }
 
+    /// Three letters saying what it is, before its name in a list.
+    pub fn badge(self) -> &'static str {
+        match self {
+            ClipKind::Midi => "MID",
+            ClipKind::Audio => "AUD",
+            ClipKind::Video => "VID",
+            ClipKind::Animation => "ANI",
+        }
+    }
+
     /// Clips whose picture is composited: video and animation.
     pub fn is_picture(self) -> bool {
         matches!(self, ClipKind::Video | ClipKind::Animation)

@@ -296,7 +296,7 @@ mod tests {
         let before = p.clone();
         p.paste_devices(target, &board, None);
         assert_eq!(p.track(target).unwrap().devices.len(), 3);
-        history.commit(&p, &selection, false, Some("Paste Devices".into()));
+        history.commit(&mut p, &selection, false, Some("Paste Devices".into()));
         let mut selection = selection;
         history.undo(&mut p, &mut selection);
         assert_eq!(p.track(target).unwrap().devices.len(), 0);

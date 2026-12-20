@@ -11,7 +11,7 @@ use super::cursor::Grip;
 use super::{theme, widgets};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
 use crate::multiplayer::{On, Spot};
-use crate::session::{ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
+use crate::session::{BankDrag, ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
 
 struct TrackDrop {
     before: Option<Uid>,
@@ -266,7 +266,6 @@ pub(super) fn paint_frames(painter: &egui::Painter, content: Rect, drawing: &cra
 /// the clip is on the grid.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, axis: &TimeAxis, selected: bool, film: Option<Filmstrip>, wave: Option<Waveform>, opacity: f32) {
-    let grid = axis.for_clip(clip);
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     let body = theme::clip_body(color, selected, clip.muted, opacity);
     painter.rect_filled(rect, 0.0, body);
@@ -294,6 +293,44 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
         theme::contrast_text(head_color),
     );
     let content = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max).shrink2(vec2(0.0, 2.0));
+    paint_body(&painter, content, clip, color, body, axis, film, wave, true);
+    if clip.active_loop().is_some() {
+        let mark = theme::contrast_text(head_color);
+        for piece in clip.pieces().iter().skip(1) {
+            let x = axis.x(piece.start).round() + 0.5;
+            if x > rect.right() - 2.0 {
+                continue;
+            }
+            painter.line_segment([pos2(x, head.bottom()), pos2(x, rect.bottom() - 1.0)], Stroke::new(1.0_f32, Color32::from_black_alpha(110)));
+            // Each pass begins under a small rounded notch hanging from the header's top.
+            let notch: Vec<Pos2> = (0..=8).map(|i| {
+                let a = i as f32 / 8.0 * std::f32::consts::PI;
+                pos2(x + 2.5 * a.cos(), head.top() + 2.5 * a.sin())
+            }).collect();
+            painter.add(egui::Shape::convex_polygon(notch, mark.gamma_multiply(0.7), Stroke::NONE));
+        }
+        if head.width() > 40.0 {
+            let c = pos2(head.right() - 8.0, head.center().y);
+            let arc: Vec<Pos2> = (0..=12).map(|i| {
+                let a = -0.5 + i as f32 / 12.0 * 4.9;
+                c + vec2(a.cos(), a.sin()) * 3.2
+            }).collect();
+            painter.add(egui::Shape::line(arc, Stroke::new(1.2_f32, mark)));
+        }
+    }
+    let edge = rect.left() + 0.5;
+    painter.line_segment([pos2(edge, rect.top()), pos2(edge, rect.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
+    if selected {
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
+    }
+}
+
+/// What a clip plays drawn in `content`, the part of it under its header (or all of a small
+/// picture of it): its notes, wave, frames or drawings, through its slices and fades, and, when
+/// `labelled`, what file it plays and how it is timed.
+#[allow(clippy::too_many_arguments)]
+fn paint_body(painter: &Painter, content: Rect, clip: &Clip, color: Color32, body: Color32, axis: &TimeAxis, film: Option<Filmstrip>, wave: Option<Waveform>, labelled: bool) {
+    let grid = axis.for_clip(clip);
     if content.height() > 4.0 {
         let ink = Color32::from_rgb(
             (color.r() as u16 * 3 / 4 + 64) as u8,
@@ -340,8 +377,10 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         let gain = clip.fade_gain(beat);
                         media.sounding_at(clip.content_at(beat - clip.start), w.seconds_per_beat).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
                     };
-                    super::preview::paint_mix(&painter, content, w.buffer, &at, ink);
-                    timing_label(&painter, content, media, ink);
+                    super::preview::paint_mix(painter, content, w.buffer, &at, ink);
+                    if labelled {
+                        timing_label(painter, content, media, ink);
+                    }
                 }
                 None => {
                     painter.line_segment(
@@ -351,7 +390,9 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                         ],
                         Stroke::new(1.0_f32, ink.gamma_multiply(0.6)),
                     );
-                    media_label(&painter, content, media.path.as_deref(), ink);
+                    if labelled {
+                        media_label(painter, content, media.path.as_deref(), ink);
+                    }
                 }
             },
             ClipContent::Video(media) => {
@@ -384,56 +425,69 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
                     alt = !alt;
                     x += frame_w;
                 }
-                media_label(&painter, content, media.path.as_deref(), ink);
-                timing_label(&painter, content, media, ink);
+                if labelled {
+                    media_label(painter, content, media.path.as_deref(), ink);
+                }
+                if labelled {
+                    timing_label(painter, content, media, ink);
+                }
             }
             ClipContent::Animation(drawing) => {
                 for piece in clip.pieces() {
                     let span = (piece.content, piece.content + piece.end - piece.start);
-                    paint_frames(&painter, content, drawing, span, &|c| grid.x_written(piece.start + c - piece.content), ink);
+                    paint_frames(painter, content, drawing, span, &|c| grid.x_written(piece.start + c - piece.content), ink);
                 }
-                if drawing.warped() {
+                if labelled && drawing.warped() {
                     painter.text(pos2(content.right() - 4.0, content.top() + 2.0), Align2::RIGHT_TOP, "Warped", FontId::proportional(9.5), ink);
                 }
             }
         }
         for piece in clip.pieces() {
             let len = piece.end - piece.start;
-            super::slices::paint_segments(&painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8), !matches!(clip.content, ClipContent::Midi(_)));
+            super::slices::paint_segments(painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8), !matches!(clip.content, ClipContent::Midi(_)));
         }
         if let ClipContent::Audio(_) | ClipContent::Video(_) = &clip.content {
-            super::slices::paint_fades(&painter, content, clip, &|b| axis.x(b), &|b| axis.x(b), ink);
+            super::slices::paint_fades(painter, content, clip, &|b| axis.x(b), &|b| axis.x(b), ink);
         }
     }
-    if clip.active_loop().is_some() {
-        let mark = theme::contrast_text(head_color);
-        for piece in clip.pieces().iter().skip(1) {
-            let x = axis.x(piece.start).round() + 0.5;
-            if x > rect.right() - 2.0 {
-                continue;
-            }
-            painter.line_segment([pos2(x, head.bottom()), pos2(x, rect.bottom() - 1.0)], Stroke::new(1.0_f32, Color32::from_black_alpha(110)));
-            // Each pass begins under a small rounded notch hanging from the header's top.
-            let notch: Vec<Pos2> = (0..=8).map(|i| {
-                let a = i as f32 / 8.0 * std::f32::consts::PI;
-                pos2(x + 2.5 * a.cos(), head.top() + 2.5 * a.sin())
-            }).collect();
-            painter.add(egui::Shape::convex_polygon(notch, mark.gamma_multiply(0.7), Stroke::NONE));
-        }
-        if head.width() > 40.0 {
-            let c = pos2(head.right() - 8.0, head.center().y);
-            let arc: Vec<Pos2> = (0..=12).map(|i| {
-                let a = -0.5 + i as f32 / 12.0 * 4.9;
-                c + vec2(a.cos(), a.sin()) * 3.2
-            }).collect();
-            painter.add(egui::Shape::line(arc, Stroke::new(1.2_f32, mark)));
-        }
+}
+
+/// What a clip shows of its file where it is drawn: a video's frames, an audio file's wave, once
+/// they are read.
+pub struct Looks {
+    strip: Option<(Vec<egui::TextureId>, f64, f32)>,
+    decoded: Option<std::sync::Arc<crate::audio_data::AudioBuffer>>,
+    seconds_per_beat: f64,
+}
+
+impl Looks {
+    pub fn of(ctx: &egui::Context, video: &mut MediaCache, clip: &Clip, seconds_per_beat: f64) -> Self {
+        let (strip, decoded) = match &clip.content {
+            ClipContent::Video(m) => (m.path.as_deref().and_then(|p| video.thumbnails(ctx, p)), None),
+            ClipContent::Audio(m) => (None, m.path.as_deref().and_then(|p| video.audio(p))),
+            _ => (None, None),
+        };
+        Self { strip, decoded, seconds_per_beat }
     }
-    let edge = rect.left() + 0.5;
-    painter.line_segment([pos2(edge, rect.top()), pos2(edge, rect.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
-    if selected {
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
+
+    pub fn film(&self) -> Option<Filmstrip<'_>> {
+        self.strip.as_ref().map(|(frames, interval, aspect)| Filmstrip { frames, interval: *interval, aspect: *aspect, seconds_per_beat: self.seconds_per_beat })
     }
+
+    pub fn wave(&self) -> Option<Waveform<'_>> {
+        self.decoded.as_deref().map(|buffer| Waveform { buffer, seconds_per_beat: self.seconds_per_beat })
+    }
+}
+
+/// A small picture of a clip filling `rect`, without its header: what it plays as the arranger
+/// draws it, from its start to its end.
+pub fn paint_preview(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, looks: &Looks) {
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+    let body = theme::clip_body(color, false, false, 1.0);
+    painter.rect_filled(rect, 0.0, body);
+    let axis = TimeAxis::at(rect.left(), clip.start, rect.width() / clip.length.max(1e-6) as f32);
+    paint_body(&painter, rect.shrink2(vec2(0.0, 1.0)), clip, color, body, &axis, looks.film(), looks.wave(), false);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.8)), StrokeKind::Inside);
 }
 
 fn media_label(painter: &Painter, rect: Rect, path: Option<&std::path::Path>, color: Color32) {
@@ -1003,7 +1057,13 @@ impl Arranger {
         }
 
         let latest = ui.input(|i| i.pointer.latest_pos());
-        if response.dnd_hover_payload::<FileDrag>().is_some()
+        // A file from the browser or a clip from the bank, as long as it would be.
+        let held = match (response.dnd_hover_payload::<FileDrag>(), response.dnd_hover_payload::<BankDrag>()) {
+            (Some(_), _) => Some(project.beats_per_bar as f64),
+            (_, Some(entry)) => project.bank_entry(entry.0).map(|e| e.clip.length),
+            _ => None,
+        };
+        if let Some(length) = held
             && let Some(pos) = latest
         {
             let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
@@ -1018,14 +1078,14 @@ impl Arranger {
             painter.rect_filled(target, 0.0, theme::accent().gamma_multiply(0.08));
             let ghost = Rect::from_min_max(
                 pos2(self.axis.x(beat), target.top() + 2.0),
-                pos2(self.axis.x(beat + project.beats_per_bar as f64), target.bottom() - 2.0),
+                pos2(self.axis.x(beat + length), target.bottom() - 2.0),
             );
             painter.rect_stroke(ghost, 0.0, Stroke::new(1.5_f32, theme::accent()), StrokeKind::Inside);
             if row.is_none() {
                 painter.text(target.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::accent());
             }
         }
-        if let Some(file) = response.dnd_release_payload::<FileDrag>()
+        if let Some(file) = widgets::released::<FileDrag>(&response)
             && let Some(pos) = latest
         {
             let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
@@ -1039,6 +1099,17 @@ impl Arranger {
                     session.action_label = Some(format!("Import {name}"));
                 }
                 Err(e) => session.status = Some((e, std::time::Instant::now())),
+            }
+        }
+        if let Some(entry) = widgets::released::<BankDrag>(&response)
+            && let Some(pos) = latest
+        {
+            let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
+            let track = Self::row_at(rows, pos.y).map(|r| r.track());
+            if let Some(id) = project.place_from_bank(entry.0, track, beat) {
+                session.selection.select_clip(id, false);
+                session.selection.track = project.clip_track(id).map(|t| t.id);
+                session.action_label = Some("Add Clip from Bank".into());
             }
         }
 
@@ -1138,25 +1209,8 @@ impl Arranger {
                         }
                         let cr = clip_rect(&self.axis, *r, clip);
                         if cr.intersects(rect) {
-                            let strip = match &clip.content {
-                                ClipContent::Video(m) => m.path.as_deref().and_then(|p| video.thumbnails(ui.ctx(), p)),
-                                _ => None,
-                            };
-                            let film = strip.as_ref().map(|(frames, interval, aspect)| Filmstrip {
-                                frames,
-                                interval: *interval,
-                                aspect: *aspect,
-                                seconds_per_beat: project.seconds_per_beat(),
-                            });
-                            let decoded = match &clip.content {
-                                ClipContent::Audio(m) => m.path.as_deref().and_then(|p| video.audio(p)),
-                                _ => None,
-                            };
-                            let wave = decoded.as_deref().map(|buffer| Waveform {
-                                buffer,
-                                seconds_per_beat: project.seconds_per_beat(),
-                            });
-                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), film, wave, opacity);
+                            let looks = Looks::of(ui.ctx(), video, clip, project.seconds_per_beat());
+                            paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), looks.film(), looks.wave(), opacity);
                             if session.transport.recording_clip == Some(clip.id) {
                                 painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::arm()), StrokeKind::Inside);
                             }

@@ -4,6 +4,7 @@ pub mod audio_settings;
 pub mod browser;
 pub mod audio_editor;
 pub mod automation;
+pub mod bank;
 pub mod axis;
 pub mod cursor;
 pub mod curve_editor;

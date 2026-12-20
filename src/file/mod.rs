@@ -485,6 +485,15 @@ fn clip_element(clip: &Clip) -> Element {
     })))
 }
 
+/// A clip of the bank: the clip as it was last, with what it was last on.
+fn bank_element(entry: &crate::model::Banked) -> Element {
+    clip_element(&entry.clip).attr("follows", entry.follows.0).attr("track", entry.track.0).attr_opt("trackName", entry.track_name.as_ref())
+}
+
+fn read_banked(el: &Element, ids: &mut Ids) -> Result<crate::model::Banked, String> {
+    Ok(crate::model::Banked { clip: read_clip(el, ids)?, follows: Uid(el.parse("follows")?), track: Uid(el.parse("track")?), track_name: el.get("trackName").map(String::from) })
+}
+
 fn media_name(media: &crate::model::MediaRef) -> Option<String> {
     media.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
 }
@@ -688,6 +697,7 @@ pub fn document(project: &Project, selection: &Selection, with_state: bool) -> E
                 }))
                 .child(Element::new("tracks").children(project.tracks.iter().map(|t| track_element("track", t, with_state))))
                 .child(track_element("master", &project.master, with_state))
+                .child(Element::new("bank").children(project.bank.iter().map(bank_element)))
                 .child(settings_element(&project.settings)),
         )
         .child(selection_element(selection))
@@ -929,6 +939,7 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
     if let Some(master) = el.find("master") {
         project.master = read_track(master, &mut ids, blobs)?;
     }
+    project.bank = el.nested("bank", "clip").map(|c| read_banked(c, &mut ids)).collect::<Result<_, _>>()?;
     project.settings = read_settings(el.find("settings"))?;
     project.tidy();
     project.reserve_ids(ids.0.max(el.parse_or("nextId", 0)?));
@@ -1118,13 +1129,13 @@ mod tests {
         let snare = project.media_clip(&undone, 0.0, 4.0).unwrap();
         let snare_id = snare.id;
         project.track_mut(t).unwrap().clips.push(snare);
-        history.commit(&project, &selection, false, Some("Add Snare".into()));
+        history.commit(&mut project, &selection, false, Some("Add Snare".into()));
         project.remove_clips(&[snare_id]);
-        history.commit(&project, &selection, false, Some("Delete Snare".into()));
+        history.commit(&mut project, &selection, false, Some("Delete Snare".into()));
         let kick = project.media_clip(&source, 4.0, 4.0).unwrap();
         let kick_id = kick.id;
         project.track_mut(t).unwrap().clips.push(kick);
-        history.commit(&project, &selection, false, Some("Add Kick".into()));
+        history.commit(&mut project, &selection, false, Some("Add Kick".into()));
         let path = dir.join("song.mmsp");
         save(&project, &selection, Some(&history), &path).unwrap();
 

@@ -533,6 +533,22 @@ With looping and comping enabled, recording uses a MIDI clip matching the loop r
 
 Sources: [MIDI routing and messages](src/midi_input.rs), [live events](src/audio/mod.rs), [recording synchronization](src/app.rs), [recorder](src/recorder.rs), [comping](src/model/clip.rs).
 
+## Clip bank
+
+The Clip Bank panel keeps the latest version of every clip that has been on the timeline, of every kind (MIDI, audio, video and animation), also once it is deleted from there. It isn't in the built-in layouts: add it with Panels, as any other panel (`layout place bank right`). Clips with the same in them (duplicates, pasted copies, linked clips) are one entry, so a loop duplicated sixteen times shows once; an entry is made anew as its clip is edited, renamed or recoloured, while a copy that is edited becomes an entry of its own and the one it was copied from stays. The entries are listed under the track their clip was last on, in the order of the tracks, each with what kind of clip it is, its name, its length and a small picture of its notes, wave, frames or drawings; those of tracks that are gone come last, under Deleted Tracks, by the name the track had. A track's entries fold away with the arrow before its name.
+
+Drag an entry onto the arranger to put its clip there as a new clip, on the track under the pointer at the beat the grid snaps to, or on a new track below the last; double-click one (or Place at Playhead in its menu) to put it at the playhead on the selected track. Remove from Bank in its menu, or Remove in the panel's title with one chosen, takes it out of the bank; it stays out until its clip is edited again.
+
+The bank is part of the project: it is saved in the `.mmsp`, with the media of the audio and video clips in it whether they are on the timeline or not, and it is shared in a session as the rest of the project is. It is brought up to date as part of each step of the history, with the clips that step made or changed, so Undo takes back what a step put into it too: taking back the step that made a clip takes its entry out again, while taking back a deletion leaves the bank as it is. Taking an entry out and putting one on the timeline are steps of their own.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `bank` | Every entry: its ID, then `track=<index> "<name>"` for the track its clip was last on, or `deleted "<name>"` where that track is gone, then the clip's kind, name, length in beats, the clip on the timeline it follows (whose edits make it anew), and its note count, media path or frame count. |
+| `bank-place <entry> <track\|new> <beat>` | Puts the entry's clip at an arrangement beat on a track index (in a group, on a new track in it), or on a new track at the end. Returns the new clip's ID. An undoable step. |
+| `bank-remove <entry> [entry ...]` | Takes entries out of the bank. Returns how many there were. An undoable step. |
+
+Sources: [the bank](src/model/bank.rs), [the panel](src/ui/bank.rs).
+
 ## Browser, import, and preview
 
 | Command | Behavior / payload |

@@ -60,7 +60,7 @@ Vienna, 2022.**
 **Z. Ma, B. De Man, P. D. L. Pestana, D. A. A. Black, J. D. Reiss, "Intelligent Multitrack Dynamic
 Range Compression", *J. Audio Eng. Soc.* 63(6), 2015.**
 <https://joshreiss.github.io/documents/2015/Ma%202015%20-%20Intelligent%20Multitrack%20Compression.pdf>
-Read the parts on automatic time constants.
+Read the parts on automatic time constants and on make-up gain.
 
 - Summarises the automation literature (Giannoulis et al. 2013, *Parameter Automation in a Dynamic
   Range Compressor*, JAES 61(10), whose full text could not be read): "if a signal is highly
@@ -139,9 +139,81 @@ read).
   latency, always on) and ring before every hit by as long; the reviews and manuals above say as much.
   The minimum-phase sum is already flat within 1e-5 dB, its phase turn smallest at 12 dB and its
   group delay a few ms. Worth adding as a Band Split mode only if someone asks for it.
-- **Auto Makeup.** A static one (the gain that brings 0 dBFS back to 0 dBFS) over-compensates by the
-  whole reduction at full scale, e.g. +9 dB at −12 dB 4:1; Giannoulis et al. 2013 argue it should
-  follow loudness, which needs a loudness meter in the sidechain. Left out.
+- **A static auto makeup** (the gain that brings 0 dBFS back to 0 dBFS) over-compensates by the
+  whole reduction at full scale, e.g. +9 dB at −12 dB 4:1, on material that never gets there. Not
+  done; the loudness-matched makeup below is done instead.
 - **Feedback topology, ML-informed models.** Giannoulis et al. prefer feed-forward; the differentiable
   and learned compressors of recent work (e.g. Wright and Välimäki above) model particular units and
   bring no better general detector than the one used here.
+
+## Auto makeup: matching loudness
+
+The Compressor and Multiband have a Makeup Mode: Manual (the Makeup or Output knob alone) or Auto,
+which brings what they let out back to the loudness of what came in, the knob a trim on top
+(`src/audio/makeup.rs`, `AutoMakeup`). Tests in `dynamics_tests`.
+
+**Source.** Ma et al. 2015 (above), §2.2 and §4: their Assumption 5, "make-up gain should be set so
+that output loudness equals input loudness", set as G(m) = L_in(m) − L_out(m), "the loudness
+difference between the input and output of the DRC, measured following the EBU loudness standard"
+(BS.1770). They cite Giannoulis et al. 2013 (*Parameter Automation*, full text not read) for the
+finding that a makeup from the average control voltage, the usual commercial one, gives a perceived
+loudness that varies, and that in their listening test the loudness-based makeup was closer to how
+engineers set it. And a warning, followed here: "an adaptive time-changing make-up gain acts as an
+auto-leveller and may neutralize the compression effect. Therefore, real-time implementation implies
+a very delicate choice of time constants for the adaptation process and a convergence strategy using
+cumulative values". EBU R 128 / BS.1770-4 for the measurement itself.
+
+**What it measures.** The input and the compressed signal before any makeup, both K-weighted in
+steps of 100 ms by the same code the Meters panel's loudness uses (`meter::KPower`, factored out of
+its `Loudness`). The input is taken as late as the output (through the lookahead; in the Multiband,
+its bands summed again), so the two differ only by what the compression did. The Multiband measures
+its bands summed, compressed but before each band's Gain, and applies one makeup to all of them:
+per band it would undo the change in tone the compression makes, and the band Gains stay what they
+say, trims like Output.
+
+**Window.** The makeup is 10·log10 of the ratio of the summed powers in and out, every step counting
+once (so it is the difference of the two integrated loudnesses over what it remembers), each step
+weighed down with a time constant of 10 s. That is the "cumulative values" Ma et al. ask for, long
+against the 3 s short-term loudness: a makeup that matched every 3 s would keep the loudness range
+the compressor is there to narrow, which is the auto-levelling they warn of. Remembering for ever
+(BS.1770's integrated loudness) would never follow a change of settings, so instead it measures
+afresh once the settings that change what it lets out (not the trim, the mode or Mix) have changed
+and then stayed for 400 ms; while they keep moving (automation, a modulator) it goes on remembering.
+The first 300 ms of a measurement don't count, as there is no 400 ms block yet: they are a fresh
+device's attack from rest, which let 20 ms through unturned-down and, counted, held the makeup up
+to 0.5 dB low for over five seconds.
+
+**Gate.** As BS.1770 gates: a step counts only if its 400 ms block is over −70 LUFS and no more than
+20 LU under the loudness of what it remembers (BS.1770's relative gate is −10 LU for programme
+loudness; −20, as EBU Tech 3342 has for the range, keeps quiet verses counting and only leaves out
+pauses, tails and fades). What doesn't count holds the makeup where it is, so it never rises in
+silence.
+
+**Smoothing and range.** The makeup glides to what the measurement says with a time constant of 1 s,
+quicker (from 0.1 s) while it has measured less than a second, so a fresh device or a fresh
+measurement is followed at once. It is held between 0 and +24 dB: a compressor only turns down, so
+the ratio is never under 1 but for rounding, and 24 dB is the Makeup knob's range.
+
+**Latency.** It uses only what has already gone out, so it holds nothing back and adds no latency;
+the devices' latency is still only their lookahead. A makeup that looked ahead (knowing the loudness
+of what is coming) would need a lookahead of the whole window, seconds, and was not considered.
+
+**Measured** [`auto_makeup_brings_it_back_to_the_loudness_it_came_in_at`, `..._holds_through_silence_and_quiet_passages`,
+`..._measures_afresh_once_its_settings_are_changed`, `the_latency_a_compressor_reports_is_how_late_it_is`]:
+
+- Pink noise (by its RMS) and a synthesised drum loop (by its peak) at −30, −18 and −6 dBFS through
+  three Compressor settings (−20 dB 4:1; −30 dB 8:1 with 1 ms attack and 50 ms release; −12 dB 2:1
+  with a 12 dB knee, RMS and Auto Release) and two Multiband ones (every band −18 dB 3:1, −30 dB 6:1),
+  15 s each: from 5 s on, out is as loud as in within 0.054 LU (BS.1770 integrated), making up from 0
+  to 22 dB. The one exception is pink noise at −6 dBFS through −30 dB 8:1, turned down 29.5 dB: it
+  makes up its most, 24 dB.
+- Settling from a fresh device, to within 0.5 dB of where it ends up: 2.7 s at most (drums, 15.6 dB
+  made up), most under 2 s.
+- Over a steady passage (5–15 s) the makeup moves 0.105 dB at most (pink noise) and 0.08 dB on the
+  drums: no pumping.
+- Silence for 20 s after a passage, then the drums 40 dB down: the makeup holds within 0.03 dB.
+- A change of threshold from −20 to −30 dB (4:1, pink noise at −12 dBFS): the makeup goes from 13.6 to
+  21.0 dB, within 0.5 dB of what a fresh device finds, in 1.8 s.
+- Latency: at every Lookahead (Off, 1, 5, 10 ms), Manual and Auto, on both devices, a click after
+  two seconds of compressed noise comes out exactly the reported latency late, to the sample, and in
+  Auto louder than in Manual by the makeup the probe shows (within 0.01 dB).

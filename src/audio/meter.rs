@@ -25,7 +25,7 @@ pub const HISTORY: usize = 1200;
 const AVERAGE: f32 = 0.3;
 
 /// Loudness under this, in LUFS, never counts: BS.1770's absolute gate.
-const ABSOLUTE_GATE: f64 = -70.0;
+pub const ABSOLUTE_GATE: f64 = -70.0;
 /// Blocks this far under the loudness of those over the absolute gate don't count toward the
 /// integrated loudness (BS.1770), nor short-term values toward the range (Tech 3342), in LU.
 const RELATIVE_GATE: f64 = -10.0;
@@ -117,17 +117,53 @@ fn k_weighting(rate: f64) -> [Biquad; 2] {
     [shelf, highpass]
 }
 
+/// The K-weighted power of a stereo sound in BS.1770's steps of 100 ms, both channels added up:
+/// what the loudness meter is built on, and what the Compressor and Multiband measure going in and
+/// coming out for their loudness-matched makeup (`super::makeup`).
+#[derive(Clone)]
+pub struct KPower {
+    weighting: [Biquad; 2],
+    /// Samples in a step, and how many of the current one are in.
+    step: usize,
+    filled: usize,
+    /// The K-weighted power of the current step so far.
+    power: f64,
+}
+
+impl KPower {
+    pub fn new(rate: f64) -> Self {
+        Self { weighting: k_weighting(rate), step: ((rate * 0.1).round() as usize).max(1), filled: 0, power: 0.0 }
+    }
+
+    /// Takes a frame in; gives the mean power of the step it ends, if it ends one.
+    pub fn feed(&mut self, frame: [f64; 2]) -> Option<f64> {
+        for (ch, x) in frame.into_iter().enumerate() {
+            let shelved = self.weighting[0].run(x, ch);
+            let y = self.weighting[1].run(shelved, ch);
+            self.power += y * y;
+        }
+        self.filled += 1;
+        (self.filled == self.step).then(|| {
+            let mean = self.power / self.step as f64;
+            self.power = 0.0;
+            self.filled = 0;
+            mean
+        })
+    }
+
+    /// Starts a step afresh from the next sample.
+    pub fn restart(&mut self) {
+        self.power = 0.0;
+        self.filled = 0;
+    }
+}
+
 /// Loudness as BS.1770-4 measures it, in steps of 100 ms: the momentary loudness over the last
 /// four of them, the short-term over the last thirty, and the integrated over every 400 ms block
 /// (one each step) since it was reset, gated.
 #[derive(Clone)]
 pub struct Loudness {
-    weighting: [Biquad; 2],
-    /// Samples in a step, and how many of the current one are in.
-    step: usize,
-    filled: usize,
-    /// The K-weighted power of the current step so far, both channels added up.
-    power: f64,
+    power: KPower,
     /// The mean power of each of the last thirty steps, newest last.
     steps: VecDeque<f64>,
     /// The 400 ms blocks since the reset, for the integrated loudness.
@@ -142,10 +178,7 @@ pub struct Loudness {
 impl Loudness {
     pub fn new(rate: f32) -> Self {
         Self {
-            weighting: k_weighting(rate as f64),
-            step: ((rate as f64 * 0.1).round() as usize).max(1),
-            filled: 0,
-            power: 0.0,
+            power: KPower::new(rate as f64),
             steps: VecDeque::with_capacity(31),
             blocks: Histogram::default(),
             shorts: Histogram::default(),
@@ -154,32 +187,21 @@ impl Loudness {
     }
 
     pub fn feed(&mut self, [l, r]: [f32; 2]) {
-        let mut weighted = 0.0;
-        for (ch, x) in [l, r].into_iter().enumerate() {
-            let shelved = self.weighting[0].run(x as f64, ch);
-            let y = self.weighting[1].run(shelved, ch);
-            weighted += y * y;
+        let Some(step) = self.power.feed([l as f64, r as f64]) else { return };
+        self.steps.push_back(step);
+        if self.steps.len() > 30 {
+            self.steps.pop_front();
         }
-        self.power += weighted;
-        self.filled += 1;
-        if self.filled == self.step {
-            self.steps.push_back(self.power / self.step as f64);
-            if self.steps.len() > 30 {
-                self.steps.pop_front();
-            }
-            if let Some(block) = self.mean(4) {
-                self.blocks.add(block);
-            }
-            if let Some(short) = self.mean(30) {
-                self.shorts.add(short);
-            }
-            if self.history.len() == HISTORY {
-                self.history.pop_front();
-            }
-            self.history.push_back([self.momentary(), self.short_term()]);
-            self.power = 0.0;
-            self.filled = 0;
+        if let Some(block) = self.mean(4) {
+            self.blocks.add(block);
         }
+        if let Some(short) = self.mean(30) {
+            self.shorts.add(short);
+        }
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back([self.momentary(), self.short_term()]);
     }
 
     /// The mean power of the last `steps` steps, once there are that many.
@@ -214,8 +236,7 @@ impl Loudness {
     /// Starts afresh, from the next sample: what came before counts toward nothing.
     pub fn reset(&mut self) {
         self.steps.clear();
-        self.power = 0.0;
-        self.filled = 0;
+        self.power.restart();
         self.blocks = Histogram::default();
         self.shorts = Histogram::default();
     }

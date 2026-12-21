@@ -480,6 +480,11 @@ impl Glide<'_> {
         let from = self.from[index];
         from + (to - from) * ((i + 1) as f64 / self.len).min(1.0)
     }
+
+    /// Whether any of `indices` moves in this block.
+    pub(super) fn moved(&self, indices: impl IntoIterator<Item = usize>) -> bool {
+        indices.into_iter().any(|i| self.to.get(i).is_some_and(|to| i < MOST_PARAMS && *to as f64 != self.from[i]))
+    }
 }
 
 pub struct Transpose;
@@ -985,6 +990,8 @@ pub struct Compressor {
     glides: Glides,
     last: Option<super::Probe>,
     ahead: Lookahead<[f64; 2]>,
+    /// With Makeup Mode on Auto, the makeup that brings it back to the loudness of its input.
+    makeup: super::makeup::AutoMakeup,
 }
 
 impl Compressor {
@@ -997,6 +1004,7 @@ impl Compressor {
             glides: Glides::new(),
             last: None,
             ahead: Lookahead::new(sample_rate),
+            makeup: super::makeup::AutoMakeup::new(sample_rate),
         }
     }
 }
@@ -1153,6 +1161,13 @@ impl Effect for Compressor {
         let glide = self.glides.begin(params, ctx.len);
         self.ahead.set(param(params, c::LOOKAHEAD, 0.0), sr);
         let window = (HOLD * sr).round() as u64;
+        // Auto measures what comes in (held back as what goes out is) and what goes out before the
+        // makeup, afresh once settings that change what it lets out have been changed.
+        let auto_makeup = param(params, c::MAKEUP_MODE, 0.0).round() as usize == crate::model::makeup::AUTO;
+        if auto_makeup {
+            let moved = glide.moved([c::THRESHOLD, c::RATIO, c::ATTACK, c::RELEASE, c::LOOKAHEAD, c::KNEE, c::DETECT, c::KEY_CUT, c::LINK, c::AUTO_RELEASE]);
+            self.makeup.settings(moved, ctx.len);
+        }
         for i in 0..ctx.len {
             let mut keys = match key {
                 Some(k) => [k.l[i] as f64, k.r[i] as f64],
@@ -1180,19 +1195,22 @@ impl Effect for Compressor {
             let (threshold, ratio, makeup, knee) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0), glide.at(c::KNEE, i, 0.0));
             let mix = (glide.at(c::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let frame = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
-            let mut out = [0f64; 2];
+            let mut wet = [0f64; 2];
             for side in 0..2 {
                 // Each side by its own level, and by the louder as far as linked.
                 let level = levels[side] + (louder - levels[side]) * link;
                 let asked = -reduction_db(20.0 * level.max(1e-6).log10() - threshold, ratio, knee);
                 let reduction = db_to_gain(-self.smooth[side].next(asked, &times));
                 least = least.min(reduction);
-                out[side] = frame[side] * ((1.0 - mix) + reduction * db_to_gain(makeup) * mix);
+                wet[side] = frame[side] * reduction;
             }
-            buf.l[i] = out[0] as f32;
-            buf.r[i] = out[1] as f32;
+            let auto = if auto_makeup { self.makeup.next(frame, wet) } else { 1.0 };
+            let gain = auto * db_to_gain(makeup) * mix;
+            buf.l[i] = (frame[0] * (1.0 - mix) + wet[0] * gain) as f32;
+            buf.r[i] = (frame[1] * (1.0 - mix) + wet[1] * gain) as f32;
         }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, ..Default::default() });
+        let makeup = auto_makeup.then(|| self.makeup.db() as f32);
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, makeup, ..Default::default() });
     }
 }
 
@@ -1576,6 +1594,9 @@ pub struct Multiband {
     last: Option<super::Probe>,
     /// Each band on each side, held back by the lookahead.
     ahead: Lookahead<[[f64; 3]; 2]>,
+    /// With Makeup Mode on Auto, one makeup for the bands summed, bringing them back to the
+    /// loudness of the input: per band it would undo the change in tone the compression makes.
+    makeup: super::makeup::AutoMakeup,
 }
 
 impl Multiband {
@@ -1587,6 +1608,7 @@ impl Multiband {
             glides: Glides::new(),
             last: None,
             ahead: Lookahead::new(sample_rate),
+            makeup: super::makeup::AutoMakeup::new(sample_rate),
         }
     }
 }
@@ -1607,6 +1629,15 @@ impl Effect for Multiband {
         };
         let times: [Times; 3] = std::array::from_fn(|b| Times::new(param(params, mb::band(b, mb::ATTACK), mb::ATTACKS[b] as f64), param(params, mb::band(b, mb::RELEASE), mb::RELEASES[b] as f64), false, sr));
         self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), sr);
+        // Auto measures the bands summed as they come in (held back as what goes out is) and
+        // compressed before their Gain, Mix and makeup, afresh once settings that change what they
+        // let out have been changed.
+        let auto_makeup = param(params, mb::MAKEUP_MODE, 0.0).round() as usize == crate::model::makeup::AUTO;
+        if auto_makeup {
+            let each_band = (0..3).flat_map(|b| [mb::THRESHOLD, mb::RATIO, mb::ATTACK, mb::RELEASE].map(|f| mb::band(b, f)));
+            let moved = glide.moved(each_band.chain([mb::LOW_CROSS, mb::HIGH_CROSS, mb::LOOKAHEAD, mb::KNEE]));
+            self.makeup.settings(moved, ctx.len);
+        }
         let input = peak(buf, ctx.len);
         let mut least = [1f64; 3];
         let mut each = [[0f64; MOST]; 2];
@@ -1627,15 +1658,24 @@ impl Effect for Multiband {
                 let late = self.ahead.pass(split);
                 let knee = glide.at(mb::KNEE, i, 0.0);
                 let mix = (glide.at(mb::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
-                for b in 0..3 {
+                let mut reductions = [1f64; 3];
+                for (b, reduction) in reductions.iter_mut().enumerate() {
                     let level = self.holds[b].next(split[0][b].abs().max(split[1][b].abs()), windows[b]);
                     let threshold = glide.at(mb::band(b, mb::THRESHOLD), i, -18.0);
                     let ratio = glide.at(mb::band(b, mb::RATIO), i, 3.0).max(1.0);
-                    let gain = db_to_gain(glide.at(mb::band(b, mb::GAIN), i, 0.0));
                     let asked = -reduction_db(20.0 * level.max(1e-6).log10() - threshold, ratio, knee);
-                    let reduction = db_to_gain(-self.smooth[b].next(asked, &times[b]));
-                    least[b] = least[b].min(reduction);
-                    let through = (1.0 - mix) + reduction * gain * mix;
+                    *reduction = db_to_gain(-self.smooth[b].next(asked, &times[b]));
+                    least[b] = least[b].min(*reduction);
+                }
+                let auto = if auto_makeup {
+                    let sum = |side: &[f64; 3], weights: [f64; 3]| side.iter().zip(weights).map(|(x, w)| x * w).sum::<f64>();
+                    self.makeup.next(late.map(|side| sum(&side, [1.0; 3])), late.map(|side| sum(&side, reductions)))
+                } else {
+                    1.0
+                };
+                for (b, reduction) in reductions.into_iter().enumerate() {
+                    let gain = db_to_gain(glide.at(mb::band(b, mb::GAIN), i, 0.0));
+                    let through = (1.0 - mix) + reduction * gain * auto * mix;
                     l += late[0][b] * through;
                     r += late[1][b] * through;
                 }
@@ -1644,7 +1684,8 @@ impl Effect for Multiband {
                 buf.r[i] = (r * output) as f32;
             }
         }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.iter().copied().fold(1.0, f64::min) as f32, bands: least.map(|g| g as f32), ..Default::default() });
+        let makeup = auto_makeup.then(|| self.makeup.db() as f32);
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.iter().copied().fold(1.0, f64::min) as f32, bands: least.map(|g| g as f32), makeup, ..Default::default() });
     }
 }
 
@@ -2258,7 +2299,7 @@ mod effect_tests {
 #[cfg(test)]
 mod dynamics_tests {
     use super::*;
-    use crate::model::{Device, Uid, compressor as c, multiband as mb};
+    use crate::model::{Device, Uid, compressor as c, makeup, multiband as mb};
 
     const RATE: f64 = 48000.0;
 
@@ -2397,26 +2438,224 @@ mod dynamics_tests {
         assert!(quiet(50.0) < quiet(0.0) - 3.0 && quiet(50.0) > quiet(100.0) + 3.0, "half linked, between: {:.2} dB", quiet(50.0));
     }
 
+    /// A fresh `name`, as the engine makes it.
+    fn effect(name: &str) -> Box<dyn Effect> {
+        match create(name, RATE as f32) {
+            Some(Processor::Effect(e)) => e,
+            _ => unreachable!(),
+        }
+    }
+
+    /// `input` (both sides) through `fx` a block at a time, `params` from the sample each starts
+    /// at; with the auto makeup the probe shows after each block, in dB (none in Manual).
+    fn run_probed(fx: &mut dyn Effect, params: &[(usize, Vec<f32>)], input: &[f32]) -> (Vec<f32>, Vec<Option<f64>>) {
+        let (mut out, mut makeup) = (Vec::with_capacity(input.len()), Vec::new());
+        for (k, chunk) in input.chunks(SLICE).enumerate() {
+            let at = params.iter().rev().find(|(from, _)| *from <= k * SLICE).unwrap_or(&params[0]);
+            out.extend(run(fx, &at.1, chunk));
+            makeup.push(fx.probe().and_then(|p| p.makeup).map(|m| m as f64));
+        }
+        (out, makeup)
+    }
+
     #[test]
     fn the_latency_a_compressor_reports_is_how_late_it_is() {
+        // At every lookahead, with the makeup by hand and in Auto: two seconds of pink noise turned
+        // down well over 10 dB (so Auto makes up as much), half a second of silence, then a click
+        // under the threshold. The click comes out exactly as late as the device says it is, and in
+        // Auto as much louder than in Manual as the makeup the probe shows: the makeup is found from
+        // what has already gone out, so it holds nothing back and adds no latency.
         for name in ["Compressor", "Multiband"] {
             for choice in 0..crate::model::lookahead::CHOICES.len() {
-                let mut device = Device::create(name, Uid(1)).unwrap();
-                let index = device.latency_param().unwrap();
-                device.params[index].value = device.params[index].normalize(choice as f32);
-                let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-                let mut fx = match create(name, RATE as f32) {
-                    Some(Processor::Effect(e)) => e,
-                    _ => unreachable!(),
-                };
-                let input: Vec<f32> = (0..2048).map(|i| if i == 100 { 0.01 } else { 0.0 }).collect();
-                let out = run(&mut *fx, &params, &input);
-                // The Multiband's crossovers smear the click; its peak is where it was put, late.
-                let at = out.iter().enumerate().fold((0, 0f32), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m }).0;
-                let late = if name == "Compressor" { at } else { out.iter().position(|v| v.abs() > 1e-6).unwrap() } - 100;
-                assert_eq!(late as u32, device.builtin_latency(RATE as f32), "{name} lookahead {}", crate::model::lookahead::CHOICES[choice]);
+                let mut tails = Vec::new();
+                for mode in [makeup::MANUAL, makeup::AUTO] {
+                    let mut device = Device::create(name, Uid(1)).unwrap();
+                    let mut edits = vec![(device.latency_param().unwrap(), choice as f32)];
+                    if name == "Compressor" {
+                        edits.extend([(c::THRESHOLD, -36.0), (c::RATIO, 8.0), (c::RELEASE, 10.0), (c::MAKEUP_MODE, mode as f32)]);
+                    } else {
+                        edits.extend((0..3).flat_map(|b| [(mb::band(b, mb::THRESHOLD), -40.0), (mb::band(b, mb::RATIO), 8.0), (mb::band(b, mb::RELEASE), 10.0)]));
+                        edits.push((mb::MAKEUP_MODE, mode as f32));
+                    }
+                    for (i, v) in &edits {
+                        device.params[*i].value = device.params[*i].normalize(*v);
+                    }
+                    let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+                    let mut input = pink(-12.0, 2.0, 1);
+                    input.resize(input.len() + RATE as usize / 2, 0.0);
+                    let at = input.len() + 100;
+                    input.resize(input.len() + 2048, 0.0);
+                    input[at] = 0.01;
+                    let (out, makeup) = run_probed(&mut *effect(name), &[(0, params)], &input);
+                    let tail = &out[at - 100..];
+                    // The Multiband's crossovers smear the click; its peak is where it was put, late.
+                    let first = if name == "Compressor" { tail.iter().enumerate().fold((0, 0f32), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m }).0 } else { tail.iter().position(|v| v.abs() > 1e-6).unwrap() };
+                    let late = first - 100;
+                    assert_eq!(late as u32, device.builtin_latency(RATE as f32), "{name} lookahead {}, makeup {}", crate::model::lookahead::CHOICES[choice], makeup::MODES[mode]);
+                    let (loudest, peak) = tail.iter().enumerate().fold((0, 0f64), |m, (i, v)| if v.abs() as f64 > m.1 { (i, v.abs() as f64) } else { m });
+                    tails.push((peak, makeup[(at - 100 + loudest) / SLICE]));
+                }
+                let made_up = tails[1].1.unwrap();
+                let louder = 20.0 * (tails[1].0 / tails[0].0).log10();
+                assert!(made_up > 10.0, "{name}: Auto makes up for the noise turned down: {made_up:.2} dB");
+                assert!((louder - made_up).abs() < 0.01, "{name}: the click is made up by {louder:.3} dB, the probe says {made_up:.3}");
             }
         }
+    }
+
+    /// `seconds` of pink noise (Kellet's filter on white) at an RMS of `db` dBFS.
+    fn pink(db: f64, seconds: f64, seed: u32) -> Vec<f32> {
+        let mut state = seed.wrapping_mul(2654435761) | 1;
+        let mut b = [0f64; 7];
+        let raw: Vec<f64> = (0..(seconds * RATE) as usize)
+            .map(|_| {
+                let w = white(&mut state);
+                b[0] = 0.99886 * b[0] + w * 0.0555179;
+                b[1] = 0.99332 * b[1] + w * 0.0750759;
+                b[2] = 0.96900 * b[2] + w * 0.1538520;
+                b[3] = 0.86650 * b[3] + w * 0.3104856;
+                b[4] = 0.55000 * b[4] + w * 0.5329522;
+                b[5] = -0.7616 * b[5] - w * 0.0168980;
+                let y = b[..6].iter().sum::<f64>() + b[6] + w * 0.5362;
+                b[6] = w * 0.115926;
+                y
+            })
+            .collect();
+        let rms = (raw.iter().map(|x| x * x).sum::<f64>() / raw.len() as f64).sqrt();
+        raw.iter().map(|x| (x / rms * db_to_gain(db)) as f32).collect()
+    }
+
+    /// `seconds` of a drum loop at 120 bpm peaking at `db` dBFS: a kick on every beat, a snare on
+    /// two and four, a hat between.
+    fn drums(db: f64, seconds: f64) -> Vec<f32> {
+        let beat = (0.5 * RATE) as usize;
+        let mut state = 7u32;
+        let raw: Vec<f64> = (0..(seconds * RATE) as usize)
+            .map(|i| {
+                let t = (i % beat) as f64 / RATE;
+                let off = ((i + beat / 2) % beat) as f64 / RATE;
+                let noise = white(&mut state);
+                let kick = (std::f64::consts::TAU * (50.0 * t + 70.0 * 0.03 * (1.0 - (-t / 0.03).exp()))).sin() * (-t / 0.15).exp();
+                let snare = if (i / beat) % 2 == 1 { (0.6 * noise + 0.4 * (std::f64::consts::TAU * 180.0 * t).sin()) * (-t / 0.08).exp() * 0.6 } else { 0.0 };
+                kick + snare + noise * (-off / 0.02).exp() * 0.25
+            })
+            .collect();
+        let most = raw.iter().fold(0f64, |m, x| m.max(x.abs()));
+        raw.iter().map(|x| (x / most * db_to_gain(db)) as f32).collect()
+    }
+
+    /// The integrated loudness of `x` on both sides, in LUFS, as the Meters panel measures it.
+    fn loudness(x: &[f32]) -> f64 {
+        let mut meter = crate::audio::meter::Loudness::new(RATE as f32);
+        for v in x {
+            meter.feed([*v, *v]);
+        }
+        meter.integrated().unwrap()
+    }
+
+    /// The settings Auto is measured at on each device, light to heavy.
+    fn auto_settings() -> Vec<(&'static str, &'static str, Vec<f32>)> {
+        let auto = makeup::AUTO as f32;
+        let bands = |threshold: f32, ratio: f32| (0..3).flat_map(move |b| [(mb::band(b, mb::THRESHOLD), threshold), (mb::band(b, mb::RATIO), ratio)]).chain([(mb::MAKEUP_MODE, auto)]).collect::<Vec<_>>();
+        vec![
+            ("Compressor", "-20 dB 4:1", values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::MAKEUP_MODE, auto)])),
+            ("Compressor", "-30 dB 8:1 fast", values("Compressor", &[(c::THRESHOLD, -30.0), (c::RATIO, 8.0), (c::ATTACK, 1.0), (c::RELEASE, 50.0), (c::MAKEUP_MODE, auto)])),
+            ("Compressor", "-12 dB 2:1 RMS knee", values("Compressor", &[(c::THRESHOLD, -12.0), (c::RATIO, 2.0), (c::KNEE, 12.0), (c::DETECT, c::RMS as f32), (c::AUTO_RELEASE, 1.0), (c::MAKEUP_MODE, auto)])),
+            ("Multiband", "-18 dB 3:1", values("Multiband", &bands(-18.0, 3.0))),
+            ("Multiband", "-30 dB 6:1", values("Multiband", &bands(-30.0, 6.0))),
+        ]
+    }
+
+    /// How long from the start the makeup takes to come within `within` dB of where it ends up and
+    /// stay there, in seconds.
+    fn settled(makeup: &[Option<f64>], within: f64) -> f64 {
+        let last = makeup.last().unwrap().unwrap();
+        let from = makeup.iter().rposition(|m| (m.unwrap() - last).abs() > within).map_or(0, |k| k + 1);
+        (from * SLICE) as f64 / RATE
+    }
+
+    #[test]
+    fn auto_makeup_brings_it_back_to_the_loudness_it_came_in_at() {
+        // Pink noise (by its RMS) and a drum loop (by its peak) at −30, −18 and −6 dBFS through
+        // each setting for 15 s: from 5 s on, what comes out is as loud as what went in within
+        // 0.5 LU, measured as the Meters panel does (BS.1770, integrated), its makeup settled within
+        // 3 s of the start (to 0.5 dB of where it ends) and moving less than 0.2 dB from 5 s on.
+        // Measured: within 0.05 LU, settled in 2.7 s at most (drums, 15.6 dB made up), moving
+        // 0.11 dB at most (pink noise; 0.08 dB on the drums). Pink noise at −6 dBFS through −30 dB
+        // 8:1 is turned down 29.5 dB, more than the 24 dB it makes up at most.
+        let (mut worst, mut slowest, mut most_moved) = (0f64, 0f64, 0f64);
+        for (name, label, params) in auto_settings() {
+            for (kind, signal) in [("pink", pink as fn(f64, f64, u32) -> Vec<f32>), ("drums", |db, s, _| drums(db, s))] {
+                for db in [-30.0, -18.0, -6.0] {
+                    let input = signal(db, 15.0, 3);
+                    let (out, makeup) = run_probed(&mut *effect(name), &[(0, params.clone())], &input);
+                    let from = (5.0 * RATE) as usize;
+                    let (before, after) = (loudness(&input[from..]), loudness(&out[from..]));
+                    let steady: Vec<f64> = makeup[from / SLICE..].iter().map(|m| m.unwrap()).collect();
+                    let moved = steady.iter().fold(f64::MIN, |m, v| m.max(*v)) - steady.iter().fold(f64::MAX, |m, v| m.min(*v));
+                    let settle = settled(&makeup, 0.5);
+                    let made_up = *steady.last().unwrap();
+                    println!("{name} {label}, {kind} at {db} dBFS: {before:.2} LUFS in, {after:.2} out, makeup {made_up:.2} dB, settled in {settle:.2} s, moving {moved:.3} dB");
+                    if made_up > crate::audio::makeup::MOST - 0.1 {
+                        // Turned down more than it makes up for: it makes up all it can.
+                        assert!(after < before - 5.0 && moved < 0.05, "{name} {label}, {kind} at {db}: at its most, {made_up:.2} dB");
+                        continue;
+                    }
+                    (worst, slowest, most_moved) = (worst.max((after - before).abs()), slowest.max(settle), most_moved.max(moved));
+                }
+            }
+        }
+        println!("worst {worst:.3} LU, slowest {slowest:.2} s, most moved {most_moved:.3} dB");
+        assert!(worst < 0.5, "out as loud as in within 0.5 LU: {worst:.3}");
+        assert!(slowest < 3.0, "settled within 3 s: {slowest:.2}");
+        assert!(most_moved < 0.2, "moving under 0.2 dB over a steady passage: {most_moved:.3}");
+        // By hand, the same compressor leaves heavy settings far quieter: it is the makeup that matches.
+        let manual = values("Compressor", &[(c::THRESHOLD, -30.0), (c::RATIO, 8.0)]);
+        let input = pink(-6.0, 6.0, 3);
+        let out = run(&mut *effect("Compressor"), &manual, &input);
+        assert!(loudness(&out[48000..]) < loudness(&input[48000..]) - 10.0, "in Manual it comes out quieter");
+    }
+
+    #[test]
+    fn auto_makeup_holds_through_silence_and_quiet_passages() {
+        // Drums at −3 dBFS for 8 s, then 20 s of silence, then 5 s of them 40 dB down (under the
+        // relative gate): the makeup stays where the loud passage left it, and never rises.
+        // Measured: it moves 0.03 dB at most after the passage, as its glide finishes.
+        for (name, label, params) in auto_settings() {
+            let mut input = drums(-3.0, 8.0);
+            input.resize(input.len() + (20.0 * RATE) as usize, 0.0);
+            input.extend(drums(-43.0, 5.0));
+            let (out, makeup) = run_probed(&mut *effect(name), &[(0, params)], &input);
+            let end = (8.0 * RATE) as usize / SLICE - 1;
+            let left = makeup[end].unwrap();
+            let after: Vec<f64> = makeup[end..].iter().map(|m| m.unwrap()).collect();
+            let most = after.iter().fold(f64::MIN, |m, v| m.max(*v));
+            let least = after.iter().fold(f64::MAX, |m, v| m.min(*v));
+            println!("{name} {label}: {left:.3} dB at the end, then {least:.3} to {most:.3}");
+            assert!(left > 0.5, "{name} {label}: it made up something: {left:.2} dB");
+            assert!(most - left < 0.05 && left - least < 0.05, "{name} {label}: held at {left:.3} dB, went {least:.3} to {most:.3}");
+            // The Multiband's crossovers die away below the smallest normal number in silence, as
+            // they did before; the render thread treats those as zero.
+            assert!(out.iter().all(|v| v.is_finite() && (name == "Multiband" || *v == 0.0 || v.abs() >= f32::MIN_POSITIVE)), "every sample finite and normal");
+        }
+    }
+
+    #[test]
+    fn auto_makeup_measures_afresh_once_its_settings_are_changed() {
+        // Pink noise at −12 dBFS, 10 s at −20 dB 4:1, then the threshold to −30 dB: once it has stayed
+        // there for 400 ms, the makeup is measured afresh and comes within 0.5 dB of what it is at the
+        // new threshold from the start within 4 s of the change. Measured: 13.6 to 21.0 dB in 1.8 s.
+        let auto = makeup::AUTO as f32;
+        let at = |threshold: f32| values("Compressor", &[(c::THRESHOLD, threshold), (c::RATIO, 4.0), (c::MAKEUP_MODE, auto)]);
+        let input = pink(-12.0, 25.0, 5);
+        let (_, fresh) = run_probed(&mut *effect("Compressor"), &[(0, at(-30.0))], &input);
+        let change = (10.0 * RATE) as usize;
+        let (_, changed) = run_probed(&mut *effect("Compressor"), &[(0, at(-20.0)), (change, at(-30.0))], &input);
+        let want = fresh.last().unwrap().unwrap();
+        let after = changed[change / SLICE..].iter().map(|m| m.unwrap()).collect::<Vec<_>>();
+        let took = after.iter().rposition(|m| (m - want).abs() > 0.5).map_or(0, |k| k + 1) as f64 * SLICE as f64 / RATE;
+        println!("from {:.2} to {want:.2} dB in {took:.2} s", after[0]);
+        assert!(took < 4.0, "the makeup took {took:.2} s to follow the change");
     }
 
     #[test]
@@ -2424,7 +2663,7 @@ mod dynamics_tests {
         // A loud burst, then a minute of silence, at the settings' ends: the output stays finite and
         // nothing is left dying away below the smallest normal number.
         let extremes = [
-            values("Compressor", &[(c::THRESHOLD, -60.0), (c::RATIO, 20.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0), (c::KNEE, 24.0), (c::MAKEUP, 24.0), (c::AUTO_RELEASE, 1.0), (c::DETECT, 1.0), (c::KEY_CUT, 1000.0)]),
+            values("Compressor", &[(c::THRESHOLD, -60.0), (c::RATIO, 20.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0), (c::KNEE, 24.0), (c::MAKEUP, 24.0), (c::MAKEUP_MODE, makeup::AUTO as f32), (c::AUTO_RELEASE, 1.0), (c::DETECT, 1.0), (c::KEY_CUT, 1000.0)]),
             values("Compressor", &[(c::THRESHOLD, 0.0), (c::RATIO, 1.0), (c::ATTACK, 100.0), (c::RELEASE, 1000.0), (c::LINK, 0.0)]),
         ];
         for params in &extremes {
@@ -2435,7 +2674,7 @@ mod dynamics_tests {
             assert!(out.iter().all(|v| v.is_finite() && (*v == 0.0 || v.abs() >= f32::MIN_POSITIVE)), "every sample finite and normal");
             assert!(fx.smooth.iter().all(|s| s.out == 0.0 && s.release == 0.0 && s.slow == 0.0) && fx.rms.iter().all(|r| *r == 0.0), "settled to nothing");
         }
-        let mut edits: Vec<(usize, f32)> = vec![(mb::LOW_CROSS, 40.0), (mb::HIGH_CROSS, 12000.0), (mb::KNEE, 24.0)];
+        let mut edits: Vec<(usize, f32)> = vec![(mb::LOW_CROSS, 40.0), (mb::HIGH_CROSS, 12000.0), (mb::KNEE, 24.0), (mb::MAKEUP_MODE, makeup::AUTO as f32)];
         for b in 0..3 {
             edits.extend([(mb::band(b, mb::THRESHOLD), -60.0), (mb::band(b, mb::RATIO), 20.0), (mb::band(b, mb::ATTACK), 0.1), (mb::band(b, mb::RELEASE), 10.0), (mb::band(b, mb::GAIN), 18.0)]);
         }
@@ -2484,10 +2723,12 @@ mod dynamics_tests {
                 assert_eq!(device.params[mb::band(b, field)].name, format!("{band} {name}"));
             }
         }
-        for (index, name) in [(mb::OUTPUT, "Output"), (mb::LOOKAHEAD, "Lookahead"), (mb::KNEE, "Knee"), (mb::MIX, "Mix")] {
+        for (index, name) in [(mb::OUTPUT, "Output"), (mb::MAKEUP_MODE, "Makeup Mode"), (mb::LOOKAHEAD, "Lookahead"), (mb::KNEE, "Knee"), (mb::MIX, "Mix")] {
             assert_eq!(device.params[index].name, name);
         }
         let device = Device::create("Compressor", Uid(1)).unwrap();
-        assert_eq!((device.params[c::LINK].name.as_str(), device.params[c::AUTO_RELEASE].name.as_str()), ("Link", "Auto Release"));
+        for (index, name) in [(c::MAKEUP, "Makeup"), (c::MAKEUP_MODE, "Makeup Mode"), (c::LOOKAHEAD, "Lookahead"), (c::KNEE, "Knee"), (c::DETECT, "Detect"), (c::KEY_CUT, "Key Cut"), (c::MIX, "Mix"), (c::LINK, "Link"), (c::AUTO_RELEASE, "Auto Release")] {
+            assert_eq!(device.params[index].name, name);
+        }
     }
 }

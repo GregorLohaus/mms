@@ -13,7 +13,7 @@ use super::widgets::{self, Handle, Table, handles, name_area};
 use crate::audio::dsp::compressor_curve;
 use crate::audio::eq::{EqBand, eq_curves};
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, reverb as r, transient};
+use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
@@ -257,7 +257,10 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
                 painter.line_segment([pos2(rect.left(), to_y(db)), pos2(rect.right(), to_y(db))], Stroke::new(1.0_f32, theme::grid_sub()));
             }
             painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
-            let (threshold, ratio, makeup, knee_db) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::MAKEUP, playhead), value(track, device, c::KNEE, playhead));
+            let (threshold, ratio, knee_db) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::KNEE, playhead));
+            // In Auto, the curve and dot are lifted by the makeup it has found, the knob on top.
+            let auto = latest(session, device).and_then(|p| p.makeup);
+            let makeup = value(track, device, c::MAKEUP, playhead) + auto.unwrap_or(0.0);
             let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(compressor_curve(db, threshold, ratio, makeup, knee_db)))).collect();
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
             let knee = pos2(to_x(threshold), to_y(threshold + makeup));
@@ -283,6 +286,9 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
             });
             let reading = reduction.map_or(String::new(), |r| format!("  {r:.1} dB"));
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{threshold:.1} dB  {ratio:.1}:1{reading}"), FontId::monospace(10.0), theme::text_dim());
+            if let Some(m) = auto {
+                painter.text(rect.left_top() + vec2(6.0, 18.0), Align2::LEFT_TOP, format!("auto makeup {m:+.1} dB"), FontId::monospace(10.0), theme::text_dim());
+            }
         });
         row.block(|table| {
             table.title("Levels", "input, output and gain reduction");
@@ -300,8 +306,20 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
                 }
                 widgets::note_cell(ui, "the release slows the longer it keeps compressing, up to ten times");
             });
+            makeup_row(table, track, device, c::MAKEUP_MODE, "Makeup", session, color);
             lookahead_row(table, track, device, c::LOOKAHEAD, session, color);
         });
+    });
+}
+
+/// A compressor's makeup: by hand, or matching the loudness going out to what comes in, `knob` then
+/// a trim on top.
+fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, knob: &str, session: &mut Session, color: Color32) {
+    table.heading_with("Makeup Mode", |ui| {
+        if choice(ui, track, device, index, &makeup::MODES, color) {
+            session.action_label = Some("Makeup Mode".into());
+        }
+        widgets::note_cell(ui, format!("Auto brings it back to the loudness it came in at, over the last seconds, adding no latency; {knob} trims it"));
     });
 }
 
@@ -406,6 +424,9 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
     frequency_grid(&painter, rect);
     spectrum::paint(table.ui(), &painter, rect, device, session, colors, [edges[1], edges[2]]);
     let reduction = latest(session, device).map(|p| p.bands);
+    if let Some(m) = latest(session, device).and_then(|p| p.makeup) {
+        painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("auto makeup {m:+.1} dB"), FontId::monospace(10.0), theme::text_dim());
+    }
     for b in 0..3 {
         let band = band(b);
         if let Some(r) = reduction {
@@ -435,6 +456,7 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
         }
     });
     knobs(table, track, device, session, theme::text_dim(), &[(mb::KNEE, "Knee"), (mb::MIX, "Mix"), (mb::OUTPUT, "Output")]);
+    makeup_row(table, track, device, mb::MAKEUP_MODE, "Output", session, theme::text_dim());
     lookahead_row(table, track, device, mb::LOOKAHEAD, session, theme::text_dim());
 }
 

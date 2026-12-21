@@ -13,6 +13,7 @@ mod system_mac;
 pub mod recording;
 pub mod kick;
 mod layer;
+mod makeup;
 pub mod meter;
 pub mod modal;
 pub mod offline;
@@ -161,6 +162,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
+    pub makeup: Option<f32>,
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

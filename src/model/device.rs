@@ -1069,17 +1069,20 @@ pub mod compressor {
     pub const ATTACK: usize = 2;
     pub const RELEASE: usize = 3;
     pub const MAKEUP: usize = 4;
-    pub const LOOKAHEAD: usize = 5;
+    /// Whether the makeup is the Makeup knob's (`makeup::MANUAL`) or brings the loudness back
+    /// to the input's, the knob a trim on top (`makeup::AUTO`).
+    pub const MAKEUP_MODE: usize = 5;
+    pub const LOOKAHEAD: usize = 6;
     /// How soft the knee is; whether it follows peaks or RMS; a high-pass on what it listens to
     /// (the key, if one is sidechained); and how much of the compressed signal is mixed with the dry.
-    pub const KNEE: usize = 6;
-    pub const DETECT: usize = 7;
-    pub const KEY_CUT: usize = 8;
-    pub const MIX: usize = 9;
+    pub const KNEE: usize = 7;
+    pub const DETECT: usize = 8;
+    pub const KEY_CUT: usize = 9;
+    pub const MIX: usize = 10;
     /// How far the two sides are turned down together (at full, both by the louder); and whether
     /// the release lengthens the longer it has been compressing.
-    pub const LINK: usize = 10;
-    pub const AUTO_RELEASE: usize = 11;
+    pub const LINK: usize = 11;
+    pub const AUTO_RELEASE: usize = 12;
     pub const DETECTS: [&str; 2] = ["Peak", "RMS"];
     pub const RMS: usize = 1;
 }
@@ -1098,6 +1101,14 @@ pub mod limiter {
     pub const LOOKAHEAD: usize = 3;
     /// How far the two sides are held down together: by the louder, at full.
     pub const LINK: usize = 4;
+}
+
+/// A compressor's makeup: the Makeup (or Output) knob's alone, or the loudness coming out matched to
+/// the loudness going in, the knob a trim on top.
+pub mod makeup {
+    pub const MODES: [&str; 2] = ["Manual", "Auto"];
+    pub const MANUAL: usize = 0;
+    pub const AUTO: usize = 1;
 }
 
 /// A compressor's lookahead: how far ahead of the sound it turns down it hears it, which makes the
@@ -1126,9 +1137,11 @@ pub mod multiband {
     pub const GAIN: usize = 4;
     pub const BAND_PARAMS: usize = 5;
     pub const OUTPUT: usize = 17;
-    pub const LOOKAHEAD: usize = 18;
-    pub const KNEE: usize = 19;
-    pub const MIX: usize = 20;
+    /// As the Compressor's: in Auto, Output is a trim on the loudness matched.
+    pub const MAKEUP_MODE: usize = 18;
+    pub const LOOKAHEAD: usize = 19;
+    pub const KNEE: usize = 20;
+    pub const MIX: usize = 21;
     pub const BANDS: [&str; 3] = ["Low", "Mid", "High"];
     /// Each band's attack and release to start, in ms: slower the lower it is, as a low band's
     /// cycles are longer.
@@ -1711,6 +1724,7 @@ impl Device {
                     Param::with_curve("Attack", 0.1, 100.0, 10.0, "ms", Curve::Log),
                     Param::with_curve("Release", 10.0, 1000.0, 100.0, "ms", Curve::Log),
                     Param::new("Makeup", 0.0, 24.0, 0.0, "dB"),
+                    Param::choice("Makeup Mode", &makeup::MODES, makeup::MANUAL),
                     Param::choice("Lookahead", &lookahead::CHOICES, 0),
                     Param::new("Knee", 0.0, 24.0, 0.0, "dB"),
                     Param::choice("Detect", &compressor::DETECTS, 0),
@@ -2137,6 +2151,7 @@ fn multiband_params() -> Vec<Param> {
         params.push(Param::new(&format!("{name} Gain"), -18.0, 18.0, 0.0, "dB"));
     }
     params.push(Param::new("Output", -24.0, 12.0, 0.0, "dB"));
+    params.push(Param::choice("Makeup Mode", &makeup::MODES, makeup::MANUAL));
     params.push(Param::choice("Lookahead", &lookahead::CHOICES, 0));
     params.push(Param::new("Knee", 0.0, 24.0, 0.0, "dB"));
     params.push(Param::new("Mix", 0.0, 100.0, 100.0, "%"));

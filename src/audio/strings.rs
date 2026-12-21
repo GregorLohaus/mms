@@ -76,9 +76,11 @@ const STIFF_DELAY: f64 = 12.0;
 /// How far apart a note's strings are tuned at full Detune, in cents, and what each string's
 /// sound is scaled by so three aren't three times as loud.
 const DETUNE_CENTS: f64 = 12.0;
-/// Sympathy: how much of what the bridge takes from every string goes back into each of the
-/// others at full (what it takes is all there is to share, so the strings can't grow on each
-/// other: twice it, a string a twelfth under a plucked one grew on it).
+/// Sympathy: how much of what the bridge takes from every string goes back into the others at
+/// full. What it takes is shared among the other sounding notes, not given whole to each (given
+/// whole, a chord of eight let go gave its strings seven times what they lost and grew without
+/// bound), and each note takes in its share at half its strings' weight, as it goes into both
+/// ends of every one of them (taken in whole, two notes an octave apart held at full grew).
 const SYMPATHY: f64 = 1.0;
 /// The left hand's vibrato: its depth in cents at full, how long it takes to come in after the
 /// onset, and how far its rate wanders.
@@ -529,6 +531,8 @@ impl Instrument for StringSynth {
         let mut heard = [[0f64; super::dsp::SLICE]; 2];
         let mut shared = [0f64; super::dsp::SLICE];
         let global = self.channels[0];
+        // Each note's share of what the bridge takes from the others' strings.
+        let others = self.voices.iter().filter(|v| v.active).count().saturating_sub(1).max(1) as f64;
         let scrape_hz = SCRAPE_HZ.min(rate * 0.4);
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let channel = self.channels[v.channel as usize & 15];
@@ -763,7 +767,7 @@ impl Instrument for StringSynth {
                     } else {
                         push
                     };
-                    let push = push + sympathy * (self.shared[i + k] - v.gave[i + k]);
+                    let push = push + sympathy * (self.shared[i + k] - v.gave[i + k]) / others * each / 2.0;
                     let mut at_bridge_sum = 0.0;
                     let mut arriving_sum = 0.0;
                     let mut gave = 0.0;
@@ -1361,11 +1365,41 @@ mod tests {
             let k = (392.0 * n as f64 / rate as f64).round() as usize;
             20.0 * s[k - 3..=k + 3].iter().map(|c| c.norm()).fold(0.0, f64::max).log10()
         };
-        assert!(ringing(100.0) > ringing(0.0) + 12.0, "sympathy: {:.0} dB against {:.0}", ringing(100.0), ringing(0.0));
+        // 11 dB: more took twice what an octave held at full gives back, and grew.
+        assert!(ringing(100.0) > ringing(0.0) + 10.0, "sympathy: {:.0} dB against {:.0}", ringing(100.0), ringing(0.0));
         let p = values(&[(s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::SYMPATHY, 100.0), (s::DECAY, 30.0)]);
         let notes: Vec<(f32, f32, u8, f32)> = (0..12).map(|k| (0.0, 9.0, 48 + k as u8, 1.0)).collect();
         let x = play_notes(&p, &notes, rate, 6.0, &[]);
         assert!(level_db(&x[(5.5 * rate) as usize..]) < level_db(&x[(0.5 * rate) as usize..rate as usize]) - 6.0, "a dozen strings don't grow on each other");
+    }
+
+    #[test]
+    fn chords_held_and_let_go_never_grow_on_each_other() {
+        // What the bridge took from each note went whole into every other one: the 12-String
+        // Guitar's chord of eight let go grew 60 dB a second, two Sitar notes let go never died,
+        // and two Banjo notes an octave apart held at full Sympathy grew without bound.
+        let rate = 48000.0;
+        let chords: [&[u8]; 5] = [&[60, 67], &[60, 72], &[48, 67], &[48, 52, 55], &[36, 43, 48, 52, 55, 60, 64, 67]];
+        for name in ["12-String Guitar", "Sitar", "Banjo", "Pizzicato", "Kalimba", "Soft Mallet", "Harpsichord"] {
+            for sympathy in [None, Some(100.0)] {
+                let mut d = crate::model::Device::create("String Synth", crate::model::Uid(1)).unwrap();
+                crate::presets::built_in_named("String Synth", name).unwrap().apply(&mut d);
+                if let Some(v) = sympathy {
+                    d.params[s::SYMPATHY].value = d.params[s::SYMPATHY].normalize(v);
+                }
+                let params: Vec<f32> = d.params.iter().map(|p| p.denormalize(p.value)).collect();
+                let release = params[s::RELEASE].max(1.0) / 1000.0;
+                for chord in chords {
+                    let notes: Vec<(f32, f32, u8, f32)> = chord.iter().map(|&n| (0.0, 2.0, n, 0.8)).collect();
+                    let x = play_notes(&params, &notes, rate, 4.0, &[]);
+                    let peak = |a: f32, b: f32| x[(a * rate) as usize..(b * rate) as usize].iter().fold(0.0f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { f32::INFINITY });
+                    let first = peak(0.0, 0.5);
+                    let (held, after) = (peak(1.5, 2.0), peak(2.0 + (8.0 * release).clamp(0.5, 1.5), 4.0));
+                    assert!(held < first, "{name} at {sympathy:?}, {chord:?} held: {first} then {held}");
+                    assert!(after < 0.05 * first, "{name} at {sympathy:?}, {chord:?} let go: {first} then {after}");
+                }
+            }
+        }
     }
 
     #[test]

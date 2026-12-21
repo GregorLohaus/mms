@@ -684,8 +684,50 @@ impl MidiData {
                 edited.push(Note { id, start: at + n.start, ..n.clone() });
             }
         } else {
-            let gone: std::collections::HashSet<u32> = self.slices.heard_notes(&comped, at, at + length).into_iter().filter(|(n, _)| inside(n)).map(|(n, _)| n.id).collect();
+            // The notes heard starting inside give way, as in an unsliced clip. A slice starting in
+            // there plays a note held into its part from earlier as starting with it: only that
+            // part gives way, the rest of the note kept, so wherever else it is heard is as it was.
+            // A note held over where the range begins inside a slice was heard before it, and stays.
+            let mut gone = std::collections::HashSet::new();
+            let mut cuts: Vec<(u32, f64, f64)> = Vec::new();
+            for (g, slice) in self.slices.parts(at, at + length) {
+                let (lo, hi) = g.source();
+                let opens = slice.is_some_and(|s| (s.start - g.start).abs() < 1e-9);
+                for n in comped.iter().filter(|n| n.start < hi - 1e-9 && n.end() > lo + 1e-9) {
+                    let held = if g.reversed { n.end() > hi + 1e-9 } else { n.start < lo - 1e-9 };
+                    if !held {
+                        gone.insert(n.id);
+                    } else if opens {
+                        cuts.push((n.id, lo, hi));
+                    }
+                }
+            }
             edited.retain(|n| !gone.contains(&n.id));
+            let held: std::collections::BTreeSet<u32> = cuts.iter().map(|c| c.0).collect();
+            for id in held {
+                let Some(i) = edited.iter().position(|n| n.id == id) else { continue };
+                let mut parts = vec![edited.remove(i)];
+                for &(_, lo, hi) in cuts.iter().filter(|c| c.0 == id) {
+                    parts = parts
+                        .into_iter()
+                        .flat_map(|p| {
+                            if p.end() <= lo + 1e-9 || p.start >= hi - 1e-9 {
+                                return vec![p];
+                            }
+                            let before = (p.start < lo - 1e-9).then(|| p.split_at(lo).0);
+                            let after = (p.end() > hi + 1e-9).then(|| p.split_at(hi).1);
+                            before.into_iter().chain(after).collect()
+                        })
+                        .collect();
+                }
+                for (k, mut p) in parts.into_iter().enumerate() {
+                    if k > 0 {
+                        let taken: Vec<u32> = edited.iter().map(|x| x.id).collect();
+                        p.id = self.fresh_comped_id(p.start, &taken);
+                    }
+                    edited.push(p);
+                }
+            }
             for n in notes {
                 let c = at + n.start;
                 let past = edited.iter().map(|x| x.end()).fold(self.material_end(), f64::max);
@@ -2168,6 +2210,29 @@ mod range_tests {
         raise(&mut c);
         let notes = played(&c);
         assert!(notes.contains(&(61, 0.5)) && notes.contains(&(60, 4.5)) && notes.contains(&(60, 8.5)) && notes.contains(&(61, 12.5)), "{notes:?}");
+    }
+
+    fn written(notes: &[(u8, f64, f64)], slices: Vec<crate::model::Slice>, at: f64, pasted: &[Note]) -> Vec<(u8, f64, f64)> {
+        let mut m = MidiData { notes: notes.iter().enumerate().map(|(i, (p, s, l))| Note { id: i as u32 + 1, ..Note::new(*p, *s, *l, 0.8) }).collect(), ..Default::default() };
+        m.slices = crate::model::Slices::from_saved(slices, (0.0, 8.0), Vec::new());
+        assert!(m.write_notes(at, 1.0, pasted, (0.0, 8.0), &[]));
+        let mut out: Vec<(u8, f64, f64)> = m.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+        out.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        out
+    }
+
+    #[test]
+    fn notes_written_into_slices_take_only_what_starts_there() {
+        let slice = |id, start, length, source, reversed| crate::model::Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+        let pasted = [Note::new(62, 0.0, 1.0, 0.8)];
+        // Held over where the range begins inside a slice, it was heard before it: it stays, as
+        // in an unsliced clip.
+        assert_eq!(written(&[(60, 0.0, 4.0)], vec![slice(1, 0.0, 6.0, 0.0, false), slice(2, 6.0, 2.0, 6.0, false)], 2.0, &pasted), vec![(60, 0.0, 4.0), (62, 2.0, 1.0)]);
+        // A slice playing backwards from the range on plays a note held into it as starting
+        // there: only the part it plays gives way.
+        assert_eq!(written(&[(60, 0.0, 7.0)], vec![slice(1, 0.0, 4.0, 0.0, false), slice(2, 4.0, 4.0, 2.0, true)], 4.0, &pasted), vec![(60, 0.0, 5.0), (62, 5.0, 1.0), (60, 6.0, 1.0)]);
+        // One starting in the range gives way as a whole.
+        assert_eq!(written(&[(60, 2.5, 3.0)], vec![slice(1, 0.0, 6.0, 0.0, false), slice(2, 6.0, 2.0, 6.0, false)], 2.0, &pasted), vec![(62, 2.0, 1.0)]);
     }
 
     #[test]

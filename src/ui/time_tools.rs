@@ -387,6 +387,70 @@ mod tests {
         assert_eq!(session.action_label.as_deref(), Some("Duplicate Time"));
     }
 
+    /// A sliced crash clip as one was reported: at beat 128, 64 beats long, looping its first 32,
+    /// played A B C C by four slices of 8, B from a beat late and the second C again from 16; a
+    /// D#2 of 12 beats from 8 heard through B and, from 16, through both Cs.
+    fn sliced_crash() -> (Project, Uid, Uid) {
+        use crate::model::{ClipKind, Slice, Slices};
+        let mut project = Project::empty();
+        let track = project.add_track("Crash");
+        let mut clip = project.new_clip(ClipKind::Midi, 128.0, 64.0);
+        clip.loop_region = Some((0.0, 32.0));
+        if let ClipContent::Midi(m) = &mut clip.content {
+            let notes = [(49, 0.0, 1.0), (50, 4.0, 1.0), (49, 8.0, 1.0), (51, 8.0, 12.0), (52, 20.0, 2.0), (51, 22.0, 1.0), (50, 23.0, 1.0)];
+            m.notes = notes.iter().enumerate().map(|(i, (p, s, l))| Note { id: i as u32 + 1, ..Note::new(*p, *s, *l, 0.8) }).collect();
+            let slice = |id, start, source| Slice { id, start, length: 8.0, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+            m.slices = Slices::from_saved(vec![slice(1, 0.0, 0.0), slice(7, 8.0, 9.0), slice(10, 16.0, 16.0), slice(11, 24.0, 16.0)], (0.0, 32.0), Vec::new());
+        }
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        (project, track, id)
+    }
+
+    fn crash_notes(project: &Project, id: Uid) -> Vec<(u8, f64, f64)> {
+        let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+        spans(&m.notes)
+    }
+
+    fn crash_played(project: &Project, id: Uid) -> Vec<(u8, f64, f64)> {
+        let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+        spans(&m.played(0.0, 32.0))
+    }
+
+    #[test]
+    fn duplicating_the_end_of_a_held_note_into_a_slice_keeps_the_note() {
+        // The last beat of the D#2, where B plays it, duplicated into the first C, which plays the
+        // same part: the D#2 held into C gives way to the copy there, and only there, where before
+        // all 12 beats of it were gone.
+        let (mut project, track, id) = sliced_crash();
+        let mut session = Session::default();
+        session.selection.time = Some(TimeSelection { start: 143.0, end: 144.0 });
+        session.selection.time_tracks = [track].into();
+        apply(&mut project, &mut session, &[id], TimeOp::Duplicate);
+        assert_eq!(crash_notes(&project, id), vec![(49, 0.0, 1.0), (50, 4.0, 1.0), (49, 8.0, 1.0), (51, 8.0, 8.0), (51, 16.0, 1.0), (51, 17.0, 3.0), (52, 20.0, 2.0), (51, 22.0, 1.0), (50, 23.0, 1.0)], "the D#2 is kept on either side of the copy");
+        assert_eq!(
+            crash_played(&project, id),
+            vec![
+                (49, 0.0, 1.0),
+                (50, 4.0, 1.0),
+                (51, 8.0, 7.0),
+                (51, 15.0, 1.0),
+                (51, 16.0, 1.0),
+                (51, 17.0, 3.0),
+                (52, 20.0, 2.0),
+                (51, 22.0, 1.0),
+                (50, 23.0, 1.0),
+                (51, 24.0, 1.0),
+                (51, 25.0, 3.0),
+                (52, 28.0, 2.0),
+                (51, 30.0, 1.0),
+                (50, 31.0, 1.0)
+            ],
+            "B still plays the D#2 up to the range, the copy plays right after it, and both Cs play on as they did after it"
+        );
+        assert_eq!(session.selection.time, Some(TimeSelection { start: 144.0, end: 145.0 }));
+    }
+
     #[test]
     fn ranges_reach_looped_midi_and_cut_media_clips() {
         use crate::model::ClipKind;

@@ -1,4 +1,5 @@
 pub mod acid;
+mod body;
 mod chorus;
 pub mod distortion;
 pub mod drum;
@@ -25,6 +26,7 @@ pub mod scope;
 mod snapshot;
 mod split;
 pub mod strings;
+mod wind_body;
 pub mod winds;
 pub mod synth;
 mod thiran;

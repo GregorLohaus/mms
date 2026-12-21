@@ -84,8 +84,18 @@ fn bore_picture(table: &mut Table<'_>, track: &Track, device: Uid, color: Color3
     let half = 6.0;
     let outline = Stroke::new(1.5_f32, theme::text_dim());
     // The tube, flaring at a brass instrument's bell, or all along a cone.
-    let flare = if kind == w::BRASS { 14.0 } else { 3.0 };
-    let (half_end, bend) = if kind == w::CONE { (half + 7.0, right - 10.0) } else { (half, right - 30.0) };
+    let flare = match kind {
+        w::HORN => 17.0,
+        w::TRUMPET => 13.0,
+        w::SAX => 7.0,
+        _ => 3.0,
+    };
+    let (half_end, bend) = match kind {
+        w::SAX => (half + 8.0, right - 12.0),
+        w::DOUBLE_REED => (half + 4.0, right - 14.0),
+        w::HORN => (half + 5.0, right - 34.0),
+        _ => (half, right - 30.0),
+    };
     painter.line_segment([pos2(left, y - half), pos2(bend, y - half_end)], outline);
     painter.line_segment([pos2(left, y + half), pos2(bend, y + half_end)], outline);
     painter.line_segment([pos2(bend, y - half_end), pos2(right, y - half_end - flare)], outline);
@@ -98,7 +108,13 @@ fn bore_picture(table: &mut Table<'_>, track: &Track, device: Uid, color: Color3
             painter.line_segment([pos2(left - 14.0, y - half - 9.0), pos2(left + 22.0, y - half - 2.0)], stroke);
             painter.line_segment([pos2(left, y - half), pos2(left, y + half)], outline);
         }
-        w::BRASS => {
+        w::WHISTLE => {
+            // Fipple windway and labium window.
+            painter.line_segment([pos2(left - 14.0, y - 2.0), pos2(left + 14.0, y - half)], stroke);
+            painter.line_segment([pos2(left + 14.0, y - half - 2.0), pos2(left + 18.0, y - half + 2.0)], stroke);
+            painter.line_segment([pos2(left, y - half), pos2(left, y + half)], outline);
+        }
+        w::TRUMPET | w::HORN => {
             // A cup the lips buzz against.
             painter.add(Shape::convex_polygon(vec![pos2(left, y - half), pos2(left - 14.0, y - half - 6.0), pos2(left - 14.0, y + half + 6.0), pos2(left, y + half)], color.gamma_multiply(0.5), stroke));
         }
@@ -111,16 +127,19 @@ fn bore_picture(table: &mut Table<'_>, track: &Track, device: Uid, color: Color3
     let count = 12;
     let width = bars.width() / count as f32;
     for n in 1..=count {
-        let odd_only = kind == w::REED && n % 2 == 0;
-        let tall = if odd_only { 0.04 } else { (1.0 / (n as f32).powf(0.6)).min(1.0) };
+        let odd_only = kind == w::CLARINET && n % 2 == 0;
+        let tall = if odd_only { 0.06 } else { (1.0 / (n as f32).powf(0.6)).min(1.0) };
         let x0 = bars.left() + (n - 1) as f32 * width;
         painter.rect_filled(egui::Rect::from_min_max(pos2(x0 + 1.0, bars.bottom() - tall * bars.height()), pos2(x0 + width - 1.0, bars.bottom())), 0.0, color.gamma_multiply(0.75));
     }
     let say = match kind {
-        w::REED => "its odd harmonics: a bore closed at the reed",
-        w::CONE => "every harmonic: a cone's apex turns the wave over",
-        w::BRASS => "every harmonic: the lips pick the bore's partial",
-        _ => "every harmonic: open at both ends",
+        w::CLARINET => "odd harmonics below the tone-hole cutoff, woody bore formants",
+        w::SAX => "every harmonic: wide conical brass bore with singing bell formants",
+        w::DOUBLE_REED => "every harmonic: narrow cone with bright nasal double-reed formants",
+        w::WHISTLE => "every harmonic: focused fipple flue with crisp onset chiff",
+        w::TRUMPET => "every harmonic: flaring brass bell that blazes when blown hard",
+        w::HORN => "every harmonic: deep wide bell with velvety warmth",
+        _ => "every harmonic: open transverse pipe with airy edge-tone chiff",
     };
     painter.text(pos2(bars.left(), rect.bottom() - 2.0), Align2::LEFT_BOTTOM, say, FontId::proportional(9.0), theme::text_dim());
 }
@@ -138,18 +157,21 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.line(|ui| choice(ui, track, device, w::INSTRUMENT, &w::INSTRUMENTS, color));
             table.row("Register", |ui| choice(ui, track, device, w::REGISTER, &w::REGISTERS, color));
             let embouchure = match kind {
-                w::FLUTE => "Jet",
-                w::BRASS => "Lips",
+                w::FLUTE | w::WHISTLE => "Jet",
+                w::TRUMPET | w::HORN => "Lips",
                 _ => "Reed",
             };
             knobs(table, track, device, session, color, &[(w::EMBOUCHURE, embouchure), (w::TONE, "Tone")]);
-            if kind == w::BRASS {
+            if matches!(kind, w::TRUMPET | w::HORN) {
                 table.row("Mute", |ui| choice(ui, track, device, w::MUTE, &w::MUTES, color));
             }
             let about = match kind {
-                w::FLUTE => "Jet: how far the air travels to the edge; longer is brighter and slower to speak. Auto overblows to the second octave from D5",
-                w::BRASS => "Lips: how tight, sharpening or flattening their buzz. Auto picks the bore's partial by the note, as valves and lips do",
-                w::CONE => "Reed: how stiff; a softer one gives more. A cone sounds every harmonic; Auto takes the octave key from F4",
+                w::FLUTE => "Jet: how far the air travels to the edge; longer is brighter and breathier. Auto overblows to the second octave from D5",
+                w::WHISTLE => "Jet: focuses the fipple windway for recorder, tin whistle and ocarina tones. Auto overblows cleanly at the octave",
+                w::TRUMPET => "Lips: how tight, shaping their buzz into a bright flaring bell. Auto picks the bore's partial by the note",
+                w::HORN => "Lips: how tight, into a deep velvety horn or tuba bell. Auto picks the bore's partial by the note",
+                w::SAX => "Reed: how stiff; a softer one gives more subtone and warmth. Auto takes the octave key from F4",
+                w::DOUBLE_REED => "Reed: how pinched, for oboe, english horn, bassoon and chanter. Auto takes the octave key from F4",
                 _ => "Reed: how stiff; a softer one gives more and speaks sooner. Auto overblows to the twelfth above its break",
             };
             table.note(about);
@@ -164,8 +186,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.heading("Vibrato");
             knobs(table, track, device, session, vibrato, &[(w::VIBRATO, "Depth"), (w::VIBRATO_RATE, "Rate")]);
             let about = match kind {
-                w::FLUTE => "A flute's vibrato is the breath, swelling the note; it comes in a third of a second after the onset",
-                w::BRASS => "Brass vibrato is the lips, moving the pitch more than the level; it comes in a third of a second after the onset",
+                w::FLUTE | w::WHISTLE => "A flute's vibrato is the breath, swelling the note; it comes in a third of a second after the onset",
+                w::TRUMPET | w::HORN => "Brass vibrato is the lips, moving the pitch more than the level; it comes in a third of a second after the onset",
                 _ => "Half breath, half pitch, as a reed player's; it comes in a third of a second after the onset",
             };
             table.note(about);

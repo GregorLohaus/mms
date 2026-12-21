@@ -855,8 +855,8 @@ pub mod strings {
     pub const PLUCK: usize = 0;
     pub const STRIKE: usize = 1;
     pub const BOW: usize = 2;
-    pub const BODIES: [&str; 9] = ["None", "Guitar", "Violin", "Cello", "Piano", "Banjo", "Koto", "Bass", "Sample"];
-    pub const SAMPLE_BODY: usize = 8;
+    pub const BODIES: [&str; 11] = ["None", "Guitar", "Violin", "Cello", "Piano", "Harp", "Banjo", "Koto", "Bass", "Pickup", "Sample"];
+    pub const SAMPLE_BODY: usize = 10;
     pub const TOUCHES: [&str; 4] = ["Open", "Half", "Third", "Quarter"];
     pub const VOICE_MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
     pub const POLY: usize = 0;
@@ -891,11 +891,14 @@ pub mod winds {
     pub const MUTE: usize = 16;
     pub const VOICES: usize = 17;
     pub const GLIDE: usize = 18;
-    pub const INSTRUMENTS: [&str; 4] = ["Reed", "Conical", "Flute", "Brass"];
-    pub const REED: usize = 0;
-    pub const CONE: usize = 1;
-    pub const FLUTE: usize = 2;
-    pub const BRASS: usize = 3;
+    pub const INSTRUMENTS: [&str; 7] = ["Clarinet", "Saxophone", "Double Reed", "Flute", "Whistle", "Trumpet", "Horn"];
+    pub const CLARINET: usize = 0;
+    pub const SAX: usize = 1;
+    pub const DOUBLE_REED: usize = 2;
+    pub const FLUTE: usize = 3;
+    pub const WHISTLE: usize = 4;
+    pub const TRUMPET: usize = 5;
+    pub const HORN: usize = 6;
     pub const REGISTERS: [&str; 3] = ["Auto", "Low", "High"];
     pub const AUTO: usize = 0;
     pub const LOW: usize = 1;
@@ -2052,10 +2055,10 @@ fn string_params() -> Vec<Param> {
         Param::new("Damping", 0.0, 100.0, 40.0, "%"),
         Param::with_curve("Release", 10.0, 3000.0, 200.0, "ms", Curve::Square),
         Param::choice("Body", &strings::BODIES, 1),
-        Param::new("Body Amount", 0.0, 100.0, 60.0, "%"),
+        Param::new("Body Amount", 0.0, 100.0, 75.0, "%"),
         Param::new("Mic Position", 2.0, 50.0, 30.0, "%"),
         Param::new("Mic Width", 0.0, 100.0, 50.0, "%"),
-        Param::new("Mic Mix", 0.0, 100.0, 40.0, "%"),
+        Param::new("Mic Mix", 0.0, 100.0, 30.0, "%"),
         Param::new("Tune", -24.0, 24.0, 0.0, "st"),
         Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
@@ -2078,7 +2081,7 @@ fn string_params() -> Vec<Param> {
 /// A clarinet, to start.
 fn wind_params() -> Vec<Param> {
     vec![
-        Param::choice("Instrument", &winds::INSTRUMENTS, winds::REED),
+        Param::choice("Instrument", &winds::INSTRUMENTS, winds::CLARINET),
         Param::new("Breath", 0.0, 100.0, 70.0, "%"),
         Param::new("Embouchure", 0.0, 100.0, 50.0, "%"),
         Param::new("Tone", 0.0, 100.0, 50.0, "%"),

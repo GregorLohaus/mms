@@ -168,7 +168,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 table.note("The bow sticks to the string and slips; pressing harder grinds, and its hair rasps, more before it is up to speed. A note's pressure draws the bow faster");
             } else {
                 knobs(table, track, device, session, color, &[(s::HARDNESS, "Hardness"), (s::TENSION, "Tension"), (s::NOISE, "Scrape")]);
-                table.note("A harder pick or hammer is brighter, not louder; a softer note is rounder. Tension starts a hard note sharp, settling as it rings down; Scrape is the pick's");
+                table.note("A harder pick or felt hammer is brighter, a softer note rounder. Tension starts a hard note sharp, settling as it rings down; Scrape adds pick or hammer thump");
             }
         });
         let string = theme::clip_loop();
@@ -181,7 +181,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading("Strings");
             knobs(table, track, device, session, string, &[(s::STRINGS, "Strings"), (s::DETUNE, "Detune"), (s::SYMPATHY, "Sympathy")]);
-            table.note("Up to three strings a note, a little apart in tune, so they beat as a piano's do; Sympathy lets the sounding strings set each other ringing through the bridge");
+            table.note("Up to three strings a note, coupled at the bridge or bowed together as an ensemble; Sympathy lets the sounding strings set each other ringing");
         });
         let body = theme::violet();
         row.block(|table| {

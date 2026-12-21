@@ -1565,6 +1565,8 @@ impl Device {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
+                // It shapes a frame at a time.
+                "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
                 // A sampled body is a partition late too.
@@ -1751,8 +1753,8 @@ impl Device {
             "Transient Shaper" => (
                 DeviceKind::AudioFx,
                 vec![
-                    Param::new("Attack", -100.0, 100.0, 0.0, "%"),
-                    Param::new("Sustain", -100.0, 100.0, 0.0, "%"),
+                    Param::new("Attack", -24.0, 24.0, 0.0, "dB"),
+                    Param::new("Sustain", -24.0, 24.0, 0.0, "dB"),
                     Param::new("Output", -24.0, 24.0, 0.0, "dB"),
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],

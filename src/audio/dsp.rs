@@ -368,7 +368,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(Limiter::new(sample_rate as f64))),
-        "Transient Shaper" => Processor::Effect(Box::new(TransientShaper::new(sample_rate as f64))),
+        "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
@@ -1246,106 +1246,6 @@ impl PeakHold {
     }
 }
 
-/// Brings a hit's attack up or down, and its sustain, on their own. Its level is the highest the input
-/// reached over the last `HOLD`: steady for a steady tone, whose every cycle the followers would
-/// otherwise ride up and down (turning its level and bending its waveform), and up at once when a hit
-/// comes. That is followed four ways: quickly and slowly up (a hit's attack is where the quick one is
-/// above the slow), and quickly and slowly down (its sustain is where the slow one is above the
-/// quick). Each difference, in dB and scaled by its amount, is gain; a steady tone, or both at 0,
-/// passes as it is.
-pub struct TransientShaper {
-    /// Up quickly, up slowly, down quickly, down slowly.
-    env: [f64; 4],
-    hold: PeakHold,
-    glides: Glides,
-    last: Option<super::Probe>,
-}
-
-impl TransientShaper {
-    pub fn new(sample_rate: f64) -> Self {
-        Self { env: [0.0; 4], hold: PeakHold::new(sample_rate), glides: Glides::new(), last: None }
-    }
-
-    /// How the followers move each sample at `sample_rate`: (up, down) for each.
-    fn rates(sample_rate: f64) -> [(f64, f64); 4] {
-        let coef = |ms: f64| (-1.0 / (ms / 1000.0 * sample_rate).max(1.0)).exp();
-        [(coef(0.5), coef(40.0)), (coef(20.0), coef(40.0)), (coef(0.5), coef(25.0)), (coef(0.5), coef(250.0))]
-    }
-
-    /// The gain in dB for the followers where they are.
-    fn gain_db(&self, attack: f64, sustain: f64) -> f64 {
-        let db = |x: f64| 20.0 * x.max(1e-6).log10();
-        let hit = (db(self.env[0]) - db(self.env[1])).max(0.0);
-        let tail = (db(self.env[3]) - db(self.env[2])).max(0.0);
-        (attack * hit + sustain * tail).clamp(-24.0, 24.0)
-    }
-
-    fn follow(&mut self, level: f64, rates: &[(f64, f64); 4]) {
-        for (env, (up, down)) in self.env.iter_mut().zip(rates) {
-            let coef = if level > *env { *up } else { *down };
-            *env = level + coef * (*env - level);
-        }
-    }
-}
-
-impl Effect for TransientShaper {
-    fn probe(&self) -> Option<super::Probe> {
-        self.last
-    }
-
-    fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        use crate::model::transient as t;
-        let glide = self.glides.begin(params, ctx.len);
-        let rates = Self::rates(ctx.sample_rate as f64);
-        let window = (HOLD * ctx.sample_rate as f64).round() as u64;
-        let input = peak(buf, ctx.len);
-        let mut least = f64::MAX;
-        for i in 0..ctx.len {
-            let level = self.hold.next(buf.l[i].abs().max(buf.r[i].abs()) as f64, window);
-            self.follow(level, &rates);
-            let (attack, sustain) = (glide.at(t::ATTACK, i, 0.0) / 100.0, glide.at(t::SUSTAIN, i, 0.0) / 100.0);
-            let output = db_to_gain(glide.at(t::OUTPUT, i, 0.0));
-            let mix = (glide.at(t::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let gain = if attack == 0.0 && sustain == 0.0 { 1.0 } else { db_to_gain(self.gain_db(attack, sustain)) };
-            least = least.min(gain);
-            let gain = (1.0 - mix) + gain * mix;
-            buf.l[i] = (buf.l[i] as f64 * gain * output) as f32;
-            buf.r[i] = (buf.r[i] as f64 * gain * output) as f32;
-        }
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least.min(1.0) as f32, ..Default::default() });
-    }
-}
-
-/// A hit (a low sine dying away) and what a Transient Shaper set to `params` makes of it, each as its
-/// level over `points` steps of `seconds`, for the editor to draw.
-pub fn transient_preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f32>, Vec<f32>) {
-    let rate = 48000.0;
-    let total = (seconds * rate) as usize;
-    let mut shaper = TransientShaper::new(rate as f64);
-    let (mut before, mut after) = (vec![0f32; points], vec![0f32; points]);
-    let mut n = 0;
-    while n < total {
-        let len = SLICE.min(total - n);
-        let mut block = Block::default();
-        for i in 0..len {
-            let t = (n + i) as f32 / rate;
-            let x = (std::f32::consts::TAU * 90.0 * t).sin() * (-t / 0.09).exp() * (t / 0.002).min(1.0);
-            block.l[i] = x;
-            block.r[i] = x;
-        }
-        let dry = block.clone();
-        let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
-        shaper.process(&ctx, params, &mut block);
-        for i in 0..len {
-            let p = ((n + i) * points / total).min(points - 1);
-            before[p] = before[p].max(dry.l[i].abs());
-            after[p] = after[p].max(block.l[i].abs());
-        }
-        n += len;
-    }
-    (before, after)
-}
-
 /// Keeps every peak under its ceiling, between samples too. Each sample asks for the gain that would
 /// bring the highest the sound reaches by the next one down to the ceiling, found on a copy brought
 /// up to as many times the output's rate as the Oversampling setting lets it (a sample peak alone
@@ -1983,63 +1883,9 @@ mod lookahead_tests {
 }
 
 #[cfg(test)]
-mod transient_tests {
-    use super::*;
-    use crate::model::transient as t;
-
-    /// A hit's level in its first 8 ms and in its tail (100 to 300 ms), shaped by `params`, against
-    /// as it came in.
-    fn shaped(attack: f32, sustain: f32) -> (f32, f32) {
-        let (before, after) = transient_preview(&[attack, sustain, 0.0], 0.4, 400);
-        let part = |v: &[f32], a: usize, b: usize| v[a..b].iter().sum::<f32>();
-        (part(&after, 0, 8) / part(&before, 0, 8), part(&after, 100, 300) / part(&before, 100, 300))
-    }
-
-    #[test]
-    fn a_transient_shaper_moves_a_hits_attack_and_its_sustain_apart() {
-        let (before, after) = transient_preview(&[0.0, 0.0, 0.0], 0.4, 400);
-        assert_eq!(before, after, "at rest it passes its input as it is");
-        let (hit, tail) = shaped(100.0, 0.0);
-        assert!(hit > 1.5 && (tail - 1.0).abs() < 0.1, "attack up: the hit louder ({hit}), the tail as it was ({tail})");
-        let (hit, _) = shaped(-100.0, 0.0);
-        assert!(hit < 0.7, "attack down: the hit softer ({hit})");
-        let (hit, tail) = shaped(0.0, 100.0);
-        assert!(tail > 1.5 && (hit - 1.0).abs() < 0.15, "sustain up: the tail louder ({tail}), the hit as it was ({hit})");
-        let (_, tail) = shaped(0.0, -100.0);
-        assert!(tail < 0.7, "sustain down: the tail softer ({tail})");
-        let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
-        let mut block = Block::default();
-        block.l[0] = 0.5;
-        TransientShaper::new(48000.0).process(&ctx, &[0.0, 0.0, -6.0], &mut block);
-        assert!((block.l[0] - 0.5 * db_to_gain(-6.0) as f32).abs() < 1e-6, "and its output level");
-    }
-
-    #[test]
-    fn a_steady_tone_passes_a_transient_shaper_as_it_came() {
-        // Its followers rode each cycle of a low tone: 40 Hz came out 2.4 dB up, its waveform bent
-        // (distortion 34 dB under it).
-        for hz in [40.0, 60.0, 1000.0] {
-            let tone: Vec<f32> = (0..48000).map(|i| (0.5 * (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin()) as f32).collect();
-            let mut shaper = TransientShaper::new(48000.0);
-            let mut out = Vec::new();
-            for (k, chunk) in tone.chunks(SLICE).enumerate() {
-                let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: (k * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
-                let mut block = Block::default();
-                block.l[..chunk.len()].copy_from_slice(chunk);
-                block.r[..chunk.len()].copy_from_slice(chunk);
-                shaper.process(&ctx, &[100.0, 100.0, 0.0], &mut block);
-                out.extend_from_slice(&block.l[..chunk.len()]);
-            }
-            let apart = out[24000..].iter().zip(&tone[24000..]).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
-            assert!(apart < 1e-4, "{hz} Hz comes out as it went in: {apart}");
-        }
-    }
-}
-
-#[cfg(test)]
 mod effect_tests {
     use super::*;
-    use crate::model::{compressor as c, delay as d, distortion as di, duck, eq, limiter as li, multiband as mb, reverb as r, transient as t};
+    use crate::model::{compressor as c, delay as d, distortion as di, duck, eq, limiter as li, multiband as mb, reverb as r};
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex;
 
@@ -2215,14 +2061,6 @@ mod effect_tests {
             db(rms(&r[at(0.2)..]))
         };
         assert!(linked(100.0) < linked(0.0) - 10.0, "linked {:.1} against unlinked {:.1} dB", linked(100.0), linked(0.0));
-        // The shaper at no mix leaves the hit alone.
-        let shaped = |mix: f32| {
-            let p = values("Transient Shaper", &[(t::ATTACK, 100.0), (t::MIX, mix)]);
-            let (l, _) = through(&mut TransientShaper::new(RATE as f64), &p, 0.2, |t| { let v = (std::f32::consts::TAU * 100.0 * t).sin() * (-t / 0.05).exp(); (v, v) }, None);
-            l[..at(0.01)].iter().fold(0.0f32, |m, v| m.max(v.abs()))
-        };
-        // The hit's own first peak is 0.95 (a 100 Hz sine dying over 50 ms).
-        assert!((shaped(0.0) - 0.95).abs() < 0.03 && shaped(100.0) > 1.3, "{:.2} at no mix, {:.2} at full", shaped(0.0), shaped(100.0));
     }
 
     #[test]

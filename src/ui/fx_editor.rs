@@ -388,7 +388,7 @@ fn transient_shaper(table: &mut Table<'_>, track: &mut Track, device: Uid, sessi
             let (painter, graph) = table.graph("Hit", table.width(), Sense::hover());
             let rect = graph.rect;
             let params: Vec<f32> = (0..=transient::OUTPUT).map(|i| value(track, device, i, playhead)).collect();
-            let (before, after) = crate::audio::dsp::transient_preview(&params, 0.4, rect.width() as usize);
+            let (before, after) = crate::audio::transient::preview(&params, 0.4, rect.width() as usize);
             let most = after.iter().chain(&before).fold(1f32, |m, x| m.max(*x)) * 1.05;
             let (mid, half) = (rect.center().y, rect.height() / 2.0);
             for (i, b) in before.iter().enumerate() {
@@ -399,7 +399,7 @@ fn transient_shaper(table: &mut Table<'_>, track: &mut Track, device: Uid, sessi
                 let edge: Vec<Pos2> = after.iter().enumerate().map(|(i, a)| pos2(rect.left() + i as f32 + 0.5, mid + side * a / most * half)).collect();
                 painter.add(Shape::line(edge, Stroke::new(1.5_f32, color)));
             }
-            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("attack {:+.0}%  sustain {:+.0}%", params[transient::ATTACK], params[transient::SUSTAIN]), FontId::monospace(10.0), theme::text_dim());
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("attack {:+.1} dB  sustain {:+.1} dB", params[transient::ATTACK], params[transient::SUSTAIN]), FontId::monospace(10.0), theme::text_dim());
         });
         row.block(|table| {
             table.title("Levels", "input, output and gain");

@@ -2625,13 +2625,97 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     }
 }
 
-/// How big a slot of the Clip Launcher is, and the head of its column over it: what the launcher's
-/// grid lays its cells out by.
-pub const SLOT_SIZE: egui::Vec2 = vec2(116.0, 40.0);
-/// How tall the head of a column of the launcher is.
-pub const COLUMN_HEAD_H: f32 = 44.0;
-/// How wide the launcher's column of rows (their numbers and launch buttons) is.
-pub const SCENE_W: f32 = 52.0;
+/// How big a cell of a `CellGrid` is (a slot of the Clip Launcher), with the lines it shares with
+/// those round it.
+const GRID_CELL: egui::Vec2 = vec2(116.0, 40.0);
+/// How wide the cells down a `CellGrid`'s start are, which name its rows.
+const GRID_START_W: f32 = 52.0;
+
+/// A cell of a `CellGrid`, for its caller to fill.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GridCell {
+    /// Where the heads and the start meet.
+    Corner,
+    /// The head of a column, one row high.
+    Head(usize),
+    /// The cell at a row's start, naming it.
+    Start(usize),
+    /// The cell of a column in a row.
+    Cell(usize, usize),
+}
+
+/// The first column and row of a `CellGrid` wholly in view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct GridView {
+    pub column: usize,
+    pub row: usize,
+}
+
+/// A table of cells in columns and rows (the Clip Launcher's slots): a row of heads across the
+/// top, a cell naming each row down its start, and the cells between, sharing their lines as a
+/// table's rows do. Where it is larger than its room it scrolls both ways, its heads and its start
+/// staying in view. Each cell is a row of cells of its own (`fold_cell`, `text_cell`, `at_end`…),
+/// as tall as it is.
+pub struct CellGrid {
+    id: egui::Id,
+    columns: usize,
+    rows: usize,
+}
+
+impl CellGrid {
+    /// A grid of `columns` and `rows`, `id_salt` telling it from others in its table.
+    pub fn new(id_salt: impl std::hash::Hash, columns: usize, rows: usize) -> Self {
+        Self { id: egui::Id::new(id_salt), columns, rows }
+    }
+
+    /// The grid under the rows of `table` so far, filling the rest of it, `add` filling the cells in
+    /// view. Says how far it is scrolled.
+    pub fn show(self, table: &mut Table<'_>, mut add: impl FnMut(&mut Ui, GridCell)) -> GridView {
+        // Sharing their lines, each takes a point less than its size.
+        let step = GRID_CELL - vec2(1.0, 1.0);
+        let head_h = theme::ROW_H;
+        let content = vec2(GRID_START_W + self.columns as f32 * step.x, head_h + self.rows as f32 * step.y);
+        let output = egui::ScrollArea::both().id_salt(self.id).auto_shrink([false, false]).show_viewport(table.ui(), |ui, viewport| {
+            let (area, _) = ui.allocate_exact_size(content.max(ui.available_size()), Sense::hover());
+            // On whole points, so that the lines are sharp wherever it is scrolled to.
+            let origin = area.min.round();
+            let seen = ui.clip_rect();
+            let corner = Rect::from_min_size((origin + viewport.min.to_vec2()).round(), vec2(GRID_START_W, head_h));
+            let heads = Rect::from_x_y_ranges(corner.right()..=seen.right(), corner.y_range()).intersect(seen);
+            let start = Rect::from_x_y_ranges(corner.x_range(), corner.bottom()..=seen.bottom()).intersect(seen);
+            let body = Rect::from_min_max(pos2(corner.right(), corner.bottom()), seen.max).intersect(seen);
+            let column_x = |c: usize| origin.x + GRID_START_W - 1.0 + c as f32 * step.x;
+            let row_y = |r: usize| origin.y + head_h - 1.0 + r as f32 * step.y;
+            let mut cell = |ui: &mut Ui, rect: Rect, clip: Rect, what: GridCell| {
+                if !clip.intersects(rect) {
+                    return;
+                }
+                let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(what).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                cell.set_clip_rect(clip.intersect(rect));
+                cell.spacing_mut().item_spacing.x = -1.0;
+                cell.spacing_mut().interact_size.y = rect.height();
+                mark_row(&mut cell);
+                add(&mut cell, what);
+                outline(cell.painter(), rect);
+            };
+            for r in 0..self.rows {
+                for c in 0..self.columns {
+                    cell(ui, Rect::from_min_size(pos2(column_x(c), row_y(r)), GRID_CELL), body, GridCell::Cell(c, r));
+                }
+            }
+            for r in 0..self.rows {
+                cell(ui, Rect::from_min_size(pos2(corner.left(), row_y(r)), vec2(GRID_START_W, GRID_CELL.y)), start, GridCell::Start(r));
+            }
+            for c in 0..self.columns {
+                cell(ui, Rect::from_min_size(pos2(column_x(c), corner.top()), vec2(GRID_CELL.x, head_h)), heads, GridCell::Head(c));
+            }
+            cell(ui, corner, corner.intersect(seen), GridCell::Corner);
+        });
+        let offset = output.state.offset;
+        let first = |offset: f32, step: f32| (offset / step - 0.01).ceil().max(0.0) as usize;
+        GridView { column: first(offset.x, step.x), row: first(offset.y, step.y) }
+    }
+}
 
 /// How tall the bar along a slot's foot showing how far round its clip is.
 const SLOT_PROGRESS_H: f32 = 4.0;
@@ -2651,6 +2735,19 @@ fn stop_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.rect_filled(Rect::from_center_size(rect.center(), vec2(8.0, 8.0)), 1.0, color);
 }
 
+/// A square cell with a stop square, lit while there is something for it to stop, `name` saying
+/// what it stops.
+fn stop_cell(ui: &mut Ui, lit: bool, name: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(row_h(ui)), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, hover_tint());
+    }
+    stop_glyph(ui.painter(), rect, if lit { theme::text() } else { theme::text_dim().gamma_multiply(0.6) });
+    sides(ui, rect);
+    response
+}
+
 /// Whether something blinking is lit now, at about two blinks a second; asks for the frames that
 /// blink it.
 fn blink(ui: &Ui) -> bool {
@@ -2658,9 +2755,9 @@ fn blink(ui: &Ui) -> bool {
     (ui.input(|i| i.time) * 4.0) as i64 % 2 == 0
 }
 
-/// A slot of the Clip Launcher: empty, or its clip's kind, name and a small picture of it, with how
-/// it plays (a slot playing shows how far round it is, one waiting to start blinks) and the key that
-/// launches it. Built as a `ListRow` is, and drawn in the rectangle the launcher's grid gives it.
+/// A slot of the Clip Launcher, a cell of its `CellGrid`: empty, or its clip's kind, name and a
+/// small picture of it on the clip's colour, with how it plays (a slot playing shows how far round
+/// it is, one waiting to start blinks) and the key that launches it. Built as a `ListRow` is.
 pub struct SlotCell<'a> {
     clip: Option<(&'a str, &'a str, Color32)>,
     picture: Option<&'a Picture<'a>>,
@@ -2700,8 +2797,10 @@ impl<'a> SlotCell<'a> {
         Self { key, ..self }
     }
 
-    pub fn show(self, ui: &mut Ui, rect: Rect, id: egui::Id) -> Response {
+    /// The slot in the cell `ui` is, `id` its own.
+    pub fn show(self, ui: &mut Ui, id: egui::Id) -> Response {
         use crate::launch::State;
+        let rect = ui.max_rect();
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let name = match self.clip {
             Some((name, ..)) if !self.group => format!("Slot {name}"),
@@ -2709,55 +2808,56 @@ impl<'a> SlotCell<'a> {
             None => "Empty slot".into(),
         };
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &name));
-        let painter = ui.painter_at(rect);
-        let cell = rect.shrink(1.0);
+        let painter = ui.painter();
+        // Inside the cell's line.
+        let inner = rect.shrink(1.0);
         let hovered = response.hovered();
         let lit = !matches!(self.launched, State::Queued) || blink(ui);
         let playing = matches!(self.launched, State::Playing | State::Recording | State::Stopping);
         let tone = if self.launched == State::Recording { theme::arm() } else { theme::live() };
-        let button = Rect::from_min_size(cell.min, vec2(18.0, cell.height()));
+        let button = Rect::from_min_size(inner.min, vec2(20.0, inner.height()));
+        // The key that launches it, at its top right, which its name stops short of.
+        let key = self.key.map(|key| painter.layout_no_wrap(key, FontId::monospace(BADGE_TEXT), theme::text()));
+        let name_end = inner.right() - 4.0 - key.as_ref().map_or(0.0, |k| k.size().x + 6.0);
         match self.clip {
             None => {
-                painter.rect_filled(cell, 2.0, theme::panel_dark());
-                painter.rect_stroke(cell, 2.0, line(), egui::StrokeKind::Inside);
                 if hovered && !self.group {
-                    painter.rect_filled(cell, 2.0, hover_tint());
-                    painter.text(cell.center(), Align2::CENTER_CENTER, "+", FontId::proportional(BAR_TEXT), theme::text_dim());
+                    painter.rect_filled(rect, 0.0, hover_tint());
+                    painter.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(BAR_TEXT), theme::text_dim());
                 }
             }
             Some((name, badge, color)) => {
                 let body = theme::clip_body(color, playing, false, 1.0);
-                painter.rect_filled(cell, 2.0, body);
+                painter.rect_filled(rect, 0.0, body);
                 if hovered {
-                    painter.rect_filled(cell, 2.0, hover_tint());
+                    painter.rect_filled(rect, 0.0, hover_tint());
                 }
                 let ink = theme::contrast_text(body);
                 let glyph = if playing || (self.launched == State::Queued && lit) { tone } else { ink.gamma_multiply(0.7) };
-                play_glyph(&painter, button, glyph, playing || self.launched == State::Queued);
+                play_glyph(painter, button, glyph, playing || self.launched == State::Queued);
                 if !self.group {
-                    let text = Rect::from_min_max(pos2(button.right(), cell.top() + 2.0), pos2(cell.right() - 3.0, cell.top() + 14.0));
+                    let text = Rect::from_min_max(pos2(button.right(), inner.top() + 2.0), pos2(name_end, inner.top() + 14.0));
                     painter.text(text.left_center(), Align2::LEFT_CENTER, badge, FontId::monospace(BADGE_TEXT), ink.gamma_multiply(0.7));
-                    small_text(&painter, text.with_min_x(text.left() + 24.0), name, ink);
+                    small_text(painter, text.with_min_x(text.left() + 24.0), name, ink);
                     if let Some(draw) = self.picture {
-                        draw(&painter, Rect::from_min_max(pos2(button.right(), cell.top() + 16.0), pos2(cell.right() - 3.0, cell.bottom() - SLOT_PROGRESS_H - 2.0)));
+                        draw(painter, Rect::from_min_max(pos2(button.right(), inner.top() + 16.0), pos2(inner.right() - 4.0, inner.bottom() - SLOT_PROGRESS_H - 2.0)));
                     }
                 }
             }
         }
         if let Some(progress) = self.progress {
-            let bar = Rect::from_min_max(pos2(cell.left() + 2.0, cell.bottom() - SLOT_PROGRESS_H - 1.0), pos2(cell.right() - 2.0, cell.bottom() - 1.0));
+            let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - SLOT_PROGRESS_H), inner.max);
             painter.rect_filled(bar, 0.0, theme::panel_dark());
             painter.rect_filled(bar.with_max_x(bar.left() + bar.width() * progress.clamp(0.0, 1.0)), 0.0, tone);
         }
         if self.launched == State::Stopping && blink(ui) {
-            painter.rect_stroke(cell, 2.0, Stroke::new(1.0_f32, theme::text_dim()), egui::StrokeKind::Inside);
+            painter.rect_stroke(inner, 0.0, Stroke::new(1.0_f32, theme::text_dim()), egui::StrokeKind::Inside);
         }
         if playing || (self.launched == State::Queued && lit) {
-            painter.rect_stroke(cell, 2.0, Stroke::new(1.5_f32, tone), egui::StrokeKind::Inside);
+            painter.rect_stroke(inner, 0.0, Stroke::new(1.5_f32, tone), egui::StrokeKind::Inside);
         }
-        if let Some(key) = &self.key {
-            let galley = painter.layout_no_wrap(key.clone(), FontId::monospace(BADGE_TEXT), theme::text());
-            let tag = Rect::from_min_size(pos2(cell.right() - galley.size().x - 6.0, cell.top() + 1.0), galley.size() + vec2(4.0, 0.0));
+        if let Some(galley) = key {
+            let tag = Rect::from_min_size(pos2(inner.right() - galley.size().x - 6.0, inner.top() + 2.0), galley.size() + vec2(4.0, 0.0));
             painter.rect_filled(tag, 2.0, theme::header());
             painter.galley(tag.min + vec2(2.0, 0.0), galley, theme::text());
         }
@@ -2775,8 +2875,9 @@ pub struct ColumnHead {
     pub fold: Option<Response>,
 }
 
-/// The head of a column of the Clip Launcher: its track's colour and name (a group's with its fold
-/// arrow) and the button stopping what plays there, lit while something does.
+/// The head of a column of the Clip Launcher, a head of its `CellGrid`: its track's colour at its
+/// start (as a lane's name has it), a group's fold arrow, its name, and at its end the button
+/// stopping what plays there, lit while something does.
 pub struct ColumnHeadCell<'a> {
     name: &'a str,
     color: Color32,
@@ -2808,48 +2909,41 @@ impl<'a> ColumnHeadCell<'a> {
         self
     }
 
-    pub fn show(self, ui: &mut Ui, rect: Rect, id: egui::Id) -> ColumnHead {
+    /// The head in the cell `ui` is.
+    pub fn show(self, ui: &mut Ui) -> ColumnHead {
         let ColumnHeadCell { name, color, fold, selected, playing } = self;
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel() });
-        painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 4.0)), 0.0, color);
-        outline(&painter, rect);
-        let mut x = rect.left() + INDENT;
-        let fold = fold.map(|folded| {
-            let toggle = fold_toggle(ui, &painter, pos2(x + 4.0, rect.top() + 16.0), id.with("fold"), folded);
-            x += 14.0;
-            toggle
-        });
-        let stop_rect = Rect::from_min_size(pos2(rect.left() + 2.0, rect.bottom() - 18.0), vec2(rect.width() - 4.0, 16.0));
-        let title = Rect::from_min_max(pos2(x, rect.top() + 6.0), pos2(rect.right() - 4.0, stop_rect.top() - 2.0));
-        let name_response = ui.interact(title, id.with("name"), Sense::click());
-        name_response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
-        small_text(&painter, title, name, theme::text());
-        let stop = ui.interact(stop_rect, id.with("stop"), Sense::click());
-        stop.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), format!("Stop {name}")));
-        if stop.hovered() {
-            painter.rect_filled(stop_rect, 2.0, hover_tint());
+        let rect = ui.max_rect();
+        if selected {
+            ui.painter().rect_filled(rect, 0.0, theme::selection());
         }
-        stop_glyph(&painter, stop_rect, if playing { theme::text() } else { theme::text_dim().gamma_multiply(0.6) });
+        ui.painter().rect_filled(rect.with_max_x(rect.left() + 3.0), 0.0, color);
+        let stop = at_end(ui, |ui| stop_cell(ui, playing, &format!("Stop {name}")));
+        let fold = fold.map(|folded| fold_cell(ui, folded));
+        let (cell, name_response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(ui)), Sense::click());
+        name_response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name));
+        if name_response.hovered() {
+            ui.painter().rect_filled(cell, 0.0, hover_tint());
+        }
+        small_text(ui.painter(), cell.shrink2(vec2(INDENT, 0.0)), name, theme::text());
         ColumnHead { name: name_response, stop: stop.on_hover_text("Stop what plays here, at the next bar"), fold }
     }
 }
 
-/// A row's cell at the start of the Clip Launcher, at `rect`: its number and the button launching
-/// all of it, lit while one of its slots plays.
-pub fn scene_cell(ui: &mut Ui, rect: Rect, id: egui::Id, row: usize, filled: bool, playing: bool) -> Response {
+/// A row's cell at the start of the Clip Launcher, a start of its `CellGrid`: its number, and the
+/// button launching all of it, lit while one of its slots plays.
+pub fn scene_cell(ui: &mut Ui, id: egui::Id, row: usize, filled: bool, playing: bool) -> Response {
+    let rect = ui.max_rect();
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), format!("Launch row {}", row + 1)));
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::panel());
+    let painter = ui.painter();
     if response.hovered() && filled {
         painter.rect_filled(rect, 0.0, hover_tint());
     }
-    outline(&painter, rect);
-    painter.text(pos2(rect.left() + INDENT, rect.center().y), Align2::LEFT_CENTER, (row + 1).to_string(), FontId::proportional(NOTE_TEXT), theme::text_dim());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    painter.text(pos2(rect.left() + INDENT, rect.center().y), Align2::LEFT_CENTER, (row + 1).to_string(), font, theme::text_dim());
     if filled {
         let button = Rect::from_min_size(pos2(rect.right() - 22.0, rect.top()), vec2(18.0, rect.height()));
-        play_glyph(&painter, button, if playing { theme::live() } else { theme::text_dim() }, playing);
+        play_glyph(painter, button, if playing { theme::live() } else { theme::text_dim() }, playing);
     }
     response.on_hover_text("Launch this row: its slots play, the other tracks stop")
 }

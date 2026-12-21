@@ -1325,10 +1325,14 @@ impl eframe::App for App {
                     if let Some(request) = layout::window_header(ui, &panel, panel.home(&tabbed)) {
                         requests.push(request);
                     }
-                    let rect = ui.available_rect_before_wrap();
+                    // The panel starts on the header's line, which a table's first row shares as
+                    // the rows of a table do; drawn again over a panel that fills its top.
+                    let header = ui.min_rect();
+                    let rect = egui::Rect::from_min_max(egui::pos2(header.left(), header.bottom() - 1.0), ui.available_rect_before_wrap().max);
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(rect.intersect(ui.clip_rect()));
                     draw(&mut child, rect, &panel);
+                    crate::ui::widgets::outline(ui.painter(), header);
                     ui.allocate_rect(rect, egui::Sense::hover());
                 });
             if let Some(r) = response {
@@ -1498,8 +1502,12 @@ impl Panels<'_> {
                     crate::ui::widgets::text_cell(ui, &track.name);
                 }
             });
-            // The device panel's cards start on the bar's line, sharing it as table rows do.
-            let gap = if view == View::Devices { -1.0 } else { 2.0 };
+            // The device panel's cards, and the panels that start with a table's row, start on the
+            // bar's line, sharing it as table rows do.
+            let gap = match view {
+                View::Devices | View::Bank | View::Launcher | View::Browser | View::History | View::Scope => -1.0,
+                _ => 2.0,
+            };
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {

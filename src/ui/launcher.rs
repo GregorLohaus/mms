@@ -1,6 +1,7 @@
 //! The Clip Launcher panel: a column for each track (in their order, those of a group folded in the
-//! launcher left out) and rows of slots going down, each holding a clip taken from the clip bank. A slot
-//! clicked plays its clip over and over from the next bar, in place of the track's timeline; a row's
+//! launcher left out) and rows of slots going down, each holding a clip taken from the clip bank, a
+//! `CellGrid`. A slot clicked plays its clip over and over from the next bar, in place of the
+//! track's timeline, until it is clicked again or its column stopped; a row's
 //! button at the start launches all of it. Clips come in by dragging an entry of the Clip Bank onto
 //! a slot, or by picking one from the list a click on an empty slot (a right-click on a full one)
 //! opens; a slot dragged onto another moves its clip there, or copies it with the copy modifier.
@@ -8,10 +9,10 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{self, Event, PointerButton, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Event, PointerButton, Rect, Ui};
 
 use super::arranger::{Looks, paint_preview};
-use super::widgets::{self, COLUMN_HEAD_H, Dropdown, Opener, SCENE_W, SLOT_SIZE, SlotCell};
+use super::widgets::{self, CellGrid, Dropdown, GridCell, Opener, SlotCell};
 use crate::keymap::{self, LAUNCH_COLUMNS, LAUNCH_KEYS};
 use crate::launch::{Quantize, State};
 use crate::media_cache::MediaCache;
@@ -22,6 +23,14 @@ use crate::session::{BankDrag, Session, SlotDrag};
 /// there (`folded`, which is the launcher's own: a group folded in the arranger isn't here).
 pub fn columns(project: &Project, folded: &BTreeSet<Uid>) -> Vec<usize> {
     (0..project.tracks.len()).filter(|i| !folded.iter().any(|g| project.is_inside(project.tracks[*i].id, *g))).collect()
+}
+
+/// The tracks a column launches and stops: its own, or a group's in it.
+fn members(project: &Project, index: usize) -> Vec<Uid> {
+    match project.tracks[index].group {
+        true => (index + 1..project.block_end(index)).map(|i| project.tracks[i].id).collect(),
+        false => vec![project.tracks[index].id],
+    }
 }
 
 enum Action {
@@ -47,7 +56,12 @@ fn keys_help() -> String {
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
     let mut actions = Vec::new();
     let playhead = session.transport.playhead;
-    widgets::table(ui, |table| {
+    let cols = columns(project, &session.launcher_folded);
+    let rows = project.launcher_rows();
+    let spb = project.seconds_per_beat();
+    let copying = keymap::active(ui, keymap::Action::CopyDrag);
+    let (keys, window) = (session.launch.keys, session.launch.window);
+    let view = widgets::table(ui, |table| {
         let playing = session.launch.playing.len();
         let detail = match playing {
             0 => String::new(),
@@ -62,30 +76,39 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                 session.launch.keys = !session.launch.keys;
             }
         });
-    });
-    let cols = columns(project, &session.launcher_folded);
-    if cols.is_empty() {
-        widgets::empty_panel(ui, "Add a track to launch clips on it");
-        return;
-    }
-    let rows = project.launcher_rows();
-    let spb = project.seconds_per_beat();
-    let content = vec2(SCENE_W + cols.len() as f32 * SLOT_SIZE.x, COLUMN_HEAD_H + rows as f32 * SLOT_SIZE.y);
-    let copying = keymap::active(ui, keymap::Action::CopyDrag);
-    let (keys, window) = (session.launch.keys, session.launch.window);
-    let output = ScrollArea::both().id_salt("launcher").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-        let (area, _) = ui.allocate_exact_size(content.max(ui.available_size()), Sense::hover());
-        let origin = area.min;
-        // The heads and the rows' cells stay in view over the slots.
-        let top = origin.y + viewport.min.y;
-        let left = origin.x + viewport.min.x;
-        for row in 0..rows {
-            for (c, &index) in cols.iter().enumerate() {
+        if cols.is_empty() {
+            table.note("Add a track to launch clips on it.");
+            return None;
+        }
+        let view = CellGrid::new("launcher", cols.len(), rows).show(table, |ui, cell| match cell {
+            GridCell::Corner => {}
+            GridCell::Head(c) => {
+                let index = cols[c];
                 let track = &project.tracks[index];
-                let rect = Rect::from_min_size(pos2(origin.x + SCENE_W + c as f32 * SLOT_SIZE.x, origin.y + COLUMN_HEAD_H + row as f32 * SLOT_SIZE.y), SLOT_SIZE);
-                if !ui.clip_rect().intersects(rect) {
-                    continue;
+                let members = members(project, index);
+                let playing = session.launch.playing.iter().any(|p| members.contains(&p.track));
+                let fold = track.group.then(|| session.launcher_folded.contains(&track.id));
+                let head = widgets::ColumnHeadCell::new(&track.name, track.color).fold(fold).selected(session.selection.track == Some(track.id)).playing(playing).show(ui);
+                if head.name.clicked() {
+                    actions.push(Action::Select(track.id));
                 }
+                if head.stop.clicked() {
+                    actions.push(Action::Stop(track.id));
+                }
+                if head.fold.is_some_and(|f| f.clicked()) {
+                    actions.push(Action::Fold(track.id));
+                }
+            }
+            GridCell::Start(row) => {
+                let filled = cols.iter().any(|i| project.slot(project.tracks[*i].id, row).is_some());
+                let playing = session.launch.playing.iter().any(|p| p.row == row);
+                if widgets::scene_cell(ui, egui::Id::new(("launcher_row", row)), row, filled, playing).clicked() && filled {
+                    actions.push(Action::LaunchRow(row));
+                }
+            }
+            GridCell::Cell(c, row) => {
+                let index = cols[c];
+                let track = &project.tracks[index];
                 let id = egui::Id::new(("launcher_slot", track.id, row));
                 let n = (c.checked_sub(window.0), row.checked_sub(window.1));
                 let key = match n {
@@ -93,7 +116,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                     _ => None,
                 };
                 if track.group {
-                    let members: Vec<Uid> = (index + 1..project.block_end(index)).map(|i| project.tracks[i].id).collect();
+                    let members = members(project, index);
                     let filled = members.iter().any(|t| project.slot(*t, row).is_some());
                     let states: Vec<State> = members.iter().map(|t| session.launch.state(*t, row, playhead).0).collect();
                     let state = if states.iter().any(|s| matches!(s, State::Playing | State::Recording | State::Stopping)) {
@@ -103,11 +126,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                     } else {
                         State::Idle
                     };
-                    let response = SlotCell::group(track.color, filled).launched(state, None).key(key).show(ui, rect, id);
+                    let response = SlotCell::group(track.color, filled).launched(state, None).key(key).show(ui, id);
                     if response.clicked() && filled {
                         actions.push(Action::Launch(track.id, row));
                     }
-                    continue;
+                    return;
                 }
                 let (state, progress) = session.launch.state(track.id, row, playhead);
                 let response = match project.slot(track.id, row) {
@@ -117,7 +140,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                         let color = clip.tint(track.color);
                         let looks = Looks::of(ui.ctx(), video, clip, spb);
                         let draw = |painter: &egui::Painter, rect: Rect| paint_preview(painter, rect, clip, color, &looks);
-                        let response = SlotCell::clip(&clip.name, kind.badge(), color).picture(&draw).launched(state, progress).key(key).show(ui, rect, id);
+                        let response = SlotCell::clip(&clip.name, kind.badge(), color).picture(&draw).launched(state, progress).key(key).show(ui, id);
                         let response = response.on_hover_text(format!("{} · {}: click to launch it (again to stop it), drag it onto another slot to move it ({} copies), right-click to pick another or clear it", kind.label(), clip.name, keymap::text(keymap::Action::CopyDrag)));
                         if response.clicked() {
                             actions.push(Action::Launch(track.id, row));
@@ -128,7 +151,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                         }
                         response
                     }
-                    None => SlotCell::empty().launched(state, progress).key(key).show(ui, rect, id).on_hover_text("Drag a clip of the Clip Bank here, or click to pick one"),
+                    None => SlotCell::empty().launched(state, progress).key(key).show(ui, id).on_hover_text("Drag a clip of the Clip Bank here, or click to pick one"),
                 };
                 if let Some(entry) = widgets::dropped::<BankDrag>(&response, track.color) {
                     actions.push(Action::Fill(track.id, row, entry.0));
@@ -151,54 +174,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                     }
                 });
             }
-        }
-        // The rows' cells, at the start.
-        for row in 0..rows {
-            let rect = Rect::from_min_size(pos2(left, origin.y + COLUMN_HEAD_H + row as f32 * SLOT_SIZE.y), vec2(SCENE_W, SLOT_SIZE.y));
-            if !ui.clip_rect().intersects(rect) {
-                continue;
-            }
-            let filled = cols.iter().any(|i| project.slot(project.tracks[*i].id, row).is_some());
-            let playing = session.launch.playing.iter().any(|p| p.row == row);
-            if widgets::scene_cell(ui, rect, egui::Id::new(("launcher_row", row)), row, filled, playing).clicked() && filled {
-                actions.push(Action::LaunchRow(row));
-            }
-        }
-        // The columns' heads, across the top.
-        for (c, &index) in cols.iter().enumerate() {
-            let track = &project.tracks[index];
-            let rect = Rect::from_min_size(pos2(origin.x + SCENE_W + c as f32 * SLOT_SIZE.x, top), vec2(SLOT_SIZE.x, COLUMN_HEAD_H));
-            if !ui.clip_rect().intersects(rect) {
-                continue;
-            }
-            let members: Vec<Uid> = match track.group {
-                true => (index + 1..project.block_end(index)).map(|i| project.tracks[i].id).collect(),
-                false => vec![track.id],
-            };
-            let playing = session.launch.playing.iter().any(|p| members.contains(&p.track));
-            let fold = track.group.then(|| session.launcher_folded.contains(&track.id));
-            let head = widgets::ColumnHeadCell::new(&track.name, track.color)
-                .fold(fold)
-                .selected(session.selection.track == Some(track.id))
-                .playing(playing)
-                .show(ui, rect, egui::Id::new(("launcher_head", track.id)));
-            if head.name.clicked() {
-                actions.push(Action::Select(track.id));
-            }
-            if head.stop.clicked() {
-                actions.push(Action::Stop(track.id));
-            }
-            if head.fold.is_some_and(|f| f.clicked()) {
-                actions.push(Action::Fold(track.id));
-            }
-        }
-        let corner = Rect::from_min_size(pos2(left, top), vec2(SCENE_W, COLUMN_HEAD_H));
-        ui.painter().rect_filled(corner, 0.0, super::theme::panel());
-        widgets::outline(ui.painter(), corner);
+        });
+        Some(view)
     });
     // The keys reach from the first column and row wholly in view.
-    let offset = output.state.offset;
-    session.launch.window = ((offset.x / SLOT_SIZE.x - 0.01).ceil().max(0.0) as usize, (offset.y / SLOT_SIZE.y - 0.01).ceil().max(0.0) as usize);
+    if let Some(view) = view {
+        session.launch.window = (view.column, view.row);
+    }
     for action in actions {
         let transport = &mut session.transport;
         let launch = &mut session.launch;
@@ -281,12 +263,12 @@ mod tests {
         let mut project = Project::empty();
         let group = project.add_track("Drums");
         project.track_mut(group).unwrap().group = true;
-        project.add_track_in("Kick", Some(group));
-        project.add_track_in("Hats", Some(group));
+        let (kick, hats) = (project.add_track_in("Kick", Some(group)), project.add_track_in("Hats", Some(group)));
         project.add_track("Bass");
         let names = |project: &Project, cols: Vec<usize>| cols.into_iter().map(|i| project.tracks[i].name.clone()).collect::<Vec<_>>();
         let mut folded = BTreeSet::new();
         assert_eq!(names(&project, columns(&project, &folded)), ["Drums", "Kick", "Hats", "Bass"]);
+        assert_eq!(members(&project, 0), [kick, hats]);
         // Folded in the arranger, its tracks still have their columns here.
         project.track_mut(group).unwrap().collapsed = true;
         assert_eq!(columns(&project, &folded).len(), 4);

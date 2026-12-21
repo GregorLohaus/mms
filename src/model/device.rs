@@ -1029,18 +1029,22 @@ pub mod layer {
     }
 }
 
-/// The Band Split: how many bands, and the frequencies between them.
+/// The Band Split: how many bands, how steeply they part, and the frequencies between them.
 pub mod split {
     pub const BANDS: usize = 0;
+    pub const SLOPE: usize = 1;
     /// The choices of how many bands, from 2.
     pub const COUNTS: [&str; 4] = ["2", "3", "4", "5"];
+    /// How steeply the bands part at each crossover: Linkwitz-Riley crossovers of the 2nd, 4th and
+    /// 8th order.
+    pub const SLOPES: [&str; 3] = ["12 dB", "24 dB", "48 dB"];
     /// The most bands there can be.
     pub const MOST: usize = 5;
     pub const DEFAULTS: [f32; MOST - 1] = [200.0, 2500.0, 6000.0, 12000.0];
 
     /// The parameter of the crossover above band `k`.
     pub fn crossover(k: usize) -> usize {
-        1 + k
+        2 + k
     }
 
     /// The bands' names, low to high, when there are `bands`.
@@ -1067,6 +1071,10 @@ pub mod compressor {
     pub const DETECT: usize = 7;
     pub const KEY_CUT: usize = 8;
     pub const MIX: usize = 9;
+    /// How far the two sides are turned down together (at full, both by the louder); and whether
+    /// the release lengthens the longer it has been compressing.
+    pub const LINK: usize = 10;
+    pub const AUTO_RELEASE: usize = 11;
     pub const DETECTS: [&str; 2] = ["Peak", "RMS"];
     pub const RMS: usize = 1;
 }
@@ -1105,17 +1113,22 @@ pub mod multiband {
     pub const LOW_CROSS: usize = 0;
     pub const HIGH_CROSS: usize = 1;
     pub const BAND_BASE: usize = 2;
+    /// Each band's own, from `band`.
     pub const THRESHOLD: usize = 0;
     pub const RATIO: usize = 1;
-    pub const GAIN: usize = 2;
-    pub const BAND_PARAMS: usize = 3;
-    pub const ATTACK: usize = 11;
-    pub const RELEASE: usize = 12;
-    pub const OUTPUT: usize = 13;
-    pub const LOOKAHEAD: usize = 14;
-    pub const KNEE: usize = 15;
-    pub const MIX: usize = 16;
+    pub const ATTACK: usize = 2;
+    pub const RELEASE: usize = 3;
+    pub const GAIN: usize = 4;
+    pub const BAND_PARAMS: usize = 5;
+    pub const OUTPUT: usize = 17;
+    pub const LOOKAHEAD: usize = 18;
+    pub const KNEE: usize = 19;
+    pub const MIX: usize = 20;
     pub const BANDS: [&str; 3] = ["Low", "Mid", "High"];
+    /// Each band's attack and release to start, in ms: slower the lower it is, as a low band's
+    /// cycles are longer.
+    pub const ATTACKS: [f32; 3] = [20.0, 10.0, 5.0];
+    pub const RELEASES: [f32; 3] = [200.0, 120.0, 80.0];
 
     pub fn band(index: usize, field: usize) -> usize {
         BAND_BASE + index * BAND_PARAMS + field
@@ -1698,6 +1711,8 @@ impl Device {
                     Param::choice("Detect", &compressor::DETECTS, 0),
                     Param::with_curve("Key Cut", 20.0, 1000.0, 20.0, "Hz", Curve::Log),
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+                    Param::new("Link", 0.0, 100.0, 100.0, "%"),
+                    Param::choice("Auto Release", &["Off", "On"], 0),
                 ],
             ),
             "Ducker" => (
@@ -1736,7 +1751,7 @@ impl Device {
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
             "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
             "Band Split" => (DeviceKind::AudioFx, {
-                let mut params = vec![Param::choice("Bands", &split::COUNTS, 1)];
+                let mut params = vec![Param::choice("Bands", &split::COUNTS, 1), Param::choice("Slope", &split::SLOPES, 1)];
                 params.extend(split::DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));
                 params
             }),
@@ -2109,13 +2124,13 @@ fn multiband_params() -> Vec<Param> {
         Param::with_curve("Low Crossover", 40.0, 1000.0, 200.0, "Hz", Curve::Log),
         Param::with_curve("High Crossover", 500.0, 12000.0, 2500.0, "Hz", Curve::Log),
     ];
-    for name in multiband::BANDS {
+    for (b, name) in multiband::BANDS.iter().enumerate() {
         params.push(Param::new(&format!("{name} Threshold"), -60.0, 0.0, -18.0, "dB"));
         params.push(Param::new(&format!("{name} Ratio"), 1.0, 20.0, 3.0, ":1"));
+        params.push(Param::with_curve(&format!("{name} Attack"), 0.1, 100.0, multiband::ATTACKS[b], "ms", Curve::Log));
+        params.push(Param::with_curve(&format!("{name} Release"), 10.0, 1000.0, multiband::RELEASES[b], "ms", Curve::Log));
         params.push(Param::new(&format!("{name} Gain"), -18.0, 18.0, 0.0, "dB"));
     }
-    params.push(Param::with_curve("Attack", 0.1, 100.0, 10.0, "ms", Curve::Log));
-    params.push(Param::with_curve("Release", 10.0, 1000.0, 120.0, "ms", Curve::Log));
     params.push(Param::new("Output", -24.0, 12.0, 0.0, "dB"));
     params.push(Param::choice("Lookahead", &lookahead::CHOICES, 0));
     params.push(Param::new("Knee", 0.0, 24.0, 0.0, "dB"));

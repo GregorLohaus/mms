@@ -234,21 +234,32 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
                 set(track, device, index, real);
                 session.action_label = Some("Compressor".into());
             }
-            if let Some(p) = latest(session, device) {
+            // Where the level is now: across at what comes in, up at what it is turned down to, so
+            // the dot leaves the curve while the attack and release catch up with it.
+            let reduction = latest(session, device).map(|p| {
                 let level = (20.0 * p.input.max(1e-5).log10()).clamp(-60.0, 0.0);
-                painter.circle_filled(pos2(to_x(level), to_y(compressor_curve(level, threshold, ratio, makeup, knee_db).min(0.0))), 3.5, theme::text());
-            }
-            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{threshold:.1} dB  {ratio:.1}:1"), FontId::monospace(10.0), theme::text_dim());
+                let reduction = 20.0 * p.gain.max(1e-5).log10();
+                painter.circle_filled(pos2(to_x(level), to_y((level + reduction + makeup).clamp(-60.0, 0.0))), 3.5, theme::text());
+                reduction
+            });
+            let reading = reduction.map_or(String::new(), |r| format!("  {r:.1} dB"));
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{threshold:.1} dB  {ratio:.1}:1{reading}"), FontId::monospace(10.0), theme::text_dim());
         });
         row.block(|table| {
             table.title("Levels", "input, output and gain reduction");
             scope(table, device, session, SCOPE_H, false, true);
-            knobs(table, track, device, session, color, &[(c::THRESHOLD, "Threshold"), (c::RATIO, "Ratio"), (c::KNEE, "Knee"), (c::ATTACK, "Attack"), (c::RELEASE, "Release"), (c::MAKEUP, "Makeup"), (c::KEY_CUT, "Key Cut"), (c::MIX, "Mix")]);
+            knobs(table, track, device, session, color, &[(c::THRESHOLD, "Threshold"), (c::RATIO, "Ratio"), (c::KNEE, "Knee"), (c::ATTACK, "Attack"), (c::RELEASE, "Release"), (c::MAKEUP, "Makeup"), (c::KEY_CUT, "Key Cut"), (c::LINK, "Link"), (c::MIX, "Mix")]);
             table.heading_with("Detect", |ui| {
                 if choice(ui, track, device, c::DETECT, &c::DETECTS, color) {
                     session.action_label = Some("Compressor".into());
                 }
                 widgets::note_cell(ui, "peaks, or the RMS over 10 ms; a sidechained key is what it listens to, above the Key Cut");
+            });
+            table.heading_with("Auto Release", |ui| {
+                if choice(ui, track, device, c::AUTO_RELEASE, &["Off", "On"], color) {
+                    session.action_label = Some("Compressor".into());
+                }
+                widgets::note_cell(ui, "the release slows the longer it keeps compressing, up to ten times");
             });
             lookahead_row(table, track, device, c::LOOKAHEAD, session, color);
         });
@@ -380,11 +391,11 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
         for (b, color) in colors.into_iter().enumerate() {
             row.block(|table| {
                 table.heading(mb::BANDS[b]);
-                knobs(table, track, device, session, color, &[(mb::band(b, mb::THRESHOLD), "Threshold"), (mb::band(b, mb::RATIO), "Ratio"), (mb::band(b, mb::GAIN), "Gain")]);
+                knobs(table, track, device, session, color, &[(mb::band(b, mb::THRESHOLD), "Threshold"), (mb::band(b, mb::RATIO), "Ratio"), (mb::band(b, mb::ATTACK), "Attack"), (mb::band(b, mb::RELEASE), "Release"), (mb::band(b, mb::GAIN), "Gain")]);
             });
         }
     });
-    knobs(table, track, device, session, theme::text_dim(), &[(mb::ATTACK, "Attack"), (mb::RELEASE, "Release"), (mb::KNEE, "Knee"), (mb::MIX, "Mix"), (mb::OUTPUT, "Output")]);
+    knobs(table, track, device, session, theme::text_dim(), &[(mb::KNEE, "Knee"), (mb::MIX, "Mix"), (mb::OUTPUT, "Output")]);
     lookahead_row(table, track, device, mb::LOOKAHEAD, session, theme::text_dim());
 }
 

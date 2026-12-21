@@ -886,15 +886,6 @@ impl Biquad {
         self.analog([0.0, 1.0 / q, 0.0], [1.0, 1.0 / q, 1.0], freq, sr);
     }
 
-    /// Passes every frequency, turning the phase as a Linkwitz-Riley crossover's two halves at
-    /// `freq` do when they are added up (a second-order allpass, Q 0.707).
-    pub(super) fn allpass(&mut self, freq: f64, sr: f64) {
-        let w = TAU * freq.clamp(10.0, sr * 0.45) / sr;
-        let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
-        self.set(1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
-    }
-
     /// An analog section, (b2 s² + b1 s + b0) / (a2 s² + a1 s + a0) with its frequencies as
     /// multiples of `freq`, made digital by the bilinear transform with `freq` where it belongs.
     pub(super) fn analog(&mut self, b: [f64; 3], a: [f64; 3], freq: f64, sr: f64) {
@@ -902,6 +893,13 @@ impl Biquad {
         let z = |[c2, c1, c0]: [f64; 3]| (c2 + c1 * k + c0 * k * k, 2.0 * (c0 * k * k - c2), c2 - c1 * k + c0 * k * k);
         let ((b0, b1, b2), (a0, a1, a2)) = (z(b), z(a));
         self.set(b0, b1, b2, a0, a1, a2);
+    }
+
+    /// An analog first-order section, (b1 s + b0) / (a1 s + a0), made digital as `analog` does. Its
+    /// own order, rather than a second-order section with a pole and a zero cancelling at Nyquist.
+    pub(super) fn analog_first(&mut self, [b1, b0]: [f64; 2], [a1, a0]: [f64; 2], freq: f64, sr: f64) {
+        let k = (PI * freq.clamp(10.0, sr * 0.45) / sr).tan();
+        self.set(b1 + b0 * k, b0 * k - b1, 0.0, a1 + a0 * k, a0 * k - a1, 0.0);
     }
 
     /// How much it passes `freq`, and how many samples it holds it back by (its phase delay there).
@@ -1280,13 +1278,14 @@ impl Effect for Ducker {
     }
 }
 
-/// Turns down what goes over its threshold. Its level is the highest of the last `HOLD`, so a fast
-/// release lets go after a low tone's cycle rather than within it, which would bend its waveform.
+/// Turns down what goes over its threshold, feeding forward: its level (the highest of the last
+/// `HOLD`, so a fast release lets go after a low tone's cycle rather than within it, which would bend
+/// its waveform) goes through the curve, and what the curve asks for, in dB, is smoothed (see `Smooth`).
 pub struct Compressor {
-    env: f64,
-    hold: PeakHold,
-    /// The mean square it follows in RMS, and the high-pass on what it listens to.
-    rms: f64,
+    /// Each side's level, held, and its mean square in RMS; how far each is turned down.
+    holds: [PeakHold; 2],
+    rms: [f64; 2],
+    smooth: [Smooth; 2],
     key_cut: Biquad,
     glides: Glides,
     last: Option<super::Probe>,
@@ -1295,7 +1294,76 @@ pub struct Compressor {
 
 impl Compressor {
     fn new(sample_rate: f64) -> Self {
-        Self { env: 0.0, hold: PeakHold::new(sample_rate), rms: 0.0, key_cut: Biquad::default(), glides: Glides::new(), last: None, ahead: Lookahead::new(sample_rate) }
+        Self {
+            holds: std::array::from_fn(|_| PeakHold::new(sample_rate)),
+            rms: [0.0; 2],
+            smooth: Default::default(),
+            key_cut: Biquad::default(),
+            glides: Glides::new(),
+            last: None,
+            ahead: Lookahead::new(sample_rate),
+        }
+    }
+}
+
+/// With Auto Release, how much slower the release is after long compression than after a hit, and
+/// how long (its time constant, in seconds) compressing takes to slow it.
+const AUTO_SLOWER: f64 = 10.0;
+const AUTO_CHARGE: f64 = 0.5;
+
+/// A compressor's attack and release as one-pole coefficients, each reaching 1 − 1/e of a step in its
+/// time: `exp(-1 / (time · rate))`.
+#[derive(Clone, Copy)]
+struct Times {
+    attack: f64,
+    /// The release stage's: the release less the attack, which the attack stage after it adds back.
+    release: f64,
+    /// With Auto Release, how quickly the slow stage fills and lets go; None without.
+    auto: Option<(f64, f64)>,
+}
+
+impl Times {
+    fn new(attack_ms: f64, release_ms: f64, auto: bool, sample_rate: f64) -> Self {
+        let coef = |seconds: f64| if seconds * sample_rate < 1.0 { 0.0 } else { (-1.0 / (seconds * sample_rate)).exp() };
+        let (attack, release) = (attack_ms / 1000.0, release_ms / 1000.0);
+        Self { attack: coef(attack), release: coef(release - attack), auto: auto.then(|| (coef(AUTO_CHARGE), coef(release * AUTO_SLOWER))) }
+    }
+}
+
+/// How far a compressor turns down, smoothed in dB after the curve: the smooth decoupled peak
+/// detector Giannoulis, Massberg and Reiss recommend (JAES 2012). Smoothing what the curve asks for,
+/// rather than the level before it, takes as long to come down or back whatever the level and
+/// however far it is turned down, starts turning down the moment the level crosses the threshold, and
+/// eases off as the knee does. A release stage takes each rise at once and lets go at the release's
+/// pace; an attack stage follows it at the attack's, so the gain never turns sharply. With Auto
+/// Release a slow stage fills while it keeps compressing (as the SSL's second capacitor does) and
+/// lets go ten times slower than the release: after a hit the gain comes back at the release's pace,
+/// after long compression slower.
+#[derive(Default, Clone, Copy)]
+struct Smooth {
+    release: f64,
+    slow: f64,
+    out: f64,
+}
+
+impl Smooth {
+    /// Takes how many dB the curve asks to turn down (0 or more) and gives how many to.
+    fn next(&mut self, asked: f64, times: &Times) -> f64 {
+        self.release = asked.max(times.release * self.release + (1.0 - times.release) * asked);
+        let held = match times.auto {
+            Some((charge, slow)) => {
+                let coef = if self.release > self.slow { charge } else { slow };
+                self.slow = coef * self.slow + (1.0 - coef) * self.release;
+                self.release.max(self.slow)
+            }
+            None => self.release,
+        };
+        self.out = times.attack * self.out + (1.0 - times.attack) * held;
+        // Silence leaves the stages dying away for ever: below this, nothing is turned down.
+        if self.out < 1e-9 {
+            *self = Self::default();
+        }
+        self.out
     }
 }
 
@@ -1379,8 +1447,8 @@ impl Effect for Compressor {
         let sr = ctx.sample_rate as f64;
         let input = peak(buf, ctx.len);
         let mut least = 1f64;
-        let attack = (-1.0 / (param(params, c::ATTACK, 10.0) / 1000.0 * sr).max(1.0)).exp();
-        let release = (-1.0 / (param(params, c::RELEASE, 100.0) / 1000.0 * sr).max(1.0)).exp();
+        let auto = param(params, c::AUTO_RELEASE, 0.0).round() as usize == 1;
+        let times = Times::new(param(params, c::ATTACK, 10.0), param(params, c::RELEASE, 100.0), auto, sr);
         let rms = param(params, c::DETECT, 0.0).round() as usize == c::RMS;
         let rms_c = 1.0 - (-1.0 / (RMS_WINDOW * sr)).exp();
         let cut = param(params, c::KEY_CUT, 20.0);
@@ -1391,30 +1459,43 @@ impl Effect for Compressor {
         self.ahead.set(param(params, c::LOOKAHEAD, 0.0), sr);
         let window = (HOLD * sr).round() as u64;
         for i in 0..ctx.len {
-            let (mut kl, mut kr) = match key {
-                Some(k) => (k.l[i] as f64, k.r[i] as f64),
-                None => (buf.l[i] as f64, buf.r[i] as f64),
+            let mut keys = match key {
+                Some(k) => [k.l[i] as f64, k.r[i] as f64],
+                None => [buf.l[i] as f64, buf.r[i] as f64],
             };
             if cut > 21.0 {
-                (kl, kr) = (self.key_cut.run(kl, 0), self.key_cut.run(kr, 1));
+                keys = [self.key_cut.run(keys[0], 0), self.key_cut.run(keys[1], 1)];
             }
-            let level = if rms {
-                self.rms = (self.rms + ((kl * kl + kr * kr) * 0.5 - self.rms) * rms_c).max(0.0);
-                self.rms.sqrt()
-            } else {
-                self.hold.next(kl.abs().max(kr.abs()), window)
-            };
-            let coef = if level > self.env { attack } else { release };
-            self.env = level + coef * (self.env - level);
-            let env_db = 20.0 * self.env.max(1e-6).log10();
+            // Each side's peaks, or its RMS (whose mean square rises and falls with a low tone's
+            // cycles, so it is held as the peaks are).
+            let levels: [f64; 2] = std::array::from_fn(|side| {
+                let level = if rms {
+                    self.rms[side] += (keys[side] * keys[side] - self.rms[side]) * rms_c;
+                    if self.rms[side] < 1e-20 {
+                        self.rms[side] = 0.0;
+                    }
+                    self.rms[side].sqrt()
+                } else {
+                    keys[side].abs()
+                };
+                self.holds[side].next(level, window)
+            });
+            let louder = levels[0].max(levels[1]);
+            let link = (glide.at(c::LINK, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let (threshold, ratio, makeup, knee) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0), glide.at(c::KNEE, i, 0.0));
-            let reduction = db_to_gain(reduction_db(env_db - threshold, ratio, knee));
-            least = least.min(reduction);
             let mix = (glide.at(c::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let gain = (1.0 - mix) + reduction * db_to_gain(makeup) * mix;
-            let [l, r] = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
-            buf.l[i] = (l * gain) as f32;
-            buf.r[i] = (r * gain) as f32;
+            let frame = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
+            let mut out = [0f64; 2];
+            for side in 0..2 {
+                // Each side by its own level, and by the louder as far as linked.
+                let level = levels[side] + (louder - levels[side]) * link;
+                let asked = -reduction_db(20.0 * level.max(1e-6).log10() - threshold, ratio, knee);
+                let reduction = db_to_gain(-self.smooth[side].next(asked, &times));
+                least = least.min(reduction);
+                out[side] = frame[side] * ((1.0 - mix) + reduction * db_to_gain(makeup) * mix);
+            }
+            buf.l[i] = out[0] as f32;
+            buf.r[i] = out[1] as f32;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, ..Default::default() });
     }
@@ -1787,12 +1868,14 @@ impl Delay {
     }
 }
 
-/// A three-band compressor: Linkwitz-Riley crossovers split the signal, each band compresses on its
-/// own, and the bands are summed again. Each band's level is the highest over half a cycle of the
-/// lowest it holds, so a fast release lets go after a cycle rather than within it.
+/// A three-band compressor: Linkwitz-Riley crossovers split the signal (as the Band Split does, at
+/// 24 dB an octave), each band compresses on its own with its own attack and release, and the bands
+/// are summed again. Each band's level is the highest over half a cycle of the lowest it holds, so a
+/// fast release lets go after a cycle rather than within it; how far it is turned down is smoothed
+/// after the curve, as the Compressor's is.
 pub struct Multiband {
-    crossovers: Crossovers,
-    env: [f64; 3],
+    splitter: super::split::Splitter,
+    smooth: [Smooth; 3],
     holds: [PeakHold; 3],
     glides: Glides,
     last: Option<super::Probe>,
@@ -1800,67 +1883,11 @@ pub struct Multiband {
     ahead: Lookahead<[[f64; 3]; 2]>,
 }
 
-/// The Multiband's split into three bands. The low band also goes through an allpass at the high
-/// crossover, turning its phase as that crossover turns the bands above it, so with nothing
-/// compressed the bands add up to the input with its level at every frequency as it was.
-struct Crossovers {
-    sample_rate: f64,
-    at: [f64; 2],
-    low: [Biquad; 2],
-    rest: [Biquad; 2],
-    mid: [Biquad; 2],
-    high: [Biquad; 2],
-    align: Biquad,
-}
-
-impl Crossovers {
-    /// Moves the crossovers to `at`; the filters keep what they hold.
-    fn update(&mut self, at: [f64; 2]) {
-        if at == self.at {
-            return;
-        }
-        self.at = at;
-        let sr = self.sample_rate;
-        for f in &mut self.low {
-            f.lowpass(at[0], sr);
-        }
-        for f in &mut self.rest {
-            f.highpass(at[0], sr);
-        }
-        for f in &mut self.mid {
-            f.lowpass(at[1], sr);
-        }
-        for f in &mut self.high {
-            f.highpass(at[1], sr);
-        }
-        self.align.allpass(at[1], sr);
-    }
-
-    /// Side `ch`'s `x` as its low, mid and high bands.
-    fn split(&mut self, x: f64, ch: usize) -> [f64; 3] {
-        let twice = |pair: &mut [Biquad; 2], x: f64| {
-            let once = pair[0].run(x, ch);
-            pair[1].run(once, ch)
-        };
-        let low = self.align.run(twice(&mut self.low, x), ch);
-        let rest = twice(&mut self.rest, x);
-        [low, twice(&mut self.mid, rest), twice(&mut self.high, rest)]
-    }
-}
-
 impl Multiband {
     fn new(sample_rate: f64) -> Self {
         Self {
-            crossovers: Crossovers {
-                sample_rate,
-                at: [f64::NAN; 2],
-                low: [Biquad::default(); 2],
-                rest: [Biquad::default(); 2],
-                mid: [Biquad::default(); 2],
-                high: [Biquad::default(); 2],
-                align: Biquad::default(),
-            },
-            env: [0.0; 3],
+            splitter: super::split::Splitter::new(sample_rate),
+            smooth: Default::default(),
             holds: std::array::from_fn(|_| PeakHold::new(sample_rate)),
             glides: Glides::new(),
             last: None,
@@ -1876,37 +1903,42 @@ impl Effect for Multiband {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::multiband as mb;
+        use crate::model::split::MOST;
+        let sr = ctx.sample_rate as f64;
         let glide = self.glides.begin(params, ctx.len);
         let crossovers_at = |i: usize| {
             let low = glide.at(mb::LOW_CROSS, i, 200.0);
             [low, glide.at(mb::HIGH_CROSS, i, 2500.0).max(low * 1.5)]
         };
-        let attack = (-1.0 / (param(params, mb::ATTACK, 10.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
-        let release = (-1.0 / (param(params, mb::RELEASE, 120.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
-        self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), ctx.sample_rate as f64);
+        let times: [Times; 3] = std::array::from_fn(|b| Times::new(param(params, mb::band(b, mb::ATTACK), mb::ATTACKS[b] as f64), param(params, mb::band(b, mb::RELEASE), mb::RELEASES[b] as f64), false, sr));
+        self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), sr);
         let input = peak(buf, ctx.len);
         let mut least = [1f64; 3];
+        let mut each = [[0f64; MOST]; 2];
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
             // The crossovers move a stretch at a time as they glide.
             let crossovers = crossovers_at(end - 1);
-            self.crossovers.update(crossovers);
+            let mut freqs = [f64::INFINITY; MOST - 1];
+            freqs[..2].copy_from_slice(&crossovers);
+            self.splitter.set(freqs, 1);
             // Half a cycle of the lowest each band holds: 20 Hz for the low band, its crossover for each above.
-            let windows = [HOLD, 0.5 / crossovers[0], 0.5 / crossovers[1]].map(|s| (s * ctx.sample_rate as f64).round() as u64);
+            let windows = [HOLD, 0.5 / crossovers[0], 0.5 / crossovers[1]].map(|s| (s * sr).round() as u64);
             for i in start..end {
-                let split = [self.crossovers.split(buf.l[i] as f64, 0), self.crossovers.split(buf.r[i] as f64, 1)];
+                self.splitter.split(buf.l[i] as f64, 0, 3, &mut each[0]);
+                self.splitter.split(buf.r[i] as f64, 1, 3, &mut each[1]);
+                let split = each.map(|side| [side[0], side[1], side[2]]);
                 let (mut l, mut r) = (0f64, 0f64);
                 let late = self.ahead.pass(split);
+                let knee = glide.at(mb::KNEE, i, 0.0);
+                let mix = (glide.at(mb::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
                 for b in 0..3 {
                     let level = self.holds[b].next(split[0][b].abs().max(split[1][b].abs()), windows[b]);
-                    let coef = if level > self.env[b] { attack } else { release };
-                    self.env[b] = level + coef * (self.env[b] - level);
                     let threshold = glide.at(mb::band(b, mb::THRESHOLD), i, -18.0);
                     let ratio = glide.at(mb::band(b, mb::RATIO), i, 3.0).max(1.0);
                     let gain = db_to_gain(glide.at(mb::band(b, mb::GAIN), i, 0.0));
-                    let knee = glide.at(mb::KNEE, i, 0.0);
-                    let mix = (glide.at(mb::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
-                    let reduction = db_to_gain(reduction_db(20.0 * self.env[b].max(1e-6).log10() - threshold, ratio, knee));
+                    let asked = -reduction_db(20.0 * level.max(1e-6).log10() - threshold, ratio, knee);
+                    let reduction = db_to_gain(-self.smooth[b].next(asked, &times[b]));
                     least[b] = least[b].min(reduction);
                     let through = (1.0 - mix) + reduction * gain * mix;
                     l += late[0][b] * through;
@@ -2219,7 +2251,7 @@ mod lookahead_tests {
         // Releasing within a 50 Hz cycle, it rode the waveform: distortion 22 dB under the tone.
         let tone: Vec<f32> = (0..96000).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / 48000.0).sin()) as f32).collect();
         let fast = values("Compressor", &[(c::THRESHOLD, -24.0), (c::RATIO, 8.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0)]);
-        let low = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -30.0), (mb::band(0, mb::RATIO), 8.0), (mb::ATTACK, 0.1), (mb::RELEASE, 10.0)]);
+        let low = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -30.0), (mb::band(0, mb::RATIO), 8.0), (mb::band(0, mb::ATTACK), 0.1), (mb::band(0, mb::RELEASE), 10.0)]);
         for (name, out) in [("compressor", run(&mut Compressor::new(48000.0), &fast, &tone)), ("multiband", run(&mut Multiband::new(48000.0), &low, &tone))] {
             // What comes out is the tone turned down, and nothing else: against the tone at its best
             // fitting level (and turn, for the multiband's crossovers), what is left over.
@@ -2519,7 +2551,7 @@ mod effect_tests {
     #[test]
     fn the_multiband_knees_and_mixes_the_limiter_links_and_the_shaper_mixes() {
         let multi = |edits: &[(usize, f32)]| {
-            let mut e = vec![(mb::band(1, mb::THRESHOLD), -20.0), (mb::band(1, mb::RATIO), 20.0), (mb::ATTACK, 0.1)];
+            let mut e = vec![(mb::band(1, mb::THRESHOLD), -20.0), (mb::band(1, mb::RATIO), 20.0), (mb::band(1, mb::ATTACK), 0.1)];
             e.extend_from_slice(edits);
             values("Multiband", &e)
         };
@@ -2619,5 +2651,244 @@ mod effect_tests {
         }
         let turns = phases.windows(2).filter(|w| w[1] < w[0]).count();
         assert_eq!(turns, 2, "turns in a second: {turns}");
+    }
+}
+
+/// The Compressor and Multiband measured as Giannoulis, Massberg and Reiss measure compressors: the
+/// static curve on steady tones, the time constants on steps, the distortion of a low tone.
+#[cfg(test)]
+mod dynamics_tests {
+    use super::*;
+    use crate::model::{Device, Uid, compressor as c, multiband as mb};
+
+    const RATE: f64 = 48000.0;
+
+    fn values(name: &str, edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = Device::create(name, Uid(1)).unwrap();
+        for (i, v) in edits {
+            d.params[*i].value = d.params[*i].normalize(*v);
+        }
+        d.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    /// `left` and `right` through `fx`, a block at a time.
+    fn run_stereo(fx: &mut dyn Effect, params: &[f32], left: &[f32], right: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for (a, b) in left.chunks(SLICE).zip(right.chunks(SLICE)) {
+            let mut block = Block::default();
+            block.l[..a.len()].copy_from_slice(a);
+            block.r[..b.len()].copy_from_slice(b);
+            let ctx = Context { sample_rate: RATE as f32, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: a.len(), tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+            fx.process(&ctx, params, &mut block);
+            l.extend_from_slice(&block.l[..a.len()]);
+            r.extend_from_slice(&block.r[..b.len()]);
+        }
+        (l, r)
+    }
+
+    fn run(fx: &mut dyn Effect, params: &[f32], input: &[f32]) -> Vec<f32> {
+        run_stereo(fx, params, input, input).0
+    }
+
+    fn tone(hz: f64, amplitude: f64, seconds: f64) -> Vec<f32> {
+        (0..(seconds * RATE) as usize).map(|i| (amplitude * (std::f64::consts::TAU * hz * i as f64 / RATE).sin()) as f32).collect()
+    }
+
+    /// The amplitude of `hz` in `x` (which starts at sample `from` of a tone that started at 0), and
+    /// what is left besides it against it, in dB: by least squares on a sine and a cosine.
+    fn fit(x: &[f32], hz: f64, from: usize) -> (f64, f64) {
+        let wave = |i: usize| (std::f64::consts::TAU * hz * (from + i) as f64 / RATE).sin_cos();
+        let (mut s, mut c, mut ss, mut cc, mut sc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for (i, v) in x.iter().enumerate() {
+            let (sn, cs) = wave(i);
+            (s, c, ss, cc, sc) = (s + *v as f64 * sn, c + *v as f64 * cs, ss + sn * sn, cc + cs * cs, sc + sn * cs);
+        }
+        let det = ss * cc - sc * sc;
+        let (a, b) = ((s * cc - c * sc) / det, (c * ss - s * sc) / det);
+        let left = x.iter().enumerate().map(|(i, v)| { let (sn, cs) = wave(i); (*v as f64 - a * sn - b * cs).powi(2) }).sum::<f64>() / x.len() as f64;
+        let amplitude = (a * a + b * b).sqrt();
+        (amplitude, 10.0 * (left / (amplitude * amplitude / 2.0)).max(1e-30).log10())
+    }
+
+    #[test]
+    fn the_compressor_follows_its_curve_on_steady_tones() {
+        // Threshold −20 dB, 4:1, a 1 kHz tone from −60 to 0 dB: what comes out is what the curve
+        // (Giannoulis et al.'s, knee and all) says, within 0.1 dB. It was so before as well.
+        for knee in [0.0, 12.0] {
+            let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::KNEE, knee), (c::ATTACK, 1.0), (c::RELEASE, 50.0)]);
+            for db in (-60..=0).step_by(3).map(|d| d as f64) {
+                let out = run(&mut Compressor::new(RATE), &params, &tone(1000.0, db_to_gain(db), 0.5));
+                let (amplitude, _) = fit(&out[12000..], 1000.0, 12000);
+                let want = compressor_curve(db as f32, -20.0, 4.0, 0.0, knee) as f64;
+                assert!((20.0 * amplitude.log10() - want).abs() < 0.1, "knee {knee}: {db} dB in, {:.2} out against {want:.2}", 20.0 * amplitude.log10());
+            }
+        }
+    }
+
+    /// How long a step of the level from `from` to `to` dB (a steady level, so the hold doesn't
+    /// count) takes to be turned down by 1 − 1/e of what it will be, and, stepped back, to come back
+    /// up by as much, in ms; the release counted from when the hold lets go.
+    fn step_times(from: f64, to: f64, attack: f32, release: f32) -> (f64, f64) {
+        let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, attack), (c::RELEASE, release)]);
+        let n = 48000;
+        let input: Vec<f32> = (0..3 * n).map(|i| db_to_gain(if (n..2 * n).contains(&i) { to } else { from }) as f32).collect();
+        let out = run(&mut Compressor::new(RATE), &params, &input);
+        let reduction: Vec<f64> = out.iter().zip(&input).map(|(o, i)| 20.0 * (*o as f64 / *i as f64).log10()).collect();
+        let full = reduction[2 * n - 1];
+        let e = (-1.0f64).exp();
+        let down = reduction[n..].iter().position(|g| *g < full * (1.0 - e)).unwrap() as f64;
+        let up = reduction[2 * n..].iter().position(|g| *g > full * e).unwrap() as f64 - HOLD * RATE;
+        (down / RATE * 1000.0, up / RATE * 1000.0)
+    }
+
+    #[test]
+    fn attack_and_release_take_as_long_however_far_it_turns_down() {
+        // Time constants as Giannoulis et al. define them: to 1 − 1/e of the step in the attack or
+        // release time. Before, followed in level ahead of the curve, a 10 ms attack took 5.5 ms on a
+        // 40 dB step and 9.6 ms on a 6 dB one, a 100 ms release 149 ms and 95 ms.
+        for (attack, release) in [(10.0, 100.0), (1.0, 300.0), (30.0, 300.0)] {
+            for (from, to) in [(-40.0, 0.0), (-25.0, -10.0), (-21.0, -15.0)] {
+                let (down, up) = step_times(from, to, attack, release);
+                assert!((down / attack as f64 - 1.0).abs() < 0.03, "{from}→{to} dB: attack {attack} ms took {down:.2}");
+                assert!((up / release as f64 - 1.0).abs() < 0.03, "{from}→{to} dB: release {release} ms took {up:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_release_lets_go_quickly_after_a_hit_and_slowly_after_long_compression() {
+        let back = |auto: f32, seconds: f64| {
+            let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, 1.0), (c::RELEASE, 100.0), (c::AUTO_RELEASE, auto)]);
+            let (n, m) = (24000, (seconds * RATE) as usize);
+            let input: Vec<f32> = (0..n + m + 4 * n).map(|i| if (n..n + m).contains(&i) { 1.0 } else { 0.01 }).collect();
+            let out = run(&mut Compressor::new(RATE), &params, &input);
+            let reduction: Vec<f64> = out.iter().zip(&input).map(|(o, i)| 20.0 * (*o as f64 / *i as f64).log10()).collect();
+            let full = reduction[n + m - 1];
+            reduction[n + m..].iter().position(|g| *g > full * (-1.0f64).exp()).unwrap() as f64 / RATE * 1000.0
+        };
+        // Measured: 125 ms after a 50 ms hit, 1114 ms after two seconds of it; without, 125 ms both.
+        assert!((back(1.0, 0.05) - back(0.0, 0.05)).abs() < 5.0, "after a hit, as without: {:.0} ms", back(1.0, 0.05));
+        assert!(back(1.0, 2.0) > 8.0 * back(0.0, 2.0), "after long compression, slower: {:.0} ms against {:.0}", back(1.0, 2.0), back(0.0, 2.0));
+    }
+
+    #[test]
+    fn a_low_tone_comes_out_a_sine_from_peaks_and_from_rms() {
+        // 40 Hz at −6 dB, 8:1 from −24 dB, attack 0.1 ms, release 10 ms. Followed by peaks, held, it
+        // was already clean (−150 dB); the RMS rode its own ripple at twice the tone: −33 dB.
+        for detect in [0.0, c::RMS as f32] {
+            for hz in [40.0, 100.0, 1000.0] {
+                let params = values("Compressor", &[(c::THRESHOLD, -24.0), (c::RATIO, 8.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0), (c::DETECT, detect)]);
+                let out = run(&mut Compressor::new(RATE), &params, &tone(hz, 0.5, 1.0));
+                let (amplitude, left) = fit(&out[24000..], hz, 24000);
+                assert!(amplitude < 0.25, "detect {detect}, {hz} Hz: turned down to {amplitude}");
+                assert!(left < -100.0, "detect {detect}, {hz} Hz: {left:.1} dB besides the tone");
+            }
+        }
+    }
+
+    #[test]
+    fn linked_sides_are_turned_down_together_and_unlinked_each_by_its_own() {
+        let quiet = |link: f32| {
+            let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 10.0), (c::LINK, link)]);
+            let (_, r) = run_stereo(&mut Compressor::new(RATE), &params, &tone(1000.0, 0.9, 0.5), &tone(1000.0, 0.05, 0.5));
+            20.0 * (fit(&r[12000..], 1000.0, 12000).0 / 0.05).log10()
+        };
+        assert!(quiet(0.0).abs() < 0.01, "unlinked, the quiet side passes: {:.2} dB", quiet(0.0));
+        assert!(quiet(100.0) < -15.0, "linked, it is held down with the loud one: {:.2} dB", quiet(100.0));
+        assert!(quiet(50.0) < quiet(0.0) - 3.0 && quiet(50.0) > quiet(100.0) + 3.0, "half linked, between: {:.2} dB", quiet(50.0));
+    }
+
+    #[test]
+    fn the_latency_a_compressor_reports_is_how_late_it_is() {
+        for name in ["Compressor", "Multiband"] {
+            for choice in 0..crate::model::lookahead::CHOICES.len() {
+                let mut device = Device::create(name, Uid(1)).unwrap();
+                let index = device.latency_param().unwrap();
+                device.params[index].value = device.params[index].normalize(choice as f32);
+                let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+                let mut fx = match create(name, RATE as f32) {
+                    Some(Processor::Effect(e)) => e,
+                    _ => unreachable!(),
+                };
+                let input: Vec<f32> = (0..2048).map(|i| if i == 100 { 0.01 } else { 0.0 }).collect();
+                let out = run(&mut *fx, &params, &input);
+                // The Multiband's crossovers smear the click; its peak is where it was put, late.
+                let at = out.iter().enumerate().fold((0, 0f32), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m }).0;
+                let late = if name == "Compressor" { at } else { out.iter().position(|v| v.abs() > 1e-6).unwrap() } - 100;
+                assert_eq!(late as u32, device.builtin_latency(RATE as f32), "{name} lookahead {}", crate::model::lookahead::CHOICES[choice]);
+            }
+        }
+    }
+
+    #[test]
+    fn silence_and_the_furthest_settings_leave_nothing_odd() {
+        // A loud burst, then a minute of silence, at the settings' ends: the output stays finite and
+        // nothing is left dying away below the smallest normal number.
+        let extremes = [
+            values("Compressor", &[(c::THRESHOLD, -60.0), (c::RATIO, 20.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0), (c::KNEE, 24.0), (c::MAKEUP, 24.0), (c::AUTO_RELEASE, 1.0), (c::DETECT, 1.0), (c::KEY_CUT, 1000.0)]),
+            values("Compressor", &[(c::THRESHOLD, 0.0), (c::RATIO, 1.0), (c::ATTACK, 100.0), (c::RELEASE, 1000.0), (c::LINK, 0.0)]),
+        ];
+        for params in &extremes {
+            let mut fx = Compressor::new(RATE);
+            let mut input = tone(50.0, 1.0, 0.2);
+            input.resize((60.0 * RATE) as usize, 0.0);
+            let out = run(&mut fx, params, &input);
+            assert!(out.iter().all(|v| v.is_finite() && (*v == 0.0 || v.abs() >= f32::MIN_POSITIVE)), "every sample finite and normal");
+            assert!(fx.smooth.iter().all(|s| s.out == 0.0 && s.release == 0.0 && s.slow == 0.0) && fx.rms.iter().all(|r| *r == 0.0), "settled to nothing");
+        }
+        let mut edits: Vec<(usize, f32)> = vec![(mb::LOW_CROSS, 40.0), (mb::HIGH_CROSS, 12000.0), (mb::KNEE, 24.0)];
+        for b in 0..3 {
+            edits.extend([(mb::band(b, mb::THRESHOLD), -60.0), (mb::band(b, mb::RATIO), 20.0), (mb::band(b, mb::ATTACK), 0.1), (mb::band(b, mb::RELEASE), 10.0), (mb::band(b, mb::GAIN), 18.0)]);
+        }
+        let mut fx = Multiband::new(RATE);
+        let mut input = tone(50.0, 1.0, 0.2);
+        input.resize((20.0 * RATE) as usize, 0.0);
+        let out = run(&mut fx, &values("Multiband", &edits), &input);
+        assert!(out.iter().all(|v| v.is_finite()), "the multiband's output is finite");
+        assert!(fx.smooth.iter().all(|s| s.out == 0.0), "and its bands settled to nothing");
+    }
+
+    #[test]
+    fn the_multiband_adds_its_bands_back_flat_and_each_keeps_its_own_times() {
+        // At 1:1, 20 Hz to 20 kHz comes out at its level within 0.01 dB (measured: under 1e-5 dB).
+        let mut edits = Vec::new();
+        for b in 0..3 {
+            edits.push((mb::band(b, mb::RATIO), 1.0));
+        }
+        let flat = values("Multiband", &edits);
+        for k in 0..=30 {
+            let hz = 20.0 * 1000f64.powf(k as f64 / 30.0);
+            let out = run(&mut Multiband::new(RATE), &flat, &tone(hz, 0.1, 0.5));
+            let (amplitude, _) = fit(&out[12000..], hz, 12000);
+            assert!((20.0 * (amplitude / 0.1).log10()).abs() < 0.01, "{hz:.0} Hz: {:.4} dB", 20.0 * (amplitude / 0.1).log10());
+        }
+        // Each band its own attack: a loud tone in the low band only, attack 30 ms there; in the mid,
+        // set to 1 ms, nothing changes.
+        let params = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -40.0), (mb::band(0, mb::RATIO), 20.0), (mb::band(0, mb::ATTACK), 30.0), (mb::band(1, mb::ATTACK), 1.0)]);
+        let mut fx = Multiband::new(RATE);
+        let mut reductions = Vec::new();
+        for block in tone(60.0, 0.9, 0.2).chunks(SLICE) {
+            run(&mut fx, &params, block);
+            reductions.push(fx.probe().unwrap().bands);
+        }
+        let full = 20.0 * reductions.last().unwrap()[0].log10();
+        let at = |ms: f64| 20.0 * reductions[(ms / 1000.0 * RATE) as usize / SLICE][0].log10();
+        assert!(at(15.0) > full * 0.6 && at(90.0) < full * 0.9, "the low band comes down over its 30 ms: {:.1} at 15 ms, {:.1} at 90, {full:.1} in all", at(15.0), at(90.0));
+        assert!(reductions.iter().all(|r| r[1] > 0.99), "the mid band, quiet, is left alone");
+    }
+
+    #[test]
+    fn the_multibands_parameters_are_where_its_names_say() {
+        let device = Device::create("Multiband", Uid(1)).unwrap();
+        for (b, band) in mb::BANDS.iter().enumerate() {
+            for (field, name) in [(mb::THRESHOLD, "Threshold"), (mb::RATIO, "Ratio"), (mb::ATTACK, "Attack"), (mb::RELEASE, "Release"), (mb::GAIN, "Gain")] {
+                assert_eq!(device.params[mb::band(b, field)].name, format!("{band} {name}"));
+            }
+        }
+        for (index, name) in [(mb::OUTPUT, "Output"), (mb::LOOKAHEAD, "Lookahead"), (mb::KNEE, "Knee"), (mb::MIX, "Mix")] {
+            assert_eq!(device.params[index].name, name);
+        }
+        let device = Device::create("Compressor", Uid(1)).unwrap();
+        assert_eq!((device.params[c::LINK].name.as_str(), device.params[c::AUTO_RELEASE].name.as_str()), ("Link", "Auto Release"));
     }
 }

@@ -65,6 +65,8 @@ pub struct PianoRoll {
     /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
     pub(super) time: Option<(f64, f64)>,
     hover: Option<Pos2>,
+    /// The note a click with the pen would draw where the pointer is, shown faintly there.
+    ghost: Option<Note>,
     /// The note whose expression curve is being edited: the one nearest the pointer when it went down.
     curve_note: Option<u32>,
     /// Folded, the only pitches shown, top to bottom; otherwise all 128.
@@ -93,6 +95,7 @@ impl Default for PianoRoll {
             layer_request: None,
             time: None,
             hover: None,
+            ghost: None,
             curve_note: None,
             rows: None,
             labels: std::collections::HashMap::new(),
@@ -245,6 +248,29 @@ impl PianoRoll {
             .collect()
     }
 
+    /// The note a click at `pos` draws: on its row, from the step it is in, as long as the last
+    /// one drawn or picked.
+    fn drawn_note(&self, grid: Rect, pos: Pos2, snap: Snap, bypass: bool) -> Note {
+        let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
+        let start = snap.floor(self.axis.written(pos.x), bypass).max(0.0);
+        Note::new(pitch, start, self.last_length, 0.8)
+    }
+
+    /// The note the pen would draw where the pointer is, while it is over no note.
+    pub(super) fn ghost(&self) -> Option<&Note> {
+        self.ghost.as_ref()
+    }
+
+    /// The note the pen would draw, faintly: outlined in the colour it would have.
+    pub(super) fn paint_ghost(&self, painter: &egui::Painter, grid: Rect, note: &Note, color: Color32) {
+        let r = self.note_rect(grid, note);
+        if r.intersects(grid) {
+            let body = Rect::from_min_max(r.min, pos2((r.right() - 1.0).max(r.left() + 2.0), r.bottom()));
+            painter.rect_filled(body, 0.0, color.gamma_multiply(0.25));
+            painter.rect_stroke(body, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.8)), StrokeKind::Inside);
+        }
+    }
+
     fn cut(&mut self, grid: Rect, notes: &mut Vec<Note>, from: Pos2, to: Pos2, snap: Snap, bypass: bool) -> bool {
         let cuts = self.cuts(grid, notes, from, to, snap, bypass);
         for (i, beat) in &cuts {
@@ -319,13 +345,10 @@ impl PianoRoll {
             if response.clicked()
                 && let Some(pos) = pointer
             {
-                let beat = self.axis.written(pos.x);
                 let hit = self.hit(grid, notes, pos);
                 match (tool, hit) {
                     (Tool::Pen, None) => {
-                        let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
-                        let start = snap.floor(beat, bypass).max(0.0);
-                        let mut note = Note::new(pitch, start, self.last_length, 0.8);
+                        let mut note = self.drawn_note(grid, pos, snap, bypass);
                         note.id = fresh_note_id(notes);
                         notes.push(note);
                         self.selected = BTreeSet::from([notes.len() - 1]);
@@ -341,6 +364,23 @@ impl PianoRoll {
                         session.action_label = Some("Cut Note".into());
                     }
                     _ => {}
+                }
+            }
+            // The pen's right button erases, as the eraser does: a click the note under it, a
+            // drag each note it crosses.
+            if tool == Tool::Pen {
+                let erase = if response.drag_started_by(egui::PointerButton::Secondary) {
+                    self.drag = Drag::Erase;
+                    ui.input(|i| i.pointer.press_origin())
+                } else if response.secondary_clicked() {
+                    pointer
+                } else {
+                    None
+                };
+                if let Some((i, _)) = erase.and_then(|pos| self.hit(grid, notes, pos)) {
+                    notes.remove(i);
+                    self.selected.clear();
+                    session.action_label = Some("Erase Note".into());
                 }
             }
         }
@@ -495,9 +535,7 @@ impl PianoRoll {
                     self.selected.clear();
                 }
                 None => {
-                    let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
-                    let start = snap.floor(self.axis.written(pos.x), bypass).max(0.0);
-                    let mut note = Note::new(pitch, start, self.last_length, 0.8);
+                    let mut note = self.drawn_note(grid, pos, snap, bypass);
                     note.id = fresh_note_id(notes);
                     notes.push(note);
                     self.selected = BTreeSet::from([notes.len() - 1]);
@@ -519,6 +557,17 @@ impl PianoRoll {
                 Tool::Erase => ui.ctx().set_cursor_icon(CursorIcon::NoDrop),
                 Tool::Slice => ui.ctx().set_cursor_icon(CursorIcon::Cell),
             }
+        }
+
+        // Over an empty spot, with no button down, the pen shows the note a click would draw.
+        self.ghost = None;
+        if tool == Tool::Pen
+            && matches!(self.drag, Drag::None)
+            && !ui.input(|i| i.pointer.any_down())
+            && let Some(pos) = response.hover_pos()
+            && self.hit(grid, notes, pos).is_none()
+        {
+            self.ghost = Some(self.drawn_note(grid, pos, snap, bypass));
         }
 
         if session.focus == Focus::Editor

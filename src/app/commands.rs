@@ -166,7 +166,7 @@ screenshot <path.png>
 window-size <width> <height>
 move <x> <y>
 click <x> <y> [right] [double] [shift|ctrl|alt]
-drag <x1> <y1> <x2> <y2> [steps] [middle] [shift|ctrl|alt]
+drag <x1> <y1> <x2> <y2> [steps] [middle|right] [shift|ctrl|alt]
 scroll <x> <y> <dx> <dy> [shift|ctrl|alt]
 key <name> [shift|ctrl|alt]
 quit";
@@ -3015,7 +3015,13 @@ impl App {
                 let b = egui::pos2(arg(args, 3, "x2")?, arg(args, 4, "y2")?);
                 let steps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(12).max(1);
                 let m = modifiers(&args[5..]);
-                let button = if args[5..].iter().any(|a| a == "middle") { egui::PointerButton::Middle } else { egui::PointerButton::Primary };
+                let button = if args[5..].iter().any(|a| a == "middle") {
+                    egui::PointerButton::Middle
+                } else if args[5..].iter().any(|a| a == "right") {
+                    egui::PointerButton::Secondary
+                } else {
+                    egui::PointerButton::Primary
+                };
                 let mut batches = vec![
                     (m, vec![egui::Event::PointerMoved(a)]),
                     (m, vec![pointer(a, button, true, m)]),

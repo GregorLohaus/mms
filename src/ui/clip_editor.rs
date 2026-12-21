@@ -1084,6 +1084,11 @@ impl ClipEditor {
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
         self.roll.paint_notes(&painter, grid, &combined, &|i| colors.get(i).copied().unwrap_or(theme::accent()));
+        if let Some(ghost) = self.roll.ghost()
+            && !sources.is_empty()
+        {
+            self.roll.paint_ghost(&painter, grid, ghost, sources[home(&sources, Some(target), ghost)].color);
+        }
         if session.show_expression
             && let Some(done) = self.roll.curves(ui, grid, &mut combined, session.expression, session.grid.snap(self.roll.axis.px_per_beat), session.expression_edit, &|i| colors.get(i).copied().unwrap_or(theme::accent()))
         {

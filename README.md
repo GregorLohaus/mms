@@ -238,7 +238,7 @@ Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side]
 | `select <track>` | Selects a track by index. Also determines the live MIDI target when the app synchronizes MIDI routing. |
 | `select-clips [clip ...]` | Replaces the selected clip-ID set. With no IDs, clears that set. Validates IDs in order; an error can leave a partial selection. |
 | `open-clip <clip>` | Selects only that clip, selects its owning track, opens the Clip detail tab and shows the detail panel. |
-| `tool pointer\|time\|pen\|erase\|slice` | Selects an editing tool. |
+| `tool pointer\|time\|pen\|erase\|slice` | Selects an editing tool. In the note editor the pen shows, faintly, the note a click would draw where the pointer is over no note (on its row, from the grid step it is in, as long as the last note drawn or picked), and its right button erases as the eraser does: a right-click the note under it, a right-drag each note it crosses. |
 | `snap <label>` | Sets the snap grid using an exact label from the table below. |
 | `select-time <start> <end> [track ...]` | Stores an arrangement time selection, ordering the bounds from smaller to larger, and replaces the time-selection track set with the supplied track indexes. With no tracks the set is empty, **not all tracks**. |
 | `delete-time` | Removes clip material within the current time selection on its selected tracks, splitting boundary-crossing clips as needed. Leaves a gap; does not ripple later clips left. |
@@ -685,7 +685,7 @@ Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src
 | `screenshot <path.png>` | Requests a viewport screenshot, writes an RGBA PNG and replies with the path once written. Parent directory must exist; an existing file is overwritten. The encoder writes PNG regardless of extension. On macOS, where the top bar is the window's title bar (drag it to move the window, double-click it as any title bar), the window's close, minimise and zoom buttons are the system's and not in the picture: their place at the bar's left end is empty. |
 | `move <x> <y>` | Injects a pointer-move event. Does not move a clip or the OS cursor. |
 | `click <x> <y> [right] [double] [shift\|ctrl\|alt ...]` | Injects pointer movement followed by button press/release. Defaults to left button; `right` chooses secondary; `double` emits two press/release sequences. Flags may be combined. |
-| `drag <x1> <y1> <x2> <y2> [steps] [shift\|ctrl\|alt ...]` | Injects a left-button drag with interpolated pointer movement. Defaults to 12 steps when missing/unparsable; minimum 1. |
+| `drag <x1> <y1> <x2> <y2> [steps] [middle\|right] [shift\|ctrl\|alt ...]` | Injects a drag with interpolated pointer movement, with the left button or the one named. Defaults to 12 steps when missing/unparsable; minimum 1. |
 | `key <name> [shift\|ctrl\|cmd\|alt ...]` | Injects key-down and key-up events with `repeat=false`. Names are parsed by egui's `Key::from_name`. `ctrl` sets both Control and the command modifier; `cmd` sets the command modifier alone (Command on macOS), as the app's Cmd shortcuts expect. With `cmd`, `C` and `X` arrive as copy and cut, and `V`'s key-down is left out, as macOS sends them when the system clipboard holds no text; the app pastes from its own clipboard all the same. |
 | `type <text>` | Injects `text` as one text event, as typed: into the field being typed in, or, in an open drop-down's list, to find a choice. |
 

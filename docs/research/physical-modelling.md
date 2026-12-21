@@ -1,0 +1,111 @@
+# Physical modelling: what J. O. Smith's waveguide paper changed
+
+The paper: Julius O. Smith III, "Physical Modeling using Digital Waveguides", *Computer Music
+Journal* 16(4), 1992 (revision of 3/16/93), <https://ccrma.stanford.edu/~jos/pmudw/pmudw.pdf>.
+Page numbers below are the paper's own. For details it points to, JOS's online book *Physical Audio
+Signal Processing* (PASP): "Thiran Allpass Interpolators", "Loop Filter Identification", "Damping
+Filter Design", "Dispersion Filter Design".
+
+What the paper covers: travelling waves on delay lines (pp. 3–5), with bandlimited interpolation
+between samples (p. 5); lossy and frequency-dependent losses lumped at one point of the loop, a
+zero- or linear-phase loss filter whose gain is never over 1 (pp. 10–12, 17–18); stiffness as
+dispersion, done with allpass filters (pp. 12–13); rigid terminations, plucked and struck initial
+conditions (pp. 13–16); Karplus–Strong as the simplest loss filter (p. 18); the single reed as a
+memoryless reflection-coefficient table at the bore's end, the bell as a crossover, tone holes, and
+brass lips as a mass–spring (p. 19); the bowed string as a nonlinear two-port (p. 20). It has no 2D
+mesh, no Thiran interpolator and no commuted synthesis (those came later).
+
+Everything was measured offline by rendering notes in scratch tests: tuning by the phase a
+partial turns between two FFT windows 4096 samples apart (good to a hundredth of a cent), T60 per
+partial by the slope of its level over 8192-sample windows, CPU as the best of several 2 s renders.
+
+## String Synth: changed
+
+**Finding (pp. 5, 11–12, 17–18).** The loop's losses should be the designed loss filter alone. The
+string read its delays between samples with cubic (Catmull–Rom) interpolation, twice a round trip,
+and a cubic read dulls the highs (at 4.2 kHz and half a sample, 0.998 a read). At the top of the
+keys the wave goes round thousands of times a second, so that added up to more loss than the loss
+filter's, and by where between samples each note's delay fell, so it changed from one semitone to
+the next.
+
+Before, undamped (Damping 0) at a 4 s Decay, 48 kHz:
+
+| note | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| T60 h1 (s) | 3.98 | 3.96 | 3.97 | 3.98 | 3.91 | 3.84 | 3.94 | 3.90 | 3.78 | 3.56 | 3.76 | 3.73 | 3.45 |
+| T60 h2 (s) | 3.64 | 3.35 | 3.45 | 3.61 | 2.83 | 2.36 | 3.08 | 2.65 | 1.96 | 1.28 | 1.81 | 1.65 | 1.03 |
+| T60 h3 (s) | 2.67 | 2.02 | 2.21 | 2.57 | 1.29 | 0.89 | 1.58 | 1.11 | 0.64 | 0.34 | 0.56 | 0.49 | 0.26 |
+
+**Change.** The reads inside the loop (at the bridge, toward the nut, and through a touch) go
+through a first-order Thiran allpass (PASP, "Thiran Allpass Interpolators": a₁ = −(Δ−1)/(Δ+1)), its
+fraction kept between 0.5 and 1.5 (moving the whole samples only once it strays 0.1 past them, its
+input moving on with them so the wave doesn't step). An allpass passes every frequency whole. What
+it holds a frequency back by beyond its DC delay is worked out at the note and taken off the delay,
+as the loss filter's phase already was. The reads outside the loop (the mics, what reaches the
+bridge to be heard) stay cubic. New module `src/audio/thiran.rs`.
+
+After, same settings:
+
+| note | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| T60 h1 (s) | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 | 4.00 |
+| T60 h2 (s) | 3.96 | 3.94 | 3.92 | 3.89 | 3.86 | 3.81 | 3.75 | 3.67 | 3.58 | 3.44 | 3.28 | 3.10 | 2.88 |
+| T60 h3 (s) | 3.77 | 3.69 | 3.59 | 3.47 | 3.32 | 3.13 | 2.91 | 2.65 | 2.38 | 2.06 | 1.75 | 1.47 | 1.20 |
+
+What is left is the loss filter's own response (a Butterworth lowpass capped at 16 kHz), smooth
+from note to note. C6 at Damping 0 now keeps its 4th to 8th partials 3.3 to 0.7 s, against 1.6 to
+0.16 s before. So the top of the keys is brighter than it was, as its Decay and Damping say. Higher
+Damping still dulls it.
+
+Unchanged by it: tuning (the fundamental within ±0.05 cent from C1 to C7 at 44.1 and 48 kHz;
++0.46 cent at C1 at 96 kHz, as before), partial frequencies below C6 (within 0.1 cent), and no
+clicks under vibrato, tension or bowing (the worst jump in the highs 0.4 to 3.1 dB before and after
+across A2, C5 and F♯6, against the 10 dB the tests allow). CPU: a cubic read and an allpass read
+cost the same within the noise (7–15 ns each on a loaded machine). A note's cost is unchanged,
+about 0.4 % of real time for a plucked voice and 0.5–2 % for three strings or a bow (best of seven
+2 s renders, the machine shared with other builds).
+
+**Considered, not changed:**
+
+- *Linear-phase loss filter (p. 12).* At high Damping the Butterworth's phase flattens the 2nd
+  and 3rd partials, by 8.6 and 12 cents at Damping 90, at every note. Those partials then ring
+  only 0.2 to 1 s of a 4 s Decay. A linear-phase lowpass that steep would need hundreds of taps
+  for low notes (about fs / (2.5 f₀), 590 at C1). PASP ("Damping Filter Design") says the loop
+  filter's phase may be neglected while tuning is kept, and it is: the fundamental is within 0.05
+  cent.
+- *Stiffness dispersion fitted to a stiff string, f_n = n f₀ √(1 + B n²) (pp. 12–13).* The single
+  first-order allpass stretches the partials less than quadratically: at full Stiffness C4's go
+  +4, +10, +17, +24, +31, +37, +42 … +59 cents (2nd to 12th), and C6's level off near +100 cents
+  from the 5th. A least-squares fit of a cascade of identical first-order allpasses to the n² law
+  (scratch, B = 0.0008 at C4 growing as f₀^1.5) left these errors over partials 1–16: ±57, ±44,
+  ±31 and ±19 cents at C4 for 1, 2, 4 and 8 stages; ±260 to ±90 cents at C6. It needs a
+  higher-order design (Rauhala & Välimäki 2006; Abel, Vesa & Smith 2010) to be worth eight times
+  the filtering. The present one is tested and calibrated as a piano's spread, so it stays.
+- *Tuning.* Already within ±0.11 cent from C1 to C7 at 44.1/48 kHz and ±0.5 cent at 96 kHz, with
+  or without stiffness and damping, so nothing to do.
+
+## Wind Synth: unchanged
+
+The paper's wind models (p. 19) are what the Wind Synth already is (from the STK): the reed as a
+memoryless reflection table at the bore's end, the bell as a crossover (the reed's open-end lowpass
+reflects, its complement is what is heard), the cone, the jet, brass lips as a resonator.
+
+Measured: every instrument holds its note within ±0.1 cent from C2 to C7 at 48 and 96 kHz (it
+learns its bore's length from its own period). The exceptions are brass at A6 (−1.8 cents) and C7
+(−0.4), above a trumpet's range. Its bore read through the same allpass changed nothing measurable
+(the 2nd and 3rd harmonics against the 1st matched the cubic read to the dB from C5 to C7 for all
+four instruments), because its open end's lowpass takes the highs long before a cubic does. So it
+stays cubic. CPU at C4: reed 0.18 %, conical 0.41 %, flute 0.64 %, brass 1.7 % of real time.
+
+## Drum Synth: unchanged
+
+The model (`src/audio/modal.rs`) is the exact modal solution of the ideal membrane (Bessel zeros),
+the simply supported plate and the free bar, each mode an exactly stepped decaying phasor with the
+mallet integrated into it. It sounds the same at any rate (tested to 1e-9). The paper's way to a
+membrane would be a 2D waveguide mesh (only hinted at on p. 2, worked out by Van Duyne & Smith in
+1993). A mesh is approximate, with direction- and frequency-dependent dispersion that mistunes its
+upper modes, and costs a junction per grid point. Measured: the first modes within 0.02 cent of
+the Bessel ratios (0.1 cent for the 4th membrane mode, by the estimator); 96 modes at 0.44 % of
+real time a voice (a bar's 20 at 0.08 %). Its frequency-dependent damping (1/τ ∝ ratio^(1.5·
+Damping)) plays the part of the paper's higher odd-order loss terms (p. 10). Nothing in the paper
+improves it.

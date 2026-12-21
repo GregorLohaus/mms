@@ -41,6 +41,14 @@ fn groups(project: &Project) -> (Vec<Group<'_>>, Vec<Group<'_>>) {
     (there, gone)
 }
 
+/// Whether `search` finds an entry of `group`: in its clip's name, its kind (MIDI, Audio…) or its
+/// track's name, whatever the case; an empty one finds all.
+fn found_by(entry: &Banked, group: &Group, search: &str) -> bool {
+    let needle = search.trim().to_lowercase();
+    let kind = entry.clip.kind();
+    [entry.clip.name.as_str(), kind.label(), kind.badge(), group.name.as_str()].iter().any(|text| text.to_lowercase().contains(&needle))
+}
+
 /// How long a clip is, in bars where it is whole bars.
 pub fn length_label(beats: f64, beats_per_bar: u32) -> String {
     let bar = beats_per_bar.max(1) as f64;
@@ -59,6 +67,8 @@ enum Action {
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &mut MediaCache) {
     let folded_id = egui::Id::new("bank_folded");
     let folded: HashSet<Uid> = ui.ctx().data_mut(|d| d.get_temp::<HashSet<Uid>>(folded_id)).unwrap_or_default();
+    let search_id = egui::Id::new("bank_search");
+    let mut search: String = ui.ctx().data_mut(|d| d.get_temp(search_id)).unwrap_or_default();
     let spb = project.seconds_per_beat();
     let looks: Vec<Looks> = project.bank.iter().map(|e| Looks::of(ui.ctx(), video, &e.clip, spb)).collect();
     let mut actions = Vec::new();
@@ -76,32 +86,44 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
             table.note("Every clip that has been on the timeline shows here, also once it is deleted. Drag one onto the arranger to put it there again.");
             return;
         }
+        table.line(|ui| widgets::text_field(ui, &mut search, "Search clips"));
         let (there, gone) = groups(project);
         let index = |entry: &Banked| project.bank.iter().position(|e| e.id() == entry.id()).unwrap_or(0);
+        let mut found = 0;
         List::new("bank").show(table, |table| {
-            let group = |table: &mut Table<'_>, group: &Group, actions: &mut Vec<Action>| {
-                let open = !folded.contains(&group.track);
-                if ListRow::new(&group.name).fold(open).detail(group.entries.len().to_string()).show(table).clicked() {
+            let mut group = |table: &mut Table<'_>, group: &Group, actions: &mut Vec<Action>| {
+                let entries: Vec<&&Banked> = group.entries.iter().filter(|e| found_by(e, group, &search)).collect();
+                if entries.is_empty() {
+                    return;
+                }
+                found += entries.len();
+                // While searching, what is found shows in groups folded too.
+                let open = !search.is_empty() || !folded.contains(&group.track);
+                if ListRow::new(&group.name).fold(open).detail(entries.len().to_string()).show(table).clicked() {
                     actions.push(Action::Fold(group.track));
                 }
                 if !open {
                     return;
                 }
-                for entry in &group.entries {
+                for entry in entries {
                     row(table, project, entry, group.color, &looks[index(entry)], chosen == Some(entry.id()), actions);
                 }
             };
             for g in &there {
                 group(table, g, &mut actions);
             }
-            if !gone.is_empty() {
+            if gone.iter().any(|g| g.entries.iter().any(|e| found_by(e, g, &search))) {
                 table.heading("Deleted tracks");
                 for g in &gone {
                     group(table, g, &mut actions);
                 }
             }
+            if found == 0 {
+                table.note("No clip in the bank has that in its name, its kind or its track's name.");
+            }
         });
     });
+    ui.ctx().data_mut(|d| d.insert_temp(search_id, search));
     for action in actions {
         match action {
             Action::Choose(id) => session.bank_chosen = Some(id),
@@ -171,7 +193,7 @@ const PICK_W: f32 = 320.0;
 const PICK_H: f32 = 360.0;
 
 /// The bank's entries to pick one from, under the tracks their clips were last on, as the panel
-/// lists them; typing in the field over them keeps those whose name, or whose track's, has it. For
+/// lists them; typing in the field over them keeps those it finds (see `found_by`). For
 /// what takes a clip of the bank (a slot of the Clip Launcher). Gives the one clicked.
 pub fn pick(ui: &mut Ui, project: &Project, video: &mut MediaCache) -> Option<Uid> {
     ui.set_width(PICK_W);
@@ -191,12 +213,10 @@ pub fn pick(ui: &mut Ui, project: &Project, video: &mut MediaCache) -> Option<Ui
         if field.ctx.memory(|m| m.focused().is_none()) {
             field.request_focus();
         }
-        let needle = search.to_lowercase();
-        let has = |text: &str| text.to_lowercase().contains(&needle);
         let (there, gone) = groups(project);
         List::new("bank_pick").up_to(PICK_H).show(table, |table| {
             for group in there.iter().chain(&gone) {
-                let entries: Vec<&&Banked> = group.entries.iter().filter(|e| needle.is_empty() || has(&e.clip.name) || has(&group.name)).collect();
+                let entries: Vec<&&Banked> = group.entries.iter().filter(|e| found_by(e, group, &search)).collect();
                 if entries.is_empty() {
                     continue;
                 }
@@ -217,4 +237,26 @@ pub fn pick(ui: &mut Ui, project: &Project, video: &mut MediaCache) -> Option<Ui
     });
     ui.data_mut(|d| d.insert_temp(key, if picked.is_some() { String::new() } else { search }));
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ClipKind;
+
+    #[test]
+    fn the_search_finds_clips_by_name_kind_and_track() {
+        let mut project = Project::empty();
+        let track = project.add_track("Drums");
+        let mut clip = project.new_clip(ClipKind::Audio, 0.0, 4.0);
+        clip.name = "Open Hats".into();
+        let entry = Banked { clip, follows: Uid(0), track, track_name: None };
+        let group = Group { track, name: "Drums".into(), color: None, entries: vec![&entry] };
+        for search in ["", "hat", "OPEN", "audio", "drum", " hats "] {
+            assert!(found_by(&entry, &group, search), "{search:?}");
+        }
+        for search in ["kick", "midi", "video"] {
+            assert!(!found_by(&entry, &group, search), "{search:?}");
+        }
+    }
 }

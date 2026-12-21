@@ -176,6 +176,10 @@ pub fn sort(points: &mut [AutomationPoint]) {
     points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
 }
 
+/// How many straight steps follow a cycle of a segment (or a whole segment whose shape has none)
+/// where `AutomationLane::hold` cuts it.
+const LEAD_IN_STEPS: f64 = 64.0;
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct AutomationLane {
     pub target: ParamTarget,
@@ -238,6 +242,65 @@ impl AutomationLane {
         self.insert(AutomationPoint::new(end, last));
     }
 
+    /// Holds the lane at `value` from `start` to `end`: it steps to it at `start` and back at `end`
+    /// to where it would be, and reads before `start` as it did.
+    pub fn hold(&mut self, start: f64, end: f64, value: f32) {
+        let (Some(before), Some(after)) = (self.value_at(start), self.value_from(end)) else { return };
+        let lead = self.lead_in(start, before);
+        self.points.retain(|p| p.beat < start || p.beat > end);
+        for point in lead {
+            self.insert(point);
+        }
+        self.insert(AutomationPoint::new(start, value));
+        self.insert(AutomationPoint::new(end, value));
+        self.insert(AutomationPoint::new(end, after));
+    }
+
+    /// The points that bring the lane to `beat` (where it is at `value`) as it goes there, to stand
+    /// in for the rest of the segment it cuts: one at `beat` of the segment's shape where its shape
+    /// cut there is the same (a curve, a hold), else its values along the way.
+    fn lead_in(&self, beat: f64, value: f32) -> Vec<AutomationPoint> {
+        let next = self.points.partition_point(|p| p.beat < beat);
+        let (Some(to), Some(from)) = (self.points.get(next), next.checked_sub(1).map(|i| self.points[i])) else {
+            // Before its first point or after its last, the lane holds.
+            return vec![AutomationPoint::new(beat, value)];
+        };
+        if to.beat <= beat || matches!(to.shape, AutomationShape::Curve | AutomationShape::Hold) {
+            return vec![AutomationPoint { beat, value, ..*to }];
+        }
+        // Its values along the way, LEAD_IN_STEPS to each of its cycles (or stairs, or the whole of
+        // a Bezier) from where they start, so its edges fall on them; stepping where it steps.
+        let span = to.beat - from.beat;
+        let pieces = match to.shape {
+            AutomationShape::Stairs => to.cycles() + 1,
+            shape if shape.periodic() => to.cycles(),
+            _ => 1,
+        };
+        let step = span / (pieces as f64 * LEAD_IN_STEPS);
+        let near = span * 1e-7;
+        let mut out = Vec::new();
+        // Its first step, as a square's, is where it starts.
+        let first = self.value_at(from.beat + near).unwrap_or(from.value);
+        if (first - from.value).abs() > 1e-4 {
+            out.push(AutomationPoint::new(from.beat, first));
+        }
+        let mut put = |at: f64, value: f32| {
+            let left = self.value_at(at - near).unwrap_or(value);
+            if (left - value).abs() > 1e-4 {
+                out.push(AutomationPoint::new(at, left));
+            }
+            out.push(AutomationPoint::new(at, value));
+        };
+        let mut k = 1.0;
+        while from.beat + step * k < beat - near {
+            let at = from.beat + step * k;
+            put(at, self.value_at(at + near).unwrap_or(value));
+            k += 1.0;
+        }
+        put(beat, value);
+        out
+    }
+
     /// Lays `points` (a stretch from `copy_range`, `length` long) in at `at`, over what was there.
     /// The lane on either side keeps its values, stepping to the pasted stretch at its ends.
     pub fn paste(&mut self, at: f64, points: &[AutomationPoint], length: f64) {
@@ -292,6 +355,46 @@ mod tests {
         assert!((at(&cleared, 3.0) - (at(&cleared, 2.0) + at(&cleared, 4.0)) / 2.0).abs() < 1e-6, "a cleared stretch runs straight");
         assert!(cleared.points.iter().all(|p| p.beat <= 2.0 || p.beat >= 4.0));
         assert!(AutomationLane::new(ParamTarget::Volume).copy_range(0.0, 4.0).is_empty());
+    }
+
+    #[test]
+    fn a_held_stretch_reads_its_value_and_the_lane_around_it_as_it_was() {
+        for shape in AutomationShape::ALL {
+            for tension in [-0.6, 0.0, 0.45] {
+                let mut lane = AutomationLane::new(ParamTarget::Volume);
+                lane.points = vec![
+                    AutomationPoint::new(0.0, 0.2),
+                    AutomationPoint { shape, tension, handles: [[0.1, 0.4], [0.7, -0.2]], ..AutomationPoint::new(8.0, 0.9) },
+                    AutomationPoint { shape, tension, ..AutomationPoint::new(16.0, 0.1) },
+                ];
+                let original = lane.clone();
+                lane.hold(5.0, 12.0, 0.6);
+                let mut off = 0f32;
+                // Off the instants where it steps, which read either side of the step.
+                for k in 0..2000 {
+                    let beat = k as f64 * 0.01 + 0.003;
+                    let (was, is) = (original.value_at(beat).unwrap(), lane.value_at(beat).unwrap());
+                    if beat <= 5.0 {
+                        off += (was - is).abs() / 500.0;
+                        if matches!(shape, AutomationShape::Curve | AutomationShape::Hold) {
+                            assert!((was - is).abs() < 1e-5, "{shape:?} {tension}: as it was before the stretch at {beat}: {was} {is}");
+                        }
+                    } else if beat <= 12.0 {
+                        assert_eq!(is, 0.6, "{shape:?}: held at {beat}");
+                    }
+                }
+                // Cut where its shape couldn't be kept, it is followed in small steps.
+                assert!(off < 0.0005, "{shape:?} {tension}: before the stretch as it was, {off} off on average");
+                assert_eq!(lane.value_from(12.0), original.value_from(12.0), "{shape:?}: and back where it would be");
+                assert_eq!(lane.value_at(20.0), Some(0.1), "{shape:?}: past its last point as it was");
+            }
+        }
+        let mut empty = AutomationLane::new(ParamTarget::Pan);
+        empty.hold(0.0, 4.0, 0.5);
+        assert!(empty.points.is_empty(), "a lane with no points moves nothing, held or not");
+        let mut flat = ramp();
+        flat.hold(10.0, 20.0, 0.3);
+        assert_eq!((flat.value_at(9.0), flat.value_at(15.0), flat.value_from(20.0)), (Some(1.0), Some(0.3), Some(1.0)), "past its last point");
     }
 
     fn lane(shape: AutomationShape, tension: f32) -> AutomationLane {

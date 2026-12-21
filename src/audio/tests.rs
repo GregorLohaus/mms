@@ -1692,3 +1692,75 @@ fn a_track_plays_its_launched_slot_in_place_of_its_clips() {
         assert!(crossings(&out[(2.1 * SR) as usize..(3.9 * SR) as usize]) < 400.0, "{kind:?}");
     }
 }
+
+#[test]
+fn the_launcher_plays_alone_without_the_timeline_or_its_automation() {
+    use crate::launch::Launch;
+    use crate::model::{AutomationPoint, ClipKind, ParamTarget};
+    for kind in [ClipKind::Midi, ClipKind::Audio, ClipKind::Video] {
+        // The low sound on a track of its own, the launched track holding only its slot, which
+        // goes through a Transient Shaper.
+        let (mut base, _) = launcher_project(kind);
+        let mut low = base.tracks[0].clips.remove(0);
+        let other = base.add_track("Timeline");
+        let index = base.track_index(other).unwrap();
+        if kind == ClipKind::Midi {
+            let id = base.new_id();
+            base.tracks[index].devices.push(Device::create("Polysynth", id).unwrap());
+            // A note on every beat, so there are some to play after the stop.
+            low = base.new_clip(kind, 0.0, 16.0);
+            if let crate::model::ClipContent::Midi(m) = &mut low.content {
+                for beat in 0..16 {
+                    m.add(crate::model::Note::new(45, beat as f64, 1.0, 0.9));
+                }
+            }
+        }
+        base.tracks[index].clips.push(low);
+        let shaper = base.new_id();
+        base.tracks[0].insert_device(Device::create("Transient Shaper", shaper).unwrap());
+        // The master fades out over beat 3 (silent by 2 s), and the shaper's output is turned down
+        // 24 dB all through.
+        let mut automated = base.clone();
+        let lane = automated.master.ensure_lane(ParamTarget::Volume);
+        let unity = automated.master.volume.normalize(0.0);
+        automated.master.automation[lane].points = vec![AutomationPoint::new(3.0, unity), AutomationPoint::new(4.0, 0.0)];
+        let output = ParamTarget::Device { device: shaper, param: 2 };
+        let lane = automated.tracks[0].ensure_lane(output);
+        automated.tracks[0].automation[lane].points = vec![AutomationPoint::new(0.0, 0.0)];
+        // Launched at beat 1 while the song plays: it comes in at bar 2 (beat 4, 2 s), then is
+        // stopped at bar 3 (beat 8, 4 s).
+        let play = |project: &Project| {
+            let (_, mut rig) = launcher_project(kind);
+            let track = project.tracks[0].id;
+            let mut launch = Launch::default();
+            let mut transport = crate::session::Transport::default();
+            transport.playing = true;
+            transport.playhead = 1.0;
+            launch.advance(project, &transport);
+            launch.launch(project, &mut transport, track, 0);
+            transport.playhead = 4.5;
+            launch.advance(project, &transport);
+            launch.stop(project, &transport, track);
+            rig.sync(&crate::launch::heard(project, &launch.heard_clips(project, &transport)), false);
+            rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+            capture(&mut rig, 6.0)
+        };
+        let part = |out: &[f32], a: f32, b: f32| out[(a * SR) as usize..(b * SR) as usize].to_vec();
+        let low = |signal: &[f32]| -> Vec<f32> { signal.windows(109).step_by(7).map(|w| w.iter().sum::<f32>() / 109.0).collect() };
+        // No automation: the other track's timeline before, nothing of it under the slot, and it
+        // sounds again after the stop.
+        let out = play(&base);
+        let (before, slot, after) = (part(&out, 0.3, 1.9), part(&out, 2.1, 3.9), part(&out, 4.3, 5.9));
+        assert!(crossings(&before) < 400.0 && crossings(&after) < 400.0, "{kind:?}: the timeline before and after: {} {}", crossings(&before), crossings(&after));
+        assert!(rms(&before) > 0.05 && rms(&after) > 0.5 * rms(&before), "{kind:?}: {} then {}", rms(&before), rms(&after));
+        assert!(crossings(&slot) > 700.0, "{kind:?}: the slot: {}", crossings(&slot));
+        assert!(rms(&low(&slot)) < 0.1 * rms(&low(&before)), "{kind:?}: another track's timeline is silent while the slot plays: {} of {}", rms(&low(&slot)), rms(&low(&before)));
+        // Automated: the slot as loud as with no automation, the master's fade and the shaper's
+        // lane moving nothing while it plays; after it, the fade is back and the song silent.
+        let faded = play(&automated);
+        let (alone, heard) = (rms(&slot), rms(&part(&faded, 2.1, 3.9)));
+        assert!(alone > 0.05 && (heard / alone - 1.0).abs() < 0.05, "{kind:?}: the slot through the automation as without it: {heard} of {alone}");
+        assert!(rms(&part(&faded, 4.3, 5.9)) < 1e-3, "{kind:?}: the timeline after it, faded out: {}", rms(&part(&faded, 4.3, 5.9)));
+        assert!(rms(&part(&faded, 0.3, 1.4)) > 0.05, "{kind:?}: and before it, before the fade");
+    }
+}

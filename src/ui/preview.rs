@@ -22,7 +22,7 @@ fn textured(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4
     painter.add(Shape::mesh(mesh));
 }
 
-fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
+pub fn active_clip(track: &Track, beat: f64) -> Option<&Clip> {
     track.clips.iter().find(|c| !c.muted && c.kind().is_picture() && beat >= c.start && beat < c.end())
 }
 

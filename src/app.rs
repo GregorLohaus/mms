@@ -782,9 +782,6 @@ impl App {
                 }
             }
         }
-        self.audio
-            .plugins
-            .push_params(&self.project, self.session.transport.playhead);
         if let Some(wait) = wait {
             ctx.request_repaint_after(wait);
         }
@@ -986,6 +983,8 @@ impl App {
         self.audio.sync(heard, transport.looping, &mut self.video);
         self.video.ofx.retain(&self.project);
         self.video.ofx.schedule(heard, transport.playhead);
+        // Where the launcher plays, the timeline's automation doesn't move the plugins either.
+        self.audio.plugins.push_params(heard, transport.playhead);
         if self.audio.is_running() {
             if transport.playing
                 && let Some(beat) = self.audio.playhead()

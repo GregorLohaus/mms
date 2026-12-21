@@ -1,12 +1,14 @@
 //! Playing the Clip Launcher's slots. This is each person's own, as the transport is: not part of
 //! the project, not shared, not in the history. A slot launched plays from the next bar (or what
-//! the launch quantize says) over and over until it is stopped, one at a time on a track; while it
-//! plays, the track's clips on the timeline are silent.
+//! the launch quantize says) over and over until it is stopped, one at a time on a track. The
+//! launcher plays on its own: from when its first slot starts until its last one stops, nothing of
+//! the timeline plays, on any track, and its automation moves nothing.
 //!
 //! What plays reaches the audio engine and the picture as clips of the arranger do: `heard` lays
-//! the slots playing out as clips on their tracks, over what is there, in a copy of the project
-//! that the engine and the compositor are given in place of the project itself. So a slot goes
-//! through its track's instruments, effects and picture as the track's own clips do.
+//! the slots playing out as clips on their tracks, in a copy of the project with the timeline's
+//! clips taken out and its automation held where they play, that the engine, the plugins and the
+//! compositor are given in place of the project itself. So a slot goes through its track's
+//! instruments, effects and picture as the track's own clips do.
 
 use crate::model::{Clip, Project, Uid, looped};
 use crate::session::Transport;
@@ -71,8 +73,8 @@ pub struct Playing {
     pub clip: Clip,
     /// Where it started: its loop goes round from there.
     pub at: f64,
-    /// From where it is heard over the track's clips: where it started, or earlier where the song
-    /// went back (its loop came round, or it was moved), so it plays on there.
+    /// From where it is heard: where it started, or earlier where the song went back (its loop
+    /// came round, or it was moved), so it plays on there.
     pub from: f64,
     /// The id of its clip as it is laid out for the engine.
     pub heard: Uid,
@@ -494,16 +496,46 @@ fn looping(project: &Project, transport: &Transport) -> Option<(f64, f64)> {
     (transport.looping && end > start && transport.playhead >= start - 1e-9 && transport.playhead < end).then_some((start, end))
 }
 
-/// `project` as it is heard while the launcher plays: `clips` laid out on their tracks over what is
-/// there.
+/// `project` as it is heard while the launcher plays: wherever `clips` play, the launcher alone.
+/// Over those stretches of the song no clip of the timeline plays, on any track, and no lane of its
+/// automation moves anything: each parameter stays at its own value, as with no lane. Outside them
+/// the timeline plays as it is, so it stops where the first slot starts and comes back where the
+/// last one stops.
 pub fn heard(project: &Project, clips: &[(Uid, Clip)]) -> Project {
     let mut heard = project.clone();
+    let tracks: Vec<Uid> = heard.tracks.iter().map(|t| t.id).collect();
+    for (start, end) in stretches(clips) {
+        heard.delete_range(start, end, &tracks);
+        for track in heard.tracks.iter_mut().chain(std::iter::once(&mut heard.master)) {
+            let own: Vec<Option<f32>> = track.automation.iter().map(|l| track.param(l.target).map(|p| p.value)).collect();
+            for (lane, own) in track.automation.iter_mut().zip(own) {
+                if let Some(value) = own {
+                    lane.hold(start, end, value);
+                }
+            }
+        }
+    }
     for (track, clip) in clips {
-        let Some(index) = heard.track_index(*track) else { continue };
-        heard.tracks[index].clips.push(clip.clone());
-        heard.settle(&[clip.id]);
+        if let Some(index) = heard.track_index(*track) {
+            heard.tracks[index].clips.push(clip.clone());
+        }
     }
     heard
+}
+
+/// The stretches of the song where `clips` play: each from where one starts as far as they go on
+/// one after another.
+fn stretches(clips: &[(Uid, Clip)]) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64)> = clips.iter().map(|(_, c)| (c.start, c.end())).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (start, end) in spans {
+        match out.last_mut() {
+            Some(last) if start <= last.1 + 1e-9 => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
 }
 
 /// The project heard, made again only when the project or what plays changes.
@@ -515,8 +547,8 @@ pub struct Heard {
 }
 
 impl Heard {
-    /// What the engine and the picture are given: `project` with `clips` laid out on it, or None
-    /// while nothing plays from the launcher.
+    /// What the engine, the plugins and the picture are given: `project` as `heard` has it with
+    /// `clips`, or None while nothing plays from the launcher or waits to.
     pub fn update(&mut self, project: &Project, clips: Vec<(Uid, Clip)>) -> Option<&Project> {
         if clips.is_empty() {
             *self = Self::default();
@@ -719,7 +751,8 @@ mod tests {
             assert_eq!(clips, [(0.0, 4.0, false), (4.0, 4.0 + 2.0 * AHEAD, true)], "{kind:?}");
             let slot = &laid.tracks[0].clips[1];
             assert_eq!((slot.kind(), slot.loop_region), (kind, Some((0.0, 4.0))));
-            assert_eq!(laid.tracks[1], project.tracks[1], "{kind:?}: the others as they are");
+            let others: Vec<(f64, f64)> = laid.tracks[1].clips.iter().map(|c| (c.start, c.end())).collect();
+            assert_eq!(others, [(0.0, 4.0)], "{kind:?}: the other tracks' timeline as silent");
             // Stopped at bar 3: the timeline again from there.
             playing(&mut transport, 5.0);
             launch.advance(&project, &transport);
@@ -741,6 +774,67 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_plays_alone_from_its_first_slot_to_its_last() {
+        use crate::model::{AutomationPoint, Device, ParamTarget};
+        for kind in ClipKind::ALL {
+            let mut project = project(kind);
+            let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+            // A fade on the master and a sweep of a device's parameter on B, all through the song.
+            let lane = project.master.ensure_lane(ParamTarget::Volume);
+            project.master.automation[lane].points = vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(64.0, 0.0)];
+            let id = project.new_id();
+            project.tracks[1].devices.push(Device::create("Polysynth", id).unwrap());
+            let cutoff = ParamTarget::Device { device: id, param: 0 };
+            let own = project.tracks[1].param(cutoff).unwrap().value;
+            let lane = project.tracks[1].ensure_lane(cutoff);
+            project.tracks[1].automation[lane].points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(64.0, 1.0)];
+            let master_own = project.master.volume.value;
+            let mut launch = Launch::default();
+            let mut transport = Transport::default();
+            playing(&mut transport, 2.0);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, a, 0);
+            // Waiting for its bar: the timeline and its automation as they are until then.
+            let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
+            let at = |p: &Project, t: usize, beat: f64| match t {
+                9 => p.master.live_value(ParamTarget::Volume, beat).unwrap(),
+                _ => p.tracks[t].live_value(cutoff, beat).unwrap(),
+            };
+            for beat in [0.5, 2.0, 3.9] {
+                assert!((at(&laid, 9, beat) - at(&project, 9, beat)).abs() < 1e-6 && (at(&laid, 1, beat) - at(&project, 1, beat)).abs() < 1e-6, "{kind:?}: before the slot starts, at {beat}");
+            }
+            // From the bar on: nothing of the timeline on any track, every parameter at its own value.
+            for t in 0..2 {
+                assert!(laid.tracks[t].clips.iter().all(|c| c.id.0 >= HEARD || c.end() <= 4.0 + 1e-9), "{kind:?}: track {t}");
+            }
+            for beat in [4.0 + 1e-6, 30.0, 63.0, 200.0] {
+                assert_eq!((at(&laid, 9, beat), at(&laid, 1, beat)), (master_own, own), "{kind:?}: held at {beat}");
+            }
+            // A slot on B too, stopped with A at bar 5 (beat 16): from there the timeline and its
+            // automation, on every track, as they would be.
+            playing(&mut transport, 5.0);
+            launch.advance(&project, &transport);
+            launch.launch(&project, &mut transport, b, 0);
+            playing(&mut transport, 13.0);
+            launch.advance(&project, &transport);
+            launch.stop_all(&project, &transport);
+            let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
+            for t in 0..2 {
+                let timeline: Vec<(f64, f64)> = laid.tracks[t].clips.iter().filter(|c| c.id.0 < HEARD).map(|c| (c.start, c.end())).collect();
+                assert_eq!(timeline, [(0.0, 4.0), (16.0, 64.0)], "{kind:?}: track {t}");
+            }
+            for beat in [16.5, 40.0] {
+                assert!((at(&laid, 9, beat) - at(&project, 9, beat)).abs() < 1e-6 && (at(&laid, 1, beat) - at(&project, 1, beat)).abs() < 1e-6, "{kind:?}: back at {beat}");
+            }
+            assert_eq!(at(&laid, 9, 15.9), master_own, "{kind:?}");
+            // Once the last has stopped, the project as it is.
+            playing(&mut transport, 16.1);
+            launch.advance(&project, &transport);
+            assert!(launch.heard_clips(&project, &transport).is_empty() && !launch.busy(), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn the_picture_shows_the_slot_as_the_track_s_clips_would() {
         for kind in [ClipKind::Video, ClipKind::Animation] {
             let project = project(kind);
@@ -752,9 +846,15 @@ mod tests {
             launch.launch(&project, &mut transport, a, 0);
             let laid = super::heard(&project, &launch.heard_clips(&project, &transport));
             let slot = &project.slot(a, 0).unwrap().clip;
-            // What the compositor draws of the track at a beat: the picture clip there.
-            let shown = |beat: f64| laid.tracks[0].clips.iter().find(|c| c.kind().is_picture() && beat >= c.start && beat < c.end()).unwrap();
+            // What the compositor draws of a track at a beat: the picture clip there.
+            let shown = |beat: f64| crate::ui::preview::active_clip(&laid.tracks[0], beat).unwrap();
             assert!(shown(3.0).id.0 < HEARD, "{kind:?}: the timeline's before the bar");
+            // Of the other track, with no slot playing: its timeline until the bar, then nothing.
+            let other = |beat: f64| crate::ui::preview::active_clip(&laid.tracks[1], beat);
+            assert!(other(3.0).is_some(), "{kind:?}");
+            for beat in [4.0, 6.0, 9.5, 103.0] {
+                assert!(other(beat).is_none(), "{kind:?}: no timeline picture while the slot plays, at {beat}");
+            }
             for (beat, content) in [(6.0, 2.0), (9.5, 1.5), (103.0, 3.0)] {
                 let clip = shown(beat);
                 assert!(clip.id.0 >= HEARD, "{kind:?} at {beat}");

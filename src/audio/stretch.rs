@@ -156,6 +156,78 @@ pub fn interpolate(buf: &AudioBuffer, pos: f64, rate: f64) -> (f32, f32) {
     (l, r)
 }
 
+/// The map a clip is stretched by, held to the pace it was recorded at around each of its onsets.
+/// `anchors` are the onsets, each where it is heard and (in its second place) where it is in the
+/// file, as `Beats` slices are given. Within `reach` either side of an onset as heard, the file is
+/// read at its own pace, so every frame or grain that takes in the onset takes it from the same
+/// place and it comes out whole, once, where it belongs; between onsets the map makes up for it,
+/// stretching the steady part between them more (or squeezing it more) and meeting the clip's own
+/// map again at the next onset. The map stays rising everywhere: an onset holds less than `reach`
+/// when they are close or the stretch is strong.
+struct Locked<'a> {
+    map: Map<'a>,
+    anchors: Slices<'a>,
+    reach: f64,
+}
+
+impl Locked<'_> {
+    /// How far either side of anchor `i` the file is read at its own pace.
+    fn hold(&self, i: usize) -> f64 {
+        let o = self.anchors[i].0;
+        let before = if i > 0 { o - self.anchors[i - 1].0 } else { f64::INFINITY };
+        let after = self.anchors.get(i + 1).map_or(f64::INFINITY, |a| a.0 - o);
+        let reach = self.reach;
+        // Below the file's own pace the steady parts are stretched further, so the hold is kept to
+        // well under what lies between onsets at that pace.
+        reach.min(0.4 * before.min(after) * self.pace(o).min(1.0)).max(0.0)
+    }
+
+    /// The clip's own pace about `o`: file samples a sample.
+    fn pace(&self, o: f64) -> f64 {
+        (((self.map)(o + self.reach) - (self.map)(o - self.reach)) / (2.0 * self.reach)).max(1e-3)
+    }
+
+    /// Where anchor `i` reads at `o`, as heard, while it holds: at the file's own pace from it.
+    fn held(&self, i: usize, o: f64) -> f64 {
+        let at = self.anchors[i].0;
+        (self.map)(at) + (o - at)
+    }
+
+    fn at(&self, o: f64) -> f64 {
+        if self.anchors.is_empty() {
+            return (self.map)(o);
+        }
+        let i = self.anchors.partition_point(|a| a.0 <= o);
+        let prev = i.checked_sub(1).map(|p| (p, self.hold(p)));
+        let next = (i < self.anchors.len()).then(|| (i, self.hold(i)));
+        if let Some((p, w)) = prev
+            && o <= self.anchors[p].0 + w
+        {
+            return self.held(p, o);
+        }
+        if let Some((n, w)) = next
+            && o >= self.anchors[n].0 - w
+        {
+            return self.held(n, o);
+        }
+        // Between holds, how far off the clip's map the read is moves evenly from where the last
+        // hold left it to where the next takes it up; before the first and after the last it goes
+        // back to nothing, slowly enough to take at most half the pace.
+        let off = |x: f64, k: usize| self.held(k, x) - (self.map)(x);
+        let a = prev.map(|(p, w)| (self.anchors[p].0 + w, off(self.anchors[p].0 + w, p)));
+        let b = next.map(|(n, w)| (self.anchors[n].0 - w, off(self.anchors[n].0 - w, n)));
+        let ramp = |(x, off): (f64, f64)| (2.0 * self.reach).max(2.0 * off.abs() / self.pace(x));
+        let (a, b) = match (a, b) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => (a, (a.0 + ramp(a), 0.0)),
+            (None, Some(b)) => ((b.0 - ramp(b), 0.0), b),
+            (None, None) => return (self.map)(o),
+        };
+        let t = ((o - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
+        (self.map)(o) + a.1 + (b.1 - a.1) * t
+    }
+}
+
 pub struct Resampler;
 
 impl Stretcher for Resampler {
@@ -241,6 +313,9 @@ impl Ola {
 const WS_N: usize = 1024;
 const WS_HS: i64 = 512;
 const WS_TOL: i64 = 384;
+/// How far either side of an onset a grain is read at the file's own pace: every grain that takes
+/// the onset in, wherever its search lands it.
+const WS_REACH: f64 = (WS_N / 2) as f64 + WS_TOL as f64;
 
 pub struct Wsola {
     window: Vec<f32>,
@@ -309,18 +384,22 @@ impl Stretcher for Wsola {
         self.expected = i64::MIN;
     }
 
-    fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, map: Map, _slices: Slices, gain: f32, out: &mut Block) {
+    fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, map: Map, slices: Slices, gain: f32, out: &mut Block) {
         let half = WS_N as i64 / 2;
         if n0 != self.expected {
             self.ola.clear();
             self.previous = None;
             self.next_center = (n0 - half).div_euclid(WS_HS) * WS_HS + WS_HS;
         }
+        let locked = Locked { map, anchors: slices, reach: WS_REACH };
         let end = n0 + len as i64;
         while self.next_center - half < end {
             let c = self.next_center;
-            let target = map(c as f64).round() as i64;
-            let chosen = self.choose(buf, target);
+            let at = locked.at(c as f64);
+            let target = at.round() as i64;
+            // Held around an onset, the grains are the file as it is, so the onset is where it was.
+            let held = !slices.is_empty() && (at - locked.at((c - WS_HS) as f64) - WS_HS as f64).abs() < 1e-6;
+            let chosen = if held { target } else { self.choose(buf, target) };
             for i in 0..WS_N {
                 let w = self.window[i];
                 let s = chosen - half + i as i64;
@@ -340,6 +419,9 @@ impl Stretcher for Wsola {
 
 const PV_N: usize = 4096;
 const PV_HS: i64 = 1024;
+/// How far either side of an onset frames are read at the file's own pace: every frame that takes
+/// the onset in.
+const PV_REACH: f64 = (PV_N / 2) as f64;
 
 pub struct Vocoder {
     forward: Arc<dyn Fft<f32>>,
@@ -395,7 +477,9 @@ impl Vocoder {
         self.forward.process_with_scratch(target, &mut self.scratch);
     }
 
-    fn frame(&mut self, buf: &AudioBuffer, ch: usize, source: i64, out_center: i64) {
+    /// One frame of `ch`, read around `source` and written around `out_center`; `held` where the
+    /// file plays at its own pace there, so the frame is the file as it is, phases and all.
+    fn frame(&mut self, buf: &AudioBuffer, ch: usize, source: i64, out_center: i64, held: bool) {
         self.analyse(buf, ch, source, false);
         self.analyse(buf, ch, source - PV_HS, true);
         let bins = PV_N / 2 + 1;
@@ -421,7 +505,14 @@ impl Vocoder {
                 *p = c.arg();
             }
         } else {
+            // Held at the file's own pace around an onset, what the onset brings (a bin at least
+            // twice as strong as a hop before) takes the file's own phase, so it adds up to the
+            // onset where it was; what was sounding already goes on as it went.
             let advance = |m: usize, cur: &[Complex<f32>], prev: &[Complex<f32>], phase: &mut [f32]| {
+                if held && cur[m].norm_sqr() > 4.0 * prev[m].norm_sqr() {
+                    phase[m] = cur[m].arg();
+                    return;
+                }
                 let omega = TAU * m as f32 / PV_N as f32;
                 let delta = princarg(cur[m].arg() - prev[m].arg() - omega * hs);
                 phase[m] += hs * (omega + delta / hs);
@@ -472,7 +563,7 @@ impl Stretcher for Vocoder {
         self.expected = i64::MIN;
     }
 
-    fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, map: Map, _slices: Slices, gain: f32, out: &mut Block) {
+    fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, map: Map, slices: Slices, gain: f32, out: &mut Block) {
         let half = PV_N as i64 / 2;
         if n0 != self.expected {
             self.ola.clear();
@@ -480,12 +571,15 @@ impl Stretcher for Vocoder {
             self.energy = [0.0; 2];
             self.next_center = (n0 - half).div_euclid(PV_HS) * PV_HS + PV_HS;
         }
+        let locked = Locked { map, anchors: slices, reach: PV_REACH };
         let end = n0 + len as i64;
         while self.next_center - half < end {
             let c = self.next_center;
-            let source = map(c as f64).round() as i64;
-            self.frame(buf, 0, source, c);
-            self.frame(buf, 1, source, c);
+            let at = locked.at(c as f64);
+            let source = at.round() as i64;
+            let held = !slices.is_empty() && (at - locked.at((c - PV_HS) as f64) - PV_HS as f64).abs() < 1e-6;
+            self.frame(buf, 0, source, c, held);
+            self.frame(buf, 1, source, c, held);
             self.fresh = false;
             self.next_center += PV_HS;
         }
@@ -576,5 +670,170 @@ mod tests {
         assert!((frequency(&out[1000..23000]) - 440.0).abs() < 2.0);
         assert!(rms(&out[25000..47000]) < 1e-6);
         assert!((frequency(&out[49000..71000]) - 440.0).abs() < 2.0);
+    }
+
+    /// A 5 ms burst of noise every `every` samples, and where each starts.
+    fn hits(seconds: f64, every: usize) -> (Vec<f32>, Vec<usize>) {
+        let n = (RATE as f64 * seconds) as usize;
+        let (mut x, mut at, mut state) = (vec![0f32; n], Vec::new(), 12345u32);
+        let mut t = every / 2;
+        while t + 2000 < n {
+            at.push(t);
+            for k in 0..480 {
+                x[t + k] += 0.8 * crate::audio::dsp::white(&mut state) as f32 * (-(k as f32) / 48.0).exp();
+            }
+            t += every;
+        }
+        (x, at)
+    }
+
+    /// Twenty partials on 220 Hz, each as loud as a saw's.
+    fn tone(seconds: f64) -> Vec<f32> {
+        (0..(RATE as f64 * seconds) as usize)
+            .map(|i| ((1..=20).map(|k| (std::f64::consts::TAU * 220.0 * k as f64 * i as f64 / RATE as f64).sin() / k as f64).sum::<f64>() * 0.4) as f32)
+            .collect()
+    }
+
+    /// Onsets at `at` in the file, each where a stretch at `speed` plays it.
+    fn onsets(at: &[usize], speed: f64) -> Vec<(f64, f64, f64)> {
+        at.iter().map(|&t| (t as f64 / speed, t as f64, t as f64)).collect()
+    }
+
+    /// How each hit comes out: the mean span holding the middle 90% of its energy in ms, and the
+    /// share of its energy arriving more than a millisecond before it should.
+    fn spread(out: &[f32], at: &[usize], speed: f64) -> (f64, f64) {
+        let (mut span, mut early, mut count) = (0.0, 0.0, 0.0);
+        for &t in at {
+            let pos = (t as f64 / speed) as i64;
+            if pos < 4096 || pos as usize + 6000 >= out.len() {
+                continue;
+            }
+            let e: Vec<f64> = (pos - 4096..pos + 6000).map(|i| (out[i as usize] as f64).powi(2)).collect();
+            let total: f64 = e.iter().sum();
+            let (mut acc, mut lo, mut hi) = (0.0, 0, 0);
+            for (i, v) in e.iter().enumerate() {
+                acc += v;
+                if acc < 0.05 * total {
+                    lo = i;
+                }
+                if acc < 0.95 * total {
+                    hi = i;
+                }
+            }
+            span += (hi - lo) as f64 / RATE as f64 * 1000.0;
+            early += e[..4096 - 48].iter().sum::<f64>() / total;
+            count += 1.0;
+        }
+        (span / count, early / count)
+    }
+
+    /// Hits stretched by Stretch and Tonal come out whole, once and where they belong, because the
+    /// file is read at its own pace around each onset. Read at the clip's pace throughout (before),
+    /// a 5 ms hit spread over 8.8 ms (Stretch) and 30 ms (Tonal) at half speed, 6.8 ms (Tonal) at
+    /// 1.5, with 40 to 66% of its energy arriving early (Tonal at 1.25: 21%, a pre-echo 6.7 dB down);
+    /// now 1.5 ms, the hit's own length, with nothing early, at every speed.
+    #[test]
+    fn hits_stay_whole_when_stretched() {
+        let (x, at) = hits(6.0, 12000);
+        let buf = AudioBuffer::new(RATE, x.clone(), x);
+        for (name, make) in [("stretch", StretchMode::Stretch), ("tonal", StretchMode::Tonal)] {
+            for speed in [0.5f64, 0.8, 1.25, 1.5] {
+                let samples = (4.0 * RATE as f64 / speed.max(1.0)) as usize;
+                let out = run_with(create(make).as_mut(), &buf, speed, samples, &onsets(&at, speed));
+                let (span, early) = spread(&out, &at, speed);
+                assert!(span < 2.0, "{name} @ {speed}: hits spread over {span:.2} ms");
+                assert!(early < 1e-6, "{name} @ {speed}: {:.1}% of a hit arrives early", early * 100.0);
+            }
+        }
+    }
+
+    /// Over a steady tone, Tonal takes from an onset only what it brings: the tone goes on as it
+    /// went, as pure (its partials 80 dB over anything else, as without onsets) and in tune.
+    #[test]
+    fn a_steady_tone_goes_on_through_onsets() {
+        let x = tone(8.0);
+        let buf = AudioBuffer::new(RATE, x.clone(), x);
+        let at: Vec<usize> = (1..40).map(|k| k * 12000).collect();
+        for speed in [0.5f64, 0.8, 1.25, 1.5] {
+            let samples = (6.0 * RATE as f64 / speed.max(1.0)) as usize;
+            let out = run_with(&mut Vocoder::new(), &buf, speed, samples, &onsets(&at, speed));
+            let off = crate::audio::measure::db(crate::audio::measure::folded(&out[16384..], 220.0, RATE as f32));
+            assert!(off < -75.0, "@ {speed}: {off:.1} dB beside the partials");
+            let cents = 1200.0 * (peak(&out[16384..], 220.0) / 220.0).log2();
+            assert!(cents.abs() < 1.0, "@ {speed}: {cents:+.2} ct");
+        }
+    }
+
+    /// Hits over a tone keep their place too: heard above the tone (over 8 kHz), Tonal's spread over
+    /// 30 ms at half speed and 8.8 ms at 0.8 (a quarter to 40% of each early), Stretch's over 20 and
+    /// 7.7 ms (half early); now 1.6 ms with 0.5% early (Tonal), 2.2 and 4 ms with 4 and 10% (Stretch),
+    /// and the tone between the hits is as clean as it was.
+    #[test]
+    fn hits_over_a_tone_stay_whole() {
+        let (h, at) = hits(8.0, 24000);
+        let x: Vec<f32> = tone(8.0).iter().zip(&h).map(|(a, b)| a + b).collect();
+        let buf = AudioBuffer::new(RATE, x.clone(), x);
+        for (name, make, most, most_early) in [("stretch", StretchMode::Stretch, 5.0, 0.2), ("tonal", StretchMode::Tonal, 2.0, 0.02)] {
+            for speed in [0.5, 0.8] {
+                let out = run_with(create(make).as_mut(), &buf, speed, 7 * RATE as usize, &onsets(&at, speed));
+                let (span, early) = spread(&highpass(&out, 8000.0), &at, speed);
+                assert!(span < most, "{name} @ {speed}: hits spread over {span:.2} ms");
+                assert!(early < most_early, "{name} @ {speed}: {:.1}% of a hit arrives early", early * 100.0);
+            }
+        }
+    }
+
+    /// The map held around onsets keeps rising however close they are and however far it stretches,
+    /// and plays each onset where the clip's own map does.
+    #[test]
+    fn the_held_map_keeps_rising() {
+        for speed in [0.25, 0.5, 1.0, 2.0, 4.0] {
+            for every in [600.0, 3000.0, 12000.0] {
+                let map = move |n: f64| n * speed;
+                let anchors: Vec<(f64, f64, f64)> = (1..30).map(|k| k as f64 * every / speed).map(|o| (o, o * speed, o * speed)).collect();
+                let locked = Locked { map: &map, anchors: &anchors, reach: PV_REACH };
+                let mut last = f64::NEG_INFINITY;
+                for o in (0..(32.0 * every / speed) as i64).step_by(7) {
+                    let at = locked.at(o as f64);
+                    assert!(at > last, "speed {speed}, every {every}: falls at {o}");
+                    last = at;
+                }
+                for a in &anchors {
+                    assert!((locked.at(a.0) - a.1).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    /// The frequency of the strongest partial near `near` in the middle of `x`: a long FFT's peak,
+    /// between bins by a parabola through the log magnitudes.
+    fn peak(x: &[f32], near: f64) -> f64 {
+        let n = 32768;
+        let mid = x.len() / 2 - n / 2;
+        let mut s: Vec<Complex<f32>> = (0..n).map(|i| Complex::new(x[mid + i] * (0.5 - 0.5 * (TAU * i as f32 / n as f32).cos()), 0.0)).collect();
+        FftPlanner::<f32>::new().plan_fft_forward(n).process(&mut s);
+        let c = (near * n as f64 / RATE as f64) as usize;
+        let k = (c - 20..c + 20).max_by(|a, b| s[*a].norm().total_cmp(&s[*b].norm())).unwrap();
+        let (a, b, g) = (s[k - 1].norm().ln() as f64, s[k].norm().ln() as f64, s[k + 1].norm().ln() as f64);
+        (k as f64 + 0.5 * (a - g) / (a - 2.0 * b + g)) * RATE as f64 / n as f64
+    }
+
+    /// Above `hz` only: two 2nd-order Butterworth high-passes.
+    fn highpass(x: &[f32], hz: f64) -> Vec<f32> {
+        let w = std::f64::consts::TAU * hz / RATE as f64;
+        let (c, a) = (w.cos(), w.sin() / std::f64::consts::SQRT_2);
+        let a0 = 1.0 + a;
+        let (b0, b1, a1, a2) = ((1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, -2.0 * c / a0, (1.0 - a) / a0);
+        let mut y: Vec<f64> = x.iter().map(|v| *v as f64).collect();
+        for _ in 0..2 {
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+            for v in y.iter_mut() {
+                let x0 = *v;
+                let out = b0 * x0 + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+                (x2, x1, y2, y1) = (x1, x0, y1, out);
+                *v = out;
+            }
+        }
+        y.iter().map(|v| *v as f32).collect()
     }
 }

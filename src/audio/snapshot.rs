@@ -386,20 +386,24 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         };
         let rate = buffer.rate as f64;
         let beat_of = |source: f64| m.beat_at(source, spb);
-        let onsets: Vec<f64> = if mode == StretchMode::Beats {
-            match media.transients(path) {
+        // Beats plays the file in slices from its onsets; Stretch and Tonal read it at its own pace
+        // around them, so they keep their attack (see `stretch::Locked`).
+        let onsets: Vec<f64> = match mode {
+            StretchMode::Beats => match media.transients(path) {
                 Some(t) if !t.is_empty() => t.as_ref().clone(),
                 _ => markers.iter().map(|w| w.source).collect(),
-            }
-        } else {
-            Vec::new()
+            },
+            StretchMode::Stretch | StretchMode::Tonal => media.transients(path).map_or_else(Vec::new, |t| t.as_ref().clone()),
+            StretchMode::Off | StretchMode::Repitch => Vec::new(),
         };
         let cuts_for = |flip: bool| -> Vec<(f64, f64, f64)> {
-            if mode != StretchMode::Beats {
+            if onsets.is_empty() {
                 return Vec::new();
             }
             let mut cuts: Vec<f64> = onsets.iter().map(|t| if flip { duration - t } else { *t }).collect();
-            cuts.push(0.0);
+            if mode == StretchMode::Beats {
+                cuts.push(0.0);
+            }
             cuts.retain(|t| *t >= 0.0 && *t < duration);
             cuts.sort_by(f64::total_cmp);
             cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);

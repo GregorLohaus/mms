@@ -711,6 +711,8 @@ pub struct Session {
     /// Each track's plugin latency and how long it is held back for slower ones, and how late the
     /// whole mix is; in samples at `tap_rate`.
     pub latency: HashMap<Uid, (u32, u32)>,
+    /// What a track's input can be on this computer, as the engine finds it.
+    pub inputs: Option<crate::audio::Inputs>,
     pub mix_latency: u32,
     /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
     pub duplicate_tracks: Vec<Uid>,
@@ -904,6 +906,7 @@ impl Default for Session {
             grains: HashMap::new(),
             tap_rate: 48000.0,
             latency: HashMap::new(),
+            inputs: None,
             mix_latency: 0,
             duplicate_tracks: Vec::new(),
             last_grid: Grid::Auto(0),

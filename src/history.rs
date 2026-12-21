@@ -128,7 +128,9 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         ("track", "name") => "Rename Track".into(),
         ("track", "mute") => if new.as_deref() == Some("true") { "Mute" } else { "Unmute" }.into(),
         ("track", "solo") => if new.as_deref() == Some("true") { "Solo" } else { "Unsolo" }.into(),
-        ("track", "arm") => "Arm".into(),
+        ("track", "arm") => if new.as_deref() == Some("true") { "Arm" } else { "Disarm" }.into(),
+        ("track", "input") => "Track Input".into(),
+        ("track", "monitor") => "Monitoring".into(),
         ("track", "color") | ("clip", "color") => "Change Color".into(),
         ("track", "height") => "Track Height".into(),
         ("track", "automationOpen") => "Toggle Automation".into(),
@@ -653,6 +655,19 @@ mod tests {
             })),
             ("count in", Box::new(|p, _| {
                 p.settings.count_in = 2;
+            })),
+            ("input", Box::new(|p, _| {
+                p.tracks[8].input = crate::model::TrackInput::Stereo(2);
+                p.tracks[8].monitor = crate::model::Monitor::In;
+                p.tracks[8].arm = true;
+            })),
+            ("record audio", Box::new(|p, _| {
+                // A recording over an audio clip: a take of it, which the comp picks.
+                let clip = p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| c.kind() == ClipKind::Audio).unwrap();
+                let crate::model::ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+                let path = std::path::PathBuf::from("/recordings/Voice 1.wav");
+                m.takes.push(crate::model::AudioTake { id: 1, media: Some(crate::media_store::id_for(&path)), path: Some(path), shift: 2.5 });
+                m.comp_range(1, 1.0, 3.0);
             })),
         ]
     }

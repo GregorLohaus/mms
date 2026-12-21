@@ -971,7 +971,8 @@ impl MediaCache {
         entry.grid.clone()
     }
 
-    #[cfg(test)]
+    /// Puts `buffer` in as the audio of `path`, until it is forgotten: a recording being written,
+    /// drawn from its outline.
     pub fn insert_audio(&mut self, path: &Path, buffer: AudioBuffer) {
         self.audio.insert(
             path.to_path_buf(),
@@ -987,6 +988,13 @@ impl MediaCache {
                 grid_rx: None,
             },
         );
+        self.generation += 1;
+    }
+
+    /// Lets go of what is known of the audio at `path`, so it is read from its file again.
+    pub fn forget(&mut self, path: &Path) {
+        self.audio.remove(path);
+        self.sources.remove(path);
         self.generation += 1;
     }
 

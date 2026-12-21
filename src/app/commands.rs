@@ -98,6 +98,10 @@ device-fold <device> [device|modulators on|off]   (folds a device in the device 
 ofx-hosts | ofx-restart <device>
 sidechain <device> [none | track <track> | <device> <output from 1>]   (a device's key input: another track before its fader, or a parallel chain on another track's multi-output device; without more, says which)
 track-invert <track> [on|off]   (the track's output inverted, after its fader; toggles without on|off)
+track-arm <track> [on|off]   (armed to record; toggles without on|off)
+track-input <track> [none|<channel>|<channel>+<next>|system]   (what the track records and monitors: a channel of the input device from 1, a pair, or what the computer plays; without more, says which)
+track-monitor <track> [auto|in|off]   (when the input is heard through the track: auto while armed unless the song plays without recording)
+audio-inputs   (the input device, its channels, and what a track's input can be here)
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
 params <device> [filter]
@@ -120,7 +124,7 @@ settings | show-settings [off] | show-audio [off] | keyboard-midi [on|off]
 theme [name] | waveform-colors track|spectrum|loudness
 settings-root add|remove <path>
 top-bar [<item> on|off]
-settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|oversampling|render-oversampling (off|2x|4x)|name|relay|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
+settings-set autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity (percent)|oversampling|render-oversampling (off|2x|4x)|name|relay|audio-input (a device's name, or auto)|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail <value>
 show-render [off]
 plugin-folders | plugin-folder add|remove <path>
 clip-view clip|timeline
@@ -142,10 +146,10 @@ stretch-clip <clip> <length>   (stretch an audio, video or animation clip from i
 picture <clip> hold|blend|flow | flow <clip>
 transients <clip> | markers <clip>   (an animation's markers go from beats of the clip to beats of its drawing)
 beatgrid <clip> | warp-grid <clip>
-record [on|off] | midi-inputs | midi-input <name> on|off
+record [on|off] | midi-inputs | midi-input <name> on|off   (record: notes into the selected track, and every armed track with an input records it into an audio clip)
 midi-send on <pitch> [vel 1-127] | off <pitch> | cc <n> <value> | bend <0-16383> | raw <hex bytes>
 mpe [on|off]   (MIDI input: per-note expression on member channels)
-takes <clip> | comp <clip> <take> <start> <end>
+takes <clip> | comp <clip> <take> <start> <end>   (MIDI and audio clips; take 0 is the drawn notes or the clip's own file; start and end in beats of its content)
 sections | section-add <beat> | section-remove <start> | section-move <from> <to> | section-set <beat> scale|swing|time-signature <value>
 clip-loop <clip> [<start> <end> | off]
 quantize <clip> [strength 0..1]
@@ -524,32 +528,53 @@ impl App {
             }
             "takes" => {
                 let id = Uid(arg(args, 1, "clip id")?);
-                let Some(crate::model::ClipContent::Midi(m)) = self.project.clip(id).map(|c| &c.content) else {
-                    return Err("not a MIDI clip".into());
-                };
-                let mut out = format!("notes={} takes={}\n", m.notes.len(), m.takes.len());
-                for t in &m.takes {
-                    let pitches: Vec<String> = t.notes.iter().map(|n| format!("{}@{:.3}+{:.3}", n.pitch, n.start, n.length)).collect();
-                    let _ = writeln!(out, "take {} {}", t.id, pitches.join(" "));
+                match self.project.clip(id).map(|c| &c.content) {
+                    Some(crate::model::ClipContent::Midi(m)) => {
+                        let mut out = format!("notes={} takes={}\n", m.notes.len(), m.takes.len());
+                        for t in &m.takes {
+                            let pitches: Vec<String> = t.notes.iter().map(|n| format!("{}@{:.3}+{:.3}", n.pitch, n.start, n.length)).collect();
+                            let _ = writeln!(out, "take {} {}", t.id, pitches.join(" "));
+                        }
+                        for c in &m.comp {
+                            let _ = writeln!(out, "comp {:.3}..{:.3} take {}", c.start, c.end, c.take);
+                        }
+                        let pitches: Vec<String> = m.notes.iter().map(|n| format!("{}@{:.3}+{:.3}", n.pitch, n.start, n.length)).collect();
+                        let _ = write!(out, "active {}", pitches.join(" "));
+                        ok(out)
+                    }
+                    Some(crate::model::ClipContent::Audio(m)) => {
+                        let file = |p: Option<&std::path::Path>| p.map_or("-".into(), |p| p.display().to_string());
+                        let mut out = format!("file={} takes={}\n", file(m.path.as_deref()), m.takes.len());
+                        for t in &m.takes {
+                            let _ = writeln!(out, "take {} shift={:.4} file={}", t.id, t.shift, file(t.path.as_deref()));
+                        }
+                        for c in &m.comp {
+                            let _ = writeln!(out, "comp {:.3}..{:.3} take {}", c.start, c.end, c.take);
+                        }
+                        ok(out.trim_end().to_string())
+                    }
+                    _ => return Err("not a MIDI or audio clip".into()),
                 }
-                for c in &m.comp {
-                    let _ = writeln!(out, "comp {:.3}..{:.3} take {}", c.start, c.end, c.take);
-                }
-                let pitches: Vec<String> = m.notes.iter().map(|n| format!("{}@{:.3}+{:.3}", n.pitch, n.start, n.length)).collect();
-                let _ = write!(out, "active {}", pitches.join(" "));
-                ok(out)
             }
             "comp" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let take: u32 = arg(args, 2, "take id")?;
                 let (start, end): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
-                let Some(crate::model::ClipContent::Midi(m)) = self.project.clip_mut(id).map(|c| &mut c.content) else {
-                    return Err("not a MIDI clip".into());
-                };
-                if take != 0 && !m.takes.iter().any(|t| t.id == take) {
-                    return Err("no such take (0 is the drawn notes)".into());
+                match self.project.clip_mut(id).map(|c| &mut c.content) {
+                    Some(crate::model::ClipContent::Midi(m)) => {
+                        if take != 0 && !m.takes.iter().any(|t| t.id == take) {
+                            return Err("no such take (0 is the drawn notes)".into());
+                        }
+                        m.comp_range(take, start, end);
+                    }
+                    Some(crate::model::ClipContent::Audio(m)) => {
+                        if take != 0 && !m.takes.iter().any(|t| t.id == take) {
+                            return Err("no such take (0 is the clip's own file)".into());
+                        }
+                        m.comp_range(take, start, end);
+                    }
+                    _ => return Err("not a MIDI or audio clip".into()),
                 }
-                m.comp_range(take, start, end);
                 self.session.action_label = Some("Comp Takes".into());
                 ok("")
             }
@@ -1755,6 +1780,7 @@ impl App {
                     s.count_in,
                     s.input_quantize
                 );
+                let _ = writeln!(out, "audio-input={}", c.audio_input.as_deref().unwrap_or("auto"));
                 for r in &c.browser_folders {
                     let _ = writeln!(out, "root {}", r.display());
                 }
@@ -1793,6 +1819,10 @@ impl App {
                     Some("render-oversampling") => c.render_oversampling = crate::config::Oversampling::from_key(value).ok_or("expected off|2x|4x")?,
                     Some("name") => c.name = value.clone(),
                     Some("relay") => c.relay = value.clone(),
+                    Some("audio-input") => {
+                        c.audio_input = (value != "auto").then(|| value.clone());
+                        self.audio.set_input_device(c.audio_input.clone());
+                    }
                     Some("metronome") => s.metronome = value == "true" || value == "on",
                     Some("comping") => s.comping = value == "true" || value == "on",
                     Some("count-in") => s.count_in = value.parse::<u32>().map_err(|_| "invalid bar count")?.min(4),
@@ -1801,7 +1831,7 @@ impl App {
                     Some("render-height") => s.render_height = value.parse().map_err(|_| "invalid height")?,
                     Some("render-fps") => s.render_fps = value.parse().map_err(|_| "invalid frame rate")?,
                     Some("render-tail") => s.render_tail = value.parse().map_err(|_| "invalid tail")?,
-                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity|oversampling|render-oversampling|name|relay|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
+                    _ => return Err("expected autoplay|volume|audio-export|video-quality|auto-stretch|device-params|clip-opacity|oversampling|render-oversampling|name|relay|audio-input|metronome|comping|count-in|input-quantize|render-format|render-height|render-fps|render-tail".into()),
                 }
                 crate::config::set_settings(c);
                 ok("")
@@ -2388,6 +2418,67 @@ impl App {
                 };
                 self.session.action_label = Some(if track.invert { "Invert Phase" } else { "Phase Normal" }.into());
                 ok(if track.invert { "inverted" } else { "normal" })
+            }
+            "track-arm" => {
+                let t = self.track_index(args, 1)?;
+                let track = &mut self.project.tracks[t];
+                if track.group {
+                    return Err("a group doesn't record".into());
+                }
+                track.arm = match args.get(2).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    None => !track.arm,
+                    _ => return Err("expected on|off".into()),
+                };
+                self.session.action_label = Some(if track.arm { "Arm" } else { "Disarm" }.into());
+                ok(if track.arm { "armed" } else { "disarmed" })
+            }
+            "track-input" => {
+                let t = self.track_index(args, 1)?;
+                let track = &mut self.project.tracks[t];
+                let Some(key) = args.get(2) else { return Ok(ok(track.input.key())) };
+                if track.group {
+                    return Err("a group has no input".into());
+                }
+                track.input = crate::model::TrackInput::from_key(key).ok_or("expected none, a channel from 1, two channels side by side (1+2) or system")?;
+                self.session.action_label = Some("Track Input".into());
+                ok(track.input.key())
+            }
+            "track-monitor" => {
+                let t = self.track_index(args, 1)?;
+                let track = &mut self.project.tracks[t];
+                let Some(key) = args.get(2) else { return Ok(ok(track.monitor.key())) };
+                track.monitor = crate::model::Monitor::from_key(key).ok_or("expected auto|in|off")?;
+                self.session.action_label = Some("Monitoring".into());
+                ok(track.monitor.key())
+            }
+            "audio-inputs" => {
+                let inputs = self.audio.inputs();
+                let mut out = String::new();
+                let _ = writeln!(out, "device={} channels={} open={}", inputs.device.as_deref().unwrap_or("-"), inputs.channels, inputs.open);
+                if let Some(e) = &inputs.error {
+                    let _ = writeln!(out, "error {e}");
+                }
+                if inputs.silent {
+                    let _ = writeln!(out, "silent {}", crate::audio::silence_hint(false));
+                }
+                let _ = writeln!(
+                    out,
+                    "system={}",
+                    match &inputs.system {
+                        Ok(()) if inputs.system_open => "open".to_string(),
+                        Ok(()) => "available".to_string(),
+                        Err(e) => format!("unavailable ({e})"),
+                    }
+                );
+                if inputs.system_silent {
+                    let _ = writeln!(out, "system-silent {}", crate::audio::silence_hint(true));
+                }
+                let channels = if inputs.device.is_some() { inputs.channels } else { 0 };
+                let choices: Vec<String> = crate::model::TrackInput::choices(channels, inputs.system.is_ok()).iter().map(|i| i.key()).collect();
+                let _ = write!(out, "choices {}", choices.join(" "));
+                ok(out)
             }
             "track-process" => {
                 let t = self.track_index(args, 1)?;

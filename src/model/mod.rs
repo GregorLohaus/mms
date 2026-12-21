@@ -7,6 +7,7 @@ pub mod division;
 pub mod drum_machine;
 mod drawing;
 pub mod ids;
+mod input;
 mod join;
 mod launcher;
 mod meter;
@@ -18,11 +19,12 @@ mod settings;
 mod slices;
 
 pub use bank::Banked;
+pub use input::{Monitor, TrackInput};
 pub use launcher::{Slot, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
-pub use clip::{Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
+pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, multiband, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
 pub use device_board::DeviceBoard;
 pub use pattern::{Pattern, Step};
@@ -76,6 +78,10 @@ pub struct Track {
     /// Its output turned upside down, after its volume and pan: what it sends on is inverted.
     pub invert: bool,
     pub arm: bool,
+    /// The audio input it records and monitors.
+    pub input: TrackInput,
+    /// When it lets its input through to be heard.
+    pub monitor: Monitor,
     pub height: f32,
     pub automation_open: bool,
     pub group: bool,
@@ -108,6 +114,8 @@ impl Track {
             invert: false,
             solo: false,
             arm: false,
+            input: TrackInput::None,
+            monitor: Monitor::Auto,
             height: 64.0,
             automation_open: false,
             own_process: false,

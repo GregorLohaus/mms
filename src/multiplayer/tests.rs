@@ -631,6 +631,32 @@ fn with_file(project: &mut Project, name: &str, bytes: &[u8]) -> (String, Clip) 
     (id, clip)
 }
 
+#[test]
+fn a_recording_reaches_everyone_and_its_takes_files_are_asked_for() {
+    let mut room = Room::new(&Project::demo(), "Demo".into(), false);
+    let mut people: Vec<Someone> = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name)).into();
+    // Anna records a clip with a take over it (loop recording), and comps it.
+    let anna = &mut people[0];
+    ids::take_seat(Some(anna.seat as u64));
+    let (own, mut clip) = with_file(&mut anna.project, "Voice.wav", b"RIFF first pass");
+    let (take, _) = with_file(&mut anna.project, "Voice 2.wav", b"RIFF second pass");
+    let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+    m.takes.push(crate::model::AudioTake { id: 1, path: media_store::resolve(&take), media: Some(take.clone()), shift: 2.0 });
+    m.comp_range(1, 0.0, 2.0);
+    let id = clip.id;
+    anna.project.tracks[2].input = crate::model::TrackInput::System;
+    anna.project.tracks[2].clips.push(clip);
+    settle(&mut room, &mut people);
+    let ben = &people[1];
+    let ClipContent::Audio(m) = &ben.project.clip(id).expect("Ben has the clip").content else { panic!() };
+    assert_eq!((m.takes.len(), m.comp.len()), (1, 1));
+    assert_eq!(ben.project.tracks[2].input, crate::model::TrackInput::System, "the choice of input is the project's");
+    // Both files are what Ben's mms asks for when it hasn't them.
+    let media = crate::file::media_in(room.doc());
+    assert!(media.contains(&own) && media.contains(&take), "{media:?}");
+    ids::take_seat(None);
+}
+
 /// What the files of the test below have in them: more than fits in one part of what is sent.
 fn contents(seed: u32) -> Vec<u8> {
     (0..700_001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 ^ seed as u8).collect()

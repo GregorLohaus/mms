@@ -9,6 +9,8 @@ use crate::session::Session;
 const STRIP_W: f32 = 100.0;
 const MASTER_W: f32 = 210.0;
 const NEST_H: f32 = 4.0;
+/// A row of a strip's input and monitoring.
+const INPUT_H: f32 = 18.0;
 
 fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>, session: &Session) -> f32 {
     let (id, name, color, group, collapsed, members, devices) = {
@@ -146,7 +148,12 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
         ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + NEST_H - 1.0)), 0.0, color.gamma_multiply(0.8));
     }
     let top = header(ui, rect, project, Some(index), session);
-    controls(ui, rect, project, Some(index), session, top, reserve);
+    // Its input and monitoring, a row each; a group's strip keeps their room so faders line up.
+    let row = |k: f32| Rect::from_min_size(pos2(rect.left() + 4.0, top + k * INPUT_H), vec2(rect.width() - 8.0, INPUT_H));
+    if !group {
+        crate::ui::track_input::cells(ui, row(0.0), row(1.0), &mut project.tracks[index], session.inputs.as_ref());
+    }
+    controls(ui, rect, project, Some(index), session, top + 2.0 * INPUT_H + 4.0, reserve);
 }
 
 fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, reserve: f32) {

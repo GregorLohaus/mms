@@ -8,6 +8,7 @@ use crate::session::Session;
 struct DeviceCache {
     host: Option<cpal::HostId>,
     devices: Vec<String>,
+    inputs: Vec<String>,
 }
 
 pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine, midi: &mut crate::midi_input::MidiInputs) {
@@ -25,6 +26,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         cache = DeviceCache {
             host: current_host,
             devices: current_host.map(audio::output_devices).unwrap_or_default(),
+            inputs: current_host.map(audio::input_devices).unwrap_or_default(),
         };
     }
 
@@ -37,6 +39,8 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         table.row("Device", |ui| {
             if widgets::at_end(ui, |ui| widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked()) {
                 cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
+                cache.inputs = current_host.map(audio::input_devices).unwrap_or_default();
+                engine.rescan_inputs();
             }
             let choices = std::iter::once((None, "Default".to_string())).chain(cache.devices.iter().map(|n| (Some(n.clone()), n.clone())));
             widgets::Dropdown::new("audio_device").picks_on_enter().show_value(ui, &mut settings.device, choices);
@@ -45,6 +49,45 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             widgets::Dropdown::new("audio_buffer").picks_on_enter().show_value(ui, &mut settings.buffer, BufferSize::OPTIONS.map(|o| (o, o.label())));
         });
     });
+
+    let mut input = engine.input_device().map(str::to_string);
+    let inputs = engine.inputs();
+    widgets::table(ui, |table| {
+        table.heading("Input");
+        table.row("Device", |ui| {
+            let choices = std::iter::once((None, "Automatic".to_string())).chain(cache.inputs.iter().map(|n| (Some(n.clone()), n.clone())));
+            widgets::Dropdown::new("audio_input").picks_on_enter().show_value(ui, &mut input, choices).on_hover_text("What tracks record and monitor. Automatic takes the output device's own inputs when it has them, else the system's default input");
+        });
+        match &inputs.device {
+            Some(name) if input.is_none() => {
+                table.text("Using", name);
+            }
+            _ => {}
+        }
+        if inputs.device.is_some() {
+            table.text("Channels", inputs.channels.to_string());
+        }
+        table.text("System Audio", match &inputs.system {
+            Ok(()) if inputs.system_silent => "Open, only silence".to_string(),
+            Ok(()) if inputs.system_open => "Recording".to_string(),
+            Ok(()) => "Available".to_string(),
+            Err(e) => e.clone(),
+        })
+        .on_hover_text("What every other program plays, as a track's input");
+        if let Some(e) = &inputs.error {
+            table.warning(e);
+        }
+        if inputs.silent {
+            table.warning(crate::audio::silence_hint(false));
+        }
+        if inputs.system_silent {
+            table.warning(crate::audio::silence_hint(true));
+        }
+    });
+    if input.as_deref() != engine.input_device() {
+        crate::config::edit_settings(|c| c.audio_input = input.clone());
+        engine.set_input_device(input);
+    }
 
     if settings.host != engine.settings.host {
         settings.device = None;

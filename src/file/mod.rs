@@ -465,7 +465,15 @@ fn clip_element(clip: &Clip) -> Element {
             .attr("stretch", media.stretch.key())
             .attr_opt("tempo", media.tempo)
             .attr_opt("picture", matches!(clip.content, ClipContent::Video(_)).then(|| media.picture.key()))
-            .children(media.markers.iter().map(warp_element)),
+            .children(media.markers.iter().map(warp_element))
+            .children(media.takes.iter().map(|t| {
+                Element::new("take")
+                    .attr("id", t.id)
+                    .attr_opt("media", t.media.clone().or_else(|| t.path.as_deref().map(crate::media_store::id_for)))
+                    .attr_opt("file", t.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()))
+                    .attr("shift", t.shift)
+            }))
+            .children(media.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
     };
     let slices = clip.content.slices();
     if slices.is_empty() {
@@ -509,7 +517,7 @@ fn media_name(media: &crate::model::MediaRef) -> Option<String> {
 
 fn collect_media(el: &Element, out: &mut std::collections::BTreeMap<String, String>) {
     match el.name.as_str() {
-        "clip" | "sample" => {
+        "clip" | "sample" | "take" => {
             if let Some(id) = el.get("media") {
                 out.entry(id.to_string()).or_insert_with(|| el.get("file").unwrap_or("media").to_string());
             }
@@ -544,6 +552,8 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .attr("solo", track.solo)
         .attr_opt("invert", track.invert.then_some(true))
         .attr("arm", track.arm)
+        .attr_opt("input", (track.input != crate::model::TrackInput::None).then(|| track.input.key()))
+        .attr_opt("monitor", (track.monitor != crate::model::Monitor::Auto).then(|| track.monitor.key()))
         .attr("height", track.height)
         .attr("automationOpen", track.automation_open)
         .attr("ownProcess", track.own_process)
@@ -793,6 +803,16 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             media.tempo = el.get("tempo").map(|_| el.parse("tempo")).transpose()?;
             media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
             media.markers = read_warp(el)?;
+            for t in el.all("take") {
+                let file = t.get("media").map(|id| media_ref(id, t.get("file")));
+                media.takes.push(crate::model::AudioTake {
+                    id: t.parse("id")?,
+                    path: file.as_ref().and_then(|f| f.path.clone()),
+                    media: file.and_then(|f| f.id),
+                    shift: t.parse_or("shift", 0.0)?,
+                });
+            }
+            media.set_comp(el.all("comp").map(|c| Ok(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? })).collect::<Result<_, String>>()?);
         }
     }
     if let Some(list) = el.find("slices") {
@@ -823,6 +843,14 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     track.solo = el.parse_or("solo", false)?;
     track.invert = el.parse_or("invert", false)?;
     track.arm = el.parse_or("arm", false)?;
+    track.input = match el.get("input") {
+        Some(key) => crate::model::TrackInput::from_key(key).ok_or_else(|| format!("unknown input {key}"))?,
+        None => crate::model::TrackInput::None,
+    };
+    track.monitor = match el.get("monitor") {
+        Some(key) => crate::model::Monitor::from_key(key).ok_or_else(|| format!("unknown monitoring {key}"))?,
+        None => crate::model::Monitor::Auto,
+    };
     track.height = el.parse_or("height", 64.0)?;
     track.automation_open = el.parse_or("automationOpen", false)?;
     track.own_process = el.parse_or("ownProcess", false)?;
@@ -1325,6 +1353,32 @@ mod tests {
         ];
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
+    }
+
+    #[test]
+    fn track_inputs_and_audio_takes_round_trip() {
+        let mut project = Project::demo();
+        project.tracks[0].input = crate::model::TrackInput::Stereo(2);
+        project.tracks[0].monitor = crate::model::Monitor::Off;
+        project.tracks[1].input = crate::model::TrackInput::System;
+        project.tracks[1].monitor = crate::model::Monitor::In;
+        project.tracks[2].input = crate::model::TrackInput::Mono(5);
+        let dir = crate::media_store::store_dir().unwrap().join("takes-round-trip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (own, take) = (dir.join("Voice.wav"), dir.join("Voice 2.wav"));
+        std::fs::write(&own, b"RIFF own").unwrap();
+        std::fs::write(&take, b"RIFF take").unwrap();
+        let mut clip = project.new_clip(crate::model::ClipKind::Audio, 8.0, 4.0);
+        let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+        m.set_path(own);
+        m.takes.push(crate::model::AudioTake { id: 3, path: Some(take.clone()), media: Some(crate::media_store::id_for(&take)), shift: 1.75 });
+        m.comp_range(3, 0.5, 2.5);
+        project.tracks[3].clips.push(clip);
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        assert_eq!(loaded, project);
+        // A take's file is media the project needs, as its clip's own is.
+        let media = media_in(&document(&project, &Selection::default(), false));
+        assert!(media.contains(&crate::media_store::id_for(&take)), "{media:?}");
     }
 
     #[test]

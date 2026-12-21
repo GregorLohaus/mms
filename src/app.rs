@@ -33,6 +33,8 @@ pub struct App {
     audio: AudioEngine,
     midi: crate::midi_input::MidiInputs,
     recorder: Option<(crate::recorder::Recorder, crate::session::Selection)>,
+    /// Recording what comes in to armed tracks.
+    audio_recorder: Option<crate::audio_recorder::AudioRecorder>,
     placed: std::collections::HashMap<crate::model::Uid, (usize, f64, f64)>,
     seen_jumps: u64,
     /// The project as the Clip Launcher has it heard, while it plays.
@@ -117,6 +119,7 @@ impl App {
             audio,
             midi,
             recorder: None,
+            audio_recorder: None,
             placed: Default::default(),
             seen_jumps: 0,
             heard: Default::default(),
@@ -869,6 +872,8 @@ impl App {
         transport.counting = self.audio.counting_in();
         let request = std::mem::take(&mut transport.record_request);
         let stopped = !transport.playing;
+        let recording_audio = self.audio_recorder.as_ref().is_some_and(|r| !r.stopping);
+        self.sync_audio_recording(request || stopped);
         if let Some((rec, _)) = &mut self.recorder {
             rec.feed(&played, self.audio.lap());
             if request || stopped || self.project.track(rec.track).is_none() || self.project.clip(rec.clip).is_none() {
@@ -887,11 +892,15 @@ impl App {
                 self.audio.silent = None;
                 self.session.selection.prune(&self.project);
             } else {
-                rec.update(&mut self.project, transport.playhead);
+                rec.update(&mut self.project, self.session.transport.playhead);
             }
             return;
         }
-        // Recording only what the Clip Launcher plays: it ends as the song stops or Record is pressed again.
+        // Recording only what comes in, or what the Clip Launcher plays: it ends as the song stops
+        // or Record is pressed again.
+        if recording_audio || self.audio_recorder.is_some() {
+            return;
+        }
         if self.session.transport.recording {
             if request || stopped {
                 self.session.transport.recording = false;
@@ -901,39 +910,79 @@ impl App {
         if !request {
             return;
         }
-        let Some(track) = self.session.selection.track.filter(|t| self.project.track(*t).is_some_and(|t| !t.group) && self.project.track_index(*t).is_some()) else {
-            // With no track to record notes into, what the launcher plays is recorded.
-            if !self.project.slots.is_empty() {
-                self.session.transport.recording = true;
-                if !self.session.transport.playing {
-                    let count_in = self.project.settings.count_in as f64 * self.project.bars().beats_per_bar(self.session.transport.playhead);
-                    self.session.transport.play_with(count_in);
+        let was_playing = self.session.transport.playing;
+        let playhead = self.session.transport.playhead;
+        // Every armed track with an input records what comes in.
+        let armed = crate::audio_recorder::armed(&self.project);
+        if !armed.is_empty() {
+            match self.audio.recording_progress() {
+                Some(progress) => {
+                    let (looping, comping) = (self.session.transport.looping, self.project.settings.comping);
+                    if let Some((rec, specs)) = crate::audio_recorder::AudioRecorder::start(&mut self.project, &armed, playhead, looping, comping, progress) {
+                        self.audio.begin_recording(specs);
+                        self.audio_recorder = Some(rec);
+                        self.session.transport.recording = true;
+                    }
                 }
+                None => self.session.status = Some(("Audio is off: nothing to record from".into(), std::time::Instant::now())),
+            }
+        }
+        // Notes go into the selected track, unless it records what comes in.
+        let selected = self.session.selection.track.filter(|t| !armed.contains(t) && self.project.track(*t).is_some_and(|t| !t.group) && self.project.track_index(*t).is_some());
+        match selected {
+            Some(track) => {
+                let options = crate::recorder::Options { playhead, looping: self.session.transport.looping, comping: self.project.settings.comping, lap_base: self.audio.lap() };
+                let before = self.session.selection.clone();
+                if let Some(rec) = crate::recorder::Recorder::start(&mut self.project, track, options) {
+                    self.audio.silent = Some((rec.clip, std::sync::Arc::new(rec.kept_notes())));
+                    self.project.settle(&[rec.clip]);
+                    self.session.selection.select_clip(rec.clip, false);
+                    self.session.open_clip(&self.project, rec.clip, None);
+                    self.session.transport.recording = true;
+                    self.session.transport.recording_clip = Some(rec.clip);
+                    self.recorder = Some((rec, before));
+                }
+            }
+            // With no track to record notes into, what the launcher plays is recorded.
+            None if self.audio_recorder.is_none() && !self.project.slots.is_empty() => self.session.transport.recording = true,
+            None if self.audio_recorder.is_none() => {
+                self.session.status = Some(("Select a track (not a group) or arm one with an input to record into".into(), std::time::Instant::now()));
                 return;
             }
-            self.session.status = Some(("Select a track (not a group) to record into".into(), std::time::Instant::now()));
-            return;
-        };
-        let was_playing = self.session.transport.playing;
-        let options = crate::recorder::Options {
-            playhead: self.session.transport.playhead,
-            looping: self.session.transport.looping,
-            comping: self.project.settings.comping,
-            lap_base: self.audio.lap(),
-        };
-        let before = self.session.selection.clone();
-        let Some(rec) = crate::recorder::Recorder::start(&mut self.project, track, options) else { return };
-        self.audio.silent = Some((rec.clip, std::sync::Arc::new(rec.kept_notes())));
-        self.project.settle(&[rec.clip]);
-        self.session.selection.select_clip(rec.clip, false);
-        self.session.open_clip(&self.project, rec.clip, None);
-        self.session.transport.recording = true;
-        self.session.transport.recording_clip = Some(rec.clip);
-        self.recorder = Some((rec, before));
-        if !was_playing {
+            None => {}
+        }
+        if self.session.transport.recording && !was_playing {
             let count_in = self.project.settings.count_in as f64 * self.project.bars().beats_per_bar(self.session.transport.playhead);
             self.session.transport.play_with(count_in);
         }
+    }
+
+    /// Keeps what comes in laid into the clips recorded into, ends recording when `stop` (Record
+    /// pressed again, the song stopped), and once the files are closed puts it in the history.
+    fn sync_audio_recording(&mut self, stop: bool) {
+        let Some(rec) = &mut self.audio_recorder else { return };
+        let gone = rec.tracks().iter().any(|t| self.project.track(*t).is_none());
+        if !rec.stopping && (stop || gone || !self.audio.is_running()) {
+            self.audio.end_recording();
+            rec.stopping = true;
+            if self.recorder.is_none() {
+                self.session.transport.recording = false;
+            }
+        }
+        rec.update(&mut self.project, &mut self.video);
+        if !rec.done() && self.audio.is_running() {
+            return;
+        }
+        let rec = self.audio_recorder.take().unwrap();
+        let clips = rec.clips();
+        match rec.finish(&mut self.project, &mut self.video) {
+            Ok(label) => {
+                self.session.action_label = Some(if self.session.action_label.is_some() { "Record".into() } else { label });
+                self.session.selection.clips = clips.into_iter().filter(|c| self.project.clip(*c).is_some()).collect();
+            }
+            Err(e) => self.session.status = Some((e, std::time::Instant::now())),
+        }
+        self.session.selection.prune(&self.project);
     }
 
     /// Brings the Clip Launcher up to where the song is, and once a recording ends writes what its
@@ -979,6 +1028,15 @@ impl App {
         // What the launcher plays, laid out over the project for the engine and the picture.
         let clips = self.session.launch.heard_clips(&self.project, &self.session.transport);
         let heard = self.heard.update(&self.project, clips).unwrap_or(&self.project);
+        // While recording, the clips recorded into play as they were.
+        let before_recording;
+        let heard = match &self.audio_recorder {
+            Some(rec) => {
+                before_recording = rec.engine_view(heard);
+                &before_recording
+            }
+            None => heard,
+        };
         let transport = &mut self.session.transport;
         self.video.poll_audio();
         self.audio.sync(heard, transport.looping, &mut self.video);
@@ -1034,6 +1092,10 @@ impl App {
             self.session.latency.clone_from(&self.audio.latency);
         }
         self.session.mix_latency = self.audio.mix_latency;
+        let inputs = self.audio.inputs();
+        if self.session.inputs.as_ref() != Some(&inputs) {
+            self.session.inputs = Some(inputs);
+        }
         if transport.playing || self.session.meters.values().any(|m| m[0] > 0.001 || m[1] > 0.001) {
             ctx.request_repaint();
         }
@@ -1192,6 +1254,7 @@ impl eframe::App for App {
             browser,
             midi,
             recorder,
+            audio_recorder,
             placed,
             seen_jumps,
             title_bar,
@@ -1384,7 +1447,7 @@ impl eframe::App for App {
         if history.jumps() != *seen_jumps {
             *seen_jumps = history.jumps();
             *placed = project.placement();
-        } else if !ctx.input(|i| i.pointer.any_down()) && recorder.is_none() {
+        } else if !ctx.input(|i| i.pointer.any_down()) && recorder.is_none() && audio_recorder.is_none() {
             let now = project.placement();
             let moved = |a: &(usize, f64, f64), b: &(usize, f64, f64)| a.0 != b.0 || (a.1 - b.1).abs() > 1e-9 || (a.2 - b.2).abs() > 1e-9;
             let winners: Vec<crate::model::Uid> = now.iter().filter(|(id, p)| placed.get(id).is_none_or(|q| moved(p, q))).map(|(id, _)| *id).collect();
@@ -1407,7 +1470,7 @@ impl eframe::App for App {
             session.plugin_disabled = video.ofx.disabled.clone();
         }
         *links = project.sync_links(links);
-        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some();
+        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some() || audio_recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);
         if let Some(target) = session.history_jump.take() {

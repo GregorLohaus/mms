@@ -69,6 +69,9 @@ pub struct Settings {
     /// The address of a relay of one's own (iroh-relay), for when two computers can't reach one
     /// another directly; empty for the public ones.
     pub relay: String,
+    /// The input device tracks record and monitor, by name; none for the output device's own
+    /// inputs when it has them, else the system's default input.
+    pub audio_input: Option<String>,
 }
 
 /// How many times faster than the output built-in devices may run what they shape (a synth's
@@ -174,6 +177,7 @@ impl Default for Settings {
             render_oversampling: Oversampling::Four,
             name: String::new(),
             relay: String::new(),
+            audio_input: None,
         }
     }
 }

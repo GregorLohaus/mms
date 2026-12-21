@@ -47,6 +47,8 @@ pub mod theme;
 pub mod title_bar;
 pub mod time_tools;
 pub mod clip_editor;
+pub mod takes_lane;
+pub mod track_input;
 pub mod transport;
 pub mod waveform;
 pub mod wavetable;

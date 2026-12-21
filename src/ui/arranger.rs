@@ -226,7 +226,8 @@ pub struct Filmstrip<'a> {
 }
 
 pub struct Waveform<'a> {
-    pub buffer: &'a crate::audio_data::AudioBuffer,
+    /// The files it plays, read: its own (take 0) and its takes', by take.
+    pub buffers: &'a [(u32, std::sync::Arc<crate::audio_data::AudioBuffer>)],
     pub seconds_per_beat: f64,
 }
 
@@ -384,14 +385,18 @@ fn paint_body(painter: &Painter, content: Rect, clip: &Clip, color: Color32, bod
             }
             ClipContent::Audio(media) => match wave {
                 Some(w) => {
-                    let rate = w.buffer.rate as f64;
-                    // As it sounds: through its slices' fades and crossfades and its own fades.
-                    let at = |x: f32| {
-                        let beat = grid.written(x);
-                        let gain = clip.fade_gain(beat);
-                        media.sounding_at(clip.content_at(beat - clip.start), w.seconds_per_beat).into_iter().map(|(s, g)| (s * rate, g * gain)).collect()
-                    };
-                    super::preview::paint_mix(painter, content, w.buffer, &at, ink);
+                    // As it sounds: through its slices' fades and crossfades and its own fades, each
+                    // take where the comp picks it.
+                    for (take, buffer) in w.buffers {
+                        let rate = buffer.rate as f64;
+                        let at = |x: f32| {
+                            let beat = grid.written(x);
+                            let gain = clip.fade_gain(beat);
+                            let c = clip.content_at(beat - clip.start);
+                            media.sounding_takes(c, w.seconds_per_beat).into_iter().filter(|t| t.0 == *take).map(|(_, s, g)| (s * rate, g * gain)).collect()
+                        };
+                        super::preview::paint_mix(painter, content, buffer, &at, ink);
+                    }
                     if labelled {
                         timing_label(painter, content, media, ink);
                     }
@@ -470,16 +475,16 @@ fn paint_body(painter: &Painter, content: Rect, clip: &Clip, color: Color32, bod
 /// they are read.
 pub struct Looks {
     strip: Option<(Vec<egui::TextureId>, f64, f32)>,
-    decoded: Option<std::sync::Arc<crate::audio_data::AudioBuffer>>,
+    decoded: Vec<(u32, std::sync::Arc<crate::audio_data::AudioBuffer>)>,
     seconds_per_beat: f64,
 }
 
 impl Looks {
     pub fn of(ctx: &egui::Context, video: &mut MediaCache, clip: &Clip, seconds_per_beat: f64) -> Self {
         let (strip, decoded) = match &clip.content {
-            ClipContent::Video(m) => (m.path.as_deref().and_then(|p| video.thumbnails(ctx, p)), None),
-            ClipContent::Audio(m) => (None, m.path.as_deref().and_then(|p| video.audio(p))),
-            _ => (None, None),
+            ClipContent::Video(m) => (m.path.as_deref().and_then(|p| video.thumbnails(ctx, p)), Vec::new()),
+            ClipContent::Audio(m) => (None, audio_of(video, m)),
+            _ => (None, Vec::new()),
         };
         Self { strip, decoded, seconds_per_beat }
     }
@@ -489,8 +494,15 @@ impl Looks {
     }
 
     pub fn wave(&self) -> Option<Waveform<'_>> {
-        self.decoded.as_deref().map(|buffer| Waveform { buffer, seconds_per_beat: self.seconds_per_beat })
+        (!self.decoded.is_empty()).then(|| Waveform { buffers: &self.decoded, seconds_per_beat: self.seconds_per_beat })
     }
+}
+
+/// The files an audio clip plays, as far as they are read: its own (take 0), then its takes'.
+pub fn audio_of(video: &mut MediaCache, m: &crate::model::MediaRef) -> Vec<(u32, std::sync::Arc<crate::audio_data::AudioBuffer>)> {
+    let own = m.path.as_deref().map(|p| (0, p));
+    let takes = m.takes.iter().filter_map(|t| Some((t.id, t.path.as_deref()?)));
+    own.into_iter().chain(takes).filter_map(|(take, path)| Some((take, video.audio(path)?))).collect()
 }
 
 /// A small picture of a clip filling `rect`, without its header: what it plays as the arranger
@@ -1698,6 +1710,14 @@ impl Arranger {
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
+                    // Its input and monitoring, where the header is tall enough for a row of them.
+                    let row = Rect::from_min_max(pos2(text_x - 5.0, rect.top() + 38.0), pos2(rect.right() - 14.0, rect.top() + 56.0));
+                    if !track.group && rect.height() >= 58.0 && row.intersects(area) {
+                        let split = row.left() + row.width() * 0.55;
+                        let mut child = ui.new_child(UiBuilder::new().max_rect(row));
+                        child.set_clip_rect(visible);
+                        crate::ui::track_input::cells(&mut child, Rect::from_x_y_ranges(row.left()..=split, row.y_range()), Rect::from_x_y_ranges(split..=row.right(), row.y_range()), track, session.inputs.as_ref());
+                    }
                     let chips = Rect::from_min_size(pos2(rect.right() - 113.0, rect.top() + 4.0), vec2(109.0, 18.0));
                     if chips.intersects(area) {
                         let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));

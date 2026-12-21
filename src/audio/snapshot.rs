@@ -7,7 +7,7 @@ use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, StretchMode, Track, Uid, WarpMarker};
+use crate::model::{comp, AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, StretchMode, Track, Uid, WarpMarker};
 
 pub struct ParamSource {
     param: Param,
@@ -131,6 +131,10 @@ pub struct TrackState {
     pub ahead: Option<f64>,
 }
 
+/// A take of a comped clip as it plays: its id, its buffer and reversed buffer, and how much later
+/// in it than in the clip's own file.
+type TakeBuffers = (u32, Arc<AudioBuffer>, Option<Arc<AudioBuffer>>, f64);
+
 pub struct Region {
     pub id: Uid,
     pub piece: usize,
@@ -138,6 +142,8 @@ pub struct Region {
     pub start: f64,
     pub end: f64,
     pub offset: f64,
+    /// How much later in its file it plays than the clip's file would, in seconds: a take's.
+    pub shift: f64,
     pub gain: f32,
     pub markers: Vec<WarpMarker>,
     pub slices: Vec<(f64, f64, f64)>,
@@ -167,6 +173,10 @@ pub struct TrackSnapshot {
     pub delay: DelayLine,
     /// The latency of its own plugins, in samples.
     pub latency: u32,
+    /// The input it monitors, when, and whether it is armed.
+    pub input: crate::model::TrackInput,
+    pub monitor: crate::model::Monitor,
+    pub armed: bool,
 }
 
 #[derive(Default)]
@@ -405,42 +415,99 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         let (cuts, reversed_cuts) = (cuts_for(false), if any_reversed { cuts_for(true) } else { Vec::new() });
         let reversed_buffer = if any_reversed { media.audio_reversed(path) } else { None };
         let (fin, fout) = clip.fades();
+        // A comped clip plays each take where the comp picks it, crossfading where it switches.
+        let half = m.comp_half(spb);
+        let takes: Vec<TakeBuffers> = if m.takes.is_empty() {
+            Vec::new()
+        } else {
+            m.takes
+                .iter()
+                .filter_map(|t| {
+                    let path = t.path.as_deref()?;
+                    let buffer = media.audio(path)?;
+                    let reversed = if any_reversed { media.audio_reversed(path) } else { None };
+                    Some((t.id, buffer, reversed, t.shift))
+                })
+                .collect()
+        };
         let mut index = 0;
         for piece in clip.pieces() {
             // Each slice plays on its own, past its edges where it crossfades, fading in and out.
             for (stretch, _) in m.slices.stretches(piece.content, piece.content + (piece.end - piece.start)) {
                 let g = stretch.segment;
-                let (buffer, markers, cuts, offset) = match (g.reversed, &reversed_buffer) {
-                    (true, Some(rb)) => (rb.clone(), reversed_markers.clone(), &reversed_cuts, -g.base),
-                    _ => (buffer.clone(), markers.clone(), &cuts, g.base),
+                let length = g.end - g.start;
+                // The material the slice plays, and which take plays where in it, as content.
+                let (from, to) = if g.reversed { (g.base - length, g.base) } else { (g.base, g.base + length) };
+                let parts: Vec<(f64, f64, u32)> = if takes.is_empty() {
+                    vec![(g.start, g.end, 0)]
+                } else {
+                    comp::over(&m.comp, from, to)
+                        .into_iter()
+                        .map(|c| if g.reversed { (g.end - c.end, g.end - c.start, c.take) } else { (g.start + c.start, g.start + c.end, c.take) })
+                        .collect()
                 };
-                let (written, written_end) = (piece.start + (g.start - piece.content), piece.start + (g.end - piece.content));
-                let (start, end) = (swing.heard(written), swing.heard(written_end));
-                // A fade keeps its length, from where its edge is heard.
-                let mut fades = vec![(swing.heard(clip.start), fin, true), (swing.heard(clip.end()), fout, false)];
-                fades.push((start, stretch.fade_in, true));
-                fades.push((end, stretch.fade_out, false));
-                fades.retain(|f| f.1 > 1e-9);
-                let key_index = index * 2 + g.reversed as usize;
-                index += 1;
-                let key = (clip.id, key_index, mode);
-                let stretcher = if b.previous_regions.contains(&key) { None } else { Some(stretch::create(mode)) };
-                b.regions.insert(key);
-                out.push(Region {
-                    id: clip.id,
-                    piece: key_index,
-                    mode,
-                    start,
-                    end,
-                    offset,
-                    gain: m.gain,
-                    markers,
-                    slices: cuts.iter().map(|&(beat, from, to)| ((swing.heard(written + beat - offset) - start) * samples_per_beat, from, to)).collect(),
-                    buffer,
-                    stretcher,
-                    fades,
-                    swing: (!swing.straight()).then(|| (swing.clone(), written)),
-                });
+                for &(a, z, take) in &parts {
+                    let (buffer, shift) = if take == 0 {
+                        match (g.reversed, &reversed_buffer) {
+                            (true, Some(rb)) => (rb.clone(), 0.0),
+                            _ => (buffer.clone(), 0.0),
+                        }
+                    } else {
+                        let Some((_, tb, rb, shift)) = takes.iter().find(|t| t.0 == take) else { continue };
+                        match (g.reversed, rb) {
+                            // Backwards, the take's end lines up with the file's where it is `shift` later.
+                            (true, Some(rb)) => (rb.clone(), tb.duration() - duration - shift),
+                            (true, None) if reversed_buffer.is_some() => continue,
+                            _ => (tb.clone(), *shift),
+                        }
+                    };
+                    let (markers, cuts, offset) = match (g.reversed, &reversed_buffer) {
+                        (true, Some(_)) => (reversed_markers.clone(), &reversed_cuts, -g.base),
+                        _ => (markers.clone(), &cuts, g.base),
+                    };
+                    // Past a switch between takes by half the crossfade, fading over it.
+                    let (inner_a, inner_z) = (a > g.start + 1e-9, z < g.end - 1e-9);
+                    let (a, z) = (if inner_a { a - half } else { a }, if inner_z { z + half } else { z });
+                    let offset = offset + (a - g.start);
+                    let (written, written_end) = (piece.start + (a - piece.content), piece.start + (z - piece.content));
+                    let (start, end) = (swing.heard(written), swing.heard(written_end));
+                    // A fade keeps its length, from where its edge is heard.
+                    let mut fades = vec![(swing.heard(clip.start), fin, true), (swing.heard(clip.end()), fout, false)];
+                    fades.push((swing.heard(piece.start + (g.start - piece.content)), stretch.fade_in, true));
+                    fades.push((swing.heard(piece.start + (g.end - piece.content)), stretch.fade_out, false));
+                    if inner_a {
+                        fades.push((start, 2.0 * half, true));
+                    }
+                    if inner_z {
+                        fades.push((end, 2.0 * half, false));
+                    }
+                    fades.retain(|f| f.1 > 1e-9);
+                    let key_index = index * 2 + g.reversed as usize;
+                    index += 1;
+                    let key = (clip.id, key_index, mode);
+                    let stretcher = if b.previous_regions.contains(&key) { None } else { Some(stretch::create(mode)) };
+                    b.regions.insert(key);
+                    let moved = shift * rate;
+                    out.push(Region {
+                        id: clip.id,
+                        piece: key_index,
+                        mode,
+                        start,
+                        end,
+                        offset,
+                        shift,
+                        gain: m.gain,
+                        markers,
+                        slices: cuts
+                            .iter()
+                            .map(|&(beat, from, to)| ((swing.heard(written + beat - offset) - start) * samples_per_beat, from + moved, to + moved))
+                            .collect(),
+                        buffer,
+                        stretcher,
+                        fades,
+                        swing: (!swing.straight()).then(|| (swing.clone(), written)),
+                    });
+                }
             }
         }
     }
@@ -555,6 +622,9 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         state: TrackState::default(),
         delay: DelayLine::default(),
         latency: 0,
+        input: if track.group { crate::model::TrackInput::None } else { track.input },
+        monitor: track.monitor,
+        armed: track.arm,
     }
 }
 

@@ -5,6 +5,11 @@ pub mod drum;
 pub mod drum_machine;
 pub mod dsp;
 mod denormal;
+pub mod input;
+mod capture;
+#[cfg(target_os = "macos")]
+mod system_mac;
+pub mod recording;
 pub mod kick;
 mod layer;
 pub mod meter;
@@ -131,6 +136,9 @@ pub enum Command {
     /// the song is playing. It plays at the preview's volume (`Shared::preview_gain`).
     PreviewLoop { buffer: Arc<crate::audio_data::AudioBuffer>, frames: usize, from: usize, sync: bool },
     PreviewStop,
+    /// What an input device (or the system's sound) brings in from now on; None for nothing.
+    DeviceInput(Option<Box<input::Reader>>),
+    SystemInput(Option<Box<input::Reader>>),
 }
 
 pub struct Meter {
@@ -191,6 +199,8 @@ pub struct Shared {
     oversample: Oversample,
     /// How loud the file preview plays, as a gain (f32 bits), which it glides to while playing.
     preview_gain: PreviewGain,
+    /// Recording: what comes in is handed over to be written, and Auto monitoring lets it through.
+    recording: std::sync::atomic::AtomicBool,
 }
 
 /// A gain for `Shared::preview_gain`, unity until the settings say otherwise.
@@ -299,6 +309,54 @@ struct Running {
     taps: rtrb::Consumer<(Uid, f32, f32)>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
     sample_rate: f32,
+    /// Writes what is recorded to files.
+    writer: recording::Writer,
+    /// Input readers the audio thread let go of.
+    readers: rtrb::Consumer<Box<input::Reader>>,
+}
+
+/// What tracks record and monitor, as open.
+#[derive(Default)]
+struct Capture {
+    device: Option<(cpal::Stream, capture::Opened, input::Silence)>,
+    system: Option<(capture::System, input::Silence)>,
+    /// Why the device or the system's sound couldn't be opened: not tried again until the settings
+    /// change or the engine starts again.
+    device_error: Option<String>,
+    system_error: Option<String>,
+    /// The device that would be opened and its channels, and whether the system's sound can be
+    /// had: found out once, for a track's choice of input.
+    probed: Option<Result<(String, u16), String>>,
+    system_probed: Option<Result<(), String>>,
+}
+
+/// What a track's input can be, as the settings and the system have it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inputs {
+    /// The input device, or why there is none.
+    pub device: Option<String>,
+    pub channels: u16,
+    /// Whether it is open now (a track takes from it), and why it couldn't be.
+    pub open: bool,
+    pub error: Option<String>,
+    /// Whether the system's sound can be had, or why not.
+    pub system: Result<(), String>,
+    pub system_open: bool,
+    /// Whether what is open has brought only digital silence: the system not letting mms hear it,
+    /// or nothing to hear.
+    pub silent: bool,
+    pub system_silent: bool,
+}
+
+/// Which input a track records from, and its channels there (see `recording::Spec`).
+pub fn record_source(input: crate::model::TrackInput) -> Option<(u8, (usize, usize), bool)> {
+    use crate::model::TrackInput;
+    match input {
+        TrackInput::None => None,
+        TrackInput::Mono(c) => Some((0, (c.into(), c.into()), true)),
+        TrackInput::Stereo(c) => Some((0, (c.into(), usize::from(c) + 1), false)),
+        TrackInput::System => Some((1, (0, 1), false)),
+    }
 }
 
 pub struct AudioEngine {
@@ -324,6 +382,10 @@ pub struct AudioEngine {
     pub error: Option<String>,
     pub meters: HashMap<Uid, [f32; 2]>,
     pub plugins: PluginHost,
+    /// The input device the settings ask for: None for the output device's own inputs when it has
+    /// them, else the system's default.
+    input_device: Option<String>,
+    capture: Capture,
 }
 
 pub fn host_name(id: HostId) -> &'static str {
@@ -333,6 +395,8 @@ pub fn host_name(id: HostId) -> &'static str {
 pub fn available_hosts() -> Vec<HostId> {
     cpal::available_hosts()
 }
+
+pub use capture::{input_devices, silence_hint};
 
 pub fn output_devices(host: HostId) -> Vec<String> {
     cpal::host_from_id(host)
@@ -362,6 +426,8 @@ impl AudioEngine {
             status: None,
             error: None,
             meters: HashMap::new(),
+            input_device: crate::config::settings().audio_input,
+            capture: Capture::default(),
         };
         engine.set_oversampling(crate::config::settings().oversampling);
         engine.set_preview_volume(crate::config::settings().preview_volume);
@@ -397,6 +463,7 @@ impl AudioEngine {
         self.halt();
         self.running = None;
         self.status = None;
+        self.capture = Capture::default();
     }
 
     pub fn resync(&mut self) {
@@ -431,6 +498,7 @@ impl AudioEngine {
         self.regions.clear();
         self.synced = None;
         self.meters.clear();
+        self.capture = Capture::default();
         match self.open() {
             Ok(()) => self.error = None,
             Err(e) => self.error = Some(e),
@@ -485,6 +553,11 @@ impl AudioEngine {
         renderer.connect_taps(taps_tx);
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
+        // Three seconds of sixteen channels in, for the writer to keep up with.
+        let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
+        let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
+        let (readers_tx, readers_rx) = rtrb::RingBuffer::new(16);
+        renderer.connect_inputs(samples_tx, pieces_tx, readers_tx);
         let stream = match format {
             SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
             SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
@@ -519,6 +592,8 @@ impl AudioEngine {
             taps: taps_rx,
             grains: grains_rx,
             sample_rate: config.sample_rate as f32,
+            writer: recording::Writer::start(samples_rx, pieces_rx),
+            readers: readers_rx,
         });
         if let Ok(mut slot) = self.live.0.lock() {
             *slot = Some(live_tx);
@@ -753,8 +828,114 @@ impl AudioEngine {
         Some(f64::from_bits(self.shared.playhead.load(Ordering::Relaxed)))
     }
 
+    /// The input device the settings ask for (None: the output device's own inputs, else the
+    /// system's default), opened afresh when a track takes from it.
+    pub fn set_input_device(&mut self, name: Option<String>) {
+        self.input_device = name;
+        self.close_device();
+        self.capture.device_error = None;
+        self.capture.probed = None;
+    }
+
+    pub fn input_device(&self) -> Option<&str> {
+        self.input_device.as_deref()
+    }
+
+    /// Looks for the input device and the system's sound again.
+    pub fn rescan_inputs(&mut self) {
+        self.capture.probed = None;
+        self.capture.system_probed = None;
+        self.capture.device_error = None;
+        self.capture.system_error = None;
+    }
+
+    fn close_device(&mut self) {
+        if self.capture.device.is_some() && self.send(Command::DeviceInput(None)) {
+            self.capture.device = None;
+        }
+    }
+
+    /// What a track's input can be here.
+    pub fn inputs(&mut self) -> Inputs {
+        let host = self.settings.host;
+        let output = self.settings.device.clone();
+        let wanted = self.input_device.clone();
+        let probed = self.capture.probed.get_or_insert_with(|| capture::probe(host, wanted.as_deref(), output.as_deref())).clone();
+        let system = self.capture.system_probed.get_or_insert_with(|| capture::system_available(host)).clone();
+        let open = self.capture.device.as_ref().map(|(_, o, _)| (o.name.clone(), o.channels));
+        let silent = self.capture.device.as_ref().is_some_and(|(_, _, s)| s.only());
+        let (system_open, system_silent) = (self.capture.system.is_some(), self.capture.system.as_ref().is_some_and(|(_, s)| s.only()));
+        let (device, channels) = match (open.clone(), probed) {
+            (Some((name, channels)), _) | (None, Ok((name, channels))) => (Some(name), channels),
+            (None, Err(e)) => {
+                return Inputs { device: None, channels: 0, open: false, error: Some(e), system, system_open, silent, system_silent };
+            }
+        };
+        Inputs { device, channels, open: open.is_some(), error: self.capture.device_error.clone(), system: self.capture.system_error.clone().map_or(system, Err), system_open, silent, system_silent }
+    }
+
+    /// Opens what the project's tracks take from, and closes what none takes from.
+    fn sync_capture(&mut self, project: &Project) {
+        use crate::model::TrackInput;
+        let Some(rate) = self.running.as_ref().map(|r| r.sample_rate as u32) else { return };
+        let takes = |f: &dyn Fn(TrackInput) -> bool| project.tracks.iter().any(|t| !t.group && f(t.input));
+        let (device, system) = (takes(&|i| matches!(i, TrackInput::Mono(_) | TrackInput::Stereo(_))), takes(&|i| i == TrackInput::System));
+        if device && self.capture.device.is_none() && self.capture.device_error.is_none() {
+            match capture::open_device(self.settings.host, self.input_device.as_deref(), self.settings.device.as_deref(), rate) {
+                Ok((stream, reader, opened)) => {
+                    let silence = reader.silence();
+                    if self.send(Command::DeviceInput(Some(Box::new(reader)))) {
+                        self.capture.probed = Some(Ok((opened.name.clone(), opened.channels)));
+                        self.capture.device = Some((stream, opened, silence));
+                    }
+                }
+                Err(e) => self.capture.device_error = Some(e),
+            }
+        } else if !device {
+            self.close_device();
+        }
+        if system && self.capture.system.is_none() && self.capture.system_error.is_none() {
+            match capture::open_system(self.settings.host, rate) {
+                Ok((open, reader)) => {
+                    let silence = reader.silence();
+                    if self.send(Command::SystemInput(Some(Box::new(reader)))) {
+                        self.capture.system = Some((open, silence));
+                    }
+                }
+                Err(e) => self.capture.system_error = Some(e),
+            }
+        } else if !system && self.capture.system.is_some() && self.send(Command::SystemInput(None)) {
+            self.capture.system = None;
+        }
+    }
+
+    /// What recording has written, while the engine runs.
+    pub fn recording_progress(&self) -> Option<Arc<Mutex<recording::Progress>>> {
+        self.running.as_ref().map(|r| r.writer.progress.clone())
+    }
+
+    /// Records the inputs of `specs` from the song's next moment on, into their files: what is
+    /// written shows in `recording_progress`. Auto monitoring lets inputs through meanwhile.
+    pub fn begin_recording(&mut self, specs: Vec<recording::Spec>) {
+        let Some(running) = &self.running else { return };
+        running.writer.begin(specs, running.sample_rate as u32);
+        self.shared.recording.store(true, Ordering::Relaxed);
+    }
+
+    /// Ends recording: the files are closed once the audio thread has handed over the last of it.
+    pub fn end_recording(&mut self) {
+        self.shared.recording.store(false, Ordering::Relaxed);
+        if let Some(running) = &self.running {
+            running.writer.end();
+        }
+    }
+
     pub fn sync(&mut self, project: &Project, looping: bool, media: &mut crate::media_cache::MediaCache) {
+        self.sync_capture(project);
         let Some(running) = &mut self.running else { return };
+        while let Ok(old) = running.readers.pop() {
+            drop(old);
+        }
         while let Ok(old) = running.garbage.pop() {
             drop(old);
         }

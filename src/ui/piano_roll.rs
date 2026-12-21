@@ -13,9 +13,6 @@ use crate::session::{Snap, Tool};
 use crate::session::{Focus, Session};
 use crate::keymap::{self, Action};
 
-const KEY_W: f32 = 56.0;
-pub(super) const TAKE_H: f32 = 18.0;
-
 #[derive(Clone, Copy, PartialEq)]
 enum Edge {
     Body,
@@ -56,7 +53,7 @@ pub struct PianoRoll {
     pub(super) selected: BTreeSet<usize>,
     drag: Drag,
     last_length: f64,
-    swipe: Option<(u32, f64)>,
+    takes: super::takes_lane::TakesLane,
     slice_hint: Option<f64>,
     /// Where the slice tool would cut notes: x, top and bottom of each.
     cut_marks: Vec<(f32, f32, f32)>,
@@ -89,7 +86,7 @@ impl Default for PianoRoll {
             selected: BTreeSet::new(),
             drag: Drag::None,
             last_length: 1.0,
-            swipe: None,
+            takes: Default::default(),
             slice_hint: None,
             cut_marks: Vec::new(),
             layer_request: None,
@@ -698,29 +695,11 @@ impl PianoRoll {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn takes_panel(&mut self, ui: &mut Ui, rect: Rect, midi: &mut MidiData, color: Color32, snap: crate::session::Snap, bypass: bool, range: (f64, f64), axis: &TimeAxis) -> bool {
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::panel_dark());
-        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
-        let count = midi.takes.len();
-        let row_h = ((rect.height() - 2.0) / count as f32).min(TAKE_H);
-        let lanes = Rect::from_min_max(pos2(rect.left() + KEY_W, rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0 + row_h * count as f32));
-        let row = |i: usize| Rect::from_min_size(pos2(rect.left(), lanes.top() + i as f32 * row_h), vec2(rect.width(), row_h));
-        let mut action: Option<(u32, f64, f64)> = None;
-
-        for (i, take) in midi.takes.iter().enumerate() {
-            let r = row(i);
-            let lane = Rect::from_min_max(pos2(lanes.left(), r.top()), r.max);
-            if i % 2 == 1 {
-                painter.rect_filled(lane, 0.0, Color32::from_white_alpha(4));
-            }
-            let segments: Vec<(f64, f64)> = midi.comp.iter().filter(|c| c.take == take.id).map(|c| (c.start, c.end)).collect();
-            for &(a, b) in &segments {
-                let seg = Rect::from_min_max(pos2(axis.x_written(a).max(lane.left()), lane.top() + 1.0), pos2(axis.x_written(b).min(lane.right()), lane.bottom() - 1.0));
-                if seg.width() > 0.0 {
-                    painter.rect_filled(seg, 0.0, color.gamma_multiply(0.28));
-                    painter.rect_stroke(seg, 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.8)), StrokeKind::Inside);
-                }
-            }
+        let rows: Vec<u32> = midi.takes.iter().map(|t| t.id).collect();
+        let takes = &midi.takes;
+        // Each take's notes, a line each by pitch, lit where the comp picks them.
+        let paint = |painter: &egui::Painter, lane: Rect, take: u32, segments: &[(f64, f64)]| {
+            let Some(take) = takes.iter().find(|t| t.id == take) else { return };
             let (lo, hi) = take.notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
             let span = (hi.saturating_sub(lo) as f32).max(1.0);
             for n in &take.notes {
@@ -731,7 +710,7 @@ impl PianoRoll {
                 }
                 let y = lane.bottom() - 3.0 - (n.pitch - lo) as f32 / span * (lane.height() - 6.0);
                 painter.line_segment([pos2(x0.max(lane.left()), y), pos2(x1.min(lane.right()), y)], Stroke::new(2.0_f32, theme::text_dim().gamma_multiply(0.7)));
-                for &(a, b) in &segments {
+                for &(a, b) in segments {
                     let (from, to) = (n.start.max(a), n.end().min(b));
                     if to > from {
                         let (fx, tx) = (axis.x_written(from).max(lane.left()), axis.x_written(to).max(axis.x_written(from) + 2.0).min(lane.right()));
@@ -739,77 +718,13 @@ impl PianoRoll {
                     }
                 }
             }
-            let label = Rect::from_min_max(r.min, pos2(lanes.left(), r.bottom()));
-            let used = !segments.is_empty();
-            painter.rect_filled(label, 0.0, if used { color.gamma_multiply(0.22) } else { theme::panel() });
-            painter.text(
-                pos2(label.left() + 6.0, label.center().y),
-                Align2::LEFT_CENTER,
-                format!("Take {}", i + 1),
-                FontId::proportional(10.0),
-                if used { theme::text() } else { theme::text_dim() },
-            );
-            let response = ui.interact(label, ui.id().with(("take_label", take.id)), Sense::click());
-            super::widgets::name_area(&response, &format!("Take {}", i + 1));
-            if response.on_hover_text("Use this whole take").clicked() {
-                action = Some((take.id, range.0, range.1));
-            }
-        }
-
-        let response = ui.interact(lanes, ui.id().with("take_lanes"), Sense::click_and_drag());
-        super::widgets::name_area(&response, "Takes");
-        let take_under = |y: f32| -> Option<u32> {
-            let i = ((y - lanes.top()) / row_h).floor();
-            (i >= 0.0).then(|| midi.takes.get(i as usize).map(|t| t.id)).flatten()
         };
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            && let Some(take) = take_under(origin.y)
-        {
-            self.swipe = Some((take, snap.apply(axis.written(origin.x), bypass)));
-        }
-        if let Some((take, from)) = self.swipe
-            && let Some(pos) = response.interact_pointer_pos().or(response.hover_pos())
-        {
-            let to = snap.apply(axis.written(pos.x), bypass);
-            let (a, b) = (from.min(to).max(range.0), from.max(to).min(range.1));
-            if let Some(i) = midi.takes.iter().position(|t| t.id == take) {
-                let r = row(i);
-                let preview = Rect::from_min_max(pos2(axis.x_written(a), r.top()), pos2(axis.x_written(b), r.bottom()));
-                painter.rect_filled(preview, 0.0, theme::select().gamma_multiply(0.15));
-                painter.rect_stroke(preview, 0.0, Stroke::new(1.0_f32, theme::select()), StrokeKind::Inside);
-            }
-            if response.drag_stopped() {
-                self.swipe = None;
-                if b > a {
-                    action = Some((take, a, b));
-                }
-            }
-        }
-        if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-            && let Some(take) = take_under(pos.y)
-        {
-            let beat = axis.written(pos.x);
-            let (a, b) = match midi.comp.iter().find(|c| beat >= c.start && beat < c.end) {
-                Some(c) => (c.start, c.end),
-                None => {
-                    let g = match snap {
-                        crate::session::Snap::Grid(g) => g,
-                        crate::session::Snap::Off => 1.0,
-                    };
-                    ((beat / g).floor() * g, (beat / g).floor() * g + g)
-                }
-            };
-            action = Some((take, a.max(range.0), b.min(range.1)));
-        }
-        response.on_hover_text("Drag across a take to comp that range from it · click to swap the segment");
-        match action {
-            Some((take, a, b)) if b > a => {
+        match self.takes.show(ui, rect, &rows, &midi.comp, color, snap, bypass, range, axis, &paint) {
+            Some((take, a, b)) => {
                 midi.comp_range(take, a, b);
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 

@@ -1764,3 +1764,350 @@ fn the_launcher_plays_alone_without_the_timeline_or_its_automation() {
         assert!(rms(&part(&faded, 0.3, 1.4)) > 0.05, "{kind:?}: and before it, before the fade");
     }
 }
+
+/// An input device in a test: on the output's clock, each block of what it hears coming in just
+/// after that block played, as a device that hears what sounds the moment it sounds.
+struct FakeInput {
+    feed: super::input::Feed,
+    at: usize,
+    _readers: rtrb::Consumer<Box<super::input::Reader>>,
+}
+
+impl Rig {
+    /// Plugs in an input device of `channels` channels, and a writer for what is recorded.
+    fn plug(&mut self, channels: usize) -> (FakeInput, super::recording::Writer) {
+        let (feed, reader) = super::input::ring(channels, SR as u32, SR as u32);
+        // Room for all a test plays, which goes faster than the writer may keep up with.
+        let (samples_tx, samples_rx) = rtrb::RingBuffer::new(channels * SR as usize * 12);
+        let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
+        let (readers_tx, readers_rx) = rtrb::RingBuffer::new(16);
+        self.renderer.connect_inputs(samples_tx, pieces_tx, readers_tx);
+        assert!(self.commands.push(Command::DeviceInput(Some(Box::new(reader)))).is_ok());
+        (FakeInput { feed, at: 0, _readers: readers_rx }, super::recording::Writer::start(samples_rx, pieces_rx))
+    }
+
+    /// Plays `seconds` with `signal(frame, channel)` coming in: the left of what comes out.
+    fn play_input(&mut self, input: &mut FakeInput, seconds: f32, signal: &dyn Fn(usize, usize) -> f32) -> Vec<f32> {
+        let mut buf = vec![0f32; BLOCK * 2];
+        let mut out = Vec::new();
+        for _ in 0..(seconds * SR / BLOCK as f32).round() as usize {
+            self.renderer.process(&mut buf);
+            out.extend(buf.chunks_exact(2).map(|f| f[0]));
+            let at = input.at;
+            input.feed.push(BLOCK, std::time::Duration::ZERO, |f, c| signal(at + f, c));
+            input.at += BLOCK;
+        }
+        out
+    }
+}
+
+fn input_project() -> (Project, Uid) {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let t = project.add_track("Voice");
+    project.track_mut(t).unwrap().input = crate::model::TrackInput::Mono(0);
+    (project, t)
+}
+
+fn tone(frame: usize) -> f32 {
+    (std::f32::consts::TAU * 1000.0 * frame as f32 / SR).sin() * 0.25
+}
+
+#[test]
+fn monitoring_lets_the_input_through_by_mode_arming_and_transport() {
+    use crate::model::Monitor;
+    // (mode, armed, playing, recording, heard)
+    let cases = [
+        (Monitor::Auto, false, false, false, false),
+        (Monitor::Auto, true, false, false, true),
+        (Monitor::Auto, true, true, false, false),
+        (Monitor::Auto, true, true, true, true),
+        (Monitor::In, false, true, false, true),
+        (Monitor::In, false, false, false, true),
+        (Monitor::Off, true, false, false, false),
+        (Monitor::Off, true, true, true, false),
+    ];
+    for (mode, armed, playing, recording, heard) in cases {
+        let (mut project, t) = input_project();
+        let track = project.track_mut(t).unwrap();
+        track.monitor = mode;
+        track.arm = armed;
+        let mut rig = Rig::new();
+        let (mut input, _writer) = rig.plug(1);
+        rig.sync(&project, false);
+        rig.shared.recording.store(recording, Ordering::Relaxed);
+        if playing {
+            rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        }
+        let out = rig.play_input(&mut input, 0.5, &|f, _| tone(f));
+        let level = rms(&out[(0.2 * SR) as usize..]);
+        let case = format!("{mode:?} armed={armed} playing={playing} recording={recording}");
+        if heard {
+            // The tone at its own level through a fader at 0 dB, panned to the middle.
+            assert!((level - 0.25 / 2f32.sqrt()).abs() < 0.02, "{case}: {level}");
+        } else {
+            assert!(level < 1e-6, "{case}: {level}");
+        }
+    }
+}
+
+#[test]
+fn a_monitored_input_goes_through_the_tracks_fader_and_meter() {
+    let (mut project, t) = input_project();
+    let track = project.track_mut(t).unwrap();
+    track.monitor = crate::model::Monitor::In;
+    track.volume.value = track.volume.normalize(-6.0206);
+    let mut rig = Rig::new();
+    let (mut input, _writer) = rig.plug(1);
+    rig.sync(&project, false);
+    let out = rig.play_input(&mut input, 0.5, &|f, _| tone(f));
+    let level = rms(&out[(0.2 * SR) as usize..]);
+    assert!((level - 0.125 / 2f32.sqrt()).abs() < 0.01, "half as loud at -6 dB: {level}");
+    let mut metered = 0f32;
+    while let Ok(m) = rig.meters.pop() {
+        if m.id == t {
+            metered = metered.max(m.peak[0]);
+        }
+    }
+    assert!(metered > 0.05, "the track's meter shows it: {metered}");
+}
+
+/// Records `tracks` of `project` from `from` for `seconds` with `signal` coming in, as the app
+/// does: the clips laid in, the files closed. Gives the history's label.
+#[allow(clippy::too_many_arguments)]
+fn record(project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
+    let mut rig = Rig::new();
+    let (mut input, writer) = rig.plug(2);
+    let (mut rec, specs) = crate::audio_recorder::AudioRecorder::start(project, tracks, from, looping, comping, writer.progress.clone()).expect("tracks to record");
+    let heard = rec.engine_view(project);
+    if late.1 > 0 {
+        rig.sync_late(&heard, late.1);
+    } else {
+        rig.sync(&heard, looping);
+    }
+    rig.renderer.set_output_delay(late.0);
+    let count = specs.len();
+    writer.begin(specs, SR as u32);
+    while writer.progress.lock().unwrap().takes.len() < count {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    rig.shared.recording.store(true, Ordering::Relaxed);
+    rig.commands.push(Command::Seek { beat: from, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    // A frame at a time from the app's side: the clips grow as it comes in.
+    let mut blocks = (seconds * SR / BLOCK as f32).round() as usize;
+    while blocks > 0 {
+        let n = blocks.min(8);
+        rig.play_input(&mut input, (n * BLOCK) as f32 / SR, signal);
+        rec.update(project, &mut media);
+        blocks -= n;
+    }
+    rig.shared.recording.store(false, Ordering::Relaxed);
+    rig.play_input(&mut input, 0.05, signal);
+    writer.end();
+    rec.stopping = true;
+    let begun = std::time::Instant::now();
+    while !rec.done() {
+        assert!(begun.elapsed().as_secs() < 5, "the files are closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if std::env::var_os("MMS_SHOW_MARKS").is_some() {
+        for w in &writer.progress.lock().unwrap().takes {
+            eprintln!("{:?} frames={} marks={:?}", w.track, w.frames, w.marks);
+        }
+    }
+    let label = rec.finish(project, &mut media).expect("something recorded");
+    (label, media)
+}
+
+fn recorded_clip(project: &Project, track: Uid) -> &crate::model::Clip {
+    project.track(track).unwrap().clips.iter().find(|c| c.kind() == crate::model::ClipKind::Audio).expect("a recorded clip")
+}
+
+fn file_of(clip: &crate::model::Clip) -> (u32, Vec<Vec<f32>>) {
+    let crate::model::ClipContent::Audio(m) = &clip.content else { panic!("audio") };
+    super::recording::read_wav(m.path.as_deref().unwrap())
+}
+
+fn loudest(samples: &[f32]) -> usize {
+    samples.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0
+}
+
+#[test]
+fn a_recording_lands_where_it_was_played_along_to_whatever_the_latency() {
+    // The output 100 ms behind what is given to it, the mix 20 ms behind that: an impulse played
+    // on beat 2 as it was heard comes in that much later, and is put back on beat 2.
+    for late in [(0u64, 0u32), (4800, 0), (4800, 960)] {
+        let (mut project, t) = input_project();
+        project.track_mut(t).unwrap().arm = true;
+        let at = SR as usize + late.0 as usize + late.1 as usize;
+        let (label, _) = record(&mut project, &[t], 0.0, false, false, 2.0, &|f, _| if f == at { 0.9 } else { 0.0 }, late);
+        assert_eq!(label, "Record Audio");
+        let clip = recorded_clip(&project, t);
+        let (rate, file) = file_of(clip);
+        assert_eq!((rate, file.len()), (SR as u32, 1), "one channel at the output's rate");
+        let frame = loudest(&file[0]);
+        let beat = clip.start - clip.offset + frame as f64 / SR as f64 * 2.0;
+        assert!((beat - 2.0).abs() < 0.002, "{late:?}: on beat {beat}");
+        assert!(clip.start.abs() < 0.01, "{late:?}: from where it began, {}", clip.start);
+    }
+}
+
+#[test]
+fn several_tracks_record_their_own_channels_at_once() {
+    let (mut project, a) = input_project();
+    let b = project.add_track("Guitar");
+    for (t, input) in [(a, crate::model::TrackInput::Mono(0)), (b, crate::model::TrackInput::Mono(1))] {
+        let track = project.track_mut(t).unwrap();
+        track.input = input;
+        track.arm = true;
+    }
+    let (first, second) = (SR as usize / 2, SR as usize * 3 / 2);
+    let signal = |f: usize, c: usize| if (c == 0 && f == first) || (c == 1 && f == second) { 0.8 } else { 0.0 };
+    record(&mut project, &[a, b], 0.0, false, false, 2.0, &signal, (0, 0));
+    for (t, beat) in [(a, 1.0), (b, 3.0)] {
+        let clip = recorded_clip(&project, t);
+        let (_, file) = file_of(clip);
+        let frame = loudest(&file[0]);
+        let heard = clip.start + frame as f64 / SR as f64 * 2.0;
+        assert!((heard - beat).abs() < 0.002, "{} on beat {heard}", project.track(t).unwrap().name);
+        assert_eq!(file[0].iter().filter(|x| x.abs() > 0.1).count(), 1, "only its own channel");
+    }
+}
+
+/// What a pass round the loop holds: a tone that says which pass it was.
+fn pass_tone(f: usize, pass_starts: &[usize]) -> f32 {
+    let pass = pass_starts.iter().filter(|s| f >= **s).count();
+    (std::f32::consts::TAU * 1000.0 * f as f32 / SR).sin() * 0.2 * pass as f32
+}
+
+#[test]
+fn loop_recording_makes_a_take_of_each_pass_and_comps_the_newest() {
+    // Looping beats 0 to 4 (two seconds) from beat 1: the first pass from beat 1, the second the
+    // whole loop, the third up to beat 2 where it stops.
+    let (mut project, t) = input_project();
+    project.track_mut(t).unwrap().arm = true;
+    project.loop_range = (0.0, 4.0);
+    let starts = [0, (1.5 * SR) as usize, (3.5 * SR) as usize];
+    let (label, _) = record(&mut project, &[t], 1.0, true, true, 4.5, &|f, _| pass_tone(f, &starts), (0, 0));
+    assert_eq!(label, "Record 3 Takes");
+    let clip = recorded_clip(&project, t).clone();
+    assert_eq!((clip.start, clip.length), (0.0, 4.0), "over the loop");
+    assert!(clip.offset.abs() < 1e-9, "the file starts with the loop: {}", clip.offset);
+    let crate::model::ClipContent::Audio(m) = &clip.content else { panic!() };
+    assert_eq!(m.takes.len(), 2, "the second and third passes over the first, the clip's own file");
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    let comp: Vec<(f64, f64, u32)> = m.comp.iter().map(|c| (c.start, c.end, c.take)).collect();
+    let (second, third) = (m.takes[0].id, m.takes[1].id);
+    assert!(comp.len() == 2 && near(comp[0].0, 0.0) && near(comp[0].1, 2.0) && comp[0].2 == third && near(comp[1].0, 2.0) && near(comp[1].1, 4.0) && comp[1].2 == second, "{comp:?}");
+    assert!(comp[0].0 == 0.0 && comp[1].1 == 4.0, "the comp meets the clip's edges exactly: {comp:?}");
+    // The first pass is padded to start with the loop: silence up to beat 1, then the pass.
+    let (_, file) = file_of(&clip);
+    let s = |beat: f64| (beat / 2.0 * SR as f64) as usize;
+    assert!(rms(&file[0][s(0.1)..s(0.9)]) < 1e-6, "nothing before recording began");
+    assert!((rms(&file[0][s(1.2)..s(3.8)]) - 0.2 / 2f32.sqrt()).abs() < 0.01, "the first pass");
+    // Each take is the file where its pass is: the clip's file `shift` later.
+    for (take, level) in [(second, 0.4), (third, 0.6)] {
+        let (_, shift) = m.take_file(take).unwrap();
+        let from = ((shift + 0.25) * SR as f64) as usize;
+        assert!((rms(&file[0][from..from + (0.5 * SR) as usize]) - level / 2f32.sqrt()).abs() < 0.01, "take {take} at {shift}");
+    }
+    // Played back, the third pass where it was recorded, the second after it.
+    let mut rig = Rig::new();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    media.insert_audio(m.path.as_deref().unwrap(), crate::audio_data::AudioBuffer::new(SR as u32, file[0].clone(), file[0].clone()));
+    rig.media = Some(media);
+    project.tracks[0].arm = false;
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let out = capture(&mut rig, 2.0);
+    let s = |beat: f64| (beat / 2.0 * SR as f64) as usize;
+    let level = |a: f64, b: f64| rms(&out[s(a)..s(b)]) * 2f32.sqrt();
+    assert!((level(0.1, 1.9) - 0.6).abs() < 0.02, "the third pass: {}", level(0.1, 1.9));
+    assert!((level(2.1, 3.9) - 0.4).abs() < 0.02, "the second pass: {}", level(2.1, 3.9));
+}
+
+#[test]
+fn a_recording_is_one_step_to_undo() {
+    let (mut project, t) = input_project();
+    project.track_mut(t).unwrap().arm = true;
+    let selection = crate::session::Selection::default();
+    let mut history = crate::history::History::start(&project, &selection, "New");
+    let before = project.clone();
+    let (label, _) = record(&mut project, &[t], 0.0, false, false, 1.0, &|f, _| tone(f), (0, 0));
+    history.commit(&mut project, &selection, false, Some(label));
+    let recorded = project.clone();
+    assert_eq!(recorded.track(t).unwrap().clips.len(), 1);
+    let mut selection = selection;
+    history.undo(&mut project, &mut selection);
+    assert_eq!(project, before);
+    history.redo(&mut project, &mut selection);
+    assert_eq!(project, recorded);
+}
+
+#[test]
+fn punching_into_a_clip_with_comping_on_makes_a_take_of_it() {
+    use crate::model::ClipContent;
+    let (mut project, t) = input_project();
+    project.track_mut(t).unwrap().arm = true;
+    // A clip from beat 0 to 4 of a file of its own; recording from beat 1 for three beats runs
+    // past its end.
+    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 4.0);
+    let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+    m.path = Some("/virtual/before.wav".into());
+    let id = clip.id;
+    project.track_mut(t).unwrap().clips.push(clip);
+    let (label, _) = record(&mut project, &[t], 1.0, false, true, 1.5, &|f, _| tone(f), (0, 0));
+    assert_eq!(label, "Record Audio");
+    let clips = &project.track(t).unwrap().clips;
+    assert_eq!(clips.len(), 1, "no clip of its own");
+    let clip = project.clip(id).unwrap();
+    assert!((clip.end() - 4.0).abs() < 0.01, "it ends where recording did: {}", clip.end());
+    let ClipContent::Audio(m) = &clip.content else { unreachable!() };
+    assert_eq!(m.takes.len(), 1);
+    let comp = m.comp[0];
+    assert!((comp.start - 1.0).abs() < 0.02 && (comp.end - 4.0).abs() < 0.02 && comp.take == m.takes[0].id, "{comp:?}");
+    // The take's file starts where recording did, a beat into the clip: half a second later in
+    // its file than the clip's own would be there.
+    assert!((m.takes[0].shift + 0.5).abs() < 0.01, "{}", m.takes[0].shift);
+    // With comping off, a clip of its own over it instead.
+    let (mut project, t) = input_project();
+    project.track_mut(t).unwrap().arm = true;
+    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 4.0);
+    let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+    m.path = Some("/virtual/before.wav".into());
+    project.track_mut(t).unwrap().clips.push(clip);
+    record(&mut project, &[t], 1.0, false, false, 1.0, &|f, _| tone(f), (0, 0));
+    let mut spans: Vec<(f64, f64)> = project.track(t).unwrap().clips.iter().map(|c| (c.start, c.end())).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(spans.len(), 3, "the old clip cut round the new one: {spans:?}");
+}
+
+#[test]
+fn a_comped_clip_plays_each_take_where_the_comp_picks_it_crossfading_between() {
+    use crate::model::{AudioTake, ClipContent};
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    // The clip (beats 2 to 6) plays a 440 Hz file; a take of 660 Hz, a second later in its own
+    // file, is picked from beat 1 to beat 3 of the content.
+    let take_path = std::path::PathBuf::from("/virtual/take.wav");
+    let n = (SR * 8.0) as usize;
+    let other: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * 660.0 * i as f32 / SR).sin() * 0.5).collect();
+    rig.media.as_mut().unwrap().insert_audio(&take_path, crate::audio_data::AudioBuffer::new(SR as u32, other.clone(), other));
+    let clip = &mut project.tracks[0].clips[0];
+    let ClipContent::Audio(m) = &mut clip.content else { panic!() };
+    m.takes.push(AudioTake { id: 1, path: Some(take_path), media: None, shift: 1.0 });
+    m.comp_range(1, 1.0, 3.0);
+    rig.sync(&project, false);
+    let out = capture(&mut rig, 3.2);
+    let s = |beat: f64| (beat / 2.0 * SR as f64) as usize;
+    assert!((crossings(&out[s(2.1)..s(2.9)]) - 440.0).abs() < 4.0, "its own file before the take");
+    assert!((crossings(&out[s(3.1)..s(4.9)]) - 660.0).abs() < 4.0, "the take where picked: {}", crossings(&out[s(3.1)..s(4.9)]));
+    assert!((crossings(&out[s(5.1)..s(5.9)]) - 440.0).abs() < 4.0, "its own file after");
+    // Both through their switch at full level, without a click: no jump larger than the tones' own.
+    assert!(rms(&out[s(2.9)..s(3.1)]) > 0.25, "crossfaded, not dipped: {}", rms(&out[s(2.9)..s(3.1)]));
+    let worst = out[s(2.5)..s(5.5)].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    // Crossfading at equal power, the two together are up to √2 as steep as one alone.
+    let steepest = 0.5 * std::f32::consts::TAU * 660.0 / SR * std::f32::consts::SQRT_2;
+    assert!(worst < steepest, "a click of {worst} (the tones change by {steepest} at most)");
+}

@@ -127,6 +127,7 @@ pub struct AudioEditor {
     moving: Option<(Uid, f64)>,
     /// What the lane snaps to as it last showed, for warping to its grid.
     snap: Snap,
+    takes: super::takes_lane::TakesLane,
 }
 
 fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usize, f64) {
@@ -269,6 +270,7 @@ impl Default for AudioEditor {
             fade_drag: None,
             moving: None,
             snap: Snap::Off,
+            takes: Default::default(),
         }
     }
 }
@@ -578,6 +580,52 @@ impl AudioEditor {
             }
             (Groove::Hits, _, Some(t)) => t.iter().map(|t| (m.beat_at(*t, spb), m.quantize_target(*t, grid_size, self.strength as f64, spb, origin), false)).collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The takes an audio clip is comped from, in clip mode: its own file first, then each take
+    /// laid over it, each drawn where its content is and lit where the comp picks it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn takes_panel(&mut self, ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, media: &mut MediaCache, id: Uid, axis: &TimeAxis) {
+        let spb = project.seconds_per_beat();
+        let snap = session.grid.snap(axis.px_per_beat);
+        let bypass = keymap::active(ui, Action::SnapBypass);
+        let track_color = project.clip_track(id).map_or(theme::accent(), |t| t.color);
+        let Some(clip) = project.clip(id) else { return };
+        let ClipContent::Audio(m) = &clip.content else { return };
+        let color = clip.tint(track_color);
+        let Some(span) = spans(clip, true).first().copied() else { return };
+        let local = axis.for_clip(clip).shifted(span.shift);
+        let range = (clip.offset, clip.offset + clip.length);
+        let buffers = super::arranger::audio_of(media, m);
+        let rows: Vec<u32> = std::iter::once(0).chain(m.takes.iter().map(|t| t.id)).collect();
+        let paint = |painter: &egui::Painter, lane: Rect, take: u32, segments: &[(f64, f64)]| {
+            let Some((_, buffer)) = buffers.iter().find(|(t, _)| *t == take) else { return };
+            let shift = m.take_file(take).map_or(0.0, |(_, s)| s);
+            let rate = buffer.rate as f64;
+            let at = |x: f32| vec![((m.source_at(local.written(x), spb) + shift) * rate, 1.0)];
+            super::preview::paint_mix(painter, lane.shrink2(vec2(0.0, 1.0)), buffer, &at, theme::text_dim().gamma_multiply(0.6));
+            for &(a, b) in segments {
+                let lit = Rect::from_x_y_ranges(local.x_written(a)..=local.x_written(b), lane.y_range()).intersect(painter.clip_rect());
+                if lit.width() > 0.0 {
+                    super::preview::paint_mix(&painter.with_clip_rect(lit), lane.shrink2(vec2(0.0, 1.0)), buffer, &at, color);
+                }
+            }
+        };
+        let picked = self.takes.show(ui, rect, &rows, &m.comp, color, snap, bypass, range, &local, &paint);
+        if let Some((take, a, b)) = picked
+            && let Some(ClipContent::Audio(m)) = project.clip_mut(id).map(|c| &mut c.content)
+        {
+            m.comp_range(take, a, b);
+            session.action_label = Some("Comp Takes".into());
+        }
+    }
+
+    /// The takes an audio clip has, its own file counted: none when it isn't comped.
+    pub fn take_count(project: &Project, id: Uid) -> usize {
+        match project.clip(id).map(|c| &c.content) {
+            Some(ClipContent::Audio(m)) if !m.takes.is_empty() => m.takes.len() + 1,
+            _ => 0,
         }
     }
 
@@ -927,6 +975,8 @@ impl AudioEditor {
             let film = if video { path.as_deref().and_then(|p| media.thumbnails(ui.ctx(), p)) } else { None };
             let has_audio = path.as_deref().and_then(|p| media.info(p)).is_none_or(|i| i.has_audio);
             let buffer = if has_audio { path.as_deref().and_then(|p| media.audio(p)) } else { None };
+            // A comped clip's takes, drawn each where the comp picks it.
+            let takes = if m.takes.is_empty() { Vec::new() } else { super::arranger::audio_of(media, m) };
             let marks = match analysis.filter(|a| a.clip == item.id && self.preview) {
                 Some(a) => self.groove_marks(a, m, clip.start - clip.offset, snap, spb, bpb),
                 None => Vec::new(),
@@ -960,7 +1010,17 @@ impl AudioEditor {
                         x += w;
                     }
                 }
-                if let Some(b) = &buffer
+                if !takes.is_empty() && wave_rect.height() > 6.0 {
+                    for (take, b) in &takes {
+                        let rate = b.rate as f64;
+                        let at = |x: f32| {
+                            let beat = axis.beat(x);
+                            let gain = if beat >= clip.start && beat <= clip.end() { clip.fade_gain(beat) } else { 1.0 };
+                            m.sounding_takes(local.written(x), spb).into_iter().filter(|t| t.0 == *take).map(|(_, s, g)| (s * rate, g * gain)).collect()
+                        };
+                        super::preview::paint_mix(&inside, wave_rect, b, &at, ink);
+                    }
+                } else if let Some(b) = &buffer
                     && wave_rect.height() > 6.0
                 {
                     let rate = b.rate as f64;

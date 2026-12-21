@@ -44,7 +44,8 @@ cat > "$contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>To connect directly with people in your session who are on the same network.</string>
-  <key>NSMicrophoneUsageDescription</key><string>A plugin running in mms wants to use the microphone.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>To record what other programs play into a track whose input is System Audio.</string>
+  <key>NSMicrophoneUsageDescription</key><string>To record and monitor the audio input on tracks that take from it, and for plugins that use the microphone.</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict>
 </plist>

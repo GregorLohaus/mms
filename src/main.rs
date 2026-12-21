@@ -2,6 +2,7 @@
 mod app;
 mod audio;
 mod audio_data;
+mod audio_recorder;
 mod bounce;
 mod changes;
 mod config;

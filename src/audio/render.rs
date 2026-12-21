@@ -9,6 +9,8 @@ use rtrb::{Consumer, Producer};
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared};
+use super::input::{MOST_CHANNELS, Reader};
+use super::recording::Piece;
 use crate::audio_data::AudioBuffer;
 use crate::model::Uid;
 
@@ -99,6 +101,49 @@ pub struct Renderer {
     output_delay: u64,
     /// The first frame of the buffer being rendered.
     buffer_start: u64,
+    inputs: Inputs,
+}
+
+/// What comes in: an input device's channels and the system's sound, each read a slice at a time
+/// into the bus, and handed over to be written while recording.
+struct Inputs {
+    device: Option<Box<Reader>>,
+    system: Option<Box<Reader>>,
+    /// The device's channels, then the system's two.
+    bus: Box<[[f32; SLICE]; MOST_CHANNELS + 2]>,
+    /// How long ago each of the two was heard, in output frames, for this slice; None when it had
+    /// nothing.
+    ages: [Option<f64>; 2],
+    /// When the buffer being rendered was asked for.
+    now: Instant,
+    record: Option<(Producer<f32>, Producer<Piece>)>,
+    recording: bool,
+    /// Recording has ended where this output frame sounded, and when that was: what comes in
+    /// until the inputs have caught up with it (what was played before then, still on its way) is
+    /// recorded yet.
+    until: Option<(u64, u64)>,
+    /// Readers let go of, to be dropped off the audio thread.
+    garbage: Option<Producer<Box<Reader>>>,
+}
+
+impl Inputs {
+    fn device_channels(&self) -> usize {
+        self.device.as_ref().map_or(0, |d| d.channels)
+    }
+
+    /// The left and right channels of the bus `input` takes.
+    fn pick(&self, input: crate::model::TrackInput) -> Option<(usize, usize)> {
+        let device = self.device_channels();
+        let (l, r) = input.channels(device)?;
+        let source = if l >= device { 1 } else { 0 };
+        self.ages[source].is_some().then_some((l, r))
+    }
+
+    fn put_away(&mut self, reader: Option<Box<Reader>>) {
+        if let (Some(r), Some(g)) = (reader, self.garbage.as_mut()) {
+            let _ = g.push(r);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -478,6 +523,18 @@ impl Effects<'_> {
     }
 }
 
+/// Adds a track's input to its sound when it is heard: `playing` while the song plays or counts in.
+fn monitor(inputs: &Inputs, track: &mut TrackSnapshot, len: usize, playing: bool) {
+    if track.group || !track.monitor.hears(track.armed, playing, inputs.recording) {
+        return;
+    }
+    let Some((l, r)) = inputs.pick(track.input) else { return };
+    for i in 0..len {
+        track.state.block.l[i] += inputs.bus[l][i];
+        track.state.block.r[i] += inputs.bus[r][i];
+    }
+}
+
 impl Renderer {
     pub fn new(
         sample_rate: f32,
@@ -526,7 +583,145 @@ impl Renderer {
             history_len: 0,
             output_delay: 0,
             buffer_start: 0,
+            inputs: Inputs {
+                device: None,
+                system: None,
+                bus: Box::new([[0.0; SLICE]; MOST_CHANNELS + 2]),
+                ages: [None; 2],
+                now: Instant::now(),
+                record: None,
+                recording: false,
+                until: None,
+                garbage: None,
+            },
         }
+    }
+
+    /// Where what is read of the inputs goes while recording, and where readers let go of go.
+    pub fn connect_inputs(&mut self, samples: Producer<f32>, pieces: Producer<Piece>, garbage: Producer<Box<Reader>>) {
+        self.inputs.record = Some((samples, pieces));
+        self.inputs.garbage = Some(garbage);
+    }
+
+    /// Reads this slice of the inputs into the bus, and while recording hands it over with where
+    /// in the song each frame of it was heard.
+    fn read_inputs(&mut self, len: usize) {
+        let now = self.inputs.now;
+        let device = self.inputs.device_channels();
+        let Inputs { device: reader, system, bus, ages, .. } = &mut self.inputs;
+        ages[0] = reader.as_mut().and_then(|r| r.read(len, now, &mut bus[..r.channels]));
+        let (_, rest) = bus.split_at_mut(device);
+        ages[1] = system.as_mut().and_then(|r| r.read(len, now, &mut rest[..2]));
+        if ages[1].is_none() {
+            rest[0][..len].fill(0.0);
+            rest[1][..len].fill(0.0);
+        }
+        let recording = self.shared.recording.load(Ordering::Relaxed);
+        if !recording && !self.inputs.recording {
+            return;
+        }
+        if recording {
+            self.inputs.recording = true;
+            self.inputs.until = None;
+        } else if self.inputs.until.is_none() {
+            self.inputs.until = Some((self.sounding(), self.frame));
+        }
+        let until = self.inputs.until;
+        let mut behind = false;
+        let sounding = self.sounding() as f64;
+        for source in 0..2 {
+            let Some(age) = self.inputs.ages[source] else { continue };
+            let (from, width) = if source == 0 { (0, device) } else { (device, 2) };
+            // Heard when the frame `age` before now was sounding; what was heard before anything
+            // sounded isn't.
+            let at = (sounding - age).round();
+            let skip = (-at).max(0.0) as usize;
+            if skip >= len {
+                continue;
+            }
+            let first = at.max(0.0) as u64;
+            let mut take = len - skip;
+            if let Some((end, _)) = until {
+                take = take.min(end.saturating_sub(first) as usize);
+                behind |= first + ((len - skip) as u64) < end;
+                if take == 0 {
+                    continue;
+                }
+            }
+            let mut spans = [(0usize, 0usize, 0f64, 0f64, 0u32); 4];
+            let count = self.spans(first, take, &mut spans);
+            let Some((samples, pieces)) = &mut self.inputs.record else { return };
+            for &(offset, n, beat, beats_per_sample, lap) in &spans[..count] {
+                let offset = offset + skip;
+                if samples.slots() < n * width || pieces.slots() < 2 {
+                    continue;
+                }
+                if let Ok(mut chunk) = samples.write_chunk_uninit(n * width) {
+                    let (a, b) = chunk.as_mut_slices();
+                    for (k, slot) in a.iter_mut().chain(b.iter_mut()).enumerate() {
+                        slot.write(self.inputs.bus[from + k % width][offset + k / width]);
+                    }
+                    unsafe { chunk.commit_all() };
+                }
+                let _ = pieces.push(Piece { frames: n as u32, width: width as u16, source: source as u8, beat, beats_per_sample, lap, end: false });
+            }
+        }
+        // Caught up with where recording ended (or given up after a second): the files can close.
+        if let Some((_, asked)) = until
+            && (!behind || self.frame.saturating_sub(asked) > self.sample_rate as u64)
+        {
+            self.inputs.recording = false;
+            self.inputs.until = None;
+            if let Some((_, pieces)) = &mut self.inputs.record {
+                let _ = pieces.push(Piece { end: true, ..Default::default() });
+            }
+        }
+    }
+
+    /// The stretches of output frames from `from` on for `len`, each with the beat and lap heard
+    /// at its first and how far on each next is (0 where the song wasn't moving): what was read
+    /// the mix's latency before.
+    fn spans(&self, from: u64, len: usize, out: &mut [(usize, usize, f64, f64, u32); 4]) -> usize {
+        let latency = self.snapshot.latency as u64;
+        let entry = |k: usize| self.history[(self.history_next + HISTORY - self.history_len + k) % HISTORY];
+        let mut count = 0;
+        let mut i = 0;
+        while i < len && count < out.len() {
+            let at = from + i as u64;
+            // Before the mix's latency had passed nothing of the song was heard yet.
+            if at < latency {
+                let n = ((latency - at) as usize).min(len - i);
+                out[count] = (i, n, self.beat, 0.0, self.lap);
+                count += 1;
+                i += n;
+                continue;
+            }
+            let target = at - latency;
+            // The newest entry at or before it (they are in order), and where the one after it begins.
+            let (mut lo, mut hi) = (0, self.history_len);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if entry(mid).frame <= target { lo = mid + 1 } else { hi = mid }
+            }
+            let found = lo.checked_sub(1);
+            let (span, value) = match found {
+                Some(k) => {
+                    let h = entry(k);
+                    let until = (k + 1 < self.history_len).then(|| entry(k + 1).frame);
+                    let n = until.map_or(len - i, |u| ((u - target) as usize).clamp(1, len - i));
+                    (n, (h.beat + (target - h.frame) as f64 * h.beats_per_sample, h.beats_per_sample, h.lap))
+                }
+                None => {
+                    let first = (self.history_len > 0).then(|| entry(0).frame);
+                    let n = first.map_or(len - i, |f| ((f - target) as usize).clamp(1, len - i));
+                    (n, (self.beat, 0.0, self.lap))
+                }
+            };
+            out[count] = (i, span, value.0, value.1, value.2);
+            count += 1;
+            i += span;
+        }
+        count
     }
 
     pub fn set_output_delay(&mut self, samples: u64) {
@@ -797,6 +992,14 @@ impl Renderer {
                     self.preview = Some(PreviewLoop { buffer, frames: frames as i64, gain: self.shared.preview_gain(), at });
                 }
                 Command::PreviewStop => self.preview = None,
+                Command::DeviceInput(reader) => {
+                    let old = std::mem::replace(&mut self.inputs.device, reader);
+                    self.inputs.put_away(old);
+                }
+                Command::SystemInput(reader) => {
+                    let old = std::mem::replace(&mut self.inputs.system, reader);
+                    self.inputs.put_away(old);
+                }
                 Command::Halt => {
                     stop_plugins(&mut self.snapshot);
                     self.halted = true;
@@ -866,6 +1069,7 @@ impl Renderer {
         };
         let advancing = self.playing && self.count_in.is_none();
         self.remember(Heard { frame: self.frame, beat: self.beat, beats_per_sample: if advancing { beats_per_sample } else { 0.0 }, lap: self.lap });
+        self.read_inputs(len);
         self.frame += len as u64;
         let end = self.beat + len as f64 * beats_per_sample;
         self.master.clear();
@@ -907,10 +1111,11 @@ impl Renderer {
                     if region.end <= ctx.beat || region.start >= end {
                         continue;
                     }
-                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, gain, start, end: stop, fades, swing, .. } = region;
+                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, shift, gain, start, end: stop, fades, swing, .. } = region;
                     let Some(stretcher) = stretcher else { continue };
                     let rate = buffer.rate as f64;
                     let offset = *offset;
+                    let shift = *shift;
                     let warped = markers.len() >= 2;
                     let start_at = *start;
                     let swing = swing.as_ref();
@@ -922,7 +1127,7 @@ impl Renderer {
                                 None => n / samples_per_beat,
                             };
                         let seconds = if warped { crate::model::warp_source(markers, beat, spb) } else { beat * spb };
-                        seconds * rate
+                        (seconds + shift) * rate
                     };
                     let n0 = ((ctx.beat - *start) * samples_per_beat).round() as i64;
                     let total = (*stop - *start) * samples_per_beat;
@@ -941,6 +1146,7 @@ impl Renderer {
                     }
                 }
             }
+            monitor(&self.inputs, track, len, self.playing || self.count_in.is_some());
             self.notes_a.clear();
             if chase {
                 let first = track.notes.partition_point(|(b, _)| *b < from);
@@ -1212,6 +1418,7 @@ impl Renderer {
         let channels = self.channels.max(1);
         let frames = data.len() / channels;
         self.buffer_start = self.frame;
+        self.inputs.now = Instant::now();
         let mut done = 0;
         // The preview's volume, which it glides to in about 10 ms rather than clicking.
         let (volume, glide) = (self.shared.preview_gain(), 1.0 - (-1.0 / (0.01 * self.sample_rate)).exp());

@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2,
 use super::audio_editor::{AudioEditor, CONTROLS_W};
 use super::axis::{self, TimeAxis};
 use super::note_layers;
-use super::piano_roll::{PianoRoll, TAKE_H};
+use super::piano_roll::PianoRoll;
 use super::time_tools::{self, TimeOp};
 use super::{theme, widgets};
 use crate::keymap::{self, Action};
@@ -656,8 +656,17 @@ impl ClipEditor {
                 }
                 LaneKey::Midi => self.midi_lane(ui, rect, project, session, ids, &tracks_in, single),
                 LaneKey::Track(track) => {
+                    // A comped clip, alone, shows its takes under it.
+                    let comped = if single && !folded { ids.first().map_or(0, |id| AudioEditor::take_count(project, *id)) } else { 0 };
+                    let takes_h = super::takes_lane::height(comped, rect.height());
+                    let canvas = Rect::from_min_max(canvas.min, pos2(canvas.right(), canvas.bottom() - takes_h));
+                    let gutter = Rect::from_min_max(gutter.min, pos2(gutter.right(), gutter.bottom() - takes_h));
                     session.people.place_in_time(ui, On::Clips(*track), canvas, canvas, &view);
                     self.audio.lane(ui, canvas, project, session, media, *track, ids, &view, single, folded, analysis.as_ref(), &mut self.time_anchor, &tracks_in, &lane_at);
+                    if takes_h > 0.0 {
+                        let takes = Rect::from_min_max(pos2(rect.left(), canvas.bottom()), rect.max);
+                        self.audio.takes_panel(ui, takes, project, session, media, ids[0], &view);
+                    }
                     let painter = ui.painter_at(gutter);
                     painter.rect_filled(gutter, 0.0, theme::panel());
                     painter.rect_filled(Rect::from_min_size(gutter.min, vec2(3.0, gutter.height())), 0.0, project.track(*track).map_or(theme::accent(), |t| t.color));
@@ -847,7 +856,7 @@ impl ClipEditor {
         let strip_h = if single { 0.0 } else { (track_rows as f32 * 11.0 + 2.0).clamp(STRIP_H, 36.0) };
         let strip = Rect::from_min_max(pos2(area.left() + GUTTER, area.top()), pos2(area.right(), area.top() + strip_h));
         let velocity = Rect::from_min_max(pos2(strip.left(), area.bottom() - (area.height() * 0.22).clamp(32.0, 80.0)), area.right_bottom());
-        let takes_h = if take_count > 0 { (take_count as f32 * TAKE_H + 2.0).min(area.height() * 0.3) } else { 0.0 };
+        let takes_h = super::takes_lane::height(take_count, area.height());
         let takes = Rect::from_min_max(pos2(area.left(), velocity.top() - takes_h), pos2(area.right(), velocity.top()));
         // Each clip's layers, a band of rows each, in the order the clips are shown.
         let mut layered: Vec<(Uid, f32)> = Vec::new();

@@ -423,6 +423,104 @@ impl super::slices::Span for CompSegment {
     }
 }
 
+/// A comp: which take plays over each range of a clip's material, the clip's own (take 0) wherever
+/// it picks none. MIDI and audio clips comp alike.
+pub mod comp {
+    use super::CompSegment;
+
+    /// How long a switch from one take to another in an audio clip crossfades, in seconds, so it
+    /// doesn't click: half of it before where the switch is, half after.
+    pub const CROSSFADE: f64 = 0.01;
+
+    /// Where take `take` plays: its segments, or for the clip's own (0) everywhere no other take is
+    /// picked.
+    pub fn ranges(comp: &[CompSegment], take: u32) -> Vec<(f64, f64)> {
+        if take != 0 {
+            return comp.iter().filter(|s| s.take == take).map(|s| (s.start, s.end)).collect();
+        }
+        let mut out = Vec::new();
+        let mut from = f64::NEG_INFINITY;
+        for s in comp {
+            if s.start > from + 1e-9 {
+                out.push((from, s.start));
+            }
+            from = from.max(s.end);
+        }
+        out.push((from, f64::INFINITY));
+        out
+    }
+
+    /// The take playing at `at`: 0 where none is picked.
+    pub fn take_at(comp: &[CompSegment], at: f64) -> u32 {
+        comp.iter().find(|s| at >= s.start - 1e-9 && at < s.end - 1e-9).map_or(0, |s| s.take)
+    }
+
+    /// Which take plays from `a` to `b`, from `a`: each stretch of it, the clip's own (0) too.
+    pub fn over(comp: &[CompSegment], a: f64, b: f64) -> Vec<CompSegment> {
+        let mut out = Vec::new();
+        let mut from = a;
+        for s in comp.iter().filter(|s| s.end > a + 1e-9 && s.start < b - 1e-9) {
+            if s.start > from + 1e-9 {
+                out.push(CompSegment { start: from - a, end: s.start - a, take: 0 });
+            }
+            out.push(CompSegment { start: s.start.max(a) - a, end: s.end.min(b) - a, take: s.take });
+            from = s.end.min(b);
+        }
+        if b > from + 1e-9 {
+            out.push(CompSegment { start: from - a, end: b - a, take: 0 });
+        }
+        out
+    }
+
+    /// Picks take `take` from `start` to `end` (0 the clip's own) over what was picked there, as a
+    /// slice placed over others makes room.
+    pub fn pick(comp: &mut Vec<CompSegment>, take: u32, start: f64, end: f64) {
+        if end <= start + 1e-9 {
+            return;
+        }
+        let (mut segments, tails) = super::super::slices::make_room(std::mem::take(comp), (start, end), |_| false, 1e-9);
+        segments.extend(tails);
+        if take != 0 {
+            segments.push(CompSegment { start, end, take });
+        }
+        segments.sort_by(|a, b| a.start.total_cmp(&b.start));
+        super::super::slices::merge(&mut segments, |l, r| (l.take == r.take).then_some(CompSegment { end: r.end, ..*l }));
+        *comp = segments;
+    }
+
+    /// The takes sounding at `at`, with their gains: one, or two crossfading within `half` of where
+    /// the comp switches from one to the other.
+    pub fn sounding(comp: &[CompSegment], at: f64, half: f64) -> Vec<(u32, f32)> {
+        let here = take_at(comp, at);
+        if half <= 0.0 {
+            return vec![(here, 1.0)];
+        }
+        let edges = comp.iter().flat_map(|s| [s.start, s.end]);
+        let Some(edge) = edges.filter(|e| (e - at).abs() < half).min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs())) else {
+            return vec![(here, 1.0)];
+        };
+        let (before, after) = (take_at(comp, edge - 1e-6), take_at(comp, edge + 1e-6));
+        if before == after {
+            return vec![(here, 1.0)];
+        }
+        let rising = super::fade_curve(((at - (edge - half)) / (2.0 * half)).clamp(0.0, 1.0)) as f32;
+        let falling = super::fade_curve((((edge + half) - at) / (2.0 * half)).clamp(0.0, 1.0)) as f32;
+        vec![(before, falling), (after, rising)]
+    }
+}
+
+/// A recording laid over an audio clip's file, playing where the clip's comp picks it: its own
+/// file, timed as the clip's file is, `shift` seconds later into it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AudioTake {
+    pub id: u32,
+    pub path: Option<PathBuf>,
+    /// The media's id, as `MediaRef::id`.
+    pub media: Option<String>,
+    /// How far into its file it is where the clip's file is at its start, in seconds.
+    pub shift: f64,
+}
+
 /// A MIDI clip's notes, as the model builds what it plays: its takes (the drawn notes, and each
 /// recording), comped (which take plays where), then cut and arranged by its slices, then reworked
 /// by its layers. A loop repeats all of that.
@@ -489,42 +587,18 @@ impl MidiData {
     /// Where take `take` plays: the comp's segments of it, or for the drawn notes (0) everywhere
     /// the comp picks no other take.
     fn ranges(&self, take: u32) -> Vec<(f64, f64)> {
-        if take != 0 {
-            return self.comp.iter().filter(|s| s.take == take).map(|s| (s.start, s.end)).collect();
-        }
-        let mut out = Vec::new();
-        let mut from = f64::NEG_INFINITY;
-        for s in &self.comp {
-            if s.start > from + 1e-9 {
-                out.push((from, s.start));
-            }
-            from = from.max(s.end);
-        }
-        out.push((from, f64::INFINITY));
-        out
+        comp::ranges(&self.comp, take)
     }
 
     /// The take the comp plays at `beat`: 0, the drawn notes, where it picks none.
     pub fn take_at(&self, beat: f64) -> u32 {
-        self.comp.iter().find(|s| beat >= s.start - 1e-9 && beat < s.end - 1e-9).map_or(0, |s| s.take)
+        comp::take_at(&self.comp, beat)
     }
 
     /// Which take the comp plays from `a` to `b`, from `a`: each stretch of it, the drawn notes'
     /// (0) too.
     pub fn comp_over(&self, a: f64, b: f64) -> Vec<CompSegment> {
-        let mut out = Vec::new();
-        let mut from = a;
-        for s in self.comp.iter().filter(|s| s.end > a + 1e-9 && s.start < b - 1e-9) {
-            if s.start > from + 1e-9 {
-                out.push(CompSegment { start: from - a, end: s.start - a, take: 0 });
-            }
-            out.push(CompSegment { start: s.start.max(a) - a, end: s.end.min(b) - a, take: s.take });
-            from = s.end.min(b);
-        }
-        if b > from + 1e-9 {
-            out.push(CompSegment { start: from - a, end: b - a, take: 0 });
-        }
-        out
+        comp::over(&self.comp, a, b)
     }
 
     fn take_notes_mut(&mut self, take: u32) -> Option<&mut Vec<Note>> {
@@ -542,17 +616,10 @@ impl MidiData {
     /// what the comp picked there, as a slice placed over others makes room. Nothing is copied: the
     /// takes stay as they were.
     pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
-        if end <= start + 1e-9 || (take != 0 && !self.takes.iter().any(|t| t.id == take)) {
+        if take != 0 && !self.takes.iter().any(|t| t.id == take) {
             return;
         }
-        let (mut segments, tails) = super::slices::make_room(std::mem::take(&mut self.comp), (start, end), |_| false, 1e-9);
-        segments.extend(tails);
-        if take != 0 {
-            segments.push(CompSegment { start, end, take });
-        }
-        segments.sort_by(|a, b| a.start.total_cmp(&b.start));
-        super::slices::merge(&mut segments, |l, r| (l.take == r.take).then_some(CompSegment { end: r.end, ..*l }));
-        self.comp = segments;
+        comp::pick(&mut self.comp, take, start, end);
     }
 
     /// The notes as the comp plays them, in the content before the slices: each take's where it
@@ -815,6 +882,10 @@ pub struct MediaRef {
     /// song's tempo, sped up or slowed down evenly. Warp markers, when there are any, take over.
     pub tempo: Option<f64>,
     pub slices: Slices,
+    /// Recordings over an audio clip's file (take 0), each its own take: the comp picks which
+    /// plays where in the material, before the slices.
+    pub takes: Vec<AudioTake>,
+    pub comp: Vec<CompSegment>,
 }
 
 impl Default for MediaRef {
@@ -828,6 +899,8 @@ impl Default for MediaRef {
             markers: Vec::new(),
             tempo: None,
             slices: Slices::default(),
+            takes: Vec::new(),
+            comp: Vec::new(),
         }
     }
 }
@@ -1122,6 +1195,55 @@ impl MediaRef {
     /// its gain from its fades and crossfades.
     pub fn sounding_at(&self, c: f64, seconds_per_beat: f64) -> Vec<(f64, f32)> {
         self.slices.sounding(c).into_iter().map(|(p, g)| (self.source_at(p, seconds_per_beat), g)).collect()
+    }
+
+    pub fn next_take_id(&self) -> u32 {
+        ids::past(self.takes.iter().map(|t| t.id))
+    }
+
+    /// The file take `take` plays (0 the clip's own) and how far into it it is, in seconds.
+    pub fn take_file(&self, take: u32) -> Option<(&Path, f64)> {
+        if take == 0 {
+            return self.path.as_deref().map(|p| (p, 0.0));
+        }
+        let t = self.takes.iter().find(|t| t.id == take)?;
+        Some((t.path.as_deref()?, t.shift))
+    }
+
+    /// Picks take `take` (0 the clip's own file) to play from `start` to `end` of the material.
+    pub fn comp_range(&mut self, take: u32, start: f64, end: f64) {
+        if take != 0 && !self.takes.iter().any(|t| t.id == take) {
+            return;
+        }
+        comp::pick(&mut self.comp, take, start, end);
+    }
+
+    /// Sets the comp as it was saved, leaving out takes there are none of.
+    pub fn set_comp(&mut self, mut segments: Vec<CompSegment>) {
+        segments.retain(|s| self.takes.iter().any(|t| t.id == s.take));
+        super::slices::untangle(&mut segments);
+        self.comp = segments;
+    }
+
+    /// Half the crossfade between takes, in beats of the material.
+    pub fn comp_half(&self, seconds_per_beat: f64) -> f64 {
+        if self.takes.is_empty() { 0.0 } else { comp::CROSSFADE * 0.5 / self.pace(seconds_per_beat).max(1e-9) }
+    }
+
+    /// What sounds at `c` of the content, comped: each slice playing there, and each take the comp
+    /// plays there (two where it switches), as the take, the second of its file and the gain.
+    pub fn sounding_takes(&self, c: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
+        let half = self.comp_half(seconds_per_beat);
+        let mut out = Vec::new();
+        for (p, g) in self.slices.sounding(c) {
+            let source = self.source_at(p, seconds_per_beat);
+            for (take, gain) in comp::sounding(&self.comp, p, half) {
+                if let Some((_, shift)) = self.take_file(take) {
+                    out.push((take, source + shift, g * gain));
+                }
+            }
+        }
+        out
     }
 
     pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {

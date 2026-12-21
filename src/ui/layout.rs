@@ -233,18 +233,24 @@ impl Panel {
 pub enum Dock {
     Left,
     Right,
+    Top,
     Bottom,
     Center,
     Window,
 }
 
 impl Dock {
-    pub const ALL: [Dock; 5] = [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center, Dock::Window];
+    pub const ALL: [Dock; 6] = [Dock::Left, Dock::Right, Dock::Top, Dock::Bottom, Dock::Center, Dock::Window];
+    /// The docks a panel can sit in, as opposed to a window of its own.
+    pub const DOCKED: [Dock; 5] = [Dock::Left, Dock::Right, Dock::Top, Dock::Bottom, Dock::Center];
+    /// The docks across the window, above and below the main area: alike but for their side.
+    pub const ACROSS: [Dock; 2] = [Dock::Top, Dock::Bottom];
 
     pub fn key(self) -> &'static str {
         match self {
             Dock::Left => "left",
             Dock::Right => "right",
+            Dock::Top => "top",
             Dock::Bottom => "bottom",
             Dock::Center => "center",
             Dock::Window => "window",
@@ -255,6 +261,7 @@ impl Dock {
         match self {
             Dock::Left => "Left",
             Dock::Right => "Right",
+            Dock::Top => "Top",
             Dock::Bottom => "Bottom",
             Dock::Center => "Center",
             Dock::Window => "Window",
@@ -288,6 +295,8 @@ pub struct Layout {
     #[serde(default)]
     pub right: Vec<Slot>,
     #[serde(default)]
+    pub top: Vec<Slot>,
+    #[serde(default)]
     pub bottom: Vec<Slot>,
     #[serde(default)]
     pub center: Vec<Slot>,
@@ -295,6 +304,8 @@ pub struct Layout {
     pub windows: Vec<Floating>,
     pub left_width: f32,
     pub right_width: f32,
+    #[serde(default = "Layout::default_top_height")]
+    pub top_height: f32,
     pub bottom_height: f32,
 }
 
@@ -305,13 +316,28 @@ impl Layout {
             name: name.into(),
             left: slots(&[View::Inspector]),
             right: slots(&[View::Preview, View::Browser, View::History]),
+            top: Vec::new(),
             bottom: vec![Slot { panel: Panel::Tabs("Detail".into()), share: 1.0 }],
             center: slots(&[main]),
             windows: Vec::new(),
             left_width: 230.0,
             right_width: 380.0,
+            top_height: Self::default_top_height(),
             bottom_height: 320.0,
         }
+    }
+
+    fn default_top_height() -> f32 {
+        140.0
+    }
+
+    /// How tall the top or bottom dock is.
+    pub fn height(&self, dock: Dock) -> f32 {
+        if dock == Dock::Top { self.top_height } else { self.bottom_height }
+    }
+
+    pub fn height_mut(&mut self, dock: Dock) -> &mut f32 {
+        if dock == Dock::Top { &mut self.top_height } else { &mut self.bottom_height }
     }
 
     pub fn defaults() -> Vec<Layout> {
@@ -322,16 +348,18 @@ impl Layout {
         match dock {
             Dock::Left => &self.left,
             Dock::Right => &self.right,
+            Dock::Top => &self.top,
             Dock::Bottom => &self.bottom,
             Dock::Center => &self.center,
             Dock::Window => &[],
         }
     }
 
-    fn dock_mut(&mut self, dock: Dock) -> Option<&mut Vec<Slot>> {
+    pub fn dock_mut(&mut self, dock: Dock) -> Option<&mut Vec<Slot>> {
         match dock {
             Dock::Left => Some(&mut self.left),
             Dock::Right => Some(&mut self.right),
+            Dock::Top => Some(&mut self.top),
             Dock::Bottom => Some(&mut self.bottom),
             Dock::Center => Some(&mut self.center),
             Dock::Window => None,
@@ -343,7 +371,7 @@ impl Layout {
         if self.windows.iter().any(|w| w.panel == *panel) {
             return Some(Dock::Window);
         }
-        [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center].into_iter().find(|d| self.dock(*d).iter().any(|s| s.panel == *panel))
+        Dock::DOCKED.into_iter().find(|d| self.dock(*d).iter().any(|s| s.panel == *panel))
     }
 
     /// Whether one of its panels has `view`.
@@ -353,12 +381,22 @@ impl Layout {
 
     /// Every placed panel, docked or in a window.
     pub fn panels(&self) -> impl Iterator<Item = &Panel> {
-        [&self.left, &self.right, &self.bottom, &self.center].into_iter().flatten().map(|s| &s.panel).chain(self.windows.iter().map(|w| &w.panel))
+        self.slots().map(|s| &s.panel).chain(self.windows.iter().map(|w| &w.panel))
+    }
+
+    /// Every docked panel's slot.
+    pub fn slots(&self) -> impl Iterator<Item = &Slot> {
+        [&self.left, &self.right, &self.top, &self.bottom, &self.center].into_iter().flatten()
+    }
+
+    /// Every docked panel's slot, mutably.
+    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        [&mut self.left, &mut self.right, &mut self.top, &mut self.bottom, &mut self.center].into_iter().flatten()
     }
 
     /// Every placed panel, docked or in a window, mutably.
     fn panels_mut(&mut self) -> impl Iterator<Item = &mut Panel> {
-        [&mut self.left, &mut self.right, &mut self.bottom, &mut self.center].into_iter().flatten().map(|s| &mut s.panel).chain(self.windows.iter_mut().map(|w| &mut w.panel))
+        [&mut self.left, &mut self.right, &mut self.top, &mut self.bottom, &mut self.center].into_iter().flatten().map(|s| &mut s.panel).chain(self.windows.iter_mut().map(|w| &mut w.panel))
     }
 
     /// Gives a tabbed panel a new name wherever this layout places it.
@@ -371,7 +409,7 @@ impl Layout {
     }
 
     pub fn remove(&mut self, panel: &Panel) {
-        for dock in [Dock::Left, Dock::Right, Dock::Bottom, Dock::Center] {
+        for dock in Dock::DOCKED {
             if let Some(slots) = self.dock_mut(dock) {
                 slots.retain(|s| s.panel != *panel);
             }
@@ -400,12 +438,14 @@ impl Layout {
     pub fn describe(&self) -> String {
         let list = |slots: &[Slot]| slots.iter().map(|s| format!("{}:{:.2}", s.panel.key(), s.share)).collect::<Vec<_>>().join(",");
         let mut out = format!(
-            "{} left={} ({:.0}) right={} ({:.0}) bottom={} ({:.0}) center={}",
+            "{} left={} ({:.0}) right={} ({:.0}) top={} ({:.0}) bottom={} ({:.0}) center={}",
             self.name,
             list(&self.left),
             self.left_width,
             list(&self.right),
             self.right_width,
+            list(&self.top),
+            self.top_height,
             list(&self.bottom),
             self.bottom_height,
             list(&self.center)
@@ -870,6 +910,38 @@ mod tests {
         write_files(&dir, fewer, 0, &mut config);
         assert_eq!(read_files(&dir, &config).unwrap().0, fewer, "a removed layout's file goes too");
         assert_eq!(file_name("My Layout #2"), "my-layout--2.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_top_dock_is_placed_saved_and_loaded_as_the_bottom_one_is() {
+        let dir = std::env::temp_dir().join(format!("mms-layouts-top-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut layout = Layout::defaults().remove(0);
+        assert!(layout.top.is_empty(), "the built-in layouts have nothing at the top");
+        let (mixer, scope) = (Panel::View(View::Mixer), Panel::View(View::Scope));
+        for dock in Dock::ACROSS {
+            let before = layout.dock(dock).len();
+            layout.place(mixer.clone(), dock, pos2(0.0, 0.0));
+            layout.place(scope.clone(), dock, pos2(0.0, 0.0));
+            assert_eq!(layout.place_of(&mixer), Some(dock));
+            assert_eq!(layout.dock(dock)[before..].iter().map(|s| s.panel.clone()).collect::<Vec<_>>(), [mixer.clone(), scope.clone()], "side by side after what was there, in the order placed");
+            assert!(Dock::ACROSS.iter().filter(|d| **d != dock).all(|d| layout.dock(*d).iter().all(|s| s.panel != mixer)), "and nowhere else");
+            *layout.height_mut(dock) = 210.0;
+            assert_eq!(layout.height(dock), 210.0);
+        }
+        layout.place(mixer.clone(), Dock::Top, pos2(0.0, 0.0));
+        assert_eq!(Dock::from_key("top"), Some(Dock::Top));
+        assert!(layout.describe().contains("top=mixer:"), "{}", layout.describe());
+        let mut config = toml::Table::new();
+        let list = vec![layout.clone()];
+        write_files(&dir, &list, 0, &mut config);
+        let (read, _) = read_files(&dir, &config).unwrap();
+        assert_eq!(read, list, "the top dock and its height come back from the file");
+        assert_eq!(read[0].place_of(&mixer), Some(Dock::Top));
+        assert_eq!(read[0].top_height, 210.0);
+        layout.remove(&mixer);
+        assert_eq!(layout.place_of(&mixer), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

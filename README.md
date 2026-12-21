@@ -683,6 +683,11 @@ Sources: [settings handlers](src/app/commands.rs), [settings model/defaults](src
 | `view arrange\|mix` | Switches the main view. |
 | `panel inspector\|detail\|preview on\|off` | Shows/hides that panel. Only `off` hides; omitted/other values show. |
 | `tab clip\|devices\|automation\|history` | Selects the detail tab and shows the detail panel. |
+| `layout` | Lists the layouts (`>` before the one in use), each with what its docks hold (`<panel>:<share>`) and their sizes in points: `left`, `right`, `top`, `bottom`, `center`, and the panels in windows of their own. |
+| `layout place <panel> left\|right\|top\|bottom\|center\|window\|off [x y]` | Puts a view (by its key) or a tabbed panel (by its name) in a dock, at the end of what it holds, in a window of its own (at `x y`), or takes it out. The top dock is as the bottom one is, above the main area: as tall as it is dragged, its panels side by side. |
+| `layout size left\|right\|top\|bottom <points>` | Sets a dock's width (left, right) or height (top, bottom). |
+| `layout share <panel> <share>` | How much of its dock's length a panel takes, against the others there. |
+| `layout add [name]`, `layout remove <name\|index>`, `layout rename <name>` | Copies the current layout as a new one, removes one, renames the current one. |
 | `scope [length 1/16\|1/8\|1/4\|1/2\|1bar\|2bars\|4bars] [show sum\|layers\|both] [zoom 1\|2\|4\|8]` | Sets the Scope panel, then reports it: its window, what it shows, and for each Scope device (and the sum) whether it is hidden and the widest range it drew, low to high. |
 | `screenshot <path.png>` | Requests a viewport screenshot, writes an RGBA PNG and replies with the path once written. Parent directory must exist; an existing file is overwritten. The encoder writes PNG regardless of extension. On macOS, where the top bar is the window's title bar (drag it to move the window, double-click it as any title bar), the window's close, minimise and zoom buttons are the system's and not in the picture: their place at the bar's left end is empty. |
 | `move <x> <y>` | Injects a pointer-move event. Does not move a clip or the OS cursor. |

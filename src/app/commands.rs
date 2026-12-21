@@ -645,7 +645,7 @@ impl App {
                         let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|paint|scope|preview|browser|history|bank|launcher) or a tabbed panel's name")?;
                         let request = match args.get(3).map(String::as_str) {
                             Some("off") => Request::Hide(panel),
-                            Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|bottom|center|window|off")?),
+                            Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|top|bottom|center|window|off")?),
                             None => return Err("missing place".into()),
                         };
                         let at = eframe::egui::pos2(arg(args, 4, "x").unwrap_or(160.0), arg(args, 5, "y").unwrap_or(140.0));
@@ -654,11 +654,11 @@ impl App {
                     Some("size") => {
                         let px: f32 = arg(args, 3, "size")?;
                         let layout = layouts.current_mut();
-                        match args.get(2).map(String::as_str) {
-                            Some("left") => layout.left_width = px,
-                            Some("right") => layout.right_width = px,
-                            Some("bottom") => layout.bottom_height = px,
-                            _ => return Err("expected left|right|bottom".into()),
+                        match args.get(2).and_then(|d| Dock::from_key(d)) {
+                            Some(Dock::Left) => layout.left_width = px,
+                            Some(Dock::Right) => layout.right_width = px,
+                            Some(dock) if Dock::ACROSS.contains(&dock) => *layout.height_mut(dock) = px,
+                            _ => return Err("expected left|right|top|bottom".into()),
                         }
                         layouts.generation += 1;
                     }
@@ -666,7 +666,7 @@ impl App {
                         let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("unknown panel")?;
                         let share: f32 = arg(args, 3, "share")?;
                         let layout = layouts.current_mut();
-                        for slot in [&mut layout.left, &mut layout.right, &mut layout.bottom, &mut layout.center].into_iter().flatten().filter(|s| s.panel == panel) {
+                        for slot in layout.slots_mut().filter(|s| s.panel == panel) {
                             slot.share = share.max(0.05);
                         }
                     }

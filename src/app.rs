@@ -1279,18 +1279,18 @@ impl eframe::App for App {
                 });
             layout.right_width = response.response.rect.width();
         }
-        if any(&layout.bottom) {
-            let response = egui::TopBottomPanel::bottom(dock_id("bottom"))
-                .resizable(true)
-                .default_height(layout.bottom_height)
-                .height_range(120.0..=900.0)
-                .frame(dock_frame)
-                .show(ctx, |ui| {
-                    let rect = ui.available_rect_before_wrap();
-                    layout::stack(ui, dock_id("bottom"), rect, &mut layout.bottom, false, &shown, &mut draw);
-                    ui.allocate_rect(rect, egui::Sense::hover());
-                });
-            layout.bottom_height = response.response.rect.height();
+        // The docks above and below the main area, alike but for their side.
+        for dock in layout::Dock::ACROSS {
+            let key = dock.key();
+            let height = layout.height(dock);
+            let Some(slots) = layout.dock_mut(dock).filter(|slots| any(slots)) else { continue };
+            let side = if dock == layout::Dock::Top { egui::TopBottomPanel::top(dock_id(key)) } else { egui::TopBottomPanel::bottom(dock_id(key)) };
+            let response = side.resizable(true).default_height(height).height_range(60.0..=900.0).frame(dock_frame).show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                layout::stack(ui, dock_id(key), rect, slots, false, &shown, &mut draw);
+                ui.allocate_rect(rect, egui::Sense::hover());
+            });
+            *layout.height_mut(dock) = response.response.rect.height();
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::panel()))
@@ -1301,7 +1301,7 @@ impl eframe::App for App {
             });
 
         // Their edges, to resize them by, are egui's, which has no names for them.
-        for (dock, edge) in [("left", "Edge of the left panels"), ("right", "Edge of the right panels"), ("bottom", "Edge of the bottom panels")] {
+        for (dock, edge) in [("left", "Edge of the left panels"), ("right", "Edge of the right panels"), ("top", "Edge of the top panels"), ("bottom", "Edge of the bottom panels")] {
             if let Some(response) = ctx.read_response(dock_id(dock).with("__resize")) {
                 crate::ui::widgets::name_line(&response, edge);
             }

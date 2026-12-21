@@ -375,6 +375,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
+        "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
         _ => return None,

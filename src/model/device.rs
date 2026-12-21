@@ -1094,6 +1094,38 @@ pub mod transient {
     pub const MIX: usize = 3;
 }
 
+/// Pitch Correct: a sung line pulled to the notes of a scale (see `audio::pitch_correct`).
+pub mod pitch_correct {
+    use super::super::{NOTE_NAMES, Scale, ScaleKind};
+
+    pub const SCALE: usize = 0;
+    pub const ROOT: usize = 1;
+    pub const SPEED: usize = 2;
+    pub const HUMANIZE: usize = 3;
+    pub const TOLERANCE: usize = 4;
+    pub const AMOUNT: usize = 5;
+    pub const MIX: usize = 6;
+
+    /// What it pulls to: the song's scale where it plays, every note, or a scale of its own on the Root.
+    pub fn scales() -> Vec<&'static str> {
+        ["Song", "Chromatic"].into_iter().chain(ScaleKind::ALL.iter().map(|k| k.label())).collect()
+    }
+
+    pub fn roots() -> Vec<&'static str> {
+        NOTE_NAMES.to_vec()
+    }
+
+    /// The notes it pulls to, a bit for each of the twelve, from the Scale and Root chosen and the
+    /// song's scale `song` there (every note when the song has none).
+    pub fn mask(scale: usize, root: usize, song: u16) -> u16 {
+        match scale {
+            0 if song != 0 => song,
+            0 | 1 => 0xFFF,
+            k => ScaleKind::ALL.get(k - 2).map_or(0xFFF, |&kind| Scale { root: (root % 12) as u8, kind }.mask()),
+        }
+    }
+}
+
 pub mod limiter {
     pub const GAIN: usize = 0;
     pub const CEILING: usize = 1;
@@ -1564,6 +1596,8 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                // It hears two of the lowest periods it finds before it knows the pitch.
+                "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
@@ -1638,7 +1672,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1800,6 +1834,18 @@ impl Device {
                 DeviceKind::AudioFx,
                 vec![
                     Param::with_curve("Smooth", 0.0, 50.0, 6.0, "ms", Curve::Square),
+                    Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+                ],
+            ),
+            "Pitch Correct" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::choice("Scale", &pitch_correct::scales(), 0),
+                    Param::choice("Root", &pitch_correct::roots(), 0),
+                    Param::with_curve("Speed", 0.0, 500.0, 60.0, "ms", Curve::Square),
+                    Param::with_curve("Humanize", 0.0, 1000.0, 300.0, "ms", Curve::Square),
+                    Param::new("Tolerance", 1.0, 50.0, 10.0, "ct"),
+                    Param::new("Amount", 0.0, 100.0, 100.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),

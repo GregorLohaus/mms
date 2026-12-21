@@ -18,6 +18,7 @@ pub mod meter;
 pub mod modal;
 pub mod offline;
 pub mod oversample;
+pub mod pitch_correct;
 pub mod reverb;
 mod render;
 pub mod scope;
@@ -165,6 +166,9 @@ pub struct Probe {
     pub phase: f32,
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
+    /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
+    /// numbers between notes (0 where there is no pitch).
+    pub pitch: [f32; 3],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

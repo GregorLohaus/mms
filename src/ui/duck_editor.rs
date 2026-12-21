@@ -21,7 +21,7 @@ fn db(level: f32) -> f32 {
 /// The scope's own clock. Probes arrive in audio-callback bursts, so the picture scrolls on a steady
 /// estimate of the probe rate that trails the newest probe slightly, and the level scale falls slowly.
 #[derive(Clone, Copy, Default)]
-struct Clock {
+pub(super) struct Clock {
     position: f64,
     rate: f64,
     anchor: (u64, f64),
@@ -30,7 +30,7 @@ struct Clock {
 }
 
 impl Clock {
-    fn advance(&mut self, seen: u64, now: f64, playing: bool) -> f64 {
+    pub(super) fn advance(&mut self, seen: u64, now: f64, playing: bool) -> f64 {
         let newest = seen as f64;
         if self.time == 0.0 || self.position > newest || newest - self.position > crate::audio::PROBE_HISTORY as f64 {
             *self = Self { position: newest, anchor: (seen, now), time: now, ..*self };

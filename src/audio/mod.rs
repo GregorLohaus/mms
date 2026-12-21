@@ -24,6 +24,7 @@ mod split;
 pub mod strings;
 pub mod winds;
 pub mod synth;
+mod thiran;
 mod time;
 pub use snapshot::Snapshot;
 pub mod stretch;

@@ -6,7 +6,9 @@
 //! place; a bow sticks to the string and slips on it by how fast each moves (J. O. Smith's bowed
 //! string, as in the STK). A note may have up to three strings a little apart in tune, and the
 //! sounding strings set each other ringing through the bridge. What reaches the bridge sounds,
-//! through a body's resonances or a sampled body's impulse response.
+//! through a body's resonances or a sampled body's impulse response. The loop's delays are read
+//! between samples through allpasses, so its loss filter alone damps it (J. O. Smith, "Physical
+//! Modeling using Digital Waveguides": the losses lumped in one filter whose gain is never over 1).
 
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, Routes, db_to_gain, midi_hz, param, white};
 use super::oversample::hermite;
 use super::reverb::{Convolver, Found, PARTITION};
+use super::thiran::Thiran;
 use crate::audio_data::AudioBuffer;
 use crate::model::strings as s;
 
@@ -153,6 +156,16 @@ impl Line {
         hermite(back(whole - 1), back(whole), back(whole + 1), back(whole + 2), delay - delay.floor())
     }
 
+    /// What went in `k` samples before what goes in next (1 the last), `k` under the line's length.
+    pub(super) fn back(&self, k: usize) -> f64 {
+        let len = self.buf.len();
+        self.buf[(self.at + len - k) % len]
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.buf.len()
+    }
+
     pub(super) fn write(&mut self, x: f64) {
         self.buf[self.at] = x;
         self.at = (self.at + 1) % self.buf.len();
@@ -195,6 +208,9 @@ struct Strand {
     loss: Biquad,
     stiff: [Allpass; STIFF_STAGES],
     finger: Biquad,
+    /// The reads inside the loop, through allpasses so only the loss filter damps it: at the
+    /// bridge, toward the nut (or the touch), and, touched, beyond the touch and back from it.
+    taps: [Thiran; 4],
     /// Where the delays were read at the end of the last stretch, so each stretch glides on from
     /// there sample by sample (a step in where a delay is read is a step in the wave).
     delays: [f64; 4],
@@ -202,14 +218,14 @@ struct Strand {
 
 impl Strand {
     fn new(len: usize) -> Self {
-        Self { bridge: Line::new(len), neck: Line::new(len), back: Line::new(len), beyond: Line::new(len), loss: Biquad::default(), stiff: [Allpass::default(); STIFF_STAGES], finger: Biquad::default(), delays: [f64::NAN; 4] }
+        Self { bridge: Line::new(len), neck: Line::new(len), back: Line::new(len), beyond: Line::new(len), loss: Biquad::default(), stiff: [Allpass::default(); STIFF_STAGES], finger: Biquad::default(), taps: [Thiran::default(); 4], delays: [f64::NAN; 4] }
     }
 
     fn clear(&mut self) {
         for line in [&mut self.bridge, &mut self.neck, &mut self.back, &mut self.beyond] {
             line.clear();
         }
-        (self.loss, self.stiff, self.finger, self.delays) = (Biquad::default(), [Allpass::default(); STIFF_STAGES], Biquad::default(), [f64::NAN; 4]);
+        (self.loss, self.stiff, self.finger, self.taps, self.delays) = (Biquad::default(), [Allpass::default(); STIFF_STAGES], Biquad::default(), [Thiran::default(); 4], [f64::NAN; 4]);
     }
 }
 
@@ -580,6 +596,9 @@ impl Instrument for StringSynth {
                     v.touched = touched;
                     for strand in &mut v.strands {
                         strand.delays = [f64::NAN; 4];
+                        for tap in &mut strand.taps {
+                            tap.clear();
+                        }
                     }
                 }
                 // Each string's lengths this stretch and last, tuned a stretch at a time: the
@@ -609,7 +628,12 @@ impl Instrument for StringSynth {
                         Some(at) => (((1.0 - position - at) * period / 2.0).max(SHORTEST), (at * period).max(SHORTEST)),
                         None => (0.0, 0.0),
                     };
-                    let now = [to_bridge, to_nut, da, db2];
+                    // Less what the loop's allpass reads hold the note back by over their delays.
+                    let [bridge_tap, nut_tap, beyond_tap, back_tap] = &strand.taps;
+                    let now = match touch {
+                        Some(_) => [to_bridge - bridge_tap.error(to_bridge, w), to_nut, da - 0.5 * (nut_tap.error(da, w) + back_tap.error(da, w)), db2 - beyond_tap.error(db2, w)],
+                        None => [to_bridge - bridge_tap.error(to_bridge, w), to_nut - nut_tap.error(to_nut, w), da, db2],
+                    };
                     if strand.delays[0].is_nan() {
                         strand.delays = now;
                     }
@@ -675,7 +699,7 @@ impl Instrument for StringSynth {
                                 }
                             }
                         });
-                        let arriving = strand.bridge.read(to_bridge);
+                        let arriving = strand.taps[0].read(&strand.bridge, to_bridge);
                         // What sounds is the wave as it reaches the bridge, now, as the microphones
                         // hear the string now: the round trip's end is the same wave half a trip
                         // later, and mixed with them it cancelled their note (half a period apart,
@@ -687,8 +711,8 @@ impl Instrument for StringSynth {
                         let from_nut = if touched {
                             // At the touch, the two waves meet: what the finger doesn't take goes
                             // on, each way.
-                            let toward_nut = strand.neck.read(da);
-                            let from_beyond = -strand.beyond.read(db2);
+                            let toward_nut = strand.taps[1].read(&strand.neck, da);
+                            let from_beyond = -strand.taps[2].read(&strand.beyond, db2);
                             let from_beyond = match finger_cut {
                                 Some(_) => strand.finger.run(from_beyond, 0),
                                 None => from_beyond,
@@ -696,9 +720,9 @@ impl Instrument for StringSynth {
                             let taken = TOUCH * (toward_nut + from_beyond);
                             strand.beyond.write(toward_nut - taken);
                             strand.back.write(from_beyond - taken);
-                            strand.back.read(da)
+                            strand.taps[3].read(&strand.back, da)
                         } else {
-                            let back = -strand.neck.read(to_nut);
+                            let back = -strand.taps[1].read(&strand.neck, to_nut);
                             match finger_cut {
                                 Some(_) => strand.finger.run(back, 0),
                                 None => back,
@@ -1238,6 +1262,67 @@ mod tests {
 
     fn level_db(x: &[f32]) -> f32 {
         20.0 * rms(x).max(1e-9).log10()
+    }
+
+    /// How long the component of `x` at `hz` takes to fall 60 dB: the slope of its level over
+    /// windows of 8192 samples 2048 apart, until it is 50 dB down.
+    fn t60(x: &[f32], hz: f64, rate: f64) -> f64 {
+        let (n, hop) = (8192, 2048);
+        let k = (hz * n as f64 / rate).round() as usize;
+        let levels: Vec<f64> = (0..)
+            .map(|j| j * hop)
+            .take_while(|a| a + n <= x.len())
+            .map(|a| {
+                let mut s: Vec<Complex<f64>> = x[a..a + n].iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()), 0.0)).collect();
+                FftPlanner::new().plan_fft_forward(n).process(&mut s);
+                20.0 * s[k - 2..=k + 2].iter().map(|c| c.norm()).fold(1e-30, f64::max).log10()
+            })
+            .collect();
+        let top = levels.iter().cloned().fold(f64::MIN, f64::max);
+        let points: Vec<(f64, f64)> = levels.iter().enumerate().take_while(|(_, l)| **l > top - 50.0).map(|(j, l)| ((j * hop) as f64 / rate, *l)).collect();
+        let m = points.len() as f64;
+        let (mx, my) = (points.iter().map(|p| p.0).sum::<f64>() / m, points.iter().map(|p| p.1).sum::<f64>() / m);
+        let slope = points.iter().map(|(x, y)| (x - mx) * (y - my)).sum::<f64>() / points.iter().map(|(x, _)| (x - mx).powi(2)).sum::<f64>();
+        -60.0 / slope
+    }
+
+    #[test]
+    fn the_top_of_the_keys_rings_as_its_decay_has_it_from_note_to_note() {
+        // Read between samples by cubics, the loop lost its highs by where between samples each
+        // note's delay fell: undamped at a 4 s Decay, from C6 up the fundamental rang 3.45 to
+        // 3.98 s, and the second partial 1.03 to 3.64 s, from one semitone to the next 3.61 then
+        // 2.83 then 2.36 s. Through allpasses only the loss filter damps the loop.
+        let rate = 48000.0;
+        let params = values(&[(s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::DAMPING, 0.0), (s::DECAY, 4.0)]);
+        let mut last = f64::NAN;
+        for note in 84u8..=96 {
+            let x = play(&params, note, rate, 4.0, 9.0);
+            let f0 = midi_hz(note as f64);
+            let first = t60(&x[2400..], f0, rate as f64);
+            assert!((first / 4.0 - 1.0).abs() < 0.03, "{note}: the fundamental rings {first:.2} s");
+            let second = t60(&x[2400..], 2.0 * f0, rate as f64);
+            assert!(second > 2.6, "{note}: the second partial rings {second:.2} s");
+            assert!(last.is_nan() || (second / last - 1.0).abs() < 0.1, "{note}: the second partial rings {second:.2} s, a semitone down {last:.2}");
+            last = second;
+        }
+    }
+
+    #[test]
+    fn it_stays_bounded_at_its_extremes_held_long() {
+        // The longest Decay, no damping, three strings feeding each other through the bridge, as
+        // stiff and as tense as it goes, with vibrato: nothing grows, from the bottom to the top.
+        for exciter in [s::PLUCK, s::STRIKE, s::BOW] {
+            let params = values(&[(s::EXCITER, exciter as f32), (s::BODY, 0.0), (s::DECAY, 30.0), (s::DAMPING, 0.0), (s::STRINGS, 3.0), (s::DETUNE, 100.0), (s::SYMPATHY, 100.0), (s::STIFFNESS, 100.0), (s::TENSION, 100.0), (s::VIBRATO, 100.0), (s::PRESSURE, 100.0), (s::HARDNESS, 100.0)]);
+            for note in [12u8, 36, 60, 96, 120] {
+                let x = play(&params, note, 48000.0, 8.0, 9.0);
+                let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(x.iter().all(|v| v.is_finite()) && peak < 4.0, "{} {note}: peak {peak}", s::EXCITERS[exciter]);
+                // Never louder late than early (the strings beat, so by the loudest half second).
+                let loudest = |x: &[f32]| x.chunks(24000).map(rms).fold(0.0f32, f32::max);
+                let (early, late) = (loudest(&x[..4 * 48000]), loudest(&x[5 * 48000..]));
+                assert!(late <= early * 1.2 + 1e-6, "{} {note}: {early} then {late}", s::EXCITERS[exciter]);
+            }
+        }
     }
 
     #[test]

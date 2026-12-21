@@ -646,6 +646,9 @@ pub struct Session {
     pub bank_chosen: Option<Uid>,
     /// What the Clip Launcher plays, each person's own.
     pub launch: crate::launch::Launch,
+    /// The groups folded in the Clip Launcher, their tracks' columns out of it: apart from how they
+    /// are folded in the arranger, and none at first.
+    pub launcher_folded: BTreeSet<Uid>,
     pub tool: Tool,
     pub history_jump: Option<usize>,
     pub preview_file: Option<FilePreview>,
@@ -857,6 +860,7 @@ impl Default for Session {
             action_label: None,
             bank_chosen: None,
             launch: Default::default(),
+            launcher_folded: BTreeSet::new(),
             tool: Tool::Pointer,
             history_jump: None,
             preview_file: None,

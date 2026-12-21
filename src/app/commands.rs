@@ -67,7 +67,7 @@ open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
 bank | bank-place <entry> <track|new> <beat> | bank-remove <entry>...
 launcher | launcher-set <track> <row> <entry> | launcher-clear <track> <row> | launcher-move <track> <row> <to track> <to row> [copy]   (the Clip Launcher's slots, filled from the clip bank; rows from 0)
-launch <track> <row> [toggle] | launch-row <row> | launcher-stop <track>|all | launcher-keys [on|off] | launcher-quantize [off|beat|bar|2bars|4bars]   (playing them: a group's column launches and stops its tracks')
+launch <track> <row> [toggle] | launch-row <row> | launcher-stop <track>|all | launcher-fold <group> [on|off] | launcher-keys [on|off] | launcher-quantize [off|beat|bar|2bars|4bars]   (playing them: a group's column launches and stops its tracks')
 paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
 brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song | song-opacity <0..1>]   (the Paint panel's brush)
 set-media <clip> <path>
@@ -1336,9 +1336,14 @@ impl App {
                     launch.window.1,
                     self.project.launcher_rows()
                 );
-                for (column, index) in crate::ui::launcher::columns(&self.project).into_iter().enumerate() {
+                for (column, index) in crate::ui::launcher::columns(&self.project, &self.session.launcher_folded).into_iter().enumerate() {
                     let t = &self.project.tracks[index];
-                    let _ = write!(out, "\ncolumn {column} track={index} \"{}\"{}", t.name, if t.group { " group" } else { "" });
+                    let group = match (t.group, self.session.launcher_folded.contains(&t.id)) {
+                        (false, _) => "",
+                        (true, false) => " group",
+                        (true, true) => " group folded",
+                    };
+                    let _ = write!(out, "\ncolumn {column} track={index} \"{}\"{group}", t.name);
                 }
                 for slot in &self.project.slots {
                     let Some(index) = self.project.track_index(slot.track) else { continue };
@@ -1420,6 +1425,25 @@ impl App {
                     }
                 }
                 ok("")
+            }
+            "launcher-fold" => {
+                let track = self.project.tracks[self.track_index(args, 1)?].id;
+                if !self.project.track(track).is_some_and(|t| t.group) {
+                    return Err("not a group".into());
+                }
+                let folded = &mut self.session.launcher_folded;
+                let fold = match args.get(2).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    None => !folded.contains(&track),
+                    _ => return Err("expected on|off".into()),
+                };
+                if fold {
+                    folded.insert(track);
+                } else {
+                    folded.remove(&track);
+                }
+                ok(if fold { "on" } else { "off" })
             }
             "launcher-keys" => {
                 match args.get(1).map(String::as_str) {

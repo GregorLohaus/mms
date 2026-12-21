@@ -1,10 +1,12 @@
-//! The Clip Launcher panel: a column for each track (in their order, a folded group's hidden as in
-//! the mixer) and rows of slots going down, each holding a clip taken from the clip bank. A slot
+//! The Clip Launcher panel: a column for each track (in their order, those of a group folded in the
+//! launcher left out) and rows of slots going down, each holding a clip taken from the clip bank. A slot
 //! clicked plays its clip over and over from the next bar, in place of the track's timeline; a row's
 //! button at the start launches all of it. Clips come in by dragging an entry of the Clip Bank onto
 //! a slot, or by picking one from the list a click on an empty slot (a right-click on a full one)
 //! opens; a slot dragged onto another moves its clip there, or copies it with the copy modifier.
 //! With Keys on, the computer keyboard launches the slots in view: four rows of ten keys.
+
+use std::collections::BTreeSet;
 
 use eframe::egui::{self, Event, PointerButton, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 
@@ -16,10 +18,10 @@ use crate::media_cache::MediaCache;
 use crate::model::{Project, Uid};
 use crate::session::{BankDrag, Session, SlotDrag};
 
-/// The tracks the launcher shows as columns, by index: as the mixer shows them, the tracks of a
-/// folded group hidden.
-pub fn columns(project: &Project) -> Vec<usize> {
-    (0..project.tracks.len()).filter(|i| !project.hidden(*i)).collect()
+/// The tracks the launcher shows as columns, by index: all of them but those in a group folded
+/// there (`folded`, which is the launcher's own: a group folded in the arranger isn't here).
+pub fn columns(project: &Project, folded: &BTreeSet<Uid>) -> Vec<usize> {
+    (0..project.tracks.len()).filter(|i| !folded.iter().any(|g| project.is_inside(project.tracks[*i].id, *g))).collect()
 }
 
 enum Action {
@@ -61,7 +63,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
             }
         });
     });
-    let cols = columns(project);
+    let cols = columns(project, &session.launcher_folded);
     if cols.is_empty() {
         widgets::empty_panel(ui, "Add a track to launch clips on it");
         return;
@@ -174,7 +176,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                 false => vec![track.id],
             };
             let playing = session.launch.playing.iter().any(|p| members.contains(&p.track));
-            let fold = track.group.then_some(track.collapsed);
+            let fold = track.group.then(|| session.launcher_folded.contains(&track.id));
             let head = widgets::ColumnHeadCell::new(&track.name, track.color)
                 .fold(fold)
                 .selected(session.selection.track == Some(track.id))
@@ -226,8 +228,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
             }
             Action::Select(track) => session.selection.track = Some(track),
             Action::Fold(track) => {
-                if let Some(t) = project.track_mut(track) {
-                    t.collapsed = !t.collapsed;
+                if !session.launcher_folded.remove(&track) {
+                    session.launcher_folded.insert(track);
                 }
             }
         }
@@ -256,7 +258,7 @@ pub fn keys(ctx: &egui::Context, project: &Project, session: &mut Session) {
     // A key held down launches once.
     let bound: Vec<egui::Key> = (0..LAUNCH_KEYS).flat_map(|n| keymap::bindings(keymap::Action::Launch(n as u8))).filter_map(|b| b.key).collect();
     ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key, repeat: true, .. } if bound.contains(key))));
-    let cols = columns(project);
+    let cols = columns(project, &session.launcher_folded);
     let window = session.launch.window;
     for n in 0..LAUNCH_KEYS {
         if !ctx.input_mut(|i| keymap::pressed(i, keymap::Action::Launch(n as u8))) {
@@ -267,5 +269,29 @@ pub fn keys(ctx: &egui::Context, project: &Project, session: &mut Session) {
             let track = project.tracks[index].id;
             session.launch.toggle(project, &mut session.transport, track, row);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_groups_columns_are_folded_in_the_launcher_alone() {
+        let mut project = Project::empty();
+        let group = project.add_track("Drums");
+        project.track_mut(group).unwrap().group = true;
+        project.add_track_in("Kick", Some(group));
+        project.add_track_in("Hats", Some(group));
+        project.add_track("Bass");
+        let names = |project: &Project, cols: Vec<usize>| cols.into_iter().map(|i| project.tracks[i].name.clone()).collect::<Vec<_>>();
+        let mut folded = BTreeSet::new();
+        assert_eq!(names(&project, columns(&project, &folded)), ["Drums", "Kick", "Hats", "Bass"]);
+        // Folded in the arranger, its tracks still have their columns here.
+        project.track_mut(group).unwrap().collapsed = true;
+        assert_eq!(columns(&project, &folded).len(), 4);
+        folded.insert(group);
+        project.track_mut(group).unwrap().collapsed = false;
+        assert_eq!(names(&project, columns(&project, &folded)), ["Drums", "Bass"]);
     }
 }

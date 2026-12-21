@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::spectrum::{self, log_x, x_hz};
+use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::duck_editor::scope;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
@@ -33,15 +33,6 @@ fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
 /// The most recent probe while playing.
 fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
     session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device))
-}
-
-fn frequency_grid(painter: &egui::Painter, rect: Rect) {
-    for hz in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
-        let x = log_x(rect, hz);
-        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
-        let label = if hz >= 1000.0 { format!("{}k", hz / 1000.0) } else { format!("{hz}") };
-        painter.text(pos2(x + 3.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, label, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
-    }
 }
 
 /// The colour of an EQ band slot.

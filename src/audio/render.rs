@@ -75,6 +75,8 @@ pub struct Renderer {
     wrap_from: Option<f64>,
     live: Option<Live>,
     scope: Option<Producer<[f32; 2]>>,
+    /// Where the sound of the track the Meters panel shows goes.
+    metered: Option<Producer<[f32; 2]>>,
     /// Where an instrument renders between its notes: a block for each of the most outputs one has.
     between: Box<[Block; MOST_OUTPUTS]>,
     /// Where the Scope devices' sound goes for the Scope panel.
@@ -259,6 +261,19 @@ fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
         }
         state.peak[ch] = peak;
         state.gains[ch] = target;
+    }
+}
+
+/// Sends a slice of a track's sound to the Meters panel, as much of it as there is room for.
+fn send_metered(to: &mut Option<Producer<[f32; 2]>>, block: &Block, len: usize) {
+    let Some(tx) = to else { return };
+    let n = len.min(tx.slots());
+    if let Ok(mut chunk) = tx.write_chunk(n) {
+        let (a, b) = chunk.as_mut_slices();
+        for (i, slot) in a.iter_mut().chain(b.iter_mut()).enumerate() {
+            *slot = [block.l[i], block.r[i]];
+        }
+        chunk.commit_all();
     }
 }
 
@@ -497,6 +512,7 @@ impl Renderer {
             wrap_from: None,
             live: None,
             scope: None,
+            metered: None,
             between: Box::new(std::array::from_fn(|_| Block::default())),
             scopes: Default::default(),
             probes: None,
@@ -551,6 +567,10 @@ impl Renderer {
 
     pub fn connect_scope(&mut self, scope: Producer<[f32; 2]>) {
         self.scope = Some(scope);
+    }
+
+    pub fn connect_metered(&mut self, metered: Producer<[f32; 2]>) {
+        self.metered = Some(metered);
     }
 
     pub fn connect_scopes(&mut self, scopes: Producer<super::scope::Point>) {
@@ -1067,6 +1087,9 @@ impl Renderer {
             track.state.out = track.state.block.clone();
             fader(track, &ctx, written);
             track.delay.process(&mut track.state.block, len);
+            if self.shared.metered(track.id) {
+                send_metered(&mut self.metered, &track.state.block, len);
+            }
             let dest = track.dest.filter(|d| *d != ti);
             let out = track.state.block.clone();
             let target = match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {
@@ -1085,6 +1108,9 @@ impl Renderer {
         effects(master, &ctx, &mut self.scopes);
         self.scopes.finish(&ctx);
         fader(master, &ctx, written);
+        if self.shared.metered(master.id) {
+            send_metered(&mut self.metered, &master.state.block, len);
+        }
         if let Some(scope) = &mut self.scope {
             for i in 0..len {
                 if scope.push([master.state.block.l[i], master.state.block.r[i]]).is_err() {

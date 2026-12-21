@@ -7,6 +7,7 @@ pub mod dsp;
 mod denormal;
 pub mod kick;
 mod layer;
+pub mod meter;
 pub mod modal;
 pub mod offline;
 pub mod oversample;
@@ -172,6 +173,9 @@ pub struct Shared {
     scope_buckets: AtomicU32,
     /// The devices whose input and output the renderer copies out, by id; 0 is none.
     taps: [AtomicU64; TAPS],
+    /// The track (the master included) whose sound the renderer copies out for the Meters panel,
+    /// by id; 0 while no panel shows it.
+    metered: AtomicU64,
     playhead: AtomicU64,
     seq: AtomicU64,
     load: AtomicU32,
@@ -218,6 +222,11 @@ impl Shared {
 
     pub(crate) fn preview_gain(&self) -> f32 {
         f32::from_bits(self.preview_gain.0.load(Ordering::Relaxed))
+    }
+
+    /// Whether the Meters panel is to have `track`'s sound.
+    pub(crate) fn metered(&self, track: Uid) -> bool {
+        self.metered.load(Ordering::Relaxed) == track.0
     }
 
     pub(crate) fn tapped(&self, device: Uid) -> bool {
@@ -285,6 +294,7 @@ struct Running {
     played: rtrb::Consumer<Played>,
     scope: rtrb::Consumer<[f32; 2]>,
     scopes: rtrb::Consumer<scope::Point>,
+    metered: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<(Uid, f32, f32)>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
@@ -467,6 +477,8 @@ impl AudioEngine {
         renderer.connect_scope(scope_tx);
         let (scopes_tx, scopes_rx) = rtrb::RingBuffer::new(1 << 18);
         renderer.connect_scopes(scopes_tx);
+        let (metered_tx, metered_rx) = rtrb::RingBuffer::new(1 << 16);
+        renderer.connect_metered(metered_tx);
         let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
         renderer.connect_probes(probes_tx);
         let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
@@ -502,6 +514,7 @@ impl AudioEngine {
             played: played_rx,
             scope: scope_rx,
             scopes: scopes_rx,
+            metered: metered_rx,
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
@@ -633,6 +646,25 @@ impl AudioEngine {
         if let Some(running) = &mut self.running {
             while let Ok(p) = running.scopes.pop() {
                 traces.take(p);
+            }
+        }
+    }
+
+    /// Has the sound of `track` (the master too) copied out for the Meters panel, after its fader;
+    /// none for nothing.
+    pub fn meter(&self, track: Option<Uid>) {
+        self.shared.metered.store(track.map_or(0, |t| t.0), Ordering::Relaxed);
+    }
+
+    /// The metered track's sound since last asked, appended to `out`.
+    pub fn take_metered(&mut self, out: &mut Vec<[f32; 2]>) {
+        if let Some(running) = &mut self.running {
+            let ready = running.metered.slots();
+            if let Ok(chunk) = running.metered.read_chunk(ready) {
+                let (a, b) = chunk.as_slices();
+                out.extend_from_slice(a);
+                out.extend_from_slice(b);
+                chunk.commit_all();
             }
         }
     }

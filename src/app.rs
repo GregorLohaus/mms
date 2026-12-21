@@ -127,6 +127,7 @@ impl App {
                     crate::ui::waveform::install(render);
                     crate::ui::wavetable::install(render);
                     crate::ui::spectrum::install(render);
+                    crate::ui::spectrogram::install(render);
                     crate::ui::scope::install(render);
                 }
                 video.screen = cc.wgpu_render_state.clone().map(crate::compositor::Screen::new);
@@ -1003,6 +1004,8 @@ impl App {
         self.audio.show_scopes(if panel.shown { panel.beats(self.project.beats_per_bar) } else { 0.0 }, panel.buckets);
         panel.shown = false;
         self.audio.take_scopes(&mut panel.traces);
+        // The metered track's sound reaches the Meters panel only while it showed last frame.
+        self.session.meters_panel.update(&self.project, &mut self.audio, dt);
         let probes = self.session.probes_seen.values().sum::<u64>();
         self.audio.take_probes(&mut self.session.probes, &mut self.session.probes_seen, &mut self.session.probes_heard, crate::audio::PROBE_HISTORY);
         // A device heard while the song is stopped keeps its views moving.
@@ -1510,7 +1513,7 @@ impl Panels<'_> {
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Bank | View::Launcher | View::Preview | View::Paint | View::Scope => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Bank | View::Launcher | View::Preview | View::Paint | View::Scope | View::Meters => Margin::ZERO,
             v if v.edits_selection() => Margin::ZERO,
             _ => Margin::same(10),
         };
@@ -1536,7 +1539,7 @@ impl Panels<'_> {
             View::Devices => Some(Scope::Devices),
             View::Automation => Some(Scope::Automation),
             View::Paint => Some(Scope::Paint),
-            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Launcher | View::Scope => None,
+            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Launcher | View::Scope | View::Meters => None,
         };
         let (main, bar) = match scope {
             Some(scope) => hints::split(ui, inner, scope),
@@ -1558,6 +1561,7 @@ impl Panels<'_> {
             View::Scope => crate::ui::scope::show(view_ui, self.project, self.session),
             View::Bank => crate::ui::bank::show(view_ui, self.project, self.session, self.video),
             View::Launcher => crate::ui::launcher::show(view_ui, self.project, self.session, self.video),
+            View::Meters => crate::ui::meters::show(view_ui, self.project, self.session),
         }
         if let (Some(bar), Some(scope)) = (bar, scope) {
             hints::bar(ui, bar, scope);

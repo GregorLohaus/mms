@@ -642,7 +642,7 @@ impl App {
                         layouts.current_mut().name = name;
                     }
                     Some("place") => {
-                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|paint|scope|preview|browser|history|bank|launcher) or a tabbed panel's name")?;
+                        let panel = Panel::find(args.get(2).ok_or("missing panel")?, &self.session.tabbed_panels).ok_or("expected a view (arranger|mixer|inspector|editor|devices|automation|paint|scope|meters|preview|browser|history|bank|launcher) or a tabbed panel's name")?;
                         let request = match args.get(3).map(String::as_str) {
                             Some("off") => Request::Hide(panel),
                             Some(d) => Request::Place(panel, Dock::from_key(d).ok_or("expected left|right|top|bottom|center|window|off")?),
@@ -3305,6 +3305,41 @@ impl App {
                 }
                 out += &format!("sum range={:.3}", heard(crate::audio::scope::SUM));
                 ok(out)
+            }
+            "meters" => {
+                use crate::ui::meters::Section;
+                let mut i = 1;
+                while let Some(key) = args.get(i).map(String::as_str) {
+                    match key {
+                        "source" => {
+                            self.session.meters_panel.source = match args.get(i + 1).map(String::as_str) {
+                                Some("master") => None,
+                                _ => Some(self.project.tracks[self.track_index(args, i + 1)?].id),
+                            };
+                            i += 2;
+                        }
+                        "section" => {
+                            let section = args.get(i + 1).and_then(|s| Section::from_key(s)).ok_or("expected a section: levels|loudness|spectrum|waveform|stereo")?;
+                            match args.get(i + 2).map(String::as_str) {
+                                Some("on") => section.set_shown(true),
+                                Some("off") => section.set_shown(false),
+                                _ => return Err("expected on|off".into()),
+                            }
+                            i += 3;
+                        }
+                        _ => return Err(format!("expected source|section, not {key}")),
+                    }
+                }
+                let panel = &self.session.meters_panel;
+                if !panel.measuring_now {
+                    return Err("the Meters panel isn't showing: place it first (layout place meters top)".into());
+                }
+                let sections: Vec<&str> = Section::shown().into_iter().map(Section::key).collect();
+                ok(format!("{} sections={}", panel.describe(&self.project), sections.join(",")))
+            }
+            "meters-reset" => {
+                self.session.meters_panel.reset();
+                ok("")
             }
             "window-size" => {
                 let size = egui::vec2(arg(args, 1, "width")?, arg(args, 2, "height")?);

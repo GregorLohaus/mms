@@ -579,6 +579,26 @@ With Keys on in the panel's title (Cmd/Ctrl+Shift+L), the computer keyboard laun
 
 Sources: [the slots](src/model/launcher.rs), [playing them](src/launch.rs), [the panel](src/ui/launcher.rs).
 
+## Meters
+
+The Meters panel shows live meters of the master's sound, after its fader: a strip of sections that lies along a wide panel (docked at the top or bottom) and stacks down a tall one (at a side), each taking the room it needs and the spectrum, spectrogram and waveform sharing what is over. It isn't in the built-in layouts: add it with Panels, anywhere (`layout place meters top`). It measures only while it shows.
+
+- **Levels**: a bar for each side, its RMS level over 300 ms solid and its peak lighter past it, the highest peak held for a moment and a light at the end that stays lit once a side went over full scale (click the meter to put it out); the peak and RMS in figures. The mixer's meters are the same meter, peaks only.
+- **Loudness** (ITU-R BS.1770-4, EBU R 128): the short-term loudness (3 s) large, the momentary (400 ms) and integrated loudness, the loudness range (EBU Tech 3342) and the highest true peak (four times oversampled, red over -1 dBTP), with a graph of the momentary and short-term loudness under them. Click it to start the integrated loudness, its range and the peaks afresh.
+- **Waveform**: the latest seconds of the sound, the left side up and the right side down, each moment coloured by how its bass (under 250 Hz), mids and highs (over 4 kHz) mix, in the theme's waveform colours.
+- **Spectrum**: the spectrum on a log scale, coloured by the same bands, its peaks held faintly behind it; drawn on the GPU as the EQ's analyser is.
+- **Spectrogram**: the spectrum over the last seconds, time across and frequency up on a log scale, the level in colours from the theme. Right-click it for how long it spans (2 to 32 s, 8 by default) and the levels its colours go between (-90 to 0 dB by default), the same for every spectrogram and kept in `config.toml` (`spectrogram_seconds`, `spectrogram_floor`, `spectrogram_ceiling`). It is a shared widget (`widgets::spectrogram`) any panel can feed sound to.
+- **Stereo**: the goniometer (the mid up, the sides across) and how alike the two sides are, from -1 (opposite) through 0 (unrelated) to +1 (the same).
+
+The ⚙ in its corner picks what it meters (the master or a track, after the track's fader) and which sections show; those left out are kept in `config.toml` (`hidden_meter_sections`), what it meters for as long as the app runs.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `meters [source master\|<track>] [section levels\|loudness\|waveform\|spectrum\|spectrogram\|stereo on\|off]` | Sets what it meters and which sections show, then reports what it measured last frame: `source=<name> peak=<L>,<R> rms=<L>,<R>` in dBFS (`-inf` for silence), `momentary= short-term= integrated=` in LUFS, `range=` in LU (`none` until there is one), `true-peak= sample-peak=` the highest since the reset in dBFS, `correlation=` from -1 to +1, and `sections=`. A new source is measured from the next frame. An error while the panel isn't showing. |
+| `meters-reset` | Starts the integrated loudness, its range and the highest peaks afresh. |
+
+Sources: [what it measures](src/audio/meter.rs), [the panel](src/ui/meters.rs), [its meters](src/ui/widgets.rs), [the spectrogram](src/ui/spectrogram.rs).
+
 ## Browser, import, and preview
 
 | Command | Behavior / payload |

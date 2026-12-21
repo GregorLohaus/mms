@@ -2513,8 +2513,34 @@ fn db(level: f32) -> f32 {
     20.0 * level.max(1e-6).log10()
 }
 
+/// What a `level_meter` shows of each side: its peak, and its RMS level where that is known.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Level {
+    pub peak: [f32; 2],
+    pub rms: Option<[f32; 2]>,
+}
+
+/// How long a meter's light at its end is, and the gap between it and the bars.
+const LED: f32 = 4.0;
+const LED_GAP: f32 = 2.0;
+
+/// Where a meter's bars are in `rect`, standing when it is taller than wide (its lights over
+/// them) and lying otherwise (its lights past their right end): what `level_meter` and
+/// `meter_scale` both go by.
+fn meter_bars(rect: Rect) -> (Rect, bool) {
+    let standing = rect.height() >= rect.width();
+    let bars = if standing { Rect::from_min_max(pos2(rect.left(), rect.top() + LED + LED_GAP), rect.max) } else { Rect::from_min_max(rect.min, pos2(rect.right() - LED - LED_GAP, rect.bottom())) };
+    (bars, standing)
+}
+
+/// A meter of a stereo level in `rect`, standing when it is taller than wide and lying otherwise:
+/// a bar a side, green up to -6 dBFS, amber to full scale and red over it. Where the RMS level is
+/// known it is the bar's solid body, with the peak a lighter part past it; the highest peak of the
+/// last moment and a half is held as a line, and the light at the bar's end stays lit once the
+/// side went over full scale, until the meter is clicked. Returns the held peak in dBFS, if any.
 #[allow(clippy::needless_range_loop)]
-pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Option<f32> {
+pub fn level_meter(ui: &mut Ui, rect: Rect, id: egui::Id, level: Level) -> Option<f32> {
+    let peak = level.peak;
     let now = ui.input(|i| i.time);
     let mut hold: Hold = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     for ch in 0..2 {
@@ -2533,48 +2559,223 @@ pub fn stereo_meter(ui: &mut Ui, rect: Rect, id: egui::Id, peak: [f32; 2]) -> Op
     if response.clicked() {
         hold = Hold::default();
     }
-    let response = response.on_hover_text("Peak hold · click to reset the clip lights");
+    let _ = response.on_hover_text("Peak hold · click to reset the clip lights");
     let painter = ui.painter_at(rect.expand(1.0));
-    let led_h = 4.0;
-    let bars = Rect::from_min_max(pos2(rect.left(), rect.top() + led_h + 2.0), rect.max);
+    let (bars, standing) = meter_bars(rect);
     painter.rect_filled(bars, 0.0, theme::separator());
     let gap = 1.0;
-    let w = (bars.width() - gap) / 2.0;
-    let y_of = |level: f32| bars.bottom() - meter_level(level) * bars.height();
+    let across = if standing { bars.width() } else { bars.height() };
+    let w = (across - gap) / 2.0;
+    // From 0 at the bars' start (bottom or left) to 1 at their end, as a position on the screen.
+    let along = |level: f32| if standing { bars.bottom() - meter_level(level) * bars.height() } else { bars.left() + meter_level(level) * bars.width() };
+    let side = |ch: usize, a: f32, b: f32| {
+        let c = if standing { bars.left() } else { bars.top() } + ch as f32 * (w + gap);
+        if standing { Rect::from_min_max(pos2(c, a.min(b)), pos2(c + w, a.max(b))) } else { Rect::from_min_max(pos2(a.min(b), c), pos2(a.max(b), c + w)) }
+    };
+    let zones = [(0.0f32, 0.5f32, theme::live()), (0.5, 1.0, theme::mute()), (1.0, 2.0, theme::arm())];
     for ch in 0..2 {
-        let x = bars.left() + ch as f32 * (w + gap);
-        let top = y_of(peak[ch]);
-        for (from, to, color) in [(0.0, 0.5, theme::live()), (0.5, 1.0, theme::mute()), (1.0, 2.0, theme::arm())] {
-            let a = y_of(to).max(top);
-            let b = y_of(from).max(top);
-            if b > a {
-                painter.rect_filled(Rect::from_min_max(pos2(x, a), pos2(x + w, b)), 0.0, color);
+        let body = level.rms.map_or(peak[ch], |rms| rms[ch].min(peak[ch]));
+        for (from, to, color) in zones {
+            // The solid body up to the RMS level, then the peak past it, lighter.
+            for (lo, hi, color) in [(0.0, body, color), (body, peak[ch], color.gamma_multiply(0.45))] {
+                let (a, b) = (from.max(lo), f32::min(to, hi));
+                if b > a && meter_level(b) > meter_level(a) {
+                    painter.rect_filled(side(ch, along(a), along(b)), 0.0, color);
+                }
             }
         }
         if hold.level[ch] > 1e-4 {
-            let y = y_of(hold.level[ch]);
-            painter.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.5_f32, if hold.level[ch] >= 1.0 { theme::arm() } else { theme::text() }));
+            let at = along(hold.level[ch]);
+            painter.rect_filled(side(ch, at - 0.75, at + 0.75), 0.0, if hold.level[ch] >= 1.0 { theme::arm() } else { theme::text() });
         }
-        let led = Rect::from_min_size(pos2(x, rect.top()), vec2(w, led_h));
+        let led = if standing { side(ch, rect.top() + LED, rect.top()) } else { side(ch, rect.right() - LED, rect.right()) };
         painter.rect_filled(led, 0.0, if hold.clip[ch] { theme::arm() } else { theme::panel() });
     }
     for mark in [0.0f32, -6.0, -12.0, -24.0, -48.0] {
-        let y = y_of(10f32.powf(mark / 20.0)).round() + 0.5;
-        painter.line_segment([pos2(bars.left(), y), pos2(bars.left() + 2.0, y)], Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+        let at = along(10f32.powf(mark / 20.0)).round() + 0.5;
+        let notch = if standing { [pos2(bars.left(), at), pos2(bars.left() + 2.0, at)] } else { [pos2(at, bars.bottom() - 2.0), pos2(at, bars.bottom())] };
+        painter.line_segment(notch, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
     }
     ui.data_mut(|d| d.insert_temp(id, hold));
-    let _ = response;
     let top = hold.level[0].max(hold.level[1]);
     (top > 1e-4).then(|| db(top))
 }
 
+/// The dB marks of a `level_meter` the same shape as `rect`, beside it (standing) or under it (lying).
 pub fn meter_scale(painter: &egui::Painter, rect: Rect) {
-    let bars = Rect::from_min_max(pos2(rect.left(), rect.top() + 6.0), rect.max);
+    let (bars, standing) = meter_bars(rect);
     for mark in [6.0f32, 0.0, -6.0, -12.0, -24.0, -48.0] {
-        let y = bars.bottom() - meter_level(10f32.powf(mark / 20.0)) * bars.height();
+        let t = meter_level(10f32.powf(mark / 20.0));
         let text = if mark > 0.0 { format!("+{mark:.0}") } else { format!("{mark:.0}") };
-        painter.text(pos2(rect.left(), y), Align2::LEFT_CENTER, text, FontId::proportional(8.5), theme::text_dim());
+        let (at, align) = if standing { (pos2(rect.left(), bars.bottom() - t * bars.height()), Align2::LEFT_CENTER) } else { (pos2(bars.left() + t * bars.width(), rect.top()), Align2::CENTER_TOP) };
+        painter.text(at, align, text, FontId::proportional(8.5), theme::text_dim());
     }
+}
+
+/// A level for meters' readouts: dBFS to a tenth, or -inf for silence.
+pub fn db_text(level: f32) -> String {
+    if level <= 1e-5 { "-inf".into() } else { format!("{:.1}", db(level)) }
+}
+
+/// The colour a level's readout takes: red over full scale, the dim text's in silence.
+pub fn db_color(level: f32) -> Color32 {
+    if level >= 1.0 {
+        theme::arm()
+    } else if level <= 1e-5 {
+        theme::text_dim()
+    } else {
+        theme::text()
+    }
+}
+
+/// A loudness to a tenth of an LU, or a dash where there is none (or nothing over -70 LUFS).
+fn lufs_text(lufs: Option<f64>) -> String {
+    match lufs {
+        Some(v) if v > -70.0 => format!("{v:.1}"),
+        _ => "—".into(),
+    }
+}
+
+/// The loudness a `loudness` graph spans, in LUFS, and the levels it marks (streaming's and
+/// broadcast's usual targets).
+const LOUDNESS_FLOOR: f64 = -48.0;
+const LOUDNESS_MARKS: [f64; 2] = [-14.0, -23.0];
+
+/// Readouts of loudness in `rect` (EBU R 128): the short-term loudness large, and the momentary,
+/// integrated, loudness range and highest true peak small beside or under it, as the room allows;
+/// under them a graph of the momentary (a line) and short-term loudness (filled) over the last
+/// steps of `history` (each 100 ms, as `crate::audio::meter::Analyzer` keeps it), or where there
+/// is no room for that a bar of them. A true peak over -1 dBTP is red. Clicking it is for starting
+/// the integrated loudness afresh: the caller does that.
+pub fn loudness(ui: &mut Ui, rect: Rect, id: egui::Id, reading: &crate::audio::meter::Reading, history: &std::collections::VecDeque<[Option<f64>; 2]>) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    name_area(&response, "Loudness");
+    let response = response.on_hover_text("Loudness in LUFS (EBU R 128): S short-term, M momentary, I integrated, LRA its range in LU, TP the highest true peak in dBTP · click to start the integrated loudness, its range and the peaks afresh");
+    let painter = ui.painter_at(rect);
+    let inner = rect.shrink(6.0);
+    let small = FontId::monospace(NOTE_TEXT);
+    let label_font = egui::TextStyle::Small.resolve(ui.style());
+    let tp = (reading.true_peak > 1e-5).then(|| db(reading.true_peak) as f64);
+    let items = [
+        ("M", lufs_text(reading.momentary), theme::text()),
+        ("I", lufs_text(reading.integrated), theme::accent()),
+        ("LRA", reading.range.map_or("—".into(), |r| format!("{r:.1}")), theme::text()),
+        ("TP", tp.map_or("-inf".into(), |v| format!("{v:.1}")), if tp.is_some_and(|v| v > -1.0) { theme::arm() } else { theme::text() }),
+    ];
+    let line_h = 13.0;
+    let item_w = 76.0;
+    // The short-term loudness, large, with what it is beside it.
+    let big = painter.layout_no_wrap(lufs_text(reading.short_term), FontId::monospace(22.0), theme::text());
+    let unit = painter.layout_no_wrap("LUFS S".into(), label_font.clone(), theme::text_dim());
+    let figure_w = big.size().x.max(unit.size().x);
+    painter.galley(inner.min, big.clone(), theme::text());
+    painter.galley(pos2(inner.left(), inner.top() + big.size().y), unit.clone(), theme::text_dim());
+    let head_h = big.size().y + unit.size().y;
+    // The rest in two columns of two right of it where they fit, else under it.
+    let beside = inner.width() >= figure_w + 12.0 + 2.0 * item_w;
+    let (origin, top_h) = if beside { (pos2(inner.left() + figure_w + 12.0, inner.top() + 3.0), head_h) } else { (pos2(inner.left(), inner.top() + head_h + 3.0), head_h + 3.0 + 2.0 * line_h) };
+    let column = if beside { ((inner.right() - origin.x) / 2.0).min(item_w + 20.0) } else { inner.width() / 2.0 };
+    for (k, (label, value, color)) in items.iter().enumerate() {
+        let at = origin + vec2((k / 2) as f32 * column, (k % 2) as f32 * line_h);
+        if at.y + line_h > inner.bottom() + 2.0 {
+            continue;
+        }
+        painter.text(at + vec2(0.0, 1.0), Align2::LEFT_TOP, *label, label_font.clone(), theme::text_dim());
+        painter.text(at + vec2(26.0, 0.0), Align2::LEFT_TOP, value, small.clone(), *color);
+    }
+    let rest = Rect::from_min_max(pos2(inner.left(), inner.top() + top_h + 6.0), inner.max);
+    let y_of = |area: Rect, lufs: f64| area.bottom() - ((lufs - LOUDNESS_FLOOR) / -LOUDNESS_FLOOR).clamp(0.0, 1.0) as f32 * area.height();
+    if rest.height() >= 24.0 {
+        // The graph: a point a step, newest at the right.
+        painter.rect_filled(rest, 0.0, theme::bg());
+        for mark in LOUDNESS_MARKS {
+            let y = y_of(rest, mark).round() + 0.5;
+            painter.line_segment([pos2(rest.left(), y), pos2(rest.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
+            painter.text(pos2(rest.left() + 2.0, y - 1.0), Align2::LEFT_BOTTOM, format!("{mark:.0}"), FontId::proportional(8.5), theme::text_dim().gamma_multiply(0.7));
+        }
+        let steps = (rest.width() as usize).min(history.len());
+        let x = |k: usize| rest.right() - k as f32;
+        let mut mesh = egui::Mesh::default();
+        let fill = theme::accent().gamma_multiply(0.35);
+        let mut line = Vec::new();
+        for (k, [momentary, short]) in history.iter().rev().take(steps).enumerate() {
+            if let Some(s) = short.filter(|s| *s > LOUDNESS_FLOOR) {
+                mesh.add_colored_rect(Rect::from_min_max(pos2(x(k + 1), y_of(rest, s)), pos2(x(k), rest.bottom())), fill);
+            }
+            match momentary.filter(|m| *m > LOUDNESS_FLOOR) {
+                Some(m) => line.push(pos2(x(k), y_of(rest, m))),
+                None if line.len() > 1 => {
+                    painter.add(Shape::line(std::mem::take(&mut line), Stroke::new(1.0_f32, theme::text())));
+                }
+                None => line.clear(),
+            }
+        }
+        painter.add(Shape::mesh(mesh));
+        if line.len() > 1 {
+            painter.add(Shape::line(line, Stroke::new(1.0_f32, theme::text())));
+        }
+        if let Some(i) = reading.integrated.filter(|i| *i > LOUDNESS_FLOOR) {
+            let y = y_of(rest, i).round() + 0.5;
+            painter.line_segment([pos2(rest.left(), y), pos2(rest.right(), y)], Stroke::new(1.0_f32, theme::accent()));
+        }
+    } else if rest.height() >= 3.0 {
+        // A bar across: -48 to 0 LUFS, the short-term solid, the momentary and integrated lines.
+        let gauge = Rect::from_min_max(pos2(rest.left(), rest.bottom() - 4.0), rest.max);
+        painter.rect_filled(gauge, 1.0, theme::separator());
+        let x = |lufs: f64| gauge.left() + ((lufs - LOUDNESS_FLOOR) / -LOUDNESS_FLOOR).clamp(0.0, 1.0) as f32 * gauge.width();
+        if let Some(s) = reading.short_term.filter(|s| *s > LOUDNESS_FLOOR) {
+            painter.rect_filled(Rect::from_min_max(gauge.min, pos2(x(s), gauge.bottom())), 1.0, theme::accent().gamma_multiply(0.7));
+        }
+        for (value, color) in [(reading.momentary, theme::text()), (reading.integrated, theme::accent())] {
+            if let Some(v) = value.filter(|v| *v > LOUDNESS_FLOOR) {
+                painter.line_segment([pos2(x(v), gauge.top() - 1.0), pos2(x(v), gauge.bottom() + 1.0)], Stroke::new(1.5_f32, color));
+            }
+        }
+    }
+    response
+}
+
+/// A scrolling spectrogram filling the rest of `ui` (see `super::spectrogram`): `fresh` is the
+/// sound, mono, that came since the last frame at `rate`, `id` tells it from others.
+pub fn spectrogram(ui: &mut Ui, id: egui::Id, rate: f32, fresh: &[f32]) -> Response {
+    super::spectrogram::show(ui, id, rate, fresh)
+}
+
+/// A scrolling waveform of a stereo sound in `rect`, newest at the right: a column for each of
+/// the latest `columns`, the left side's peak up from the middle and the right side's down, in a
+/// colour mixed from the theme's waveform colours as its bass, mids and highs were strong.
+pub fn band_waveform(painter: &egui::Painter, rect: Rect, columns: &std::collections::VecDeque<crate::audio::meter::Column>) {
+    painter.rect_filled(rect, 0.0, theme::bg());
+    let mid = rect.center().y.round();
+    let half = rect.height() * 0.5 - 1.0;
+    let faint = Stroke::new(1.0_f32, theme::grid_sub());
+    for k in [-0.5f32, 0.5] {
+        let y = (mid - k * half).round() + 0.5;
+        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], faint);
+    }
+    let ppp = painter.ctx().pixels_per_point();
+    let step = 1.0 / ppp;
+    let count = ((rect.width() / step) as usize).min(columns.len());
+    let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
+    let mut mesh = egui::Mesh::default();
+    for (k, column) in columns.iter().rev().take(count).enumerate() {
+        let x = rect.right() - (k + 1) as f32 * step;
+        let weights = column.bands.map(|p| p.max(0.0).sqrt());
+        let total: f32 = weights.iter().sum();
+        let color = if total <= 1e-9 {
+            theme::wave_quiet()
+        } else {
+            let mix = |c: fn(Color32) -> u8| (0..3).map(|b| c(colors[b]) as f32 * weights[b] / total).sum::<f32>().round() as u8;
+            Color32::from_rgb(mix(|c| c.r()), mix(|c| c.g()), mix(|c| c.b()))
+        };
+        let up = column.peak[0].min(1.0) * half;
+        let down = column.peak[1].min(1.0) * half;
+        if up + down > 0.25 {
+            mesh.add_colored_rect(Rect::from_min_max(pos2(x, mid - up), pos2(x + step, mid + down)), color);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.line_segment([pos2(rect.left(), mid + 0.5), pos2(rect.right(), mid + 0.5)], Stroke::new(1.0_f32, theme::grid_beat()));
 }
 
 pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32> {

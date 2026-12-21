@@ -47,6 +47,12 @@ pub struct Settings {
     pub shortcut_hints: bool,
     /// The parts of the top bar left out, by key (see `ui::transport::BarItem`).
     pub hidden_bar_items: Vec<String>,
+    /// The sections of the Meters panel left out, by key (see `ui::meters::Section`).
+    pub hidden_meter_sections: Vec<String>,
+    /// How many seconds a spectrogram spans, and the levels in dB its colours go from and to.
+    pub spectrogram_seconds: f32,
+    pub spectrogram_floor: f32,
+    pub spectrogram_ceiling: f32,
     /// The plugins that run in a process of their own, by format and id ("clap:com.example.synth").
     pub isolated_plugins: Vec<String>,
     /// How the device panel shows built-in devices' parameters.
@@ -157,6 +163,10 @@ impl Default for Settings {
             plugin_folders: Vec::new(),
             shortcut_hints: true,
             hidden_bar_items: Vec::new(),
+            hidden_meter_sections: Vec::new(),
+            spectrogram_seconds: 8.0,
+            spectrogram_floor: -90.0,
+            spectrogram_ceiling: 0.0,
             isolated_plugins: Vec::new(),
             device_params: DeviceParams::Bars,
             clip_opacity: 1.0,

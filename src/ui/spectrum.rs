@@ -2,12 +2,14 @@
 //! song plays. The renderer copies out the input and output of effects whose editors show one
 //! (`AudioEngine::watch`); this takes an FFT of the latest of it each frame, and `spectrum.wgsl`
 //! draws the result inside egui's render pass through a paint callback, like the waveform view.
+//! The Meters panel draws the spectrum of what it meters the same way (`draw`), its peaks held
+//! where the effects draw their input.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::{self, Color32, Rect, Rgba, Ui};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Rgba, Stroke, Ui, pos2};
 use eframe::egui_wgpu::{self, wgpu};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -36,6 +38,16 @@ pub fn log_x(rect: Rect, hz: f32) -> f32 {
     rect.left() + ((hz / 20.0).ln() / (1000f32).ln()) * rect.width()
 }
 
+/// Lines across a plot `rect` wide at round frequencies, each named at its foot.
+pub fn frequency_grid(painter: &egui::Painter, rect: Rect) {
+    for hz in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
+        let x = log_x(rect, hz);
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
+        let label = if hz >= 1000.0 { format!("{}k", hz / 1000.0) } else { format!("{hz}") };
+        painter.text(pos2(x + 3.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, label, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+    }
+}
+
 pub fn x_hz(rect: Rect, x: f32) -> f32 {
     20.0 * (1000f32).powf(((x - rect.left()) / rect.width()).clamp(0.0, 1.0))
 }
@@ -49,7 +61,7 @@ fn fft() -> &'static Arc<dyn Fft<f32>> {
 /// of an octave: an average of the bins around each frequency where they lie that close together,
 /// and between the two nearest bins where they lie further apart (in the bass), so the curve rounds
 /// off instead of stepping from bin to bin.
-fn levels(samples: &std::collections::VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
+pub fn levels(samples: &std::collections::VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
     if samples.len() < SIZE {
         return None;
     }
@@ -87,8 +99,23 @@ fn levels(samples: &std::collections::VecDeque<f32>, rate: f32, freqs: &[f32]) -
     )
 }
 
+/// The frequencies a plot `rect` wide measures at, a couple of points apart.
+pub fn frequencies(rect: Rect) -> Vec<f32> {
+    (0..=(rect.width() / STEP) as usize).map(|i| x_hz(rect, rect.left() + i as f32 * STEP)).collect()
+}
+
+/// How high a level in dB (as `levels` gives it) stands in a plot, from 0 at its bottom to 1 at its top.
+pub fn height(db: f32) -> f32 {
+    ((db - FLOOR) / (CEILING - FLOOR)).clamp(0.0, 1.0)
+}
+
+/// The level in dB (as `levels` gives it) at `height`.
+pub fn db_at(height: f32) -> f32 {
+    FLOOR + height * (CEILING - FLOOR)
+}
+
 /// Smooths `fresh` into the levels kept under `id`: rises at once, falls over a few frames.
-fn smoothed(ui: &Ui, id: egui::Id, fresh: Vec<f32>) -> Vec<f32> {
+pub fn smoothed(ui: &Ui, id: egui::Id, fresh: Vec<f32>) -> Vec<f32> {
     let fall = 1.0 - (-ui.input(|i| i.stable_dt) * 10.0).exp();
     let mut kept: Vec<f32> = ui.data(|d| d.get_temp(id)).filter(|k: &Vec<f32>| k.len() == fresh.len()).unwrap_or_else(|| fresh.clone());
     for (k, f) in kept.iter_mut().zip(&fresh) {
@@ -103,25 +130,35 @@ fn smoothed(ui: &Ui, id: egui::Id, fresh: Vec<f32>) -> Vec<f32> {
 /// mid one up to the second, the high one past it.
 pub fn paint(ui: &Ui, painter: &egui::Painter, rect: Rect, device: crate::model::Uid, session: &Session, colors: [Color32; 3], crossovers: [f32; 2]) {
     let Some(tap) = session.taps.get(&device).filter(|_| session.hearing(device)) else { return };
-    let freqs: Vec<f32> = (0..=(rect.width() / STEP) as usize).map(|i| x_hz(rect, rect.left() + i as f32 * STEP)).collect();
+    let freqs = frequencies(rect);
     let id = ui.id().with(("spectrum", device));
-    let height = |db: f32| ((db - FLOOR) / (CEILING - FLOOR)).clamp(0.0, 1.0);
     let mut rows = [&tap.input, &tap.output].into_iter().enumerate().map(|(k, samples)| {
         let fresh = levels(samples, session.tap_rate, &freqs)?;
         Some(smoothed(ui, id.with(k), fresh).into_iter().map(height).collect::<Vec<f32>>())
     });
     let (Some(Some(before)), Some(Some(after))) = (rows.next(), rows.next()) else { return };
+    let across = |x: f32| (x - rect.left()) / rect.width();
+    draw(painter, rect, [before, after], theme::text_dim(), colors, crossovers.map(across));
+}
+
+/// Draws two curves of heights (0 to 1, evenly spaced across `rect`) through the GPU: the first a
+/// faint fill in `before`, the second a fill in `colors` by band with a glowing line along its top,
+/// the low colour left of the first crossover, the mid one up to the second, the high one past it
+/// (each from 0 to 1 across `rect`).
+pub fn draw(painter: &egui::Painter, rect: Rect, levels: [Vec<f32>; 2], before: Color32, colors: [Color32; 3], crossovers: [f32; 2]) {
+    if levels[0].len() < 2 || levels[0].len() != levels[1].len() {
+        return;
+    }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let ctx = painter.ctx();
     let ppp = ctx.pixels_per_point();
-    let across = |x: f32| (x - rect.left()) / rect.width();
     let view = View {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         pass: ctx.cumulative_pass_nr(),
-        levels: [before, after],
-        before: theme::text_dim(),
+        levels,
+        before,
         colors,
-        crossovers: crossovers.map(across),
+        crossovers,
         size: [rect.width() * ppp, rect.height() * ppp],
         width: 1.2 * ppp,
     };

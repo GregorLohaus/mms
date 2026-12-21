@@ -696,6 +696,7 @@ pub struct Session {
     pub scope: std::collections::VecDeque<[f32; 2]>,
     /// The Scope panel: its window and what it shows, and what the Scope devices sent it.
     pub scope_panel: crate::ui::scope::ScopePanel,
+    pub meters_panel: crate::ui::meters::MetersPanel,
     pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
     /// How many probes each device has sent in total, so scopes can group them by a fixed count.
     pub probes_seen: HashMap<Uid, u64>,
@@ -895,6 +896,7 @@ impl Default for Session {
             meters: HashMap::new(),
             scope: std::collections::VecDeque::new(),
             scope_panel: Default::default(),
+            meters_panel: Default::default(),
             probes: HashMap::new(),
             probes_seen: HashMap::new(),
             probes_heard: HashMap::new(),

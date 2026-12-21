@@ -77,7 +77,7 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
         let fader = widgets::fader(ui, &mut track.volume, automated, height);
         session.people.place_whole(ui, On::Param(id, ParamTarget::Volume), fader.rect, ui.clip_rect());
         let (meter, _) = ui.allocate_exact_size(vec2(14.0, height), Sense::hover());
-        peak_db = widgets::stereo_meter(ui, meter.shrink2(vec2(0.0, 6.0)), egui::Id::new(("meter_hold", id)), peak);
+        peak_db = widgets::level_meter(ui, meter.shrink2(vec2(0.0, 6.0)), egui::Id::new(("meter_hold", id)), widgets::Level { peak, rms: None });
         let (scale, _) = ui.allocate_exact_size(vec2(22.0, height), Sense::hover());
         widgets::meter_scale(ui.painter(), scale.shrink2(vec2(0.0, 6.0)));
     });

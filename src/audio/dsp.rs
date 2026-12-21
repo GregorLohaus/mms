@@ -785,6 +785,13 @@ pub(super) struct Biquad {
 }
 
 impl Biquad {
+    /// One with these coefficients, `a[0]` the one the rest are divided by.
+    pub(super) fn with(b: [f64; 3], a: [f64; 3]) -> Self {
+        let mut biquad = Self::default();
+        biquad.set(b[0], b[1], b[2], a[0], a[1], a[2]);
+        biquad
+    }
+
     fn set(&mut self, b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) {
         self.b0 = b0 / a0;
         self.b1 = b1 / a0;

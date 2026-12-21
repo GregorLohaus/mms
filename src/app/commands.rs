@@ -67,7 +67,7 @@ open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
 bank | bank-place <entry> <track|new> <beat> | bank-remove <entry>...
 launcher | launcher-set <track> <row> <entry> | launcher-clear <track> <row> | launcher-move <track> <row> <to track> <to row> [copy]   (the Clip Launcher's slots, filled from the clip bank; rows from 0)
-launch <track> <row> | launch-row <row> | launcher-stop <track>|all | launcher-keys [on|off] | launcher-quantize [off|beat|bar|2bars|4bars]   (playing them: a group's column launches and stops its tracks')
+launch <track> <row> [toggle] | launch-row <row> | launcher-stop <track>|all | launcher-keys [on|off] | launcher-quantize [off|beat|bar|2bars|4bars]   (playing them: a group's column launches and stops its tracks')
 paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
 brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song | song-opacity <0..1>]   (the Paint panel's brush)
 set-media <clip> <path>
@@ -1391,10 +1391,16 @@ impl App {
             "launch" => {
                 let track = self.project.tracks[self.track_index(args, 1)?].id;
                 let row: usize = arg(args, 2, "row")?;
-                if !self.session.launch.launch(&self.project, &mut self.session.transport, track, row) {
+                let launch = &mut self.session.launch;
+                let done = match args.get(3).map(String::as_str) {
+                    Some("toggle") => launch.toggle(&self.project, &mut self.session.transport, track, row),
+                    None => launch.launch(&self.project, &mut self.session.transport, track, row),
+                    _ => return Err("expected toggle".into()),
+                };
+                if !done {
                     return Err("the slot is empty".into());
                 }
-                let at = self.session.launch.queued.iter().rev().find(|q| q.row == Some(row)).map_or(0.0, |q| q.at);
+                let at = launch.queued.iter().rev().find(|q| q.row.is_none_or(|r| r == row)).map_or(0.0, |q| q.at);
                 ok(at.to_string())
             }
             "launch-row" => {

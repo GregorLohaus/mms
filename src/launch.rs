@@ -212,6 +212,34 @@ impl Launch {
         !tracks.is_empty()
     }
 
+    /// What a click on the slot at `row` of `track` (or a press of its key) does: launches it, or
+    /// where it plays or waits to (for a group, where any of its tracks' does), takes it back: one
+    /// waiting to start doesn't, and one playing stops at the next beat the quantize allows, as its
+    /// column's stop does. One already stopping (or giving way to another slot) plays on instead.
+    pub fn toggle(&mut self, project: &Project, transport: &mut Transport, track: Uid, row: usize) -> bool {
+        let tracks = Self::tracks_of(project, track);
+        let waits = |l: &Self, t: Uid| l.queued.iter().any(|q| q.track == t && q.row == Some(row));
+        let plays = |l: &Self, t: Uid| l.playing.iter().any(|p| p.track == t && p.row == row);
+        let goes_on = |l: &Self, t: Uid| plays(l, t) && !l.queued.iter().any(|q| q.track == t);
+        if tracks.iter().any(|t| waits(self, *t) || goes_on(self, *t)) {
+            let landing = self.landing(project, transport);
+            for t in tracks {
+                if waits(self, t) {
+                    self.queued.retain(|q| q.track != t);
+                } else if goes_on(self, t) {
+                    self.queue(t, None, landing);
+                }
+            }
+            return true;
+        }
+        let stopping: Vec<Uid> = tracks.iter().copied().filter(|t| plays(self, *t)).collect();
+        if stopping.is_empty() {
+            return self.launch(project, transport, track, row);
+        }
+        self.queued.retain(|q| !stopping.contains(&q.track));
+        true
+    }
+
     /// Launches every slot of `row`, and stops the tracks with none there: the row is what plays.
     pub fn launch_row(&mut self, project: &Project, transport: &mut Transport, row: usize) -> usize {
         let landing = self.landing(project, transport);
@@ -617,6 +645,62 @@ mod tests {
         assert!(launch.launch(&grouped, &mut transport, group, 0));
         assert_eq!(launch.queued.iter().map(|q| q.track).collect::<Vec<_>>(), [b]);
         assert!(!launch.launch(&grouped, &mut transport, group, 5), "nothing there");
+    }
+
+    #[test]
+    fn a_slot_clicked_again_is_taken_back() {
+        for kind in ClipKind::ALL {
+            let project = project(kind);
+            let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+            let mut launch = Launch::default();
+            let mut transport = Transport::default();
+            playing(&mut transport, 1.0);
+            // Waiting to start, it doesn't.
+            assert!(launch.toggle(&project, &mut transport, a, 0));
+            assert_eq!(launch.state(a, 0, 1.0).0, State::Queued, "{kind:?}");
+            launch.toggle(&project, &mut transport, a, 0);
+            assert!(launch.queued.is_empty(), "{kind:?}");
+            // Playing, it stops at the next bar.
+            launch.toggle(&project, &mut transport, a, 0);
+            launch.toggle(&project, &mut transport, b, 0);
+            playing(&mut transport, 4.0);
+            launch.advance(&project, &transport);
+            assert_eq!(launch.playing.len(), 2, "{kind:?}");
+            playing(&mut transport, 5.0);
+            launch.toggle(&project, &mut transport, a, 0);
+            assert_eq!(launch.state(a, 0, 5.0).0, State::Stopping, "{kind:?}");
+            assert_eq!(launch.queued.iter().map(|q| (q.track, q.row, q.at)).collect::<Vec<_>>(), [(a, None, 8.0)], "{kind:?}");
+            // Clicked once more before the bar, it plays on.
+            launch.toggle(&project, &mut transport, a, 0);
+            assert!(launch.queued.is_empty(), "{kind:?}");
+            assert_eq!(launch.state(a, 0, 5.0).0, State::Playing, "{kind:?}");
+            // Another of its slots waiting: clicking that takes it back, and this plays on.
+            launch.toggle(&project, &mut transport, a, 1);
+            assert_eq!((launch.state(a, 0, 5.0).0, launch.state(a, 1, 5.0).0), (State::Stopping, State::Queued), "{kind:?}");
+            launch.toggle(&project, &mut transport, a, 1);
+            assert_eq!((launch.state(a, 0, 5.0).0, launch.state(a, 1, 5.0).0), (State::Playing, State::Idle), "{kind:?}");
+            launch.toggle(&project, &mut transport, a, 0);
+            playing(&mut transport, 8.0);
+            launch.advance(&project, &transport);
+            assert_eq!(launch.playing.iter().map(|p| p.track).collect::<Vec<_>>(), [b], "{kind:?}");
+        }
+        // A group's slot stops its tracks' where they play.
+        let mut grouped = project(ClipKind::Midi);
+        let (a, b, group) = (grouped.tracks[0].id, grouped.tracks[1].id, grouped.tracks[2].id);
+        for t in [a, b] {
+            grouped.track_mut(t).unwrap().parent = Some(group);
+        }
+        let g = grouped.tracks.remove(2);
+        grouped.tracks.insert(0, g);
+        let mut launch = Launch::default();
+        let mut transport = Transport::default();
+        playing(&mut transport, 1.0);
+        launch.toggle(&grouped, &mut transport, group, 0);
+        playing(&mut transport, 4.0);
+        launch.advance(&grouped, &transport);
+        assert_eq!(launch.playing.len(), 2);
+        launch.toggle(&grouped, &mut transport, group, 0);
+        assert_eq!(launch.queued.iter().map(|q| q.row).collect::<Vec<_>>(), [None, None]);
     }
 
     #[test]

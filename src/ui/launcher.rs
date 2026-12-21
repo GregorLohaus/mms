@@ -37,7 +37,7 @@ enum Action {
 /// What the computer keyboard does while it launches slots, for a hover text.
 fn keys_help() -> String {
     format!(
-        "Launch the slots in view from the computer keyboard ({}): the row of digits, then QWERTY, ASDF and ZXCV, ten columns each, from the first in view. Meanwhile those keys play no notes and are no other shortcuts; Space still plays and stops",
+        "Launch the slots in view from the computer keyboard ({}): the row of digits, then QWERTY, ASDF and ZXCV, ten columns each, from the first in view; a slot's key pressed again stops it. Meanwhile those keys play no notes and are no other shortcuts; Space still plays and stops",
         keymap::text(keymap::Action::LauncherKeys)
     )
 }
@@ -116,7 +116,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                         let looks = Looks::of(ui.ctx(), video, clip, spb);
                         let draw = |painter: &egui::Painter, rect: Rect| paint_preview(painter, rect, clip, color, &looks);
                         let response = SlotCell::clip(&clip.name, kind.badge(), color).picture(&draw).launched(state, progress).key(key).show(ui, rect, id);
-                        let response = response.on_hover_text(format!("{} · {}: click to launch it, drag it onto another slot to move it ({} copies), right-click to pick another or clear it", kind.label(), clip.name, keymap::text(keymap::Action::CopyDrag)));
+                        let response = response.on_hover_text(format!("{} · {}: click to launch it (again to stop it), drag it onto another slot to move it ({} copies), right-click to pick another or clear it", kind.label(), clip.name, keymap::text(keymap::Action::CopyDrag)));
                         if response.clicked() {
                             actions.push(Action::Launch(track.id, row));
                         }
@@ -202,7 +202,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
         let launch = &mut session.launch;
         match action {
             Action::Launch(track, row) => {
-                launch.launch(project, transport, track, row);
+                launch.toggle(project, transport, track, row);
             }
             Action::LaunchRow(row) => {
                 launch.launch_row(project, transport, row);
@@ -237,7 +237,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
     }
 }
 
-/// While the computer keyboard launches slots: launches those whose keys were pressed this frame,
+/// While the computer keyboard launches slots: launches those whose keys were pressed this frame (or
+/// takes them back where they play or wait to, as a click on them does),
 /// taking the keys out of the input before anything else hears them. Also turns the mode on and
 /// off by its shortcut, and keeps it and the keyboard's notes from being on at once.
 pub fn keys(ctx: &egui::Context, project: &Project, session: &mut Session) {
@@ -264,7 +265,7 @@ pub fn keys(ctx: &egui::Context, project: &Project, session: &mut Session) {
         let (column, row) = (window.0 + n % LAUNCH_COLUMNS, window.1 + n / LAUNCH_COLUMNS);
         if let Some(&index) = cols.get(column) {
             let track = project.tracks[index].id;
-            session.launch.launch(project, &mut session.transport, track, row);
+            session.launch.toggle(project, &mut session.transport, track, row);
         }
     }
 }

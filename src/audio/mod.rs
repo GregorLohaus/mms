@@ -4,6 +4,7 @@ pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
 pub mod dsp;
+pub mod eq;
 mod denormal;
 pub mod input;
 mod capture;

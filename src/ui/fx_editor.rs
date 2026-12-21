@@ -10,7 +10,8 @@ use super::duck_editor::scope;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
-use crate::audio::dsp::{EqBand, compressor_curve, eq_curve};
+use crate::audio::dsp::compressor_curve;
+use crate::audio::eq::{EqBand, eq_curve};
 use crate::media_cache::MediaCache;
 use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, reverb as r, transient};
 use crate::session::Session;
@@ -63,12 +64,14 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
     let freqs: Vec<f32> = xs.iter().map(|x| x_hz(rect, *x)).collect();
     let line = |values: &[f32]| -> Vec<Pos2> { xs.iter().zip(values).map(|(x, db)| pos2(*x, db_y(db.clamp(-EQ_RANGE * 1.2, EQ_RANGE * 1.2)))).collect() };
     let on: Vec<(usize, EqBand)> = bands.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).collect();
+    // Drawn at the rate the engine runs at, as the bands are played there.
+    let rate = session.tap_rate;
     for (i, band) in &on {
         let faint = if selected == Some(*i) { 0.8 } else { 0.35 };
-        painter.add(Shape::line(line(&band.curve(&freqs, 48000.0)), Stroke::new(1.0_f32, band_color(*i).gamma_multiply(faint))));
+        painter.add(Shape::line(line(&band.curve(&freqs, rate)), Stroke::new(1.0_f32, band_color(*i).gamma_multiply(faint))));
     }
     let all: Vec<EqBand> = on.iter().map(|(_, b)| *b).collect();
-    painter.add(Shape::line(line(&eq_curve(&all, &freqs, 48000.0)), Stroke::new(2.0_f32, theme::text())));
+    painter.add(Shape::line(line(&eq_curve(&all, &freqs, rate)), Stroke::new(2.0_f32, theme::text())));
 
     let field = |i: usize, f: usize| eq::band(i, f);
     for (i, band) in &on {

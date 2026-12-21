@@ -73,11 +73,11 @@ brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1>
 set-media <clip> <path>
 tab editor|devices|automation|<any view>
 tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name> <new> | remove <name>]
-automation <track>
+automation <track|master>
 show-automation on|off
-expand-automation [on|off]   (opens or closes the lanes of every track that has some, as A in the arranger; without on|off, opens them unless they all are open and shown)
-automation-lane <track> volume|pan|<device> <param index>
-automation-point <track> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
+expand-automation [on|off]   (opens or closes the lanes of every track that has some, the master's too, as A in the arranger; without on|off, opens them unless they all are open and shown)
+automation-lane <track|master> volume|pan|<device> <param index>
+automation-point <track|master> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
 render <path.mp4|mov|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
@@ -154,7 +154,7 @@ snap Off|1/1|1/2|1/4|1/8|1/16|1/32 (add D for dotted, T for triplet: 1/8T) | fin
 history [entry]   (in a shared project, others' steps come among one's own, unnumbered, as - <label> (<n> ops) by <name>: only one's own are gone to)
 history-jump <n>
 tool pointer|time|pen|erase|slice
-select-time <start> <end> <track>... | select-lane-time <start> <end> <track> <lane> [<track> <lane>...]
+select-time <start> <end> <track>... | select-lane-time <start> <end> <track|master> <lane> [<track|master> <lane>...]
 copy | cut | paste [beat]   (a time selection on lanes copies automation; delete-time and duplicate-time work on it too)
 delete-time | duplicate-time
 join   (the clips in the time selection, on each of its tracks, into one clip of exactly that range; audio and video get a slice where each clip sat; where none of the tracks has a clip there, an empty MIDI clip of the range on each)
@@ -232,6 +232,15 @@ impl App {
         } else {
             Err(format!("no track {index}"))
         }
+    }
+
+    /// The track whose automation lanes are meant: `master`, or a track's index.
+    fn lane_track(&mut self, args: &[String], i: usize) -> Result<&mut crate::model::Track, String> {
+        if args.get(i).map(String::as_str) == Some("master") {
+            return Ok(&mut self.project.master);
+        }
+        let t = self.track_index(args, i)?;
+        Ok(&mut self.project.tracks[t])
     }
 
     /// A MIDI clip's notes, takes, slices and layers.
@@ -725,8 +734,7 @@ impl App {
                 ok("")
             }
             "automation" => {
-                let t = self.track_index(args, 1)?;
-                let track = &self.project.tracks[t];
+                let track = self.lane_track(args, 1)?;
                 let mut out = String::new();
                 for (i, lane) in track.automation.iter().enumerate() {
                     let _ = writeln!(out, "lane {i} {}", track.param_label(lane.target));
@@ -780,9 +788,8 @@ impl App {
                 ok(if open { "on" } else { "off" })
             }
             "automation-lane" => {
-                let t = self.track_index(args, 1)?;
                 let (target, _) = self.target(args, 2)?;
-                let track = &mut self.project.tracks[t];
+                let track = self.lane_track(args, 1)?;
                 if !track.automatable(target) {
                     return Err(LATENCY_FIXED.into());
                 }
@@ -791,9 +798,8 @@ impl App {
                 ok(lane.to_string())
             }
             "automation-point" => {
-                let t = self.track_index(args, 1)?;
                 let l: usize = arg(args, 2, "lane")?;
-                let lane = self.project.tracks[t].automation.get_mut(l).ok_or_else(|| format!("no lane {l}"))?;
+                let lane = self.lane_track(args, 1)?.automation.get_mut(l).ok_or_else(|| format!("no lane {l}"))?;
                 match args.get(3).map(String::as_str) {
                     Some("add") => {
                         let point = crate::model::AutomationPoint::new(arg::<f64>(args, 4, "beat")?.max(0.0), arg::<f32>(args, 5, "value")?.clamp(0.0, 1.0));
@@ -1467,8 +1473,8 @@ impl App {
                 let end: f64 = arg(args, 2, "end")?;
                 let mut lanes = std::collections::BTreeSet::new();
                 for pair in args[3..].chunks(2) {
-                    let track = &self.project.tracks[self.track_index(pair, 0)?];
                     let lane: usize = arg(pair, 1, "lane index")?;
+                    let track = self.lane_track(pair, 0)?;
                     if lane >= track.automation.len() {
                         return Err(format!("track {} has no lane {lane}", track.name));
                     }

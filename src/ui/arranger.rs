@@ -82,19 +82,33 @@ enum ContextTarget {
 #[derive(Clone, Copy)]
 enum Row {
     Track { index: usize, rect: Rect },
-    Lane { track: usize, lane: usize, rect: Rect },
+    /// The master's, under every track's: it holds no clips, only its lanes under it.
+    Master { rect: Rect },
+    /// Lane `lane` of track `track`, at `index` among the tracks (none for the master's lanes).
+    Lane { track: Uid, index: Option<usize>, lane: usize, rect: Rect },
 }
 
 impl Row {
     fn rect(&self) -> Rect {
         match self {
-            Row::Track { rect, .. } | Row::Lane { rect, .. } => *rect,
+            Row::Track { rect, .. } | Row::Master { rect } | Row::Lane { rect, .. } => *rect,
         }
     }
 
-    fn track(&self) -> usize {
+    /// Where among the tracks the track of the row is; none for the master's rows.
+    fn track(&self) -> Option<usize> {
         match self {
-            Row::Track { index, .. } => *index,
+            Row::Track { index, .. } => Some(*index),
+            Row::Master { .. } => None,
+            Row::Lane { index, .. } => *index,
+        }
+    }
+
+    /// The track the row is of, the master too.
+    fn id(&self, project: &Project) -> Uid {
+        match self {
+            Row::Track { index, .. } => project.tracks[*index].id,
+            Row::Master { .. } => project.master.id,
             Row::Lane { track, .. } => *track,
         }
     }
@@ -514,32 +528,27 @@ impl Arranger {
     }
 
     fn total_height(&self, project: &Project) -> f32 {
-        project
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !project.hidden(*i))
-            .map(|(_, t)| self.track_height(t) + self.shown_lanes(t) as f32 * LANE_H)
-            .sum()
+        let tracks = project.tracks.iter().enumerate().filter(|(i, _)| !project.hidden(*i)).map(|(_, t)| t);
+        tracks.chain(std::iter::once(&project.master)).map(|t| self.track_height(t) + self.shown_lanes(t) as f32 * LANE_H).sum()
     }
 
+    /// The rows of the tracks that aren't folded away, each followed by its lanes, then the master's.
     fn rows(&self, project: &Project, content: Rect) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut y = content.top() - self.scroll_y;
-        for (index, track) in project.tracks.iter().enumerate() {
-            if project.hidden(index) {
-                continue;
-            }
+        let tracks = project.tracks.iter().enumerate().filter(|(i, _)| !project.hidden(*i)).map(|(i, t)| (Some(i), t));
+        for (index, track) in tracks.chain(std::iter::once((None, &project.master))) {
             let height = self.track_height(track);
             let rect = Rect::from_min_max(pos2(content.left(), y.round()), pos2(content.right(), (y + height).round()));
-            rows.push(Row::Track { index, rect });
+            rows.push(match index {
+                Some(index) => Row::Track { index, rect },
+                None => Row::Master { rect },
+            });
             y += height;
-            {
-                for lane in 0..self.shown_lanes(track) {
-                    let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), LANE_H));
-                    rows.push(Row::Lane { track: index, lane, rect });
-                    y += LANE_H;
-                }
+            for lane in 0..self.shown_lanes(track) {
+                let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), LANE_H));
+                rows.push(Row::Lane { track: track.id, index, lane, rect });
+                y += LANE_H;
             }
         }
         rows
@@ -549,14 +558,20 @@ impl Arranger {
         rows.iter().copied().find(|r| r.rect().y_range().contains(y))
     }
 
+    /// The track at `y`: above the rows the first, below the tracks (on the master's rows too) the last.
     fn track_at_clamped(rows: &[Row], y: f32) -> usize {
-        if let Some(row) = Self::row_at(rows, y) {
-            return row.track();
+        if let Some(index) = Self::row_at(rows, y).and_then(|r| r.track()) {
+            return index;
         }
         match rows.first() {
             Some(first) if y < first.rect().top() => 0,
-            _ => rows.last().map_or(0, |r| r.track()),
+            _ => rows.iter().rev().find_map(Row::track).unwrap_or(0),
         }
+    }
+
+    /// Where the tracks end and a new one would go: above the master's row.
+    fn tracks_end(rows: &[Row], top: f32) -> f32 {
+        rows.iter().rev().find(|r| r.track().is_some()).map_or(top, |r| r.rect().bottom())
     }
 
     /// What dragging an edge of clip `id` at `pos` does: the upper part loops; the end of an
@@ -699,9 +714,9 @@ impl Arranger {
         let people = &mut session.people;
         people.place_in_time(ui, On::Ruler, ruler, ruler, &self.axis);
         for row in rows {
-            let track = project.tracks[row.track()].id;
+            let track = row.id(project);
             match *row {
-                Row::Track { rect, .. } => {
+                Row::Track { rect, .. } | Row::Master { rect } => {
                     people.place_in_time(ui, On::Track(track), rect, content, &self.axis);
                     let head = Rect::from_x_y_ranges(headers.x_range(), rect.y_range());
                     people.place_whole(ui, On::Head(track), head, headers);
@@ -719,14 +734,14 @@ impl Arranger {
             self.axis.reveal(content, beat);
         }
         // Inside a folded group, the group's row.
-        let mut track = super::people::track_of(spot.on, project).and_then(|id| project.track_index(id));
-        while let Some(index) = track.filter(|i| project.hidden(*i)) {
-            track = project.tracks[index].parent.and_then(|id| project.track_index(id));
+        let mut track = super::people::track_of(spot.on, project);
+        while let Some(index) = track.and_then(|id| project.track_index(id)).filter(|i| project.hidden(*i)) {
+            track = project.tracks[index].parent;
         }
         // Its lane where that shows, else the track itself, which comes first.
         let shows = |r: &&Row| match r {
-            Row::Track { index, .. } => Some(*index) == track,
-            Row::Lane { track: index, lane, .. } => Some(*index) == track && matches!(spot.on, On::Lane(_, l) if l == *lane),
+            Row::Track { .. } | Row::Master { .. } => Some(r.id(project)) == track,
+            Row::Lane { track: id, lane, .. } => Some(*id) == track && matches!(spot.on, On::Lane(_, l) if l == *lane),
         };
         if let Some(rect) = self.rows(project, content).iter().rfind(shows).map(|r| r.rect())
             && (rect.top() < content.top() || rect.bottom() > content.bottom())
@@ -802,6 +817,9 @@ impl Arranger {
                     theme::row_alt()
                 };
                 painter.rect_filled(*r, 0.0, fill);
+            }
+            if let Row::Master { rect: r } = row {
+                painter.rect_filled(*r, 0.0, if session.selection.track == Some(project.master.id) { theme::row_selected() } else { theme::panel_dark() });
             }
         }
         let time = axis::SongTime::of(project);
@@ -936,7 +954,7 @@ impl Arranger {
                     self.new_track_hint = false;
                 }
                 Drag::Move { anchor_beat, anchor_track, primary, items } => {
-                    self.new_track_hint = rows.last().is_some_and(|r| pos.y > r.rect().bottom());
+                    self.new_track_hint = pos.y > Self::tracks_end(rows, rect.top());
                     let primary_start = items.iter().find(|i| i.0 == *primary).map_or(0.0, |i| i.2);
                     let min_start = items.iter().map(|i| i.2).fold(f64::MAX, f64::min);
                     let target = snap.apply(primary_start + self.axis.beat(pos.x) - anchor_beat, bypass);
@@ -1007,13 +1025,16 @@ impl Arranger {
                     if *lanes {
                         selection.time_lanes = crossed
                             .filter_map(|r| match r {
-                                Row::Lane { track, lane, .. } => Some((project.tracks[*track].id, *lane)),
-                                Row::Track { .. } => None,
+                                Row::Lane { track, lane, .. } => Some((*track, *lane)),
+                                Row::Track { .. } | Row::Master { .. } => None,
                             })
                             .collect();
                         selection.time_tracks.clear();
                     } else {
-                        selection.time_tracks = crossed.filter(|r| matches!(r, Row::Track { .. })).map(|r| project.tracks[r.track()].id).collect();
+                        selection.time_tracks = crossed.filter_map(|r| match r {
+                            Row::Track { index, .. } => Some(project.tracks[*index].id),
+                            _ => None,
+                        }).collect();
                         selection.time_lanes.clear();
                     }
                     session.selection.time = (end - start > 1e-9).then_some(TimeSelection { start, end });
@@ -1067,12 +1088,10 @@ impl Arranger {
             && let Some(pos) = latest
         {
             let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
-            let row = Self::row_at(rows, pos.y).map(|r| {
-                let t = r.track();
-                rows.iter().find(|x| matches!(x, Row::Track { index, .. } if *index == t)).map_or(r.rect(), |x| x.rect())
-            });
+            // On a track or one of its lanes, the track; else (the master's rows too) a new one.
+            let row = Self::row_at(rows, pos.y).and_then(|r| r.track()).and_then(|t| rows.iter().find(|x| matches!(x, Row::Track { index, .. } if *index == t))).map(|x| x.rect());
             let target = row.unwrap_or_else(|| {
-                let top = rows.last().map_or(rect.top(), |r| r.rect().bottom());
+                let top = Self::tracks_end(rows, rect.top());
                 Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 64.0))
             });
             painter.rect_filled(target, 0.0, theme::accent().gamma_multiply(0.08));
@@ -1089,7 +1108,7 @@ impl Arranger {
             && let Some(pos) = latest
         {
             let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
-            let track = Self::row_at(rows, pos.y).map(|r| r.track());
+            let track = Self::row_at(rows, pos.y).and_then(|r| r.track());
             match super::media::import_file(project, video, track, beat, &file.0) {
                 Ok(id) => {
                     super::media::queue_auto_stretch(project, session, id);
@@ -1105,7 +1124,7 @@ impl Arranger {
             && let Some(pos) = latest
         {
             let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
-            let track = Self::row_at(rows, pos.y).map(|r| r.track());
+            let track = Self::row_at(rows, pos.y).and_then(|r| r.track());
             if let Some(id) = project.place_from_bank(entry.0, track, beat) {
                 session.selection.select_clip(id, false);
                 session.selection.track = project.clip_track(id).map(|t| t.id);
@@ -1134,7 +1153,7 @@ impl Arranger {
                         session.selection.clips.clear();
                         session.selection.time = None;
                     }
-                    session.selection.track = Self::row_at(rows, pos.y).map(|r| project.tracks[r.track()].id);
+                    session.selection.track = Self::row_at(rows, pos.y).map(|r| r.id(project));
                 }
             }
         }
@@ -1175,7 +1194,7 @@ impl Arranger {
                     ContextTarget::Clip(id)
                 }
                 None => ContextTarget::Empty {
-                    track: Self::row_at(rows, pos.y).map(|r| r.track()),
+                    track: Self::row_at(rows, pos.y).and_then(|r| r.track()),
                     beat: session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0),
                 },
             });
@@ -1229,7 +1248,7 @@ impl Arranger {
         }
 
         if self.new_track_hint {
-            let top = rows.last().map_or(rect.top(), |r| r.rect().bottom());
+            let top = Self::tracks_end(rows, rect.top());
             let hint = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 64.0));
             painter.rect_filled(hint, 0.0, theme::accent().gamma_multiply(0.08));
             painter.text(hint.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "New track", FontId::proportional(12.0), theme::accent());
@@ -1240,7 +1259,8 @@ impl Arranger {
             for row in rows {
                 let chosen = match *row {
                     Row::Track { index, .. } => session.selection.time_tracks.contains(&project.tracks[index].id),
-                    Row::Lane { track, lane, .. } => session.selection.time_lanes.contains(&(project.tracks[track].id, lane)),
+                    Row::Master { .. } => false,
+                    Row::Lane { track, lane, .. } => session.selection.time_lanes.contains(&(track, lane)),
                 };
                 if chosen {
                     let band = Rect::from_x_y_ranges(x0..=x1, row.rect().y_range());
@@ -1323,7 +1343,7 @@ impl Arranger {
                 Tool::Time => {
                     session.selection.time = None;
                     if let Some(row) = Self::row_at(rows, pos.y) {
-                        let id = project.tracks[row.track()].id;
+                        let id = row.id(project);
                         session.selection.track = Some(id);
                         match row {
                             Row::Lane { lane, .. } => {
@@ -1333,6 +1353,11 @@ impl Arranger {
                             }
                             Row::Track { .. } => {
                                 session.selection.time_tracks = [id].into();
+                                session.selection.time_lanes.clear();
+                            }
+                            // The master has no clips to take a time of.
+                            Row::Master { .. } => {
+                                session.selection.time_tracks.clear();
                                 session.selection.time_lanes.clear();
                             }
                         }
@@ -1485,12 +1510,12 @@ impl Arranger {
         let snap = session.grid.snap(self.axis.px_per_beat);
         let time = axis::SongTime::of(project);
         for row in rows {
-            let Row::Lane { track, lane, rect } = *row else { continue };
+            let Row::Lane { track, lane, rect, .. } = *row else { continue };
             let r = rect.intersect(content);
             if r.height() <= 1.0 {
                 continue;
             }
-            let t = &mut project.tracks[track];
+            let Some(t) = project.track_mut(track) else { continue };
             let target = t.automation[lane].target;
             let Some(param) = t.param(target).cloned() else { continue };
             let color = t.color;
@@ -1502,7 +1527,7 @@ impl Arranger {
             // A click with the select tool opens the lane in the automation editor instead.
             let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &time.bars, session.tool != Tool::Time, session.tool == Tool::Pen);
             axis::click_locate(ui, &response, &self.axis, session, |b| b);
-            let track_id = project.tracks[track].id;
+            let track_id = track;
             if response.clicked() && session.tool == Tool::Pointer {
                 session.open_lane(track_id, lane, Some(crate::ui::layout::View::Arranger));
             }
@@ -1692,8 +1717,59 @@ impl Arranger {
                         widgets::chip(&mut child, &mut track.invert, "Ø", theme::accent()).on_hover_text("Invert phase: the track's output turned upside down");
                     }
                 }
-                Row::Lane { track, lane, .. } => {
-                    let t = &project.tracks[track];
+                Row::Master { .. } => {
+                    let master = &mut project.master;
+                    let id = master.id;
+                    let selected = session.selection.track == Some(id);
+                    let response = ui.interact(visible, ui.id().with("master_header"), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &master.name));
+                    if response.clicked() {
+                        session.selection.clips.clear();
+                        session.selection.time = None;
+                        session.selection.tracks.clear();
+                        session.selection.track = Some(id);
+                        session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Arranger);
+                        session.focus = Focus::Arranger;
+                    }
+                    response.context_menu(|ui| {
+                        for (label, target) in [("Show Volume Automation", ParamTarget::Volume), ("Show Pan Automation", ParamTarget::Pan)] {
+                            if crate::ui::widgets::menu_item(ui, label).clicked() {
+                                let lane = master.ensure_lane(target);
+                                master.automation_open = true;
+                                session.open_lane(id, lane, Some(crate::ui::layout::View::Arranger));
+                                ui.close();
+                            }
+                        }
+                    });
+                    let p = ui.painter_at(visible);
+                    p.rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel() });
+                    p.rect_filled(Rect::from_min_size(rect.left_top(), vec2(4.0, rect.height())), 0.0, master.color);
+                    p.text(
+                        pos2(rect.left() + 12.0, rect.top() + 12.0),
+                        Align2::LEFT_CENTER,
+                        &master.name,
+                        FontId::proportional(12.5),
+                        if selected { theme::text() } else { theme::text().gamma_multiply(0.85) },
+                    );
+                    p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
+                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
+                    let peak = session.meters.get(&id).copied().unwrap_or_default();
+                    widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
+                    let chips = Rect::from_min_size(pos2(rect.right() - 113.0, rect.top() + 4.0), vec2(109.0, 18.0));
+                    if chips.intersects(area) {
+                        let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                        child.set_clip_rect(visible);
+                        child.spacing_mut().item_spacing.x = 3.0;
+                        widgets::name(&child, chips.intersect(visible), &master.name);
+                        let was = master.automation_open;
+                        widgets::chip(&mut child, &mut master.automation_open, "A", theme::accent()).on_hover_text(format!("Automation lanes ({}: every track's)", keymap::text(Action::ExpandAutomation)));
+                        if master.automation_open && !was && master.automation.is_empty() {
+                            master.ensure_lane(ParamTarget::Volume);
+                        }
+                    }
+                }
+                Row::Lane { track, index, lane, .. } => {
+                    let Some(t) = project.track(track) else { continue };
                     let target = t.automation[lane].target;
                     let selected = session.selection.lane == Some((t.id, lane));
                     let response = ui.interact(visible, ui.id().with(("lane_header", t.id, lane)), Sense::click());
@@ -1705,7 +1781,7 @@ impl Arranger {
                     let tid = t.id;
                     response.context_menu(|ui| {
                         if crate::ui::widgets::menu_item(ui, "Remove Lane").clicked() {
-                            remove_lane = Some((track, lane));
+                            remove_lane = Some((tid, lane));
                             ui.close();
                         }
                         if crate::ui::widgets::menu_item(ui, "Clear Points").clicked() {
@@ -1715,9 +1791,9 @@ impl Arranger {
                             ui.close();
                         }
                     });
-                    let depth = project.depth(track);
-                    let ancestors = ancestry(project, track);
-                    let t = &project.tracks[track];
+                    let depth = index.map_or(0, |i| project.depth(i));
+                    let ancestors = index.map_or(Vec::new(), |i| ancestry(project, i));
+                    let Some(t) = project.track(track) else { continue };
                     let p = ui.painter_at(visible);
                     p.rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel_dark() });
                     for (level, color) in ancestors.iter().rev().enumerate() {
@@ -1734,8 +1810,10 @@ impl Arranger {
                 }
             }
         }
-        if let Some((track, lane)) = remove_lane {
-            project.tracks[track].automation.remove(lane);
+        if let Some((track, lane)) = remove_lane
+            && let Some(t) = project.track_mut(track)
+        {
+            t.automation.remove(lane);
             session.selection.lane = None;
         }
         if let Some(action) = group_action {
@@ -1789,7 +1867,7 @@ impl Arranger {
         let span = |index: usize| -> Rect {
             let mut r = tracks.iter().find(|t| t.0 == index).map_or(Rect::NOTHING, |t| t.1);
             for row in rows {
-                if let Row::Lane { track, rect, .. } = row
+                if let Row::Lane { index: Some(track), rect, .. } = row
                     && *track == index
                 {
                     r = r.union(*rect);
@@ -1815,7 +1893,7 @@ impl Arranger {
         }
         let end = project.block_end(index);
         let before = project.tracks.get(end).filter(|t| t.parent == track.parent).map(|t| t.id);
-        let line = if track.group { span(index).bottom().max(rows.iter().filter(|r| (index..end).contains(&r.track())).map(|r| r.rect().bottom()).fold(full.bottom(), f32::max)) } else { full.bottom() };
+        let line = if track.group { span(index).bottom().max(rows.iter().filter(|r| r.track().is_some_and(|t| (index..end).contains(&t))).map(|r| r.rect().bottom()).fold(full.bottom(), f32::max)) } else { full.bottom() };
         TrackDrop { before, parent: track.parent, highlight: None, line }
     }
 
@@ -1829,7 +1907,7 @@ impl Arranger {
             )
         });
         let Some(pos) = pos.filter(|p| content.contains(*p)) else { return };
-        let track = Self::row_at(rows, pos.y).map(|r| r.track());
+        let track = Self::row_at(rows, pos.y).and_then(|r| r.track());
         if hovering {
             let r = match track {
                 Some(t) => rows.iter().find(|r| matches!(r, Row::Track { index, .. } if *index == t)).map(|r| r.rect()),

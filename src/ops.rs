@@ -9,7 +9,8 @@ fn time_tracks(selection: &Selection) -> Option<(TimeSelection, Vec<Uid>)> {
 /// Every automation lane in order down the arranger, by track and lane index: copied lanes paste
 /// into the lanes the same distance down from the target.
 fn lanes(project: &Project) -> Vec<(Uid, usize)> {
-    project.tracks.iter().flat_map(|t| (0..t.automation.len()).map(move |l| (t.id, l))).collect()
+    let tracks = project.tracks.iter().chain(std::iter::once(&project.master));
+    tracks.flat_map(|t| (0..t.automation.len()).map(move |l| (t.id, l))).collect()
 }
 
 fn lane_mut(project: &mut Project, (track, lane): (Uid, usize)) -> Option<&mut crate::model::AutomationLane> {
@@ -258,11 +259,12 @@ pub fn paste(project: &mut Project, selection: &mut Selection, board: &Clipboard
     made
 }
 
-/// Opens (`Some(true)`) or closes the automation lanes of every track that has some; without
+/// Opens (`Some(true)`) or closes the automation lanes of every track that has some, the master
+/// too; without
 /// `open`, opens them all unless they all are and `shown`, then closes them. Opening them shows
 /// lanes at all (`shown`, the session's). Says which it did, or nothing when no track has a lane.
 pub fn expand_automation(project: &mut Project, shown: &mut bool, open: Option<bool>) -> Option<bool> {
-    let tracks: Vec<_> = project.tracks.iter_mut().filter(|t| !t.automation.is_empty()).collect();
+    let tracks: Vec<_> = project.tracks.iter_mut().chain(std::iter::once(&mut project.master)).filter(|t| !t.automation.is_empty()).collect();
     if tracks.is_empty() {
         return None;
     }
@@ -288,17 +290,23 @@ mod tests {
         let bare = p.add_track("Bare");
         p.track_mut(a).unwrap().ensure_lane(crate::model::ParamTarget::Volume);
         p.track_mut(b).unwrap().ensure_lane(crate::model::ParamTarget::Pan);
+        p.master.ensure_lane(crate::model::ParamTarget::Volume);
         p.track_mut(a).unwrap().automation_open = true;
-        let open = |p: &Project| [a, b, bare].map(|t| p.track(t).unwrap().automation_open);
+        let master = p.master.id;
+        let open = |p: &Project| [a, b, bare, master].map(|t| p.track(t).unwrap().automation_open);
         let mut shown = true;
         assert_eq!(expand_automation(&mut p, &mut shown, None), Some(true));
-        assert_eq!(open(&p), [true, true, false]);
+        assert_eq!(open(&p), [true, true, false, true], "the master's lanes open with the tracks'");
         assert_eq!(expand_automation(&mut p, &mut shown, None), Some(false));
-        assert_eq!(open(&p), [false, false, false]);
+        assert_eq!(open(&p), [false, false, false, false]);
         assert!(shown);
         assert_eq!(expand_automation(&mut p, &mut shown, Some(false)), Some(false));
         assert_eq!(expand_automation(&mut p, &mut shown, Some(true)), Some(true));
-        assert_eq!(open(&p), [true, true, false]);
+        assert_eq!(open(&p), [true, true, false, true]);
+        // The master's lane closed: the next A opens it rather than closing the rest.
+        p.master.automation_open = false;
+        assert_eq!(expand_automation(&mut p, &mut shown, None), Some(true));
+        assert_eq!(open(&p), [true, true, false, true]);
         // All open but none shown: the lanes are shown, not closed.
         shown = false;
         assert_eq!(expand_automation(&mut p, &mut shown, None), Some(true));
@@ -306,6 +314,10 @@ mod tests {
         let mut empty = Project::empty();
         empty.add_track("Bare");
         assert_eq!(expand_automation(&mut empty, &mut shown, None), None);
+        // Only the master automated: A opens its lanes.
+        empty.master.ensure_lane(crate::model::ParamTarget::Volume);
+        assert_eq!(expand_automation(&mut empty, &mut shown, None), Some(true));
+        assert!(empty.master.automation_open);
     }
 
     #[test]

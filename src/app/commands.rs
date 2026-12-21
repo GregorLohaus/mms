@@ -60,7 +60,7 @@ note-cut <clip> <note> <beat>   (cuts a drawn note in two at a beat of the conte
 note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) | show-expression on|off | expression-edit on|off | fold [on|off]   (the piano roll shows only the instrument's named notes, else the scale's, and the notes there are)
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|pattern|accent|direction|octaves|gate|gap|glide|spread|ramp|velocity|pan|pressure|timbre|seed <value>]   (pattern: grid|triplets|swing|shuffle|dotted|push; accent: how far quantized velocities follow the pattern's accents, 0 to 1; ramp: how much louder the last note of a strum comes than the first, -0.5 to 0.5) | show-layers on|off
 select-clips <clip>...
-clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
+clip-range <clip> copy <start> <end> | cut <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices, cut is copied and deleted; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
 clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | join-range <start> <end> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
@@ -1583,6 +1583,25 @@ impl App {
                         self.session.range_clipboard = Some(board);
                         return Ok(ok(format!("{length}")));
                     }
+                    Some("cut") => {
+                        let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
+                        let track = self.project.clip_track(id).map(|t| t.id).ok_or("no such clip")?;
+                        // As the editor cuts it: a time selection over where the clip plays it.
+                        let played = clip.pieces().iter().any(|p| a >= p.content - 1e-9 && a < p.content + p.end - p.start - 1e-9);
+                        if !played || b <= a {
+                            return Err(format!("clip {} doesn't play {a} to {b} of its content", id.0));
+                        }
+                        let start = clip.project_beat(a, clip.start);
+                        let before = (self.session.selection.time, std::mem::take(&mut self.session.selection.time_tracks));
+                        self.session.selection.time = Some(crate::session::TimeSelection { start, end: start + b - a });
+                        self.session.selection.time_tracks = [track].into();
+                        let done = crate::ui::time_tools::cut(&mut self.project, &mut self.session, &[id]);
+                        (self.session.selection.time, self.session.selection.time_tracks) = before;
+                        if !done {
+                            return Err("nothing to cut".into());
+                        }
+                        return Ok(ok(format!("{}", b - a)));
+                    }
                     Some("paste") => {
                         let board = self.session.range_clipboard.clone().ok_or("nothing copied")?;
                         if !crate::ui::time_tools::paste(&mut self.project, id, &board, arg(args, 3, "beat of the content")?, extent, sliced) {
@@ -1611,7 +1630,7 @@ impl App {
                         }
                         self.session.action_label = Some(if sliced { "Duplicate Time Sliced" } else { "Duplicate Time" }.into());
                     }
-                    _ => return Err("expected copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]".into()),
+                    _ => return Err("expected copy <start> <end> | cut <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]".into()),
                 }
                 ok("")
             }

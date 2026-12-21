@@ -5,7 +5,7 @@ use eframe::egui::{self, CursorIcon, Painter, Rect, Response, Stroke, Ui, pos2};
 use super::axis::TimeAxis;
 use super::theme;
 use crate::keymap::{self, Action};
-use crate::model::{ClipContent, Note, Project, Uid, fresh_note_id};
+use crate::model::{ClipContent, Project, Uid};
 use crate::session::{Focus, Selection, Session, TimeSelection, Tool};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -90,29 +90,6 @@ pub fn reverse(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[U
     }
 }
 
-pub fn delete_notes(notes: &mut Vec<Note>, a: f64, b: f64) {
-    let mut kept = Vec::new();
-    let mut tails = Vec::new();
-    for n in notes.drain(..) {
-        let (s, e) = (n.start, n.end());
-        if e <= a + 1e-9 || s >= b - 1e-9 {
-            kept.push(n);
-            continue;
-        }
-        if s < a {
-            kept.push(Note { length: a - s, ..n.clone() });
-        }
-        if e > b {
-            tails.push(Note { start: b, length: e - b, ..n });
-        }
-    }
-    for mut n in tails {
-        n.id = fresh_note_id(&kept);
-        kept.push(n);
-    }
-    *notes = kept;
-}
-
 pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: TimeOp) {
     let Some(time) = session.selection.time else { return };
     let mut media = BTreeSet::new();
@@ -131,16 +108,13 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
                 ranges.push(range);
             }
         }
-        let extent = clip.visible_content();
         match &mut clip.content {
             // As the clip plays: the comp through its slices; a clip of drawn notes only, those.
             ClipContent::Midi(m) => {
                 for (k, (a, b)) in ranges.into_iter().enumerate() {
-                    let plain = m.slices.is_empty() && m.comp.is_empty();
                     match op {
-                        TimeOp::Delete if plain => delete_notes(&mut m.notes, a, b),
                         TimeOp::Delete => {
-                            m.write_notes(a, b - a, &[], extent, &[]);
+                            m.delete_range(a, b - a);
                         }
                         TimeOp::Duplicate if k == 0 => duplicates.push((*id, a, b)),
                         _ => {}
@@ -226,10 +200,36 @@ fn content_range(clip: &crate::model::Clip, time: TimeSelection) -> Option<(f64,
     })
 }
 
-/// A time range inside clips: Copy takes it as written and as slices; Paste puts it as written
-/// (notes or frames over what is there) and Paste Sliced as slices with what they play of their
-/// own, at the start of the time selection, else at the playhead; Duplicate Sliced cuts the range
-/// into slices and places linked copies right after it. Plain Duplicate is the time ops'.
+/// The time selection copied from the first of `clips` on its tracks it reaches into (see
+/// `Clip::copy_range`).
+fn copy(project: &Project, selection: &Selection, clips: &[Uid]) -> Option<crate::model::RangeBoard> {
+    let t = selection.time?;
+    clips.iter().filter(|id| project.clip_track(**id).is_some_and(|t| selection.time_tracks.is_empty() || selection.time_tracks.contains(&t.id))).find_map(|id| {
+        let c = project.clip(*id)?;
+        content_range(c, t).map(|(a, b)| c.copy_range(a, b))
+    })
+}
+
+fn beats(length: f64) -> String {
+    if (length - length.round()).abs() < 1e-6 { format!("{}", length.round()) } else { format!("{length:.2}") }
+}
+
+/// Cut Time: the time selection copied as Copy copies it, then deleted from `clips` as Delete
+/// deletes it, one step. Says whether there was anything to cut.
+pub fn cut(project: &mut Project, session: &mut Session, clips: &[Uid]) -> bool {
+    let Some(board) = copy(project, &session.selection, clips) else { return false };
+    session.status = Some((format!("Cut {} beats", beats(board.length)), std::time::Instant::now()));
+    session.range_clipboard = Some(board);
+    apply(project, session, clips, TimeOp::Delete);
+    session.action_label = Some("Cut Time".into());
+    true
+}
+
+/// A time range inside clips: Copy takes it as written and as slices, Cut takes it and deletes
+/// it; Paste puts it as written (notes or frames over what is there) and Paste Sliced as slices
+/// with what they play of their own, at the start of the time selection, else at the playhead;
+/// Duplicate Sliced cuts the range into slices and places linked copies right after it. Plain
+/// Duplicate is the time ops'.
 pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[Uid]) {
     if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
         return;
@@ -237,18 +237,15 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
     let time = session.selection.time;
     let on_tracks = |p: &Project, id: &Uid| p.clip_track(*id).is_some_and(|t| session.selection.time_tracks.is_empty() || session.selection.time_tracks.contains(&t.id));
-    if let Some(t) = time
-        && pressed(Action::RangeCopy)
-    {
-        let copied = clips.iter().filter(|id| on_tracks(project, id)).find_map(|id| {
-            let c = project.clip(*id)?;
-            content_range(c, t).map(|(a, b)| c.copy_range(a, b))
-        });
-        if let Some(board) = copied {
-            let beats = if (board.length - board.length.round()).abs() < 1e-6 { format!("{}", board.length.round()) } else { format!("{:.2}", board.length) };
-            session.status = Some((format!("Copied {beats} beats"), std::time::Instant::now()));
+    if time.is_some() && pressed(Action::RangeCopy) {
+        if let Some(board) = copy(project, &session.selection, clips) {
+            session.status = Some((format!("Copied {} beats", beats(board.length)), std::time::Instant::now()));
             session.range_clipboard = Some(board);
         }
+        return;
+    }
+    if time.is_some() && pressed(Action::RangeCut) {
+        cut(project, session, clips);
         return;
     }
     let sliced = if pressed(Action::RangePasteSliced) {
@@ -325,6 +322,7 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Note;
 
     fn spans(notes: &[Note]) -> Vec<(u8, f64, f64)> {
         let mut v: Vec<(u8, f64, f64)> = notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
@@ -342,8 +340,9 @@ mod tests {
 
     #[test]
     fn deleting_time_trims_notes_that_cross_the_range() {
-        let mut n = notes();
-        delete_notes(&mut n, 2.0, 3.0);
+        let mut m = crate::model::MidiData { notes: notes(), ..Default::default() };
+        assert!(m.delete_range(2.0, 1.0));
+        let n = m.notes;
         assert_eq!(spans(&n), vec![(60, 0.0, 1.0), (62, 1.5, 0.5), (62, 3.0, 0.5), (65, 4.0, 1.0)]);
         let ids: BTreeSet<u32> = n.iter().map(|n| n.id).collect();
         assert_eq!(ids.len(), n.len());
@@ -449,6 +448,53 @@ mod tests {
             "B still plays the D#2 up to the range, the copy plays right after it, and both Cs play on as they did after it"
         );
         assert_eq!(session.selection.time, Some(TimeSelection { start: 144.0, end: 145.0 }));
+    }
+
+    #[test]
+    fn cutting_time_copies_the_range_and_deletes_it_through_the_slices() {
+        // Two beats of the D#2 where B plays it, cut: copied as it plays, and gone from the part B
+        // plays there, the note cut at both edges (the first C, playing the same part, loses it
+        // too), where before Cmd+X did nothing in the editor.
+        let spec = keymap::spec(Action::RangeCut);
+        assert!(spec.scopes.contains(&keymap::Scope::NoteEditor) && spec.defaults.iter().any(|b| b.key == Some(egui::Key::X) && b.mods == egui::Modifiers::COMMAND), "Cmd+X cuts a time range in the note editor");
+        let (mut project, track, id) = sliced_crash();
+        let mut session = Session::default();
+        session.selection.time = Some(TimeSelection { start: 142.0, end: 144.0 });
+        session.selection.time_tracks = [track].into();
+        assert!(cut(&mut project, &mut session, &[id]));
+        let board = session.range_clipboard.as_ref().unwrap();
+        let Some(crate::model::Material::Notes(copied)) = &board.played else { panic!("notes copied") };
+        assert_eq!(spans(copied), vec![(51, 0.0, 2.0)]);
+        assert_eq!(crash_notes(&project, id), vec![(49, 0.0, 1.0), (50, 4.0, 1.0), (49, 8.0, 1.0), (51, 8.0, 7.0), (51, 17.0, 3.0), (52, 20.0, 2.0), (51, 22.0, 1.0), (50, 23.0, 1.0)]);
+        assert_eq!(
+            crash_played(&project, id),
+            vec![(49, 0.0, 1.0), (50, 4.0, 1.0), (51, 8.0, 6.0), (51, 17.0, 3.0), (52, 20.0, 2.0), (51, 22.0, 1.0), (50, 23.0, 1.0), (51, 25.0, 3.0), (52, 28.0, 2.0), (51, 30.0, 1.0), (50, 31.0, 1.0)]
+        );
+        assert_eq!(session.action_label.as_deref(), Some("Cut Time"));
+        assert_eq!(session.selection.time, Some(TimeSelection { start: 142.0, end: 144.0 }), "the range stays to paste over");
+        // Pasted back where it was, it plays as before.
+        assert!(paste(&mut project, id, &session.range_clipboard.clone().unwrap(), 14.0, (0.0, 32.0), false));
+        let played = crash_played(&project, id);
+        assert!(played.contains(&(51, 14.0, 2.0)), "{played:?}");
+    }
+
+    #[test]
+    fn cutting_time_in_an_audio_clip_takes_the_range_out_of_it() {
+        use crate::model::ClipKind;
+        let mut project = Project::empty();
+        let vox = project.add_track("Vox");
+        let audio = project.new_clip(ClipKind::Audio, 8.0, 16.0);
+        let id = audio.id;
+        project.track_mut(vox).unwrap().clips.push(audio);
+        let mut session = Session::default();
+        session.selection.time = Some(TimeSelection { start: 10.0, end: 12.0 });
+        session.selection.time_tracks = [vox].into();
+        assert!(cut(&mut project, &mut session, &[id]));
+        let board = session.range_clipboard.as_ref().unwrap();
+        assert_eq!((board.length, board.sliced.slices.len()), (2.0, 1), "copied as a slice of the file, to paste sliced");
+        let pieces: Vec<(f64, f64)> = project.track(vox).unwrap().clips.iter().map(|c| (c.start, c.end())).collect();
+        assert_eq!(pieces, vec![(8.0, 10.0), (12.0, 24.0)]);
+        assert_eq!(session.action_label.as_deref(), Some("Cut Time"));
     }
 
     #[test]

@@ -745,6 +745,41 @@ impl MidiData {
         true
     }
 
+    /// Deletes what plays from `at` for `length` of the content, cutting the notes that cross its
+    /// edges: through the slices, from what each plays there, out of the takes the comp plays
+    /// there. Says whether anything changed.
+    pub fn delete_range(&mut self, at: f64, length: f64) -> bool {
+        let comped = self.comped();
+        let ranges: Vec<(f64, f64)> = if self.slices.is_empty() { vec![(at, at + length)] } else { self.slices.parts(at, at + length).into_iter().map(|(g, _)| g.source()).collect() };
+        let mut edited = comped.clone();
+        for (a, b) in ranges {
+            let mut tails = Vec::new();
+            edited.retain_mut(|n| {
+                if n.end() <= a + 1e-9 || n.start >= b - 1e-9 {
+                    return true;
+                }
+                if n.end() > b + 1e-9 {
+                    tails.push(n.split_at(b).1);
+                }
+                if n.start < a - 1e-9 {
+                    *n = n.split_at(a).0;
+                    return true;
+                }
+                false
+            });
+            for n in tails {
+                let taken: Vec<u32> = edited.iter().map(|x| x.id).collect();
+                let id = self.fresh_comped_id(n.start, &taken);
+                edited.push(Note { id, ..n });
+            }
+        }
+        if edited == comped {
+            return false;
+        }
+        self.set_comped(edited);
+        true
+    }
+
     /// Where everything its slices can play from has ended: every take's notes, and the comp.
     pub fn material_end(&self) -> f64 {
         let notes = self.notes.iter().chain(self.takes.iter().flat_map(|t| &t.notes)).map(|n| n.end()).fold(0.0, f64::max);

@@ -485,13 +485,14 @@ A time range selected inside clips (the time tool in the editor) works on what p
 | Keys | What it does |
 | --- | --- |
 | Cmd+C | Copies the range: as it plays (notes or frames, written) and as slices with what they play, with the layers over it. |
+| Cmd+X | Cuts the range: copies it as Cmd+C does and deletes it as Delete does, one step in the history. |
 | Cmd+V | Pastes as written at the start of the time selection, else the playhead: notes or frames over the ones starting there, through any slices there (a gap gets a slice of its own). A slice starting there plays a note held into it from earlier in what it plays as starting with it: only the part of that note the slice plays there gives way, and the rest of it plays as before wherever else it is heard. Notes pasted into the unsliced clip they were copied from go into the takes they played from, and the comp picks those takes over the pasted range, so what plays there is what was pasted (the takes that played there before keep their notes); into another clip they go into the take its comp plays there. A file can't be written, so audio and video paste sliced. |
 | Cmd+Shift+V | Pastes sliced, over what is there: into the clip it was copied from, linked slices playing the same material (Unlink gives them their own); into another clip, slices with a copy of their own. |
-| Delete | Deletes what plays in the range, cutting the notes that cross its edges. |
+| Delete | Deletes what plays in the range, cutting the notes that cross its edges: in a sliced clip from what each slice plays there, which the slices playing the same part lose with it. |
 | Cmd+D | Duplicates the range as written, right after it, over what was there, as copying and pasting it there would: notes go into the takes they played from, which the comp then picks over the copy. |
 | Cmd+Shift+D | Duplicates the range sliced: cuts it into slices and places linked copies right after it, playing the same material. |
 
-`clip-range <clip> copy <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]` does the same over the socket, in content beats. Copying and pasting clips, time and slices use mms's own clipboard and leave the system's as it was: Cmd+V pastes whatever the system clipboard holds.
+`clip-range <clip> copy <start> <end> | cut <start> <end> | paste <at> [sliced] | duplicate <start> <end> [sliced]` does the same over the socket, in content beats. Copying and pasting clips, time and slices use mms's own clipboard and leave the system's as it was: Cmd+V pastes whatever the system clipboard holds.
 
 While notes are picked, Delete (or Backspace) and Cmd+D are theirs: they delete or duplicate only the picked notes, and the range stays as it was.
 

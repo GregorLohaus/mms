@@ -953,6 +953,11 @@ pub mod eq {
     pub const PLACE: usize = 6;
     pub const BAND_PARAMS: usize = 7;
     pub const PLACES: [&str; 5] = ["Stereo", "Mid", "Side", "Left", "Right"];
+    pub const STEREO: usize = 0;
+    pub const MID: usize = 1;
+    pub const SIDE: usize = 2;
+    pub const LEFT: usize = 3;
+    pub const RIGHT: usize = 4;
     pub const OUTPUT: usize = BANDS * BAND_PARAMS;
     pub const TYPES: [&str; 7] = ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Band-pass", "Notch"];
     pub const BELL: usize = 0;

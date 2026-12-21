@@ -408,7 +408,7 @@ impl EqBand {
     pub fn read(params: &[f32]) -> [Option<EqBand>; eq::BANDS] {
         std::array::from_fn(|i| {
             let p = |field: usize, fallback: f64| param(params, eq::band(i, field), fallback) as f32;
-            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)), place: p(eq::PLACE, 0.0).round() as usize })
+            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)), place: (p(eq::PLACE, 0.0).round() as usize).min(eq::RIGHT) })
         })
     }
 
@@ -426,7 +426,43 @@ fn slope_db(choice: f32) -> f32 {
     eq::SLOPE_DB[(choice.round().max(0.0) as usize).min(eq::SLOPE_DB.len() - 1)]
 }
 
-/// The EQ's combined response in dB at each frequency, as the editor draws it.
+/// The middle and the sides of a pair of samples.
+fn to_mid_side(l: f64, r: f64) -> (f64, f64) {
+    ((l + r) * 0.5, (l - r) * 0.5)
+}
+
+/// The left and the right of the middle and the sides.
+fn from_mid_side(mid: f64, side: f64) -> (f64, f64) {
+    (mid + side, mid - side)
+}
+
+/// The EQ's response in dB at each frequency for each place it is drawn for, as the editor
+/// draws them: Stereo alone while every band works on both sides; the middle and the sides
+/// where a band works on one of them, the left and the right where one works on one side, each
+/// what its Stereo bands and its own do. With bands on the middle or the sides and on one side
+/// too, what goes in one comes out a little in the other, which these leave out.
+pub fn eq_curves(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<(usize, Vec<f32>)> {
+    let used = |a: usize, b: usize| bands.iter().any(|band| band.place == a || band.place == b);
+    let mut places = Vec::new();
+    if used(eq::MID, eq::SIDE) {
+        places.extend([eq::MID, eq::SIDE]);
+    }
+    if used(eq::LEFT, eq::RIGHT) {
+        places.extend([eq::LEFT, eq::RIGHT]);
+    }
+    if places.is_empty() {
+        places.push(eq::STEREO);
+    }
+    places
+        .into_iter()
+        .map(|place| {
+            let on: Vec<EqBand> = bands.iter().filter(|b| b.place == eq::STEREO || b.place == place).copied().collect();
+            (place, eq_curve(&on, freqs, sample_rate))
+        })
+        .collect()
+}
+
+/// The combined response in dB at each frequency of bands on the same signal.
 pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
     let mut total = vec![0.0; freqs.len()];
     for band in bands {
@@ -463,7 +499,7 @@ impl Effect for Eq {
         // Each band as it is at sample `i`: on and its kind as they are, the rest gliding.
         let band_at = |b: usize, i: usize| {
             let at = |field: usize, fallback: f64| glide.at(eq::band(b, field), i, fallback) as f32;
-            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7), slope: slope_db(param(params, eq::band(b, eq::SLOPE), eq::SLOPE_12 as f64) as f32), place: param(params, eq::band(b, eq::PLACE), 0.0).round() as usize })
+            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7), slope: slope_db(param(params, eq::band(b, eq::SLOPE), eq::SLOPE_12 as f64) as f32), place: (param(params, eq::band(b, eq::PLACE), 0.0).round() as usize).min(eq::RIGHT) })
         };
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
@@ -487,14 +523,15 @@ impl Effect for Eq {
                     let Some(band) = band else { continue };
                     filter.tick();
                     match band.place {
-                        // The middle or the sides alone: the two taken apart, one filtered, put back.
-                        1 | 2 => {
-                            let (mid, side) = ((l + r) * 0.5, (l - r) * 0.5);
-                            let (mid, side) = if band.place == 1 { (filter.run(mid, 0), side) } else { (mid, filter.run(side, 1)) };
-                            (l, r) = (mid + side, mid - side);
+                        // The middle or the sides alone: the two taken apart, one filtered, put
+                        // back. A Stereo band takes nothing apart.
+                        eq::MID | eq::SIDE => {
+                            let (mid, side) = to_mid_side(l, r);
+                            let (mid, side) = if band.place == eq::MID { (filter.run(mid, 0), side) } else { (mid, filter.run(side, 1)) };
+                            (l, r) = from_mid_side(mid, side);
                         }
-                        3 => l = filter.run(l, 0),
-                        4 => r = filter.run(r, 1),
+                        eq::LEFT => l = filter.run(l, 0),
+                        eq::RIGHT => r = filter.run(r, 1),
                         _ => {
                             l = filter.run(l, 0);
                             r = filter.run(r, 1);
@@ -715,6 +752,57 @@ mod tests {
         assert!(gap < 1e-5, "bells and shelves at 0 dB pass it within {gap}");
     }
 
+    /// Both sides of an input through an EQ at `rate` set to `params`.
+    fn pair(rate: f64, params: &[f32], l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let mut fx = Eq::new(rate);
+        let ctx = Context { sample_rate: rate as f32, ..ctx(SLICE) };
+        let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
+        for (l, r) in l.chunks(SLICE).zip(r.chunks(SLICE)) {
+            let mut buf = Block::default();
+            buf.l[..l.len()].copy_from_slice(l);
+            buf.r[..r.len()].copy_from_slice(r);
+            fx.process(&Context { len: l.len(), ..ctx }, params, &mut buf);
+            out_l.extend_from_slice(&buf.l[..l.len()]);
+            out_r.extend_from_slice(&buf.r[..r.len()]);
+        }
+        (out_l, out_r)
+    }
+
+    /// Asserts an impulse's response at `sr` is `drawn` within 0.1 dB from 20 Hz to 20 kHz, where
+    /// that is above −60 dB, and says at how many bins it looked.
+    fn plays_as_drawn(response: &[f32], sr: f64, drawn: &[(usize, Vec<f32>)], place: usize, said: &str) -> usize {
+        let n = response.len();
+        let mut played: Vec<rustfft::num_complex::Complex<f64>> = response.iter().map(|v| rustfft::num_complex::Complex::new(*v as f64, 0.0)).collect();
+        rustfft::FftPlanner::new().plan_fft_forward(n).process(&mut played);
+        let curve = &drawn.iter().find(|(p, _)| *p == place).unwrap_or_else(|| panic!("{said}: no {} curve", eq::PLACES[place])).1;
+        let mut checked = 0;
+        for (k, c) in played[..n / 2].iter().enumerate().skip(1) {
+            let hz = k as f64 * sr / n as f64;
+            if !(20.0..=20000.0).contains(&hz) {
+                continue;
+            }
+            let (heard, drawn) = (10.0 * c.norm_sqr().log10(), curve[k] as f64);
+            if drawn > -60.0 {
+                assert!((heard - drawn).abs() < 0.1, "{said} at {sr}, {hz:.0} Hz: plays {heard:.2} dB, drawn {drawn:.2}");
+                checked += 1;
+            }
+        }
+        checked
+    }
+
+    /// Bands at their places (`only`'s, then each one's place).
+    fn placed(bands: &[(usize, f32, f32, f32, usize, usize)]) -> Vec<f32> {
+        let mut params = only(&bands.iter().map(|b| (b.0, b.1, b.2, b.3, b.4)).collect::<Vec<_>>());
+        for (b, band) in bands.iter().enumerate() {
+            params[eq::band(b, eq::PLACE)] = band.5 as f32;
+        }
+        params
+    }
+
+    fn bins(n: usize, sr: f64) -> Vec<f32> {
+        (0..n / 2).map(|k| (k as f64 * sr / n as f64) as f32).collect()
+    }
+
     #[test]
     fn the_drawn_curve_is_what_plays() {
         // An impulse through the EQ, its spectrum against the curve the editor draws, at 44.1 and
@@ -725,25 +813,89 @@ mod tests {
             let mut input = vec![0.0f32; n];
             input[0] = 1.0;
             let response = through(sr, |_, p| *p = only(&bands), &input);
-            let mut played: Vec<rustfft::num_complex::Complex<f64>> = response.iter().map(|v| rustfft::num_complex::Complex::new(*v as f64, 0.0)).collect();
-            rustfft::FftPlanner::new().plan_fft_forward(n).process(&mut played);
-            let played: Vec<f64> = played[..n / 2].iter().map(|c| c.norm_sqr()).collect();
             let on: Vec<EqBand> = EqBand::read(&only(&bands)).into_iter().flatten().collect();
-            let half = played.len() * 2;
-            let mut checked = 0;
-            for (k, power) in played.iter().enumerate().skip(1) {
-                let hz = k as f32 * sr as f32 / half as f32;
-                if !(20.0..=20000.0).contains(&hz) {
-                    continue;
-                }
-                let heard = 10.0 * power.log10();
-                let drawn = eq_curve(&on, &[hz], sr as f32)[0] as f64;
-                if drawn > -60.0 {
-                    assert!((heard - drawn).abs() < 0.1, "at {sr}, {hz:.0} Hz: plays {heard:.2} dB, drawn {drawn:.2}");
-                    checked += 1;
-                }
-            }
+            let drawn = eq_curves(&on, &bins(n, sr), sr as f32);
+            assert_eq!(drawn.len(), 1, "Stereo bands draw one curve");
+            let checked = plays_as_drawn(&response, sr, &drawn, eq::STEREO, "stereo");
             assert!(checked > 20000, "{checked} bins compared");
+        }
+    }
+
+    #[test]
+    fn each_places_drawn_curve_is_what_plays_there() {
+        // The middle's and the sides' curves (an impulse in the middle alone, then in the sides
+        // alone), the left's and the right's (an impulse in one side), each against what comes
+        // out there; and nothing comes out of the other.
+        let n = 1 << 15;
+        let impulse: Vec<f32> = (0..n).map(|i| (i == 0) as u8 as f32).collect();
+        let silent = vec![0.0f32; n];
+        let minus: Vec<f32> = impulse.iter().map(|v| -v).collect();
+        for sr in [44100.0, 48000.0] {
+            let mid_side = placed(&[(eq::LOW_CUT, 40.0, 0.0, 0.707, 3, eq::STEREO), (eq::BELL, 2500.0, 9.0, 0.7, 1, eq::MID), (eq::HIGH_SHELF, 8000.0, 6.0, 0.707, 2, eq::SIDE), (eq::LOW_CUT, 150.0, 0.0, 0.707, 2, eq::SIDE)]);
+            let drawn = eq_curves(&EqBand::read(&mid_side).into_iter().flatten().collect::<Vec<_>>(), &bins(n, sr), sr as f32);
+            assert_eq!(drawn.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [eq::MID, eq::SIDE]);
+            let (l, r) = pair(sr, &mid_side, &impulse, &impulse);
+            let (mid, side): (Vec<f32>, Vec<f32>) = l.iter().zip(&r).map(|(l, r)| (0.5 * (l + r), 0.5 * (l - r))).unzip();
+            assert!(side.iter().all(|s| *s == 0.0), "the middle alone leaves no sides");
+            assert!(plays_as_drawn(&mid, sr, &drawn, eq::MID, "mid") > 10000);
+            let (l, r) = pair(sr, &mid_side, &impulse, &minus);
+            let (mid, side): (Vec<f32>, Vec<f32>) = l.iter().zip(&r).map(|(l, r)| (0.5 * (l + r), 0.5 * (l - r))).unzip();
+            assert!(mid.iter().all(|m| *m == 0.0), "the sides alone leave no middle");
+            assert!(plays_as_drawn(&side, sr, &drawn, eq::SIDE, "side") > 10000);
+
+            let sides = placed(&[(eq::BELL, 1000.0, -6.0, 1.5, 1, eq::LEFT), (eq::HIGH_CUT, 6000.0, 0.0, 0.707, 3, eq::RIGHT), (eq::NOTCH, 7000.0, 0.0, 4.0, 1, eq::STEREO)]);
+            let drawn = eq_curves(&EqBand::read(&sides).into_iter().flatten().collect::<Vec<_>>(), &bins(n, sr), sr as f32);
+            assert_eq!(drawn.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [eq::LEFT, eq::RIGHT]);
+            let (l, r) = pair(sr, &sides, &impulse, &silent);
+            assert!(r.iter().all(|v| *v == 0.0), "the left alone leaves the right silent");
+            assert!(plays_as_drawn(&l, sr, &drawn, eq::LEFT, "left") > 10000);
+            let (l, r) = pair(sr, &sides, &silent, &impulse);
+            assert!(l.iter().all(|v| *v == 0.0), "the right alone leaves the left silent");
+            assert!(plays_as_drawn(&r, sr, &drawn, eq::RIGHT, "right") > 10000);
+        }
+    }
+
+    #[test]
+    fn stereo_bands_filter_each_side_as_it_is() {
+        // Every band Stereo, the sides are never taken apart into the middle and the sides: each
+        // comes out exactly as it does through the same EQ on both sides.
+        let n = 48000;
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let (l, r): (Vec<f32>, Vec<f32>) = (0..n).map(|_| (noise(), noise())).unzip();
+        let params = only(&[(eq::LOW_CUT, 60.0, 0.0, 0.707, 3), (eq::BELL, 900.0, -7.0, 2.0, 1), (eq::HIGH_SHELF, 9000.0, 4.0, 0.707, 2)]);
+        let (out_l, out_r) = pair(48000.0, &params, &l, &r);
+        assert_eq!(out_l, pair(48000.0, &params, &l, &l).0);
+        assert_eq!(out_r, pair(48000.0, &params, &r, &r).1);
+    }
+
+    #[test]
+    fn a_side_band_leaves_the_middle_and_a_mid_band_the_sides() {
+        // A side cut and lift leave a mono signal (left the same as right) bit for bit as it was;
+        // a middle cut and lift leave one all sides (left the opposite of right) so too.
+        let n = 48000;
+        let tone: Vec<f32> = (0..n).map(|i| [80.0, 700.0, 5000.0].iter().map(|f| 0.3 * (TAU * f * i as f64 / 48000.0).sin()).sum::<f64>() as f32).collect();
+        let opposite: Vec<f32> = tone.iter().map(|v| -v).collect();
+        let bands = |place| placed(&[(eq::LOW_CUT, 300.0, 0.0, 0.707, 5, place), (eq::BELL, 2000.0, 12.0, 0.7, 1, place), (eq::HIGH_SHELF, 4000.0, -12.0, 0.707, 2, place)]);
+        assert_eq!(pair(48000.0, &bands(eq::SIDE), &tone, &tone), (tone.clone(), tone.clone()));
+        assert_eq!(pair(48000.0, &bands(eq::MID), &tone, &opposite), (tone.clone(), opposite.clone()));
+        // And they do work on what is theirs.
+        let (l, _) = pair(48000.0, &bands(eq::MID), &tone, &tone);
+        assert!(l.iter().zip(&tone).any(|(a, b)| (a - b).abs() > 0.01));
+    }
+
+    #[test]
+    fn mid_side_round_trip_is_exact() {
+        let mut seed = 11u64;
+        for _ in 0..100000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let (l, r) = ((seed >> 11) as f64 / (1u64 << 53) as f64 * 4.0 - 2.0, (seed as u32) as f64 / u32::MAX as f64 * 4.0 - 2.0);
+            let (mid, side) = to_mid_side(l, r);
+            let (back_l, back_r) = from_mid_side(mid, side);
+            assert!((back_l - l).abs() <= 4.0 * f64::EPSILON && (back_r - r).abs() <= 4.0 * f64::EPSILON, "{l} {r} came back {back_l} {back_r}");
         }
     }
 

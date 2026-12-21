@@ -96,6 +96,22 @@ A 20 Hz bell (Q 0.7 and Q 18) at 96 and 192 kHz lifts within 0.02 dB of its gain
 
 Bands switched off, or bells and shelves at 0 dB, pass the signal as it is (`bands_off_or_flat_pass_the_signal_as_it_is`).
 
+### 6. Mid/side in the editor
+
+Each band's Place (Stereo, Mid, Side, Left, Right) was already in the engine and in a preset (Side Air), but the editor drew one curve as if every band worked on both sides. A Side shelf's lift was drawn on the middle too. Now:
+
+- While every band is Stereo, one curve is drawn.
+- With a band on the middle or the sides, two curves are drawn: the middle's (solid) and the sides' (dashed). Each is its Stereo bands plus its own bands.
+- With a band on one side, the left's and the right's are drawn, dimmer.
+- Each curve is named at its right end.
+- A band not on both sides has its place's letter beside its handle, and its place in its heading, its hover and its right-click menu.
+
+These curves are exact: a Stereo band filters the middle and the sides as it filters the left and the right, since a linear filter commutes with the sum and difference. The one exception is bands on the middle or the sides mixed with bands on one side, where some of what goes into one comes out of the other. The curves leave that out.
+
+A Stereo band never takes the signal apart: every band Stereo, each side comes out bit for bit as the same EQ gives it on both sides (`stereo_bands_filter_each_side_as_it_is`). A Side band's cut and lift leave a mono signal bit for bit as it was, and a Mid band's leave one all sides so too (`a_side_band_leaves_the_middle_and_a_mid_band_the_sides`). Taking apart and putting back is exact within 4 ε (`mid_side_round_trip_is_exact`). Each place's curve matches an impulse's spectrum there within 0.1 dB, at 44.1 and 48 kHz, and nothing leaks into the other channel (`each_places_drawn_curve_is_what_plays_there`).
+
+The analyser still shows the left and right summed. Showing the middle's and the sides' spectra would need the tap to keep both, which it doesn't, so it was left out.
+
 ## Not done, and why
 
 - **Linear phase.** It adds latency and pre-echo (paper pp. 11, 20). A minimum-phase EQ that sounds like the analog one is what the paper recommends for mixing.

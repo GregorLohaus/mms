@@ -11,7 +11,7 @@ use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
 use crate::audio::dsp::compressor_curve;
-use crate::audio::eq::{EqBand, eq_curve};
+use crate::audio::eq::{EqBand, eq_curves};
 use crate::media_cache::MediaCache;
 use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, multiband as mb, reverb as r, transient};
 use crate::session::Session;
@@ -50,7 +50,7 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
     let bands = EqBand::read(&params);
     let selected_key = egui::Id::new(("eq_selected", device));
     let mut selected: Option<usize> = table.ui().data(|d| d.get_temp::<Option<usize>>(selected_key)).flatten().filter(|i| bands[*i].is_some());
-    table.title("EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type and slope");
+    table.title("EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type, slope and place");
     let (painter, plot) = table.graph("Curve", PLOT_H, Sense::click());
     let (ui, rect) = (table.ui(), plot.rect);
     frequency_grid(&painter, rect);
@@ -70,8 +70,30 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
         let faint = if selected == Some(*i) { 0.8 } else { 0.35 };
         painter.add(Shape::line(line(&band.curve(&freqs, rate)), Stroke::new(1.0_f32, band_color(*i).gamma_multiply(faint))));
     }
+    // One curve while every band works on both sides; else the middle's (solid) and the sides'
+    // (dashed), the left's and the right's (dimmer), each named at its right end.
     let all: Vec<EqBand> = on.iter().map(|(_, b)| *b).collect();
-    painter.add(Shape::line(line(&eq_curve(&all, &freqs, rate)), Stroke::new(2.0_f32, theme::text())));
+    let curves = eq_curves(&all, &freqs, rate);
+    let mut named: Vec<f32> = Vec::new();
+    for (k, (place, curve)) in curves.iter().enumerate() {
+        let points = line(curve);
+        let stroke = Stroke::new(2.0_f32, if k < 2 { theme::text() } else { theme::text_dim() });
+        if k % 2 == 1 {
+            painter.extend(Shape::dashed_line(&points, stroke, 6.0, 4.0));
+        } else {
+            painter.add(Shape::line(points.clone(), stroke));
+        }
+        if curves.len() > 1
+            && let Some(end) = points.last()
+        {
+            let mut y = end.y - 3.0;
+            while named.iter().any(|n| (n - y).abs() < 11.0) {
+                y += 11.0;
+            }
+            named.push(y);
+            painter.text(pos2(rect.right() - 4.0, y), Align2::RIGHT_BOTTOM, eq::PLACES[*place], FontId::proportional(9.0), stroke.color);
+        }
+    }
 
     let field = |i: usize, f: usize| eq::band(i, f);
     for (i, band) in &on {
@@ -114,8 +136,12 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
             painter.circle_stroke(at, radius + 2.0, Stroke::new(1.5_f32, theme::select()));
         }
         painter.text(at, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(8.5), theme::contrast_text(color));
+        // Where it works, by its first letter beside it, when that isn't both sides.
+        if band.place != eq::STEREO {
+            painter.text(at + vec2(radius + 1.0, -radius), Align2::LEFT_BOTTOM, &eq::PLACES[band.place][..1], FontId::proportional(9.0), color);
+        }
         let gain = if eq::has_gain(band.kind) { format!(" · {:+.1} dB", band.gain) } else { String::new() };
-        let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2} · {:.0} dB/oct", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q, band.slope));
+        let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2} · {:.0} dB/oct · {}", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q, band.slope, eq::PLACES[band.place]));
         response.context_menu(|ui| {
             for (k, name) in eq::TYPES.iter().enumerate() {
                 if widgets::menu_choice(ui, band.kind == k, *name).clicked() {
@@ -129,6 +155,14 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
                 if widgets::menu_choice(ui, band.slope == eq::SLOPE_DB[k], format!("{name} an octave")).clicked() {
                     set(track, device, field(i, eq::SLOPE), k as f32);
                     session.action_label = Some("EQ Band Slope".into());
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for (k, name) in eq::PLACES.iter().enumerate() {
+                if widgets::menu_choice(ui, band.place == k, *name).clicked() {
+                    set(track, device, field(i, eq::PLACE), k as f32);
+                    session.action_label = Some("EQ Band Place".into());
                     ui.close();
                 }
             }
@@ -163,7 +197,9 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
     }
     match selected {
         Some(i) => {
-            table.heading_with(&format!("Band {}", i + 1), |ui| {
+            let place = bands[i].map_or(eq::STEREO, |b| b.place);
+            let heading = if place == eq::STEREO { format!("Band {}", i + 1) } else { format!("Band {} · {}", i + 1, eq::PLACES[place]) };
+            table.heading_with(&heading, |ui| {
                 if choice(ui, track, device, field(i, eq::TYPE), &eq::TYPES, band_color(i)) {
                     session.action_label = Some("EQ Band Type".into());
                 }
@@ -184,7 +220,7 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
             });
             table.heading_with("Place", |ui| {
                 if choice(ui, track, device, field(i, eq::PLACE), &eq::PLACES, band_color(i)) {
-                    session.action_label = Some("EQ Band".into());
+                    session.action_label = Some("EQ Band Place".into());
                 }
             });
         }

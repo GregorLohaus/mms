@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask, NSFloatingWindowLevel, NSWindow, NSWindowStyleMask, NSWorkspace};
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 
 use super::{Handle, WindowEvent};
@@ -35,6 +36,11 @@ pub struct Desktop {
 /// plugin process) needs around each turn of its loop, or what AppKit hands out is never freed.
 pub fn with_pool<R>(f: impl FnOnce() -> R) -> R {
     objc2::rc::autoreleasepool(|_| f())
+}
+
+/// Gives the current thread's run loop a turn, waiting up to `wait` seconds for something to do.
+pub fn run_loop(wait: f64) {
+    CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, wait, true);
 }
 
 /// The process of the app in front, if any.

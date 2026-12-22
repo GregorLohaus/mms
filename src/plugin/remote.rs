@@ -1,4 +1,4 @@
-//! CLAP and VST3 plugins in a process of their own, `mms --plugin-host`, so one that crashes or hangs
+//! CLAP, VST3 and Audio Unit plugins in a process of their own, `mms --plugin-host`, so one that crashes or hangs
 //! takes down only that process: its plugins go quiet and can be reloaded, and the rest plays on.
 //!
 //! A host process holds any number of instances. Everything but audio goes over its stdin and
@@ -74,7 +74,7 @@ struct Exchange {
 #[derive(Serialize, Deserialize)]
 enum Request {
     /// Loads a plugin into slot `slot`, with the shared memory and FIFOs its slices come through.
-    Load { slot: u64, clap: bool, path: PathBuf, id: String, segment: String, wake: PathBuf, done: PathBuf },
+    Load { slot: u64, format: PluginFormat, path: PathBuf, id: String, segment: String, wake: PathBuf, done: PathBuf },
     Params(u64),
     SaveState(u64),
     LoadState(u64, Vec<u8>),
@@ -172,10 +172,12 @@ fn drain(fd: RawFd) {
 /// The plugins of a host process, its loaders, and the windows of their editors.
 struct Hosting {
     slots: HashMap<u64, Hosted>,
-    clap: super::clap_host::Loader,
-    vst3: super::vst3_host::Loader,
+    loaders: super::Loaders,
     waker: super::Waker,
     desktop: Option<Desktop>,
+    /// Whether to give the main thread's run loop its turns with no editor open too: Audio Units
+    /// may count on it.
+    run_loop: bool,
 }
 
 pub fn run_host() -> i32 {
@@ -196,7 +198,7 @@ pub fn run_host() -> i32 {
         std::thread::sleep(Duration::from_secs(2));
         unsafe { libc::_exit(0) }
     });
-    let mut hosting = Hosting { slots: HashMap::new(), clap: Default::default(), vst3: Default::default(), waker: Arc::new(|| {}), desktop: None };
+    let mut hosting = Hosting { slots: HashMap::new(), loaders: Default::default(), waker: Arc::new(|| {}), desktop: None, run_loop: false };
     let mut out = BufWriter::new(std::io::stdout());
     while super::window::with_pool(|| hosting.turn(&rx, &mut out)) {}
     0
@@ -229,6 +231,9 @@ impl Hosting {
             }
             next = rx.try_recv().ok();
         }
+        if hosting.run_loop {
+            super::window::run_loop(0.0);
+        }
         // Without an editor open there is nothing to wait for, but a window just closed is only let go
         // of on the next turn of the event loop.
         if let Some(desktop) = &hosting.desktop {
@@ -243,8 +248,9 @@ impl Hosting {
     fn handle(&mut self, request: Request) -> Reply {
         let slots = &mut self.slots;
         match request {
-            Request::Load { slot, clap: is_clap, path, id, segment, wake, done } => {
-                let instance = if is_clap { self.clap.instantiate(&path, &id, self.waker.clone()) } else { self.vst3.instantiate(&path, &id, self.waker.clone()) };
+            Request::Load { slot, format, path, id, segment, wake, done } => {
+                self.run_loop |= format == PluginFormat::Au;
+                let instance = self.loaders.instantiate(format, &path, &id, self.waker.clone());
                 Reply::Loaded(instance.and_then(|instance| {
                     let hosted = Hosted::start(instance, &segment, &wake, &done)?;
                     slots.insert(slot, hosted);
@@ -301,8 +307,7 @@ impl Hosting {
             Request::Destroy(slot) => {
                 self.close_editor(slot);
                 self.slots.remove(&slot);
-                self.clap.release_unused();
-                self.vst3.release_unused();
+                self.loaders.release_unused();
                 Reply::Done(true)
             }
         }
@@ -557,7 +562,7 @@ impl Host {
         let channel = Channel::new()?;
         let request = Request::Load {
             slot,
-            clap: format == PluginFormat::Clap,
+            format,
             path: path.to_path_buf(),
             id: id.to_string(),
             segment: channel.segment.name().to_string(),

@@ -191,6 +191,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                         table.row(format.label(), |ui| widgets::note_cell(ui, dir.display().to_string()));
                     }
                 }
+                if cfg!(target_os = "macos") {
+                    table.row(crate::model::PluginFormat::Au.label(), |ui| widgets::note_cell(ui, "Every Audio Unit macOS has".to_string()));
+                }
             }
         });
         ui.data_mut(|d| d.insert_temp(searched_key, searched));

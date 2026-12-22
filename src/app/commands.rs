@@ -85,7 +85,7 @@ duplicate-track <track>...
 add-track [name]
 plugins
 rescan-plugins
-add-plugin <track> <plugin index|name> [clap|vst3]
+add-plugin <track> <plugin index|name> [clap|vst3|au]
 add-device <track> <builtin name> [output <device> <output from 1>]   (with output: an audio effect at the end of the parallel chain on that output)
 device-chain <device> main|<source device> <output> [position from 1]   (moves an audio effect into a parallel chain on an output, or into the track's chain)
 outputs <device> [<output> open|close]   (a multi-output device's outputs and their parallel chains; open shows that output's chain in the device panel in place of any other of the device's, close folds it)
@@ -2170,14 +2170,15 @@ impl App {
             "plugins" => {
                 let mut out = String::new();
                 for (i, p) in self.session.plugin_list.iter().enumerate() {
+                    // An Audio Unit is in no file mms knows of; its id says which it is.
+                    let place = if p.format == PluginFormat::Au { p.id.clone() } else { p.path.display().to_string() };
                     let _ = writeln!(
                         out,
-                        "{i} {} \"{}\" \"{}\" {} {}",
+                        "{i} {} \"{}\" \"{}\" {} {place}",
                         p.format.key(),
                         p.name,
                         p.vendor,
                         if p.instrument { "instrument" } else { "effect" },
-                        p.path.display()
                     );
                 }
                 ok(out.trim_end().to_string())

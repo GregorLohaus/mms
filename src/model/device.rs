@@ -238,10 +238,12 @@ impl Param {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PluginFormat {
     Clap,
     Vst3,
+    /// Audio Units, which only macOS has.
+    Au,
     Ofx,
 }
 
@@ -250,6 +252,7 @@ impl PluginFormat {
         match self {
             PluginFormat::Clap => "CLAP",
             PluginFormat::Vst3 => "VST3",
+            PluginFormat::Au => "AU",
             PluginFormat::Ofx => "OFX",
         }
     }
@@ -258,6 +261,7 @@ impl PluginFormat {
         match self {
             PluginFormat::Clap => "clap",
             PluginFormat::Vst3 => "vst3",
+            PluginFormat::Au => "au",
             PluginFormat::Ofx => "ofx",
         }
     }
@@ -266,6 +270,7 @@ impl PluginFormat {
         match key {
             "clap" => Some(PluginFormat::Clap),
             "vst3" => Some(PluginFormat::Vst3),
+            "au" => Some(PluginFormat::Au),
             "ofx" => Some(PluginFormat::Ofx),
             _ => None,
         }
@@ -276,6 +281,7 @@ impl PluginFormat {
 pub struct PluginRef {
     pub format: PluginFormat,
     pub id: String,
+    /// Empty for an Audio Unit, which the system finds by its id.
     pub path: PathBuf,
     pub state: Option<Arc<[u8]>>,
 }

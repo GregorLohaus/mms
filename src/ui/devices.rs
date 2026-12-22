@@ -892,7 +892,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         let installed = track.devices[index]
                                             .plugin
                                             .as_ref()
-                                            .is_some_and(|p| crate::plugin::locate(p.format, &p.id, &p.path).is_some());
+                                            .is_some_and(crate::plugin::installed);
                                         if !installed && !session.scanning_plugins {
                                             super::multiplayer::missing_rows(table, track, &track.devices[index], session);
                                         } else if let Some(error) = plugins.errors.get(&id) {

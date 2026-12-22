@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod au_host;
 mod clap_host;
 #[cfg(unix)]
 pub mod remote;
@@ -22,6 +24,7 @@ pub struct PluginInfo {
     pub id: String,
     pub name: String,
     pub vendor: String,
+    /// Empty for an Audio Unit, which the system finds by its id.
     pub path: PathBuf,
     pub instrument: bool,
 }
@@ -70,6 +73,7 @@ pub fn set_known(plugins: Vec<PluginInfo>) {
     *known().lock().unwrap() = plugins;
 }
 
+/// The file of a plugin that is in one: where it was, or where the last scan found it.
 pub fn locate(format: PluginFormat, id: &str, path: &std::path::Path) -> Option<PathBuf> {
     if path.exists() {
         return Some(path.to_path_buf());
@@ -79,10 +83,25 @@ pub fn locate(format: PluginFormat, id: &str, path: &std::path::Path) -> Option<
 
 /// Whether `plugin` is on this computer.
 pub fn installed(plugin: &PluginRef) -> bool {
-    locate(plugin.format, &plugin.id, &plugin.path).is_some()
+    match plugin.format {
+        PluginFormat::Au => au_installed(&plugin.id),
+        _ => locate(plugin.format, &plugin.id, &plugin.path).is_some(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+use au_host::installed as au_installed;
+
+#[cfg(not(target_os = "macos"))]
+fn au_installed(_id: &str) -> bool {
+    false
 }
 
 fn missing(format: PluginFormat, id: &str) -> String {
+    if format == PluginFormat::Au {
+        let why = if cfg!(target_os = "macos") { "is not installed on this computer" } else { "can't be used here: only macOS has Audio Units" };
+        return format!("{} plugin \"{id}\" {why}.", format.label());
+    }
     format!("{} plugin \"{id}\" is not installed on this computer. Put it in a plugin folder and rescan.", format.label())
 }
 
@@ -408,9 +427,35 @@ impl PluginProcessor for Held {
     }
 }
 
-pub struct PluginHost {
+/// What loads plugins into this process, one for each format that keeps its libraries.
+#[derive(Default)]
+struct Loaders {
     clap: clap_host::Loader,
     vst3: vst3_host::Loader,
+}
+
+impl Loaders {
+    fn instantiate(&mut self, format: PluginFormat, path: &std::path::Path, id: &str, waker: Waker) -> Result<Box<dyn Instance>, String> {
+        match format {
+            PluginFormat::Clap => self.clap.instantiate(path, id, waker),
+            PluginFormat::Vst3 => self.vst3.instantiate(path, id, waker),
+            #[cfg(target_os = "macos")]
+            PluginFormat::Au => au_host::instantiate(id, waker),
+            #[cfg(not(target_os = "macos"))]
+            PluginFormat::Au => Err(missing(format, id)),
+            PluginFormat::Ofx => Err("OFX plugins process video".into()),
+        }
+    }
+
+    /// Lets go of the libraries no instance uses any more.
+    fn release_unused(&mut self) {
+        self.clap.release_unused();
+        self.vst3.release_unused();
+    }
+}
+
+pub struct PluginHost {
+    loaders: Loaders,
     slots: HashMap<Uid, Slot>,
     desktop: Option<Desktop>,
     waker: Waker,
@@ -459,8 +504,7 @@ impl PluginHost {
         #[cfg(target_os = "linux")]
         pin_x11_libraries();
         Self {
-            clap: clap_host::Loader::default(),
-            vst3: vst3_host::Loader::default(),
+            loaders: Loaders::default(),
             slots: HashMap::new(),
             desktop: None,
             waker,
@@ -511,7 +555,11 @@ impl PluginHost {
     }
 
     fn instantiate(&mut self, format: PluginFormat, path: &std::path::Path, id: &str, process: Process) -> Result<Box<dyn Instance>, String> {
-        let path = &locate(format, id, path).ok_or_else(|| missing(format, id))?;
+        let path = &match format {
+            PluginFormat::Au if au_installed(id) => PathBuf::new(),
+            PluginFormat::Au => return Err(missing(format, id)),
+            _ => locate(format, id, path).ok_or_else(|| missing(format, id))?,
+        };
         #[cfg(unix)]
         if process != Process::Shared && format != PluginFormat::Ofx {
             let host = match self.hosts.get(&process).and_then(|h| h.upgrade()).filter(|h| !h.dead()) {
@@ -526,11 +574,7 @@ impl PluginHost {
             return host.instantiate(format, path, id);
         }
         let _ = process;
-        match format {
-            PluginFormat::Clap => self.clap.instantiate(path, id, self.waker.clone()),
-            PluginFormat::Vst3 => self.vst3.instantiate(path, id, self.waker.clone()),
-            PluginFormat::Ofx => Err("OFX plugins process video".into()),
-        }
+        self.loaders.instantiate(format, path, id, self.waker.clone())
     }
 
     fn insert(&mut self, id: Uid, process: Process, instance: Box<dyn Instance>) {
@@ -706,13 +750,8 @@ impl PluginHost {
             }
         }
         self.errors.retain(|id, _| live.contains(id));
-        self.release_libraries();
+        self.loaders.release_unused();
         moved
-    }
-
-    fn release_libraries(&mut self) {
-        self.clap.release_unused();
-        self.vst3.release_unused();
     }
 
     pub fn editor_open(&self, id: Uid) -> bool {
@@ -933,7 +972,7 @@ impl PluginHost {
         self.latencies.clear();
         self.restarting.clear();
         self.deferred.clear();
-        self.release_libraries();
+        self.loaders.release_unused();
         std::mem::take(&mut self.graveyard)
     }
 

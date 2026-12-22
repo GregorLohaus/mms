@@ -437,3 +437,178 @@ fn a_latency_change_restarts_the_plugin_where_it_is_with_its_editor_open() {
     assert_eq!((activations.load(SeqCst), host.latency(id)), (3, 128));
     assert!(host.editor_open(id));
 }
+
+/// Audio Units, on those of Apple's that every Mac has.
+#[cfg(target_os = "macos")]
+mod audio_units {
+    use super::*;
+    use crate::model::{Device, DeviceKind, PluginRef};
+    use crate::plugin::{PluginEvent, installed};
+
+    fn unit(id: &str) -> PluginInfo {
+        scan::audio_units().into_iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    fn loaded(id: u64, unit_id: &str) -> (PluginHost, Device) {
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let device = host.create_device(Uid(id), &unit(unit_id)).expect("instantiate");
+        (host, device)
+    }
+
+    fn values(device: &Device) -> Vec<f32> {
+        device.params.iter().map(|p| p.denormalize(p.value)).collect()
+    }
+
+    /// How loud a sine at half of full scale comes out, once the unit has settled.
+    fn through(processor: &mut dyn PluginProcessor, values: &[f32], hz: f32) -> f32 {
+        let mut peak = 0f32;
+        for i in 0..200 {
+            let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: false, frame: (i * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
+            let mut block = Block::default();
+            for s in 0..SLICE {
+                let x = 0.5 * (std::f32::consts::TAU * hz * (i * SLICE + s) as f32 / SR).sin();
+                (block.l[s], block.r[s]) = (x, x);
+            }
+            processor.process(&ctx, &[], values, &mut block, None);
+            if i >= 100 {
+                peak = block.l[..SLICE].iter().chain(&block.r[..SLICE]).fold(peak, |p, x| p.max(x.abs()));
+            }
+        }
+        peak
+    }
+
+    #[test]
+    fn the_system_lists_them() {
+        let dls = unit("aumu dls  appl");
+        assert_eq!((dls.name.as_str(), dls.vendor.as_str(), dls.instrument), ("DLSMusicDevice", "Apple", true));
+        assert_eq!(dls.path.as_os_str(), "", "a unit is in no file mms knows of");
+        assert_eq!(unit("aufx lpas appl").kind(), DeviceKind::AudioFx);
+        assert!(scan::audio_units().iter().all(|p| ["aumu", "aufx", "aumf"].contains(&&p.id[..4])));
+    }
+
+    #[test]
+    fn a_note_on_a_synth_sounds() {
+        let (mut host, device) = loaded(60, "aumu dls  appl");
+        let values = values(&device);
+        let mut processor = host.processor(&device, SR).expect("activate");
+        assert!(render(processor.as_mut(), &values, 0.2, None) < 1e-4);
+        assert!(render(processor.as_mut(), &values, 0.5, Some(60)) > 0.01);
+        let after = render(processor.as_mut(), &values, 3.0, None);
+        assert!(render(processor.as_mut(), &values, 0.2, None) < after * 0.1, "the note went on");
+        // A live one lasts until its key is let go of.
+        let held = render_events(processor.as_mut(), &values, 0.5, &[NoteOn::held(60, 0.9)], false);
+        assert!(held > 0.01, "{held}");
+        render_events(processor.as_mut(), &values, 2.0, &[NoteOn::off(60)], false);
+        assert!(render_events(processor.as_mut(), &values, 0.2, &[], false) < held * 0.1);
+    }
+
+    #[test]
+    fn an_effect_changes_what_reaches_it_as_its_parameters_say() {
+        let (mut host, device) = loaded(61, "aufx lpas appl");
+        let cutoff = device.params.iter().position(|p| p.name.to_lowercase().contains("cutoff")).unwrap_or_else(|| panic!("{:?}", device.params));
+        let mut processor = host.processor(&device, SR).expect("activate");
+        let mut values = values(&device);
+        values[cutoff] = 15000.0;
+        let open = through(processor.as_mut(), &values, 3000.0);
+        assert!((0.4..0.6).contains(&open), "{open}");
+        values[cutoff] = 200.0;
+        let shut = through(processor.as_mut(), &values, 3000.0);
+        assert!(shut < 0.05, "{shut}");
+        // What the processor set isn't told back as the unit's own doing.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!host.idle().0.iter().any(|(_, e)| matches!(e, PluginEvent::Value { .. })));
+    }
+
+    #[test]
+    fn its_state_comes_back() {
+        let (mut host, mut device) = loaded(62, "aufx lpas appl");
+        let id = device.params[0].id;
+        host.slots.get_mut(&device.id).unwrap().instance.set_param(id, 1234.0);
+        let state = host.state(device.id).expect("state");
+        device.plugin.as_mut().unwrap().state = Some(state.into());
+        drop(host);
+        let mut fresh = PluginHost::new(Arc::new(|| {}));
+        fresh.processor(&device, SR).expect("activate");
+        let value = fresh.rescan_params(device.id).unwrap()[0].value;
+        assert!((value - 1234.0).abs() < 1.0, "{value}");
+        assert!(!fresh.slots.get_mut(&device.id).unwrap().instance.load_state(b"not a property list"));
+    }
+
+    #[test]
+    fn a_late_unit_says_how_late() {
+        let (mut host, device) = loaded(63, "aufx lmtr appl");
+        host.processor(&device, SR).expect("activate");
+        let latency = host.latency(device.id);
+        assert!((1..SR as u32 / 10).contains(&latency), "{latency}");
+    }
+
+    #[test]
+    fn one_not_on_this_computer_says_so() {
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let mut device = Device::create("EQ", Uid(64)).unwrap();
+        let plugin = PluginRef { format: PluginFormat::Au, id: "aumu none none".into(), path: Default::default(), state: None };
+        assert!(!installed(&plugin) && installed(&PluginRef { id: "aumu dls  appl".into(), ..plugin.clone() }));
+        device.plugin = Some(plugin);
+        assert!(host.processor(&device, SR).is_none());
+        assert!(host.errors[&device.id].contains("not installed on this computer"), "{}", host.errors[&device.id]);
+    }
+
+    /// Every one of Apple's can be made, played and let go of.
+    #[test]
+    #[ignore]
+    fn all_of_apples_run() {
+        for info in scan::audio_units().iter().filter(|p| p.vendor == "Apple") {
+            let mut host = PluginHost::new(Arc::new(|| {}));
+            let started = std::time::Instant::now();
+            let Ok(device) = host.create_device(Uid(65), info) else {
+                eprintln!("{}: didn't load", info.name);
+                continue;
+            };
+            let values = values(&device);
+            match host.processor(&device, SR) {
+                Some(mut p) => {
+                    let peak = render(p.as_mut(), &values, 0.3, Some(60));
+                    eprintln!("{} ({}): {} params, latency {}, peak {peak:.3}, through {:.3}, {:?}", info.name, info.id, values.len(), host.latency(device.id), through(p.as_mut(), &values, 440.0), started.elapsed());
+                }
+                None => eprintln!("{}: {:?}", info.name, host.errors.values()),
+            }
+        }
+    }
+
+    #[test]
+    fn serum_2() {
+        let find = |id: &str| scan::audio_units().into_iter().find(|p| p.id == id);
+        let (Some(synth), Some(effect)) = (find("aumu Xf2X XFER"), find("aumf Xf2Y XFER")) else {
+            eprintln!("skipping: no Serum 2 Audio Units installed");
+            return;
+        };
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let started = std::time::Instant::now();
+        let device = host.create_device(Uid(66), &synth).expect("Serum 2");
+        eprintln!("Serum 2: {} parameters, loaded in {:?}", device.params.len(), started.elapsed());
+        assert!(device.params.len() > 100);
+        let before = values(&device);
+        let mut processor = host.processor(&device, SR).expect("activate");
+        assert!(render(processor.as_mut(), &before, 0.2, None) < 0.01);
+        assert!(render(processor.as_mut(), &before, 0.5, Some(60)) > 0.01);
+        let volume = device.params.iter().position(|p| p.name == "Main Vol").unwrap_or_else(|| panic!("{:?}", device.params.iter().map(|p| &p.name).take(40).collect::<Vec<_>>()));
+        let mut silent = before.clone();
+        silent[volume] = device.params[volume].min;
+        render(processor.as_mut(), &silent, 1.0, None);
+        assert!(render(processor.as_mut(), &silent, 0.5, Some(60)) < 0.001, "its volume does nothing");
+        drop(processor);
+        let mut project = Project::empty();
+        project.add_track("Synth");
+        project.tracks[0].devices.push(device);
+        let saved = host.with_states(&project).tracks[0].devices[0].clone();
+        let mut fresh = PluginHost::new(Arc::new(|| {}));
+        fresh.processor(&saved, SR).expect("restore");
+        let back = fresh.rescan_params(saved.id).unwrap()[volume].value as f32;
+        assert!((back - silent[volume]).abs() < 1e-3, "{back}");
+
+        let device = host.create_device(Uid(67), &effect).expect("Serum 2 FX");
+        assert_eq!(device.kind, DeviceKind::AudioFx);
+        let mut processor = host.processor(&device, SR).expect("activate");
+        assert!(through(processor.as_mut(), &values(&device), 440.0) > 0.1);
+    }
+}

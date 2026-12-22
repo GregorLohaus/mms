@@ -17,11 +17,14 @@ fn env_paths(var: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The folders always searched for plugins that are in files; none for Audio Units, which the system
+/// keeps a list of.
 pub fn search_paths(format: PluginFormat) -> Vec<PathBuf> {
     let (var, dir) = match format {
         PluginFormat::Clap => ("CLAP_PATH", "CLAP"),
         PluginFormat::Vst3 => ("VST3_PATH", "VST3"),
         PluginFormat::Ofx => ("OFX_PLUGIN_PATH", "OFX"),
+        PluginFormat::Au => return Vec::new(),
     };
     let mut paths = env_paths(var);
     paths.extend(system_paths(format, dir));
@@ -134,6 +137,7 @@ pub fn scan_in_process(format: PluginFormat, path: &Path) -> Result<Vec<PluginIn
         PluginFormat::Clap => super::clap_host::scan(path),
         PluginFormat::Vst3 => super::vst3_host::scan(path),
         PluginFormat::Ofx => crate::ofx::scan(path),
+        PluginFormat::Au => Err("Audio Units aren't scanned: the system lists them".into()),
     }
 }
 
@@ -153,6 +157,15 @@ pub fn run_subcommand(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// The Audio Units there are. The system knows them without loading them, so there is nothing to
+/// keep from crashing mms or to remember.
+pub fn audio_units() -> Vec<PluginInfo> {
+    #[cfg(target_os = "macos")]
+    return super::au_host::list();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
 }
 
 fn scan_subprocess(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, String> {
@@ -268,7 +281,11 @@ impl Scanner {
                 }
                 save_cache(&fresh);
                 let mut plugins: Vec<PluginInfo> = fresh.into_values().flat_map(|e| e.plugins).collect();
-                plugins.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.format.key().cmp(b.format.key())));
+                plugins.extend(audio_units());
+                // Audio Units after the others of a name, so a name alone doesn't come to mean one
+                // where there is a CLAP or VST3 of it.
+                let order = |p: &PluginInfo| (p.name.to_lowercase(), p.format == PluginFormat::Au, p.format.key());
+                plugins.sort_by_cached_key(order);
                 let _ = tx.send(plugins);
                 waker();
             })

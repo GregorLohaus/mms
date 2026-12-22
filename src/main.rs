@@ -11,6 +11,7 @@ mod compositor;
 mod control;
 mod demo;
 mod export;
+mod ffmpeg;
 mod file;
 mod history;
 mod keyboard_midi;

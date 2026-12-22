@@ -45,15 +45,6 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     path
 }
 
-fn has_audio(path: &Path) -> bool {
-    crate::platform::command("ffprobe")
-        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| !o.stdout.trim_ascii().is_empty())
-}
-
 pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, String> {
     let clip = project.clip(clip).ok_or("clip no longer exists")?;
     if !dir.is_dir() {
@@ -90,9 +81,12 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
             let ext = if video { "mp4" } else { settings.audio_export.key() };
             let path = unique_path(dir, &clip.name, ext);
             let pieces = clip.pieces();
+            let output = crate::ffmpeg::Output::new(&path)?;
+            let info = if video { Some(crate::media_cache::probe(&source)?) } else { None };
             let mut cmd = crate::platform::command("ffmpeg");
+            cmd.args(["-v", "error", "-nostdin", "-y"]);
             if pieces.len() > 1 {
-                let audio = !video || has_audio(&source);
+                let audio = info.is_none_or(|i| i.has_audio);
                 let mut graph = String::new();
                 let mut inputs = String::new();
                 for (i, p) in pieces.iter().enumerate() {
@@ -115,7 +109,8 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
                 if audio {
                     graph.push_str("[aout]");
                 }
-                cmd.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&source).args(["-filter_complex", &graph]);
+                crate::ffmpeg::input(&mut cmd, &source)?;
+                cmd.args(["-filter_complex", &graph]);
                 if video {
                     cmd.args(["-map", "[vout]"]);
                 }
@@ -123,25 +118,13 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
                     cmd.args(["-map", "[aout]"]);
                 }
             } else {
-                cmd.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{start:.4}"), "-i"])
-                    .arg(&source)
-                    .args(["-t", &format!("{length:.4}")]);
+                cmd.args(["-ss", &format!("{start:.4}")]);
+                crate::ffmpeg::input(&mut cmd, &source)?;
+                cmd.args(["-t", &format!("{length:.4}")]);
             }
-            if video {
-                cmd.args([
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    &settings.video_quality.to_string(),
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                ]);
+            if let Some(info) = info {
+                let picture = crate::ffmpeg::Picture { width: info.width, height: info.height, fps: info.fps };
+                cmd.args(crate::ffmpeg::h264(settings.video_quality, "veryfast", picture)).args(["-c:a", "aac", "-b:a", "192k"]);
             } else {
                 cmd.arg("-vn");
                 match settings.audio_export {
@@ -149,16 +132,12 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
                     AudioExport::Flac => cmd.args(["-c:a", "flac"]),
                 };
             }
-            cmd.arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+            cmd.arg(output.path()).stdout(Stdio::null()).stderr(Stdio::piped());
             let (tx, rx) = channel();
-            let target = path.clone();
             std::thread::spawn(move || {
                 let result = match cmd.output() {
-                    Ok(out) if out.status.success() => Ok(target),
-                    Ok(out) => {
-                        let _ = std::fs::remove_file(&target);
-                        Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("ffmpeg failed").to_string())
-                    }
+                    Ok(out) if out.status.success() => output.finish(),
+                    Ok(out) => Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("ffmpeg failed").to_string()),
                     Err(e) => Err(format!("ffmpeg: {e}")),
                 };
                 let _ = tx.send(result);
@@ -176,6 +155,42 @@ pub fn export_clip(project: &Project, clip: Uid, dir: &Path) -> Result<Export, S
 mod tests {
     use super::*;
     use crate::model::{ClipKind, Note};
+
+    #[test]
+    fn video_clip_exports_its_pieces() {
+        let dir = std::env::temp_dir().join(format!("mms-export-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        let picture = crate::ffmpeg::Picture { width: 160, height: 90, fps: 10.0 };
+        let made = crate::platform::command("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=10"])
+            .args(crate::ffmpeg::h264(20, "veryfast", picture))
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut project = Project::empty();
+        project.tempo = 60.0;
+        let track = project.add_track("V");
+        let mut clip = project.media_clip(&source, 0.0, 1.0).unwrap();
+        clip.length = 1.0;
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        for (length, loop_region) in [(1.0, None), (1.5, Some((0.0, 0.5)))] {
+            let clip = project.clip_mut(id).unwrap();
+            (clip.length, clip.loop_region) = (length, loop_region);
+            let Export::Pending(job) = export_clip(&project, id, &dir).unwrap() else { panic!("expected a job") };
+            let path = loop {
+                if let Some(result) = job.poll() {
+                    break result.unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let info = crate::media_cache::probe(&path).unwrap();
+            assert!(info.has_video && !info.has_audio && (info.duration - length).abs() < 0.11, "{info:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn midi_clip_exports_visible_window() {

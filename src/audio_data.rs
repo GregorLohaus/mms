@@ -144,11 +144,11 @@ pub fn decode(path: &Path, rate: u32) -> Result<AudioBuffer, String> {
 }
 
 fn decode_with(path: &Path, rate: u32, resample: &str) -> Result<AudioBuffer, String> {
-    let mut child = crate::platform::command("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(path)
+    let mut command = crate::platform::command("ffmpeg");
+    command.args(["-v", "error", "-nostdin"]);
+    crate::ffmpeg::input(&mut command, path)?;
+    let mut child = command
         .args(["-vn", "-ac", "2", "-af", resample, "-f", "f32le", "-"])
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

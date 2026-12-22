@@ -220,15 +220,14 @@ fn test_pattern(dir: &Path) -> Option<PathBuf> {
     }
     let sound = ensure_wav(dir, "arpeggio", arpeggio)?;
     let tmp = dir.join(format!("test-pattern-v{VERSION}.tmp.mp4"));
-    let ok = crate::platform::command("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=duration=12:size=1280x720:rate=30", "-i"])
-        .arg(&sound)
-        .args([
-            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
-            "-shortest",
-        ])
+    let mut command = crate::platform::command("ffmpeg");
+    command.args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=duration=12:size=1280x720:rate=30"]);
+    crate::ffmpeg::input(&mut command, &sound).ok()?;
+    let ok = command
+        .args(["-map", "0:v", "-map", "1:a"])
+        .args(crate::ffmpeg::h264(23, "veryfast", crate::ffmpeg::Picture { width: 1280, height: 720, fps: 30.0 }))
+        .args(["-c:a", "aac", "-b:a", "256k", "-shortest"])
         .arg(&tmp)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

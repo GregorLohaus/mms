@@ -612,3 +612,21 @@ mod audio_units {
         assert!(through(processor.as_mut(), &values(&device), 440.0) > 0.1);
     }
 }
+
+/// AppKit goes on asking the windows a plugin has closed, whose classes are in its library.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn odin2_library_stays_once_loaded() {
+    use std::os::unix::ffi::OsStrExt;
+    for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+        let Some(info) = find(format, "Odin") else { continue };
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        host.create_device(Uid(50), &info).expect("instantiate");
+        host.unload_all();
+        let binary = std::path::Path::new(&info.path).join("Contents/MacOS/Odin2");
+        let binary = std::ffi::CString::new(binary.as_os_str().as_bytes()).unwrap();
+        let there = unsafe { libc::dlopen(binary.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+        assert!(!there.is_null(), "{format:?} library was unloaded");
+    }
+}

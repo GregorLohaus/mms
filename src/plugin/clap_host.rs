@@ -86,7 +86,7 @@ fn binary_path(path: &Path) -> PathBuf {
 
 fn load_module(path: &Path) -> Result<Module, String> {
     unsafe {
-        let lib = libloading::Library::new(binary_path(path)).map_err(|e| e.to_string())?;
+        let lib = super::open_library(&binary_path(path))?;
         let entry = *lib
             .get::<*const clap_plugin_entry>(b"clap_entry\0")
             .map_err(|e| e.to_string())?;
@@ -425,7 +425,7 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Lets go of the libraries no instance uses any more, so they are shut down and unloaded.
+    /// Lets go of the libraries no instance uses any more, so they are shut down and, but on macOS, unloaded.
     pub fn release_unused(&mut self) {
         self.modules.retain(|_, m| Arc::strong_count(m) > 1);
     }

@@ -427,6 +427,18 @@ impl PluginProcessor for Held {
     }
 }
 
+/// Opens a plugin's library. On macOS it stays in memory for good once opened, though the plugin is
+/// still shut down: AppKit goes on asking windows a plugin has closed, and the classes of those are in
+/// its library, so mms would crash as soon as that was gone.
+fn open_library(path: &std::path::Path) -> Result<libloading::Library, String> {
+    let open = || unsafe { libloading::Library::new(path) }.map_err(|e| e.to_string());
+    if cfg!(target_os = "macos") {
+        // A handle never closed: RTLD_NODELETE does nothing for a bundle.
+        std::mem::forget(open()?);
+    }
+    open()
+}
+
 /// What loads plugins into this process, one for each format that keeps its libraries.
 #[derive(Default)]
 struct Loaders {

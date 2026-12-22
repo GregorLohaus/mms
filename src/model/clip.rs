@@ -1356,6 +1356,13 @@ pub enum Material {
     Shared(Option<PathBuf>),
 }
 
+impl Material {
+    /// A drawing with nothing drawn.
+    fn blank_frame() -> Self {
+        Material::Frames(vec![super::Frame { beat: 0.0, strokes: Default::default(), tween: false }])
+    }
+}
+
 /// Slices copied, each with what it plays.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct SliceBoard {
@@ -1379,6 +1386,9 @@ pub struct RangeBoard {
     /// Which take the notes played from over the range, an unsliced MIDI clip's (0 the drawn
     /// notes): pasted back into that clip, they go into those takes, which the comp picks there.
     pub takes: Vec<CompSegment>,
+    /// The clip it was taken from no longer has it as material (see `ClipContent::delete_range`):
+    /// pasted sliced there too, it brings its own.
+    pub gone: bool,
 }
 
 /// What a clip's slices play from, shared by every kind of clip: copying slices with it, setting it
@@ -1486,7 +1496,7 @@ impl ClipContent {
             ClipContent::Midi(m) if m.slices.is_empty() => m.comp_over(a, b),
             _ => Vec::new(),
         };
-        RangeBoard { length: b - a, played, sliced: SliceBoard { slices, material, origin: a, from: None }, layers, takes }
+        RangeBoard { length: b - a, played, sliced: SliceBoard { slices, material, origin: a, from: None }, layers, takes, gone: false }
     }
 
     /// Pastes `board` at `at` of the content: as written, notes or frames over what was there, or
@@ -1509,6 +1519,47 @@ impl ClipContent {
                 true
             }
             _ => !self.paste_slices(&board.sliced, at, extent, linked).is_empty(),
+        }
+    }
+
+    /// Makes the content from `a` to `b` silent, the rest playing as it did. Notes and frames go
+    /// from what plays there; a file, or a sliced or warped drawing, which can't be written, is
+    /// opened there (see `open_range`). Says whether it could.
+    pub fn delete_range(&mut self, a: f64, b: f64, extent: (f64, f64)) -> bool {
+        match self {
+            ClipContent::Midi(m) => {
+                m.delete_range(a, b - a);
+                true
+            }
+            ClipContent::Animation(d) if d.slices.is_empty() && !d.warped() => {
+                let blank = RangeBoard { length: b - a, played: Some(Material::blank_frame()), ..Default::default() };
+                self.paste_range(&blank, a, extent, false, false)
+            }
+            _ => self.open_range(a, b, extent),
+        }
+    }
+
+    /// Leaves no slice from `a` to `b` of the content, what the slices play staying as it is (see
+    /// `Slices::open`). Notes or frames of which no slice would be left get one of their own there,
+    /// with nothing in it. Says whether it could: a file nothing of which would be left stays as it was.
+    pub fn open_range(&mut self, a: f64, b: f64, extent: (f64, f64)) -> bool {
+        let before = self.slices().clone();
+        if self.slices_mut().open(a, b, extent) {
+            return true;
+        }
+        let nothing = match self {
+            ClipContent::Midi(_) => Material::Notes(Vec::new()),
+            _ => Material::blank_frame(),
+        };
+        match self.place_material(&nothing, b - a) {
+            Some(start) => {
+                self.slices_mut().insert(a, b - a, start);
+                true
+            }
+            None => {
+                *self.slices_mut() = before;
+                false
+            }
         }
     }
 

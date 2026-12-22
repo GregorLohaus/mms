@@ -993,6 +993,46 @@ fn reversed_slices_play_backwards_and_fades_shape_the_clip() {
 }
 
 #[test]
+fn a_slice_longer_than_what_it_has_to_play_ends_in_silence() {
+    use crate::model::{ClipContent, StretchMode, WarpMarker};
+    for mode in [StretchMode::Off, StretchMode::Repitch, StretchMode::Beats, StretchMode::Stretch, StretchMode::Tonal] {
+        for reversed in [false, true] {
+            let mut project = Project::empty();
+            project.tempo = 120.0;
+            let t = project.add_track("Audio");
+            let path = std::path::PathBuf::from("/virtual/short.wav");
+            let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+            if let ClipContent::Audio(m) = &mut clip.content {
+                m.path = Some(path.clone());
+                m.stretch = mode;
+                if mode != StretchMode::Off {
+                    m.markers = vec![WarpMarker { id: 1, beat: 0.0, source: 0.0 }, WarpMarker { id: 2, beat: 2.0, source: 1.0 }];
+                }
+                // The file's second, played either way, by a slice made two beats longer than it.
+                m.slices.begin((0.0, 2.0));
+                let id = m.slices[0].id;
+                if reversed {
+                    m.slices.flip(id);
+                }
+                assert_eq!(m.slices.trim_end(id, 4.0), Some(4.0));
+            }
+            project.track_mut(t).unwrap().clips.push(clip);
+            let mut rig = Rig::new();
+            let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+            // Loud at its first sample and its last, so holding either would be heard.
+            let tone: Vec<f32> = (0..SR as usize).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).cos() * 0.5).collect();
+            media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
+            rig.media = Some(media);
+            rig.sync(&project, false);
+            rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+            let out = capture(&mut rig, 2.0);
+            let (heard, after) = (rms(&out[(0.3 * SR) as usize..(0.7 * SR) as usize]), rms(&out[(1.2 * SR) as usize..(1.9 * SR) as usize]));
+            assert!(heard > 0.2 && after < 1e-3, "{mode:?}, reversed {reversed}: {heard} then {after}");
+        }
+    }
+}
+
+#[test]
 fn fades_around_a_cut_dip_the_audio_there() {
     use crate::model::ClipContent;
     let mut project = Project::empty();

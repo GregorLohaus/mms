@@ -229,6 +229,15 @@ impl Slices {
         self.list.iter_mut().find(|s| s.id == id)
     }
 
+    /// Leaves the content from `a` to `b` silent: the slices there are cut back to either side, or
+    /// taken away, what they play staying as it is. The content runs over `extent` when it isn't
+    /// sliced yet. Says whether any slice is left: with none, the clip would play its original again.
+    pub fn open(&mut self, a: f64, b: f64, extent: (f64, f64)) -> bool {
+        self.begin(extent);
+        self.make_gap(a, b, None);
+        !self.list.is_empty()
+    }
+
     /// Takes every slice away: the clip plays its original as it is again.
     pub fn clear(&mut self) {
         self.list.clear();
@@ -485,7 +494,7 @@ impl Slices {
         };
         self.list.retain(|s| !ids.contains(&s.id) || s.id == first.id);
         *self.get_mut(first.id)? = joined;
-        self.clear_under(joined.start, joined.end(), first.id);
+        self.make_gap(joined.start, joined.end(), Some(first.id));
         Some(first.id)
     }
 
@@ -502,13 +511,14 @@ impl Slices {
         let Some(s) = self.get_mut(id) else { return false };
         s.start = start;
         let (a, b) = (s.start, s.end());
-        self.clear_under(a, b, id);
+        self.make_gap(a, b, Some(id));
         true
     }
 
-    /// Makes room from `a` to `b` for slice `keep`: the others there are cut back to either side.
-    fn clear_under(&mut self, a: f64, b: f64, keep: u32) {
-        let (kept, tails) = make_room(std::mem::take(&mut self.list), (a, b), |o| o.id == keep, MIN_LENGTH);
+    /// Makes room from `a` to `b`, for slice `keep` if one is given: the others there are cut back to
+    /// either side.
+    fn make_gap(&mut self, a: f64, b: f64, keep: Option<u32>) {
+        let (kept, tails) = make_room(std::mem::take(&mut self.list), (a, b), |o| Some(o.id) == keep, MIN_LENGTH);
         self.list = kept;
         for mut t in tails {
             // The one tail keeps its slice's id; a slice cut in two by it gives the after part a new one.
@@ -520,40 +530,49 @@ impl Slices {
         self.sort();
     }
 
-    /// How far a slice can grow at its start and at its end, from the original around its part.
+    /// How far a slice can play on past its start and its end, from the original around its part.
     fn room(&self, s: &Slice) -> (f64, f64) {
         let (before, after) = (s.source - self.extent.0, self.extent.1 - s.source_end());
         if s.reversed { (after, before) } else { (before, after) }
     }
 
     /// Moves a slice's start to `to`, its end staying: it plays more or less of its part, over the
-    /// slices before it, which give way.
+    /// slices before it, which give way. Grown past where the original starts or ends, it plays
+    /// what lies there: more of the file, or silence.
     pub fn trim_start(&mut self, id: u32, to: f64) -> Option<f64> {
         let s = *self.get(id)?;
-        let grow = (s.start - to).clamp(-(s.length - MIN_LENGTH), self.room(&s).0.max(0.0));
+        let grow = (s.start - to).max(-(s.length - MIN_LENGTH));
         let slice = self.get_mut(id)?;
         slice.start -= grow;
         slice.length += grow;
         if !s.reversed {
             slice.source -= grow;
         }
-        let (a, b) = (slice.start, slice.end());
-        self.clear_under(a, b, id);
-        Some(a)
+        let grown = *slice;
+        self.reach(&grown);
+        self.make_gap(grown.start, grown.end(), Some(id));
+        Some(grown.start)
     }
 
-    /// Moves a slice's end to `to`, its start staying, over the slices after it, which give way.
+    /// Moves a slice's end to `to`, its start staying, over the slices after it, which give way (see
+    /// `trim_start`).
     pub fn trim_end(&mut self, id: u32, to: f64) -> Option<f64> {
         let s = *self.get(id)?;
-        let grow = (to - s.end()).clamp(-(s.length - MIN_LENGTH), self.room(&s).1.max(0.0));
+        let grow = (to - s.end()).max(-(s.length - MIN_LENGTH));
         let slice = self.get_mut(id)?;
         slice.length += grow;
         if s.reversed {
             slice.source -= grow;
         }
-        let (a, b) = (slice.start, slice.end());
-        self.clear_under(a, b, id);
-        Some(b)
+        let grown = *slice;
+        self.reach(&grown);
+        self.make_gap(grown.start, grown.end(), Some(id));
+        Some(grown.end())
+    }
+
+    /// Widens what the slices play from to take in what `s` plays.
+    fn reach(&mut self, s: &Slice) {
+        self.extent = (self.extent.0.min(s.source), self.extent.1.max(s.source_end()));
     }
 
     /// Moves where slice `left` meets slice `right` to `to`: one grows as much as the other gives,
@@ -565,21 +584,18 @@ impl Slices {
         if (l.end() - meet).abs() > 1e-9 {
             return None;
         }
-        // No further than what the growing one has to play.
-        let at = to.clamp(meet - self.room(&r).0.max(0.0), meet + self.room(&l).1.max(0.0));
         // The one giving way first, as long as it lasts, so the other grows into room made.
-        if at > meet {
-            if at < r.end() - MIN_LENGTH {
-                self.trim_start(right, at);
+        if to > meet {
+            if to < r.end() - MIN_LENGTH {
+                self.trim_start(right, to);
             }
-            self.trim_end(left, at);
+            self.trim_end(left, to)
         } else {
-            if at > l.start + MIN_LENGTH {
-                self.trim_end(left, at);
+            if to > l.start + MIN_LENGTH {
+                self.trim_end(left, to);
             }
-            self.trim_start(right, at);
+            self.trim_start(right, to)
         }
-        Some(at)
     }
 
     /// Makes a slice play the part of the original from `source`, where it is.
@@ -917,8 +933,25 @@ mod tests {
         assert_eq!(s.play(0.0), Some(4.0));
         let right = s.cut(1.0, (0.0, 8.0)).unwrap();
         assert_eq!((s.play(0.5), s.play(1.0), s.play(3.5)), (Some(3.5), Some(3.0), Some(0.5)));
-        s.trim_end(right, 5.0);
-        assert_eq!(s.get(right).unwrap().source, 0.0, "the original starts there: no more to play");
+        // Longer than it has to play, as one was reported to stop short: past where the original
+        // starts it goes on, silent.
+        assert_eq!(s.trim_end(right, 6.0), Some(6.0));
+        assert_eq!((s.get(right).unwrap().source, s.play(4.0), s.play(5.0)), (-2.0, Some(0.0), Some(-1.0)));
+        assert_eq!(s.extent, (-2.0, 8.0));
+        let next = s.at(7.0).unwrap().id;
+        assert_eq!(s.move_meeting(right, next, 7.0), Some(7.0), "and where it meets the next one");
+        assert_eq!((s.get(right).unwrap().end(), s.get(next).unwrap().start, s.play(7.5)), (7.0, 7.0, Some(7.5)));
+    }
+
+    #[test]
+    fn a_stretch_opened_is_silent_and_the_rest_plays_as_it_did() {
+        let mut s = Slices::default();
+        assert!(s.open(2.0, 4.0, (0.0, 8.0)));
+        assert_eq!((s.play(1.0), s.play(2.0), s.play(3.5), s.play(4.0)), (Some(1.0), None, None, Some(4.0)));
+        assert_eq!(s.len(), 2);
+        assert!(s.open(6.0, 9.0, (0.0, 8.0)));
+        assert_eq!((s.play(5.0), s.play(7.0)), (Some(5.0), None));
+        assert!(!s.open(0.0, 6.0, (0.0, 8.0)), "nothing left to play");
     }
 
     #[test]

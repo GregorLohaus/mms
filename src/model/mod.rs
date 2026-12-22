@@ -898,15 +898,25 @@ impl Project {
 
     pub fn delete_range(&mut self, start: f64, end: f64, tracks: &[Uid]) {
         for id in self.clips_in_range(start, end, tracks) {
+            self.delete_from_clip(id, start, end);
+        }
+    }
+
+    /// Takes the time from `start` to `end` out of clip `id`: what is left before it stays the clip,
+    /// or else what is left after it, so an editor with it open keeps showing it.
+    pub fn delete_from_clip(&mut self, id: Uid, start: f64, end: f64) {
+        let Some(clip) = self.clip(id).filter(|c| c.start < end && c.end() > start) else { return };
+        if clip.start < start - 1e-9 {
             self.split_clip(id, end);
-            if let Some(right) = self.split_clip(id, start) {
-                self.remove_clips(&[right]);
-            } else if let Some(clip) = self.clip(id)
-                && clip.start >= start - 1e-9
-                && clip.end() <= end + 1e-9
-            {
-                self.remove_clips(&[id]);
+            if let Some(gone) = self.split_clip(id, start) {
+                self.remove_clips(&[gone]);
             }
+        } else if let Some(rest) = (clip.end() > end + 1e-9).then(|| clip.trimmed(end, clip.end())).flatten() {
+            if let Some(clip) = self.clip_mut(id) {
+                *clip = rest;
+            }
+        } else {
+            self.remove_clips(&[id]);
         }
     }
 
@@ -1646,6 +1656,10 @@ mod tests {
         let spans: Vec<(f64, f64, f64)> = clips.iter().map(|c| (c.start, c.end(), c.offset)).collect();
         assert_eq!(spans, vec![(4.0, 6.0, 0.0), (8.0, 12.0, 4.0)]);
         assert_eq!(clips[0].id, id);
+        // Its beginning taken away, it is still the clip an editor has open.
+        p.delete_range(3.0, 5.0, &[t]);
+        let c = p.clip(id).unwrap();
+        assert_eq!((c.start, c.end(), c.offset), (5.0, 6.0, 1.0));
         p.delete_range(0.0, 100.0, &[t]);
         assert!(p.track(t).unwrap().clips.is_empty());
     }

@@ -332,6 +332,8 @@ impl Strip {
             let beat = axis.for_clip(c).written(pos.x);
             let content = snap.apply(beat, bypass) - d.shift;
             let (lo, hi) = c.visible_content();
+            // An edge goes no further than the clip's content does: past it nothing is heard.
+            let edge = content.clamp(lo, hi);
             let slices = c.content.slices_mut();
             if let Some(before) = &self.before {
                 *slices = before.clone();
@@ -349,15 +351,15 @@ impl Strip {
                     "Slip Slice"
                 }
                 Grab::Start => {
-                    slices.trim_start(d.slice, content);
+                    slices.trim_start(d.slice, edge);
                     "Trim Slice"
                 }
                 Grab::End => {
-                    slices.trim_end(d.slice, content);
+                    slices.trim_end(d.slice, edge);
                     "Trim Slice"
                 }
                 Grab::Meet(right) => {
-                    slices.move_meeting(d.slice, right, content);
+                    slices.move_meeting(d.slice, right, edge);
                     "Trim Slices"
                 }
                 // Fades and crossfades end on the grid, as edges do, unless snapping is bypassed.

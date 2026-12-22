@@ -18,6 +18,32 @@ fn unique_name() -> String {
     if cfg!(windows) { format!("Local\\mms-{}-{n}", std::process::id()) } else { format!("/mms-{}-{n}", std::process::id()) }
 }
 
+/// Opens shared memory called `name`. The sandbox has none for apps outside a group of them, so there it
+/// is a file in the temporary folder, which the processes of mms share.
+#[cfg(unix)]
+fn open_shared(name: &std::ffi::CStr, flags: libc::c_int) -> libc::c_int {
+    match sandboxed(name) {
+        Some(file) => unsafe { libc::open(file.as_ptr(), flags | libc::O_CLOEXEC, 0o600 as libc::c_uint) },
+        None => unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) },
+    }
+}
+
+#[cfg(unix)]
+fn unlink_shared(name: &std::ffi::CStr) {
+    match sandboxed(name) {
+        Some(file) => unsafe { libc::unlink(file.as_ptr()) },
+        None => unsafe { libc::shm_unlink(name.as_ptr()) },
+    };
+}
+
+/// The file that stands for shared memory called `name` in the sandbox; none outside it.
+#[cfg(unix)]
+fn sandboxed(name: &std::ffi::CStr) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::path::Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())).file_name()?;
+    crate::sandbox::active().then(|| std::ffi::CString::new(std::env::temp_dir().join(name).as_os_str().as_bytes()).ok())?
+}
+
 impl Segment {
     pub fn create(len: usize) -> io::Result<Self> {
         Self::map(unique_name(), len.max(1), true)
@@ -48,14 +74,14 @@ impl Segment {
         let cname = std::ffi::CString::new(name.as_str()).map_err(io::Error::other)?;
         unsafe {
             let flags = if owner { libc::O_CREAT | libc::O_EXCL | libc::O_RDWR } else { libc::O_RDWR };
-            let fd = libc::shm_open(cname.as_ptr(), flags, 0o600 as libc::c_uint);
+            let fd = open_shared(&cname, flags);
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
             if owner && libc::ftruncate(fd, len as libc::off_t) != 0 {
                 let error = io::Error::last_os_error();
                 libc::close(fd);
-                libc::shm_unlink(cname.as_ptr());
+                unlink_shared(&cname);
                 return Err(error);
             }
             let ptr = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0);
@@ -63,7 +89,7 @@ impl Segment {
             if ptr == libc::MAP_FAILED {
                 let error = io::Error::last_os_error();
                 if owner {
-                    libc::shm_unlink(cname.as_ptr());
+                    unlink_shared(&cname);
                 }
                 return Err(error);
             }
@@ -104,7 +130,7 @@ impl Drop for Segment {
             if self.owner
                 && let Ok(name) = std::ffi::CString::new(self.name.as_str())
             {
-                libc::shm_unlink(name.as_ptr());
+                unlink_shared(&name);
             }
         }
         #[cfg(windows)]

@@ -123,6 +123,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     && let Some(dir) = rfd::FileDialog::new().set_title("Add browser folder").pick_folder()
                     && !settings.browser_folders.contains(&dir)
                 {
+                    crate::sandbox::keep(&dir);
                     settings.browser_folders.push(dir);
                 }
             });
@@ -176,6 +177,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
                     && let Some(dir) = rfd::FileDialog::new().set_title("Add plugin folder").pick_folder()
                     && !session.plugin_paths.contains(&dir)
                 {
+                    crate::sandbox::keep(&dir);
                     session.plugin_paths.push(dir);
                     changed = true;
                 }

@@ -1940,6 +1940,7 @@ impl Arranger {
         if dropped.is_empty() {
             return;
         }
+        dropped.iter().for_each(|path| crate::sandbox::keep(path));
         let mut start = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), keymap::active(ui, Action::SnapBypass)).max(0.0);
         let mut track = track;
         session.selection.clips.clear();

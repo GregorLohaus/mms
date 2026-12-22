@@ -12,7 +12,7 @@ On a Mac with Apple Silicon:
 brew install --cask gregorlohaus/tap/mms
 ```
 
-This also puts the `mms` command in the PATH, to send commands (`mms --send state`) or to open a project (`mms song.mmsp`), and installs `ffmpeg`, with which mms reads and writes audio and video files. mms looks for `ffmpeg` beside its own executable first, then in the PATH, then where Homebrew has it, as an app started from the Finder isn't told of that in its PATH.
+This also puts the `mms` command in the PATH, to send commands (`mms --send state`) or to open a project (`mms song.mmsp`). mms reads and writes audio and video files with `ffmpeg`, which the app brings along. It looks for `ffmpeg` beside its own executable first, then in the PATH, then where Homebrew has it, so a build of your own (`cargo run`) uses the one you have installed.
 
 ## Release
 
@@ -25,6 +25,8 @@ git tag v0.2.0 && git push origin v0.2.0
 The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` is built and put on a release, and the cask in [the tap](https://github.com/GregorLohaus/homebrew-tap) is pointed at it. The version in `Cargo.toml` is only that of builds made by hand. Releases are signed ad hoc, not notarized, so the cask takes the quarantine flag off the app; a zip downloaded by hand has to be approved in System Settings.
 
 `scripts/bundle-macos.sh` builds the same `mms.app` here, in `target/bundle`. It draws the icon from [assets/mms.svg](assets/mms.svg) with `resvg` (`brew install resvg`).
+
+`scripts/pkg-macos.sh` makes a trial of what the App Store would take: `target/pkg/mms-sandbox-<version>.pkg`, which installs `mms Sandbox.app` beside the real one, with settings of its own, running in macOS's App Sandbox. [entitlements.csv](packaging/macos/entitlements.csv) lists what it asks macOS for and why. In the sandbox mms can open what one picks in a dialog or drops on it, the Music, Movies and Downloads folders, and what the plugins need; it remembers the picked files and folders. `scripts/sandboxed-tests.sh` runs the tests in there. The package isn't signed for others to install.
 
 Sources: [the pipeline](.github/workflows/release.yml), [the bundle](scripts/bundle-macos.sh), [the cask](scripts/homebrew-cask.sh).
 
@@ -46,6 +48,7 @@ Both server and client choose the socket path using their own environment:
 | --- | --- |
 | `XDG_RUNTIME_DIR` is set | `$XDG_RUNTIME_DIR/mms.sock` |
 | `XDG_RUNTIME_DIR` is unset | `/tmp/mms-<uid>.sock`, using the process's numeric user ID |
+| `XDG_RUNTIME_DIR` is unset, in macOS's App Sandbox | `mms.sock` in the temporary folder of the app's container. `--send` with the app's own executable finds it |
 
 If the app and command shell have different environments, set the client's runtime directory to the app's actual directory. For example, the app used to verify these docs listens at `/run/user/1000/mms.sock`:
 
@@ -267,15 +270,17 @@ Sources: [operations](src/ops.rs), [project edits](src/model/mod.rs), [selection
 
 ## Devices and plugins
 
+**Audio Units** (macOS): instruments, effects and music effects, version 2 and version 3 (app extensions). mms lists every one macOS has, so there is no folder to set. Version 3 units run in a process of their own that macOS starts, as does any other unit macOS doesn't let mms load itself. A project with an Audio Unit opens on other systems too, where it counts as a plugin that isn't installed.
+
 ### Parallel chains
 
 A device with several outputs (a Drum Machine: one per pad, after its level and pan; a Band Split: one per frequency band of what reaches it; an Audio Layer: its input, once per layer) can send each through a chain of audio effects of its own. An Instrument Layer's layers each take a chain that starts with an instrument (or several) followed by audio effects: every instrument plays the track's notes, so one part plays through several instruments at once. The outputs are then lined up (a chain with a late plugin holds the others back to meet it) and mixed, and the mix goes on through the track's own chain. In the device panel, cards sit edge to edge in chain order: in a panel wider than it is tall, in one row, each the panel's whole height, scrolling sideways; in one taller than it is wide, in one column, each the panel's whole width and as tall as what it holds, scrolling down (a plugin's long list of parameters scrolls inside its card). The line between two devices (beside one across, above one down) is where one is added (hovering it shows a +, clicking it opens what fits there) and where a dragged device is dropped, and each chain ends in a + of its own, a row of its own down a tall panel. A device's outputs and the chain shown follow it. The device's **Outputs** card lists them, an output with effects showing how many; clicking one shows its chain beside it as ordinary cards (one output's at a time: clicking another switches to it, clicking the one shown folds it), with + at its end and the lines between its effects to add more or drop a dragged one, underlined in the device's colour, and a **Mix** card where the chains meet. Folding only hides a chain; it keeps playing. The arrow at a device's start folds it to its name, its outputs and the chain shown with it, until it is unfolded, and the one on its modulators folds them to a strip; both are saved with the project and steps of its history (`device-fold`). Effects in a chain are devices like any other: they automate, modulate and keep their presets; `state` marks them `output=<device>:<output>`. Removing the device removes its chains. A device's sidechain can be a chain's output too: the picker lists, after the other tracks, each parallel chain on their multi-output devices (`Track › Device › Output`), or `sidechain <device> <device> <output>`. The **Scope** panel (a tab of the Detail panel) draws what the project's Scope devices hear over a window of the song's time, from a 1/16 to 4 bars, that starts on the window's multiples of the song's beats and repeats with the song, so a part that repeats stands still. **Layers** draws each device's sound in its track's colour, **Sum** all of them added up (sample by sample, before they are drawn), **Both** the layers with the sum's edges over them; 1× to 8× enlarges the level. A chip for each device shows or hides its layer, Alt-click shows it alone. With the song stopped it keeps time at the tempo, so notes played live still draw. The devices' sound is only gathered while the panel shows. The two layer devices mix their layers at each layer's level and pan, which their cards list as rows (only for the layers in use), and their **Layers** card names each layer after the first device in its chain (an empty one is Dry on an Audio Layer, Empty on an Instrument Layer). A chain can't hold a device with chains of its own (a Band Split or a layer device). A chain on a band a Band Split has been set without is kept, listed as off and silent, for when it has that band again.
 
 | Command | Behavior / payload |
 | --- | --- |
-| `plugins` | Lists scan results: index, `clap`/`vst3`, name, vendor, instrument/effect designation and path. |
+| `plugins` | Lists scan results: index, `clap`/`vst3`/`au`, name, vendor, instrument/effect designation and path (for an Audio Unit, its id: type, subtype and manufacturer). |
 | `rescan-plugins` | Requests a rescan; returns before it completes. Inspect `state` for the `scanning` flag and then obtain a fresh `plugins` list. |
-| `add-plugin <track> <index\|name> [clap\|vst3]` | Creates a scanned plugin on the track and selects the track. Returns the device ID. Names match exactly ignoring ASCII case, not by substring. Format filters name lookup only; an index directly selects that list entry. An unrecognized format is treated as no filter. |
+| `add-plugin <track> <index\|name> [clap\|vst3\|au]` | Creates a scanned plugin on the track and selects the track. Returns the device ID. Names match exactly ignoring ASCII case, not by substring. Format filters name lookup only; an index directly selects that list entry. An unrecognized format is treated as no filter. Where a name is there in several formats and none is given, an Audio Unit comes last. |
 | `add-device <track> <name> [output <device> <output>]` | Adds a built-in device with an exact, case-sensitive name from the catalog below. Returns the device ID. With `output`, the device goes at the end of the parallel chain on that output (from 1) of a multi-output device on the same track: an audio effect, or on an Instrument Layer's layer, an instrument or audio effect. |
 | `device-chain <device> main\|<source device> <output> [position]` | Moves an audio effect (or, onto an Instrument Layer's layer, an instrument) into the parallel chain on an output (at a position from 1, else at the end), or back into the track's chain (`main`; without a position, the last place its kind fits). A place that would break the chain's order (note effects, instruments, audio effects, video effects) is refused. |
 | `outputs <device> [<output> open\|close]` | A multi-output device's outputs, each with its parallel chain (device IDs and names) and whether it is unfolded in the device panel; `open`/`close` unfolds or folds one. While the device itself is folded none shows. |
@@ -693,7 +698,7 @@ Inspect `status` for `Exporting ...`, `Exported <path>`, or `Export failed: ...`
 | --- | --- |
 | MIDI | `.mid` containing active notes whose starts fall inside the visible content window, shifted to zero and trimmed at the window end; project tempo/time signature are written. Notes starting before the window are omitted, even if sustained into it. No instrument audio, effects, separate takes, or CC automation is rendered. |
 | Audio | FFmpeg source trim using clip offset/length converted to seconds at project tempo. WAV (16-bit PCM) or FLAC, selected by `audio-export`. |
-| Video | FFmpeg source trim to MP4, H.264 (`libx264`, `veryfast`, configured CRF, `yuv420p`) and AAC at 192 kb/s. |
+| Video | FFmpeg source trim to MP4, H.264 (`libx264`, `veryfast`, at the configured CRF; on macOS VideoToolbox at the quality that matches it), `yuv420p`, and AAC at 192 kb/s. |
 
 Audio/video export is a trim/transcode of source media. It does **not** render track/master devices, volume/pan automation, clip gain, warp markers/stretch processing, video effects, or the full arrangement. There is no full-song mixdown command.
 
@@ -715,7 +720,7 @@ Source: [export implementation](src/export.rs), [export scheduling/status](src/a
 | `autoplay` | File-preview autoplay. Only `true` or `on` enables; any other value disables. |
 | `volume` | File-preview volume in dB, clamped to −60–6 (−6 to start). Heard at once, also while a file plays. The same as the Volume row under the preview panel's controls and the Settings window's Preview volume. Not track/master volume. Kept in `config.toml`. |
 | `audio-export` | Exactly `wav` or `flac`. |
-| `video-quality` | Unsigned integer passed as FFmpeg CRF on video export. No range clamp in this handler. |
+| `video-quality` | Unsigned integer, the CRF of video export (on macOS turned into VideoToolbox's quality). No range clamp in this handler. |
 | `metronome` | `true`/`on` enables; anything else disables. |
 | `comping` | `true`/`on` enables loop-take comping; anything else disables. |
 | `count-in` | Unsigned bar count, clamped to at most 4. Used when recording starts playback. |

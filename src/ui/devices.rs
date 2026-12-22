@@ -97,6 +97,7 @@ fn extras_editor(table: &mut Table<'_>, device: &mut Device) -> bool {
                         let dialog = rfd::FileDialog::new();
                         let picked = if mode == "file" { dialog.pick_file() } else { dialog.pick_folder() };
                         if let Some(path) = picked {
+                            crate::sandbox::keep(&path);
                             extra.text = path.display().to_string();
                             changed = true;
                         }

@@ -43,7 +43,7 @@ fn system_paths(format: PluginFormat, dir: &str) -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn system_paths(format: PluginFormat, dir: &str) -> Vec<PathBuf> {
-    let home = crate::platform::home();
+    let home = crate::sandbox::user_home();
     match format {
         PluginFormat::Ofx => vec![PathBuf::from("/Library/OFX/Plugins")],
         _ => home

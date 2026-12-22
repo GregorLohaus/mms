@@ -256,6 +256,7 @@ impl App {
         let project = self.audio.plugins.with_states(&self.project);
         match file::save(&project, &self.session.selection, Some(&self.history), &path) {
             Ok(()) => {
+                crate::sandbox::keep(&path);
                 self.saved = self.project.clone();
                 self.path = Some(path);
                 self.file_error = None;
@@ -294,6 +295,7 @@ impl App {
             FileAction::New => self.new_tab(),
             FileAction::Open => {
                 if let Some(path) = self.file_dialog().pick_file() {
+                    crate::sandbox::keep(&path);
                     self.open_path(&path);
                 }
             }

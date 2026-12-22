@@ -10,6 +10,7 @@ pub fn pick(kind: ClipKind, title: &str) -> Option<PathBuf> {
         .add_filter(format!("{} files", kind.label()), kind.extensions())
         .add_filter("All files", &["*"])
         .pick_file()
+        .inspect(|path| crate::sandbox::keep(path))
 }
 
 pub fn import_file(

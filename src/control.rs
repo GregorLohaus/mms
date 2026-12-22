@@ -25,6 +25,8 @@ pub struct Server {
 pub fn socket_path() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => PathBuf::from(dir).join("mms.sock"),
+        // In the sandbox its own folder is all it may make one in. `--send` is in it too, and looks there.
+        None if crate::sandbox::active() => std::env::temp_dir().join("mms.sock"),
         None => PathBuf::from(format!("/tmp/mms-{}.sock", unsafe { libc::getuid() })),
     }
 }

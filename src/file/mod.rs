@@ -1049,17 +1049,21 @@ fn read_xml<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<O
     Element::from_xml(&text).map(Some)
 }
 
-/// Writes the file at `path` whole or not at all: beside it first, then in its place.
+/// Writes the file at `path` whole or not at all: beside it first, then in its place. In the sandbox
+/// picking a file doesn't allow another beside it, so there it is written in the temporary folder.
 fn replace_file(path: &Path, write: impl FnOnce(std::io::BufWriter<std::fs::File>) -> Result<std::io::BufWriter<std::fs::File>, String>) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
+    let tmp = match path.file_name() {
+        Some(name) if crate::sandbox::active() => std::env::temp_dir().join(format!("{}-{}.tmp", std::process::id(), name.to_string_lossy())),
+        _ => PathBuf::from(tmp),
+    };
     let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     if let Err(e) = write(std::io::BufWriter::new(file)).and_then(|mut w| w.flush().map_err(|e| e.to_string())) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::platform::move_file(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn write_archive<W: Write + Seek>(out: W, project: &Project, selection: &Selection, history: Option<&History>, with_media: bool) -> Result<W, String> {

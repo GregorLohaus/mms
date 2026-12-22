@@ -58,13 +58,12 @@ impl Output {
 
     /// Puts the file, now whole, where it belongs.
     pub fn finish(mut self) -> Result<PathBuf, String> {
-        if self.written != self.target && std::fs::rename(&self.written, &self.target).is_err() {
-            // Another disk. If that fails halfway, what is there is no file to keep.
-            if let Err(e) = std::fs::copy(&self.written, &self.target) {
-                self.replaces = false;
-                return Err(format!("{}: {e}", self.target.display()));
-            }
-            let _ = std::fs::remove_file(&self.written);
+        if self.written != self.target
+            && let Err(e) = crate::platform::move_file(&self.written, &self.target)
+        {
+            // If that failed halfway, what is there is no file to keep.
+            self.replaces = false;
+            return Err(format!("{}: {e}", self.target.display()));
         }
         self.finished = true;
         Ok(self.target.clone())

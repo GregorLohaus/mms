@@ -37,6 +37,15 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
+/// Puts the file `from` in the place of `to`, by copying it where that is on another disk.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_err() {
+        std::fs::copy(from, to)?;
+        let _ = std::fs::remove_file(from);
+    }
+    Ok(())
+}
+
 /// The name one is logged in with.
 pub fn user() -> String {
     ["USER", "USERNAME"].iter().find_map(|name| std::env::var(name).ok()).filter(|name| !name.trim().is_empty()).unwrap_or("Someone".into())

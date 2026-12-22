@@ -71,7 +71,7 @@ fn project_file() -> String {
 
 /// `text` without where this computer's user has their things, which is mostly called after them.
 fn without_home(text: &str) -> String {
-    match crate::platform::home().filter(|home| home.parent().is_some()) {
+    match crate::sandbox::user_home().filter(|home| home.parent().is_some()) {
         Some(home) => text.replace(&*home.to_string_lossy(), "~"),
         None => text.into(),
     }
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     fn report() -> Report {
-        let home = crate::platform::home().unwrap();
+        let home = crate::sandbox::user_home().unwrap();
         Report {
             message: "[Screenshot 2] jumps\nwhen I click it".into(),
             text: format!("- mms 1.0\n\n{}/Music/song.mmsp", home.display()),

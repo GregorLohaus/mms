@@ -53,11 +53,11 @@ fn peak_bucket(duration: f64) -> usize {
 }
 
 fn extract_peaks(path: &Path, duration: f64) -> Option<Peaks> {
-    let mut child = crate::platform::command("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(path)
+    let mut command = crate::platform::command("ffmpeg");
+    command.args(["-v", "error", "-nostdin"]);
+    crate::ffmpeg::input(&mut command, path).ok()?;
+    let mut child = command
         .args(["-vn", "-ac", "1", "-ar", &PEAK_SAMPLE_RATE.to_string(), "-f", "f32le", "-"])
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -112,14 +112,13 @@ impl Info {
 }
 
 pub fn probe(path: &Path) -> Result<Info, String> {
-    let output = crate::platform::command("ffprobe")
-        .args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "default=nw=1"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("ffprobe: {e}"))?;
+    let mut command = crate::platform::command("ffprobe");
+    command.args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "default=nw=1"]);
+    crate::ffmpeg::input(&mut command, path)?;
+    let output = command.output().map_err(|e| format!("ffprobe: {e}"))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        // ffprobe calls a file that it was given open "fd:".
+        return Err(String::from_utf8_lossy(&output.stderr).trim().replace("fd::", &format!("{}:", path.display())));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut info = Info {
@@ -170,9 +169,10 @@ struct Stream {
 impl Stream {
     fn spawn(path: &Path, info: &Info, start: f64, waker: Waker) -> Option<Self> {
         let (w, h) = info.decode_size();
-        let mut child = crate::platform::command("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.4}"), "-i"])
-            .arg(path)
+        let mut command = crate::platform::command("ffmpeg");
+        command.args(["-v", "error", "-nostdin", "-ss", &format!("{start:.4}")]);
+        crate::ffmpeg::input(&mut command, path).ok()?;
+        let mut child = command
             .args([
                 "-an",
                 "-vf",
@@ -183,7 +183,6 @@ impl Stream {
                 "rgba",
                 "-",
             ])
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -425,27 +424,18 @@ fn render_flow(source: PathBuf, target: PathBuf, info: Info, progress: Arc<std::
     let tmp = target.with_extension("tmp.mp4");
     let (w, h) = info.decode_size();
     let fps = (info.fps * 4.0).min(240.0);
-    let mut child = crate::platform::command("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y", "-i"])
-        .arg(&source)
+    let mut command = crate::platform::command("ffmpeg");
+    command.args(["-v", "error", "-nostdin", "-y"]);
+    crate::ffmpeg::input(&mut command, &source)?;
+    let mut child = command
         .args([
             "-an",
             "-vf",
             &format!("scale={w}:{h},minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "16",
-            "-pix_fmt",
-            "yuv420p",
-            "-progress",
-            "pipe:1",
-            "-nostats",
         ])
+        .args(crate::ffmpeg::h264(16, "veryfast", crate::ffmpeg::Picture { width: w, height: h, fps }))
+        .args(["-progress", "pipe:1", "-nostats"])
         .arg(&tmp)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -515,9 +505,12 @@ fn extract_thumbs(path: PathBuf, info: Info) -> (f64, Vec<ColorImage>) {
     let interval = (info.duration / count).max(0.04);
     let th = THUMB_HEIGHT;
     let tw = ((th as f32 * info.aspect()).round() as u32).max(2) & !1;
-    let Ok(mut child) = crate::platform::command("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(&path)
+    let mut command = crate::platform::command("ffmpeg");
+    command.args(["-v", "error", "-nostdin"]);
+    if crate::ffmpeg::input(&mut command, &path).is_err() {
+        return (interval, Vec::new());
+    }
+    let Ok(mut child) = command
         .args([
             "-an",
             "-vf",
@@ -528,7 +521,6 @@ fn extract_thumbs(path: PathBuf, info: Info) -> (f64, Vec<ColorImage>) {
             "rgba",
             "-",
         ])
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -1022,7 +1014,8 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(name);
         let ok = crate::platform::command("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=duration={seconds}:size=160x90:rate={fps}"), "-pix_fmt", "yuv420p"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=duration={seconds}:size=160x90:rate={fps}")])
+            .args(crate::ffmpeg::h264(20, "veryfast", crate::ffmpeg::Picture { width: 160, height: 90, fps: fps as f64 }))
             .arg(&path)
             .status()
             .unwrap()

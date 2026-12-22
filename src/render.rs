@@ -191,11 +191,11 @@ pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mu
         .name("render".into())
         .spawn(move || {
             let audio = std::env::temp_dir().join(format!("mms-render-{}-{}.f32", std::process::id(), Uid(project.next_id()).0));
-            let result = worker.run(&project, snapshot, &audio);
+            let result = crate::ffmpeg::Output::new(&worker.spec.path).and_then(|output| {
+                worker.run(&project, snapshot, &audio, output.path())?;
+                output.finish()
+            });
             let _ = std::fs::remove_file(&audio);
-            if result.is_err() {
-                let _ = std::fs::remove_file(&worker.spec.path);
-            }
             let _ = tx.send(result);
             waker();
         })
@@ -232,19 +232,19 @@ impl Worker {
         project.beats_to_seconds(self.spec.end - self.spec.start) + self.spec.tail
     }
 
-    fn run(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, audio: &Path) -> Result<PathBuf, String> {
+    fn run(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, audio: &Path, output: &Path) -> Result<(), String> {
         let video = self.spec.format.video();
         let share = if video { 0.15 } else { 0.9 };
         self.render_audio(project, snapshot, audio, share)?;
         if video {
-            self.render_video(project, audio)?;
+            self.render_video(project, audio, output)?;
         } else {
             self.set("Encoding", share);
             let child = crate::platform::command("ffmpeg")
                 .args(["-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", "2", "-i"])
                 .arg(audio)
                 .args(self.spec.format.audio_codec())
-                .arg(&self.spec.path)
+                .arg(output)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -256,7 +256,7 @@ impl Worker {
             }
         }
         self.set("Done", 1.0);
-        Ok(self.spec.path.clone())
+        Ok(())
     }
 
     fn render_audio(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, path: &Path, share: f64) -> Result<(), String> {
@@ -279,7 +279,7 @@ impl Worker {
         file.flush().map_err(|e| e.to_string())
     }
 
-    fn render_video(&self, project: &Project, audio: &Path) -> Result<(), String> {
+    fn render_video(&self, project: &Project, audio: &Path, output: &Path) -> Result<(), String> {
         let spec = &self.spec;
         let (w, h) = (spec.width as usize & !1, spec.height as usize & !1);
         let fps = spec.fps.max(1) as f64;
@@ -291,11 +291,11 @@ impl Worker {
             .args(["-map", "0:v", "-map", "1:a"])
             .args(match spec.format {
                 Format::Mov => vec!["-c:v".to_string(), "prores_ks".into(), "-profile:v".into(), "4444".into(), "-pix_fmt".into(), "yuva444p10le".into()],
-                _ => vec!["-c:v".to_string(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), spec.crf.to_string(), "-pix_fmt".into(), "yuv420p".into()],
+                _ => crate::ffmpeg::h264(spec.crf, "medium", crate::ffmpeg::Picture { width: w as u32, height: h as u32, fps }),
             })
             .args(spec.format.audio_codec())
             .args(["-shortest", "-movflags", "+faststart"])
-            .arg(&spec.path)
+            .arg(output)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -526,11 +526,16 @@ impl Source {
         }
         let fps = self.info.fps.max(1.0);
         let start = ((time * fps) + 1e-6).floor() / fps;
-        let spawned = crate::platform::command("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.6}"), "-i"])
-            .arg(&self.path)
+        self.start = start;
+        self.read = 0;
+        self.time = None;
+        let mut command = crate::platform::command("ffmpeg");
+        command.args(["-v", "error", "-nostdin", "-ss", &format!("{start:.6}")]);
+        if crate::ffmpeg::input(&mut command, &self.path).is_err() {
+            return;
+        }
+        let spawned = command
             .args(["-an", "-vf", &format!("scale={}:{}:flags=bicubic,fps={fps}", self.size.0, self.size.1), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
@@ -539,9 +544,6 @@ impl Source {
         {
             self.child = Some((child, out));
         }
-        self.start = start;
-        self.read = 0;
-        self.time = None;
     }
 
     pub(crate) fn size(&self) -> [usize; 2] {
@@ -673,6 +675,10 @@ mod tests {
         let mp3 = render(&project, Format::Mp3, &dir);
         assert!(probe_streams(&mp3).contains("codec_name=mp3"));
 
+        let mov = render(&project, Format::Mov, &dir);
+        let info = probe_streams(&mov);
+        assert!(info.contains("codec_name=prores") && info.contains("codec_name=pcm_s24le"), "{info}");
+
         let mp4 = render(&project, Format::Mp4, &dir);
         let info = probe_streams(&mp4);
         assert!(info.contains("codec_name=h264") && info.contains("width=320") && info.contains("codec_name=aac"), "{info}");
@@ -690,7 +696,7 @@ mod reverse_tests {
         let dir = std::env::temp_dir().join(format!("mms-export-reverse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ten.mp4");
-        assert!(crate::platform::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=3:size=160x90:rate=10", "-pix_fmt", "yuv420p"]).arg(&path).status().unwrap().success());
+        assert!(crate::platform::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=3:size=160x90:rate=10"]).args(crate::ffmpeg::h264(20, "medium", crate::ffmpeg::Picture { width: 160, height: 90, fps: 10.0 })).arg(&path).status().unwrap().success());
         let mut source = Source::open(&path, 160, 90).unwrap();
         for k in (5..=25).rev() {
             let t = k as f64 / 10.0;

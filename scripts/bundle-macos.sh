@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds mms, wraps it in mms.app with its icon, signs it ad hoc and zips it:
+# Builds mms, wraps it in mms.app with its icon and the ffmpeg and ffprobe that scripts/ffmpeg-macos.sh
+# builds (the first time takes some minutes and the network), signs it all ad hoc and zips it:
 #
 #   scripts/bundle-macos.sh
 #
@@ -13,11 +14,15 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 contents=target/bundle/mms.app/Contents
 iconset=target/bundle/mms.iconset
 
+scripts/ffmpeg-macos.sh
 cargo build --release --locked
 
 rm -rf target/bundle
 mkdir -p "$contents/MacOS" "$contents/Resources" "$iconset"
 cp target/release/mms "$contents/MacOS/mms"
+# mms looks for programs beside itself first (src/platform.rs).
+cp target/ffmpeg-macos/bin/ffmpeg target/ffmpeg-macos/bin/ffprobe "$contents/MacOS/"
+cp -R target/ffmpeg-macos/licences "$contents/Resources/licences"
 
 # No small sizes: macOS 26 puts a frame around those, but none around a large one it scales down itself.
 for size in 128 256 512; do
@@ -51,7 +56,11 @@ cat > "$contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Apple Silicon runs no unsigned code; an ad-hoc signature is enough to start.
+# Apple Silicon runs no unsigned code; an ad-hoc signature is enough to start. The programs inside are
+# signed each on its own and before the app, whose signature covers theirs.
+for helper in ffmpeg ffprobe; do
+  codesign --force --sign - --identifier "com.gregorlohaus.mms.$helper" "$contents/MacOS/$helper"
+done
 codesign --force --sign - target/bundle/mms.app
 
 zip="target/bundle/mms-$version-macos-$(uname -m).zip"

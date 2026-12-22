@@ -38,11 +38,20 @@ jobs:
           sed -i '' "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" Cargo.toml
           cargo update --workspace
 
-      - name: Install ffmpeg and resvg
-        run: brew install ffmpeg resvg
+      - name: Install resvg
+        run: brew install resvg
 
+      - uses: actions/cache@v5
+        with:
+          path: target/ffmpeg-macos
+          key: ffmpeg-macos-${{ hashFiles('scripts/ffmpeg-macos.sh') }}
+
+      - name: Build ffmpeg
+        run: scripts/ffmpeg-macos.sh
+
+      # With the ffmpeg that goes into the app, not one that the runner may have.
       - name: Test
-        run: cargo test --locked
+        run: PATH="$PWD/target/ffmpeg-macos/bin:$PATH" cargo test --locked
 
       - name: Build mms.app
         run: scripts/bundle-macos.sh
@@ -53,6 +62,7 @@ jobs:
           path: target/bundle/mms-*.zip
           if-no-files-found: error
 
+      # ffmpeg's licence wants its source to be had where the app is: the archives it was built from.
       # Run again for the same tag, this keeps the release that is there.
       - name: Release
         if: github.ref_type == 'tag'
@@ -60,7 +70,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" target/bundle/mms-*.zip \
+            gh release create "$GITHUB_REF_NAME" target/bundle/mms-*.zip target/ffmpeg-macos/downloads/*.tar.* \
               --verify-tag --title "mms ${GITHUB_REF_NAME#v}" --generate-notes
 
       # The checksum is of the zip as Homebrew gets it: the released one, downloaded without signing in.

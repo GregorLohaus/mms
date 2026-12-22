@@ -29,8 +29,6 @@ cask "mms" do
 
   # Releases are built on Apple Silicon only (see .github/workflows/release.yml).
   depends_on arch: :arm64
-  # It reads and writes audio and video files with the ffmpeg command.
-  depends_on formula: "ffmpeg"
   depends_on :macos
 
   app "mms.app"

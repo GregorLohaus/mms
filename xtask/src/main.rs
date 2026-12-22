@@ -3,6 +3,7 @@
 mod bundle;
 mod cask;
 mod ffmpeg;
+mod irgen;
 mod pkg;
 mod run;
 mod sandboxed;
@@ -15,7 +16,8 @@ cargo xtask ffmpeg                     builds the ffmpeg and ffprobe that go int
 cargo xtask bundle                     builds mms.app and its zip, in target/bundle
 cargo xtask pkg                        builds a package of mms in the App Sandbox, in target/pkg
 cargo xtask test-sandboxed [ARGS]...   runs mms's tests in the App Sandbox; the arguments go to the tests
-cargo xtask cask VERSION ZIP           prints the Homebrew cask for a release";
+cargo xtask cask VERSION ZIP           prints the Homebrew cask for a release
+cargo xtask irgen                      makes the impulse responses of the Reverb's IR presets, in target/irgen";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,6 +42,7 @@ fn go(args: &[&str]) -> run::Result<ExitCode> {
     match args {
         ["ffmpeg"] => ffmpeg::build()?,
         ["bundle"] => bundle::build()?,
+        ["irgen"] => irgen::make()?,
         ["pkg"] => pkg::build()?,
         ["test-sandboxed", args @ ..] => return sandboxed::test(args),
         _ => return Err(USAGE.into()),

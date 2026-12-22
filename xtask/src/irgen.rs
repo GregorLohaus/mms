@@ -1,10 +1,25 @@
-// Generates stereo impulse responses for the Reverb's built-in convolution presets.
-// Early reflections by image sources in a shoebox room (per-band wall reflection), a late tail of
-// independent noise per side split into octave bands, each decaying over its own T60, faded in
-// where the reflections thin out and matched to their level and colour there.
-// Writes raw f32le stereo to out/<name>.f32 at the rate given.
+//! `cargo xtask irgen` makes the impulse responses of the Reverb's built-in convolution presets
+//! (IR · Wooden Room, Concert Hall, Stone Church, Steel Plate) again, as 32 kHz 16-bit FLAC in
+//! target/irgen, and prints how each decays. It needs ffmpeg.
+//!
+//! Early reflections by image sources in a shoebox room (per-band wall reflection), a late tail of
+//! independent noise per side split into octave bands, each decaying over its own T60, faded in
+//! where the reflections thin out and matched to their level and colour there.
+//!
+//! To put new ones into a preset, load each into a Reverb (`mms --send reverb-impulse <device>
+//! <file>`), save the preset (`preset <device> save <name>`), keep in its preset.xml only Mode, Mix,
+//! Pre-delay, Low Cut, High Cut, Width, Length and the sample, with a description, and put the .mmsd
+//! under presets/devices/audio/reverb/.
+
 use std::f64::consts::PI;
-use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::run::{Result, fresh_dir, remove, run, write};
+
+/// What the spaces are rendered at, and what the presets carry.
+const RENDERED: u32 = 48000;
+const KEPT: u32 = 32000;
 
 const C: f64 = 343.0;
 /// Crossover points between the octave bands (9 bands centred 63 .. 16k).
@@ -63,10 +78,17 @@ fn split(x: &[f64], rate: f64) -> Vec<Vec<f64>> {
     bands
 }
 
+/// A room's dimensions, and where in it the source and the two microphones are, in metres.
+struct Room {
+    dims: [f64; 3],
+    src: [f64; 3],
+    mics: [[f64; 3]; 2],
+}
+
 struct Space {
     name: &'static str,
-    /// Room dimensions, source, the two microphones; none for a plate.
-    room: Option<([f64; 3], [f64; 3], [[f64; 3]; 2])>,
+    /// None for a plate.
+    room: Option<Room>,
     /// Wall reflection (amplitude) per band.
     beta: [f64; 9],
     t60: [f64; 9],
@@ -90,7 +112,7 @@ fn render(space: &Space, rate: f64) -> [Vec<f32>; 2] {
     // Early reflections, per band, per side.
     let mut er_bands: [Vec<Vec<f64>>; 2] = [vec![vec![0.0; n]; 9], vec![vec![0.0; n]; 9]];
     let mut first: f64 = space.mix;
-    if let Some((dims, src, mics)) = space.room {
+    if let Some(Room { dims, src, mics }) = space.room {
         let tmax = space.mix * 1.3;
         for side in 0..2 {
             let mic = mics[side];
@@ -134,10 +156,10 @@ fn render(space: &Space, rate: f64) -> [Vec<f32>; 2] {
                             }
                             // Random sign of the scatter, a little.
                             let sign = if rng.next() < 0.15 { -1.0 } else { 1.0 };
-                            for b in 0..9 {
-                                let g = space.beta[b].powi(order as i32) * space.floor.powi(floors as i32) * direct / d * fade * sign;
-                                taps[b][i] += g * (1.0 - frac);
-                                taps[b][i + 1] += g * frac;
+                            for (tap, beta) in taps.iter_mut().zip(space.beta) {
+                                let g = beta.powi(order as i32) * space.floor.powi(floors as i32) * direct / d * fade * sign;
+                                tap[i] += g * (1.0 - frac);
+                                tap[i + 1] += g * frac;
                             }
                         }
                     }
@@ -166,7 +188,7 @@ fn render(space: &Space, rate: f64) -> [Vec<f32>; 2] {
                 let nb_rms = (nb.iter().map(|v| v * v).sum::<f64>() / nb.len() as f64).sqrt();
                 // The reflections' level at the middle of the window, carried back to t=0 of the
                 // tail's decay, so the tail meets them.
-                let mid = (space.mix * 0.55) as f64;
+                let mid = space.mix * 0.55;
                 er_rms / nb_rms * (k * mid).exp()
             } else {
                 space.tilt[b]
@@ -185,17 +207,17 @@ fn render(space: &Space, rate: f64) -> [Vec<f32>; 2] {
             }
         }
         if space.room.is_some() {
-            for b in 0..9 {
-                for i in 0..n {
-                    out[side][i] += er_bands[side][b][i] * space.early;
+            for band in &er_bands[side] {
+                for (v, er) in out[side].iter_mut().zip(band) {
+                    *v += er * space.early;
                 }
             }
         }
     }
     // Lows under 30 Hz off, then the peak to -0.5 dBFS.
-    for side in 0..2 {
-        let low = lowpass(&out[side], 30.0, rate);
-        for (v, l) in out[side].iter_mut().zip(&low) {
+    for side in &mut out {
+        let low = lowpass(side, 30.0, rate);
+        for (v, l) in side.iter_mut().zip(&low) {
             *v -= l;
         }
     }
@@ -204,10 +226,9 @@ fn render(space: &Space, rate: f64) -> [Vec<f32>; 2] {
     [out[0].iter().map(|v| (v * g) as f32).collect(), out[1].iter().map(|v| (v * g) as f32).collect()]
 }
 
-/// Per band, the T30 from the Schroeder decay of a stereo f32le file; and the sides' correlation.
-fn analyze(path: &str, rate: f64) {
-    let bytes = std::fs::read(path).unwrap();
-    let v: Vec<f64> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect();
+/// Prints per band the T30 from the Schroeder decay of stereo f32le samples; and the sides' correlation.
+fn analyze(name: &str, samples: &[u8], rate: f64) {
+    let v: Vec<f64> = samples.as_chunks().0.iter().map(|&c| f32::from_le_bytes(c) as f64).collect();
     let l: Vec<f64> = v.iter().step_by(2).copied().collect();
     let r: Vec<f64> = v.iter().skip(1).step_by(2).copied().collect();
     let (ll, rr, lr) = l.iter().zip(&r).fold((0.0, 0.0, 0.0), |(a, b, c), (x, y)| (a + x * x, b + y * y, c + x * y));
@@ -215,7 +236,7 @@ fn analyze(path: &str, rate: f64) {
     let e50: f64 = l[..n50].iter().chain(&r[..n50]).map(|v| v * v).sum();
     let peak = l.iter().chain(&r).fold(0.0f64, |m, v| m.max(v.abs()));
     let rms = ((ll + rr) / (2.0 * l.len() as f64)).sqrt();
-    print!("{path}: {:.2}s corr {:.2} C50 {:.1} dB crest {:.1} dB | T30", l.len() as f64 / rate, lr / (ll * rr).sqrt(), 10.0 * (e50 / (ll + rr - e50)).log10(), 20.0 * (peak / rms).log10());
+    print!("{name}: {:.2}s corr {:.2} C50 {:.1} dB crest {:.1} dB | T30", l.len() as f64 / rate, lr / (ll * rr).sqrt(), 10.0 * (e50 / (ll + rr - e50)).log10(), 20.0 * (peak / rms).log10());
     let bl = split(&l, rate);
     let br = split(&r, rate);
     let centres = ["63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
@@ -239,19 +260,12 @@ fn analyze(path: &str, rate: f64) {
     println!();
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("analyze") {
-        let rate: f64 = args[3].parse().unwrap();
-        analyze(&args[2], rate);
-        return;
-    }
-    let rate: f64 = args.get(1).map_or(48000.0, |a| a.parse().unwrap());
+fn spaces() -> [Space; 4] {
     let flat = [1.0; 9];
-    let spaces = [
+    [
         Space {
             name: "wooden-room",
-            room: Some(([6.5, 5.0, 3.2], [2.1, 1.6, 1.5], [[4.3, 3.2, 1.6], [4.6, 3.5, 1.6]])),
+            room: Some(Room { dims: [6.5, 5.0, 3.2], src: [2.1, 1.6, 1.5], mics: [[4.3, 3.2, 1.6], [4.6, 3.5, 1.6]] }),
             beta: [0.72, 0.78, 0.84, 0.86, 0.86, 0.84, 0.8, 0.72, 0.62],
             t60: [0.7, 0.68, 0.6, 0.55, 0.5, 0.46, 0.4, 0.32, 0.24],
             mix: 0.035,
@@ -263,7 +277,7 @@ fn main() {
         },
         Space {
             name: "concert-hall",
-            room: Some(([40.0, 26.0, 17.0], [8.0, 13.0, 2.0], [[24.0, 12.0, 4.0], [24.0, 14.0, 4.0]])),
+            room: Some(Room { dims: [40.0, 26.0, 17.0], src: [8.0, 13.0, 2.0], mics: [[24.0, 12.0, 4.0], [24.0, 14.0, 4.0]] }),
             beta: [0.9, 0.9, 0.9, 0.89, 0.88, 0.86, 0.83, 0.76, 0.66],
             t60: [2.5, 2.4, 2.25, 2.1, 2.0, 1.8, 1.5, 1.1, 0.7],
             mix: 0.09,
@@ -275,7 +289,7 @@ fn main() {
         },
         Space {
             name: "stone-church",
-            room: Some(([55.0, 22.0, 20.0], [10.0, 11.0, 2.0], [[32.0, 10.0, 3.0], [32.0, 12.0, 3.0]])),
+            room: Some(Room { dims: [55.0, 22.0, 20.0], src: [10.0, 11.0, 2.0], mics: [[32.0, 10.0, 3.0], [32.0, 12.0, 3.0]] }),
             beta: [0.94, 0.95, 0.95, 0.95, 0.94, 0.92, 0.88, 0.8, 0.7],
             t60: [4.0, 4.3, 4.3, 4.0, 3.7, 3.2, 2.5, 1.7, 1.0],
             mix: 0.12,
@@ -298,16 +312,32 @@ fn main() {
             early: 0.0,
             seed: 0xda942042e4dd58b5,
         },
-    ];
-    for space in &spaces {
-        let [l, r] = render(space, rate);
-        let mut f = std::fs::File::create(format!("out/{}.f32", space.name)).unwrap();
-        let mut bytes = Vec::with_capacity(l.len() * 8);
-        for (a, b) in l.iter().zip(&r) {
-            bytes.extend_from_slice(&a.to_le_bytes());
-            bytes.extend_from_slice(&b.to_le_bytes());
-        }
-        f.write_all(&bytes).unwrap();
-        println!("{} {} frames", space.name, l.len());
+    ]
+}
+
+pub fn make() -> Result<()> {
+    let dir = Path::new("target/irgen");
+    fresh_dir(dir)?;
+    for space in spaces() {
+        let [l, r] = render(&space, RENDERED.into());
+        let samples: Vec<u8> = l.iter().zip(&r).flat_map(|(l, r)| [l.to_le_bytes(), r.to_le_bytes()]).flatten().collect();
+        let raw = dir.join(space.name).with_extension("f32");
+        let flac = raw.with_extension("flac");
+        write(&raw, samples)?;
+        run(ffmpeg().args(["-f", "f32le", "-ar", &RENDERED.to_string(), "-ac", "2", "-i"]).arg(&raw)
+            .args(["-ar", &KEPT.to_string(), "-sample_fmt", "s16", "-compression_level", "12"]).arg(&flac))?;
+        // Measured as the preset has it, over the samples it was made from.
+        run(ffmpeg().arg("-i").arg(&flac).args(["-f", "f32le", "-ac", "2"]).arg(&raw))?;
+        let kept = std::fs::read(&raw).map_err(|e| format!("{}: {e}", raw.display()))?;
+        remove(&raw)?;
+        analyze(space.name, &kept, KEPT.into());
     }
+    println!("They are in {}.", dir.display());
+    Ok(())
+}
+
+fn ffmpeg() -> Command {
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg.args(["-v", "error", "-y"]).stdin(Stdio::null());
+    ffmpeg
 }

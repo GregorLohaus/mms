@@ -432,7 +432,7 @@ Each is an undoable action. The pattern is saved with the project and in the Aci
 
 ### Reverb
 
-A hall (Freeverb's combs and allpasses after early reflections), or in **Convolution** a recorded space played for every sound that goes in: its impulse response, loaded or dropped on the editor, is its one sample, resampled to the output's rate and scaled so a sound comes out about as loud as it went in. The built-in presets whose names start `IR ·` bring an impulse response of their own (a wooden room, a concert hall, a stone church, a steel plate), made for mms: early reflections off the walls of a room of that size, then a tail of noise decaying in each octave over its own time, the highs sooner. They are made by [scripts/irgen](scripts/irgen/main.rs): `scripts/irgen/make.sh <empty folder>` makes them again, the same to the sample, and says how to put new ones into the presets.
+A hall (Freeverb's combs and allpasses after early reflections), or in **Convolution** a recorded space played for every sound that goes in: its impulse response, loaded or dropped on the editor, is its one sample, resampled to the output's rate and scaled so a sound comes out about as loud as it went in. The built-in presets whose names start `IR ·` bring an impulse response of their own (a wooden room, a concert hall, a stone church, a steel plate), made for mms: early reflections off the walls of a room of that size, then a tail of noise decaying in each octave over its own time, the highs sooner. They are made by [cargo xtask irgen](xtask/src/irgen.rs), which makes them again in `target/irgen`, the same to the sample; its source says how to put new ones into the presets.
 
 | Command | Behavior / payload |
 | --- | --- |

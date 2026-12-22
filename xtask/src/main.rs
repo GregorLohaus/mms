@@ -1,0 +1,48 @@
+//! What is done with mms beside compiling it, run as `cargo xtask`.
+
+mod bundle;
+mod cask;
+mod ffmpeg;
+mod pkg;
+mod run;
+mod sandboxed;
+
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+cargo xtask ffmpeg                     builds the ffmpeg and ffprobe that go into mms.app
+cargo xtask bundle                     builds mms.app and its zip, in target/bundle
+cargo xtask pkg                        builds a package of mms in the App Sandbox, in target/pkg
+cargo xtask test-sandboxed [ARGS]...   runs mms's tests in the App Sandbox; the arguments go to the tests
+cargo xtask cask VERSION ZIP           prints the Homebrew cask for a release";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match go(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn go(args: &[&str]) -> run::Result<ExitCode> {
+    // These two take paths as seen from where they are run.
+    match args {
+        ["cask", version, zip] => return cask::print(version, Path::new(zip)).map(|()| ExitCode::SUCCESS),
+        [sandboxed::RUNNER, tests, args @ ..] => return sandboxed::run(Path::new(tests), args),
+        _ => {}
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask is in mms's folder");
+    std::env::set_current_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    match args {
+        ["ffmpeg"] => ffmpeg::build()?,
+        ["bundle"] => bundle::build()?,
+        ["pkg"] => pkg::build()?,
+        ["test-sandboxed", args @ ..] => return sandboxed::test(args),
+        _ => return Err(USAGE.into()),
+    }
+    Ok(ExitCode::SUCCESS)
+}

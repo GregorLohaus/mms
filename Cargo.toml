@@ -3,6 +3,10 @@ name = "mms"
 version = "0.1.0"
 edition = "2024"
 
+# What makes the packages: `cargo xtask`. Cargo builds and tests mms alone unless told otherwise.
+[workspace]
+members = ["xtask"]
+
 [dependencies]
 clap-sys = "0.5"
 midir = "0.11.1"

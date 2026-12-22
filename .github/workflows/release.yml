@@ -44,17 +44,17 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: target/ffmpeg-macos
-          key: ffmpeg-macos-${{ hashFiles('scripts/ffmpeg-macos.sh') }}
+          key: ffmpeg-macos-${{ hashFiles('xtask/src/ffmpeg.rs') }}
 
       - name: Build ffmpeg
-        run: scripts/ffmpeg-macos.sh
+        run: cargo xtask ffmpeg
 
       # With the ffmpeg that goes into the app, not one that the runner may have.
       - name: Test
         run: PATH="$PWD/target/ffmpeg-macos/bin:$PATH" cargo test --locked
 
       - name: Build mms.app
-        run: scripts/bundle-macos.sh
+        run: cargo xtask bundle
 
       - uses: actions/upload-artifact@v7
         with:
@@ -84,7 +84,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 5 --retry-all-errors -O "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$zip"
           git clone -q --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" tap
-          "$GITHUB_WORKSPACE/scripts/homebrew-cask.sh" "$version" "$zip" > tap/Casks/mms.rb
+          (cd "$GITHUB_WORKSPACE" && cargo xtask cask "$version" "$RUNNER_TEMP/$zip") > tap/Casks/mms.rb
           cd tap
           git add Casks/mms.rb
           if git diff --cached --quiet; then

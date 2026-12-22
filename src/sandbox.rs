@@ -1,4 +1,4 @@
-//! The App Sandbox of macOS, which mms runs in when it was signed for it (scripts/pkg-macos.sh).
+//! The App Sandbox of macOS, which mms runs in when it was signed for it (cargo xtask pkg).
 //!
 //! What mms keeps for itself goes into the app's container by itself, as that is the home the system
 //! tells it. Of the rest it may only read what its entitlements name and what one picks in a dialog or
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(home == crate::platform::home().unwrap(), !active());
     }
 
-    /// In the sandbox (scripts/sandboxed-tests.sh) this is of a file in the container, which it may read
+    /// In the sandbox (cargo xtask test-sandboxed) this is of a file in the container, which it may read
     /// anyway: it shows that keeping works, not that access comes back.
     #[test]
     fn what_was_picked_is_kept() {

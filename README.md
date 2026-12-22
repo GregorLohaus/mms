@@ -24,11 +24,11 @@ git tag v0.2.0 && git push origin v0.2.0
 
 The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` is built and put on a release, and the cask in [the tap](https://github.com/GregorLohaus/homebrew-tap) is pointed at it. The version in `Cargo.toml` is only that of builds made by hand. Releases are signed ad hoc, not notarized, so the cask takes the quarantine flag off the app; a zip downloaded by hand has to be approved in System Settings.
 
-`scripts/bundle-macos.sh` builds the same `mms.app` here, in `target/bundle`. It draws the icon from [assets/mms.svg](assets/mms.svg) with `resvg` (`brew install resvg`).
+`cargo xtask bundle` builds the same `mms.app` here, in `target/bundle`. It draws the icon from [assets/mms.svg](assets/mms.svg) with `resvg` (`brew install resvg`).
 
-`scripts/pkg-macos.sh` makes a trial of what the App Store would take: `target/pkg/mms-sandbox-<version>.pkg`, which installs `mms Sandbox.app` beside the real one, with settings of its own, running in macOS's App Sandbox. [entitlements.csv](packaging/macos/entitlements.csv) lists what it asks macOS for and why. In the sandbox mms can open what one picks in a dialog or drops on it, the Music, Movies and Downloads folders, and what the plugins need; it remembers the picked files and folders. `scripts/sandboxed-tests.sh` runs the tests in there. The package isn't signed for others to install.
+`cargo xtask pkg` makes a trial of what the App Store would take: `target/pkg/mms-sandbox-<version>.pkg`, which installs `mms Sandbox.app` beside the real one, with settings of its own, running in macOS's App Sandbox. [entitlements.csv](packaging/macos/entitlements.csv) lists what it asks macOS for and why. In the sandbox mms can open what one picks in a dialog or drops on it, the Music, Movies and Downloads folders, and what the plugins need; it remembers the picked files and folders. `cargo xtask test-sandboxed` runs the tests in there. The package isn't signed for others to install.
 
-Sources: [the pipeline](.github/workflows/release.yml), [the bundle](scripts/bundle-macos.sh), [the cask](scripts/homebrew-cask.sh).
+Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/bundle.rs), [its ffmpeg](xtask/src/ffmpeg.rs), [the package](xtask/src/pkg.rs), [the cask](xtask/src/cask.rs).
 
 ## Connect
 

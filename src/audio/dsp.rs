@@ -455,6 +455,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
+        "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),

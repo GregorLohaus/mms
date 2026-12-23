@@ -9,6 +9,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stro
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::devices::sidechain_row;
 use super::duck_editor::{Lane, legend, scope, scope_over};
+use super::response::Response;
 use super::synth_editor::{choice, knobs, load_row, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};

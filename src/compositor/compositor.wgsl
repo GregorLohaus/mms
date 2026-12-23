@@ -182,24 +182,32 @@ fn fs_key(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let center = textureLoad(blur_a, here, 0);
     let step = vec2<i32>(i32(key.stage.y), i32(key.stage.z));
     if stage == 1 {
-        let radius = i32(abs(key.stage.w));
+        // As far as the radius's whole pixels, and by what is left of it on to the next.
+        let radius = abs(key.stage.w);
+        let whole = i32(floor(radius));
         let choke = key.stage.w > 0.0;
         var alpha = center.a;
-        for (var k = -radius; k <= radius; k++) {
+        var next = center.a;
+        for (var k = -i32(ceil(radius)); k <= i32(ceil(radius)); k++) {
             let q = clamp(here + step * k, vec2<i32>(0), size - vec2<i32>(1));
             let a = textureLoad(blur_a, q, 0).a;
-            alpha = select(max(alpha, a), min(alpha, a), choke);
+            next = select(max(next, a), min(next, a), choke);
+            if abs(k) <= whole {
+                alpha = select(max(alpha, a), min(alpha, a), choke);
+            }
         }
-        return vec4<f32>(center.rgb, alpha);
+        return vec4<f32>(center.rgb, mix(alpha, next, fract(radius)));
     }
     if stage == 2 {
-        let radius = i32(key.stage.w);
+        let radius = key.stage.w;
+        let reach = i32(ceil(radius));
         var sum = 0.0;
-        for (var k = -radius; k <= radius; k++) {
+        for (var k = -reach; k <= reach; k++) {
             let q = clamp(here + step * k, vec2<i32>(0), size - vec2<i32>(1));
-            sum += textureLoad(blur_a, q, 0).a;
+            // The pixels at the ends count as far as the radius reaches into them.
+            sum += textureLoad(blur_a, q, 0).a * min(radius + 1.0 - f32(abs(k)), 1.0);
         }
-        return vec4<f32>(center.rgb, sum / f32(2 * radius + 1));
+        return vec4<f32>(center.rgb, sum / (2.0 * radius + 1.0));
     }
     let alpha = center.a * crop_alpha(at.xy, vec2<f32>(size));
     if key.view.x > 0.5 {

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{ParamTarget, Uid, filter};
+use super::{ParamTarget, Uid, filter, mask};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -45,8 +45,11 @@ impl DeviceKind {
 /// The note values a note effect steps on, a whole note to a 32nd, picked by index with a Feel
 /// choice beside it.
 fn note_values() -> Vec<super::division::Value> {
-    super::division::notes(1, 32)
+    super::division::notes(LONGEST, SHORTEST)
 }
+
+const LONGEST: u32 = 1;
+const SHORTEST: u32 = 32;
 
 pub(super) fn note_value_names() -> Vec<String> {
     note_values().into_iter().map(|v| v.name).collect()
@@ -79,10 +82,7 @@ pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
 
 /// The beats of a note value chosen by its index among the note values and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
-    let values = note_values();
-    let value = &values[(index.round().max(0.0) as usize).min(values.len() - 1)];
-    let feel = super::division::Feel::ALL[(feel.round().max(0.0) as usize).min(2)];
-    value.beats * feel.factor()
+    super::division::beats(LONGEST, SHORTEST, index.round().max(0.0) as usize, feel.round().max(0.0) as usize)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -530,7 +530,7 @@ impl Device {
     }
 
     pub fn generator(&self) -> bool {
-        !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
+        self.plugin.is_some() && !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
     }
 
     pub fn main_input(&self) -> Option<&str> {
@@ -1924,6 +1924,20 @@ impl Device {
         }
     }
 
+    pub fn is_mask(&self) -> bool {
+        self.name == "Mask" && self.plugin.is_none()
+    }
+
+    /// Whether it puts something somewhere in the picture, which handles in the preview move.
+    pub fn is_placed(&self) -> bool {
+        self.is_mask() || self.name == "Transform" && self.plugin.is_none()
+    }
+
+    /// The setting of one of its choices, as it is in itself.
+    pub fn choice(&self, param: usize) -> usize {
+        self.params.get(param).map_or(0, |p| p.denormalize(p.value).round().max(0.0) as usize)
+    }
+
     /// A Chroma Key's screen colour.
     pub fn key_color(&self) -> [u8; 3] {
         [key::RED, key::GREEN, key::BLUE].map(|i| self.params.get(i).map_or(0, |p| p.denormalize(p.value).round() as u8))
@@ -1932,9 +1946,9 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Transpose"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
             DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Vocoder"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
 
@@ -2013,6 +2027,7 @@ impl Device {
                 DeviceKind::NoteFx,
                 vec![Param::choice("Mode", &["Nearest", "Up", "Down", "Remove"], 0)],
             ),
+            "Strum" => (DeviceKind::NoteFx, super::strum::params()),
             "Transpose" => (
                 DeviceKind::NoteFx,
                 vec![Param::new("Semitones", -24.0, 24.0, 0.0, "st")],
@@ -2185,6 +2200,7 @@ impl Device {
             ),
             "Glow" => (DeviceKind::VideoFx, glow_params()),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
+            "Mask" => (DeviceKind::VideoFx, mask::params()),
             _ => return None,
         };
         Some(Self {
@@ -2200,7 +2216,7 @@ impl Device {
                 _ => Vec::new(),
             },
             sidechain: None,
-            inputs: Vec::new(),
+            inputs: if name == "Mask" { mask::inputs() } else { Vec::new() },
             extras: Vec::new(),
             // What each note's pressure and timbre do, as an MPE controller is played.
             modulators: {

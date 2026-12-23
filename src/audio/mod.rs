@@ -48,6 +48,7 @@ mod snapshot;
 mod split;
 pub mod stereo;
 pub mod strings;
+mod strum;
 pub mod voices;
 pub mod wow;
 mod wind_body;

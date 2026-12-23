@@ -4,7 +4,7 @@
 
 use eframe::egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::devices::sidechain_picker;
+use super::devices::sidechain_row;
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::synth_editor::{choice, combo, knobs, value};
 use super::theme;
@@ -132,12 +132,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         if choice(ui, track, device, v::CARRIER, &v::CARRIERS, color) {
             session.action_label = Some("Vocoder Carrier".into());
         }
-        if carrier != v::BUILT_IN
-            && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
-        {
-            sidechain_picker(ui, d, sources);
-        }
     });
+    if carrier != v::BUILT_IN {
+        sidechain_row(table, track, device, sources, |_| {});
+    }
     table.blocks(3, |row| {
         row.block(|table| {
             table.heading("Sound");

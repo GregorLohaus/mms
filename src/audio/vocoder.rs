@@ -740,6 +740,7 @@ mod tests {
         let noise = hiss(1.5);
         let dull = through(|f| f.lowpass(1000.0, RATE), &pad);
         let keyed = params(&[(v::CARRIER, v::SIDECHAIN as f32)]);
+        assert!(Device::create("Vocoder", Uid(0)).unwrap().takes_key());
         let carriers: [(&str, Vec<f32>, Option<&[f64]>); 7] = [
             ("chord", params(&[]), None),
             ("one saw", params(&[(v::CHORD, 0.0)]), None),

@@ -752,6 +752,45 @@ pub mod distortion {
     pub const MODES: [&str; 6] = ["Soft", "Hard", "Tube", "Fold", "Rectify", "Crush"];
 }
 
+/// The Saturator: the colour of tape, a console or a tube, how hard it is driven into that, and what
+/// comes with it: a tape's speed, head bump, wow and flutter, a console's crosstalk, and noise.
+pub mod saturator {
+    pub const MODE: usize = 0;
+    pub const DRIVE: usize = 1;
+    /// How much bias tape is recorded with: with less its loop is wider and quiet sounds sink into
+    /// it, with more it is cleaner and duller. How lopsided a console or a tube is.
+    pub const BIAS: usize = 2;
+    /// A tilt round 1 kHz: darker or brighter.
+    pub const TONE: usize = 3;
+    /// Tape's.
+    pub const SPEED: usize = 4;
+    pub const HEAD_BUMP: usize = 5;
+    /// A console's: how loud each side is in the other at 1 kHz (at its least, not at all).
+    pub const CROSSTALK: usize = 6;
+    /// How far the pitch wanders at most, in cents, and how often: slowly, and quickly.
+    pub const WOW: usize = 7;
+    pub const WOW_RATE: usize = 8;
+    pub const FLUTTER: usize = 9;
+    pub const FLUTTER_RATE: usize = 10;
+    /// How loud the hiss is (at its least, there is none).
+    pub const NOISE: usize = 11;
+    pub const MAKEUP_MODE: usize = 12;
+    pub const OUTPUT: usize = 13;
+    pub const MIX: usize = 14;
+    pub const MODES: [&str; 3] = ["Tape", "Console", "Tube"];
+    pub const TAPE: usize = 0;
+    pub const CONSOLE: usize = 1;
+    pub const TUBE: usize = 2;
+    pub const SPEEDS: [&str; 3] = ["7.5 ips", "15 ips", "30 ips"];
+    pub const NO_CROSSTALK: f64 = -80.0;
+    pub const NO_NOISE: f64 = -100.0;
+    /// The most and the slowest it wanders: they set how much of the sound it keeps.
+    pub const MOST_WOW: f64 = 50.0;
+    pub const SLOWEST_WOW: f64 = 0.3;
+    pub const MOST_FLUTTER: f64 = 25.0;
+    pub const SLOWEST_FLUTTER: f64 = 4.0;
+}
+
 /// The Chorus: copies of the sound sung with it, each a little late, a slow wave moving how late.
 /// Voice `k` of the copies is a `k`th of the way round the wave from the first; each side has its
 /// own, the right's moved round from the left's by the Spread, at its whole halfway between them.
@@ -1781,6 +1820,7 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Saturator" => return crate::audio::saturator::LATENCY as u32,
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
@@ -1860,7 +1900,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key"],
         }
     }
@@ -1894,6 +1934,7 @@ impl Device {
                     Param::with_curve("Clean Lows", 20.0, 500.0, 20.0, "Hz", Curve::Log),
                 ],
             ),
+            "Saturator" => (DeviceKind::AudioFx, saturator_params()),
             "Auto Filter" => (DeviceKind::AudioFx, super::auto_filter::params()),
             "Chorus" => (
                 DeviceKind::AudioFx,
@@ -2414,6 +2455,27 @@ fn key_params() -> Vec<Param> {
         Param::new("Crop Top", 0.0, 50.0, 0.0, "%"),
         Param::new("Crop Bottom", 0.0, 50.0, 0.0, "%"),
         Param::choice("View", &key::VIEWS, 0),
+    ]
+}
+
+fn saturator_params() -> Vec<Param> {
+    use saturator as s;
+    vec![
+        Param::choice("Mode", &s::MODES, s::TAPE),
+        Param::new("Drive", -12.0, 36.0, 6.0, "dB"),
+        Param::new("Bias", -100.0, 100.0, 0.0, "%"),
+        Param::new("Tone", -100.0, 100.0, 0.0, "%"),
+        Param::choice("Speed", &s::SPEEDS, 1),
+        Param::new("Head Bump", 0.0, 6.0, 2.0, "dB"),
+        Param::new("Crosstalk", s::NO_CROSSTALK as f32, -20.0, -50.0, "dB"),
+        Param::with_curve("Wow", 0.0, s::MOST_WOW as f32, 0.0, "ct", Curve::Square),
+        Param::with_curve("Wow Rate", s::SLOWEST_WOW as f32, 4.0, 0.8, "Hz", Curve::Log),
+        Param::with_curve("Flutter", 0.0, s::MOST_FLUTTER as f32, 0.0, "ct", Curve::Square),
+        Param::with_curve("Flutter Rate", s::SLOWEST_FLUTTER as f32, 40.0, 9.0, "Hz", Curve::Log),
+        Param::new("Noise", s::NO_NOISE as f32, -30.0, s::NO_NOISE as f32, "dB"),
+        Param::choice("Makeup Mode", &makeup::MODES, makeup::AUTO),
+        Param::new("Output", -24.0, 12.0, 0.0, "dB"),
+        Param::new("Mix", 0.0, 100.0, 100.0, "%"),
     ]
 }
 

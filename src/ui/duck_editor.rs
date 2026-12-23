@@ -1,6 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
-use super::devices::{duck_graph, sidechain_picker};
+use super::devices::{duck_graph, sidechain_row};
 use super::synth_editor::knobs;
 use super::theme;
 use super::widgets::{self, Table};
@@ -11,11 +11,42 @@ use crate::session::Session;
 const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 190.0;
 
-fn db(level: f32) -> f32 {
-    if level <= 1e-6 {
-        return 0.0;
+/// What a device goes by (its probes' `key`), in dB: below what comes in and goes out in its `scope`, or
+/// in a graph of its own (see `detector`).
+pub(super) struct Lane<'a> {
+    pub name: &'a str,
+    pub height: f32,
+    /// The levels at its foot and at its top.
+    pub range: [f32; 2],
+    /// Levels it is measured against, each a line across it.
+    pub marks: &'a [(f32, Color32)],
+}
+
+/// A Ducker's: its sidechain.
+const SIDECHAIN: Lane<'static> = Lane { name: "SIDECHAIN", height: 34.0, range: [-48.0, 0.0], marks: &[] };
+
+impl Lane<'_> {
+    /// How far up it `db` is, 0 to 1.
+    fn share(&self, db: f32) -> f32 {
+        ((db - self.range[0]) / (self.range[1] - self.range[0])).clamp(0.0, 1.0)
     }
-    ((20.0 * level.log10() + 48.0) / 48.0).clamp(0.0, 1.0)
+
+    /// The same as `waveform::paint` takes it, from -1 at its foot to 1 at its top.
+    fn reach(&self, db: f32) -> f32 {
+        2.0 * self.share(db) - 1.0
+    }
+
+    /// Its marks, across `rect`.
+    fn mark(&self, painter: &Painter, rect: Rect) {
+        for (level, color) in self.marks {
+            painter.hline(rect.x_range(), rect.bottom() - self.share(*level) * rect.height(), Stroke::new(1.0_f32, *color));
+        }
+    }
+}
+
+/// A level a device goes by, in dB.
+pub(super) fn heard_db(p: &Probe) -> f32 {
+    20.0 * p.key.max(1e-6).log10()
 }
 
 /// The scope's own clock. Probes arrive in audio-callback bursts, so the picture scrolls on a steady
@@ -95,13 +126,12 @@ impl Columns {
                 probes.push(None);
                 continue;
             }
-            let mut p = Probe { gain: 1.0, level: f32::NEG_INFINITY, ..Default::default() };
+            let mut p = Probe { gain: 1.0, ..Default::default() };
             for s in history.range((a - oldest) as usize..(z - oldest) as usize) {
                 p.key = p.key.max(s.key);
                 p.input = p.input.max(s.input);
                 p.output = p.output.max(s.output);
                 p.gain = p.gain.min(s.gain);
-                p.level = p.level.max(s.level);
             }
             probes.push(Some(p));
         }
@@ -120,69 +150,75 @@ impl Columns {
     }
 }
 
-/// A graph of the level a device goes by (its probes' `level`).
-pub(super) struct Detector {
+/// A `Lane` in a graph of its own.
+pub(super) struct Detector<'a> {
     pub painter: Painter,
     pub response: Response,
     /// Where the level is drawn: right of its scale, and under a line for what the caller has to say.
-    pub plot: Rect,
-    /// The level at its foot and at its top, in dB.
-    range: [f32; 2],
+    plot: Rect,
+    lane: &'a Lane<'a>,
 }
 
-impl Detector {
+impl Detector<'_> {
     pub fn y(&self, db: f32) -> f32 {
-        self.plot.bottom() - ((db - self.range[0]) / (self.range[1] - self.range[0])).clamp(0.0, 1.0) * self.plot.height()
+        self.plot.bottom() - self.lane.share(db) * self.plot.height()
     }
 
     pub fn db(&self, y: f32) -> f32 {
-        self.range[0] + ((self.plot.bottom() - y) / self.plot.height()).clamp(0.0, 1.0) * (self.range[1] - self.range[0])
+        let [foot, top] = self.lane.range;
+        foot + ((self.plot.bottom() - y) / self.plot.height()).clamp(0.0, 1.0) * (top - foot)
     }
 }
 
-/// The level a device goes by across `table`, scrolling by as it plays, lit in `color` where it is over
-/// the `threshold`, whose line the caller may put a handle on.
-pub(super) fn detector(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, range: [f32; 2], threshold: f32, color: Color32) -> Detector {
-    let (painter, response) = table.graph("Detector", height, Sense::drag());
+/// What a device goes by across `table`, scrolling by as it plays, with its scale beside it, and lit
+/// where it is over one of the lane's marks, which the caller may put handles on.
+pub(super) fn detector<'a>(table: &mut Table<'_>, device: Uid, session: &Session, lane: &'a Lane<'a>, hint: &str) -> Detector<'a> {
+    let (painter, response) = table.graph(lane.name, lane.height, Sense::drag());
     let ui = table.ui();
     let plot = Rect::from_min_max(response.rect.min + vec2(26.0, 20.0), response.rect.max);
-    let graph = Detector { painter, response, plot, range };
-    for db in (range[0] as i32..range[1] as i32).filter(|db| db % 12 == 0 && *db as f32 > range[0]) {
+    let graph = Detector { painter, response, plot, lane };
+    for db in (lane.range[0] as i32 + 1..lane.range[1] as i32).filter(|db| db % 12 == 0) {
         let y = graph.y(db as f32);
-        graph.painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
+        graph.painter.hline(plot.x_range(), y, Stroke::new(1.0_f32, theme::grid_sub()));
         graph.painter.text(pos2(plot.left() - 4.0, y), Align2::RIGHT_CENTER, format!("{db}"), FontId::proportional(9.0), theme::text_dim());
     }
-    match Columns::of(ui, &graph.painter, plot, device, session, ui.id().with(("detector", device))) {
-        Some(columns) => {
-            // From -1 at the foot to 1 at the top.
-            let to = |db: f32| 2.0 * ((db - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0) - 1.0;
-            let clipped = graph.painter.with_clip_rect(plot);
-            super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-1.0, to(p.level.min(threshold))]), theme::text_dim().gamma_multiply(0.6));
-            super::waveform::paint(&clipped, columns.rect, columns.bars(|p| if p.level > threshold { [to(threshold), to(p.level)] } else { super::waveform::GAP }), color.gamma_multiply(0.9));
-        }
-        None => widgets::placeholder(&graph.painter, plot, "Play the song to see what it goes by"),
+    let Some(columns) = Columns::of(ui, &graph.painter, plot, device, session, ui.id().with(("detector", device))) else {
+        widgets::placeholder(&graph.painter, plot, hint);
+        lane.mark(&graph.painter, plot);
+        return graph;
+    };
+    let clipped = graph.painter.with_clip_rect(plot);
+    super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-1.0, lane.reach(heard_db(p))]), theme::text_dim().gamma_multiply(0.6));
+    for (level, color) in lane.marks {
+        let lit = |p: &Probe| if heard_db(p) > *level { [lane.reach(*level), lane.reach(heard_db(p))] } else { super::waveform::GAP };
+        super::waveform::paint(&clipped, columns.rect, columns.bars(lit), *color);
     }
-    let y = graph.y(threshold);
-    graph.painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.5_f32, color));
+    lane.mark(&graph.painter, plot);
     graph
 }
 
 /// A device's input and output across `table`, scrolling by as it plays, optionally with the
 /// sidechain below and the gain it applied drawn on top. Effect editors share it.
 pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, sidechain: bool, gain_line: bool) {
+    let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
+    scope_over(table, device, session, height, sidechain.then_some(SIDECHAIN), gain_line, hint);
+}
+
+/// A `scope` with what the device hears in a lane of its own below; `hint` is what it says before
+/// there is anything to see.
+pub(super) fn scope_over(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, heard: Option<Lane<'_>>, gain_line: bool, hint: &str) {
     let (painter, graph) = table.graph("Levels", height, Sense::hover());
     let (ui, rect) = (table.ui(), graph.rect);
     let inner = rect.shrink2(vec2(8.0, 8.0));
-    let lane = if sidechain { Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max) } else { Rect::from_min_max(pos2(inner.left(), inner.bottom()), inner.max) };
-    let plot = Rect::from_min_max(inner.min, pos2(inner.right(), if sidechain { lane.top() - 8.0 } else { inner.bottom() }));
+    let lane = Rect::from_min_max(pos2(inner.left(), inner.bottom() - heard.as_ref().map_or(0.0, |h| h.height)), inner.max);
+    let plot = Rect::from_min_max(inner.min, pos2(inner.right(), if heard.is_some() { lane.top() - 8.0 } else { inner.bottom() }));
     let mid = plot.center().y;
     painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
-    if sidechain {
+    if heard.is_some() {
         painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
     }
     let id = ui.id().with(("duck_scope", device));
     let Some(columns) = Columns::of(ui, &painter, plot, device, session, id) else {
-        let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
         widgets::placeholder(&painter, plot, hint);
         return;
     };
@@ -195,9 +231,10 @@ pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, heigh
     let clipped = painter.with_clip_rect(plot);
     super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
     super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
-    if sidechain {
+    if let Some(heard) = &heard {
         let whole = Rect::from_x_y_ranges(columns.rect.x_range(), lane.y_range());
-        super::waveform::paint(&painter.with_clip_rect(lane), whole, columns.bars(|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
+        super::waveform::paint(&painter.with_clip_rect(lane), whole, columns.bars(|p| [-1.0, heard.reach(heard_db(p))]), theme::arm().gamma_multiply(0.8));
+        heard.mark(&painter, lane);
     }
     if gain_line {
         clipped.add(columns.line(|p| plot.top() + (1.0 - p.gain) * plot.height(), Stroke::new(1.6_f32, theme::text())));
@@ -214,14 +251,14 @@ pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, heigh
             if latest.gain < 0.98 { theme::text() } else { theme::text_dim() },
         );
     }
-    if sidechain {
-        painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, "SIDECHAIN", FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
+    if let Some(heard) = heard {
+        painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, heard.name, FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
     }
 }
 
 /// What the colours in the scope are, from the last to the first: at the end of its row.
-fn legend(ui: &mut Ui) {
-    for (color, label) in [(theme::text(), "Gain"), (theme::solo(), "Output"), (theme::text_dim(), "Input"), (theme::arm(), "Sidechain")] {
+pub(super) fn legend(ui: &mut Ui, heard: &str) {
+    for (color, label) in [(theme::text(), "Gain"), (theme::solo(), "Output"), (theme::text_dim(), "Input"), (theme::arm(), heard)] {
         widgets::caption_cell_of(ui, color, label);
     }
 }
@@ -229,11 +266,8 @@ fn legend(ui: &mut Ui) {
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
     table.set_width(WIDTH);
     let color = theme::solo();
-    table.heading_with("Sidechain", |ui| {
-        widgets::at_end(ui, legend);
-        if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
-            sidechain_picker(ui, d, sources);
-        }
+    sidechain_row(table, track, device, sources, |ui| {
+        widgets::at_end(ui, |ui| legend(ui, "Sidechain"));
     });
     scope(table, device, session, SCOPE_H, true, true);
     let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));

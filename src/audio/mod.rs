@@ -16,6 +16,7 @@ mod follower;
 mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod gate;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]
@@ -172,6 +173,8 @@ pub const PROBE_HISTORY: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Probe {
+    /// The level it goes by: its key's, or what it hears of its input; a de-esser's, its band's
+    /// against what is under it.
     pub key: f32,
     pub input: f32,
     pub output: f32,
@@ -180,8 +183,6 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
-    /// What a de-esser goes by, in dB: its band against what is under it, or its level.
-    pub level: f32,
     /// Where an effect's sweep is on each side, in Hz: a phaser's.
     pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.

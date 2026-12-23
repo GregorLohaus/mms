@@ -13,8 +13,8 @@
 //! (`bands::Span`) or in the whole sound.
 
 use super::bands::{Contrast, Crossovers, Span};
-use super::dsp::{Biquad, Block, Context, Effect, Glides, db_to_gain, param, peak};
-use super::dynamics::{Lookahead, Mean, PeakHold, Smooth, Times, reduction_db};
+use super::dsp::{Block, Context, Effect, Glides, db_to_gain, param, peak};
+use super::dynamics::{KeyCuts, Lookahead, Mean, PeakHold, Smooth, Times, reduction_db};
 use crate::model::de_esser as d;
 
 /// How far back the levels are heard, in seconds: a period of the lowest voices, whose pulses would
@@ -35,7 +35,8 @@ const SWITCH: f64 = 0.02;
 pub struct DeEsser {
     crossovers: Crossovers,
     contrast: Contrast,
-    rumble: Biquad,
+    /// Takes out what is under `RUMBLE`.
+    ears: KeyCuts,
     /// Each side's mean square under the band and in it.
     powers: [[Mean; 2]; 2],
     /// The least each side has asked to be turned down by over the last `LASTS`, below 0.
@@ -53,8 +54,8 @@ pub struct DeEsser {
 
 impl DeEsser {
     pub(super) fn new(sample_rate: f64) -> Self {
-        let mut rumble = Biquad::default();
-        rumble.highpass(RUMBLE, sample_rate);
+        let mut ears = KeyCuts::default();
+        ears.set(RUMBLE, 20000.0, sample_rate);
         let window = (WINDOW * sample_rate).round() as usize;
         let powers = std::array::from_fn(|_| {
             std::array::from_fn(|_| {
@@ -66,7 +67,7 @@ impl DeEsser {
         Self {
             crossovers: Crossovers::new(sample_rate),
             contrast: Contrast::default(),
-            rumble,
+            ears,
             powers,
             lasting: std::array::from_fn(|_| {
                 let mut hold = PeakHold::new(sample_rate);
@@ -130,10 +131,10 @@ impl Effect for DeEsser {
             }
             let amount = glide.at(d::AMOUNT, i, 8.0);
             let frame = [buf.l[i] as f64, buf.r[i] as f64];
-            let keys = key.map_or(frame, |k| [k.l[i] as f64, k.r[i] as f64]);
+            let keys = self.ears.hear(key.map_or(frame, |k| [k.l[i] as f64, k.r[i] as f64]));
             let mut heard = [0f64; 2];
             let asked: [f64; 2] = std::array::from_fn(|side| {
-                let [under, within] = self.contrast.hear(self.rumble.run(keys[side], side), side);
+                let [under, within] = self.contrast.hear(keys[side], side);
                 heard[side] = within;
                 let [under, within] = [(0, under), (1, within)].map(|(k, x)| self.powers[side][k].next(x * x).max(0.0));
                 let level = if relative { within / (under + FLOOR) } else { within };
@@ -160,11 +161,11 @@ impl Effect for DeEsser {
         self.shares = Some([whole, taken, band]);
         let rest = 1.0 + (least - 1.0) * whole;
         self.last = Some(super::Probe {
+            key: most.sqrt() as f32,
             input,
             output: peak(buf, ctx.len),
             gain: least as f32,
             bands: [rest, least, rest].map(|g| g as f32),
-            level: (10.0 * most.max(1e-12).log10()) as f32,
             ..Default::default()
         });
     }
@@ -172,7 +173,7 @@ impl Effect for DeEsser {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dsp::SLICE;
+    use super::super::dsp::{Biquad, SLICE};
     use super::super::measure::{hiss, sung, vowel};
     use super::*;
     use crate::model::{Device, Uid};
@@ -303,7 +304,7 @@ mod tests {
         let level = |x: &[f64]| {
             let x = at(-20.0, x);
             let probes = through(RATE, &[], &x, &x, SLICE).1;
-            let settled = probes[100..300].iter().map(|p| p.level);
+            let settled = probes[100..300].iter().map(|p| 20.0 * p.key.log10());
             settled.fold([f32::MAX, f32::MIN], |[a, b], v| [a.min(v), b.max(v)])
         };
         let saw = |hz: f64| sung(RATE, 0.5, |_| hz, 1.0, 1000).0;
@@ -383,6 +384,25 @@ mod tests {
         let (ess, vowel) = (at(-20.0, &hiss(RATE, 0.5, 5000.0, 11000.0, 4)), at(-20.0, &ah(RATE, 220.0, 0.5)));
         let right = |link: f32| down(&vowel, &through(RATE, &[WHOLE, (d::LINK, link)], &ess, &vowel, SLICE).0[1], 0.1, 0.45);
         assert!(right(0.0).abs() < 1e-6 && (right(50.0) - 4.0).abs() < 0.05 && (right(100.0) - 8.0).abs() < 0.05, "{:.2}, {:.2} and {:.2} dB", right(0.0), right(50.0), right(100.0));
+    }
+
+    #[test]
+    fn it_goes_by_a_key_in_place_of_what_it_turns_down() {
+        let (ess, vowel) = (at(-20.0, &hiss(RATE, 0.5, 5000.0, 11000.0, 4)), at(-20.0, &ah(RATE, 220.0, 0.5)));
+        for (x, key, down) in [(&vowel, &ess, 8.0), (&ess, &vowel, 0.0)] {
+            let (mut fx, params) = (DeEsser::new(RATE), values(&[WHOLE]));
+            let block = |x: &[f64]| {
+                let mut block = Block::default();
+                x.iter().enumerate().for_each(|(i, v)| (block.l[i], block.r[i]) = (*v as f32, *v as f32));
+                block
+            };
+            for (n, (x, key)) in x.chunks_exact(SLICE).zip(key.chunks_exact(SLICE)).enumerate() {
+                let ctx = Context { sample_rate: RATE as f32, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+                fx.process_keyed(&ctx, &params, &mut block(x), Some(&block(key)));
+                let gain = -20.0 * fx.probe().unwrap().gain.log10();
+                assert!(n < 50 || (gain - down).abs() < 0.05, "block {n}: {gain:.2} dB of {down}");
+            }
+        }
     }
 
     #[test]

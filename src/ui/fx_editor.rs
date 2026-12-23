@@ -1,4 +1,4 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, De-esser, Distortion, Chorus, Delay and Reverb. Each
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, De-esser, Gate, Distortion, Chorus, Delay and Reverb. Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ,
 //! Multiband and De-esser the spectrum before and after.
@@ -6,7 +6,8 @@
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
-use super::duck_editor::{detector, scope};
+use super::devices::sidechain_row;
+use super::duck_editor::{Lane, detector, heard_db, legend, scope, scope_over};
 use super::response::Response;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
@@ -14,8 +15,9 @@ use super::widgets::{self, Handle, Table, handles, name_area};
 use crate::audio::bands::span_db;
 use crate::audio::dynamics::compressor_curve;
 use crate::audio::eq::{EqBand, eq_curves};
+use crate::audio::gate::gate_curve;
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Track, Uid, compressor as c, de_esser as de, eq, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
+use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, de_esser as de, eq, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
@@ -240,52 +242,94 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
     table.ui().data_mut(|d| d.insert_temp(selected_key, selected));
 }
 
-fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+/// A square graph of the level coming in, across, against the level going out, up, both from `floor`
+/// dB to 0, with what passes as it came for a line from corner to corner.
+struct Transfer {
+    painter: egui::Painter,
+    response: egui::Response,
+    rect: Rect,
+    floor: f32,
+}
+
+impl Transfer {
+    fn new(table: &mut Table<'_>, floor: f32) -> Self {
+        let (painter, response) = table.graph("Curve", table.width(), Sense::drag());
+        let graph = Self { painter, rect: response.rect, response, floor };
+        for db in (1..).map(|k| -12.0 * k as f32).take_while(|db| *db > floor) {
+            let stroke = Stroke::new(1.0_f32, theme::grid_sub());
+            graph.painter.line_segment([graph.at(db, 0.0), graph.at(db, floor)], stroke);
+            graph.painter.line_segment([graph.at(floor, db), graph.at(0.0, db)], stroke);
+        }
+        graph.painter.line_segment([graph.rect.left_bottom(), graph.rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
+        graph
+    }
+
+    fn at(&self, input: f32, output: f32) -> Pos2 {
+        let share = |db: f32| 1.0 - db / self.floor;
+        pos2(self.rect.left() + share(input) * self.rect.width(), self.rect.bottom() - share(output) * self.rect.height())
+    }
+
+    /// The levels at `pos`: coming in, and going out.
+    fn levels(&self, pos: Pos2) -> (f32, f32) {
+        let db = |share: f32| (1.0 - share) * self.floor;
+        (db((pos.x - self.rect.left()) / self.rect.width()), db((self.rect.bottom() - pos.y) / self.rect.height()))
+    }
+
+    /// What each level coming in goes out at.
+    fn curve(&self, stroke: Stroke, out: impl Fn(f32) -> f32) {
+        let steps = self.rect.width() as usize;
+        let points = (0..=steps).map(|i| self.floor * (1.0 - i as f32 / steps as f32)).map(|db| self.at(db, out(db).max(self.floor * 2.0)));
+        self.painter.add(Shape::line(points.collect(), stroke));
+    }
+
+    /// Where the level is now.
+    fn now(&self, input: f32, output: f32) {
+        self.painter.circle_filled(self.at(input.clamp(self.floor, 0.0), output.clamp(self.floor, 0.0)), 3.5, theme::text());
+    }
+
+    /// The `line`th line of what it says at its top.
+    fn reading(&self, line: usize, text: String) {
+        self.painter.text(self.rect.left_top() + vec2(6.0, 4.0 + 14.0 * line as f32), Align2::LEFT_TOP, text, FontId::monospace(10.0), theme::text_dim());
+    }
+}
+
+/// `level` in dB, down to -100.
+fn in_db(level: f32) -> f32 {
+    20.0 * level.max(1e-5).log10()
+}
+
+fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Curve", "input to output level");
-            let (painter, response) = table.graph("Curve", table.width(), Sense::drag());
-            let rect = response.rect;
-            let to_x = |db: f32| rect.left() + (db + 60.0) / 60.0 * rect.width();
-            let to_y = |db: f32| rect.bottom() - (db + 60.0) / 60.0 * rect.height();
-            for db in [-48.0, -36.0, -24.0, -12.0] {
-                painter.line_segment([pos2(to_x(db), rect.top()), pos2(to_x(db), rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
-                painter.line_segment([pos2(rect.left(), to_y(db)), pos2(rect.right(), to_y(db))], Stroke::new(1.0_f32, theme::grid_sub()));
-            }
-            painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
+            let graph = Transfer::new(table, -60.0);
             let (threshold, ratio, knee_db) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::KNEE, playhead));
             // In Auto, the curve and dot are lifted by the makeup it has found, the knob on top.
             let auto = latest(session, device).and_then(|p| p.makeup);
             let makeup = value(track, device, c::MAKEUP, playhead) + auto.unwrap_or(0.0);
-            let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(compressor_curve(db, threshold, ratio, makeup, knee_db)))).collect();
-            painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
-            let knee = pos2(to_x(threshold), to_y(threshold + makeup));
-            let top = pos2(to_x(0.0), to_y(compressor_curve(0.0, threshold, ratio, makeup, knee_db)));
-            let held = handles(&painter, &response, &[Handle::new(c::THRESHOLD, "Threshold", knee, color), Handle::new(c::RATIO, "Ratio", top, color)]);
+            graph.curve(Stroke::new(2.0_f32, color), |db| compressor_curve(db, threshold, ratio, makeup, knee_db));
+            let knee = graph.at(threshold, threshold + makeup);
+            let top = graph.at(0.0, compressor_curve(0.0, threshold, ratio, makeup, knee_db));
+            let held = handles(&graph.painter, &graph.response, &[Handle::new(c::THRESHOLD, "Threshold", knee, color), Handle::new(c::RATIO, "Ratio", top, color)]);
             if let Some((index, pos)) = held.dragged() {
-                let real = if index == c::THRESHOLD {
-                    ((pos.x - rect.left()) / rect.width() * 60.0 - 60.0).clamp(-60.0, 0.0)
-                } else {
-                    let out = (rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0 - makeup;
-                    (-threshold / (out - threshold).max(0.05)).clamp(1.0, 20.0)
-                };
+                let (input, output) = graph.levels(pos);
+                let real = if index == c::THRESHOLD { input.clamp(-60.0, 0.0) } else { (-threshold / (output - makeup - threshold).max(0.05)).clamp(1.0, 20.0) };
                 set(track, device, index, real);
                 session.action_label = Some("Compressor".into());
             }
             // Where the level is now: across at what comes in, up at what it is turned down to, so
             // the dot leaves the curve while the attack and release catch up with it.
             let reduction = latest(session, device).map(|p| {
-                let level = (20.0 * p.input.max(1e-5).log10()).clamp(-60.0, 0.0);
-                let reduction = 20.0 * p.gain.max(1e-5).log10();
-                painter.circle_filled(pos2(to_x(level), to_y((level + reduction + makeup).clamp(-60.0, 0.0))), 3.5, theme::text());
+                let (level, reduction) = (in_db(p.input).clamp(-60.0, 0.0), in_db(p.gain));
+                graph.now(level, level + reduction + makeup);
                 reduction
             });
             let reading = reduction.map_or(String::new(), |r| format!("  {r:.1} dB"));
-            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{threshold:.1} dB  {ratio:.1}:1{reading}"), FontId::monospace(10.0), theme::text_dim());
+            graph.reading(0, format!("{threshold:.1} dB  {ratio:.1}:1{reading}"));
             if let Some(m) = auto {
-                painter.text(rect.left_top() + vec2(6.0, 18.0), Align2::LEFT_TOP, format!("auto makeup {m:+.1} dB"), FontId::monospace(10.0), theme::text_dim());
+                graph.reading(1, format!("auto makeup {m:+.1} dB"));
             }
         });
         row.block(|table| {
@@ -306,6 +350,7 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
             });
             makeup_row(table, track, device, c::MAKEUP_MODE, "Makeup", session, color);
             lookahead_row(table, track, device, c::LOOKAHEAD, session, color);
+            sidechain_row(table, track, device, keys, |_| {});
         });
     });
 }
@@ -321,7 +366,7 @@ fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usiz
     });
 }
 
-/// A compressor's lookahead, which makes the device as late.
+/// A compressor's or a gate's lookahead, which makes the device as late.
 fn lookahead_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, session: &mut Session, color: Color32) {
     table.heading_with("Lookahead", |ui| {
         if choice(ui, track, device, index, &lookahead::CHOICES, color) {
@@ -338,40 +383,102 @@ fn limiter(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Curve", "drag the knee for gain and ceiling");
-            let (painter, response) = table.graph("Curve", table.width(), Sense::drag());
-            let rect = response.rect;
-            let to_x = |db: f32| rect.left() + (db + 60.0) / 60.0 * rect.width();
-            let to_y = |db: f32| rect.bottom() - (db + 60.0) / 60.0 * rect.height();
-            for db in [-48.0, -36.0, -24.0, -12.0] {
-                painter.line_segment([pos2(to_x(db), rect.top()), pos2(to_x(db), rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
-                painter.line_segment([pos2(rect.left(), to_y(db)), pos2(rect.right(), to_y(db))], Stroke::new(1.0_f32, theme::grid_sub()));
-            }
-            painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
+            let graph = Transfer::new(table, -60.0);
             let (gain, ceiling) = (value(track, device, limiter::GAIN, playhead), value(track, device, limiter::CEILING, playhead));
             let out = |db: f32| (db + gain).min(ceiling);
-            let curve: Vec<Pos2> = (0..=60).map(|i| -60.0 + i as f32).map(|db| pos2(to_x(db), to_y(out(db)))).collect();
-            painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
-            painter.line_segment([pos2(rect.left(), to_y(ceiling)), pos2(rect.right(), to_y(ceiling))], Stroke::new(1.0_f32, color.gamma_multiply(0.4)));
-            let knee = pos2(to_x(ceiling - gain), to_y(ceiling));
-            if let Some((_, pos)) = handles(&painter, &response, &[Handle::new((), "Ceiling and Gain", knee, color)]).dragged() {
-                let ceiling = ((rect.bottom() - pos.y) / rect.height() * 60.0 - 60.0).clamp(-24.0, 0.0);
-                let knee = (pos.x - rect.left()) / rect.width() * 60.0 - 60.0;
+            graph.curve(Stroke::new(2.0_f32, color), out);
+            graph.painter.line_segment([graph.at(-60.0, ceiling), graph.at(0.0, ceiling)], Stroke::new(1.0_f32, color.gamma_multiply(0.4)));
+            let knee = graph.at(ceiling - gain, ceiling);
+            if let Some((_, pos)) = handles(&graph.painter, &graph.response, &[Handle::new((), "Ceiling and Gain", knee, color)]).dragged() {
+                let (knee, output) = graph.levels(pos);
+                let ceiling = output.clamp(-24.0, 0.0);
                 set(track, device, limiter::CEILING, ceiling);
                 set(track, device, limiter::GAIN, (ceiling - knee).clamp(0.0, 24.0));
                 session.action_label = Some("Limiter".into());
             }
             // The level coming in, before the gain, where the curve takes it.
             if let Some(p) = latest(session, device) {
-                let level = (20.0 * p.input.max(1e-5).log10() - gain).clamp(-60.0, 0.0);
-                painter.circle_filled(pos2(to_x(level), to_y(out(level))), 3.5, theme::text());
+                let level = (in_db(p.input) - gain).clamp(-60.0, 0.0);
+                graph.now(level, out(level));
             }
-            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("+{gain:.1} dB  ceiling {ceiling:.1} dB"), FontId::monospace(10.0), theme::text_dim());
+            graph.reading(0, format!("+{gain:.1} dB  ceiling {ceiling:.1} dB"));
         });
         row.block(|table| {
             table.title("Levels", "input, output and gain reduction");
             scope(table, device, session, SCOPE_H, false, true);
             knobs(table, track, device, session, color, &[(limiter::GAIN, "Gain"), (limiter::CEILING, "Ceiling"), (limiter::RELEASE, "Release"), (limiter::LINK, "Link")]);
             lookahead_row(table, track, device, limiter::LOOKAHEAD, session, color);
+        });
+    });
+}
+
+/// The Gate: its curve, the way up (where it opens) and the way down (where it closes), each to be
+/// dragged, beside its levels and what it hears against both.
+fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+    const FLOOR: f32 = -80.0;
+    let playhead = session.transport.playhead;
+    let color = theme::clip_loop();
+    let [threshold, hysteresis, ratio, range, knee] = [g::THRESHOLD, g::HYSTERESIS, g::RATIO, g::RANGE, g::KNEE].map(|i| value(track, device, i, playhead));
+    let closes = threshold - hysteresis;
+    // Where it opens is in the editor's colour, where it closes in a dimmer one, in both pictures.
+    let closing = color.gamma_multiply(0.55);
+    let marks = [(closes, closing), (threshold, color)];
+    let live = latest(session, device);
+    table.blocks(2, |row| {
+        row.block_of(SIDE_W, |table| {
+            table.title("Curve", "as it opens and as it closes");
+            let graph = Transfer::new(table, FLOOR);
+            for (level, color) in marks {
+                graph.painter.line_segment([graph.at(level, FLOOR), graph.at(level, 0.0)], Stroke::new(1.0_f32, color.gamma_multiply(0.4)));
+            }
+            let out = |input: f32, hysteresis: f32| gate_curve(input, threshold, hysteresis, ratio, knee, range).unwrap_or(f32::NEG_INFINITY);
+            graph.curve(Stroke::new(2.0_f32, closing), |db| out(db, hysteresis));
+            graph.curve(Stroke::new(2.0_f32, color), |db| out(db, 0.0));
+            // The ratio is held where the way down is turned down some dB, the range at the right edge,
+            // that far under what passes as it came.
+            let down = (range / 2.0).clamp(1.0, 15.0);
+            let under = (down / (ratio - 1.0).max(1e-3)).min(20.0);
+            let steep = graph.at(closes - under, closes - under - under * (ratio - 1.0));
+            let list = [
+                Handle::new(g::THRESHOLD, "Threshold", graph.at(threshold, threshold), color),
+                Handle::new(g::HYSTERESIS, "Hysteresis", graph.at(closes, closes), closing),
+                Handle::new(g::RATIO, "Ratio", steep, closing).bends(),
+                Handle::new(g::RANGE, "Range", graph.response.rect.shrink(6.0).clamp(graph.at(0.0, -range)), theme::text_dim()),
+            ];
+            graph.painter.extend(Shape::dashed_line(&[graph.at(FLOOR + range, FLOOR), graph.at(0.0, -range)], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.5)), 4.0, 4.0));
+            if let Some((index, pos)) = handles(&graph.painter, &graph.response, &list).dragged() {
+                let (input, output) = graph.levels(pos);
+                let real = match index {
+                    g::THRESHOLD => input.clamp(FLOOR, 0.0),
+                    g::HYSTERESIS => (threshold - input).clamp(0.0, 24.0),
+                    g::RATIO => (1.0 + (input - output).max(0.0) / (closes - input).max(0.05)).clamp(1.0, 100.0),
+                    _ => (-output).clamp(0.0, g::SHUT),
+                };
+                set(track, device, index, real);
+                session.action_label = Some("Gate".into());
+            }
+            // The level it hears, turned down as far as it is now: on its way between the two curves, and
+            // off them while the attack and release catch up.
+            if let Some(p) = live {
+                let level = in_db(p.key).clamp(FLOOR, 0.0);
+                graph.now(level, level + in_db(p.gain));
+            }
+            graph.reading(0, format!("opens {threshold:.1} dB"));
+            graph.reading(1, format!("closes {closes:.1} dB"));
+        });
+        row.block(|table| {
+            table.title_with("Levels", "", |ui| legend(ui, "Heard"));
+            let heard = Lane { name: "HEARD", height: 64.0, range: [FLOOR, 0.0], marks: &marks };
+            scope_over(table, device, session, SCOPE_H + 64.0, Some(heard), true, "Play the song or a note to see what it hears and when it opens");
+            knobs(table, track, device, session, color, &[(g::THRESHOLD, "Threshold"), (g::HYSTERESIS, "Hysteresis"), (g::RATIO, "Ratio"), (g::RANGE, "Range"), (g::KNEE, "Knee"), (g::ATTACK, "Attack"), (g::HOLD, "Hold"), (g::RELEASE, "Release"), (g::KEY_LOW, "Key Low"), (g::KEY_HIGH, "Key High")]);
+            lookahead_row(table, track, device, g::LOOKAHEAD, session, color);
+            table.heading_with("Listen", |ui| {
+                if choice(ui, track, device, g::LISTEN, &["Off", "On"], color) {
+                    session.action_label = Some("Gate".into());
+                }
+                widgets::note_cell(ui, "hear what it goes by, between Key Low and Key High");
+            });
+            sidechain_row(table, track, device, keys, |_| {});
         });
     });
 }
@@ -482,7 +589,7 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
 
 /// The De-esser: its band over the spectrum, how far it is turned down now and at most, what an ess
 /// is told by against where one starts, and its levels.
-fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
     let playhead = session.transport.playhead;
     let (color, rest) = (theme::clip_loop(), theme::text_dim());
     let chosen = |track: &Track, index: usize| value(track, device, index, playhead).round() as usize;
@@ -512,7 +619,8 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             let (index, range) = if level { (de::THRESHOLD, [-72.0, 0.0]) } else { (de::SENSITIVITY, [-36.0, 36.0]) };
             let set_to = value(track, device, index, playhead);
             let threshold = if level { set_to } else { de::over(set_to as f64) as f32 };
-            let graph = detector(table, device, session, SCOPE_H, range, threshold, color);
+            let lane = Lane { name: "Detector", height: SCOPE_H, range, marks: &[(threshold, color)] };
+            let graph = detector(table, device, session, &lane, "Play the song or a note to see what it goes by");
             let rect = graph.response.rect;
             let handle = Handle::new(index, if level { "Threshold" } else { "Sensitivity" }, pos2(rect.right() - 12.0, graph.y(threshold)), color);
             if let Some((_, pos)) = handles(&graph.painter, &graph.response, &[handle]).dragged() {
@@ -520,7 +628,7 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 set(track, device, index, if level { db } else { de::sensitivity(db as f64) as f32 });
                 session.action_label = Some("De-esser".into());
             }
-            let reading = latest(session, device).filter(|p| p.level > range[0]).map_or(String::new(), |p| format!("  now {:+.1} dB", p.level));
+            let reading = latest(session, device).map(|p| heard_db(&p)).filter(|db| *db > range[0]).map_or(String::new(), |db| format!("  now {db:+.1} dB"));
             graph.painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("an ess over {threshold:+.1} dB{reading}"), FontId::monospace(10.0), theme::text_dim());
         });
         row.block(|table| {
@@ -540,6 +648,7 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     pick(table, "Mode", de::MODE, &de::MODES, if whole { "an ess is turned down in the whole sound" } else { "only the band is turned down" });
     pick(table, "Listen", de::LISTEN, &de::LISTENS, "to what it takes out, or to the band it hears");
     lookahead_row(table, track, device, de::LOOKAHEAD, session, color);
+    sidechain_row(table, track, device, keys, |_| {});
     let start = if level { (de::THRESHOLD, "Threshold") } else { (de::SENSITIVITY, "Sensitivity") };
     knobs(table, track, device, session, color, &[(de::LOW, "Low Edge"), (de::HIGH, "High Edge"), start, (de::AMOUNT, "Amount"), (de::ATTACK, "Attack"), (de::RELEASE, "Release"), (de::LINK, "Link")]);
 }
@@ -981,16 +1090,18 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 11] = ["EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Transient Shaper", "Distortion", "Chorus", "Phaser", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 12] = ["EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Chorus", "Phaser", "Delay", "Reverb"];
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache) {
+#[allow(clippy::too_many_arguments)]
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
     table.set_width(WIDTH);
     match name {
         "EQ" => eq(table, track, device, session),
-        "Compressor" => compressor(table, track, device, session),
+        "Compressor" => compressor(table, track, device, session, keys),
         "Multiband" => multiband(table, track, device, session),
         "Limiter" => limiter(table, track, device, session),
-        "De-esser" => de_esser(table, track, device, session),
+        "De-esser" => de_esser(table, track, device, session, keys),
+        "Gate" => gate(table, track, device, session, keys),
         "Transient Shaper" => transient_shaper(table, track, device, session),
         "Delay" => delay(table, track, device, session, tempo),
         "Reverb" => reverb(table, track, device, session, media),

@@ -96,35 +96,50 @@ impl AutomationPoint {
 
 /// A cubic Bezier through (0, from) and (1, to) with the given handles, read at time `t`. Handle times
 /// stay within the segment, which keeps the curve a function of time.
-fn bezier(from: f32, to: f32, handles: &Handles, t: f32) -> f32 {
-    let (x1, x2) = (handles[0][0].clamp(0.0, 1.0), handles[1][0].clamp(0.0, 1.0));
-    let (y1, y2) = (from + handles[0][1], to + handles[1][1]);
-    let cubic = |s: f32, p0: f32, p1: f32, p2: f32, p3: f32| {
+fn bezier(from: f64, to: f64, handles: &Handles, t: f64) -> f64 {
+    let [[x1, y1], [x2, y2]] = handles.map(|h| h.map(|v| v as f64));
+    let (x1, x2) = (x1.clamp(0.0, 1.0), x2.clamp(0.0, 1.0));
+    let cubic = |s: f64, p0: f64, p1: f64, p2: f64, p3: f64| {
         let r = 1.0 - s;
         r * r * r * p0 + 3.0 * r * r * s * p1 + 3.0 * r * s * s * p2 + s * s * s * p3
     };
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let mid = (lo + hi) * 0.5;
-        if cubic(mid, 0.0, x1, x2, 1.0) < t {
-            lo = mid;
-        } else {
-            hi = mid;
+    // How far along the curve time is `t`: by Newton's steps, halving what is left where the curve
+    // stands too still in time for one.
+    let (mut lo, mut hi, mut s) = (0.0, 1.0, t);
+    for _ in 0..48 {
+        let off = cubic(s, 0.0, x1, x2, 1.0) - t;
+        if off.abs() < 1e-13 {
+            break;
         }
+        if off < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        let r = 1.0 - s;
+        let next = s - off / (3.0 * (r * r * x1 + 2.0 * r * s * (x2 - x1) + s * s * (1.0 - x2)));
+        s = if next > lo && next < hi { next } else { (lo + hi) * 0.5 };
     }
-    cubic((lo + hi) * 0.5, from, y1, y2, to).clamp(0.0, 1.0)
+    cubic(s, from, from + y1, to + y2, to).clamp(0.0, 1.0)
 }
 
 pub fn segment(from: f32, to: &AutomationPoint, t: f64) -> f32 {
-    let t = t.clamp(0.0, 1.0) as f32;
+    level(from, to, t) as f32
+}
+
+/// What `segment` gives, in 64 bit: 32 are too few for a place in a sound, which would wander by
+/// hundredths of a sample along the line.
+fn level(from: f32, to: &AutomationPoint, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let (a, b) = (from as f64, to.value as f64);
     if to.shape == AutomationShape::Bezier {
-        return bezier(from, to.value, &to.handles, t);
+        return bezier(a, b, &to.handles, t);
     }
-    let (a, b) = (from, to.value);
-    let n = to.cycles() as f32;
+    let n = to.cycles() as f64;
     let phase = (t * n).fract();
     let k = match to.shape {
-        AutomationShape::Curve => t.powf(2f32.powf(to.tension.clamp(-1.0, 1.0) * 3.0)),
+        AutomationShape::Curve if to.tension == 0.0 => t,
+        AutomationShape::Curve => t.powf(2f64.powf(to.tension.clamp(-1.0, 1.0) as f64 * 3.0)),
         AutomationShape::Hold => {
             if t >= 1.0 { 1.0 } else { 0.0 }
         }
@@ -132,7 +147,7 @@ pub fn segment(from: f32, to: &AutomationPoint, t: f64) -> f32 {
             let steps = n + 1.0;
             ((t * steps).floor() / (steps - 1.0)).min(1.0)
         }
-        AutomationShape::Sine => 0.5 - 0.5 * (std::f32::consts::TAU * t * n).cos(),
+        AutomationShape::Sine => 0.5 - 0.5 * (std::f64::consts::TAU * t * n).cos(),
         AutomationShape::Triangle => 1.0 - (2.0 * phase - 1.0).abs(),
         AutomationShape::Square => {
             if phase < 0.5 { 1.0 } else { 0.0 }
@@ -143,6 +158,43 @@ pub fn segment(from: f32, to: &AutomationPoint, t: f64) -> f32 {
         AutomationShape::Bezier => unreachable!("handled above"),
     };
     a + (b - a) * k
+}
+
+/// How far along the segment arriving at `to` its shape jumps rather than moves, in order.
+fn jumps(to: &AutomationPoint) -> impl Iterator<Item = f64> {
+    let n = to.cycles();
+    let (steps, parts) = match to.shape {
+        // The waves come back to the last point's value, and the line goes on from this one's.
+        AutomationShape::Hold | AutomationShape::Sine | AutomationShape::Triangle => (1..2, 1),
+        AutomationShape::Stairs => (1..n + 1, n + 1),
+        AutomationShape::Square => (0..2 * n + 1, 2 * n),
+        AutomationShape::Saw => (1..n, n),
+        AutomationShape::Curve | AutomationShape::Bezier => (0..0, 1),
+    };
+    steps.map(move |k| k as f64 / parts as f64)
+}
+
+/// Where the line through `points` jumps next after `beat` rather than moving.
+pub fn jump_after(points: &[AutomationPoint], beat: f64) -> Option<f64> {
+    let next = points.partition_point(|p| p.beat <= beat).max(1);
+    points.windows(2).skip(next - 1).find_map(|pair| {
+        let (a, b) = (pair[0], pair[1]);
+        let span = b.beat - a.beat;
+        if span <= f64::EPSILON {
+            return (b.value != a.value).then_some(b.beat);
+        }
+        jumps(&b).map(|t| a.beat + t * span).find(|at| *at > beat)
+    })
+}
+
+/// The value the line through `points` goes on from at `beat`, in 64 bit: where it jumps there, the
+/// one it jumps to (where `value_at` gives the one it comes from).
+pub fn value_from(points: &[AutomationPoint], beat: f64) -> Option<f64> {
+    let next = points.partition_point(|p| p.beat <= beat);
+    let (Some(a), Some(b)) = (next.checked_sub(1).map(|i| points[i]), points.get(next)) else {
+        return points.get(next).or(points.last()).map(|p| p.value as f64);
+    };
+    Some(level(a.value, b, (beat - a.beat) / (b.beat - a.beat)))
 }
 
 /// The value of a line through `points` (in order of their beats) at `beat`: held at the first
@@ -444,5 +496,34 @@ mod tests {
         }
         eased.points[0].value = 0.5;
         assert!((at(&eased, 0.0) - 0.5).abs() < 1e-6, "handles are relative, so moving a point keeps the curve attached");
+    }
+
+    #[test]
+    fn a_lines_jumps_are_found_where_it_steps_and_nowhere_else() {
+        for shape in AutomationShape::ALL {
+            for tension in [-0.5, -0.25, 0.0, 0.3] {
+                // Two segments of the shape, a step between two points at one beat, and a line.
+                let to = |beat, value, shape| AutomationPoint { shape, tension, ..AutomationPoint::new(beat, value) };
+                let points = [AutomationPoint::new(1.0, 0.2), to(3.0, 0.9, shape), to(4.0, 0.4, shape), AutomationPoint::new(4.0, 0.7), AutomationPoint::new(6.0, 0.1)];
+                let mut found = Vec::new();
+                let mut beat = 0.0;
+                while let Some(at) = jump_after(&points, beat) {
+                    assert!(at > beat, "{shape:?}: on from {beat}, not {at}");
+                    let step = value_from(&points, at + 1e-9).unwrap() - value_from(&points, at - 1e-9).unwrap();
+                    assert!(step.abs() > 0.02, "{shape:?} {tension}: no jump at {at}");
+                    found.push(at);
+                    beat = at;
+                }
+                // Read finely, it moves by little except at each of those.
+                let fine = 1e-4;
+                for k in 0..70_000 {
+                    let (from, to) = (k as f64 * fine, (k + 1) as f64 * fine);
+                    let step = (value_from(&points, to).unwrap() - value_from(&points, from).unwrap()).abs();
+                    let jumps = found.iter().any(|at| *at > from - 1e-9 && *at <= to + 1e-9);
+                    assert!(jumps || step < 0.04, "{shape:?} {tension}: {step} between {from} and {to}");
+                }
+                assert!(found.contains(&4.0) && found.windows(2).all(|w| w[0] < w[1]));
+            }
+        }
     }
 }

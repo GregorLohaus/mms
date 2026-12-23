@@ -93,6 +93,8 @@ pub struct DeviceSlot {
     pub key: Block,
     /// Holds the sidechain back so it lines up with the signal reaching this device.
     pub key_delay: DelayLine,
+    /// How many samples late what reaches this device is: by the devices before it.
+    pub late: u32,
     pub samples: Vec<Option<std::sync::Arc<crate::audio_data::AudioBuffer>>>,
     pub cycle: Option<crate::model::Cycle>,
     /// Its tuning from a scale file, for a Polysynth.
@@ -546,6 +548,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 },
                 key: Block::default(),
                 key_delay: DelayLine::default(),
+                late: 0,
                 samples: {
                     let samples: Vec<_> = d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect();
                     if matches!(d.name.as_str(), "Reverb" | "String Synth") && d.plugin.is_none() {
@@ -700,31 +703,14 @@ pub fn build(
     // before it, in its parallel chain too. A source later than that can't be lined up without
     // holding the track back.
     for (i, t) in project.tracks.iter().enumerate() {
-        let input = plan.reach[i] - own[i];
-        let mut key = |d: &crate::model::Device, before: u32| {
-            if let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == d.id)
-                && let Some(src) = slot.sidechain
-            {
-                let lag = before.saturating_sub(plan.reach.get(src.track()).copied().unwrap_or(0));
-                if lag > 0 {
-                    slot.key_delay = DelayLine::new(lag as usize);
-                }
+        for (id, late) in lateness(t, plan.reach[i] - own[i], &latency_of) {
+            let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == id) else { continue };
+            slot.late = late;
+            let Some(src) = slot.sidechain else { continue };
+            let lag = late.saturating_sub(plan.reach.get(src.track()).copied().unwrap_or(0));
+            if lag > 0 {
+                slot.key_delay = DelayLine::new(lag as usize);
             }
-        };
-        let mut before = input;
-        for d in t.devices.iter().filter(|d| d.branch.is_none()) {
-            key(d, before);
-            before += latency_of(d);
-            let mut slowest = 0;
-            for output in 0..d.output_capacity() {
-                let mut at = before;
-                for j in t.chain(Some(crate::model::Branch { source: d.id, output })) {
-                    key(&t.devices[j], at);
-                    at += latency_of(&t.devices[j]);
-                }
-                slowest = slowest.max(at - before);
-            }
-            before += slowest;
         }
     }
     let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
@@ -736,6 +722,11 @@ pub fn build(
     let mut master = track(&project.master, true, false, &mut b);
     let latency_of = |d: &crate::model::Device| b.latency(d);
     master.latency = own_latency(&project.master, &latency_of);
+    for (id, late) in lateness(&project.master, plan.total, &latency_of) {
+        if let Some(slot) = master.devices.iter_mut().find(|s| s.id == id) {
+            slot.late = late;
+        }
+    }
     let latency = plan.total + master.latency;
     Box::new(Snapshot {
         latency,
@@ -751,6 +742,28 @@ pub fn build(
         order,
         master,
     })
+}
+
+/// How late what reaches each of a track's devices is, its input being `input` late: by the devices
+/// before it, in its parallel chain too.
+fn lateness(track: &Track, input: u32, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> Vec<(Uid, u32)> {
+    let mut out = Vec::new();
+    let mut before = input;
+    for d in track.devices.iter().filter(|d| d.branch.is_none()) {
+        out.push((d.id, before));
+        before += latency_of(d);
+        let mut slowest = 0;
+        for output in 0..d.output_capacity() {
+            let mut at = before;
+            for j in track.chain(Some(crate::model::Branch { source: d.id, output })) {
+                out.push((track.devices[j].id, at));
+                at += latency_of(&track.devices[j]);
+            }
+            slowest = slowest.max(at - before);
+        }
+        before += slowest;
+    }
+    out
 }
 
 /// How late each of a device's outputs comes out of the parallel chain on it.

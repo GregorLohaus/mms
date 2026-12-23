@@ -30,7 +30,7 @@ mod wind_body;
 pub mod winds;
 pub mod synth;
 mod thiran;
-mod time;
+pub mod time;
 pub mod transient;
 pub use snapshot::Snapshot;
 pub mod stretch;

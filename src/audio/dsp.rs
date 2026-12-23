@@ -292,8 +292,9 @@ pub trait Instrument: Send {
 
 pub trait Effect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block);
-    /// The device's cycle, for an effect shaped by one; given before each block.
-    fn follow(&mut self, _cycle: &crate::model::Cycle) {}
+    /// The device's cycle, for an effect shaped by one, and how many samples late what reaches it
+    /// is, so it can keep to the song all the same; given before each block.
+    fn follow(&mut self, _cycle: &crate::model::Cycle, _late: u32) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
     }

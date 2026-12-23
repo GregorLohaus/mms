@@ -2,7 +2,7 @@
 //! built-in effects up to its last OFX plugin run with the plugins, before the picture is
 //! composited; those after it run in the compositor.
 
-use super::{Effect, Grade, Key, Transform};
+use super::{Effect, Glow, Grade, Key, Transform};
 use crate::model::{Device, ParamTarget, PluginFormat, Track, key};
 use crate::ofx::Step;
 
@@ -32,8 +32,12 @@ fn chain(track: &Track) -> (Vec<&Device>, usize) {
     (devices, before)
 }
 
-/// A built-in video device's effect at `beat`, with the opacity it gives (a Transform's).
+/// A built-in video device's effect at `beat`, with the opacity it gives (a Transform's). A plugin
+/// has none, whatever its name.
 fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
+    if d.plugin.is_some() {
+        return None;
+    }
     let value = |name: &str, fallback: f32| {
         let Some(index) = d.params.iter().position(|p| p.name == name) else { return fallback };
         let p = &d.params[index];
@@ -59,6 +63,7 @@ fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
         ),
         "Blur" => (Effect::Blur(value("Radius", 0.0)), 1.0),
         "Chroma Key" => (Effect::Key(chroma_key(track, d, beat)), 1.0),
+        "Glow" => (Effect::Glow(glowing(track, d, beat)), 1.0),
         _ => return None,
     })
 }
@@ -80,6 +85,13 @@ fn chroma_key(track: &Track, d: &Device, beat: f64) -> Key {
         crop: [value(key::CROP_LEFT), value(key::CROP_RIGHT), value(key::CROP_TOP), value(key::CROP_BOTTOM)].map(|c| c / 100.0),
         matte: value(key::VIEW).round() as usize == 1,
     }
+}
+
+fn glowing(track: &Track, d: &Device, beat: f64) -> Glow {
+    Glow::new(|index| {
+        let p = &d.params[index];
+        p.denormalize(track.live_value(ParamTarget::Device { device: d.id, param: index }, beat).unwrap_or(p.value))
+    })
 }
 
 /// The built-in effects the compositor runs (those after the last OFX plugin). Every Transform's

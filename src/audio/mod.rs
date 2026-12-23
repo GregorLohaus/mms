@@ -10,6 +10,7 @@ pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 mod denormal;
+pub mod gate;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]

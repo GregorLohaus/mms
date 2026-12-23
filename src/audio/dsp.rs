@@ -79,6 +79,11 @@ impl NoteBuffer {
         }
     }
 
+    /// How many more it takes; those past it are left out.
+    pub fn room(&self) -> usize {
+        self.notes.len() - self.len
+    }
+
     /// Takes out the note at `index`; the last one takes its place.
     pub fn remove(&mut self, index: usize) -> NoteOn {
         let note = self.as_slice()[index];
@@ -332,9 +337,10 @@ pub trait Effect: Send {
 pub trait NoteEffect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
     fn reset(&mut self);
-    fn release_timed(&mut self) {
-        self.reset();
-    }
+    /// The song goes round its loop: a clip's notes start over, what the keys hold stays.
+    fn release_timed(&mut self) {}
+    /// Ends, into `output`, what it still sounds for the keys held: it is switched off or taken away.
+    fn let_go(&mut self, _output: &mut NoteBuffer) {}
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
     }
@@ -373,10 +379,10 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
-        "Transpose" => Processor::NoteEffect(Box::new(super::note_fx::Transpose)),
+        "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
-        "Quantize" => Processor::NoteEffect(Box::new(super::note_fx::Quantize::new())),
-        "Key Filter" => Processor::NoteEffect(Box::new(super::note_fx::KeyFilter::default())),
+        "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
+        "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
@@ -525,6 +531,13 @@ impl Ramp {
     pub(super) fn next(&mut self) -> f64 {
         self.at += self.step;
         self.at
+    }
+
+    /// The way to `to` over `samples` (or all at once), for a stretch to be worked out by; it is there
+    /// itself then.
+    pub(super) fn stretch(&mut self, to: f64, samples: Option<usize>) -> Self {
+        self.aim(to, samples);
+        std::mem::replace(self, Self { at: to, step: 0.0 })
     }
 }
 

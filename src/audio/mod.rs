@@ -34,6 +34,7 @@ pub mod scope;
 mod snapshot;
 mod split;
 pub mod strings;
+pub mod voices;
 mod wind_body;
 pub mod winds;
 pub mod synth;

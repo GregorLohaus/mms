@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::axis::{SongTime, TimeAxis};
-use super::spectrum::log_x;
+use super::response::Response;
 use super::synth_editor::{choice, combo, knob, value};
 use super::widgets::{Handle, Table, handles, note_cell, on_off};
 use super::{theme, waveform};
@@ -121,22 +121,20 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     table.note("Hold catches from the grid's line just gone and repeats that until it is off: draw it, or have a modulator switch it. Decay, Pitch and Step are from each repeat to the next. Accelerate halves the pieces that many times over the Length (below 0 it doubles them). Chance, Variation and Reverse fall the same way at each place in the song; Seed throws their dice again.");
 }
 
-/// What the filter passes of the first repeats, each fainter, from 20 Hz to 20 kHz.
+/// What the filter passes of the first repeats, each fainter.
 fn passed(ui: &mut Ui, track: &Track, device: Uid, color: Color32) {
-    const RANGE: [f64; 2] = [-36.0, 18.0];
     const RATE: f64 = 48000.0;
     let rect = ui.max_rect();
     let painter = ui.painter().with_clip_rect(rect);
+    let plot = Response::bare(rect, [-36.0, 18.0]);
+    painter.hline(rect.x_range(), plot.db_y(0.0).round() + 0.5, Stroke::new(1.0_f32, theme::grid_sub()));
     let set = |i: usize| value(track, device, i, 0.0) as f64;
-    let y = |db: f64| rect.bottom() - ((db - RANGE[0]) / (RANGE[1] - RANGE[0])) as f32 * rect.height();
-    painter.hline(rect.x_range(), y(0.0).round() + 0.5, Stroke::new(1.0_f32, theme::grid_sub()));
     let Some(kind) = (set(b::FILTER).round() as usize).checked_sub(1) else { return };
-    let freqs: Vec<f32> = (0..=96).map(|k| 20.0 * 1000f32.powf(k as f32 / 96.0)).collect();
+    let freqs = plot.freqs();
     for k in (1..=4).rev() {
         let cutoff = (set(b::CUTOFF) * (set(b::CUTOFF_STEP) * k as f64 / 12.0).exp2()).clamp(20.0, 20000.0);
-        let passes = response(kind, cutoff, set(b::RESONANCE) / 100.0, RATE, &freqs);
-        let points = freqs.iter().zip(passes).map(|(hz, by)| pos2(log_x(rect, *hz), y(20.0 * by.norm().max(1e-6).log10()))).collect();
-        painter.add(Shape::line(points, Stroke::new(1.5_f32, color.gamma_multiply(1.0 / k as f32))));
+        let gains: Vec<f32> = response(kind, cutoff, set(b::RESONANCE) / 100.0, RATE, &freqs).iter().map(|by| 20.0 * by.norm().max(1e-6).log10() as f32).collect();
+        plot.paint(&painter, &freqs, &gains, Stroke::new(1.5_f32, color.gamma_multiply(1.0 / k as f32)));
     }
 }
 

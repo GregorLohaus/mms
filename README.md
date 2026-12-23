@@ -530,7 +530,7 @@ Loads and keeps presets of mms's own devices. get_device presets lists them.
 
 ### `modulators`
 
-Gives a device modulators: curves that go round and move parameters of its track while it plays. get_device modulators tells them.
+Gives a device modulators: curves that go round, or sounds followed, and move parameters of its track while it plays. get_device modulators tells them.
 
 | Action | What it does |
 | --- | --- |
@@ -538,6 +538,9 @@ Gives a device modulators: curves that go round and move parameters of its track
 | `remove device modulator` | takes one away |
 | `length device modulator length` | sets how long its curve is |
 | `source device modulator source` | sets what drives it |
+| `sound device modulator [from_track] [from_device] [output]` | has one whose source is audio follow that sound; without either, its own track's, or on a Visualizer what it draws |
+| `band device modulator band` | has it follow only a part of the sound |
+| `set device modulator setting to` | sets how it follows the sound |
 | `map device modulator target [target_return] [target_device] [param] [amount]` | has it move a parameter |
 | `unmap device modulator target [target_return] [target_device] [param]` | has it leave a parameter alone again |
 | `mapping device modulator on` | has what the user turns next be mapped to it, or stops that |
@@ -548,7 +551,13 @@ Gives a device modulators: curves that go round and move parameters of its track
 - `device`: A device's id
 - `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
 - `modulator`: A modulator's index in the device (get_device modulators)
-- `source`: What drives it: its curve, or each note's pressure, timbre or pitch
+- `source`: What drives it: its curve, how loud a sound is, or each note's pressure, timbre or pitch
+- `from_track`: The track it listens to, by its id
+- `from_device`: Or the device on another track of whose outputs it listens to one
+- `output`: With from_device: which output, from 1
+- `band`: Which part of the sound: all of it, under 150 Hz, 250 to 2500 Hz or over 5 kHz
+- `setting`: What of how it follows the sound
+- `to`: What that is then: in Hz, dB or ms as it is; for Follow, 0 the level and 1 each hit
 - `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
 - `target_return`: With target send: the return's id
 - `target_device`: With target param: the id of the device it is of

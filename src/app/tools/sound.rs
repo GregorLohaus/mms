@@ -7,7 +7,7 @@ use serde_json::json;
 use super::arrange::{HANDLES, POINT_BEAT, POINT_VALUE, SHAPE, TENSION};
 use super::{App, DEVICE, Gives, ON, PARAM, PATH, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, changes, loses};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
-use crate::model::{Device, DeviceKind, ModSource, Uid};
+use crate::model::{Device, DeviceKind, ModSource, Uid, follow};
 
 const NAME: Param = Param::new("name", Kind::Choice(|| DeviceKind::ALL.into_iter().flat_map(|k| Device::catalog(k)).copied().collect()), "Which of mms's own devices").needed();
 const OUTPUT_OF: Param = Param::new("output_of", Kind::Id, "Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain");
@@ -82,7 +82,16 @@ fn move_device(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply,
 }
 
 fn key_input(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
-    let mut words = app.words("sidechain {device}", args)?;
+    listen(app, ctx, args, "sidechain {device}")
+}
+
+fn followed_sound(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
+    listen(app, ctx, args, "modulator {device} {modulator} sound")
+}
+
+/// The socket's `command` with the sound an action has something listen to.
+fn listen(app: &mut App, ctx: &egui::Context, args: &Args, command: &str) -> Result<Reply, String> {
+    let mut words = app.words(command, args)?;
     match (args.raw("from_track"), branch(args, "from_device")?) {
         (Some(_), Some(_)) => return Err("either from_track or from_device".into()),
         (Some(track), None) => words.extend(["track".to_string(), app.track_word(track, false)?]),
@@ -134,20 +143,26 @@ pub static PRESETS: Tool<Run> = Tool {
 
 const MODULATOR: Param = Param::new("modulator", Kind::INDEX, "A modulator's index in the device (get_device modulators)").needed();
 const MOD_LENGTH: Param = Param::new("length", Kind::Text, "How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats");
-const SOURCE: Param = Param::new("source", Kind::Choice(|| ModSource::ALL.into_iter().map(|s| s.key()).collect()), "What drives it: its curve, or each note's pressure, timbre or pitch").needed();
+const SOURCE: Param = Param::new("source", Kind::Choice(|| ModSource::ALL.into_iter().map(|s| s.key()).collect()), "What drives it: its curve, how loud a sound is, or each note's pressure, timbre or pitch").needed();
 const AMOUNT: Param = Param::new("amount", Kind::within(-1.0, 1.0), "How far it moves the parameter, of its whole range; 0.25 without it");
 const POINT: Param = Param::new("point", Kind::INDEX, "A point's index in the curve").needed();
+const BAND: Param = Param::new("band", Kind::Choice(|| vec!["all", "low", "mid", "high"]), "Which part of the sound: all of it, under 150 Hz, 250 to 2500 Hz or over 5 kHz").needed();
+const SETTING: Param = Param::new("setting", Kind::Choice(|| follow::SETTINGS.to_vec()), "What of how it follows the sound").needed();
+const SET_TO: Param = Param::new("to", Kind::any(""), "What that is then: in Hz, dB or ms as it is; for Follow, 0 the level and 1 each hit").needed();
 
 pub static MODULATORS: Tool<Run> = Tool {
     name: "modulators",
     title: "Modulators",
-    about: "Gives a device modulators: curves that go round and move parameters of its track while it plays. get_device modulators tells them.",
+    about: "Gives a device modulators: curves that go round, or sounds followed, and move parameters of its track while it plays. get_device modulators tells them.",
     open: false,
     actions: &[
         changes("add", "adds one, a bar long without length; gives its index", &[DEVICE, MOD_LENGTH], Run::Says("modulator {device} add {length}", Gives::Number("modulator"))),
         changes("remove", "takes one away", &[DEVICE, MODULATOR], Run::Says("modulator {device} {modulator} remove", Gives::Nothing)),
         changes("length", "sets how long its curve is", &[DEVICE, MODULATOR, MOD_LENGTH.needed()], Run::Says("modulator {device} {modulator} length {length}", Gives::Nothing)),
         changes("source", "sets what drives it", &[DEVICE, MODULATOR, SOURCE], Run::Says("modulator {device} {modulator} source {source}", Gives::Nothing)),
+        changes("sound", "has one whose source is audio follow that sound; without either, its own track's, or on a Visualizer what it draws", &[DEVICE, MODULATOR, KEY_TRACK, KEY_DEVICE, KEY_OUTPUT], Run::Does(followed_sound)),
+        changes("band", "has it follow only a part of the sound", &[DEVICE, MODULATOR, BAND], Run::Says("modulator {device} {modulator} band {band}", Gives::Nothing)),
+        changes("set", "sets how it follows the sound", &[DEVICE, MODULATOR, SETTING, SET_TO], Run::Says("modulator {device} {modulator} set {setting} {to}", Gives::Nothing)),
         changes("map", "has it move a parameter", &[DEVICE, MODULATOR, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AMOUNT], Run::Says("modulator {device} {modulator} map {target} {amount}", Gives::Nothing)),
         changes("unmap", "has it leave a parameter alone again", &[DEVICE, MODULATOR, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM], Run::Says("modulator {device} {modulator} unmap {target}", Gives::Nothing)),
         changes("mapping", "has what the user turns next be mapped to it, or stops that", &[DEVICE, MODULATOR, ON.needed()], Run::Says("modulator {device} {modulator} mapping {on}", Gives::Nothing)),

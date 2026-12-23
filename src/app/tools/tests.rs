@@ -191,6 +191,20 @@ fn an_agent_makes_a_song_with_the_tools() {
 
     let wave = json!({ "action": "wavetable", "device": synth, "oscillator": 0, "table": "FM" });
     mms.get("device_content", wave);
+    // A modulator follows another track's sound, set as it is told.
+    let modulator = mms.get("modulators", json!({ "action": "add", "device": synth }))["modulator"].clone();
+    let on = |action: &str, given: serde_json::Value| {
+        let mut all = json!({ "action": action, "device": synth, "modulator": modulator });
+        all.as_object_mut().unwrap().extend(given.as_object().unwrap().clone());
+        all
+    };
+    mms.get("modulators", on("source", json!({ "source": "audio" })));
+    mms.get("modulators", on("sound", json!({ "from_track": first })));
+    mms.get("modulators", on("band", json!({ "band": "low" })));
+    mms.get("modulators", on("set", json!({ "setting": "Release", "to": 80 })));
+    let told = mms.get("get_device", json!({ "action": "modulators", "device": synth }))["modulators"].as_array().unwrap().iter().find(|m| m["index"] == modulator).unwrap()["follows"].clone();
+    assert_eq!((&told["sound"], &told["set"]["High Cut"], &told["set"]["Release"]), (&json!(first.to_string()), &json!("150 Hz"), &json!("80 ms")));
+
     let kick = json!({ "action": "click_sample", "device": synth, "path": "/nothing.wav" });
     assert!(mms.call("device_content", kick).unwrap_err().contains("is no Kick Synth but Polysynth"));
 }

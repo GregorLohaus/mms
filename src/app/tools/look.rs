@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{App, BEAT, CLIP, Gives, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
 use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
-use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, Note, PluginFormat, Track, WarpMarker};
+use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, ModSource, Note, PluginFormat, Track, WarpMarker};
 
 type Told = Result<Reply, String>;
 
@@ -409,7 +409,11 @@ fn modulators(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     let (track, d) = app.device_at(args)?;
     let list = d.modulators.iter().enumerate().map(|(i, m)| {
         let moves = m.targets.iter().map(|t| json!({ "what": track.param_label(t.target), "amount": round(t.amount) }));
-        json!({ "index": i, "source": m.source.key(), "length": m.length, "length_is": crate::model::mod_length_label(m.length, app.project.beats_per_bar), "points": points(&m.points), "moves": moves.collect::<Vec<_>>() })
+        let follows = (m.source == ModSource::Audio).then(|| {
+            let set = m.follow.params.iter().map(|p| (p.name.clone(), json!(p.format(p.value)))).collect::<serde_json::Map<_, _>>();
+            json!({ "sound": d.followed(m).map_or("its own track".to_string(), |s| s.key()), "set": set, "is_at": round(m.follow.now.get()) })
+        });
+        json!({ "index": i, "source": m.source.key(), "follows": follows, "length": m.length, "length_is": crate::model::mod_length_label(m.length, app.project.beats_per_bar), "points": points(&m.points), "moves": moves.collect::<Vec<_>>() })
     });
     Ok(json!({ "modulators": list.collect::<Vec<_>>() }).into())
 }

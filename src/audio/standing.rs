@@ -244,7 +244,8 @@ mod tests {
     fn a_return_is_followed_by_what_is_sent_to_it_from_tracks_not_heard_in_a_clips_export_too() {
         let (mut project, kick, tone, id) = pumped(true, [true, false]);
         let back = project.add_return(None);
-        project.track_mut(kick).unwrap().send_mut(back).unwrap().amount.value = 1.0;
+        let send = &mut project.track_mut(kick).unwrap().send_mut(back).unwrap().amount;
+        send.value = send.normalize(0.0);
         let device = &mut project.track_mut(tone).unwrap().devices[1];
         device.sidechain = Some(Sidechain::Track(back));
         device.modulators[0].follow.from = None;

@@ -18,6 +18,9 @@ pub const HOLD: usize = 7;
 pub const RELEASE: usize = 8;
 pub const SMOOTH: usize = 9;
 
+/// What its settings are called, by their places.
+pub const SETTINGS: [&str; 10] = ["Low Cut", "High Cut", "Follow", "Gain", "Threshold", "Range", "Attack", "Hold", "Release", "Smooth"];
+
 /// What `BY` has it follow: how loud the sound is, or each hit in it.
 pub const HITS: f32 = 1.0;
 
@@ -59,16 +62,16 @@ impl Now {
 impl Default for Follow {
     fn default() -> Self {
         let params = vec![
-            Param::with_curve("Low Cut", LOWEST, HIGHEST, LOWEST, "Hz", Curve::Log),
-            Param::with_curve("High Cut", LOWEST, HIGHEST, HIGHEST, "Hz", Curve::Log),
-            Param::choice("Follow", &["Level", "Hits"], 0),
-            Param::new("Gain", -24.0, 36.0, 0.0, "dB"),
-            Param::new("Threshold", -80.0, 0.0, -40.0, "dB"),
-            Param::new("Range", 0.0, 60.0, 40.0, "dB"),
-            Param::with_curve("Attack", 0.0, 500.0, 5.0, "ms", Curve::Square),
-            Param::with_curve("Hold", 0.0, 1000.0, 0.0, "ms", Curve::Square),
-            Param::with_curve("Release", 1.0, 5000.0, 200.0, "ms", Curve::Square),
-            Param::with_curve("Smooth", 0.0, 500.0, 0.0, "ms", Curve::Square),
+            Param::with_curve(SETTINGS[LOW], LOWEST, HIGHEST, LOWEST, "Hz", Curve::Log),
+            Param::with_curve(SETTINGS[HIGH], LOWEST, HIGHEST, HIGHEST, "Hz", Curve::Log),
+            Param::choice(SETTINGS[BY], &["Level", "Hits"], 0),
+            Param::new(SETTINGS[GAIN], -24.0, 36.0, 0.0, "dB"),
+            Param::new(SETTINGS[THRESHOLD], -80.0, 0.0, -40.0, "dB"),
+            Param::new(SETTINGS[RANGE], 0.0, 60.0, 40.0, "dB"),
+            Param::with_curve(SETTINGS[ATTACK], 0.0, 500.0, 5.0, "ms", Curve::Square),
+            Param::with_curve(SETTINGS[HOLD], 0.0, 1000.0, 0.0, "ms", Curve::Square),
+            Param::with_curve(SETTINGS[RELEASE], 1.0, 5000.0, 200.0, "ms", Curve::Square),
+            Param::with_curve(SETTINGS[SMOOTH], 0.0, 500.0, 0.0, "ms", Curve::Square),
         ];
         Self { from: None, params, now: Now::default() }
     }

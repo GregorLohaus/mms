@@ -5,7 +5,7 @@ use eframe::egui::{self, ViewportCommand};
 
 use super::App;
 use crate::control::split;
-use crate::model::{ClipContent, Device, PluginFormat, Uid};
+use crate::model::{ClipContent, Device, PluginFormat, Uid, View};
 use crate::ui::multiplayer::Replacement;
 
 pub enum Reply {
@@ -1601,47 +1601,40 @@ impl App {
             "clip-range" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let clip = self.project.clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
+                let origin = clip.start - clip.offset;
                 let sliced = args.last().map(String::as_str) == Some("sliced");
                 match args.get(2).map(String::as_str) {
-                    Some("copy") => {
-                        let board = clip.copy_range(arg(args, 3, "start")?, arg(args, 4, "end")?);
+                    // In content beats: as the editor does it with the clip open on its own.
+                    Some(what @ ("copy" | "cut" | "duplicate")) => {
+                        let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
+                        let (start, end) = (origin + a, origin + b);
+                        let Some(mut board) = self.project.copy_time(&[id], start, end, View::Alone) else {
+                            return Err(format!("clip {} doesn't play {a} to {b} of its content", id.0));
+                        };
                         let length = board.length;
+                        if what == "duplicate" {
+                            if self.project.duplicate_time_in(&[id], start, end, View::Alone, sliced).is_none() {
+                                return Err("nothing to duplicate".into());
+                            }
+                            self.session.action_label = Some(if sliced { "Duplicate Time Sliced" } else { "Duplicate Time" }.into());
+                            return Ok(ok(""));
+                        }
+                        if what == "cut" {
+                            board.gone = !sliced;
+                            self.project.silence_time(id, start, end, View::Alone, sliced);
+                            self.session.selection.prune(&self.project);
+                            self.session.action_label = Some(if sliced { "Cut Time Sliced" } else { "Cut Time" }.into());
+                        }
                         self.session.range_clipboard = Some(board);
                         return Ok(ok(format!("{length}")));
                     }
-                    Some("cut") => {
-                        let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
-                        let track = self.project.clip_track(id).map(|t| t.id).ok_or("no such clip")?;
-                        // As the editor cuts it: a time selection over where the clip plays it.
-                        let played = clip.pieces().iter().any(|p| a >= p.content - 1e-9 && a < p.content + p.end - p.start - 1e-9);
-                        if !played || b <= a {
-                            return Err(format!("clip {} doesn't play {a} to {b} of its content", id.0));
-                        }
-                        let start = clip.project_beat(a, clip.start);
-                        let before = (self.session.selection.time, std::mem::take(&mut self.session.selection.time_tracks));
-                        self.session.selection.time = Some(crate::session::TimeSelection { start, end: start + b - a });
-                        self.session.selection.time_tracks = [track].into();
-                        let done = crate::ui::time_tools::cut(&mut self.project, &mut self.session, &[id], sliced);
-                        (self.session.selection.time, self.session.selection.time_tracks) = before;
-                        if !done {
-                            return Err("nothing to cut".into());
-                        }
-                        return Ok(ok(format!("{}", b - a)));
-                    }
                     Some("paste") => {
                         let board = self.session.range_clipboard.clone().ok_or("nothing copied")?;
-                        let at = arg(args, 3, "beat of the content")?;
-                        if !self.project.clip_and_ids(id).is_some_and(|(c, ids)| c.paste_range(&board, at, sliced, ids)) {
+                        let at: f64 = arg(args, 3, "beat of the content")?;
+                        if !self.project.paste_time_into(&board, id, origin + at, sliced) {
                             return Err("nothing to paste here".into());
                         }
                         self.session.action_label = Some(if sliced { "Paste Time Sliced" } else { "Paste Time" }.into());
-                    }
-                    Some("duplicate") => {
-                        let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
-                        if !self.project.clip_and_ids(id).is_some_and(|(c, ids)| c.duplicate_range(a, b, sliced, ids)) {
-                            return Err("nothing to duplicate".into());
-                        }
-                        self.session.action_label = Some(if sliced { "Duplicate Time Sliced" } else { "Duplicate Time" }.into());
                     }
                     _ => return Err("expected copy <start> <end> | cut <start> <end> [sliced] | paste <at> [sliced] | duplicate <start> <end> [sliced]".into()),
                 }

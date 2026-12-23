@@ -967,7 +967,7 @@ fn reversed_slices_play_backwards_and_fades_shape_the_clip() {
                 m.markers = vec![WarpMarker { id: 1, beat: 0.0, source: 0.0 }, WarpMarker { id: 2, beat: 8.0, source: 4.0 }];
             }
         }
-        assert!(clip.reverse_range(2.0, 10.0));
+        assert!(clip.reverse_range(2.0, 10.0, crate::model::View::Song));
         project.track_mut(t).unwrap().clips.push(clip);
         let mut rig = Rig::new();
         let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));

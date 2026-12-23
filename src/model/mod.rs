@@ -18,6 +18,7 @@ mod ranges;
 mod scale;
 mod settings;
 mod slices;
+mod time_ranges;
 
 pub use bank::Banked;
 pub use input::{Monitor, TrackInput};
@@ -32,7 +33,8 @@ pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
-pub use ranges::{Material, RangeBoard, SliceBoard};
+pub use ranges::{Material, SliceBoard};
+pub use time_ranges::{TimeBoard, View};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
 pub use slices::{Segment, Slice, Slices, Voice};
@@ -808,11 +810,6 @@ impl Project {
     pub fn clip_mut(&mut self, id: Uid) -> Option<&mut Clip> {
         self.locate_clip(id)
             .map(|(t, c)| &mut self.tracks[t].clips[c])
-    }
-
-    /// Clip `id`, with the ids for what is new in it.
-    pub fn clip_and_ids(&mut self, id: Uid) -> Option<(&mut Clip, &mut NextId)> {
-        self.locate_clip(id).map(|(t, c)| (&mut self.tracks[t].clips[c], &mut self.next_id))
     }
 
     pub fn clip_track(&self, id: Uid) -> Option<&Track> {
@@ -2085,7 +2082,7 @@ mod slice_tests {
             m.add(Note::new(60, 0.0, 1.0, 0.8));
             m.add(Note::new(62, 2.0, 0.5, 0.8));
         }
-        assert!(clip.reverse_range(8.0, 12.0));
+        assert!(clip.reverse_range(8.0, 12.0, View::Song));
         let ClipContent::Midi(m) = &clip.content else { unreachable!() };
         assert_eq!(m.notes.iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(), vec![(60, 0.0), (62, 2.0)], "the notes stay as written");
         let mut track = Track::new(Uid(3), "t", Color32::WHITE);
@@ -2095,7 +2092,7 @@ mod slice_tests {
         let mut audio = Clip::new(Uid(2), "b".into(), ClipKind::Audio, 8.0, 4.0);
         audio.offset = 2.0;
         audio.fade_in = 1.0;
-        assert!(audio.reverse_range(8.0, 12.0));
+        assert!(audio.reverse_range(8.0, 12.0, View::Song));
         let ClipContent::Audio(m) = &audio.content else { unreachable!() };
         assert_eq!(m.slices.play(2.0), Some(6.0));
         assert!((audio.fade_gain(8.0)).abs() < 1e-6 && (audio.fade_gain(9.5) - 1.0).abs() < 1e-6);

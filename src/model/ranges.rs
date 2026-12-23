@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use super::clip::{Clip, ClipContent, CompSegment, Note, fresh_note_id};
 use super::note_ops::NoteLayer;
+use super::time_ranges::View;
 use super::NextId;
 
 /// What one slice plays, taken with it when it is copied: a MIDI clip's notes or a drawing's frames
@@ -56,18 +57,62 @@ pub struct RangeBoard {
     pub gone: bool,
 }
 
+impl RangeBoard {
+    /// `boards`, each from its beat on, as one of `length`, silent between them.
+    pub(super) fn laid(boards: Vec<(f64, RangeBoard)>, length: f64) -> RangeBoard {
+        let from = boards.first().and_then(|b| b.1.sliced.from).filter(|f| boards.iter().all(|b| b.1.sliced.from == Some(*f)));
+        let mut one = RangeBoard { length, sliced: SliceBoard { from, ..Default::default() }, ..Default::default() };
+        let written = !boards.is_empty() && boards.iter().all(|b| b.1.played.is_some());
+        for (at, b) in boards {
+            match (&mut one.played, b.played.filter(|_| written)) {
+                (Some(Material::Notes(all)), Some(Material::Notes(notes))) => all.extend(notes.into_iter().map(|n| Note { start: n.start + at, ..n })),
+                (Some(Material::Frames(all)), Some(Material::Frames(frames))) => all.extend(frames.into_iter().map(|f| super::Frame { beat: f.beat + at, ..f })),
+                (played, Some(Material::Notes(notes))) => *played = Some(Material::Notes(notes.into_iter().map(|n| Note { start: n.start + at, ..n }).collect())),
+                (played, Some(Material::Frames(frames))) => {
+                    // Nothing shows before the first.
+                    let blank = (at > 1e-9).then(|| super::Frame { beat: 0.0, strokes: Default::default(), tween: false });
+                    *played = Some(Material::Frames(blank.into_iter().chain(frames.into_iter().map(|f| super::Frame { beat: f.beat + at, ..f })).collect()));
+                }
+                _ => {}
+            }
+            if let Some(Material::Frames(all)) = &mut one.played
+                && at + b.length < length - 1e-9
+            {
+                all.push(super::Frame { beat: at + b.length, strokes: Default::default(), tween: false });
+            }
+            one.sliced.slices.extend(b.sliced.slices.into_iter().map(|s| super::Slice { start: s.start - b.sliced.origin + at, ..s }));
+            one.sliced.material.extend(b.sliced.material);
+            one.layers.extend(b.layers.into_iter().map(|l| NoteLayer { start: l.start + at, end: l.end + at, ..l }));
+            one.takes.extend(b.takes.into_iter().map(|t| CompSegment { start: t.start + at, end: t.end + at, ..t }));
+        }
+        // A part starting where another ends shows from there, not the end of that one.
+        if let Some(Material::Frames(all)) = &mut one.played {
+            let next: Vec<f64> = all.iter().skip(1).map(|f| f.beat).chain([f64::INFINITY]).collect();
+            let mut next = next.into_iter();
+            all.retain(|f| next.next().is_none_or(|n| n > f.beat + 1e-9));
+        }
+        one
+    }
+
+    /// Whether what it plays can play in `content`.
+    pub(super) fn fits(&self, content: &ClipContent) -> bool {
+        content.fits(&self.sliced)
+    }
+}
+
 /// What a clip's time ranges and slices are worked on through: ranges are beats of its content, and
 /// whatever borders, gaps, crossfades and loops of slices they run over are dealt with here.
 impl Clip {
-    /// The stretches of its content it plays from `start` to `end` of the song, in the order it
-    /// plays them, one its loop plays again once.
-    pub fn content_ranges(&self, start: f64, end: f64) -> Vec<(f64, f64)> {
+    /// The stretches of its content `view` shows from `start` to `end` of the song, in the order of
+    /// its content, those that share part of it (in passes of its loop) as one.
+    pub fn content_ranges(&self, start: f64, end: f64, view: View) -> Vec<(f64, f64)> {
+        let mut found: Vec<(f64, f64)> = self.stretches(start, end, view).iter().map(|s| (s.content, s.content + s.length)).collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut ranges: Vec<(f64, f64)> = Vec::new();
-        for p in self.pieces() {
-            let (s, e) = (start.max(p.start), end.min(p.end));
-            let range = (p.content + s - p.start, p.content + e - p.start);
-            if e > s + 1e-9 && !ranges.iter().any(|r| (r.0 - range.0).abs() < 1e-9 && (r.1 - range.1).abs() < 1e-9) {
-                ranges.push(range);
+        for (a, b) in found {
+            match ranges.last_mut() {
+                Some(last) if a < last.1 - 1e-9 => last.1 = last.1.max(b),
+                _ => ranges.push((a, b)),
             }
         }
         ranges
@@ -99,24 +144,13 @@ impl Clip {
         true
     }
 
-    /// Puts what plays from `a` to `b` of its content right after it, as written or `sliced`: then
-    /// cut there, its copy playing the same material. Says whether it did.
-    pub fn duplicate_range(&mut self, a: f64, b: f64, sliced: bool, ids: &mut NextId) -> bool {
-        let board = self.copy_range(a, b);
-        if sliced {
-            self.cut_slice(a);
-            self.cut_slice(b);
-        }
-        self.paste_range(&board, b, sliced, ids)
-    }
-
     /// Makes it silent from `start` to `end` of the song, as long as it was: what plays there
     /// deleted, or `sliced`, only no slice left there. Says whether it could: a file with nothing
     /// left to play stays as it was.
-    pub fn silence(&mut self, start: f64, end: f64, sliced: bool) -> bool {
+    pub fn silence(&mut self, start: f64, end: f64, view: View, sliced: bool) -> bool {
         let extent = self.visible_content();
         let mut content = self.content.clone();
-        let done = self.content_ranges(start, end).into_iter().all(|(a, b)| if sliced { content.open_range(a, b, extent) } else { content.delete_range(a, b, extent) });
+        let done = self.content_ranges(start, end, view).into_iter().all(|(a, b)| if sliced { content.open_range(a, b, extent) } else { content.delete_range(a, b, extent) });
         if done {
             self.content = content;
         }
@@ -124,8 +158,8 @@ impl Clip {
     }
 
     /// Plays it backwards from `start` to `end` of the song. Says whether it plays there.
-    pub fn reverse_range(&mut self, start: f64, end: f64) -> bool {
-        let ranges = self.content_ranges(start, end);
+    pub fn reverse_range(&mut self, start: f64, end: f64, view: View) -> bool {
+        let ranges = self.content_ranges(start, end, view);
         for (a, b) in &ranges {
             self.reverse_content(*a, *b);
         }
@@ -148,10 +182,28 @@ impl Clip {
         joined
     }
 
+    /// Makes each stretch of its content `view` shows from `start` to `end` of the song one slice.
+    /// Says whether any could be.
+    pub fn join_time(&mut self, start: f64, end: f64, view: View) -> bool {
+        self.content_ranges(start, end, view).into_iter().filter(|(a, b)| self.join_range(*a, *b).is_some()).count() > 0
+    }
+
+    /// Cuts the slices playing at `start` and `end` of the song, where `view` shows it there. Says
+    /// whether it cut any.
+    pub fn cut_time(&mut self, start: f64, end: f64, view: View) -> bool {
+        let shown = self.stretches(start, end, view);
+        let edges = [shown.first().map(|s| s.content), shown.last().map(|s| s.content + s.length)];
+        edges.into_iter().flatten().filter(|at| self.cut_slice(*at)).count() > 0
+    }
+
     /// Cuts the slice playing at `at` of its content in two there. Says whether it did.
     pub fn cut_slice(&mut self, at: f64) -> bool {
-        let extent = self.visible_content();
-        self.content.slices_mut().cut(at, extent).is_some()
+        let (extent, before) = (self.visible_content(), self.content.slices().clone());
+        let cut = self.content.slices_mut().cut(at, extent).is_some();
+        if !cut {
+            *self.content.slices_mut() = before;
+        }
+        cut
     }
 
     /// Its slices `ids` copied, marked as its own (see `SliceBoard::from`).
@@ -729,7 +781,8 @@ mod border_tests {
         let mut ids = NextId(100);
         let mut c = make();
         // The crossfade at 4 in the middle.
-        assert!(c.duplicate_range(2.0, 6.0, false, &mut ids));
+        let board = c.copy_range(2.0, 6.0);
+        assert!(c.paste_range(&board, 6.0, false, &mut ids));
         let near = |c: &Clip, at: f64| c.content.slices().sounding(at);
         assert_eq!(near(&c, 7.8), near(&make(), 3.8), "still crossfading in the copy");
         assert_eq!(near(&c, 7.8).len(), 2);

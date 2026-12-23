@@ -1,4 +1,4 @@
-use crate::model::{AutomationPoint, Clip, Project, Uid};
+use crate::model::{AutomationPoint, Clip, Project, Uid, View};
 use crate::session::{Selection, TimeSelection};
 
 fn time_tracks(selection: &Selection) -> Option<(TimeSelection, Vec<Uid>)> {
@@ -88,17 +88,18 @@ pub fn join_time(project: &mut Project, selection: &mut Selection) -> Result<&'s
     Ok(label)
 }
 
-pub fn reverse(project: &mut Project, selection: &Selection, clips: &[Uid]) -> Option<&'static str> {
+pub fn reverse(project: &mut Project, selection: &Selection, clips: &[Uid], view: View) -> Option<&'static str> {
     let mut done = false;
     for id in clips {
         let Some(track) = project.clip_track(*id).map(|t| t.id) else { continue };
         let range = match selection.time {
             Some(t) if selection.time_tracks.contains(&track) => Some((t.start, t.end)),
             Some(_) => None,
-            None => project.clip(*id).map(|c| (c.start, c.end())),
+            // All of it, whichever way it is shown.
+            None => Some((f64::NEG_INFINITY, f64::INFINITY)),
         };
         if let (Some((a, b)), Some(clip)) = (range, project.clip_mut(*id)) {
-            done |= clip.reverse_range(a, b);
+            done |= clip.reverse_range(a, b, view);
         }
     }
     done.then_some("Reverse")

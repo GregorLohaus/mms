@@ -309,7 +309,7 @@ mod tests {
         let a = audio(&mut project, track, 0.0, 8.0, "/loop.wav");
         let b = project.split_clip(a, 4.0).unwrap();
         project.clip_mut(b).unwrap().start = 10.0;
-        project.clip_mut(a).unwrap().reverse_range(1.0, 2.0);
+        project.clip_mut(a).unwrap().reverse_range(1.0, 2.0, crate::model::View::Song);
         let before: Vec<_> = (0..56).map(|k| heard(&project, track, k as f64 * 0.25 + 0.1)).collect();
         let made = project.join_range(1.0, 13.0, &[track]).unwrap();
         assert_eq!(made.len(), 1);

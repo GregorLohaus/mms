@@ -725,7 +725,7 @@ pub struct Session {
     /// Slices copied with what each plays, to paste as slices of their own.
     pub slice_clipboard: crate::model::SliceBoard,
     /// A time range of a clip copied, to paste as written or sliced.
-    pub range_clipboard: Option<crate::model::RangeBoard>,
+    pub range_clipboard: Option<crate::model::TimeBoard>,
     /// The slices picked in the editor: the clip and its slices' ids.
     pub slices: Option<(crate::model::Uid, std::collections::BTreeSet<u32>)>,
     /// Automation lanes are shown under tracks (and in the timeline editor) when this is on.

@@ -13,6 +13,7 @@ pub mod eq;
 pub mod filter;
 mod follower;
 mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod input;
 mod capture;
@@ -177,6 +178,8 @@ pub struct Probe {
     pub phase: f32,
     /// What a de-esser goes by, in dB: its band against what is under it, or its level.
     pub level: f32,
+    /// Where an effect's sweep is on each side, in Hz: a phaser's.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note

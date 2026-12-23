@@ -2,6 +2,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Response, Sc
 
 use super::theme;
 use super::widgets::{self, Handle, List, Pick, Table};
+use crate::audio::heard::Heard;
 use crate::keymap;
 use crate::model::{Branch, Device, DeviceBoard, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::multiplayer::On;
@@ -68,10 +69,14 @@ pub fn key_sources(project: &Project, track: Uid) -> Vec<(Sidechain, String)> {
 }
 
 pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sidechain, String)]) {
-    let choices = std::iter::once((None, "No sidechain".to_string())).chain(sources.iter().map(|(k, n)| (Some(*k), n.clone())));
-    crate::ui::widgets::Dropdown::new(("sidechain", device.id))
-        .show_value(ui, &mut device.sidechain, choices)
+    sound_picker(ui, ("sidechain", device.id), &mut device.sidechain, "No sidechain", sources)
         .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
+}
+
+/// Picks a sound from `sources` (see `key_sources`), or none, which is called `none`.
+pub(super) fn sound_picker(ui: &mut Ui, id_salt: impl std::hash::Hash, from: &mut Option<Sidechain>, none: &str, sources: &[(Sidechain, String)]) -> Response {
+    let choices = std::iter::once((None, none.to_string())).chain(sources.iter().map(|(k, n)| (Some(*k), n.clone())));
+    crate::ui::widgets::Dropdown::new(id_salt).show_value(ui, from, choices)
 }
 
 /// The settings a plugin has that aren't parameters: its curves, texts and files. Whether one changed.
@@ -188,13 +193,15 @@ pub fn card_params(device: &Device) -> Vec<usize> {
 }
 
 /// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
-/// bands, or a layer device's levels and pans past its layers, do not.
+/// bands, a layer device's levels and pans past its layers, or what a Visualizer draws otherwise by,
+/// do not.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::{layer, split};
+    use crate::model::{layer, split, visualizer};
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         _ if device.is_layer() => param < layer::level(device.layers()),
+        "Visualizer" => visualizer::used(device.choice(visualizer::MODE), param),
         _ => true,
     }
 }
@@ -629,7 +636,7 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
     Some(hot)
 }
 
-pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost) {
+pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost, heard: &Heard) {
     let Some(track_id) = session.selection.track else {
         widgets::empty_panel(ui, "Select a track to see its device chain");
         return;
@@ -827,7 +834,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 } else {
                                     // On the card's own lines, as its rows are.
                                     let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
-                                    super::modulators::column(ui, column, track, index, session, &time, beats_per_bar);
+                                    super::modulators::column(ui, column, track, index, session, &super::modulators::Around { time: &time, beats_per_bar, sounds: &keys, heard });
                                     // A point over the column, so the card's edge and the column's are one line.
                                     Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
                                 };
@@ -932,6 +939,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         if keyed {
                                             sidechain_picker(ui, &mut track.devices[index], &keys);
                                         }
+                                        if name == "Visualizer" {
+                                            super::visualizer_editor::source(ui, &mut track.devices[index], &keys);
+                                        }
                                         super::presets::menu(ui, track, id, session);
                                     });
                                     if name == "Scope" {
@@ -963,7 +973,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 match (device.folded, device.modulators_folded) {
                                     (true, _) => (0.0, theme::ROW_H),
                                     (false, true) => (0.0, theme::ROW_H * 2.0),
-                                    (false, false) => (super::modulators::natural_height(device.modulators.len()), theme::ROW_H * 2.0),
+                                    (false, false) => (super::modulators::natural_height(&device.modulators), theme::ROW_H * 2.0),
                                 }
                             }
                             _ => (0.0, theme::ROW_H * 2.0),

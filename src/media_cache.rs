@@ -497,6 +497,8 @@ pub struct MediaCache {
     pub ofx: crate::ofx::Rack,
     /// The GPU compositor the preview draws with; None until the app hands over its GPU device.
     pub screen: Option<crate::compositor::Screen>,
+    /// What the Audio modulators and Visualizers hear, for the picture that moves with it.
+    pub heard: crate::audio::standing::Listening,
     live: bool,
 }
 
@@ -549,8 +551,14 @@ impl MediaCache {
             rate: 48000,
             generation: 0,
             flows: HashMap::new(),
+            heard: Default::default(),
             live: false,
         }
+    }
+
+    /// Has the app draw again, for what is worked out beside it.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
     }
 
     fn source(&mut self, path: &Path) -> &mut Source {

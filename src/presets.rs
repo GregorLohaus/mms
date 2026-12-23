@@ -4,7 +4,9 @@
 //! Built-in presets come from `presets/` in the source; yours are kept in
 //! `presets/devices/audio/<device>/` (instruments and audio and note effects) or
 //! `presets/devices/video/<device>/` in the config directory, and replace a built-in one of the
-//! same name. Loading a preset sets every parameter: those it doesn't name go back to their defaults.
+//! same name. Loading a preset sets every parameter: those it doesn't name go back to their defaults,
+//! and the Audio modulators moving the device's own parameters become the preset's, listening to what
+//! those there did.
 //!
 //! A built-in preset is made or changed in the app: saved, then its file copied to where it goes
 //! under `presets/`. What it says it is (its `description`) stays with one saved over it.
@@ -16,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use crate::file::preset::{self as file, EXTENSION};
 use crate::media_store;
 use crate::model::drum_machine::{self as dm, Kit, Source};
-use crate::model::{Cycle, Device, DeviceKind, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Tuning};
+use crate::model::{Cycle, Device, DeviceKind, Follow, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Tuning};
 
 /// A built-in preset: where it is under `presets/`, and its file.
 type BuiltIn = (&'static str, &'static [u8]);
@@ -41,6 +43,8 @@ pub struct Preset {
     /// What each note's expressions move of the device's own parameters, `in_order`, when the
     /// preset says (one that doesn't leaves the device's as they are).
     pub(crate) expressions: Option<Vec<Expression>>,
+    /// The sounds that move the device's own parameters.
+    pub(crate) followers: Vec<Follower>,
     /// The file it was read from, for one of yours; built-in ones have none.
     pub path: Option<PathBuf>,
     pub(crate) built_in: Option<&'static BuiltIn>,
@@ -143,6 +147,52 @@ fn set_expressions(device: &mut Device, wanted: &[Expression]) {
     device.modulators.retain(|m| !m.source.per_note() || !m.targets.is_empty());
 }
 
+/// An Audio modulator of a preset: how it follows what it listens to, and the parameters of its
+/// device it moves, by name, each by a share of its range at full. Which sound it is belongs to the
+/// project: a preset's has none.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Follower {
+    pub follow: Follow,
+    pub targets: Vec<(String, f32)>,
+}
+
+/// The Audio modulators that move `device`'s own parameters.
+fn followers(device: &Device) -> Vec<Follower> {
+    let own = |t: &Modulation| match t.target {
+        ParamTarget::Device { device: id, param } if id == device.id => Some((device.params.get(param)?.name.clone(), t.amount)),
+        _ => None,
+    };
+    let all = device.modulators.iter().filter(|m| m.source == ModSource::Audio);
+    all.map(|m| Follower { follow: Follow { from: None, ..m.follow.clone() }, targets: m.targets.iter().filter_map(own).collect() }).filter(|f| !f.targets.is_empty()).collect()
+}
+
+/// The Audio modulators that move `device`'s own parameters become `wanted`, each listening to what
+/// the one in its place did. What they moved on other devices they go on moving.
+fn set_followers(device: &mut Device, wanted: &[Follower]) {
+    // The same but for the digits a file leaves out.
+    let alike = |a: &Follower, b: &Follower| a.targets == b.targets && a.follow.params.iter().zip(&b.follow.params).all(|(p, q)| p.same(p.value, q.value));
+    let has = followers(device);
+    if has.len() == wanted.len() && has.iter().zip(wanted).all(|(a, b)| alike(a, b)) {
+        return;
+    }
+    let id = device.id;
+    let own = |t: &Modulation| matches!(t.target, ParamTarget::Device { device: d, .. } if d == id);
+    let mut sources = Vec::new();
+    device.modulators.retain_mut(|m| {
+        if m.source != ModSource::Audio || !m.targets.iter().any(own) {
+            return true;
+        }
+        sources.push(m.follow.from);
+        m.targets.retain(|t| !own(t));
+        !m.targets.is_empty()
+    });
+    for (i, f) in wanted.iter().enumerate() {
+        let targets = f.targets.iter().filter_map(|(name, amount)| Some(Modulation { target: ParamTarget::Device { device: id, param: device.params.iter().position(|p| p.name == *name)? }, amount: *amount })).collect();
+        let from = sources.get(i).or(sources.last()).copied().flatten();
+        device.add_modulator(Modulator { follow: Follow { from, ..f.follow.clone() }, ..Modulator::audio(None, targets) });
+    }
+}
+
 impl Preset {
     /// A preset of how `device` is set now.
     pub fn capture(device: &Device, name: &str) -> Self {
@@ -157,6 +207,7 @@ impl Preset {
             pattern: device.pattern,
             kit: device.kit.clone(),
             expressions: device.takes_expression().then(|| expressions(device)),
+            followers: followers(device),
             path: None,
             built_in: None,
         }
@@ -238,6 +289,7 @@ impl Preset {
         if let Some(wanted) = &self.expressions {
             set_expressions(device, wanted);
         }
+        set_followers(device, &self.followers);
         if device.name == "Polysynth" {
             device.tuning = self.tuning.clone();
         }
@@ -422,7 +474,7 @@ mod tests {
 
     /// A preset of `device` that says nothing.
     fn bare(device: &str) -> Preset {
-        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, kit: None, expressions: None, path: None, built_in: None }
+        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, kit: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
     }
 
     fn bytes(preset: &Preset) -> Vec<u8> {
@@ -511,6 +563,12 @@ mod tests {
         if d.takes_expression() {
             d.modulators = vec![Modulator::expression(ModSource::Timbre, vec![Modulation { target: ParamTarget::Device { device: d.id, param: 3 }, amount: -0.37 }])];
         }
+        for (k, band) in [1, 3].into_iter().enumerate() {
+            let mut m = Modulator::audio(None, vec![Modulation { target: ParamTarget::Device { device: d.id, param: k }, amount: 0.21 - 0.5 * k as f32 }]);
+            m.follow.set_band(band);
+            m.follow.params[crate::model::follow::RELEASE].value = 0.313;
+            d.add_modulator(m);
+        }
         d
     }
 
@@ -536,6 +594,11 @@ mod tests {
             }
             assert_eq!((&d.cycle, &d.tuning, &d.pattern), (&other.cycle, &other.tuning, &other.pattern), "{name}");
             assert_eq!(expressions(&d), expressions(&other), "{name}");
+            for (a, b) in followers(&d).iter().zip(&followers(&other)) {
+                assert_eq!(a.targets, b.targets, "{name}");
+                assert!(a.follow.params.iter().zip(&b.follow.params).all(|(p, q)| p.same(p.value, q.value)), "{name} follows {b:?}, not {a:?}");
+            }
+            assert_eq!(followers(&other).len(), 2, "{name}");
             assert_eq!(d.kit.as_ref().map(|k| &k.patterns), other.kit.as_ref().map(|k| &k.patterns));
             for (a, b) in d.kit.iter().flat_map(|k| &k.pads).zip(other.kit.iter().flat_map(|k| &k.pads)) {
                 assert_eq!((&a.name, a.note, a.source, a.choke, &a.preset), (&b.name, b.note, b.source, b.choke, &b.preset));
@@ -768,6 +831,33 @@ mod tests {
         let none = through_file(&Preset::capture(&none, "Plain"));
         none.apply(&mut d);
         assert!(expressions(&d).is_empty() && d.modulators.iter().any(|m| m.targets.iter().any(|t| t.target == other)));
+    }
+
+    #[test]
+    fn a_presets_audio_modulators_go_on_hearing_what_the_devices_did() {
+        use crate::model::{Sidechain, follow};
+        let mut d = Device::create("Transform", Uid(1)).unwrap();
+        let (own, other) = (ParamTarget::Device { device: Uid(1), param: 0 }, ParamTarget::Device { device: Uid(2), param: 5 });
+        let mut m = Modulator::audio(Some(Sidechain::Track(Uid(40))), vec![Modulation { target: own, amount: 0.2 }, Modulation { target: other, amount: 0.7 }]);
+        m.follow.set(follow::RELEASE, 90.0);
+        d.add_modulator(m);
+        d.add_modulator(Modulator::new(4.0));
+        let saved = through_file(&Preset::capture(&d, "Pumped"));
+        assert_eq!(saved.followers.len(), 1);
+        assert!(saved.followers[0].follow.from.is_none(), "which track it hears is the project's");
+        assert_eq!(saved.followers[0].targets, [(d.params[0].name.clone(), 0.2)]);
+        // Another setting of the modulator is another sound of the device; loading takes it back.
+        d.modulators[0].follow.set(follow::RELEASE, 900.0);
+        assert!(saved.differs(&d));
+        saved.apply(&mut d);
+        assert!(!saved.differs(&d));
+        let heard: Vec<_> = d.modulators.iter().filter(|m| m.source == ModSource::Audio).collect();
+        assert!(heard.iter().all(|m| m.follow.from == Some(Sidechain::Track(Uid(40)))), "{heard:?}");
+        assert!(heard.iter().any(|m| m.amount(other) == Some(0.7)) && heard.iter().any(|m| m.amount(own) == Some(0.2)));
+        assert_eq!(d.modulators.iter().filter(|m| m.source == ModSource::Cycle).count(), 1);
+        // One without any takes away those moving the device, not those moving others.
+        Preset::capture(&Device::create("Transform", Uid(3)).unwrap(), "Plain").apply(&mut d);
+        assert!(d.modulators.iter().all(|m| m.amount(own).is_none()) && d.modulators.iter().any(|m| m.amount(other).is_some()));
     }
 
     #[test]

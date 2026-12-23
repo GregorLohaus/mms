@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::io::{BufWriter, Read, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -7,9 +7,10 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::audio::heard::{Heard, Replay, Spool};
 use crate::audio::offline::{self, Offline};
 use crate::media_cache::{Info, MediaCache};
-use crate::model::{ClipContent, ClipKind, PluginFormat, Project, Uid};
+use crate::model::{ClipContent, ClipKind, ParamTarget, PluginFormat, Project, Uid};
 use crate::plugin::{Instance, PluginHost, Waker};
 use crate::compositor::{self, Compositor, Look, look};
 use crate::ui::preview::ofx_steps;
@@ -154,13 +155,27 @@ pub struct ClipRender {
     pub dir: PathBuf,
 }
 
+/// `project` with only `clip` in it, to be seen and heard, and beside it the tracks whose sound its
+/// track follows or draws, with their faders down.
 pub fn clip_project(project: &Project, clip: Uid) -> Project {
     let mut only = project.clone();
+    let own = project.clip_track(clip).map(|t| t.id);
+    let followed = project.heard_tracks(|t| Some(t.id) == own);
+    let mut around = HashSet::new();
+    let mut at = own;
+    while let Some(id) = at.filter(|id| around.insert(*id)) {
+        at = project.track(id).and_then(|t| t.parent);
+    }
     for track in &mut only.tracks {
-        track.clips.retain(|c| c.id == clip);
+        let beside = followed.contains(&track.id) && Some(track.id) != own;
+        track.clips.retain(|c| c.id == clip || beside);
         track.solo = false;
-        if !track.clips.is_empty() {
+        if Some(track.id) == own {
             track.mute = false;
+        } else if beside && !around.contains(&track.id) && track.parent.is_none_or(|p| around.contains(&p) || !followed.contains(&p)) {
+            track.volume.value = 0.0;
+            track.automation.retain(|l| l.target != ParamTarget::Volume);
+            track.devices.iter_mut().flat_map(|d| &mut d.modulators).for_each(|m| m.unmap(ParamTarget::Volume));
         }
     }
     only
@@ -196,11 +211,17 @@ pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mu
                 output.finish()
             });
             let _ = std::fs::remove_file(&audio);
+            let _ = std::fs::remove_file(heard_beside(&audio));
             let _ = tx.send(result);
             waker();
         })
         .map_err(|e| e.to_string())?;
     Ok(Job { path: spec.path, progress, stage, cancel, rx, handle: Some(handle), _instances: instances })
+}
+
+/// Where the audio pass writes what the picture follows and draws of the sound, beside the sound itself.
+fn heard_beside(audio: &Path) -> PathBuf {
+    audio.with_extension("heard")
 }
 
 struct Worker {
@@ -235,9 +256,12 @@ impl Worker {
     fn run(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, audio: &Path, output: &Path) -> Result<(), String> {
         let video = self.spec.format.video();
         let share = if video { 0.15 } else { 0.9 };
-        self.render_audio(project, snapshot, audio, share)?;
+        // How late the mix came out of the engine, whose frames what was heard is by.
+        let latency = snapshot.latency as u64;
+        let heard = video && snapshot.ears() > 0;
+        self.render_audio(project, snapshot, audio, heard, share)?;
         if video {
-            self.render_video(project, audio, output)?;
+            self.render_video(project, audio, heard.then_some(latency), output)?;
         } else {
             self.set("Encoding", share);
             let child = crate::platform::command("ffmpeg")
@@ -259,16 +283,26 @@ impl Worker {
         Ok(())
     }
 
-    fn render_audio(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, path: &Path, share: f64) -> Result<(), String> {
+    /// Renders the sound into `path`, and with `heard` what the picture needs of it beside it.
+    fn render_audio(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, path: &Path, heard: bool, share: f64) -> Result<(), String> {
         let frames = (self.seconds(project) * SAMPLE_RATE as f64).ceil() as usize;
+        let ears = snapshot.ears();
         let mut engine = Offline::new(snapshot, SAMPLE_RATE, self.spec.start);
         let mut file = BufWriter::new(std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
+        let beside = heard_beside(path);
+        let mut spool = match heard {
+            true => {
+                engine.keep_heard(ears);
+                Some(Spool(BufWriter::new(std::fs::File::create(&beside).map_err(|e| format!("{}: {e}", beside.display()))?)))
+            }
+            false => None,
+        };
         let mut block = vec![0f32; 1024 * 2];
         let mut done = 0;
         while done < frames {
             self.cancelled()?;
             let n = (frames - done).min(1024);
-            engine.render(&mut block[..n * 2]);
+            engine.render_heard(&mut block[..n * 2], spool.as_mut()).map_err(|e| format!("{}: {e}", beside.display()))?;
             let bytes: Vec<u8> = block[..n * 2].iter().flat_map(|s| s.to_le_bytes()).collect();
             file.write_all(&bytes).map_err(|e| e.to_string())?;
             done += n;
@@ -276,14 +310,29 @@ impl Worker {
                 self.set("Rendering audio", share * done as f64 / frames as f64);
             }
         }
+        if let Some(spool) = &mut spool {
+            spool.0.flush().map_err(|e| e.to_string())?;
+        }
         file.flush().map_err(|e| e.to_string())
     }
 
-    fn render_video(&self, project: &Project, audio: &Path, output: &Path) -> Result<(), String> {
+    /// Renders the picture, with the sound. `heard` is how late the audio pass's mix was where it
+    /// wrote down what the picture needs of it, None where it needs nothing.
+    fn render_video(&self, project: &Project, audio: &Path, heard: Option<u64>, output: &Path) -> Result<(), String> {
+        let mut project = project.clone();
+        let mut replay = match heard {
+            Some(latency) => {
+                let path = heard_beside(audio);
+                let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Some((latency, Replay::new(BufReader::new(file), SAMPLE_RATE as f64)))
+            }
+            None => None,
+        };
+        let silence = Heard::default();
         let spec = &self.spec;
         let (w, h) = (spec.width as usize & !1, spec.height as usize & !1);
         let fps = spec.fps.max(1) as f64;
-        let frames = (self.seconds(project) * fps).ceil() as usize;
+        let frames = (self.seconds(&project) * fps).ceil() as usize;
         let mut child = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &spec.fps.to_string(), "-i", "-"])
             .args(["-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", "2", "-i"])
@@ -327,10 +376,22 @@ impl Worker {
                 break;
             }
             let beat = spec.start + i as f64 / fps / spb;
+            // Everything that follows the sound goes where it is at this picture's moment.
+            let heard = match &mut replay {
+                Some((latency, replay)) => {
+                    if let Err(e) = replay.advance(*latency + (i as f64 / fps * SAMPLE_RATE as f64).round() as u64) {
+                        failure = Some(format!("What the picture follows: {e}"));
+                        break;
+                    }
+                    project.hear(replay.heard.followed());
+                    &replay.heard
+                }
+                None => &silence,
+            };
             let mut layers: HashMap<Uid, Layer> = HashMap::new();
-            for index in layer_order(project, &audible) {
+            for index in layer_order(&project, &audible) {
                 let track = &project.tracks[index];
-                match track_layer(track, project, beat, spb, [w, h], &mut sources, &layers) {
+                match track_layer(track, &project, beat, spb, [w, h], heard, &mut sources, &layers) {
                     Ok(Some(layer)) => {
                         layers.insert(track.id, layer);
                     }
@@ -432,14 +493,15 @@ fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {
 /// The files' decoders: one for each, and a second for the slice a crossfade turns to.
 type Sources = HashMap<(PathBuf, bool), Option<Source>>;
 
-fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], sources: &mut Sources, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
-    let stages = ofx_steps(track, beat);
+#[allow(clippy::too_many_arguments)]
+fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], heard: &Heard, sources: &mut Sources, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
+    let stages = ofx_steps(track, beat, heard);
     let images: Vec<crate::ofx::Image> = stages
         .iter()
         .flat_map(|s| s.inputs())
         .filter_map(|(_, id)| layers.get(id).map(|l| (*id, l.pixels.clone(), l.size)))
         .collect();
-    let mut look = look(track, beat);
+    let mut look = look(track, beat, heard);
     let clip = track.clips.iter().find(|c| !c.muted && c.kind().is_picture() && beat >= c.start && beat < c.end());
     let Some(clip) = clip else {
         if !crate::ui::preview::generates(track) {
@@ -447,8 +509,9 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
         }
         let fps = crate::ui::preview::GENERATOR_FPS;
         let time = (project.beats_to_seconds(beat) * fps).floor();
-        let pixels = crate::ofx::render_frame(Arc::new(vec![0u8; canvas[0] * canvas[1] * 4]), canvas, time, fps, &stages, images, None)?;
-        return Ok(Some(Layer { pixels: Arc::new(pixels), size: canvas, look }));
+        let nothing = Arc::new(vec![0u8; canvas[0] * canvas[1] * 4]);
+        let pixels = if stages.is_empty() { nothing } else { Arc::new(crate::ofx::render_frame(nothing, canvas, time, fps, &stages, images, None)?) };
+        return Ok(Some(Layer { pixels, size: canvas, look }));
     };
     if clip.kind() == ClipKind::Animation {
         // A drawn frame, at the canvas's size, through the track's plugins if it has any.
@@ -645,6 +708,74 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A clip of `notes` beats' notes on a new device called `device`.
+    fn played(project: &mut Project, name: &str, device: &str, pitch: u8, notes: &[f64]) -> Uid {
+        let track = project.add_track(name);
+        let id = project.new_id();
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 4.0);
+        if let ClipContent::Midi(m) = &mut clip.content {
+            for b in notes {
+                m.add(crate::model::Note::new(pitch, *b, 0.25, 1.0));
+            }
+        }
+        let t = project.track_mut(track).unwrap();
+        t.devices.push(Device::create(device, id).unwrap());
+        t.clips.push(clip);
+        track
+    }
+
+    #[test]
+    fn a_video_moves_and_draws_with_the_sound_it_is_exported_with() {
+        use crate::model::{Sidechain, visualizer as v};
+        if crate::compositor::Gpu::headless().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mms-render-heard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        // Muted, and still seen: a disc as big as the kick is loud, on a track without any clip.
+        let kick = played(&mut project, "Kick", "Kick Synth", 36, &[1.0, 3.0]);
+        project.track_mut(kick).unwrap().mute = true;
+        let picture = project.add_track("Picture");
+        let mut visualizer = Device::create("Visualizer", project.new_id()).unwrap();
+        visualizer.sidechain = Some(Sidechain::Track(kick));
+        for (index, value) in [(v::MODE, v::PULSE as f32), (v::WIDTH, 100.0), (v::HEIGHT, 100.0), (v::SMOOTH, 30.0)] {
+            visualizer.params[index].value = visualizer.params[index].normalize(value);
+        }
+        project.track_mut(picture).unwrap().devices.push(visualizer);
+        let mov = render(&project, Format::Mov, &dir);
+        let raw = crate::platform::command("ffmpeg").args(["-v", "error", "-i"]).arg(&mov).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        let lit: Vec<usize> = raw.chunks(320 * 180 * 3).map(|frame| frame.chunks(3).filter(|p| p.iter().any(|v| *v > 40)).count()).collect();
+        // At 10 pictures a second, a beat is five: the kicks are at the fifth and the fifteenth.
+        assert_eq!(lit.len(), 25, "{lit:?}");
+        for hit in [5, 15] {
+            assert!(lit[hit + 1] > 2 * lit[hit - 1] && lit[hit + 1] > lit[hit + 4], "at {hit}: {lit:?}");
+        }
+        assert!(std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".heard") || !f.file_name().to_string_lossy().contains(&format!("-{}-", std::process::id()))), "what was heard is cleared away");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_clip_on_its_own_still_follows_the_track_it_did() {
+        use crate::model::{Modulator, Sidechain};
+        let mut project = Project::empty();
+        let (kick, bass) = (played(&mut project, "Kick", "Kick Synth", 36, &[1.0]), played(&mut project, "Bass", "Polysynth", 40, &[0.0]));
+        let picture = project.add_track("Picture");
+        let mut transform = Device::create("Transform", project.new_id()).unwrap();
+        transform.add_modulator(Modulator::audio(Some(Sidechain::Track(kick)), Vec::new()));
+        let clip = project.new_clip(ClipKind::Animation, 0.0, 4.0);
+        let id = clip.id;
+        let t = project.track_mut(picture).unwrap();
+        t.devices.push(transform);
+        t.clips.push(clip);
+        let only = clip_project(&project, id);
+        let clips = |track: Uid| only.track(track).unwrap().clips.len();
+        assert_eq!([clips(kick), clips(bass), clips(picture)], [1, 0, 1]);
+        assert_eq!(only.track(kick).unwrap().volume.value, 0.0, "heard by the picture alone");
+        assert_eq!(only.track(picture).unwrap().volume, project.track(picture).unwrap().volume);
     }
 
     #[test]

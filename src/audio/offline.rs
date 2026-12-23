@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use super::heard::{Level, Sound, Spool};
 use super::render::Renderer;
 use super::snapshot::{self, Snapshot};
 use super::{Command, Meter, Shared};
@@ -15,7 +16,14 @@ pub struct Offline {
     meters: rtrb::Consumer<Meter>,
     /// Frames still to throw away: the mix comes out this late, so the render starts after them.
     skip: usize,
+    /// How many frames have been rendered, those thrown away among them.
+    frames: u64,
+    /// What the Audio modulators and Visualizers hear, when it is wanted (see `keep_heard`).
+    heard: Option<(rtrb::Consumer<Level>, rtrb::Consumer<Sound>)>,
 }
+
+/// How much is rendered at a time.
+const CHUNK: usize = 1024;
 
 impl Offline {
     pub fn new(snapshot: Box<Snapshot>, sample_rate: f32, start: f64) -> Self {
@@ -29,7 +37,31 @@ impl Offline {
         let _ = commands.push(Command::Snapshot(snapshot));
         let _ = commands.push(Command::Seek { beat: start, seq: 1 });
         let _ = commands.push(Command::Play { count_in: 0.0 });
-        Self { renderer, _commands: commands, garbage, meters, skip }
+        Self { renderer, _commands: commands, garbage, meters, skip, frames: 0, heard: None }
+    }
+
+    /// Has what each of the snapshot's `ears` hears kept from here on, for `take_heard`.
+    pub fn keep_heard(&mut self, ears: usize) {
+        // As many slices as a chunk has at most: a loop's end may cut one more.
+        let room = ears.max(1) * (CHUNK / super::dsp::SLICE + 2);
+        let (levels_tx, levels) = rtrb::RingBuffer::new(room);
+        let (sounds_tx, sounds) = rtrb::RingBuffer::new(room);
+        self.renderer.connect_heard(levels_tx, sounds_tx);
+        self.heard = Some((levels, sounds));
+    }
+
+    /// Sends what the ears hear on, as the running engine does.
+    #[cfg(test)]
+    pub fn connect_heard(&mut self, levels: rtrb::Producer<Level>, sounds: rtrb::Producer<Sound>) {
+        self.renderer.connect_heard(levels, sounds);
+    }
+
+    /// Renders what comes next with nothing of the start thrown away, as the running engine does.
+    #[cfg(test)]
+    pub fn play(&mut self, out: &mut [f32]) {
+        self.renderer.process(out);
+        while self.garbage.pop().is_ok() {}
+        while self.meters.pop().is_ok() {}
     }
 
     pub fn connect_probes(&mut self, probes: rtrb::Producer<(crate::model::Uid, super::Probe)>) {
@@ -37,13 +69,33 @@ impl Offline {
     }
 
     pub fn render(&mut self, out: &mut [f32]) {
-        if self.skip > 0 {
-            let mut early = vec![0.0; std::mem::take(&mut self.skip) * 2];
-            self.renderer.process(&mut early);
+        let _ = self.render_heard::<std::io::Sink>(out, None);
+    }
+
+    /// Renders, and writes what was heard meanwhile (after `keep_heard`), marked with how far it goes.
+    pub fn render_heard<W: std::io::Write>(&mut self, out: &mut [f32], mut spool: Option<&mut Spool<W>>) -> std::io::Result<()> {
+        let mut early = [0.0; CHUNK * 2];
+        while self.skip > 0 {
+            let n = self.skip.min(CHUNK);
+            self.skip -= n;
+            self.process(&mut early[..n * 2], &mut spool)?;
         }
+        out.chunks_mut(CHUNK * 2).try_for_each(|chunk| self.process(chunk, &mut spool))
+    }
+
+    fn process<W: std::io::Write>(&mut self, out: &mut [f32], spool: &mut Option<&mut Spool<W>>) -> std::io::Result<()> {
         self.renderer.process(out);
+        self.frames += out.len() as u64 / 2;
         while self.garbage.pop().is_ok() {}
         while self.meters.pop().is_ok() {}
+        let (Some((levels, sounds)), Some(spool)) = (&mut self.heard, spool) else { return Ok(()) };
+        while let Ok(level) = levels.pop() {
+            spool.level(&level)?;
+        }
+        while let Ok(sound) = sounds.pop() {
+            spool.sound(&sound)?;
+        }
+        spool.mark(self.frames)
     }
 }
 

@@ -123,7 +123,7 @@ pub fn shareable(ops: Vec<Op>) -> Vec<Op> {
 }
 
 /// Raised when what is sent between two mms, or what a project holds, changes.
-const PROTOCOL: u32 = 4;
+const PROTOCOL: u32 = 5;
 
 /// What has to be the same in two builds of mms for a project to be the same in both: how they
 /// talk, and the built-in devices with their parameters.

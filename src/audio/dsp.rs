@@ -220,7 +220,7 @@ impl<'a> Routes<'a> {
                 crate::model::ModSource::Pressure => pressure.clamp(0.0, 1.0),
                 crate::model::ModSource::Timbre => timbre.clamp(-1.0, 1.0),
                 crate::model::ModSource::Pitch => (bend / 12.0).clamp(-1.0, 1.0),
-                crate::model::ModSource::Cycle => 0.0,
+                crate::model::ModSource::Cycle | crate::model::ModSource::Audio => 0.0,
             };
             shift[r.param] += r.amount * by as f32;
         }

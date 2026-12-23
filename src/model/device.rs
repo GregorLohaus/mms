@@ -1671,6 +1671,11 @@ impl Device {
         if self.is_layer() { "Layer" } else { "Output" }
     }
 
+    /// Whether it draws a sound, its own track's or the one its sidechain is from.
+    pub fn draws_sound(&self) -> bool {
+        self.name == "Visualizer" && self.plugin.is_none()
+    }
+
     pub fn is_layer(&self) -> bool {
         matches!(self.name.as_str(), "Audio Layer" | "Instrument Layer") && self.plugin.is_none()
     }
@@ -1708,16 +1713,30 @@ impl Device {
 
     /// Gives a Chroma Key its screen's colour.
     pub fn set_key_color(&mut self, color: [u8; 3]) {
-        for (index, v) in [key::RED, key::GREEN, key::BLUE].into_iter().zip(color) {
-            if let Some(p) = self.params.get_mut(index) {
+        self.set_color(key::RED, color);
+    }
+
+    /// A Chroma Key's screen colour.
+    pub fn key_color(&self) -> [u8; 3] {
+        self.color(key::RED)
+    }
+
+    /// The colour whose red, green and blue are the parameters from `at` on.
+    pub fn color(&self, at: usize) -> [u8; 3] {
+        [0, 1, 2].map(|k| self.params.get(at + k).map_or(0, |p| p.denormalize(p.value).round() as u8))
+    }
+
+    pub fn set_color(&mut self, at: usize, color: [u8; 3]) {
+        for (k, v) in color.into_iter().enumerate() {
+            if let Some(p) = self.params.get_mut(at + k) {
                 p.value = p.normalize(v as f32);
             }
         }
     }
 
-    /// A Chroma Key's screen colour.
-    pub fn key_color(&self) -> [u8; 3] {
-        [key::RED, key::GREEN, key::BLUE].map(|i| self.params.get(i).map_or(0, |p| p.denormalize(p.value).round() as u8))
+    /// The setting of one of its choices, as it is in itself.
+    pub fn choice(&self, param: usize) -> usize {
+        self.params.get(param).map_or(0, |p| p.denormalize(p.value).round().max(0.0) as usize)
     }
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
@@ -1725,7 +1744,7 @@ impl Device {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key", "Visualizer"],
         }
     }
 
@@ -1734,6 +1753,19 @@ impl Device {
         let id = super::ids::past(self.modulators.iter().map(|m| m.id));
         self.modulators.push(super::Modulator { id, ..modulator });
         self.modulators.len() - 1
+    }
+
+    /// The sounds it hears for the picture's sake or to move parameters, None being its own track's:
+    /// what its Audio modulators follow, and what a Visualizer draws.
+    pub fn follows(&self) -> impl Iterator<Item = Option<Sidechain>> {
+        let modulators = self.modulators.iter().filter(|m| m.source == super::ModSource::Audio).map(|m| m.follow.from);
+        modulators.chain((self.on() && self.draws_sound()).then_some(self.sidechain))
+    }
+
+    /// Everything on it that listens to a sound chosen from the project's: its sidechain, and what
+    /// each of its Audio modulators follows.
+    pub fn listens_to_mut(&mut self) -> impl Iterator<Item = &mut Option<Sidechain>> {
+        std::iter::once(&mut self.sidechain).chain(self.modulators.iter_mut().map(|m| &mut m.follow.from))
     }
 
     pub fn create(name: &str, id: Uid) -> Option<Self> {
@@ -1949,6 +1981,7 @@ impl Device {
                 vec![Param::new("Radius", 0.0, 100.0, 0.0, "px")],
             ),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
+            "Visualizer" => (DeviceKind::VideoFx, super::visualizer::params()),
             _ => return None,
         };
         Some(Self {

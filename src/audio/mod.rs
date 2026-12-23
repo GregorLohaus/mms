@@ -10,6 +10,9 @@ pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 mod denormal;
+pub mod ears;
+mod follower;
+pub mod heard;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]
@@ -28,6 +31,7 @@ pub mod reverb;
 mod render;
 pub mod scope;
 mod snapshot;
+pub mod standing;
 mod split;
 pub mod strings;
 mod wind_body;
@@ -201,6 +205,8 @@ pub struct Shared {
     /// by id; 0 while no panel shows it.
     metered: AtomicU64,
     playhead: AtomicU64,
+    /// The output frame coming out of the speakers now, where the playhead is.
+    sounding: AtomicU64,
     seq: AtomicU64,
     load: AtomicU32,
     xruns: AtomicU64,
@@ -324,6 +330,9 @@ struct Running {
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<(Uid, f32, f32)>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
+    /// What the Audio modulators and the Visualizers heard.
+    levels: rtrb::Consumer<heard::Level>,
+    sounds: rtrb::Consumer<heard::Sound>,
     sample_rate: f32,
     /// Writes what is recorded to files.
     writer: recording::Writer,
@@ -391,6 +400,8 @@ pub struct AudioEngine {
     pub mix_latency: u32,
     seq: u64,
     live: LiveSender,
+    /// Whether the engine counts its frames from nothing since what was heard was last taken in.
+    restarted: bool,
     target: Option<Uid>,
     pub silent: snapshot::Silent,
     pub settings: Settings,
@@ -435,6 +446,7 @@ impl AudioEngine {
             latency: HashMap::new(),
             mix_latency: 0,
             seq: 0,
+            restarted: false,
             live: LiveSender::default(),
             target: None,
             silent: None,
@@ -569,6 +581,11 @@ impl AudioEngine {
         renderer.connect_taps(taps_tx);
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
+        // Two seconds of a dozen modulators, and of four Visualizers.
+        let (levels_tx, levels_rx) = rtrb::RingBuffer::new(1 << 15);
+        let (sounds_tx, sounds_rx) = rtrb::RingBuffer::new(1 << 13);
+        renderer.connect_heard(levels_tx, sounds_tx);
+        self.restarted = true;
         // Three seconds of sixteen channels in, for the writer to keep up with.
         let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
         let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
@@ -607,6 +624,8 @@ impl AudioEngine {
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
+            levels: levels_rx,
+            sounds: sounds_rx,
             sample_rate: config.sample_rate as f32,
             writer: recording::Writer::start(samples_rx, pieces_rx),
             readers: readers_rx,
@@ -776,6 +795,31 @@ impl AudioEngine {
                 out.insert((id, osc), (view, std::time::Instant::now()));
             }
         }
+    }
+
+    /// The output frame coming out of the speakers now.
+    pub fn sounding(&self) -> u64 {
+        self.shared.sounding.load(Ordering::Relaxed)
+    }
+
+    /// Takes in what the Audio modulators and Visualizers heard since it last was, and gives how loud
+    /// the loudest of it was, in dB; None if there was nothing.
+    pub fn take_heard(&mut self, out: &mut heard::Heard) -> Option<f32> {
+        let running = self.running.as_mut()?;
+        if std::mem::take(&mut self.restarted) {
+            out.restart(running.sample_rate as f64);
+        }
+        let mut loudest: Option<f32> = None;
+        let mut hear = |db: f32| loudest = Some(loudest.map_or(db, |l| l.max(db)));
+        while let Ok(level) = running.levels.pop() {
+            hear(level.level);
+            out.level(level);
+        }
+        while let Ok(sound) = running.sounds.pop() {
+            hear(20.0 * sound.mono.iter().fold(1e-6f32, |m, s| m.max(s.abs())).log10());
+            out.sound(&sound);
+        }
+        loudest
     }
 
     pub fn take_taps(&mut self, out: &mut HashMap<Uid, Tap>, keep: usize) {

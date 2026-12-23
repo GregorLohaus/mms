@@ -565,6 +565,13 @@ impl Heard {
     pub fn get(&self) -> Option<&Project> {
         self.project.as_ref()
     }
+
+    /// Puts its Audio modulators where the sound now heard has them.
+    pub fn hear(&mut self, followed: &crate::model::Followed) {
+        if let Some(project) = &mut self.project {
+            project.hear(followed);
+        }
+    }
 }
 
 /// Writes what was recorded into the timeline, each on its track. Gives the clips' ids.

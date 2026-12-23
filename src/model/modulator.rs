@@ -1,9 +1,10 @@
 //! Modulators: shapes drawn with automation's points that repeat forever, a cycle every `length`
-//! beats from the song's start, each moving any number of parameters of its track by an amount; or,
-//! on an instrument that plays each note apart, one of a note's MPE expressions moving that
-//! instrument's parameters for that note alone.
+//! beats from the song's start, each moving any number of parameters of its track by an amount; or
+//! the level of a sound moving them (see `follow`); or, on an instrument that plays each note apart,
+//! one of a note's MPE expressions moving that instrument's parameters for that note alone.
 
 use super::automation::{self, AutomationPoint};
+use super::follow::Follow;
 use super::ParamTarget;
 
 /// A parameter a modulator moves, and how far: a share of the parameter's whole range, up or
@@ -19,6 +20,8 @@ pub struct Modulation {
 pub enum Source {
     /// Its drawn cycle, repeating with the song.
     Cycle,
+    /// The level of a sound, or its hits, 0 to 1.
+    Audio,
     /// A note's pressure (aftertouch), 0 to 1.
     Pressure,
     /// A note's timbre (slide, CC 74), −1 to 1 around its middle.
@@ -28,11 +31,12 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Source; 4] = [Source::Cycle, Source::Pressure, Source::Timbre, Source::Pitch];
+    pub const ALL: [Source; 5] = [Source::Cycle, Source::Audio, Source::Pressure, Source::Timbre, Source::Pitch];
 
     pub fn key(self) -> &'static str {
         match self {
             Source::Cycle => "cycle",
+            Source::Audio => "audio",
             Source::Pressure => "pressure",
             Source::Timbre => "timbre",
             Source::Pitch => "pitch",
@@ -42,6 +46,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Cycle => "Cycle",
+            Source::Audio => "Audio",
             Source::Pressure => "Pressure",
             Source::Timbre => "Timbre",
             Source::Pitch => "Pitch",
@@ -52,9 +57,9 @@ impl Source {
         Self::ALL.into_iter().find(|s| s.key().eq_ignore_ascii_case(key) || s.label().eq_ignore_ascii_case(key))
     }
 
-    /// Whether each note moves the parameters apart, rather than the song's time moving them all.
+    /// Whether each note moves the parameters apart, rather than the song moving them all.
     pub fn per_note(self) -> bool {
-        self != Source::Cycle
+        matches!(self, Source::Pressure | Source::Timbre | Source::Pitch)
     }
 }
 
@@ -62,13 +67,16 @@ impl Source {
 pub struct Modulator {
     /// Its own among its device's, from when it is added there (see `Device::add_modulator`).
     pub id: u32,
-    /// What moves it; its cycle is kept while an expression does, for when it is a cycle again.
+    /// What moves it; its cycle and what it follows are kept while something else does, for when
+    /// they do again.
     pub source: Source,
     /// Beats in a cycle.
     pub length: f64,
     /// The shape over one cycle, from 0 to `length`: 0 leaves a parameter where it is, 1 moves it
     /// by the whole amount.
     pub points: Vec<AutomationPoint>,
+    /// The sound it follows as an Audio modulator, and how.
+    pub follow: Follow,
     pub targets: Vec<Modulation>,
 }
 
@@ -98,7 +106,7 @@ impl Modulator {
     /// Up and back down once a cycle.
     pub fn new(length: f64) -> Self {
         let points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(length / 2.0, 1.0), AutomationPoint::new(length, 0.0)];
-        Self { id: 0, source: Source::Cycle, length, points, targets: Vec::new() }
+        Self { id: 0, source: Source::Cycle, length, points, follow: Follow::default(), targets: Vec::new() }
     }
 
     /// One moved by a note's `source`, with a cycle a bar of four long for if it becomes one.
@@ -106,10 +114,18 @@ impl Modulator {
         Self { source, targets, ..Self::new(4.0) }
     }
 
-    /// Where the shape is at `beat` of the song: nothing for one a note's expression moves, which
-    /// its instrument applies to each note.
+    /// One following the level of `from`, its own track's if None.
+    pub fn audio(from: Option<super::Sidechain>, targets: Vec<Modulation>) -> Self {
+        Self { source: Source::Audio, follow: Follow { from, ..Default::default() }, targets, ..Self::new(4.0) }
+    }
+
+    /// Where the shape is at `beat` of the song, or the sound now heard has it: nothing for one a
+    /// note's expression moves, which its instrument applies to each note.
     pub fn value_at(&self, beat: f64) -> f32 {
-        if self.length <= 0.0 || self.source.per_note() {
+        if self.source == Source::Audio {
+            return self.follow.now.get();
+        }
+        if self.length <= 0.0 || self.source != Source::Cycle {
             return 0.0;
         }
         automation::value_at(&self.points, beat.rem_euclid(self.length)).unwrap_or(0.0)

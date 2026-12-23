@@ -84,9 +84,9 @@ impl Project {
     /// there before it, where its kind keeps that chain in order (in a parallel chain, only what
     /// the chain takes and no device with chains of its own); else, and with no `after`, at the
     /// end of its kind in the track's own chain. What went along with each comes along.
-    /// What a copy took from its track (a sidechain from it or a video input of its picture) and
-    /// modulator mappings to devices not pasted with it are left off. Gives the ids of the copies
-    /// of the devices picked.
+    /// What a copy took from its track (a sidechain from it, for an Audio modulator too, or a video
+    /// input of its picture) and modulator mappings to devices not pasted with it are left off.
+    /// Gives the ids of the copies of the devices picked.
     pub fn paste_devices(&mut self, track: Uid, board: &DeviceBoard, after: Option<Uid>) -> Vec<Uid> {
         let Some(on_track) = self.track(track).map(|t| t.devices.iter().map(|d| d.id).collect::<BTreeSet<Uid>>()) else {
             return Vec::new();
@@ -104,10 +104,12 @@ impl Project {
                 d.id = fresh[&original.id];
                 d.branch = if picked { None } else { d.branch.and_then(|b| Some(Branch { source: follow(b.source)?, ..b })) };
                 d.stands_in_for = if picked { None } else { d.stands_in_for.and_then(follow) };
-                d.sidechain = d.sidechain.filter(|s| match s {
-                    Sidechain::Track(t) => !here(*t),
-                    Sidechain::Chain(b) => !here(b.source),
-                });
+                for from in d.listens_to_mut() {
+                    *from = from.filter(|s| match s {
+                        Sidechain::Track(t) => !here(*t),
+                        Sidechain::Chain(b) => !here(b.source),
+                    });
+                }
                 for input in &mut d.inputs {
                     input.source = input.source.filter(|t| *t != track);
                 }

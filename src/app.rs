@@ -1027,6 +1027,13 @@ impl App {
             self.session.pattern_play = self.session.pattern_play.or_else(|| self.pattern_in_focus(ctx));
             self.sync_live();
         }
+        // What follows a sound goes where the one now heard has it, for the picture, the plugins and
+        // the panels; one played while the song is stopped moves it too.
+        if self.video.heard.update(&mut self.audio, self.session.transport.playing) {
+            ctx.request_repaint();
+        }
+        self.project.hear(self.video.heard.followed());
+        self.heard.hear(self.video.heard.followed());
         // What the launcher plays, laid out over the project for the engine and the picture.
         let clips = self.session.launch.heard_clips(&self.project, &self.session.transport);
         let heard = self.heard.update(&self.project, clips).unwrap_or(&self.project);
@@ -1042,6 +1049,11 @@ impl App {
         let transport = &mut self.session.transport;
         self.video.poll_audio();
         self.audio.sync(heard, transport.looping, &mut self.video);
+        if !transport.playing || !self.audio.is_running() {
+            let mut listening = std::mem::take(&mut self.video.heard);
+            listening.stand(heard, transport.playhead, self.audio.running_rate().unwrap_or(48000.0), &self.audio.silent, &mut self.video);
+            self.video.heard = listening;
+        }
         self.video.ofx.retain(&self.project);
         self.video.ofx.schedule(heard, transport.playhead);
         // Where the launcher plays, the timeline's automation doesn't move the plugins either.
@@ -1615,7 +1627,7 @@ impl Panels<'_> {
             View::Mixer => mixer::show(view_ui, self.project, self.session),
             View::Inspector => inspector::show(view_ui, self.project, self.session),
             View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, &mut self.arranger.axis),
-            View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins),
+            View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins, &self.video.heard),
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
             View::Preview => crate::ui::preview::panel(view_ui, self.heard.unwrap_or(self.project), self.session, self.video),
             View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),

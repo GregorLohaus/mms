@@ -6,6 +6,7 @@ mod device_board;
 pub mod division;
 pub mod drum_machine;
 mod drawing;
+pub mod follow;
 pub mod ids;
 mod input;
 mod join;
@@ -19,6 +20,7 @@ mod scale;
 mod settings;
 mod slices;
 mod time_ranges;
+pub mod visualizer;
 
 pub use bank::Banked;
 pub use input::{Monitor, TrackInput};
@@ -29,6 +31,7 @@ pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_H
 pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
 pub use device_board::DeviceBoard;
+pub use follow::{Follow, Followed};
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
@@ -195,8 +198,15 @@ impl Track {
         self.devices.iter().flat_map(|d| &d.modulators).filter_map(move |m| Some((m, m.amount(target)?)))
     }
 
+    /// The Audio modulators that move `target`, for the engine, which works out where they are: the
+    /// device each is on, its id there and its amount.
+    pub fn followers(&self, target: ParamTarget) -> impl Iterator<Item = (Uid, u32, f32)> {
+        self.devices.iter().flat_map(|d| d.modulators.iter().map(|m| (d.id, m))).filter(|(_, m)| m.source == ModSource::Audio).filter_map(move |(d, m)| Some((d, m.id, m.amount(target)?)))
+    }
+
     /// Where `target` is at `beat` when automation or modulators move it, normalized; None when
-    /// it rests at its own value.
+    /// it rests at its own value. Audio modulators are where the sound now heard has them (see
+    /// `Project::hear`).
     pub fn live_value(&self, target: ParamTarget, beat: f64) -> Option<f32> {
         let automated = self.automated_value(target, beat);
         let mut moved = automated.is_some();
@@ -567,10 +577,12 @@ impl Project {
             for track in &mut copy {
                 track.parent = track.parent.map(follow);
                 for device in &mut track.devices {
-                    device.sidechain = device.sidechain.map(|s| match s {
-                        Sidechain::Track(t) => Sidechain::Track(follow(t)),
-                        Sidechain::Chain(b) => Sidechain::Chain(Branch { source: follow(b.source), ..b }),
-                    });
+                    for from in device.listens_to_mut() {
+                        *from = from.map(|s| match s {
+                            Sidechain::Track(t) => Sidechain::Track(follow(t)),
+                            Sidechain::Chain(b) => Sidechain::Chain(Branch { source: follow(b.source), ..b }),
+                        });
+                    }
                     device.branch = device.branch.map(|b| Branch { source: follow(b.source), ..b });
                     device.stands_in_for = device.stands_in_for.map(follow);
                     for input in &mut device.inputs {

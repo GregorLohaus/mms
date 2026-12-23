@@ -2,7 +2,8 @@
 //! built-in effects up to its last OFX plugin run with the plugins, before the picture is
 //! composited; those after it run in the compositor.
 
-use super::{Effect, Grade, Key, Transform};
+use super::{Effect, Grade, Key, Transform, visual};
+use crate::audio::heard::Heard;
 use crate::model::{Device, ParamTarget, PluginFormat, Track, key};
 use crate::ofx::Step;
 
@@ -32,8 +33,9 @@ fn chain(track: &Track) -> (Vec<&Device>, usize) {
     (devices, before)
 }
 
-/// A built-in video device's effect at `beat`, with the opacity it gives (a Transform's).
-fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
+/// A built-in video device's effect at `beat`, drawing the sound `heard` has where it draws one, with
+/// the opacity it gives (a Transform's).
+fn effect(track: &Track, d: &Device, beat: f64, heard: &Heard) -> Option<(Effect, f32)> {
     let value = |name: &str, fallback: f32| {
         let Some(index) = d.params.iter().position(|p| p.name == name) else { return fallback };
         let p = &d.params[index];
@@ -59,6 +61,7 @@ fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
         ),
         "Blur" => (Effect::Blur(value("Radius", 0.0)), 1.0),
         "Chroma Key" => (Effect::Key(chroma_key(track, d, beat)), 1.0),
+        "Visualizer" => (Effect::Visual(visual(track, d, beat, heard)), 1.0),
         _ => return None,
     })
 }
@@ -84,12 +87,12 @@ fn chroma_key(track: &Track, d: &Device, beat: f64) -> Key {
 
 /// The built-in effects the compositor runs (those after the last OFX plugin). Every Transform's
 /// opacity counts, wherever it is, as fading commutes with the rest.
-pub fn look(track: &Track, beat: f64) -> Look {
+pub fn look(track: &Track, beat: f64, heard: &Heard) -> Look {
     let (devices, before) = chain(track);
     let mut opacity = 1.0;
     let mut effects = Vec::new();
     for (i, d) in devices.iter().enumerate() {
-        let Some((effect, fade)) = effect(track, d, beat) else { continue };
+        let Some((effect, fade)) = effect(track, d, beat, heard) else { continue };
         opacity *= fade;
         if i >= before {
             effects.push(effect);
@@ -100,7 +103,7 @@ pub fn look(track: &Track, beat: f64) -> Look {
 
 /// The chain run before the picture is composited, up to its last OFX plugin: each plugin made
 /// into a stage by `stage`, the built-in effects between them run in turn. Empty without plugins.
-pub fn steps(track: &Track, beat: f64, stage: impl Fn(&Device) -> Option<crate::ofx::Stage>) -> Vec<Step> {
+pub fn steps(track: &Track, beat: f64, heard: &Heard, stage: impl Fn(&Device) -> Option<crate::ofx::Stage>) -> Vec<Step> {
     let (devices, before) = chain(track);
     let mut steps = Vec::new();
     let mut effects = Vec::new();
@@ -110,7 +113,7 @@ pub fn steps(track: &Track, beat: f64, stage: impl Fn(&Device) -> Option<crate::
                 steps.push(Step::Builtin(std::mem::take(&mut effects)));
             }
             steps.extend(stage(d).map(Step::Plugin));
-        } else if let Some((effect, _)) = effect(track, d, beat) {
+        } else if let Some((effect, _)) = effect(track, d, beat, heard) {
             effects.push(effect);
         }
     }
@@ -130,15 +133,15 @@ mod tests {
         plugin.plugin = Some(PluginRef { format: PluginFormat::Ofx, id: "glow".into(), path: "/glow.ofx.bundle".into(), state: None });
         track.devices = vec![Device::create("Color", Uid(2)).unwrap(), Device::create("Chroma Key", Uid(5)).unwrap(), plugin, Device::create("Blur", Uid(4)).unwrap()];
         let stage = |d: &Device| Some(crate::ofx::Stage { device: d.id, path: "/glow.ofx.bundle".into(), id: "glow".into(), values: Vec::new(), state: None, inputs: Vec::new(), main: None, extras: Vec::new() });
-        let steps = steps(&track, 0.0, stage);
+        let steps = steps(&track, 0.0, &Heard::default(), stage);
         assert!(matches!(&steps[..], [Step::Builtin(e), Step::Plugin(s)] if matches!(e[..], [Effect::Grade(_), Effect::Key(_)]) && s.device == Uid(3)), "{steps:?}");
-        assert!(matches!(look(&track, 0.0).effects[..], [Effect::Blur(_)]));
+        assert!(matches!(look(&track, 0.0, &Heard::default()).effects[..], [Effect::Blur(_)]));
         track.devices[2].enabled = false;
         assert!(steps_of(&track).is_empty(), "with the plugin off, everything is the compositor's");
-        assert!(matches!(look(&track, 0.0).effects[..], [Effect::Grade(_), Effect::Key(_), Effect::Blur(_)]));
+        assert!(matches!(look(&track, 0.0, &Heard::default()).effects[..], [Effect::Grade(_), Effect::Key(_), Effect::Blur(_)]));
     }
 
     fn steps_of(track: &Track) -> Vec<Step> {
-        steps(track, 0.0, |_| None)
+        steps(track, 0.0, &Heard::default(), |_| None)
     }
 }

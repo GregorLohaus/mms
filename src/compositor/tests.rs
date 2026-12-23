@@ -215,7 +215,7 @@ fn the_device_starts_as_the_key_does() {
     let d = crate::model::Device::create("Chroma Key", crate::model::Uid(1)).unwrap();
     let mut track = crate::model::Track::new(crate::model::Uid(2), "Key", eframe::egui::Color32::WHITE);
     track.devices.push(d);
-    let Some(Effect::Key(key)) = look(&track, 0.0).effects.first().copied() else { panic!("a Chroma Key keys") };
+    let Some(Effect::Key(key)) = look(&track, 0.0, &Default::default()).effects.first().cloned() else { panic!("a Chroma Key keys") };
     let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
     let want = Key::default();
     assert!(key.color.iter().zip(want.color).all(|(a, b)| close(*a, b)) && close(key.strength, want.strength) && close(key.balance, want.balance));
@@ -272,7 +272,7 @@ fn effects_run_in_the_order_of_the_chain() {
         let out = c.read(&scene([width, 5], vec![layer(image(1, [255, 0, 0, 255], [width, 5])), picture])).unwrap();
         ([out[(2 * 10 + 2) * 4], out[(2 * 10 + 2) * 4 + 1]], [out[(2 * 10 + 7) * 4], out[(2 * 10 + 7) * 4 + 1], out[(2 * 10 + 7) * 4 + 2]])
     };
-    let (screen, person) = run(&mut c, vec![key, grey]);
+    let (screen, person) = run(&mut c, vec![key.clone(), grey.clone()]);
     assert_eq!(screen, [255, 0], "keyed first, the screen goes");
     assert!(person[0].abs_diff(person[1]) <= 2 && person[1].abs_diff(person[2]) <= 2, "and what stays is greyed: {person:?}");
     let (screen, _) = run(&mut c, vec![grey, key]);
@@ -304,9 +304,9 @@ fn an_effect_after_a_move_works_on_the_moved_picture() {
         let out = c.read(&scene([w, h], vec![Layer { effects, ..layer(image(1, [200, 200, 200, 255], [w, h])) }])).unwrap();
         out.chunks(4).filter(|p| p[0] > 100).count()
     };
-    let whole = lit(&mut c, vec![right]);
+    let whole = lit(&mut c, vec![right.clone()]);
     assert!(whole > 0);
-    assert_eq!(lit(&mut c, vec![right, crop]), whole, "cropped after the move: nothing of it lies in the left half");
+    assert_eq!(lit(&mut c, vec![right.clone(), crop.clone()]), whole, "cropped after the move: nothing of it lies in the left half");
     assert!(lit(&mut c, vec![crop, right]) < whole, "cropped before the move: it lost its left half");
 }
 
@@ -401,4 +401,93 @@ fn a_scene_over_nothing_keeps_what_no_layer_covers_see_through() {
     assert_eq!(out[3], 0, "outside the picture, see-through");
     let inside = &out[(8 + 4) * 4..(8 + 4) * 4 + 4];
     assert!(inside[3].abs_diff(128) <= 1 && inside[0].abs_diff(200) <= 2 && inside[1].abs_diff(100) <= 2, "half see-through, its colour kept: {inside:?}");
+}
+
+/// What a Visualizer set by `edits` makes of a frame of `grey`, hearing a sine of `hz` at full level:
+/// 160 by 90 pixels, over nothing.
+fn visualized(c: &mut Compositor, edits: &[(usize, f32)], hz: f32, grey: u8) -> Vec<u8> {
+    use crate::audio::heard::{Heard, Sound};
+    let id = crate::model::Uid(9);
+    let mut device = crate::model::Device::create("Visualizer", id).unwrap();
+    for (index, value) in edits {
+        device.params[*index].value = device.params[*index].normalize(*value);
+    }
+    let mut heard = Heard::default();
+    for k in 0..300u64 {
+        let mono = std::array::from_fn(|i| (std::f32::consts::TAU * hz * (k * 64 + i as u64) as f32 / 48000.0).sin());
+        heard.sound(&Sound { device: id, frame: (k + 1) * 64, len: 64, mono });
+    }
+    heard.look(300 * 64);
+    let mut track = crate::model::Track::new(crate::model::Uid(1), "Picture", eframe::egui::Color32::WHITE);
+    track.devices.push(device);
+    let effects = look(&track, 0.0, &heard).effects;
+    c.read(&scene([160, 90], vec![Layer { effects, ..layer(image(1, [grey, grey, grey, 255], [160, 90])) }])).unwrap()
+}
+
+/// The pixels that are not `grey`, as the left, top, right and bottom they reach.
+fn reach(out: &[u8], grey: u8) -> [u32; 4] {
+    let mut found = [u32::MAX, u32::MAX, 0, 0];
+    for y in 0..90u32 {
+        for x in 0..160u32 {
+            let p = &out[((y * 160 + x) * 4) as usize..][..3];
+            if p.iter().any(|v| v.abs_diff(grey) > 8) {
+                found = [found[0].min(x), found[1].min(y), found[2].max(x), found[3].max(y)];
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_visualizer_draws_its_sound_over_the_picture_or_in_its_place() {
+    use crate::model::visualizer as v;
+    let Some(mut c) = compositor() else { return };
+    let waveform = [(v::MODE, v::WAVEFORM as f32), (v::WIDTH, 50.0), (v::HEIGHT, 50.0), (v::SMOOTH, 0.0), (v::THICKNESS, 20.0)];
+    let out = visualized(&mut c, &waveform, 100.0, 60);
+    let [left, top, right, bottom] = reach(&out, 60);
+    assert!(left.abs_diff(40) <= 2 && right.abs_diff(119) <= 2 && top.abs_diff(22) <= 2 && bottom.abs_diff(67) <= 2, "half the frame: {left} {top} {right} {bottom}");
+    assert_eq!(red(&out, 160, 2, 2), 60, "the picture shows round it");
+    let hidden = visualized(&mut c, &[&waveform[..], &[(v::PICTURE, v::HIDE as f32)]].concat(), 100.0, 60);
+    assert_eq!(red(&hidden, 160, 2, 2), 0, "and is left out");
+    // Moved and turned by a quarter, it is as high as it was wide.
+    let turned = visualized(&mut c, &[&waveform[..], &[(v::WIDTH, 25.0), (v::X, 50.0), (v::ROTATION, 90.0)]].concat(), 100.0, 60);
+    let [left, top, right, bottom] = reach(&turned, 60);
+    assert!((left + right).abs_diff(240) <= 3 && (bottom - top).abs_diff(40) <= 3 && (right - left).abs_diff(45) <= 3, "{left} {top} {right} {bottom}");
+}
+
+#[test]
+fn a_spectrum_stands_up_where_its_sound_is() {
+    use crate::model::visualizer as v;
+    let Some(mut c) = compositor() else { return };
+    let bars = [(v::MODE, v::SPECTRUM as f32), (v::WIDTH, 100.0), (v::HEIGHT, 100.0), (v::BARS, 16.0), (v::LOW, 20.0), (v::HIGH, 20480.0), (v::THICKNESS, 100.0), (v::SMOOTH, 0.0)];
+    let tall = |out: &[u8], x: u32| (0..90).filter(|y| out[((y * 160 + x) * 4) as usize..][..3].iter().any(|v| *v > 20)).count();
+    // Of 16 bars over ten octaves, 1131 Hz is in the middle of the tenth.
+    let out = visualized(&mut c, &bars, 1131.0, 0);
+    let highest = (0..16).max_by_key(|k| tall(&out, k * 10 + 5)).unwrap();
+    assert_eq!(highest, 9, "{:?}", (0..16).map(|k| tall(&out, k * 10 + 5)).collect::<Vec<_>>());
+    assert!(tall(&out, 95) > 80 && tall(&out, 15) < 5, "{} at it, {} far below it", tall(&out, 95), tall(&out, 15));
+    // Mirrored, it goes both ways from the middle.
+    let both = visualized(&mut c, &[&bars[..], &[(v::MIRROR, 1.0), (v::HEIGHT, 50.0)]].concat(), 1131.0, 0);
+    let lit: Vec<u32> = (0..90).filter(|y| both[((y * 160 + 95) * 4 + 2) as usize] > 20).collect();
+    assert!((lit[0] + lit[lit.len() - 1]).abs_diff(89) <= 1 && lit.len().abs_diff(44) <= 6, "{lit:?}");
+    // Round a circle, bars from half of it out: the tenth of sixteen lies past the foot.
+    let round = visualized(&mut c, &[&bars[..], &[(v::MODE, v::CIRCLE as f32)]].concat(), 1131.0, 0);
+    let angle = 9.5 / 16.0 * std::f32::consts::TAU;
+    let at = |r: f32| (80.0 + angle.sin() * r, 45.0 - angle.cos() * r);
+    let lit = |(x, y): (f32, f32)| round[(((y as u32) * 160 + x as u32) * 4) as usize..][..3].iter().any(|v| *v > 40);
+    assert!(lit(at(26.0)) && lit(at(40.0)) && !lit(at(16.0)), "up from the ring");
+    assert!(!lit((80.0, 5.0)), "the lowest, at the top, stay down");
+}
+
+#[test]
+fn a_pulse_is_as_big_as_its_sound_is_loud() {
+    use crate::model::visualizer as v;
+    let Some(mut c) = compositor() else { return };
+    let mut wide = |gain: f32| {
+        let out = visualized(&mut c, &[(v::MODE, v::PULSE as f32), (v::WIDTH, 100.0), (v::HEIGHT, 100.0), (v::GAIN, gain)], 200.0, 0);
+        let [left, _, right, _] = reach(&out, 0);
+        right - left + 1
+    };
+    let sizes = [wide(-24.0), wide(-12.0), wide(0.0)];
+    assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2] && sizes[2].abs_diff(90) <= 2, "{sizes:?}");
 }

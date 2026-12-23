@@ -810,7 +810,7 @@ fn in_order(items: &[(usize, usize)]) -> HashSet<usize> {
 pub mod tests {
     use super::*;
     use crate::file::{document, read_document};
-    use crate::model::{AutomationPoint, ClipContent, ClipKind, Device, Modulator, Note, ParamTarget, Project, Uid, ids};
+    use crate::model::{AutomationPoint, ClipContent, ClipKind, Device, ModSource, Modulator, Note, ParamTarget, Project, Uid, ids};
     use crate::session::Selection;
 
     pub fn nothing(_: &str, _: Option<&str>) -> bool {
@@ -938,9 +938,16 @@ pub mod tests {
             }
             19 if devices > 0 => {
                 let d = &mut p.tracks[t].devices[dice.roll(devices)];
-                match (dice.roll(2), d.modulators.len()) {
+                match (dice.roll(3), d.modulators.len()) {
                     (0, n) if n > 0 => {
                         d.modulators.remove(dice.roll(n));
+                    }
+                    (1, n) if n > 0 => {
+                        let m = &mut d.modulators[dice.roll(n)];
+                        m.source = ModSource::Audio;
+                        m.follow.from = (dice.roll(3) > 0).then_some(crate::model::Sidechain::Track(crate::model::Uid(dice.roll(9) as u64 + 1)));
+                        let k = dice.roll(m.follow.params.len());
+                        m.follow.params[k].value = dice.roll(100) as f32 / 100.0;
                     }
                     _ => {
                         d.add_modulator(Modulator::new(1.0 + dice.roll(8) as f64));

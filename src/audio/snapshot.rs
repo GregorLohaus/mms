@@ -3,11 +3,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::dsp::{self, Block, NoteOn, Processor};
+use super::ears::{Ear, Listens};
 use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{comp, AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, StretchMode, Track, Uid, WarpMarker};
+use crate::model::{comp, AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, Sidechain, StretchMode, Track, Uid, WarpMarker};
 
 pub struct ParamSource {
     param: Param,
@@ -17,20 +18,22 @@ pub struct ParamSource {
     /// The notes' expressions moving it, with their amounts, where its device doesn't play notes
     /// apart: by the track's latest note's (see `TrackState::expression`).
     expressions: Vec<(crate::model::ModSource, f32)>,
+    /// The Audio modulators moving it, with their amounts, by their places in the track's `ears`.
+    followers: Vec<(usize, f32)>,
 }
 
 impl ParamSource {
     fn new(track: &Track, target: ParamTarget) -> Option<Self> {
         let param = track.param(target)?.clone();
         if !track.automatable(target) {
-            return Some(Self { param, lane: None, mods: Vec::new(), expressions: Vec::new() });
+            return Some(Self { param, lane: None, mods: Vec::new(), expressions: Vec::new(), followers: Vec::new() });
         }
         let lane = track
             .automation
             .iter()
             .find(|l| l.target == target && !l.points.is_empty())
             .cloned();
-        let mods = track.modulations(target).filter(|(m, _)| !m.source.per_note()).map(|(m, amount)| (Modulator { targets: Vec::new(), ..m.clone() }, amount)).collect();
+        let mods = track.modulations(target).filter(|(m, _)| m.source == crate::model::ModSource::Cycle).map(|(m, amount)| (Modulator { targets: Vec::new(), ..m.clone() }, amount)).collect();
         // Notes' expressions on their own instrument's parameters it moves note by note are its
         // to apply (see `DeviceSlot::routes`); any other goes by the latest note's.
         let expressions = track
@@ -42,30 +45,52 @@ impl ParamSource {
             .filter(|m| m.source.per_note())
             .filter_map(|m| Some((m.source, m.amount(target)?)))
             .collect();
-        Some(Self { param, lane, mods, expressions })
+        let ears: Vec<(Uid, u32)> = following(track).map(|(device, m)| (device, m.id)).collect();
+        let followers = track.followers(target).filter_map(|(device, id, amount)| Some((ears.iter().position(|e| *e == (device, id))?, amount))).collect();
+        Some(Self { param, lane, mods, expressions, followers })
+    }
+
+    /// Whether a sound moves it.
+    pub fn follows(&self) -> bool {
+        !self.followers.is_empty()
     }
 
     /// Where it is at `beat`, the track's latest note's `expression` (pitch bend in semitones,
-    /// pressure, and timbre around its middle) moving it as the modulators it follows have it.
-    pub fn at(&self, beat: f64, expression: [f32; 3]) -> f32 {
+    /// pressure, and timbre around its middle) moving it as the modulators it follows have it, and
+    /// what the track's `ears` hear.
+    pub fn at(&self, beat: f64, expression: [f32; 3], ears: &[Ear]) -> f32 {
         let mut value = self
             .lane
             .as_ref()
             .and_then(|l| l.value_at(beat))
             .unwrap_or(self.param.value);
-        if !self.mods.is_empty() || !self.expressions.is_empty() {
+        if !self.mods.is_empty() || !self.expressions.is_empty() || !self.followers.is_empty() {
             let by = |source: crate::model::ModSource| match source {
                 crate::model::ModSource::Pitch => (expression[0] / 12.0).clamp(-1.0, 1.0),
                 crate::model::ModSource::Pressure => expression[1].clamp(0.0, 1.0),
                 crate::model::ModSource::Timbre => expression[2].clamp(-1.0, 1.0),
-                crate::model::ModSource::Cycle => 0.0,
+                crate::model::ModSource::Cycle | crate::model::ModSource::Audio => 0.0,
             };
             let cycles: f32 = self.mods.iter().map(|(m, amount)| amount * m.value_at(beat)).sum();
             let notes: f32 = self.expressions.iter().map(|(source, amount)| amount * by(*source)).sum();
-            value = (value + cycles + notes).clamp(0.0, 1.0);
+            let sounds: f32 = self.followers.iter().map(|(ear, amount)| amount * ears.get(*ear).map_or(0.0, Ear::value)).sum();
+            value = (value + cycles + notes + sounds).clamp(0.0, 1.0);
         }
         self.param.denormalize(value)
     }
+}
+
+/// A track's Audio modulators, each with its device, in the order of its `TrackSnapshot::ears`.
+fn following(track: &Track) -> impl Iterator<Item = (Uid, &Modulator)> {
+    track.devices.iter().flat_map(|d| d.modulators.iter().map(|m| (d.id, m))).filter(|(_, m)| m.source == crate::model::ModSource::Audio)
+}
+
+/// What on a track listens to a sound for something other than its own: its Audio modulators, then
+/// its Visualizers. Each comes with what it was set to listen to, None being the track itself.
+fn ears(track: &Track, sample_rate: f32) -> Vec<(Ear, Option<Sidechain>)> {
+    let modulators = following(track).map(|(device, m)| (Ear::following(device, m.id, &m.follow, sample_rate), m.follow.from));
+    let visualizers = track.devices.iter().filter(|d| d.on() && d.draws_sound()).map(|d| (Ear::showing(d.id), d.sidechain));
+    modulators.chain(visualizers).collect()
 }
 
 /// Where a slot's key comes from, by position in the snapshot: a track's audio before its fader,
@@ -89,6 +114,8 @@ pub struct DeviceSlot {
     pub id: Uid,
     pub enabled: bool,
     pub instrument: bool,
+    /// Whether sound goes into it, rather than notes.
+    pub effect: bool,
     pub sidechain: Option<KeySource>,
     pub key: Block,
     /// Holds the sidechain back so it lines up with the signal reaching this device.
@@ -163,6 +190,8 @@ pub struct TrackSnapshot {
     pub notes: Vec<(f64, NoteOn)>,
     pub expressions: Vec<ExpressionSnapshot>,
     pub devices: Vec<DeviceSlot>,
+    /// Its Audio modulators and Visualizers, listening.
+    pub ears: Vec<Ear>,
     pub volume: ParamSource,
     pub pan: ParamSource,
     pub audible: bool,
@@ -253,6 +282,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// How many Audio modulators and Visualizers listen in it.
+    pub fn ears(&self) -> usize {
+        self.tracks.iter().map(|t| t.ears.len()).sum::<usize>() + self.master.ears.len()
+    }
+
     pub fn empty() -> Box<Self> {
         let project = Project::empty();
         let mut known = HashSet::new();
@@ -338,7 +372,6 @@ struct Builder<'a> {
     previous_regions: HashSet<RegionKey>,
     regions: &'a mut HashSet<RegionKey>,
     silent: Silent,
-    positions: std::collections::HashMap<Uid, usize>,
     swing: crate::model::Swing,
 }
 
@@ -541,11 +574,9 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
                 id: d.id,
                 enabled: d.on(),
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
-                // A chain's is found once every track is in (see `build`).
-                sidechain: match d.sidechain {
-                    Some(crate::model::Sidechain::Track(s)) if s != track.id => b.positions.get(&s).copied().map(KeySource::Track),
-                    _ => None,
-                },
+                effect: d.kind == crate::model::DeviceKind::AudioFx,
+                // Found once every track is in (see `build`).
+                sidechain: None,
                 key: Block::default(),
                 key_delay: DelayLine::default(),
                 late: 0,
@@ -620,6 +651,7 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         notes,
         expressions,
         devices,
+        ears: Vec::new(),
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
         audible,
@@ -656,7 +688,6 @@ pub fn build(
         previous_regions: std::mem::take(regions),
         regions,
         silent,
-        positions: project.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(),
         swing: project.swing(),
     };
     let audible = project.audible();
@@ -669,13 +700,12 @@ pub fn build(
     for (i, t) in project.tracks.iter().enumerate() {
         tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
     }
-    // Keys from parallel chains: the track and slot of the device whose output it is, on another track.
+    // Keys, from other tracks.
     for (i, t) in project.tracks.iter().enumerate() {
         for d in &t.devices {
-            let Some(crate::model::Sidechain::Chain(branch)) = d.sidechain else { continue };
-            let Some(source) = tracks.iter().enumerate().filter(|(k, _)| *k != i).find_map(|(k, other)| other.devices.iter().position(|s| s.id == branch.source).map(|slot| (k, slot))) else { continue };
+            let key = d.sidechain.and_then(|from| key_source(&tracks, from)).filter(|key| key.track() != i);
             if let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == d.id) {
-                slot.sidechain = Some(KeySource::Chain { track: source.0, device: source.1, output: branch.output });
+                slot.sidechain = key;
             }
         }
     }
@@ -713,21 +743,30 @@ pub fn build(
             }
         }
     }
+    let mut master = track(&project.master, true, false, &mut b);
+    let latency_of = |d: &crate::model::Device| b.latency(d);
+    master.latency = own_latency(&project.master, &latency_of);
+    let master_late = lateness(&project.master, plan.total, &latency_of);
+    for (id, late) in &master_late {
+        if let Some(slot) = master.devices.iter_mut().find(|s| s.id == *id) {
+            slot.late = *late;
+        }
+    }
+    let latency = plan.total + master.latency;
+    // What the Audio modulators and Visualizers listen to, held back as a sidechain is.
+    for (i, t) in project.tracks.iter().enumerate() {
+        let late = lateness(t, plan.reach[i] - own[i], &latency_of);
+        tracks[i].ears = ears(t, sample_rate).into_iter().map(|(ear, from)| placed(ear, from, Some(i), &tracks[i], &tracks, &late, plan.reach[i], &plan.reach, latency)).collect();
+    }
+    master.ears = ears(&project.master, sample_rate).into_iter().map(|(ear, from)| placed(ear, from, None, &master, &tracks, &master_late, latency, &plan.reach, latency)).collect();
     let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
-    let sources: HashSet<usize> = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain.map(KeySource::track))).collect();
+    let keys = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain));
+    let heard = tracks.iter().flat_map(|t| &t.ears).filter_map(|e| if let Listens::To(key) = e.listens { Some(key) } else { None });
+    let sources: HashSet<usize> = keys.chain(heard).map(KeySource::track).collect();
     order.sort_by_key(|i| !sources.contains(i));
     let mut groups: Vec<usize> = (0..tracks.len()).filter(|i| tracks[*i].group).collect();
     groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
     order.extend(groups);
-    let mut master = track(&project.master, true, false, &mut b);
-    let latency_of = |d: &crate::model::Device| b.latency(d);
-    master.latency = own_latency(&project.master, &latency_of);
-    for (id, late) in lateness(&project.master, plan.total, &latency_of) {
-        if let Some(slot) = master.devices.iter_mut().find(|s| s.id == id) {
-            slot.late = late;
-        }
-    }
-    let latency = plan.total + master.latency;
     Box::new(Snapshot {
         latency,
         click: if latency > 0 { DelayLine::new(latency as usize) } else { DelayLine::default() },
@@ -742,6 +781,50 @@ pub fn build(
         order,
         master,
     })
+}
+
+/// The track, or the slot on it and the output, a sidechain comes from.
+fn key_source(tracks: &[TrackSnapshot], from: Sidechain) -> Option<KeySource> {
+    match from {
+        Sidechain::Track(id) => tracks.iter().position(|t| t.id == id).map(KeySource::Track),
+        Sidechain::Chain(branch) => tracks.iter().enumerate().find_map(|(track, t)| {
+            let device = t.devices.iter().position(|s| s.id == branch.source)?;
+            Some(KeySource::Chain { track, device, output: branch.output })
+        }),
+    }
+}
+
+/// An ear of `track` (at `index`, or the master) where it listens to `from`, by what `late` has
+/// reach each of the track's devices, what `reach` has each track's output, the track's own being
+/// `out`, and `latency` the mix.
+#[allow(clippy::too_many_arguments)]
+fn placed(mut ear: Ear, from: Option<Sidechain>, index: Option<usize>, track: &TrackSnapshot, tracks: &[TrackSnapshot], late: &[(Uid, u32)], out: u32, reach: &[u32], latency: u32) -> Ear {
+    let here = late.iter().find(|(id, _)| *id == ear.device).map_or(out, |(_, late)| *late);
+    let own = from.is_none_or(|from| from == Sidechain::Track(track.id));
+    let heard = if own {
+        // An effect's own track is what goes into it; an instrument has nothing before it, and a
+        // picture's effect goes with the whole of the track's sound.
+        match track.devices.iter().position(|s| s.id == ear.device && s.effect) {
+            Some(slot) => {
+                ear.listens = Listens::Before(slot);
+                here
+            }
+            None => {
+                ear.listens = Listens::After;
+                out
+            }
+        }
+    } else if let Some(key) = from.and_then(|from| key_source(tracks, from)).filter(|key| Some(key.track()) != index) {
+        ear.listens = Listens::To(key);
+        let reach = reach.get(key.track()).copied().unwrap_or(0);
+        ear.delay = DelayLine::new(here.saturating_sub(reach) as usize);
+        here.max(reach)
+    } else {
+        ear.listens = Listens::Nothing;
+        here
+    };
+    ear.ahead = latency.saturating_sub(heard);
+    ear
 }
 
 /// How late what reaches each of a track's devices is, its input being `input` late: by the devices
@@ -826,12 +909,12 @@ mod compensation_tests {
         // The Polysynth's own cutoff goes to it note by note, and moves nothing here.
         assert!(track.devices[0].routes.iter().any(|r| r.param == poly::CUTOFF && r.source == ModSource::Pressure));
         let cutoff = &track.devices[0].params[poly::CUTOFF];
-        assert_eq!(cutoff.at(0.0, [0.0, 1.0, 0.0]), cutoff.at(0.0, [0.0; 3]), "not by the latest note's");
+        assert_eq!(cutoff.at(0.0, [0.0, 1.0, 0.0], &[]), cutoff.at(0.0, [0.0; 3], &[]), "not by the latest note's");
         // The EQ's go by the track's latest note's: full pressure half its output's range up (24 dB
         // of 48), full timbre a quarter of its band's gain down (12 dB of 48).
         let (out, gain) = (&track.devices[1].params[eq::OUTPUT], &track.devices[1].params[eq::band(0, eq::GAIN)]);
-        assert!((out.at(0.0, [0.0, 1.0, 0.0]) - out.at(0.0, [0.0; 3]) - 24.0).abs() < 1e-3, "{}", out.at(0.0, [0.0, 1.0, 0.0]));
-        assert!((gain.at(0.0, [0.0, 0.0, 1.0]) - gain.at(0.0, [0.0; 3]) + 12.0).abs() < 1e-3, "{}", gain.at(0.0, [0.0, 0.0, 1.0]));
+        assert!((out.at(0.0, [0.0, 1.0, 0.0], &[]) - out.at(0.0, [0.0; 3], &[]) - 24.0).abs() < 1e-3, "{}", out.at(0.0, [0.0, 1.0, 0.0], &[]));
+        assert!((gain.at(0.0, [0.0, 0.0, 1.0], &[]) - gain.at(0.0, [0.0; 3], &[]) + 12.0).abs() < 1e-3, "{}", gain.at(0.0, [0.0, 0.0, 1.0], &[]));
         assert!(track.devices[1].routes.is_empty(), "an EQ plays no notes apart");
     }
 
@@ -855,7 +938,7 @@ mod compensation_tests {
         assert_eq!((late.latency, late.delay.len()), (480, 0));
         let dry = snapshot.tracks.iter().find(|t| t.id != a).unwrap();
         assert_eq!(dry.delay.len(), 480, "the other track is held back to meet it");
-        assert_eq!(late.devices[0].params[c::LOOKAHEAD].at(0.0, [0.0; 3]), 3.0, "its lane does nothing");
+        assert_eq!(late.devices[0].params[c::LOOKAHEAD].at(0.0, [0.0; 3], &[]), 3.0, "its lane does nothing");
         project.tracks[index].devices[0].enabled = false;
         let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
         assert_eq!(snapshot.latency, 0, "off, it is not late");

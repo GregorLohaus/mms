@@ -1,6 +1,7 @@
 //! A device's modulators, in a column at its card's end: each a cycle drawn with automation's
-//! points, a length to repeat at, and a Map button; on an instrument that plays each note apart, a
-//! note's pressure, timbre or pitch instead of a cycle. While one maps, clicking a parameter of the
+//! points, a length to repeat at, and a Map button; or instead of a cycle a sound it follows, with
+//! what it hears of it; or on an instrument that plays each note apart, a note's pressure, timbre or
+//! pitch. While one maps, clicking a parameter of the
 //! track maps or unmaps it; Alt-dragging a parameter sets how far and which way a modulator moves it.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -8,13 +9,28 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Strok
 use super::axis::{SongTime, TimeAxis};
 use super::widgets::{self, Table};
 use super::theme;
+use crate::audio::heard::Heard;
 use crate::keymap::{self, Action};
-use crate::model::{MAP_AMOUNT, ModSource, Modulator, Param, ParamTarget, Track, Uid, mod_length_label, mod_lengths};
+use crate::model::{Follow, MAP_AMOUNT, ModSource, Modulator, Param, ParamTarget, Sidechain, Track, Uid, follow, mod_length_label, mod_lengths};
 use crate::session::{Session, Snap};
 
 /// The column's width, beside the card's own.
 pub const COLUMN_W: f32 = 232.0;
 const EDIT_H: f32 = 60.0;
+/// An Audio modulator's settings, as they follow one another from the sound to how far it is, by row.
+const FOLLOW_ROWS: [&[usize]; 5] = [&[follow::LOW, follow::HIGH], &[follow::GAIN], &[follow::THRESHOLD, follow::RANGE], &[follow::ATTACK, follow::HOLD], &[follow::RELEASE, follow::SMOOTH]];
+/// How much of what an Audio modulator heard its picture shows, in seconds, and the quietest of it, in dB.
+const HEARD_SECS: f64 = 3.0;
+const HEARD_FLOOR: f32 = -80.0;
+
+/// What a device's modulators are shown by: the song's time, the sounds one of its track can follow
+/// (see `devices::key_sources`) and what was heard of them.
+pub struct Around<'a> {
+    pub time: &'a SongTime,
+    pub beats_per_bar: u32,
+    pub sounds: &'a [(Sidechain, String)],
+    pub heard: &'a Heard,
+}
 
 /// Each modulator's colour, by its place on its device.
 pub fn color(index: usize) -> Color32 {
@@ -126,14 +142,15 @@ pub fn interact(ui: &Ui, response: &egui::Response, track: &mut Track, target: P
     false
 }
 
-/// How tall the column of `count` modulators is: its heading, and each one's title, the line of what
-/// moves it and its cycle, sharing their lines.
-pub fn natural_height(count: usize) -> f32 {
-    theme::ROW_H + count as f32 * (2.0 * theme::ROW_H + EDIT_H - 3.0)
+/// How tall the column of `modulators` is: its heading, and each one's title, the line of what moves
+/// it and its picture, with an Audio one's settings, sharing their lines.
+pub fn natural_height(modulators: &[Modulator]) -> f32 {
+    let rows = |m: &Modulator| if m.source == ModSource::Audio { 3 + FOLLOW_ROWS.len() } else { 2 };
+    modulators.iter().fold(theme::ROW_H, |h, m| h + rows(m) as f32 * (theme::ROW_H - 1.0) + EDIT_H - 1.0)
 }
 
 /// The modulators of the track's device at `index`, in `rect`. Says whether any changed.
-pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session: &mut Session, time: &SongTime, beats_per_bar: u32) -> bool {
+pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session: &mut Session, around: &Around) -> bool {
     let device = track.devices[index].id;
     let mut changed = false;
     let mut remove = None;
@@ -142,7 +159,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
         let mut folded = false;
         table.fold_title("Modulators", &track.devices[index].modulators.len().to_string(), &mut folded, |ui| {
             if widgets::segment(ui, false, "+").on_hover_text("Add a modulator").clicked() {
-                add(track, index, session, beats_per_bar);
+                add(track, index, session, around.beats_per_bar);
                 changed = true;
             }
         });
@@ -151,7 +168,7 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
         }
         widgets::List::new("modulators").show(table, |table| {
             for m in 0..track.devices[index].modulators.len() {
-                table.part(|table| changed |= modulator(table, track, index, m, &mut remove, session, time, beats_per_bar));
+                table.part(|table| changed |= modulator(table, track, index, m, &mut remove, session, around));
             }
         });
     });
@@ -172,8 +189,8 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
 
 /// The device's modulator `m`: its name with Map, what moves it, and its cycle. Says whether it
 /// changed; its × has it removed.
-#[allow(clippy::too_many_arguments)]
-fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, remove: &mut Option<usize>, session: &mut Session, time: &SongTime, beats_per_bar: u32) -> bool {
+fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, remove: &mut Option<usize>, session: &mut Session, around: &Around) -> bool {
+    let beats_per_bar = around.beats_per_bar;
     let mut changed = false;
     let tint = color(m);
     let device = track.devices[index].id;
@@ -194,20 +211,30 @@ fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, r
             session.modulator = Some((device, m));
         }
     });
-    // What moves it, and for a cycle how long it is.
-    let cells = if source == ModSource::Cycle { 2 } else { 1 };
+    // What moves it, and for a cycle how long it is, for a sound which.
+    let cells = if matches!(source, ModSource::Cycle | ModSource::Audio) { 2 } else { 1 };
     table.line(|ui| {
         widgets::columns(ui, cells, |ui, k| {
             if k == 0 {
                 let mut picked = source;
                 if widgets::Dropdown::new(("mod_source", device, m))
                     .show_value(ui, &mut picked, ModSource::ALL.map(|s| (s, s.label())))
-                    .on_hover_text("What moves it: its cycle, or the notes' pressure, timbre or pitch bend (MPE)")
+                    .on_hover_text("What moves it: its cycle, how loud a sound is, or the notes' pressure, timbre or pitch bend (MPE)")
                     .changed()
                 {
                     track.devices[index].modulators[m].source = picked;
                     session.modulator = Some((device, m));
                     session.action_label = Some("Modulator Source".into());
+                    changed = true;
+                }
+            } else if source == ModSource::Audio {
+                let from = &mut track.devices[index].modulators[m].follow.from;
+                if super::devices::sound_picker(ui, ("mod_sound", device, m), from, "Own track", around.sounds)
+                    .on_hover_text("The sound it follows: what reaches this device, or on a track's picture or notes what its devices play; another track's before its fader, muted or not; or what comes out of a parallel chain")
+                    .changed()
+                {
+                    session.modulator = Some((device, m));
+                    session.action_label = Some("Followed Sound".into());
                     changed = true;
                 }
             } else {
@@ -228,8 +255,9 @@ fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, r
     let (what, how) = match source {
         ModSource::Cycle => {
             let (painter, graph) = table.graph("Cycle", EDIT_H, Sense::hover());
-            return changed | cycle_editor(table.ui(), &painter, graph.rect, &mut track.devices[index].modulators[m], (device, m), session, time);
+            return changed | cycle_editor(table.ui(), &painter, graph.rect, &mut track.devices[index].modulators[m], (device, m), session, around.time);
         }
+        ModSource::Audio => return changed | follow_editor(table, &mut track.devices[index].modulators[m], (device, m), session, around.heard),
         ModSource::Pressure => ("pressure", "from none to its whole amount"),
         ModSource::Timbre => ("timbre (slide)", "either way from its middle"),
         ModSource::Pitch => ("pitch bend", "its whole amount an octave up or down"),
@@ -242,6 +270,85 @@ fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, r
     let (painter, graph) = table.graph(source.label(), EDIT_H, Sense::hover());
     widgets::placeholder(&painter, graph.rect, &what);
     changed
+}
+
+/// What an Audio modulator follows of its sound and how, with a picture of what it heard lately: how
+/// loud that was, between which levels it moves, and where that put it.
+fn follow_editor(table: &mut Table<'_>, modulator: &mut Modulator, (device, m): (Uid, usize), session: &mut Session, heard: &Heard) -> bool {
+    let tint = color(m);
+    let id = modulator.id;
+    let follow = &mut modulator.follow;
+    let before = follow.params.clone();
+    table.line(|ui| {
+        let by = &follow.params[follow::BY];
+        let (current, labels) = (by.denormalize(by.value).round() as usize, by.labels.clone());
+        let band = follow.band();
+        widgets::columns(ui, labels.len() + follow::BANDS.len(), |ui, k| {
+            if let Some(label) = labels.get(k) {
+                let tip = if k == 0 { "It is as far as the sound is loud" } else { "Each hit in the sound sends it all the way, however loud it is" };
+                if widgets::fill_segment_in(ui, k == current, label.clone(), tint).on_hover_text(tip).clicked() {
+                    follow.set(follow::BY, k as f32);
+                }
+                return;
+            }
+            let k = k - labels.len();
+            let (name, low, high) = follow::BANDS[k];
+            let tip = format!("Hear {low:.0} to {high:.0} Hz of it; Low Cut and High Cut set limits of its own");
+            if widgets::fill_segment_in(ui, band == Some(k), name, tint).on_hover_text(tip).clicked() {
+                follow.set_band(k);
+            }
+        });
+    });
+    follow_graph(table, follow, (device, id), tint, heard);
+    for row in FOLLOW_ROWS {
+        table.line(|ui| {
+            widgets::columns(ui, row.len(), |ui, k| {
+                let param = &mut follow.params[row[k]];
+                let _ = widgets::param_cell(ui, param, None, tint, &[], true);
+            });
+        });
+    }
+    let Some(changed) = before.iter().zip(&follow.params).find(|(a, b)| a.value != b.value) else { return false };
+    session.modulator = Some((device, m));
+    session.action_label = Some(format!("Modulator {}", changed.1.name));
+    true
+}
+
+/// The picture of what an Audio modulator heard over the last seconds, with a handle for its
+/// threshold and one for where it is all the way.
+fn follow_graph(table: &mut Table<'_>, follow: &mut Follow, (device, id): (Uid, u32), tint: Color32, heard: &Heard) {
+    let (painter, graph) = table.graph("Heard", EDIT_H, Sense::click_and_drag());
+    let rect = graph.rect;
+    let y = |db: f32| rect.bottom() - (1.0 - db / HEARD_FLOOR).clamp(0.0, 1.0) * rect.height();
+    let (threshold, range) = (follow.value(follow::THRESHOLD), follow.value(follow::RANGE));
+    let top = (threshold + range).min(0.0);
+    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), y(top)), pos2(rect.right(), y(threshold))), 0.0, tint.gamma_multiply(0.12));
+    for db in [threshold, top] {
+        painter.hline(rect.x_range(), y(db), Stroke::new(1.0_f32, tint.gamma_multiply(0.5)));
+    }
+    let trace = heard.trace(device, id, HEARD_SECS, rect.width() as usize / 2 + 1);
+    if trace.iter().all(Option::is_none) {
+        widgets::placeholder(&painter, rect, "Play the song to see what it hears");
+    }
+    let x = |i: usize| rect.left() + i as f32 / (trace.len() - 1).max(1) as f32 * rect.width();
+    // How loud it was, from the foot up, and where that put it over it, as a line from none to all.
+    for (i, t) in trace.iter().enumerate() {
+        if let Some((level, _)) = t {
+            painter.vline(x(i), egui::Rangef::new(y(*level), rect.bottom()), Stroke::new(2.0_f32, theme::text_dim().gamma_multiply(0.35)));
+        }
+    }
+    for part in trace.iter().enumerate().collect::<Vec<_>>().split(|(_, t)| t.is_none()) {
+        let line = part.iter().filter_map(|(i, t)| t.map(|(_, value)| pos2(x(*i), rect.bottom() - 2.0 - value * (rect.height() - 4.0)))).collect();
+        painter.add(egui::Shape::line(line, Stroke::new(1.5_f32, tint)));
+    }
+    let handles = [
+        widgets::Handle::new(follow::THRESHOLD, "Threshold", pos2(rect.left() + rect.width() / 3.0, y(threshold)), tint),
+        widgets::Handle::new(follow::RANGE, "Range", pos2(rect.left() + rect.width() * 2.0 / 3.0, y(top)), tint),
+    ];
+    if let Some((sets, to)) = widgets::handles(&painter, &graph, &handles).dragged() {
+        let db = (1.0 - (rect.bottom() - to.y) / rect.height()) * HEARD_FLOOR;
+        follow.set(sets, if sets == follow::THRESHOLD { db } else { db - threshold });
+    }
 }
 
 /// Adds a modulator a bar long to the track's device at `index`, and starts it mapping.
@@ -298,7 +405,9 @@ mod tests {
     #[test]
     fn a_column_is_as_tall_as_its_rows() {
         let (time, mut session) = (SongTime::of(&Project::empty()), Session::default());
-        for sources in [&[ModSource::Cycle][..], &[ModSource::Pressure, ModSource::Cycle, ModSource::Pitch]] {
+        let heard = Heard::default();
+        let around = Around { time: &time, beats_per_bar: 4, sounds: &[], heard: &heard };
+        for sources in [&[ModSource::Cycle][..], &[ModSource::Audio], &[ModSource::Pressure, ModSource::Cycle, ModSource::Audio, ModSource::Pitch]] {
             let mut track = Track::new(Uid(1), "Lead", Color32::WHITE);
             track.devices.push(Device::create("Polysynth", Uid(2)).unwrap());
             for source in sources {
@@ -312,13 +421,13 @@ mod tests {
                     height = widgets::table(ui, |table| {
                         table.heading("Modulators");
                         for m in 0..sources.len() {
-                            table.part(|table| modulator(table, &mut track, 0, m, &mut None, &mut session, &time, 4));
+                            table.part(|table| modulator(table, &mut track, 0, m, &mut None, &mut session, &around));
                         }
                         table.ui().min_rect().height()
                     });
                 });
             });
-            assert_eq!(height, natural_height(sources.len()));
+            assert_eq!(height, natural_height(&track.devices[0].modulators));
         }
     }
 }

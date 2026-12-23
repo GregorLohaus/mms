@@ -7,7 +7,8 @@ use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
-use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
+use super::ears::{Ear, Listens, Reports};
+use super::snapshot::{DeviceSlot, KeySource, Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared};
 use super::input::{MOST_CHANNELS, Reader};
 use super::recording::Piece;
@@ -87,6 +88,8 @@ pub struct Renderer {
     taps: Option<Producer<(Uid, f32, f32)>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    /// Where what the Audio modulators and Visualizers hear goes.
+    reports: Reports,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -205,6 +208,9 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
             }
         }
     }
+    for ears in old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).map(|t| &mut t.ears) {
+        new.ears.iter_mut().for_each(|ear| ear.go_on(ears));
+    }
     let state = if old.master.id == new.id {
         Some(&mut old.master.state)
     } else {
@@ -275,7 +281,48 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
     let expression = track.state.expression;
     for slot in &mut track.devices {
         for (value, source) in slot.values.iter_mut().zip(&slot.params) {
-            *value = source.at(beat, expression);
+            *value = source.at(beat, expression, &track.ears);
+        }
+    }
+}
+
+/// What a key or an ear hears of another track: its sound before its fader, or what comes out of a
+/// parallel chain on it.
+fn key_block(tracks: &[TrackSnapshot], from: KeySource) -> Block {
+    match from {
+        KeySource::Track(t) => tracks.get(t).map(|t| t.state.out.clone()),
+        KeySource::Chain { track, device, output } => tracks.get(track).and_then(|t| t.devices.get(device)).and_then(|d| d.outputs.get(output)).cloned(),
+    }
+    .unwrap_or_default()
+}
+
+/// Has the ears of a track that listen to others hear them.
+fn hear_others(ears: &mut [Ear], tracks: &[TrackSnapshot], ctx: &Context, reports: &mut Reports) {
+    for ear in ears {
+        let mut block = match ear.listens {
+            Listens::To(from) => key_block(tracks, from),
+            Listens::Nothing => Block::default(),
+            Listens::Before(_) | Listens::After => continue,
+        };
+        ear.delay.process(&mut block, ctx.len);
+        ear.hear(&block, ctx, reports);
+    }
+}
+
+/// Has the ears that listen to their own track at `place` hear `block`, and moves what they move
+/// for the devices yet to play, at `beat` as it is written.
+fn hear_own(ears: &mut [Ear], place: Listens, block: &Block, devices: &mut [DeviceSlot], (beat, expression): (f64, [f32; 3]), ctx: &Context, reports: &mut Reports) {
+    let mut moved = false;
+    for ear in ears.iter_mut().filter(|e| e.listens == place) {
+        ear.hear(block, ctx, reports);
+        moved = true;
+    }
+    if !moved {
+        return;
+    }
+    for slot in devices {
+        for (value, source) in slot.values.iter_mut().zip(&slot.params).filter(|(_, p)| p.follows()) {
+            *value = source.at(beat, expression, ears);
         }
     }
 }
@@ -283,11 +330,11 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
 /// Applies a track's volume and pan, as automated at `beat`, and inverts it when it is set to.
 fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
     let expression = track.state.expression;
-    let db = track.volume.at(beat, expression);
+    let db = track.volume.at(beat, expression, &track.ears);
     let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
-    let pan = (track.pan.at(beat, expression) / 100.0).clamp(-1.0, 1.0);
+    let pan = (track.pan.at(beat, expression, &track.ears) / 100.0).clamp(-1.0, 1.0);
     let angle = (pan + 1.0) * FRAC_PI_4;
     let target = [
         gain * angle.cos() * std::f32::consts::SQRT_2,
@@ -322,9 +369,15 @@ fn send_metered(to: &mut Option<Producer<[f32; 2]>>, block: &Block, len: usize) 
     }
 }
 
-fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::Tap) {
-    let TrackSnapshot { devices, state, .. } = track;
-    for slot in devices.iter_mut().filter(|s| s.enabled) {
+fn effects(track: &mut TrackSnapshot, ctx: &Context, beat: f64, scopes: &mut super::scope::Tap, reports: &mut Reports) {
+    let TrackSnapshot { devices, state, ears, .. } = track;
+    let at = (beat, state.expression);
+    for j in 0..devices.len() {
+        hear_own(ears, Listens::Before(j), &state.block, devices, at, ctx, reports);
+        let slot = &mut devices[j];
+        if !slot.enabled {
+            continue;
+        }
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => {
                 if let Some(cycle) = &slot.cycle {
@@ -339,6 +392,7 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::
             _ => {}
         }
     }
+    hear_own(ears, Listens::After, &state.block, devices, at, ctx, reports);
 }
 
 /// The most outputs an instrument has (a drum machine's pads), for rendering between its notes.
@@ -575,6 +629,7 @@ impl Renderer {
             probes: None,
             taps: None,
             grains: None,
+            reports: Reports::default(),
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -778,6 +833,10 @@ impl Renderer {
 
     pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
         self.grains = Some(grains);
+    }
+
+    pub fn connect_heard(&mut self, levels: Producer<super::heard::Level>, sounds: Producer<super::heard::Sound>) {
+        self.reports.connect(levels, sounds);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<(Uid, f32, f32)>) {
@@ -1086,16 +1145,16 @@ impl Renderer {
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
                 if let Some(src) = self.snapshot.tracks[ti].devices[j].sidechain {
-                    let tracks = &self.snapshot.tracks;
-                    let key = match src {
-                        super::snapshot::KeySource::Track(t) => tracks.get(t).map(|t| t.state.out.clone()),
-                        super::snapshot::KeySource::Chain { track, device, output } => tracks.get(track).and_then(|t| t.devices.get(device)).and_then(|d| d.outputs.get(output)).cloned(),
-                    }
-                    .unwrap_or_default();
+                    let key = key_block(&self.snapshot.tracks, src);
                     let slot = &mut self.snapshot.tracks[ti].devices[j];
                     slot.key = key;
                     slot.key_delay.process(&mut slot.key, len);
                 }
+            }
+            if self.snapshot.tracks.get(ti).is_some_and(|t| !t.ears.is_empty()) {
+                let mut ears = std::mem::take(&mut self.snapshot.tracks[ti].ears);
+                hear_others(&mut ears, &self.snapshot.tracks, &ctx, &mut self.reports);
+                self.snapshot.tracks[ti].ears = ears;
             }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
             update_values(track, written);
@@ -1220,7 +1279,7 @@ impl Renderer {
                     _ => {}
                 }
             }
-            let TrackSnapshot { devices, state, .. } = track;
+            let TrackSnapshot { devices, state, ears, .. } = track;
             for slot in devices.iter_mut().filter(|s| s.enabled) {
                 if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
                     self.notes_b.clear();
@@ -1241,8 +1300,13 @@ impl Renderer {
                 controls,
                 playing,
             };
+            let at = (written, state.expression);
             for j in 0..devices.len() {
-                if !devices[j].enabled || devices[j].branch.is_some() {
+                if devices[j].branch.is_some() {
+                    continue;
+                }
+                hear_own(ears, Listens::Before(j), &state.block, devices, at, &ctx, &mut self.reports);
+                if !devices[j].enabled {
                     continue;
                 }
                 let slot = &mut devices[j];
@@ -1266,13 +1330,15 @@ impl Renderer {
                 }
                 // Each output through the parallel chain on it, then lined up and mixed in.
                 let Some(mut blocks) = outputs else { continue };
-                for fx in devices.iter_mut() {
-                    if let Some((source, output)) = fx.branch
+                for k in 0..devices.len() {
+                    if let Some((source, output)) = devices[k].branch
                         && source == j
-                        && fx.enabled
                         && let Some(block) = blocks.get_mut(output)
                     {
-                        effects.process(fx, &ctx, block);
+                        hear_own(ears, Listens::Before(k), block, devices, at, &ctx, &mut self.reports);
+                        if devices[k].enabled {
+                            effects.process(&mut devices[k], &ctx, block);
+                        }
                     }
                 }
                 let slot = &mut devices[j];
@@ -1290,7 +1356,8 @@ impl Renderer {
                 }
                 slot.outputs = blocks;
             }
-            track.state.out = track.state.block.clone();
+            state.out = state.block.clone();
+            hear_own(ears, Listens::After, &state.block, devices, at, &ctx, &mut self.reports);
             fader(track, &ctx, written);
             track.delay.process(&mut track.state.block, len);
             if self.shared.metered(track.id) {
@@ -1309,9 +1376,10 @@ impl Renderer {
         }
         self.snapshot.order = order;
         let master = &mut self.snapshot.master;
+        hear_others(&mut master.ears, &self.snapshot.tracks, &ctx, &mut self.reports);
         update_values(master, written);
         master.state.block = self.master.clone();
-        effects(master, &ctx, &mut self.scopes);
+        effects(master, &ctx, written, &mut self.scopes, &mut self.reports);
         self.scopes.finish(&ctx);
         fader(master, &ctx, written);
         if self.shared.metered(master.id) {
@@ -1458,6 +1526,7 @@ impl Renderer {
         self.shared.preview_frame.store(self.preview.as_ref().map_or(-1, |p| p.at), Ordering::Relaxed);
         let (beat, lap) = self.heard(self.sounding());
         self.shared.playhead.store(beat.to_bits(), Ordering::Relaxed);
+        self.shared.sounding.store(self.sounding(), Ordering::Relaxed);
         self.shared.lap.store(lap, Ordering::Release);
         let budget = frames as f32 / self.sample_rate;
         if budget > 0.0 {

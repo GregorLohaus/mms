@@ -95,6 +95,8 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
             "track" => format!("{verb} {}", plural(n, "Track", "Tracks")),
             "point" => format!("{verb} Automation {}", plural(n, "Point", "Points")),
             "lane" => format!("{verb} Automation Lane"),
+            // What it was set to follow comes with a modulator's source being a sound, and goes.
+            "follow" => "Modulator Source".into(),
             "warp" => format!("{verb} {}", plural(n, "Stretch Marker", "Stretch Markers")),
             other => format!("{verb} {}", titled(other)),
         };
@@ -138,6 +140,7 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         ("device", "enabled") => "Toggle Device".into(),
         ("device", "folded") => format!("{} {}", if new.as_deref() == Some("true") { "Fold" } else { "Unfold" }, el.and_then(|e| e.get("type")).unwrap_or("Device")),
         ("device", "modulatorsFolded") => if new.as_deref() == Some("true") { "Fold Modulators" } else { "Unfold Modulators" }.into(),
+        ("follow", "from") => "Followed Sound".into(),
         ("point", _) => "Edit Automation".into(),
         ("project", "tempo") => "Tempo".into(),
         ("project", "beatsPerBar") => "Time Signature".into(),

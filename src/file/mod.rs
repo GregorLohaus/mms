@@ -567,13 +567,39 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
             device_element(d, with_state).children(d.modulators.iter().map(|m| {
                 Element::new("modulator")
                     .attr("id", m.id)
-                    .attr_opt("source", m.source.per_note().then(|| m.source.key()))
+                    .attr_opt("source", (m.source != crate::model::ModSource::Cycle).then(|| m.source.key()))
                     .attr("length", m.length)
                     .children(m.points.iter().map(point_element))
+                    .children(followed_element(m))
                     .children(m.targets.iter().map(|t| target_element("target", track, t.target).attr("amount", t.amount)))
             }))
         })))
         .child(Element::new("automation").children(track.automation.iter().map(|lane| target_element("lane", track, lane.target).children(lane.points.iter().map(point_element)))))
+}
+
+/// What an Audio modulator follows and how, also for one that something else moves that was set to.
+fn followed_element(m: &crate::model::Modulator) -> Option<Element> {
+    let set = m.source == crate::model::ModSource::Audio || m.follow != crate::model::Follow::default();
+    set.then(|| follow_element(&m.follow))
+}
+
+fn follow_element(follow: &crate::model::Follow) -> Element {
+    Element::new("follow")
+        .attr_opt("from", follow.from.map(|s| s.key()))
+        .children(follow.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.written())))
+}
+
+/// What `follow_element` wrote in `m`; as it is to start where nothing was.
+fn read_follow(m: &Element) -> Result<crate::model::Follow, String> {
+    let mut follow = crate::model::Follow::default();
+    let Some(el) = m.find("follow") else { return Ok(follow) };
+    follow.from = el.get("from").map(|key| crate::model::Sidechain::parse(key).ok_or_else(|| format!("nothing to follow called {key}"))).transpose()?;
+    for saved in el.all("param") {
+        let name = saved.req("name")?;
+        let Some(p) = follow.params.iter_mut().find(|p| p.name == name) else { continue };
+        p.value = p.read(saved.req("value")?).ok_or_else(|| format!("{name} can't be {}", saved.req("value").unwrap_or_default()))?;
+    }
+    Ok(follow)
 }
 
 /// A clip's note layer.
@@ -885,7 +911,7 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 Some(_) => m.parse("id")?,
                 None => crate::model::ids::past(modulators.iter().map(|m: &crate::model::Modulator| m.id)),
             };
-            let mut modulator = crate::model::Modulator { id, source, length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, targets: Vec::new() };
+            let mut modulator = crate::model::Modulator { id, source, length: m.parse("length")?, points: m.all("point").map(read_point).collect::<Result<_, _>>()?, follow: read_follow(m)?, targets: Vec::new() };
             crate::model::sort_points(&mut modulator.points);
             for t in m.all("target") {
                 if let Some(target) = read_target(t, &track)? {
@@ -1448,7 +1474,14 @@ mod tests {
         lfo.set_amount(ParamTarget::Device { device: synth, param: 0 }, 0.25);
         lfo.set_amount(ParamTarget::Pan, 1.0);
         let timbre = crate::model::Modulator::expression(crate::model::ModSource::Timbre, vec![crate::model::Modulation { target: ParamTarget::Device { device: synth, param: 1 }, amount: -0.3 }]);
-        project.tracks[1].devices[0].modulators = vec![lfo, crate::model::Modulator::new(16.0), timbre];
+        let mut follower = crate::model::Modulator::audio(Some(crate::model::Sidechain::Track(source)), vec![crate::model::Modulation { target: ParamTarget::Volume, amount: 0.4 }]);
+        follower.follow.set_band(1);
+        follower.follow.set(crate::model::follow::BY, crate::model::follow::HITS);
+        follower.follow.params[crate::model::follow::RELEASE].value = 0.123;
+        // Kept while something else moves it.
+        let mut other = crate::model::Modulator::new(16.0);
+        other.follow.from = Some(crate::model::Sidechain::Chain(crate::model::Branch { source: id, output: 3 }));
+        project.tracks[1].devices[0].modulators = vec![lfo, other, timbre, follower];
         let mut time = Device::create("Time", project.new_id()).unwrap();
         crate::presets::built_in("Time").into_iter().find(|p| p.name == "Tape Stop").unwrap().apply(&mut time);
         time.cycle.as_mut().unwrap().set_length(2.0);

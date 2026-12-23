@@ -62,9 +62,9 @@ const HIT_RISE: f64 = 0.03;
 /// is no louder than it, but its start is brighter.
 const HIT_HIGHS: f64 = 600.0;
 
-/// The Ducker's paces for a sample.
-struct HitPace {
-    dt: f64,
+/// The paces of `Hits` for a sample.
+pub(super) struct HitPace {
+    pub(super) dt: f64,
     fall: f64,
     floor: f64,
     highs: f64,
@@ -106,7 +106,7 @@ impl Ear {
 
 /// Finds the hits in a key: where it, or what is high in it, is over a threshold and jumps out of
 /// what it was.
-struct Hits {
+pub(super) struct Hits {
     whole: Ear,
     highs: Ear,
     lows: [f64; 2],
@@ -122,7 +122,7 @@ impl Default for Hits {
 
 impl Hits {
     /// Takes the next frame of the key and says whether a hit starts there.
-    fn next(&mut self, [l, r]: [f64; 2], threshold: f64, pace: &HitPace) -> bool {
+    pub(super) fn next(&mut self, [l, r]: [f64; 2], threshold: f64, pace: &HitPace) -> bool {
         self.lows[0] += (l - self.lows[0]) * pace.highs;
         self.lows[1] += (r - self.lows[1]) * pace.highs;
         let whole = self.whole.hear(l.abs().max(r.abs()), threshold, pace);
@@ -177,6 +177,40 @@ impl LowShelf {
     }
 }
 
+/// What of its key, or of its own input, a device listens to: what is between a low and a high cut,
+/// 12 dB an octave each. At its end of its range a cut is out of the way.
+#[derive(Default)]
+pub(super) struct KeyCuts {
+    low: Option<Biquad>,
+    high: Option<Biquad>,
+}
+
+impl KeyCuts {
+    /// Listens between `low` and `high`, in Hz.
+    pub(super) fn set(&mut self, low: f64, high: f64, sr: f64) {
+        if low > 21.0 {
+            self.low.get_or_insert_default().highpass(low, sr);
+        } else {
+            self.low = None;
+        }
+        if high < 19999.0 {
+            self.high.get_or_insert_default().lowpass(high, sr);
+        } else {
+            self.high = None;
+        }
+    }
+
+    /// What it hears of the next frame.
+    pub(super) fn hear(&mut self, mut frame: [f64; 2]) -> [f64; 2] {
+        for cut in [&mut self.low, &mut self.high].into_iter().flatten() {
+            for (side, x) in frame.iter_mut().enumerate() {
+                *x = cut.run(*x, side);
+            }
+        }
+        frame
+    }
+}
+
 /// Turns down what passes through it at each hit of its key, all of it or what is below a frequency,
 /// and lets it back up.
 pub struct Ducker {
@@ -186,9 +220,7 @@ pub struct Ducker {
     t: Option<f64>,
     depth: f64,
     from: f64,
-    /// What of the key it listens to.
-    key_low: Biquad,
-    key_high: Biquad,
+    ears: KeyCuts,
     shelf: LowShelf,
     glides: Glides,
     last: Option<super::Probe>,
@@ -196,7 +228,7 @@ pub struct Ducker {
 
 impl Default for Ducker {
     fn default() -> Self {
-        Self { hits: Hits::default(), t: None, depth: 0.0, from: 0.0, key_low: Biquad::default(), key_high: Biquad::default(), shelf: LowShelf::default(), glides: Glides::new(), last: None }
+        Self { hits: Hits::default(), t: None, depth: 0.0, from: 0.0, ears: KeyCuts::default(), shelf: LowShelf::default(), glides: Glides::new(), last: None }
     }
 }
 
@@ -212,14 +244,7 @@ impl Effect for Ducker {
         let sr = ctx.sample_rate as f64;
         let mut probe = super::Probe { gain: 1.0, ..Default::default() };
         let threshold = db_to_gain(param(params, d::THRESHOLD, -30.0));
-        let (low, high) = (param(params, d::KEY_LOW, 20.0), param(params, d::KEY_HIGH, 20000.0));
-        let (cut_low, cut_high) = (low > 21.0, high < 19999.0);
-        if cut_low {
-            self.key_low.highpass(low, sr);
-        }
-        if cut_high {
-            self.key_high.lowpass(high, sr);
-        }
+        self.ears.set(param(params, d::KEY_LOW, 20.0), param(params, d::KEY_HIGH, 20000.0), sr);
         let glide = self.glides.begin(params, ctx.len);
         let shape = |i: usize| {
             let share = |index: usize, fallback: f64| glide.at(index, i, fallback) / 100.0;
@@ -231,15 +256,7 @@ impl Effect for Ducker {
         let whole = !sweeps && param(params, d::BELOW, 20000.0) > 19999.0;
         let pace = HitPace::new(sr);
         for i in 0..ctx.len {
-            let mut heard = [key.l[i] as f64, key.r[i] as f64];
-            for (ch, x) in heard.iter_mut().enumerate() {
-                if cut_low {
-                    *x = self.key_low.run(*x, ch);
-                }
-                if cut_high {
-                    *x = self.key_high.run(*x, ch);
-                }
-            }
+            let heard = self.ears.hear([key.l[i] as f64, key.r[i] as f64]);
             if self.hits.next(heard, threshold, &pace) {
                 // From where it is: a hit before it is back up doesn't let it up first.
                 (self.t, self.from) = (Some(0.0), self.depth);
@@ -289,7 +306,7 @@ pub struct Compressor {
     rms: [f64; 2],
     now: [f64; 2],
     smooth: [Smooth; 2],
-    key_cut: Biquad,
+    ears: KeyCuts,
     glides: Glides,
     last: Option<super::Probe>,
     ahead: Lookahead<[f64; 2]>,
@@ -304,7 +321,7 @@ impl Compressor {
             rms: [0.0; 2],
             now: [0.0; 2],
             smooth: Default::default(),
-            key_cut: Biquad::default(),
+            ears: KeyCuts::default(),
             glides: Glides::new(),
             last: None,
             ahead: Lookahead::new(sample_rate),
@@ -330,7 +347,7 @@ const NOW: f64 = 0.002;
 /// A compressor's attack and release as one-pole coefficients, each reaching 1 − 1/e of a step in its
 /// time: `exp(-1 / (time · rate))`.
 #[derive(Clone, Copy)]
-struct Times {
+pub(super) struct Times {
     attack: f64,
     /// The release stage's: the release less the attack, which the attack stage after it adds back.
     release: f64,
@@ -339,7 +356,7 @@ struct Times {
 }
 
 impl Times {
-    fn new(attack_ms: f64, release_ms: f64, auto: bool, sample_rate: f64) -> Self {
+    pub(super) fn new(attack_ms: f64, release_ms: f64, auto: bool, sample_rate: f64) -> Self {
         let coef = |seconds: f64| if seconds * sample_rate < 1.0 { 0.0 } else { (-1.0 / (seconds * sample_rate)).exp() };
         let (attack, release) = (attack_ms / 1000.0, release_ms / 1000.0);
         Self { attack: coef(attack), release: coef(release - attack), auto: auto.then(|| (coef(AUTO_CHARGE), coef(release * AUTO_SLOWER))) }
@@ -356,7 +373,7 @@ impl Times {
 /// second capacitor does) and lets go ten times slower than the release: after a hit the gain comes
 /// back at the release's pace, after long compression slower.
 #[derive(Default, Clone, Copy)]
-struct Smooth {
+pub(super) struct Smooth {
     release: f64,
     slow: f64,
     out: f64,
@@ -364,7 +381,7 @@ struct Smooth {
 
 impl Smooth {
     /// Takes how many dB the curve asks to turn down (0 or more) and gives how many to.
-    fn next(&mut self, asked: f64, times: &Times) -> f64 {
+    pub(super) fn next(&mut self, asked: f64, times: &Times) -> f64 {
         self.release = asked.max(times.release * self.release + (1.0 - times.release) * asked);
         self.attack(1.0, times)
     }
@@ -485,10 +502,7 @@ impl Effect for Compressor {
         let now_c = 1.0 - (-1.0 / ((attack / 4000.0).min(NOW) * sr)).exp();
         let rms = param(params, c::DETECT, 0.0).round() as usize == c::RMS;
         let rms_c = 1.0 - (-1.0 / (RMS_WINDOW * sr)).exp();
-        let cut = param(params, c::KEY_CUT, 20.0);
-        if cut > 21.0 {
-            self.key_cut.highpass(cut, sr);
-        }
+        self.ears.set(param(params, c::KEY_CUT, 20.0), 20000.0, sr);
         let glide = self.glides.begin(params, ctx.len);
         self.ahead.set(param(params, c::LOOKAHEAD, 0.0), sr);
         let window = (HOLD * sr).round() as u64;
@@ -504,13 +518,8 @@ impl Effect for Compressor {
         let mut heard = [(f64::NAN, 0.0); 2];
         let bending = glide.moved([c::THRESHOLD, c::RATIO, c::KNEE]);
         for i in 0..ctx.len {
-            let mut keys = match key {
-                Some(k) => [k.l[i] as f64, k.r[i] as f64],
-                None => [buf.l[i] as f64, buf.r[i] as f64],
-            };
-            if cut > 21.0 {
-                keys = [self.key_cut.run(keys[0], 0), self.key_cut.run(keys[1], 1)];
-            }
+            let heard_from = key.unwrap_or(&*buf);
+            let keys = self.ears.hear([heard_from.l[i] as f64, heard_from.r[i] as f64]);
             let link = (glide.at(c::LINK, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let (threshold, ratio, makeup, knee) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0), glide.at(c::KNEE, i, 0.0));
             // How far each side's level asks to be turned down, and how far it lasts: its peaks', or
@@ -558,23 +567,28 @@ impl Effect for Compressor {
 /// The highest of the levels given it over the last few samples: steady for a steady tone, whose
 /// level a follower would otherwise ride up and down each cycle (turning its gain with the waveform,
 /// which bends it), and up at once when something louder comes.
-struct PeakHold {
+pub(super) struct PeakHold {
     /// The levels that could still be the highest, highest first: (sample, level), each later and lower.
     recent: std::collections::VecDeque<(u64, f64)>,
     sample: u64,
 }
 
 /// Long enough to hold through half a cycle of 20 Hz, where a rectified tone peaks again.
-const HOLD: f64 = 0.025;
+pub(super) const HOLD: f64 = 0.025;
 
 impl PeakHold {
     /// Room for `HOLD` at `sample_rate`, so it never grows on the audio thread.
     pub(super) fn new(sample_rate: f64) -> Self {
-        Self { recent: std::collections::VecDeque::with_capacity((HOLD * sample_rate).ceil() as usize + 2), sample: 0 }
+        Self::with_room(sample_rate, 0.0)
+    }
+
+    /// Room for `HOLD` and `extra` seconds more.
+    pub(super) fn with_room(sample_rate: f64, extra: f64) -> Self {
+        Self { recent: std::collections::VecDeque::with_capacity(((HOLD + extra) * sample_rate).ceil() as usize + 2), sample: 0 }
     }
 
     /// Takes `level` and gives the highest over the last `window` samples, this one's included.
-    fn next(&mut self, level: f64, window: u64) -> f64 {
+    pub(super) fn next(&mut self, level: f64, window: u64) -> f64 {
         while self.recent.back().is_some_and(|b| b.1 <= level) {
             self.recent.pop_back();
         }

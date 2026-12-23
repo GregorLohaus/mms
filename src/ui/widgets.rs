@@ -254,7 +254,11 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
 /// choice to click where it has names for its values, else a bar to drag. `automated`, `mods` and
 /// `editable` are as for `knob_labeled`, each modulator's reach a line along the row's foot.
 pub fn param_row(table: &mut Table<'_>, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
-    let ui = table.ui();
+    param_cell(table.ui(), param, automated, accent, mods, editable)
+}
+
+/// A `param_row` as a cell of `columns`: across what is left of `ui`'s row.
+pub fn param_cell(ui: &mut Ui, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
     let choices = param.labels.len();
     let sense = if choices >= 2 && editable { Sense::click() } else { Sense::click_and_drag() };
     let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), sense);

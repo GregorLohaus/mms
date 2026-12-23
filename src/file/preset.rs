@@ -21,6 +21,10 @@
 //!     <expressions>                                   what each note's expressions move of its own
 //!       <target source="pressure" param="Breath" amount="0.25"/>
 //!     </expressions>
+//!     <follower>                                      a sound moving its own parameters
+//!       <follow><param name="High Cut" value="150"/></follow>
+//!       <target param="Scale" amount="0.2"/>
+//!     </follower>
 //!   </preset>
 //! </mmsd>
 //! ```
@@ -36,7 +40,7 @@ use super::xml::Element;
 use super::{Archive, GENERATOR};
 use crate::model::ModSource;
 use crate::model::drum_machine::{CHOKES, Kit, PADS, PATTERNS, Pad, Source};
-use crate::presets::{Expression, Preset, Sample};
+use crate::presets::{Expression, Follower, Preset, Sample};
 
 pub const EXTENSION: &str = "mmsd";
 const MIMETYPE: &str = "application/x-mms-device-preset";
@@ -106,6 +110,15 @@ fn read_expression(el: &Element) -> Result<Expression, String> {
     })
 }
 
+fn follower_element(f: &Follower) -> Element {
+    Element::new("follower").child(super::follow_element(&f.follow)).children(f.targets.iter().map(|(param, amount)| Element::new("target").attr("param", param).attr("amount", amount)))
+}
+
+fn read_follower(el: &Element) -> Result<Follower, String> {
+    let targets = el.all("target").map(|t| Ok((t.req("param")?.to_string(), t.parse::<f32>("amount")?.clamp(-1.0, 1.0)))).collect::<Result<_, String>>()?;
+    Ok(Follower { follow: super::read_follow(el)?, targets })
+}
+
 fn to_element(preset: &Preset) -> Element {
     let el = Element::new("preset")
         .attr("name", &preset.name)
@@ -119,7 +132,8 @@ fn to_element(preset: &Preset) -> Element {
         .children(preset.kit.iter().map(kit_element))
         .children(preset.expressions.iter().map(|all| {
             Element::new("expressions").children(all.iter().map(|e| Element::new("target").attr("source", e.source.key()).attr("param", &e.param).attr("amount", e.amount)))
-        }));
+        }))
+        .children(preset.followers.iter().map(follower_element));
     Element::new("mmsd").attr("version", VERSION).attr("generator", GENERATOR).child(el)
 }
 
@@ -143,6 +157,7 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         pattern: el.find("pattern").map(super::read_pattern).transpose()?,
         kit: el.find("kit").map(read_kit).transpose()?,
         expressions: el.find("expressions").map(|all| all.all("target").map(read_expression).collect::<Result<Vec<_>, _>>()).transpose()?.map(crate::presets::in_order),
+        followers: el.all("follower").map(read_follower).collect::<Result<_, _>>()?,
         path: None,
         built_in: None,
     })

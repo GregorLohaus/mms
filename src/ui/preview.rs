@@ -6,6 +6,7 @@ use eframe::egui::{
 use super::widgets::{self, Table};
 use super::theme;
 use crate::compositor::{self, look};
+use crate::audio::heard::Heard;
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::{Flow, MediaCache, Peaks};
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, PictureMode, Project, Track, Uid};
@@ -59,7 +60,7 @@ fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
 }
 
 fn hidden_output(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<crate::ofx::Image> {
-    let stages = ofx_steps(track, beat);
+    let stages = ofx_steps(track, beat, &video.heard);
     let frame = source_frame(ui, project, track, beat, video);
     if stages.is_empty() {
         return frame.map(|(pixels, size, ..)| (track.id, pixels, size));
@@ -83,7 +84,7 @@ fn input_images(ui: &Ui, project: &Project, stages: &[crate::ofx::Step], beat: f
         let Some(index) = project.tracks.iter().position(|t| t.id == *source) else { continue };
         let track = &project.tracks[index];
         let shown = audible[index] && (active_clip(track, beat).is_some() || generates(track));
-        let processed = !ofx_steps(track, beat).is_empty();
+        let processed = !ofx_steps(track, beat, &video.heard).is_empty();
         let image = match (shown, processed) {
             (true, true) => video.ofx.image(track.id).or_else(|| source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s))),
             (true, false) => source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s)),
@@ -113,6 +114,12 @@ fn blank(size: [usize; 2]) -> Arc<Vec<u8>> {
     })
 }
 
+/// An empty drawing, the same one each time, so it is drawn once.
+fn no_strokes() -> Arc<Vec<crate::model::Stroke>> {
+    static NONE: std::sync::LazyLock<Arc<Vec<crate::model::Stroke>>> = std::sync::LazyLock::new(Default::default);
+    NONE.clone()
+}
+
 /// The beat whose frame a track with OFX plugins should be asked for now while playing: as far
 /// past `beat` as its frames take to render.
 fn ahead(project: &Project, track: &Track, beat: f64, video: &MediaCache) -> f64 {
@@ -122,17 +129,25 @@ fn ahead(project: &Project, track: &Track, beat: f64, video: &MediaCache) -> f64
 pub const GENERATOR_SIZE: [usize; 2] = [1280, 720];
 pub const GENERATOR_FPS: f64 = 30.0;
 
+/// Whether a track makes a picture of its own where none of its clips has one: by a plugin that makes
+/// one, or a Visualizer, which draws its sound.
 pub fn generates(track: &Track) -> bool {
-    track.devices.iter().find(|d| d.on() && d.plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx)).is_some_and(|d| d.generator())
+    track.devices.iter().any(|d| d.on() && d.draws_sound())
+        || track.devices.iter().find(|d| d.on() && d.plugin.as_ref().is_some_and(|p| p.format == crate::model::PluginFormat::Ofx)).is_some_and(|d| d.generator())
 }
 
 fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
-    let look = look(track, beat);
+    let look = look(track, beat, &video.heard);
     if look.opacity <= 0.001 {
         return None;
     }
     let at = if video.live() { ahead(project, track, beat, video) } else { beat };
-    let stages = ofx_steps(track, at);
+    let stages = ofx_steps(track, at, &video.heard);
+    if stages.is_empty() {
+        // Drawn over nothing, by the compositor alone.
+        let image = compositor::Image { slot: track.id.0 * 4, pixels: compositor::Pixels::Drawn(no_strokes()), size };
+        return Some(compositor::Layer { image, blend: None, aspect: size[0] as f32 / size[1] as f32, effects: look.effects, opacity: look.opacity });
+    }
     let images = input_images(ui, project, &stages, at, video);
     let time = (project.beats_to_seconds(at) * GENERATOR_FPS).floor();
     let (texture, error) = video.ofx.process(
@@ -153,8 +168,8 @@ fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: 
 
 /// The part of a track's video chain run before its picture is composited: its OFX plugins and
 /// the built-in effects up to the last of them. Empty when it has no plugins.
-pub fn ofx_steps(track: &Track, beat: f64) -> Vec<crate::ofx::Step> {
-    compositor::look::steps(track, beat, |d| {
+pub fn ofx_steps(track: &Track, beat: f64, heard: &Heard) -> Vec<crate::ofx::Step> {
+    compositor::look::steps(track, beat, heard, |d| {
         let plugin = d.plugin.as_ref()?;
         let values = d
             .params
@@ -189,14 +204,14 @@ fn top_left(size: [u32; 2], aspect: f32, look: &compositor::Look) -> [f32; 2] {
 #[allow(clippy::too_many_arguments)]
 fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
     let ClipContent::Video(media) = &clip.content else { return None };
-    let mut look = look(track, beat);
+    let mut look = look(track, beat, &video.heard);
     look.opacity *= clip.fade_gain(beat);
     if look.opacity <= 0.001 {
         return None;
     }
     // An OFX chain takes a while to render, so while playing its frames are asked for that far
     // ahead (within the clip) and come back about when their moment is heard.
-    let processed_track = !ofx_steps(track, beat).is_empty();
+    let processed_track = !ofx_steps(track, beat, &video.heard).is_empty();
     let at = if processed_track && video.live() { ahead(project, track, beat, video).min(clip.end() - 1e-6) } else { beat };
     let content = clip.content_at(project.written_beat(clip, at) - clip.start);
     // Where no slice is nothing shows; where two crossfade, both do.
@@ -233,7 +248,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
         let effects = look.transforms().into_iter().map(compositor::Effect::Transform).collect();
         return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, effects, opacity: look.opacity });
     };
-    let stages = ofx_steps(track, at);
+    let stages = ofx_steps(track, at, &video.heard);
     let images = if stages.iter().any(|s| !s.inputs().is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
     let processed = (!stages.is_empty()).then(|| {
         video.ofx.process(
@@ -271,13 +286,13 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
 /// track has plugins, drawn as pixels and passed through them.
 #[allow(clippy::too_many_arguments)]
 fn animation_layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
-    let mut look = look(track, beat);
+    let mut look = look(track, beat, &video.heard);
     look.opacity *= clip.fade_gain(beat);
     if look.opacity <= 0.001 {
         return None;
     }
     let aspect = crate::model::FRAME_ASPECT;
-    let stages = ofx_steps(track, beat);
+    let stages = ofx_steps(track, beat, &video.heard);
     if stages.is_empty() {
         let strokes = drawn_frame(clip, project.written_beat(clip, beat))?;
         let image = compositor::Image { slot: track.id.0 * 4, pixels: compositor::Pixels::Drawn(strokes), size };

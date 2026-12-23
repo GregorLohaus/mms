@@ -7,6 +7,7 @@
 
 pub mod look;
 pub mod screen;
+mod visual;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::model::Stroke;
 
 pub use look::{Look, look};
 pub use screen::Screen;
+pub use visual::{Shape, Visual, visual};
 
 /// The camera sits this many canvas heights in front of the canvas plane (a ~37° vertical field of view).
 const DISTANCE: f32 = 1.5;
@@ -60,12 +62,14 @@ impl Grade {
 
 /// One built-in video effect, as a track's device chain has it at a moment. Blur is a radius in
 /// pixels of a 1080-line picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Transform(Transform),
     Grade(Grade),
     Blur(f32),
     Key(Key),
+    /// A sound drawn over it, or in its place.
+    Visual(Visual),
     /// The picture in one colour (straight RGBA), its shape kept: an onion skin.
     Tint([f32; 4]),
 }
@@ -408,6 +412,7 @@ pub struct Compositor {
     raster_pipeline: wgpu::RenderPipeline,
     grade_pipeline: wgpu::RenderPipeline,
     tint_pipeline: wgpu::RenderPipeline,
+    visual_pipeline: wgpu::RenderPipeline,
     segment_pipeline: wgpu::RenderPipeline,
     zero_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
@@ -441,7 +446,7 @@ fn uniform_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
 impl Compositor {
     pub fn new(gpu: Gpu) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("compositor"), source: wgpu::ShaderSource::Wgsl(include_str!("compositor.wgsl").into()) });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("compositor"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("compositor.wgsl"), "\n", include_str!("visual.wgsl")).into()) });
         let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer"),
             entries: &[
@@ -482,6 +487,7 @@ impl Compositor {
         let key_pipeline = pipeline("key", &blur_layout, "vs_full", "fs_key", wgpu::PrimitiveTopology::TriangleList, None);
         let grade_pipeline = pipeline("grade", &blur_layout, "vs_full", "fs_grade", wgpu::PrimitiveTopology::TriangleList, None);
         let tint_pipeline = pipeline("tint", &blur_layout, "vs_full", "fs_tint", wgpu::PrimitiveTopology::TriangleList, None);
+        let visual_pipeline = pipeline("visual", &blur_layout, "vs_full", "fs_visual", wgpu::PrimitiveTopology::TriangleList, None);
         // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
         let stroke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("stroke"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT)] });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fill"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), texture_entry(1)] });
@@ -501,7 +507,7 @@ impl Compositor {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, tint_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
+        Self { gpu, layer_pipeline, raster_pipeline, grade_pipeline, tint_pipeline, visual_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, blur_pipeline, blur_layout, key_pipeline, sampler, textures: HashMap::new(), target: None, generation: 0 }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages, view_formats: &[wgpu::TextureFormat]) -> (wgpu::Texture, wgpu::TextureView) {
@@ -725,7 +731,8 @@ impl Compositor {
                 moves.push(*t);
                 continue;
             }
-            if !moves.is_empty() {
+            // A Visualizer draws into the frame at its size, however small the picture is.
+            if !moves.is_empty() || (matches!(effect, Effect::Visual(_)) && picture.size != size) {
                 picture = self.raster(encoder, &picture, &moves, size, camera);
                 moves.clear();
             }
@@ -736,6 +743,11 @@ impl Compositor {
                     radius => self.blur(encoder, &picture, radius),
                 },
                 Effect::Key(key) => self.key(encoder, &picture, key),
+                Effect::Visual(visual) => {
+                    let out = self.scratch(picture.size)[0].clone();
+                    self.pass(encoder, &self.visual_pipeline, &visual.uniform(picture.size, picture.mix, picture.premultiplied), &picture.a, &picture.b, &out);
+                    picture.made(out)
+                }
                 Effect::Tint(tint) => {
                     let out = self.scratch(picture.size)[0].clone();
                     self.pass(encoder, &self.tint_pipeline, &[tint[0], tint[1], tint[2], tint[3], picture.mix, 0.0, 0.0, 0.0], &picture.a, &picture.b, &out);

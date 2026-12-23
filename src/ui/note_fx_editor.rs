@@ -8,7 +8,7 @@ use super::step_row::{self, Graph, Lane, Shows, Timing, pattern, set_pattern};
 use super::synth_editor::{choice, combo, knobs, value};
 use super::widgets::Table;
 use super::{theme, widgets};
-use crate::audio::arp::{Key, Score, Settings};
+use crate::audio::arp::{Key, Line, Settings};
 use crate::audio::note_fx::Flow;
 use crate::model::pattern::{Play, note_name};
 use crate::model::{Groove, ParamTarget, Pattern, Step, Track, Uid, arp};
@@ -19,10 +19,12 @@ const FLOW_H: f32 = 110.0;
 const NOTES_H: f32 = 120.0;
 
 /// `scale` is the song's notes at the playhead (a bit for each of the twelve), 0 for none.
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, time: &SongTime, scale: u16) {
+#[allow(clippy::too_many_arguments)]
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, time: &SongTime, tempo: f64, scale: u16) {
     match name {
         "Arpeggiator" => arpeggiator(table, track, device, session, time),
         "Chord" => super::chord_editor::body(table, track, device, session, scale),
+        "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
         name => {
             table.set_width(WIDTH);
             params(table, track, device, session, name);
@@ -141,7 +143,7 @@ fn arpeggiator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &
     let steps = p.length as i64;
     let pass = (place as i64).div_euclid(steps) * steps;
     graph.lines(view.map(|_| (place as i64 - pass) as usize));
-    let score = Score::new(&settings, &p, &keys, view.map_or(1, |v| v.seed));
+    let score = Line::new(&settings, &p, &keys, view.map_or(1, |v| v.seed));
     score_picture(&graph, &score, pass, steps, view.is_some());
     for edit in graph.lanes(|lane, i| {
         let s = &p.steps[i];
@@ -167,7 +169,7 @@ fn arpeggiator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &
 }
 
 /// What the steps from `pass` on play: each note where it is struck and as long as it sounds.
-fn score_picture(graph: &Graph<'_>, score: &Score<'_>, pass: i64, steps: i64, live: bool) {
+fn score_picture(graph: &Graph<'_>, score: &Line<'_>, pass: i64, steps: i64, live: bool) {
     let area = graph.above.shrink2(vec2(0.0, 4.0));
     let mut notes: Vec<(f64, f64, u8, f32)> = Vec::new();
     for k in (pass..pass + steps).filter(|k| score.head(*k) == Some(*k)) {

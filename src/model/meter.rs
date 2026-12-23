@@ -146,6 +146,22 @@ impl Bars {
         Self { spans }
     }
 
+    /// Bars of four with room for `sections` sections, to `copy` a song's into without allocating.
+    pub fn with_room(sections: usize) -> Self {
+        let mut spans = Vec::with_capacity(sections.max(1));
+        spans.push(Span { start: 0.0, bpb: 4.0, bar: 0 });
+        Self { spans }
+    }
+
+    /// Becomes `other`, with as many of its sections as there is room for.
+    pub fn copy(&mut self, other: &Bars) {
+        if self != other {
+            let room = self.spans.capacity();
+            self.spans.clear();
+            self.spans.extend(other.spans.iter().take(room));
+        }
+    }
+
     fn span(&self, beat: f64) -> &Span {
         let i = self.spans.partition_point(|s| s.start <= beat + 1e-9);
         &self.spans[i.saturating_sub(1)]
@@ -159,6 +175,16 @@ impl Bars {
         let s = self.span(beat);
         let n = ((beat - s.start) / s.bpb + 1e-9).floor();
         (s.bar + n as i64, s.start + n * s.bpb, s.bpb)
+    }
+
+    /// Where the group of `bars` bars `beat` is in starts and ends, counted from where its section
+    /// starts and cut short where the next one does.
+    pub fn group_at(&self, beat: f64, bars: i64) -> (f64, f64) {
+        let s = self.span(beat);
+        let long = bars.max(1) as f64 * s.bpb;
+        let start = s.start + ((beat - s.start) / long + 1e-9).floor() * long;
+        let next = self.spans.iter().map(|s| s.start).find(|n| *n > s.start + 1e-9).unwrap_or(f64::INFINITY);
+        (start, (start + long).min(next))
     }
 
     pub fn is_bar_line(&self, beat: f64) -> bool {

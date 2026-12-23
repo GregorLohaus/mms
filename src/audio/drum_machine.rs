@@ -1,12 +1,12 @@
 //! The Drum Machine: sixteen pads, each a Drum Synth, a Kick Synth or a sample, played by their
 //! notes, and patterns of those pads played by notes of their own.
 
-use std::f64::consts::{FRAC_PI_4, SQRT_2};
 use std::sync::Arc;
 
 use super::drum::DrumSynth;
 use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, param};
 use super::kick::KickSynth;
+use super::stereo;
 use crate::audio_data::AudioBuffer;
 use crate::model::drum_machine::{self as dm, Kit, LEVELS, MAX_STEPS, PADS, PATTERNS, Source};
 
@@ -338,8 +338,7 @@ impl Instrument for DrumMachine {
 /// wherever it is.
 fn gains(params: &[f32], pad: usize) -> [f64; 2] {
     let level = param(params, dm::level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
-    let angle = ((param(params, dm::pan(pad), 0.0) / 100.0).clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
-    [level * SQRT_2 * angle.cos(), level * SQRT_2 * angle.sin()]
+    stereo::pan(param(params, dm::pan(pad), 0.0) / 100.0).map(|side| side * level)
 }
 
 impl DrumMachine {

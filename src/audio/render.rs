@@ -1,4 +1,3 @@
-use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -8,7 +7,7 @@ use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
-use super::{Command, LiveEvent, Meter, Played, Shared};
+use super::{Command, LiveEvent, Meter, Played, Shared, Tapped};
 use super::input::{MOST_CHANNELS, Reader};
 use super::recording::Piece;
 use crate::audio_data::AudioBuffer;
@@ -73,6 +72,8 @@ pub struct Renderer {
     /// How often the loop has come round since the engine started. Never set back, so one who
     /// reads it while stopped reads the count the next playing starts from.
     lap: u32,
+    /// How often it has since playback started, for the note effects.
+    rounds: u32,
     chase: bool,
     wrap_from: Option<f64>,
     live: Option<Live>,
@@ -84,11 +85,13 @@ pub struct Renderer {
     /// Where the Scope devices' sound goes for the Scope panel.
     scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
-    taps: Option<Producer<(Uid, f32, f32)>>,
+    taps: Option<Producer<Tapped>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     /// Where what goes through watched note effects goes.
     flows: Option<Producer<(Uid, super::note_fx::Seen)>>,
+    /// Where watched effects' bands go, for their editors' pictures.
+    bands: Option<Producer<(Uid, super::vocoder::BandView)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -244,44 +247,94 @@ fn gather(notes: &[(f64, NoteOn)], from: f64, to: f64, shift: f64, out: &mut Not
 
 /// The most notes before where playback starts that the note effects are told of: with no more than
 /// that it takes a millisecond or so at worst.
-const RECALLED: usize = 4096;
+const RECALLED: usize = 1024;
 
 /// Tells the note effects among `devices` what was played before `from`, where playback starts, so
-/// what goes by what came before is as it would be had it played up to there. `scales` are the
-/// song's, from where each holds.
-fn recall(devices: &mut [DeviceSlot], ctx: &Context, scales: &[(f64, u16)], swing: &crate::model::Swing, notes: &[(f64, NoteOn)], from: f64) {
-    if !devices.iter().any(|s| s.enabled && matches!(s.processor, Some(Processor::NoteEffect(_)))) {
-        return;
-    }
-    let before = &notes[..notes.partition_point(|(b, _)| *b < from - 1e-6)];
+/// what goes by what came before is as it would be had it played up to there. The first `given` of
+/// them don't go on from it: they have been given what is played from there already.
+fn recall(devices: &mut [DeviceSlot], ctx: &Context, score: &dsp::Score, swing: &crate::model::Swing, notes: &[(f64, NoteOn)], from: f64, given: usize) {
+    // Up to the last of them that goes by it.
+    let looks_back = |s: &DeviceSlot| s.enabled && matches!(&s.processor, Some(Processor::NoteEffect(fx)) if fx.looks_back(&s.values));
+    let told = devices.iter().rposition(looks_back).map_or(0, |last| last + 1);
+    let before = &notes[..if told > 0 { notes.partition_point(|(b, _)| *b < from - 1e-6) } else { 0 }];
     let (mut a, mut b) = (NoteBuffer::default(), NoteBuffer::default());
     let (mut past, mut made) = (&mut a, &mut b);
-    for (_, note) in &before[before.len().saturating_sub(RECALLED)..] {
-        let scale = scales[..scales.partition_point(|m| m.0 <= note.beat + 1e-9)].last().map_or(0, |m| m.1);
-        let ctx = Context { scale, swing: swing.at(note.beat), ..*ctx };
+    for together in before[before.len().saturating_sub(RECALLED)..].chunk_by(|a, b| b.0 - a.0 < 1e-6) {
+        let at = together[0].0;
+        let scale = score.scales[..score.scales.partition_point(|m| m.0 <= at + 1e-9)].last().map_or(0, |m| m.1);
+        let ctx = Context { beat: from, scale, swing: swing.at(at), ..*ctx };
         past.clear();
-        past.push(*note);
-        for slot in devices.iter_mut().filter(|s| s.enabled) {
+        together.iter().for_each(|(_, n)| past.push(*n));
+        for slot in devices[..told].iter_mut().filter(|s| s.enabled) {
             let Some(Processor::NoteEffect(fx)) = &mut slot.processor else { continue };
             made.clear();
-            for n in past.as_slice() {
-                fx.recall(&ctx, &slot.values, n, made);
-            }
+            fx.recall(&ctx, score, &slot.values, past, made);
+            // What it moved to where playback starts, or later, is still to come.
+            made.retain(|n| n.beat < from - 1e-6);
             std::mem::swap(&mut past, &mut made);
+        }
+    }
+    for (j, slot) in devices.iter_mut().enumerate().filter(|(_, s)| s.enabled) {
+        if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
+            fx.recalled(j >= given);
         }
     }
 }
 
-fn lookahead(track: &TrackSnapshot, wrap: Option<(f64, f64)>) -> f64 {
-    let first = track.devices.iter().filter(|s| s.enabled).find_map(|s| match &s.processor {
-        Some(Processor::NoteEffect(fx)) => Some(fx.lookahead(&s.values)),
-        Some(Processor::Instrument(_) | Processor::Plugin(_)) => Some(0.0),
-        _ => None,
-    });
-    let ahead = first.unwrap_or(0.0);
-    match wrap {
-        Some((s, e)) => ahead.min(e - s),
-        None => ahead,
+/// How many of `devices`, from the first, are given a clip's notes before they fall, `known` as far
+/// past the block.
+fn ahead_of_time(devices: &mut [DeviceSlot], tempo: f64, mut known: f64) -> usize {
+    for j in 0..devices.len() {
+        if known <= 0.0 {
+            return j;
+        }
+        let (slot, after) = devices[j..].split_first_mut().expect("a device");
+        if let Some(Processor::NoteEffect(fx)) = slot.processor.as_mut().filter(|_| slot.enabled) {
+            known = known_after(fx.as_mut(), &slot.values, tempo, known, lookahead(after, tempo));
+        }
+    }
+    devices.len()
+}
+
+/// How far past the block a clip's notes are known after `fx`, before which it is `known` and after
+/// which it is `wanted`.
+fn known_after(fx: &mut dyn dsp::NoteEffect, params: &[f32], tempo: f64, known: f64, wanted: f64) -> f64 {
+    if fx.played().is_some() { (known - fx.lookahead(params, tempo)).clamp(0.0, wanted) } else { 0.0 }
+}
+
+/// How far ahead of when they fall the first of `devices` wants a clip's notes, in beats: as far as
+/// the note effects look ahead one after the other, up to one that only makes its notes as they fall.
+fn lookahead(devices: &mut [DeviceSlot], tempo: f64) -> f64 {
+    let mut ahead = 0.0;
+    for slot in devices.iter_mut().filter(|s| s.enabled) {
+        if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
+            ahead += fx.lookahead(&slot.values, tempo);
+            if fx.played().is_none() {
+                break;
+            }
+        }
+    }
+    ahead
+}
+
+/// How far a track's notes have been given to its devices already.
+#[derive(Clone, Copy)]
+pub struct Given {
+    /// Past the last block's end, in beats.
+    far: f64,
+    /// The loop the song was going round, as what comes after its end was taken from its start.
+    round: Option<(f64, f64)>,
+}
+
+impl Given {
+    /// Where the notes not given yet start, for a block at `beat` of a song that goes round `round`.
+    fn until(self, beat: f64, round: Option<(f64, f64)>) -> f64 {
+        let far = beat + self.far;
+        if self.round == round {
+            return far;
+        }
+        // The loop has changed: what was given is right up to where either turns.
+        [self.round, round].into_iter().flatten().map(|(_, end)| end).filter(|end| *end > beat).fold(far, f64::min)
     }
 }
 
@@ -319,12 +372,7 @@ fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
     let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
-    let pan = (track.pan.at(beat, expression) / 100.0).clamp(-1.0, 1.0);
-    let angle = (pan + 1.0) * FRAC_PI_4;
-    let target = [
-        gain * angle.cos() * std::f32::consts::SQRT_2,
-        gain * angle.sin() * std::f32::consts::SQRT_2,
-    ];
+    let target = super::stereo::pan(track.pan.at(beat, expression) as f64 / 100.0).map(|side| gain * side as f32);
     let state = &mut track.state;
     let n = ctx.len.max(1) as f32;
     for (ch, target) in target.into_iter().enumerate() {
@@ -354,15 +402,16 @@ fn send_metered(to: &mut Option<Producer<[f32; 2]>>, block: &Block, len: usize) 
     }
 }
 
-fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::Tap) {
+fn effects(track: &mut TrackSnapshot, ctx: &Context, bars: &crate::model::Bars, scopes: &mut super::scope::Tap) {
     let TrackSnapshot { devices, state, .. } = track;
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => {
-                if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle, slot.late);
-                }
                 fx.comes_late(slot.late);
+                fx.follow_bars(bars);
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
                 fx.process(ctx, &slot.values, &mut state.block);
                 if let Some(gather) = &mut slot.gather {
                     scopes.feed(slot.id, gather, &state.block, ctx);
@@ -385,8 +434,9 @@ const HEARING: f32 = 0.5;
 /// What an effect needs of the renderer besides its slot: where its sound and probe are copied
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
-    taps: &'a mut Option<Producer<(Uid, f32, f32)>>,
+    taps: &'a mut Option<Producer<Tapped>>,
     grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    bands: &'a mut Option<Producer<(Uid, super::vocoder::BandView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
     scopes: &'a mut super::scope::Tap,
@@ -396,6 +446,7 @@ struct Effects<'a> {
     notes: &'a NoteBuffer,
     expressions: &'a dsp::ExpressionBuffer,
     controls: &'a [[u8; 3]],
+    bars: &'a crate::model::Bars,
     playing: bool,
 }
 
@@ -427,10 +478,11 @@ impl Effects<'_> {
                     self.tap_input.r[..len].copy_from_slice(&block.r[..len]);
                 }
                 let heard = dsp::peak(block, len);
-                if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle, slot.late);
-                }
                 fx.comes_late(slot.late);
+                fx.follow_bars(self.bars);
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);
@@ -439,9 +491,9 @@ impl Effects<'_> {
                 slot.hearing = if heard.max(dsp::peak(block, len)) > SILENT { (ctx.sample_rate * HEARING) as u32 } else { slot.hearing.saturating_sub(len as u32) };
                 let live = self.playing || slot.hearing > 0;
                 if watched && live && let Some(tx) = self.taps.as_mut() {
-                    let mono = |b: &Block, i: usize| (b.l[i] + b.r[i]) * 0.5;
+                    let frame = |b: &Block, i: usize| [b.l[i], b.r[i]];
                     for i in 0..len {
-                        if tx.push((slot.id, mono(self.tap_input, i), mono(block, i))).is_err() {
+                        if tx.push((slot.id, frame(self.tap_input, i), frame(block, i))).is_err() {
                             break;
                         }
                     }
@@ -450,6 +502,14 @@ impl Effects<'_> {
                     && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
                 {
                     let _ = tx.push((slot.id, p));
+                }
+                // As the grains, every fourth block.
+                if watched
+                    && live
+                    && (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
+                    && let (Some(view), Some(tx)) = (fx.bands(), self.bands.as_mut())
+                {
+                    let _ = tx.push((slot.id, view));
                 }
             }
             Some(Processor::Plugin(plugin)) => {
@@ -598,6 +658,7 @@ impl Renderer {
             idle_beat: 0.0,
             count_in: None,
             lap: 0,
+            rounds: 0,
             chase: false,
             wrap_from: None,
             live: None,
@@ -609,6 +670,7 @@ impl Renderer {
             taps: None,
             grains: None,
             flows: None,
+            bands: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -818,7 +880,11 @@ impl Renderer {
         self.flows = Some(flows);
     }
 
-    pub fn connect_taps(&mut self, taps: Producer<(Uid, f32, f32)>) {
+    pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
+        self.bands = Some(bands);
+    }
+
+    pub fn connect_taps(&mut self, taps: Producer<Tapped>) {
         self.taps = Some(taps);
     }
 
@@ -1017,6 +1083,7 @@ impl Renderer {
                         }
                     }
                     self.chase = true;
+                    self.rounds = 0;
                 }
                 Command::Pause => {
                     self.playing = false;
@@ -1049,6 +1116,7 @@ impl Renderer {
                     self.reset_all(false);
                     self.shared.seq.store(seq, Ordering::Release);
                     self.chase = true;
+                    self.rounds = 0;
                 }
                 Command::Snapshot(mut new) => {
                     // A note effect taken off its track ends what it made of the keys held.
@@ -1123,13 +1191,13 @@ impl Renderer {
         let playing = self.playing;
         let (loop_start, loop_end) = self.snapshot.loop_range;
         let wrap = (self.snapshot.looping && loop_end > loop_start && ctx.beat < loop_end).then_some((loop_start, loop_end));
+        let rounded = playing && self.wrap_from.is_some();
         let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
         let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
         for t in self.snapshot.tracks.iter_mut().filter(|t| t.group) {
             t.state.bus.clear();
         }
         self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)), self.shared.scope_buckets.load(Ordering::Relaxed) as usize);
-        let bar = [self.snapshot.bars.bar_at(written).1, self.snapshot.bars.bar_end(written)];
         let order = std::mem::take(&mut self.snapshot.order);
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
@@ -1198,37 +1266,34 @@ impl Renderer {
             self.notes_a.clear();
             if chase {
                 let first = track.notes.partition_point(|(b, _)| *b < from);
+                // Given from where they were struck: the note effects draw from there.
                 for (_, note) in &track.notes[..first] {
                     if note.end > from + 1e-6 {
-                        self.notes_a.push(NoteOn { beat: from, ..*note });
+                        self.notes_a.push(*note);
                     }
                 }
             }
+            let ahead = lookahead(&mut track.devices, ctx.tempo);
+            // How far past the block a clip's notes are known, on the way through the devices.
+            let mut known = wrap.map_or(ahead, |(s, e)| ahead.min(e - s));
+            // What comes round the loop is given from here on, before the song is there.
+            let mut round = false;
             if playing {
-                let ahead = lookahead(track, wrap);
-                if ahead > 0.0 {
-                    let real = |v: f64| match wrap {
-                        Some((s, e)) if v >= e => v - (e - s),
-                        _ => v,
-                    };
-                    let from = match track.state.ahead {
-                        Some(prev) if (prev - real(ctx.beat + ahead)).abs() < 1e-6 => ctx.beat + ahead,
-                        Some(prev) if wrap.is_none() && prev > ctx.beat && prev < ctx.beat + ahead => prev,
-                        _ => ctx.beat,
-                    };
-                    let to = end + ahead;
-                    match wrap {
-                        Some((s, e)) if to > e => {
-                            gather(&track.notes, from, e, 0.0, &mut self.notes_a);
-                            gather(&track.notes, from.max(e) - (e - s), to - (e - s), e - s, &mut self.notes_a);
-                        }
-                        _ => gather(&track.notes, from, to, 0.0, &mut self.notes_a),
+                let ahead = known;
+                let from = track.state.ahead.map_or(from.min(ctx.beat), |g| g.until(ctx.beat, wrap));
+                // What is past the loop's end isn't this pass's, unless what comes is wanted ahead; and
+                // never back over what was given when the lookahead was longer.
+                let now = wrap.map_or(end, |(_, e)| end.min(e));
+                let to = if ahead > 0.0 { end + ahead } else { now }.max(from);
+                round = ahead > 0.0 && wrap.is_some_and(|(_, e)| from <= e && to > e);
+                match wrap {
+                    Some((s, e)) if to > e => {
+                        gather(&track.notes, from, e, 0.0, &mut self.notes_a);
+                        gather(&track.notes, from.max(e) - (e - s), to - (e - s), e - s, &mut self.notes_a);
                     }
-                    track.state.ahead = Some(real(to));
-                } else {
-                    gather(&track.notes, from.min(ctx.beat), end, 0.0, &mut self.notes_a);
-                    track.state.ahead = None;
+                    _ => gather(&track.notes, from, to, 0.0, &mut self.notes_a),
                 }
+                track.state.ahead = (to > end).then_some(Given { far: to - end, round: wrap });
             } else {
                 track.state.ahead = None;
             }
@@ -1269,14 +1334,22 @@ impl Renderer {
                 }
             }
             let TrackSnapshot { devices, state, notes, .. } = track;
-            if chase {
-                recall(devices, &ctx, &self.snapshot.meters, &self.snapshot.swing, notes, from);
+            let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted: 0.0 };
+            if chase || round {
+                let given = ahead_of_time(devices, ctx.tempo, known);
+                if chase {
+                    recall(devices, &ctx, &score, &self.snapshot.swing, notes, from, if rounded { given } else { 0 });
+                }
+                if round {
+                    recall(&mut devices[..given], &ctx, &score, &self.snapshot.swing, notes, loop_start, 0);
+                }
             }
             for n in state.let_go.as_slice() {
                 self.notes_a.push(*n);
             }
             state.let_go.clear();
-            for slot in devices.iter_mut() {
+            for j in 0..devices.len() {
+                let (slot, after) = devices[j..].split_first_mut().expect("a device");
                 if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
                     if !slot.enabled {
                         // Switched off with keys held: what it made of them ends here, as their ends
@@ -1285,10 +1358,15 @@ impl Renderer {
                         continue;
                     }
                     self.notes_b.clear();
-                    fx.follow(slot.pattern.as_ref(), bar);
-                    fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
+                    fx.follow(slot.pattern.as_ref());
+                    let wanted = lookahead(after, ctx.tempo);
+                    fx.process_in(&ctx, &dsp::Score { known, wanted, ..score }, &slot.values, &self.notes_a, &mut self.notes_b);
+                    known = known_after(fx.as_mut(), &slot.values, ctx.tempo, known, wanted);
                     if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
                         use super::note_fx::Seen;
+                        if rounded {
+                            let _ = tx.push((slot.id, Seen::Round(loop_end, loop_start)));
+                        }
                         let (went_in, came_out) = (self.notes_a.as_slice().iter(), self.notes_b.as_slice().iter());
                         for seen in went_in.map(|n| Seen::In(*n)).chain(came_out.map(|n| Seen::Out(*n))) {
                             let _ = tx.push((slot.id, seen));
@@ -1301,9 +1379,14 @@ impl Renderer {
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                 }
             }
+            if chase {
+                // An instrument starts what began before playback did here.
+                self.notes_a.as_mut_slice().iter_mut().filter(|n| !n.is_off()).for_each(|n| n.beat = n.beat.max(from));
+            }
             let mut effects = Effects {
                 taps: &mut self.taps,
                 grains: &mut self.grains,
+                bands: &mut self.bands,
                 scratch: &mut self.between[..],
                 scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,
@@ -1312,6 +1395,7 @@ impl Renderer {
                 notes: &self.notes_a,
                 expressions: &self.expressions,
                 controls,
+                bars: &self.snapshot.bars,
                 playing,
             };
             for j in 0..devices.len() {
@@ -1384,7 +1468,7 @@ impl Renderer {
         let master = &mut self.snapshot.master;
         update_values(master, written);
         master.state.block = self.master.clone();
-        effects(master, &ctx, &mut self.scopes);
+        effects(master, &ctx, &self.snapshot.bars, &mut self.scopes);
         self.scopes.finish(&ctx);
         fader(master, &ctx, written);
         if self.shared.metered(master.id) {
@@ -1434,6 +1518,7 @@ impl Renderer {
                 self.wrap_from = Some(loop_start);
                 self.chase = true;
                 self.lap += 1;
+                self.rounds += 1;
                 self.release_clips();
             }
         }

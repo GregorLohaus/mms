@@ -352,7 +352,7 @@ impl Tables {
     /// A pulse from half its cycle wide to a twenty-fifth along `position`, peaking at 1: a saw less
     /// the same saw a width later, so it is a true pulse at any width. Crossfaded between cycles of
     /// set widths, each harmonic whose phase turns half round from one to the next went quiet halfway.
-    fn pulse(&self, position: f64, level: Level, phase: f64) -> f64 {
+    pub(super) fn pulse(&self, position: f64, level: Level, phase: f64) -> f64 {
         let width = 0.5 - 0.46 * position.clamp(0.0, 1.0);
         let saw = &self.classic[2];
         (saw.level(0, level, phase) - saw.level(0, level, phase - width)) / (1.0 + SAW_REACH * (1.0 - 2.0 * width))
@@ -414,8 +414,9 @@ pub fn tables() -> &'static Tables {
     })
 }
 
-/// The square table to read for `freq` at `sample_rate` without oversampling: the one holding only
-/// the harmonics under its Nyquist frequency.
+/// The table of the square, or of another wave with every harmonic (a saw, a pulse), to read for `freq`
+/// at `sample_rate` without oversampling: the one holding only the harmonics under its Nyquist
+/// frequency.
 pub(super) fn square_level(freq: f64, sample_rate: f64) -> Level {
     Level { mip: level_for(freq, sample_rate).mip, fuller: 0.0 }
 }
@@ -1012,7 +1013,7 @@ impl Instrument for Polysynth {
         let mut from = 0;
         let mut notes = NoteBuffer::default();
         if param(params, poly::ARP, 0.0) >= 0.5 {
-            self.arp.run(ctx, &Self::arp_settings(params), &crate::model::Pattern::even(), [0.0, f64::INFINITY], &mut notes);
+            self.arp.run(ctx, &Self::arp_settings(params), &crate::model::Pattern::even(), (0.0, f64::INFINITY), f64::INFINITY, &mut notes);
         } else {
             self.arp.let_go(&mut notes);
         }

@@ -815,6 +815,183 @@ fn quantize_judges_live_notes_where_they_were_heard_and_waits_past_the_forgivene
     assert!((heard[1] - due).abs() < 0.002, "waited for the line at 4: {heard:?}");
 }
 
+/// What reaches an instrument's place on a track, each with the sample it falls on since the start:
+/// the notes, and where it was told to end what a clip plays.
+#[derive(Clone, Copy, Debug)]
+enum Heard {
+    Note(u64, super::dsp::NoteOn),
+    Cut(u64),
+}
+
+struct Ear {
+    heard: Arc<std::sync::Mutex<Vec<Heard>>>,
+    now: u64,
+}
+
+impl super::dsp::PluginProcessor for Ear {
+    fn process(&mut self, ctx: &super::dsp::Context, notes: &[super::dsp::NoteOn], _params: &[f32], _buf: &mut super::dsp::Block, _key: Option<&super::dsp::Block>) {
+        let mut heard = self.heard.lock().unwrap();
+        for n in notes {
+            assert!(n.beat < ctx.beat + ctx.len as f64 * ctx.beats_per_sample + 1e-9, "{n:?} comes ahead of its block, at {}", ctx.beat);
+            heard.push(Heard::Note(ctx.frame + ((n.beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as u64, *n));
+        }
+        self.now = ctx.frame + ctx.len as u64;
+    }
+
+    fn release_all(&mut self) {
+        self.heard.lock().unwrap().push(Heard::Cut(self.now));
+    }
+
+    fn stop(&mut self) {}
+}
+
+/// The notes `quantize_project`'s track gives its instrument over `seconds` from `start`, its `edit`
+/// made, round `round` where there is one, in buffers of `buffer` frames.
+fn note_run(starts: &[f64], fx: &[(&str, &[(usize, f32)])], edit: impl Fn(&mut Project), round: Option<(f64, f64)>, start: f64, seconds: f64, buffer: usize) -> Vec<Heard> {
+    let mut project = quantize_project(starts, fx);
+    edit(&mut project);
+    project.loop_range = round.unwrap_or_default();
+    let mut rig = Rig::new();
+    let mut snapshot = snapshot::build(&project, round.is_some(), None, SR, &mut rig.known, None, None, &mut rig.regions);
+    let heard: Arc<std::sync::Mutex<Vec<Heard>>> = Default::default();
+    let slot = snapshot.tracks.iter_mut().flat_map(|t| t.devices.iter_mut()).find(|s| matches!(s.processor, Some(super::dsp::Processor::Instrument(_)))).unwrap();
+    slot.processor = Some(super::dsp::Processor::Plugin(Box::new(Ear { heard: heard.clone(), now: 0 })));
+    assert!(rig.commands.push(Command::Snapshot(snapshot)).is_ok());
+    rig.commands.push(Command::Seek { beat: start, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut buf = vec![0f32; buffer * 2];
+    for _ in 0..(seconds * SR as f64 / buffer as f64) as usize {
+        rig.renderer.process(&mut buf);
+    }
+    let heard = heard.lock().unwrap();
+    // From where it starts: the seek and the start end what there was.
+    heard.iter().skip_while(|h| matches!(h, Heard::Cut(0))).copied().collect()
+}
+
+fn notes_of(heard: &[Heard]) -> Vec<(u64, u8, f32)> {
+    heard.iter().filter_map(|h| if let Heard::Note(at, n) = h { Some((*at, n.pitch, n.velocity)) } else { None }).collect()
+}
+
+#[test]
+fn humanized_notes_come_early_and_late_to_the_sample_whatever_passes_them_on() {
+    use crate::model::humanize as h;
+    let starts: Vec<f64> = (1..32).map(|k| k as f64 / 4.0).collect();
+    let set: &[(usize, f32)] = &[(h::TIMING, 30.0), (h::VELOCITY, 30.0), (h::CHANCE, 80.0)];
+    let play = |fx: &[(&str, &[(usize, f32)])], buffer: usize| notes_of(&note_run(&starts, fx, |_| {}, None, 0.0, 4.2, buffer));
+    let alone = play(&[("Humanize", set)], 512);
+    let due = |at: u64| (at as f64 / 6000.0).round() as u64 * 6000;
+    let (early, late) = (alone.iter().filter(|n| n.0 < due(n.0)).count(), alone.iter().filter(|n| n.0 > due(n.0)).count());
+    assert!(early >= 6 && late >= 6 && alone.len() < starts.len(), "{early} early, {late} late: {alone:?}");
+    assert!(alone.iter().all(|n| n.0.abs_diff(due(n.0)) <= 1441), "within 30 ms");
+    // The same in other buffers, and after effects that leave the notes as they are: they pass on
+    // what they know as early as it is wanted. (`quantize_project` puts the first of these last.)
+    for buffer in [64, 333] {
+        assert_eq!(play(&[("Humanize", set)], buffer), alone, "in buffers of {buffer}");
+    }
+    let quantize: (&str, &[(usize, f32)]) = ("Quantize", &[(0, 4.0)]);
+    for before in [vec![("Transpose", &[] as &[(usize, f32)])], vec![quantize], vec![quantize, ("Key Filter", &[]), ("Transpose", &[])]] {
+        let chain: Vec<_> = std::iter::once(("Humanize", set)).chain(before.iter().copied()).collect();
+        assert_eq!(play(&chain, 512), alone, "after {before:?}");
+    }
+}
+
+#[test]
+fn a_humanized_loop_plays_each_pass_whole_and_alike_or_each_anew() {
+    use crate::model::humanize as h;
+    let starts: Vec<f64> = (0..24).map(|k| k as f64 / 4.0).collect();
+    // A loop that is no whole number of samples, and whose first note is often early.
+    let faster = |p: &mut Project| p.tempo = 133.7;
+    let samples = SR as f64 * 60.0 / 133.7;
+    let passes = |set: &[(usize, f32)], round: Option<(f64, f64)>, start: f64| {
+        let heard = note_run(&starts, &[("Humanize", set)], faster, round, start, 8.0, 512);
+        // Nothing is cut off right after it started: a loop's first notes play on.
+        for w in heard.windows(2) {
+            if let [Heard::Note(at, _), Heard::Cut(cut)] = w {
+                assert!(cut - at > 1000, "{} samples of {:?}", cut - at, w[0]);
+            }
+        }
+        let mut passes = vec![Vec::new()];
+        for h in &heard {
+            match h {
+                Heard::Cut(_) => passes.push(Vec::new()),
+                Heard::Note(at, n) => passes.last_mut().unwrap().push((*at, n.velocity)),
+            }
+        }
+        passes
+    };
+    for seed in 1..6 {
+        let set = |anew: f32| [(h::TIMING, 25.0), (h::VELOCITY, 40.0), (h::SEED, seed as f32), (h::PASSES, anew)];
+        // Of each pass, where its notes are from its start and how hard.
+        let shape = |passes: &[Vec<(u64, f32)>], k: usize| passes[k].iter().map(|(at, v)| (*at as f64 - k as f64 * 4.0 * samples, *v)).collect::<Vec<_>>();
+        let same = |a: &[(f64, f32)], b: &[(f64, f32)]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() <= 1.5 && a.1 == b.1);
+        let alike = passes(&set(0.0), Some((0.0, 4.0)), 0.0);
+        assert!(alike.len() >= 4);
+        for k in 0..4 {
+            assert_eq!(alike[k].len(), 16, "pass {k} of seed {seed}");
+            assert!(same(&shape(&alike, k), &shape(&alike, 0)), "pass {k} of seed {seed}: {:?} {:?}", shape(&alike, k), shape(&alike, 0));
+        }
+        let anew = passes(&set(1.0), Some((0.0, 4.0)), 0.0);
+        assert!(same(&shape(&anew, 0), &shape(&alike, 0)), "the first pass is the song's");
+        assert!((1..4).all(|k| anew[k].len() == 16 && !same(&shape(&anew, k), &shape(&anew, 0))));
+        // A render, which goes round no loop, is as the first pass, but where the loop kept a note in.
+        let once = passes(&set(0.0), None, 0.0).concat();
+        assert!(once.iter().zip(&alike[0]).filter(|(a, b)| a.0.abs_diff(b.0) <= 1 && a.1 == b.1).count() >= 15);
+    }
+}
+
+#[test]
+fn a_timing_that_moves_gives_no_note_twice_and_none_too_few() {
+    use crate::model::{ParamTarget, humanize as h};
+    let starts: Vec<f64> = (0..60).map(|k| k as f64 / 8.0).collect();
+    // At a tempo where the loop's end falls between two samples, and is where a note starts.
+    let tempo = 117.0;
+    for (round, most) in [(None, 1.0), (Some((1.0, 4.5)), 1.0), (Some((1.0, 4.5)), 0.0)] {
+        let moving = |p: &mut Project| {
+            p.tempo = tempo;
+            let track = p.tracks.iter_mut().find(|t| t.devices.iter().any(|d| d.name == "Humanize")).unwrap();
+            for clip in &mut track.clips {
+                if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+                    m.notes.iter_mut().for_each(|n| n.length = 0.1);
+                }
+            }
+            let device = track.devices.iter().find(|d| d.name == "Humanize").unwrap().id;
+            let lane = track.ensure_lane(ParamTarget::Device { device, param: h::TIMING });
+            // Up and down, all the way to none.
+            track.automation[lane].points = (0..80).map(|k| crate::model::AutomationPoint::new(k as f64 * 0.21, (k % 2) as f32 * most)).collect();
+        };
+        let heard = notes_of(&note_run(&starts, &[("Humanize", &[])], moving, round, 0.0, 6.0, 512));
+        // None is moved by as much as there is between two.
+        let expected = match round {
+            None => 60,
+            Some(_) => (6.0 * tempo / 60.0 / 0.125).ceil() as usize,
+        };
+        assert!(heard.len().abs_diff(expected) <= 1, "{round:?} {most}: {} for {expected}", heard.len());
+    }
+}
+
+#[test]
+fn a_note_playback_starts_in_the_middle_of_is_drawn_from_where_it_was_struck() {
+    use crate::model::humanize as h;
+    let long = |p: &mut Project| {
+        for clip in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+            if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+                m.notes.iter_mut().for_each(|n| n.length = 0.9);
+            }
+        }
+    };
+    let starts: Vec<f64> = (0..8).map(|k| k as f64).collect();
+    let set: &[(usize, f32)] = &[(h::CHANCE, 50.0), (h::VELOCITY, 50.0)];
+    let all = notes_of(&note_run(&starts, &[("Humanize", set)], long, None, 0.0, 4.0, 512));
+    assert!((2..7).contains(&all.len()), "{all:?}");
+    let beat = |at: u64| (at as f64 / 24000.0).round() as usize;
+    for k in 0..8 {
+        let heard = notes_of(&note_run(&starts, &[("Humanize", set)], long, None, k as f64 + 0.5, 0.1, 512));
+        let was: Vec<f32> = all.iter().filter(|n| beat(n.0) == k).map(|n| n.2).collect();
+        assert_eq!(heard.iter().map(|n| n.2).collect::<Vec<_>>(), was, "from the middle of note {k}");
+        assert!(heard.iter().all(|n| n.0 == 0), "at once");
+    }
+}
+
 #[test]
 fn key_filter_snaps_notes_to_the_project_scale() {
     use super::note_fx::KeyFilter;
@@ -1460,6 +1637,41 @@ fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitc
     track.insert_in_chain(Device::create("EQ", eq).unwrap(), Some(Branch { source: layer, output: 1 }), 0);
     track.insert_in_chain(Device::create("Delay", delay).unwrap(), Some(Branch { source: layer, output: 1 }), 1);
     t
+}
+
+#[test]
+fn a_utility_turns_a_track_down_and_pans_it_as_its_own_fader_does() {
+    use crate::model::utility;
+    let demo = |by_device: bool| {
+        let mut project = Project::demo();
+        // What another track keys hears it before its fader but after its devices.
+        for track in &mut project.tracks {
+            track.devices.retain(|d| d.sidechain.is_none());
+        }
+        for id in project.tracks.iter().filter(|t| !t.group).map(|t| t.id).collect::<Vec<_>>() {
+            let device = project.new_id();
+            let track = project.track_mut(id).unwrap();
+            track.automation.clear();
+            let (db, pan) = (track.volume.normalize(-9.0), track.pan.normalize(-35.0));
+            (track.volume.value, track.pan.value) = (track.volume.normalize(0.0), track.pan.normalize(0.0));
+            if by_device {
+                let mut device = Device::create("Utility", device).unwrap();
+                for (i, v) in [(utility::GAIN, -9.0), (utility::PAN, -35.0)] {
+                    device.params[i].value = device.params[i].normalize(v);
+                }
+                track.insert_device(device);
+            } else {
+                (track.volume.value, track.pan.value) = (db, pan);
+            }
+        }
+        let mut rig = Rig::new();
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        capture(&mut rig, 3.0)
+    };
+    let (fader, device) = (demo(false), demo(true));
+    let most = fader.iter().zip(&device).skip((0.05 * SR) as usize).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(rms(&fader) > 0.01 && most < 1e-5, "{most} apart under {}", rms(&fader));
 }
 
 #[test]
@@ -2217,13 +2429,14 @@ fn keys_played_with_the_song_stopped_show_in_a_note_effects_picture() {
         flow.sounding().map(|keys| (0..128).filter(|k| keys >> k & 1 == 1).collect::<Vec<u8>>())
     };
     // Long after the song stopped, whose own place stays where it is.
-    assert_eq!(seen(&mut rig, 3.0), [vec![], vec![]]);
+    let silent = [Vec::new(), Vec::<u8>::new()];
+    assert_eq!(seen(&mut rig, 3.0), silent);
     rig.note(60, 0.8);
     let [held, sounding] = seen(&mut rig, 1.0);
     assert_eq!(held, [60]);
     assert!(sounding.len() > 2 && sounding.contains(&60), "{sounding:?}");
     rig.note(60, 0.0);
-    assert_eq!(seen(&mut rig, 0.5), [vec![], vec![]]);
+    assert_eq!(seen(&mut rig, 0.5), silent);
 }
 
 /// A chord of two bars, another after it, through an Arpeggiator set as `values`: the project, its
@@ -2338,6 +2551,68 @@ fn chords_led_on_are_the_same_wherever_the_song_starts() {
         assert_eq!(sounding(&part), sounding(&whole), "sounding at {beat}");
         let after = |notes: &[super::dsp::NoteOn]| notes.iter().filter(|n| n.beat > beat + 1e-6 && n.beat < 15.5).map(|n| (n.pitch, (n.beat * 1e4).round() as i64, (n.end * 1e4).round() as i64)).collect::<Vec<_>>();
         assert_eq!(after(&part), after(&whole), "after {beat}");
+    }
+}
+
+/// What `notes` are from beat `from` on for `beats`, in order: the pitch, and where it starts after
+/// `from` and how long it is, in ten-thousandths of a beat.
+fn passed(notes: &[super::dsp::NoteOn], from: f64, beats: f64) -> Vec<(i64, u8, i64)> {
+    let ticks = |v: f64| (v * 1e4).round() as i64;
+    let mut all: Vec<_> = notes.iter().filter(|n| n.beat >= from - 1e-6 && n.beat < from + beats - 1e-6).map(|n| (ticks(n.beat - from), n.pitch, ticks(n.end.min(from + beats) - n.beat))).collect();
+    all.sort_unstable();
+    all
+}
+
+#[test]
+fn a_loops_every_pass_is_as_the_first_whatever_is_given_ahead() {
+    use crate::model::{chord, humanize};
+    // At a tempo no block ends on a beat at. Humanize, after the others, is given their notes ahead.
+    for (tempo, names) in [(133.7, &["Arpeggiator"][..]), (133.7, &["Chord"]), (97.3, &["Chord", "Humanize"]), (120.0, &["Quantize", "Chord", "Humanize"]), (111.1, &["Chord", "Humanize", "Arpeggiator"])] {
+        let (mut project, keys, _) = synth_project();
+        project.tempo = tempo;
+        let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 16.0);
+        if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+            for (k, pitch) in [60, 65, 59, 64, 57, 62, 67, 60, 79, 84, 77, 83, 76, 81, 74, 79].into_iter().enumerate() {
+                m.add(crate::model::Note::new(pitch, k as f64, if k % 4 == 3 { 2.5 } else { 0.9 }, 0.8));
+            }
+        }
+        let mut devices = Vec::new();
+        for name in names {
+            let id = project.new_id();
+            let mut device = Device::create(name, id).unwrap();
+            let set: &[(usize, f32)] = match *name {
+                "Chord" => &[(chord::LEADING, 1.0)],
+                "Humanize" => &[(humanize::TIMING, 0.0), (humanize::LEAN, -20.0), (humanize::OCTAVES, 30.0)],
+                _ => &[],
+            };
+            set.iter().for_each(|(i, v)| device.params[*i].value = device.params[*i].normalize(*v));
+            devices.push(device);
+        }
+        let last = devices.last().unwrap().id;
+        let track = project.track_mut(keys).unwrap();
+        track.clips.push(clip);
+        track.devices.splice(0..0, devices);
+        project.loop_range = (4.0, 8.0);
+        let mut rig = Rig::new();
+        rig.sync(&project, true);
+        rig.commands.push(Command::Seek { beat: 4.0, seq: 1 }).ok();
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        // A pass's notes start a little before it where they are early.
+        let mut passes: Vec<Vec<super::dsp::NoteOn>> = vec![Vec::new()];
+        for n in notes_out(&mut rig, last, (3.9 * 4.0 * 60.0 / tempo) as f32) {
+            if passes.last().unwrap().last().is_some_and(|l| n.beat < l.beat - 2.0) {
+                passes.push(Vec::new());
+            }
+            passes.last_mut().unwrap().push(n);
+        }
+        assert_eq!(passes.len(), 4, "{names:?}");
+        let heard: Vec<_> = passes.iter().map(|p| passed(p, 4.0, 3.5)).collect();
+        assert!(heard[0].len() >= 4, "{names:?}: {:?}", heard[0]);
+        for pass in &heard[1..] {
+            // The first starts at once what is early in the others.
+            assert_eq!(pass.iter().map(|n| n.1).collect::<Vec<_>>(), heard[0].iter().map(|n| n.1).collect::<Vec<_>>(), "{names:?}: {pass:?}\n{:?}", heard[0]);
+        }
+        assert_eq!(heard[1], heard[2], "{names:?}");
     }
 }
 

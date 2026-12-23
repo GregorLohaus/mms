@@ -2,13 +2,13 @@
 //! after another on the song's grid, each step of a row as hard and as often as it says.
 //!
 //! What a step plays follows from the settings, the steps, the keys held and where the arpeggio
-//! began, never from what it played before (`Score`): so it is the same wherever playback starts,
+//! began, never from what it played before (`Line`): so it is the same wherever playback starts,
 //! live and rendered, and its editor can draw what is to come.
 //!
 //! Its notes are sent as a key's are, their ends after them, since the keys may be let go of before a
 //! step is over.
 
-use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, note_seed, param};
+use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score, note_seed, param};
 use super::note_fx::live_line;
 use super::voices::HELD;
 use crate::model::pattern::{Play, Row, Step};
@@ -95,7 +95,7 @@ impl Key {
 }
 
 /// What an arpeggio plays, its steps counted from where it began.
-pub struct Score<'a> {
+pub struct Line<'a> {
     settings: &'a Settings,
     pattern: &'a Pattern,
     keys: &'a [Key],
@@ -105,7 +105,7 @@ pub struct Score<'a> {
     seed: u64,
 }
 
-impl<'a> Score<'a> {
+impl<'a> Line<'a> {
     /// `keys` in the order they were pressed; `seed` is what its random notes are drawn from.
     pub fn new(settings: &'a Settings, pattern: &'a Pattern, keys: &'a [Key], seed: u64) -> Self {
         let (mut rungs, mut count) = ([0u8; HELD], 0);
@@ -428,11 +428,14 @@ impl Arpeggio {
         (self.playing, self.looped) = (ctx.playing, false);
     }
 
-    /// Plays a block into `out`. `bar` is the bar the block starts in, from and to, as written.
-    pub fn run(&mut self, ctx: &Context, settings: &Settings, pattern: &Pattern, bar: [f64; 2], out: &mut NoteBuffer) {
+    /// Plays a block into `out`. `bar` is the bar the block starts in, from and to, as written, and
+    /// `end` where the song goes round its loop.
+    pub fn run(&mut self, ctx: &Context, settings: &Settings, pattern: &Pattern, bar: (f64, f64), end: f64, out: &mut NoteBuffer) {
         self.arrive(ctx, settings);
         let (from, to) = (self.next, ctx.beat + ctx.len as f64 * ctx.beats_per_sample);
         self.next = to;
+        // A loop's last block may end a little past it: what is there is struck as the loop starts.
+        let to = to.min(end - SAME);
         self.end_through(from, out);
         if !settings.hold && self.keys[..self.count].iter().any(|k| !k.down) {
             self.retain_keys(|k| k.down);
@@ -562,7 +565,7 @@ impl Arpeggio {
     /// The next hit heard from `at` on, or after it when the one there is `struck`, before `to`.
     fn next_strike(&self, run: &Run, at: f64, struck: bool, to: f64) -> Option<Strike> {
         let began = self.began?;
-        let score = Score::new(run.settings, run.pattern, &self.keys[..self.count], 0);
+        let score = Line::new(run.settings, run.pattern, &self.keys[..self.count], 0);
         run.clocks(began).into_iter().flatten().find_map(|clock| {
             let mut k = (clock.steps(at).floor() as i64 - 1).max(0);
             loop {
@@ -582,7 +585,7 @@ impl Arpeggio {
 
     /// Hit `hit` of step `k`: its own, or in a tie, which strikes nothing itself, the note it would
     /// hold on when that isn't sounding, as after a change of keys.
-    fn hit(&self, score: &Score, clock: Clock, k: i64, hit: i64) -> Option<Strike> {
+    fn hit(&self, score: &Line, clock: Clock, k: i64, hit: i64) -> Option<Strike> {
         let head = score.head(k)?;
         let tied = score.tied(head);
         // Ties hold a note on up to where the bar starts it all again.
@@ -603,7 +606,7 @@ impl Arpeggio {
     fn start_late(&mut self, run: &Run, heard: f64, beat: f64, out: &mut NoteBuffer) -> bool {
         let Some(began) = self.began.filter(|_| run.ctx.playing) else { return false };
         let late = LATE.min(LATEST / run.settings.step);
-        let score = Score::new(run.settings, run.pattern, &self.keys[..self.count], 0);
+        let score = Line::new(run.settings, run.pattern, &self.keys[..self.count], 0);
         let strike = run.clocks(began).into_iter().flatten().find_map(|clock| {
             let k = live_line(clock.steps(heard), 1.0, late).max(0.0);
             clock.has(k).then(|| self.hit(&score, clock, k as i64, 0))
@@ -623,7 +626,7 @@ impl Arpeggio {
     /// left of it. Whether anything that starts right there is among it.
     fn catch_up(&mut self, run: &Run, beat: f64, out: &mut NoteBuffer) -> bool {
         let began = *self.began.get_or_insert(begin(run.ctx, run.settings, beat));
-        let score = Score::new(run.settings, run.pattern, &self.keys[..self.count], 0);
+        let score = Line::new(run.settings, run.pattern, &self.keys[..self.count], 0);
         let last = run.clocks(began).into_iter().flatten().next().and_then(|clock| {
             let k = (clock.steps(beat) + SAME).floor() as i64;
             let head = score.head(k)?;
@@ -639,7 +642,7 @@ impl Arpeggio {
     /// Strikes at `beat`.
     fn strike(&mut self, run: &Run, strike: Strike, beat: f64, out: &mut NoteBuffer) {
         let keys = self.keys;
-        let score = Score::new(run.settings, run.pattern, &keys[..self.count], strike.clock.seed());
+        let score = Line::new(run.settings, run.pattern, &keys[..self.count], strike.clock.seed());
         let first = out.as_slice().len();
         score.notes(strike.head, |pitch, velocity, key| {
             // A pitch sounds once: struck again it ends first, and two keys on it are one.
@@ -680,7 +683,7 @@ struct Run<'a> {
     ctx: &'a Context,
     settings: &'a Settings,
     pattern: &'a Pattern,
-    bar: [f64; 2],
+    bar: (f64, f64),
 }
 
 impl Run<'_> {
@@ -695,7 +698,7 @@ impl Run<'_> {
         }
         match s.restart {
             arp::KEYS => [Some(Clock { origin: began.line, ..clock }), None],
-            arp::BAR => [Some(Clock { origin: self.bar[0], room: self.bar[1] - self.bar[0], ..clock }), Some(Clock { origin: self.bar[1], ..clock })],
+            arp::BAR => [Some(Clock { origin: self.bar.0, room: self.bar.1 - self.bar.0, ..clock }), Some(Clock { origin: self.bar.1, ..clock })],
             _ => [Some(clock), None],
         }
     }
@@ -706,24 +709,28 @@ impl Run<'_> {
 pub struct Arpeggiator {
     arpeggio: Arpeggio,
     pattern: Pattern,
-    bar: [f64; 2],
 }
 
 impl NoteEffect for Arpeggiator {
-    fn follow(&mut self, pattern: Option<&Pattern>, bar: [f64; 2]) {
+    fn follow(&mut self, pattern: Option<&Pattern>) {
         self.pattern = pattern.copied().unwrap_or(Pattern::even());
-        self.bar = bar;
     }
 
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+    fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
         for n in input.as_slice() {
             self.arpeggio.give(*n, n.pitch);
         }
-        self.arpeggio.run(ctx, &Settings::read(params), &self.pattern, self.bar, output);
+        let bar = score.bars.group_at(ctx.swing.written(ctx.beat), 1);
+        self.arpeggio.run(ctx, &Settings::read(params), &self.pattern, bar, score.round.map_or(f64::INFINITY, |(_, end)| end), output);
     }
 
-    fn recall(&mut self, ctx: &Context, params: &[f32], note: &NoteOn, _output: &mut NoteBuffer) {
-        self.arpeggio.recall(ctx, &Settings::read(params), note);
+    fn looks_back(&self, _params: &[f32]) -> bool {
+        true
+    }
+
+    fn recall(&mut self, ctx: &Context, _score: &Score, params: &[f32], input: &NoteBuffer, _output: &mut NoteBuffer) {
+        let settings = Settings::read(params);
+        input.as_slice().iter().for_each(|n| self.arpeggio.recall(ctx, &settings, n));
     }
 
     fn reset(&mut self) {
@@ -791,8 +798,7 @@ mod tests {
             let ctx = self.context(beat, len);
             let (mut a, mut b) = (NoteBuffer::default(), NoteBuffer::default());
             input.iter().for_each(|n| a.push(*n));
-            let bar = (ctx.swing.written(beat) / 4.0 + 1e-9).floor() * 4.0;
-            self.fx.follow(Some(&self.pattern), [bar, bar + 4.0]);
+            self.fx.follow(Some(&self.pattern));
             self.fx.process(&ctx, &self.params, &a, &mut b);
             for n in b.as_slice() {
                 if n.is_off() {
@@ -810,9 +816,9 @@ mod tests {
         fn clip(&mut self, clip: &[NoteOn], from: f64, to: f64, len: usize) {
             let ctx = self.context(from, len);
             for n in clip.iter().filter(|n| n.beat < from - 1e-6) {
-                self.fx.recall(&ctx, &self.params, n, &mut NoteBuffer::default());
+                self.fx.arpeggio.recall(&ctx, &Settings::read(&self.params), n);
             }
-            let mut input: Vec<NoteOn> = clip.iter().filter(|n| n.beat < from && n.end > from + 1e-6).map(|n| NoteOn { beat: from, ..*n }).collect();
+            let mut input: Vec<NoteOn> = clip.iter().filter(|n| n.beat < from && n.end > from + 1e-6).copied().collect();
             let blocks = ((to - from) / (len as f64 * BPS)).round() as usize;
             for b in 0..blocks {
                 let at = from + (b * len) as f64 * BPS;
@@ -1105,7 +1111,7 @@ mod tests {
         // Drawn from it, what it plays.
         let settings = Settings::read(&p.params);
         let (keys, steps) = (view.keys().collect::<Vec<_>>(), Pattern::even());
-        let score = Score::new(&settings, &steps, &keys, view.seed);
+        let score = Line::new(&settings, &steps, &keys, view.seed);
         let mut drawn = Vec::new();
         (0..7).for_each(|k| score.notes(k, |pitch, _, _| drawn.push(pitch)));
         assert_eq!(drawn, pitches(&p.out));

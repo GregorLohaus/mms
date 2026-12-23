@@ -2,13 +2,15 @@
 
 use std::collections::VecDeque;
 
-use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, param};
+use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score, param};
 
 /// What the renderer tells of a note effect whose editor is open.
 #[derive(Clone, Copy, Debug)]
 pub enum Seen {
     In(NoteOn),
     Out(NoteOn),
+    /// The song went round its loop, from its end to its start.
+    Round(f64, f64),
     /// Where the clock its notes are on has got to, and what its arpeggio is doing if it plays one.
     Now(f64, Option<super::arp::View>),
 }
@@ -52,6 +54,17 @@ impl Flow {
         match seen {
             Seen::In(note) => self.note(false, note),
             Seen::Out(note) => self.note(true, note),
+            Seen::Round(end, start) => {
+                // What was heard goes on into what is, and a clip's notes end there.
+                let by = start - end;
+                for (_, n) in &mut self.notes {
+                    if n.end.is_finite() && n.beat < end - 1e-9 {
+                        n.end = n.end.min(end);
+                    }
+                    (n.beat, n.end) = (n.beat + by, n.end + by);
+                }
+                self.now += by;
+            }
             Seen::Now(now, arpeggio) => {
                 // The song jumped, or stopped and went on to the clock it has then.
                 if now < self.now || now > self.now + 1.0 {
@@ -109,16 +122,21 @@ pub struct Played {
     sounding: [u16; 128],
     /// The beat the last block ended at: where the clock is somewhere else, it has jumped.
     next: f64,
+    /// How much sooner than they fall notes come out, in beats: a note effect after this one wants
+    /// to know them (see `NoteEffect::lookahead`).
+    pub early: f64,
+    /// The loop the song goes round.
+    round: Option<(f64, f64)>,
 }
 
 /// A note made for a key or a clip's note.
 #[derive(Clone, Copy, Debug)]
 pub struct Made {
-    key: u8,
+    pub key: u8,
     pitch: u8,
     channel: u8,
     /// When its key was struck.
-    struck: f64,
+    pub struck: f64,
     /// When it ends, for a clip's note; a key's is infinite.
     end: f64,
     /// How long after its key it comes out, in beats.
@@ -129,11 +147,16 @@ pub struct Made {
 
 impl Default for Played {
     fn default() -> Self {
-        Self { keys: 0, made: Vec::with_capacity(ROOM), waiting: Vec::with_capacity(ROOM), sounding: [0; 128], next: 0.0 }
+        Self { keys: 0, made: Vec::with_capacity(ROOM), waiting: Vec::with_capacity(ROOM), sounding: [0; 128], next: 0.0, early: 0.0, round: None }
     }
 }
 
 impl Played {
+    /// Takes from `score` what it goes by, before each block.
+    pub fn heed(&mut self, score: &Score) {
+        (self.early, self.round) = (score.wanted, score.round);
+    }
+
     /// Takes `n` if it is a key let go: every note it made ends, each as much later as it came.
     /// False for a note that starts.
     pub fn ends(&mut self, ctx: &Context, n: &NoteOn) -> bool {
@@ -148,7 +171,7 @@ impl Played {
         if !n.is_off() && n.end != f64::INFINITY {
             return false;
         }
-        let now = n.beat.max(ctx.beat);
+        let now = when(ctx, n);
         let (mut i, mut found) = (0, false);
         while i < self.made.len() {
             if self.made[i].key != n.pitch || !n.ends(self.made[i].end) {
@@ -176,9 +199,11 @@ impl Played {
         self.follow(ctx);
         // Never so soft that it would be the end of one.
         let mut note = NoteOn { pitch: note.pitch.min(127), velocity: note.velocity.clamp(1.0 / 127.0, 1.0), ..note };
-        let struck = from.beat.max(ctx.beat);
+        let struck = when(ctx, from);
         if note.end == f64::INFINITY {
-            note.beat = note.beat.max(struck);
+            // Not before its key, unless that was known beforehand (what a Quantize holds back).
+            let known = struck >= ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
+            note.beat = note.beat.max(if known { ctx.beat } else { struck });
         }
         if self.room(2) {
             self.made.push(Made { key: from.pitch, pitch: note.pitch, channel: note.channel, struck, end: note.end, wait: note.beat - struck, held: 0.0 });
@@ -186,13 +211,20 @@ impl Played {
         }
     }
 
-    /// What falls in this block comes out, in the order it falls.
+    /// What falls in this block (and as far past it as is wanted, `early`) comes out, in the order it
+    /// falls.
     pub fn run(&mut self, ctx: &Context, output: &mut NoteBuffer) {
         self.follow(ctx);
         self.next = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
+        // A loop's last block may end a little past it: what starts the next pass waits for that, or
+        // it would end with this one.
+        let until = if self.early > 0.0 { self.next + self.early } else { self.next.min(self.pass_end()) };
+        // Two that begin as playback does are struck at one moment, though one is from before that. To a
+        // note effect after this one, which draws from where each was struck, they are still two.
+        let begins = if self.early > 0.0 { f64::NEG_INFINITY } else { ctx.beat };
         // With no room left for a note struck again (its end and its start), the rest come next block.
         while output.room() >= 2
-            && let Some(note) = self.waiting.pop_if(|n| n.beat < self.next || n.beat <= ctx.beat)
+            && let Some(note) = self.waiting.pop_if(|n| n.beat < until || n.beat <= ctx.beat)
         {
             let keys = &mut self.sounding[note.pitch as usize & 127];
             if note.is_off() && note.end.is_finite() {
@@ -213,7 +245,9 @@ impl Played {
             let held = note.end == f64::INFINITY;
             *keys += held as u16;
             let last = output.as_mut_slice().iter_mut().rev().find(|o| o.pitch == note.pitch);
-            if let Some(same) = last.filter(|o| !o.is_off() && (o.beat - note.beat).abs() < 1e-6) {
+            // One struck again over a clip's note still ends first.
+            let one = |o: &&mut NoteOn| !o.is_off() && (o.beat.max(begins) - note.beat.max(begins)).abs() < 1e-6 && !(held && again && o.end < f64::INFINITY);
+            if let Some(same) = last.filter(one) {
                 same.velocity = same.velocity.max(note.velocity);
                 same.end = same.end.max(note.end);
                 continue;
@@ -228,7 +262,13 @@ impl Played {
 
     /// The song goes round its loop, where a clip's notes end; those still to come out do then.
     pub fn release_timed(&mut self) {
-        self.made.retain(|m| m.end == f64::INFINITY || m.struck + m.wait >= self.next);
+        let end = self.next.min(self.pass_end());
+        self.made.retain(|m| m.end == f64::INFINITY || m.struck + m.wait >= end);
+    }
+
+    /// Where what belongs to this pass of the song's loop ends.
+    fn pass_end(&self) -> f64 {
+        self.round.map_or(f64::INFINITY, |(_, end)| end - 1e-9)
     }
 
     /// Ends what its keys sound and forgets what was to come: the device is switched off, and what
@@ -259,19 +299,28 @@ impl Played {
         self.waiting.insert(at, note);
     }
 
-    /// Where the clock jumped (a loop went round), what is to come goes with it.
-    fn follow(&mut self, ctx: &Context) {
+    /// Where the clock jumped (a loop went round), what is to come goes with it: by as much as this
+    /// gives, for what a device keeps besides.
+    pub fn follow(&mut self, ctx: &Context) -> f64 {
         let jump = ctx.beat - self.next;
-        if jump.abs() > 1e-6 {
-            for n in &mut self.waiting {
-                (n.beat, n.end) = (n.beat + jump, n.end + jump);
-            }
-            for made in &mut self.made {
-                (made.struck, made.end) = (made.struck + jump, made.end + jump);
-            }
-        }
         self.next = ctx.beat;
+        if jump.abs() <= 1e-6 {
+            return 0.0;
+        }
+        for n in &mut self.waiting {
+            (n.beat, n.end) = (n.beat + jump, n.end + jump);
+        }
+        for made in &mut self.made {
+            (made.struck, made.end) = (made.struck + jump, made.end + jump);
+        }
+        jump
     }
+}
+
+/// When `n` is: at its beat, which may be ahead of the block or, for one a device kept, before it;
+/// one without a beat is now.
+fn when(ctx: &Context, n: &NoteOn) -> f64 {
+    if n.beat.is_finite() { n.beat } else { ctx.beat }
 }
 
 #[derive(Default)]
@@ -294,8 +343,8 @@ impl NoteEffect for Transpose {
         self.played.run(ctx, output);
     }
 
-    fn recall(&mut self, _ctx: &Context, params: &[f32], note: &NoteOn, output: &mut NoteBuffer) {
-        output.push(transposed(params, note));
+    fn recall(&mut self, _ctx: &Context, _score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        input.as_slice().iter().for_each(|n| output.push(transposed(params, n)));
     }
 
     fn played(&mut self) -> Option<&mut Played> {
@@ -322,14 +371,48 @@ pub fn snap_length(length: f64, grid: f64, amount: f64) -> f64 {
     length + (snapped - length) * amount
 }
 
+/// Its parameters as it plays by them: the grid in beats, the rest shares.
+struct Grid {
+    grid: f64,
+    amount: f64,
+    length: f64,
+    forgiveness: f64,
+}
+
+impl Grid {
+    fn read(params: &[f32]) -> Self {
+        Self {
+            grid: crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32),
+            amount: (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0),
+            length: (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0),
+            forgiveness: (param(params, 4, 10.0) / 100.0).clamp(0.0, 0.5),
+        }
+    }
+
+    /// Where `n` goes, which may be before now.
+    fn moved(&self, ctx: &Context, n: &NoteOn) -> NoteOn {
+        let (at, swing) = (when(ctx, n), ctx.swing);
+        let beat = if n.end.is_infinite() {
+            // Played live, to what was heard: the line it was meant for is judged there, and one
+            // already gone by (a late note's, or an early one's the output's delay has passed)
+            // is as near as it gets now.
+            let heard = at.max(ctx.beat) - ctx.behind;
+            heard + (swing.heard(live_line(swing.written(heard), self.grid, self.forgiveness)) - heard) * self.amount
+        } else {
+            at + (swing.snap(at, self.grid) - at) * self.amount
+        };
+        let mut len = n.end - at;
+        if len.is_finite() && self.length > 0.0 {
+            len = snap_length(len, self.grid, self.length);
+        }
+        NoteOn { beat, end: beat + len.max(1e-3), ..*n }
+    }
+}
+
 impl NoteEffect for Quantize {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let grid = crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32);
-        let amount = (param(params, 1, 100.0) / 100.0).clamp(0.0, 1.0);
-        let swing = ctx.swing;
-        let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0);
-        let forgiveness = (param(params, 4, 10.0) / 100.0).clamp(0.0, 0.5);
-
+        let s = Grid::read(params);
+        let (grid, length) = (s.grid, s.length);
         for n in input.as_slice() {
             let ended = self.played.ends_after(ctx, n, |made| {
                 // Let go while it still waits it plays as long as its key was held, sounding it ends
@@ -342,31 +425,25 @@ impl NoteEffect for Quantize {
             if ended {
                 continue;
             }
-            let at = n.beat.max(ctx.beat);
-            let target = if n.end.is_infinite() {
-                // Played live, to what was heard: the line it was meant for is judged there, and one
-                // already gone by (a late note's, or an early one's the output's delay has passed)
-                // is as near as it gets now.
-                let heard = ctx.beat - ctx.behind;
-                heard + (swing.heard(live_line(swing.written(heard), grid, forgiveness)) - heard) * amount
-            } else {
-                at + (swing.snap(at, grid) - at) * amount
-            };
-            let mut len = n.end - at;
-            if len.is_finite() && length > 0.0 {
-                len = snap_length(len, grid, length);
+            let note = s.moved(ctx, n);
+            // One from before playback started may be over where it goes.
+            if note.end > ctx.beat {
+                self.played.play(ctx, n, NoteOn { beat: note.beat.max(ctx.beat), ..note });
             }
-            let beat = target.max(ctx.beat);
-            self.played.play(ctx, n, NoteOn { beat, end: beat + len.max(1e-3), ..*n });
         }
         self.played.run(ctx, output);
+    }
+
+    fn recall(&mut self, ctx: &Context, _score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let s = Grid::read(params);
+        input.as_slice().iter().for_each(|n| output.push(s.moved(ctx, n)));
     }
 
     fn played(&mut self) -> Option<&mut Played> {
         Some(&mut self.played)
     }
 
-    fn lookahead(&self, params: &[f32]) -> f64 {
+    fn lookahead(&self, params: &[f32], _tempo: f64) -> f64 {
         if param(params, 1, 100.0) > 0.0 { crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32) } else { 0.0 }
     }
 }
@@ -391,6 +468,13 @@ pub fn snap_to_scale(pitch: u8, mask: u16, mode: usize) -> Option<u8> {
     chosen.map(|q| q as u8)
 }
 
+/// The next note over `pitch` (or under it) in the scale `mask`, of all twelve where the song has
+/// none; None past the end of the keyboard.
+pub fn scale_step(pitch: u8, mask: u16, up: bool) -> Option<u8> {
+    let mask = if mask == 0 { 0xFFF } else { mask };
+    (1..=12).filter_map(|d| pitch.checked_add_signed(if up { d } else { -d })).find(|p| *p < 128 && mask & 1 << (p % 12) != 0)
+}
+
 /// The pitch a note plays at after Key Filters in `modes`, one after the other, with the scale
 /// `mask`: None where one of them drops it.
 pub fn key_filtered(pitch: u8, mask: u16, modes: &[usize]) -> Option<u8> {
@@ -402,26 +486,27 @@ pub struct KeyFilter {
     played: Played,
 }
 
-fn filtered(ctx: &Context, params: &[f32], n: &NoteOn) -> Option<NoteOn> {
+fn filtered(scale: u16, params: &[f32], n: &NoteOn) -> Option<NoteOn> {
     let mode = param(params, 0, 0.0).round().max(0.0) as usize;
-    snap_to_scale(n.pitch, ctx.scale, mode).map(|pitch| NoteOn { pitch, ..*n })
+    snap_to_scale(n.pitch, scale, mode).map(|pitch| NoteOn { pitch, ..*n })
 }
 
 impl NoteEffect for KeyFilter {
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+    fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        self.played.heed(score);
         for n in input.as_slice() {
             if self.played.ends(ctx, n) {
                 continue;
             }
-            if let Some(note) = filtered(ctx, params, n) {
+            if let Some(note) = filtered(score.scale(ctx, n), params, n) {
                 self.played.play(ctx, n, note);
             }
         }
         self.played.run(ctx, output);
     }
 
-    fn recall(&mut self, ctx: &Context, params: &[f32], note: &NoteOn, output: &mut NoteBuffer) {
-        filtered(ctx, params, note).into_iter().for_each(|n| output.push(n));
+    fn recall(&mut self, ctx: &Context, _score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        input.as_slice().iter().filter_map(|n| filtered(ctx.scale, params, n)).for_each(|n| output.push(n));
     }
 
     fn played(&mut self) -> Option<&mut Played> {
@@ -475,6 +560,23 @@ pub mod rig {
             assert!(block.iter().all(|n| n.beat < end + 1e-9), "nothing comes out ahead of its block");
             heard.extend(block);
             sample += len;
+        }
+        heard
+    }
+
+    /// As `run`, for a clip's notes: given as long before they fall as `fx` wants to know them.
+    pub fn run_known(fx: &mut dyn NoteEffect, params: impl Fn(f64) -> Vec<f32>, notes: &[NoteOn], scale: u16, beats: f64, len: usize) -> Vec<NoteOn> {
+        let mut heard = Vec::new();
+        let (mut sample, mut given) = (0, 0.0);
+        while (sample as f64) * STEP < beats {
+            let (beat, end) = (sample as f64 * STEP, (sample + len) as f64 * STEP);
+            let params = params(beat);
+            let to = (end + fx.lookahead(&params, 120.0)).max(given);
+            let (mut input, mut output) = (NoteBuffer::default(), NoteBuffer::default());
+            notes.iter().filter(|n| (given..to).contains(&n.beat)).for_each(|n| input.push(*n));
+            fx.process(&context(beat, len, scale), &params, &input, &mut output);
+            heard.extend_from_slice(output.as_slice());
+            (sample, given) = (sample + len, to);
         }
         heard
     }
@@ -547,6 +649,17 @@ mod tests {
         assert_eq!(flow.notes.len(), 1, "{:?}", flow.notes);
         flow.take(Seen::Now(0.0, None));
         assert!(flow.notes.is_empty());
+        // Round a loop from 4 to 2 it goes on: a key held is still down, a clip's note ends there, and
+        // what was given ahead is what the loop starts with.
+        for seen in [Seen::Now(3.2, None), Seen::In(down(3.3, 60)), Seen::Out(timed(3.5, 2.0, 67)), Seen::Out(timed(4.25, 0.5, 72)), Seen::Now(3.99, None)] {
+            flow.take(seen);
+        }
+        assert_eq!(flow.sounding(), [bits(&[60]), bits(&[67])]);
+        flow.take(Seen::Round(4.0, 2.0));
+        flow.take(Seen::Now(2.01, None));
+        assert_eq!(flow.sounding(), [bits(&[60]), 0]);
+        flow.take(Seen::Now(2.3, None));
+        assert_eq!(flow.sounding(), [bits(&[60]), bits(&[72])]);
     }
 
     #[test]

@@ -19,9 +19,10 @@ const HELD: f32 = 1000.0;
 /// What a wave with random turns is drawn from.
 const DRAWN: [f64; 2] = [0.7, -0.5];
 
-fn hz(v: f32) -> String {
-    let digits = if v.abs() < 9.995 { 2 } else if v.abs() < 99.95 { 1 } else { 0 };
-    format!("{v:+.digits$} Hz")
+/// `values`' parameter `index` as its knob says it.
+fn said(track: &Track, device: Uid, values: &[f32], index: usize) -> String {
+    let param = track.devices.iter().find(|d| d.id == device).and_then(|d| d.params.get(index));
+    param.map_or_else(String::new, |p| p.format(p.normalize(values[index])))
 }
 
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64) {
@@ -141,9 +142,9 @@ fn motion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         set(track, device, f::LFO_DEPTH, (hz - shift + spread).clamp(0.0, 2000.0) as f32);
         session.action_label = Some("Frequency Shifter".into());
     }
-    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, hz(values[f::SHIFT]), FontId::monospace(10.0), theme::text_dim());
+    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, said(track, device, values, f::SHIFT), FontId::monospace(10.0), theme::text_dim());
     if depth > 0.0 {
-        painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("± {}", hz(values[f::LFO_DEPTH]).trim_start_matches('+')), FontId::monospace(10.0), theme::text_dim());
+        painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("± {}", said(track, device, values, f::LFO_DEPTH)), FontId::monospace(10.0), theme::text_dim());
     }
     let turn = if values[f::LFO_SYNC] >= 0.5 { beats_to_seconds(crate::model::lfo::beats(values[f::LFO_DIVISION].round() as usize, values[f::LFO_FEEL].round() as usize), tempo) } else { 1.0 / values[f::LFO_RATE].max(1e-3) as f64 };
     painter.text(rect.right_bottom() + vec2(-6.0, -3.0), Align2::RIGHT_BOTTOM, format!("{turn:.2} s"), FontId::proportional(9.0), theme::text_dim());

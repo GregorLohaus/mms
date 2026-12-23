@@ -1,5 +1,6 @@
 mod automation;
 mod bank;
+pub mod chord;
 mod clip;
 mod device;
 mod device_board;
@@ -19,7 +20,7 @@ pub mod phaser;
 pub mod frequency_shifter;
 pub mod note_ops;
 mod ranges;
-mod scale;
+pub mod scale;
 mod settings;
 mod slices;
 mod time_ranges;

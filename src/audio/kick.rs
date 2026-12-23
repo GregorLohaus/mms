@@ -9,6 +9,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use super::dsp::{Biquad, Block, Context, Glides, Instrument, NoteOn, db_to_gain, param, white};
+use super::stereo;
 use crate::audio_data::AudioBuffer;
 use crate::model::kick;
 
@@ -579,8 +580,7 @@ impl Instrument for KickSynth {
                     clicks[1] = clicks[0];
                 } else {
                     // Spread by the width: each side its own noise that far, the rest shared.
-                    let (shared, apart) = ((clicks[0] + clicks[1]) * 0.5, (clicks[0] - clicks[1]) * 0.5 * s.width);
-                    clicks = [shared + apart, shared - apart];
+                    clicks = stereo::widen(clicks, s.width);
                 }
                 // The punch: more at the start, after the drive, which would flatten it.
                 let punch = if s.punch > 0.0 { 1.0 + s.punch * PUNCH * (-t / PUNCH_T).exp() } else { 1.0 };

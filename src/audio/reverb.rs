@@ -29,6 +29,7 @@ use rustfft::{Fft, FftPlanner};
 
 use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, param, peak};
 use super::oversample::hermite;
+use super::stereo;
 use super::stretch;
 use crate::audio_data::AudioBuffer;
 use crate::model::reverb as r;
@@ -701,10 +702,9 @@ impl Reverb {
         self.high_cut.run(&mut wet, len, high, high < 19999.0, rate);
         for (i, (left, right)) in buf.l.iter_mut().zip(&mut buf.r).enumerate().take(len) {
             let (mix, width) = ((glide.at(r::MIX, i, 20.0) / 100.0).clamp(0.0, 1.0), (glide.at(r::WIDTH, i, 100.0) / 100.0).clamp(0.0, 1.0));
-            // The width: the sides' difference scaled.
-            let (mid, diff) = ((wet[0][i] + wet[1][i]) * 0.5, (wet[0][i] - wet[1][i]) * 0.5 * width);
-            *left = (*left as f64 * (1.0 - mix) + (mid + diff) * mix) as f32;
-            *right = (*right as f64 * (1.0 - mix) + (mid - diff) * mix) as f32;
+            let wet = stereo::widen([wet[0][i], wet[1][i]], width);
+            *left = (*left as f64 * (1.0 - mix) + wet[0] * mix) as f32;
+            *right = (*right as f64 * (1.0 - mix) + wet[1] * mix) as f32;
         }
     }
 }

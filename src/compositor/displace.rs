@@ -49,16 +49,16 @@ pub enum Source {
 
 impl Displace {
     /// As a Displace device with these parameters has it at `beat`, by their places in
-    /// `model::displace`; `turned` is how far its Speed has brought it by then, and `other` the track
-    /// chosen for it. None for one moved by a track that isn't chosen.
-    pub fn new(value: impl Fn(usize) -> f32, other: Option<Other>, turned: f64, beat: f64) -> Option<Self> {
+    /// `model::displace`; `turned` says how far its Speed has brought it by then, and `other` is the
+    /// track chosen for it. None for one moved by a track that isn't chosen.
+    pub fn new(value: impl Fn(usize) -> f32, other: Option<Other>, turned: impl Fn() -> f64, beat: f64) -> Option<Self> {
         let choice = |index: usize| value(index).round().max(0.0) as usize;
         let share = |index: usize| value(index) / 100.0;
         let (size, reach, angle, pattern) = (value(d::SIZE), value(d::REACH), value(d::ANGLE).to_radians(), choice(d::PATTERN) as u32);
         let middle = [share(d::CENTRE_X), share(d::CENTRE_Y)];
         let source = match choice(d::SOURCE) {
-            d::WAVES if choice(d::FORM) == d::ROUND => Source::Round { length: size, turned, middle, reach },
-            d::WAVES => Source::Straight { length: size, turned, angle },
+            d::WAVES if choice(d::FORM) == d::ROUND => Source::Round { length: size, turned: turned(), middle, reach },
+            d::WAVES => Source::Straight { length: size, turned: turned(), angle },
             d::TWISTED => Source::Twist { angle: value(d::TWIST).to_radians(), bulge: share(d::BULGE), middle, reach },
             d::BLOCKS => {
                 let steps = beat / lfo::beats(choice(d::DIVISION), choice(d::FEEL));
@@ -73,7 +73,7 @@ impl Displace {
                 let soften = value(d::SOFTEN).max(if map == d::SLOPE { SHORTEST } else { 0.0 });
                 Source::Track { other: other?, map, soften }
             }
-            _ => Source::Noise { size, detail: share(d::DETAIL), turned, drift: share(d::DRIFT), angle, pattern },
+            _ => Source::Noise { size, detail: share(d::DETAIL), turned: turned(), drift: share(d::DRIFT), angle, pattern },
         };
         Some(Self { source, amount: [value(d::AMOUNT_X), value(d::AMOUNT_Y)], fringe: share(d::FRINGE), edges: choice(d::EDGES) })
     }

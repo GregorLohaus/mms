@@ -1501,7 +1501,7 @@ mod tests {
         assert!((track.summed(target, 1000.0) - 250.0).abs() < 1e-2, "at rest, as fast as it is set");
         // One a beat for four beats, and then two.
         let lane = track.ensure_lane(target);
-        track.automation[lane].points = vec![AutomationPoint { shape: AutomationShape::Hold, ..AutomationPoint::new(0.0, speed.normalize(1.0)) }, AutomationPoint::new(4.0, speed.normalize(2.0))];
+        track.automation[lane].points = vec![AutomationPoint::new(0.0, speed.normalize(1.0)), AutomationPoint { shape: AutomationShape::Hold, ..AutomationPoint::new(4.0, speed.normalize(2.0)) }];
         for (beat, far) in [(0.0, 0.0), (3.0, 3.0), (4.0, 4.0), (6.03, 8.06), (500.0, 996.0)] {
             assert!((track.summed(target, beat) - far).abs() < 1e-2, "{} at beat {beat}, not {far}", track.summed(target, beat));
         }

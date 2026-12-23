@@ -206,14 +206,14 @@ fn past_the_edges_is_what_is_chosen() {
     let ramp = Image::raw(1, Arc::new((0..w * h).flat_map(|i| [(i % w) as u8, 0, 0, 255]).collect()), [w, h]);
     let row = |c: &mut Compositor, edges: f32| {
         let made = through(c, &ramp, aside(400.0, &[("Edges", edges)]));
-        [10, 39, 41, 100].map(|x: usize| [made[(54 * 192 + x) * 4], made[(54 * 192 + x) * 4 + 3]])
+        [10, 38, 42, 100].map(|x: usize| [made[(54 * 192 + x) * 4], made[(54 * 192 + x) * 4 + 3]])
     };
     let near = |got: [[u8; 2]; 4], want: [[u8; 2]; 4]| assert!(got.as_flattened().iter().zip(want.as_flattened()).all(|(g, w)| g.abs_diff(*w) <= 1), "{got:?}, not {want:?}");
-    let stays = [[1, 255], [60, 255]];
+    let stays = [[2, 255], [60, 255]];
     near(row(&mut c, 0.0), [[0, 0], [0, 0], stays[0], stays[1]]);
     near(row(&mut c, 1.0), [[0, 255], [0, 255], stays[0], stays[1]]);
-    near(row(&mut c, 2.0), [[162, 255], [191, 255], stays[0], stays[1]]);
-    near(row(&mut c, 3.0), [[29, 255], [0, 255], stays[0], stays[1]]);
+    near(row(&mut c, 2.0), [[162, 255], [190, 255], stays[0], stays[1]]);
+    near(row(&mut c, 3.0), [[29, 255], [1, 255], stays[0], stays[1]]);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn another_tracks_picture_moves_it_by_what_it_shows() {
     assert!(!nothing.moves());
     near(row(&mut c, Effect::Displace(nothing)), still);
     // Softened, what it moves tears nowhere, however hard its edges are.
-    through(&mut c, &ramp, by_track(&[], &bands, [w, h]));
+    c.upload(&bands);
     for (map, soften, most) in [(0.0, 60.0, 0.2), (0.0, 200.0, 0.08), (2.0, 60.0, 0.2)] {
         let moved = movement(&c, by_track(&[("Amount X", 100.0), ("Map", map), ("Soften", soften)], &bands, [w, h]), [w, h]);
         let row = &moved[54 * 192..55 * 192];

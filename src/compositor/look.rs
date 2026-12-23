@@ -95,7 +95,7 @@ fn glowing(track: &Track, d: &Device, beat: f64) -> Glow {
 
 /// A Displace as it is at `beat`; none for one moved by a track that none is chosen for.
 fn displace_of(track: &Track, d: &Device, beat: f64) -> Option<Displace> {
-    let turned = track.summed(ParamTarget::Device { device: d.id, param: displace::SPEED }, beat);
+    let turned = || track.summed(ParamTarget::Device { device: d.id, param: displace::SPEED }, beat);
     Displace::new(|index| track.device_value(d.id, index, beat), Other::of(d), turned, beat)
 }
 

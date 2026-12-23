@@ -6,10 +6,10 @@ use crate::model::displace as d;
 fn list() -> Vec<(&'static str, &'static str, Vec<(usize, f32)>)> {
     let (waves, twist, blocks, track) = ((d::SOURCE, 1.0), (d::SOURCE, 2.0), (d::SOURCE, 3.0), (d::SOURCE, 4.0));
     vec![
-        ("Heat Haze", "Hot air rising: small quick swirls going up through the picture.", vec![(d::AMOUNT_X, 6.0), (d::AMOUNT_Y, 4.0), (d::SIZE, 90.0), (d::DETAIL, 60.0), (d::SPEED, 0.8), (d::DRIFT, 120.0), (d::ANGLE, -90.0)]),
-        ("Underwater", "Seen through slow, wide swells.", vec![(d::AMOUNT_X, 34.0), (d::AMOUNT_Y, 20.0), (d::SIZE, 480.0), (d::DETAIL, 30.0), (d::SPEED, 0.3), (d::DRIFT, 40.0), (d::ANGLE, 15.0)]),
+        ("Heat Haze", "Hot air rising: small quick swirls going up through the picture.", vec![(d::AMOUNT_X, 14.0), (d::AMOUNT_Y, 9.0), (d::SIZE, 90.0), (d::DETAIL, 60.0), (d::SPEED, 0.8), (d::DRIFT, 120.0), (d::ANGLE, -90.0)]),
+        ("Underwater", "Seen through slow, wide swells.", vec![(d::AMOUNT_X, 70.0), (d::AMOUNT_Y, 40.0), (d::SIZE, 480.0), (d::DETAIL, 30.0), (d::SPEED, 0.3), (d::DRIFT, 40.0), (d::ANGLE, 15.0)]),
         ("Liquid", "The picture folds and flows as oil does on water, its colours parting a little.", vec![(d::AMOUNT_X, 320.0), (d::AMOUNT_Y, 320.0), (d::SIZE, 700.0), (d::DETAIL, 45.0), (d::SPEED, 0.12), (d::FRINGE, 5.0)]),
-        ("Ripples", "Rings run outward from the middle, as from a stone in a pond. Its Centre moves them.", vec![waves, (d::FORM, 1.0), (d::AMOUNT_X, 14.0), (d::AMOUNT_Y, 14.0), (d::SIZE, 120.0), (d::SPEED, 1.0), (d::REACH, 900.0)]),
+        ("Ripples", "Rings run outward from the middle, as from a stone in a pond. Its Centre moves them.", vec![waves, (d::FORM, 1.0), (d::AMOUNT_X, 18.0), (d::AMOUNT_Y, 18.0), (d::SIZE, 120.0), (d::SPEED, 1.0), (d::REACH, 900.0)]),
         ("Flag", "Long waves run across the picture as over a flag, one every two beats.", vec![waves, (d::AMOUNT_X, 10.0), (d::AMOUNT_Y, 36.0), (d::SIZE, 760.0), (d::SPEED, 0.5), (d::ANGLE, 12.0), (d::EDGES, 0.0)]),
         ("Whirlpool", "Turned round its middle, further and further in. Automate the Twist from 0.", vec![twist, (d::TWIST, 300.0), (d::REACH, 720.0)]),
         ("Fisheye", "The middle swells toward you.", vec![twist, (d::TWIST, 0.0), (d::BULGE, 60.0), (d::REACH, 1000.0)]),

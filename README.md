@@ -407,7 +407,7 @@ What moves comes from the song's position, so a place in the song always looks t
 
 By another track, **Brightness** moves the picture right and up where that is bright, the other way where it is dark, and not where it is grey or where there is nothing; **Colour** takes red for across and green for up, as displacement maps are painted; **Slope** bends it along the slopes from dark to bright, as glass of that shape would. **Soften** smooths the map first, so hard edges in it tear nothing. The track is chosen in its input `Map`, and gives its picture with its own effects, as it lies on the canvas; mute it to use it only for this. With none chosen the picture stays as it is.
 
-The picture is read as sharp as it was where it is moved whole or drawn larger, and from smaller copies of it where it is squeezed, so nothing in it flickers. What isn't moved is untouched. The **Editor** shows the picture as it comes out, with a grid moved the same way over it (**Grid** takes that off), and handles for the Amounts, the Size with the Angle, the centre, the Reach and the Twist.
+The picture is read as sharp as it was where it is moved whole or drawn larger, and from smaller copies of it where it is squeezed, so nothing in it flickers. What isn't moved is untouched. The **Editor** shows the picture as it comes out, with a grid moved the same way over it (**Grid** takes that off), and handles for the Amounts, the Size with the Angle, the centre, the Reach and the Twist. Its presets: Heat Haze, Underwater, Liquid, Ripples, Flag, Whirlpool, Fisheye, Glitch, Broken Signal, Shattered, Lens Fringe and Glass.
 
 ### Drum Synth
 

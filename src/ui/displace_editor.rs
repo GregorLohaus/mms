@@ -121,12 +121,14 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                     table.note("The Amounts are how far the waves move the picture across and up; round ones move it outward");
                 }
                 d::TWISTED => {
-                    knobs(table, track, device, session, color, &[(d::CENTRE_X, "Centre X"), (d::CENTRE_Y, "Centre Y"), (d::REACH, "Reach"), (d::TWIST, "Twist"), (d::BULGE, "Bulge")]);
+                    knobs(table, track, device, session, color, &[(d::TWIST, "Twist"), (d::BULGE, "Bulge"), (d::REACH, "Reach")]);
+                    knobs(table, track, device, session, color, &[(d::CENTRE_X, "Centre X"), (d::CENTRE_Y, "Centre Y")]);
                     table.note("Turned and swollen round its centre, less and less toward the Reach; a Bulge below nothing pinches");
                 }
                 d::BLOCKS => {
                     table.row("Cut", |ui| choice(ui, track, device, d::CUT, &d::CUTS, color));
-                    knobs(table, track, device, session, color, &[(d::DIVISION, "Division"), (d::FEEL, "Feel"), (d::HOLD, "Hold"), (d::CHANCE, "Chance"), (d::PATTERN, "Pattern")]);
+                    knobs(table, track, device, session, color, &[(d::DIVISION, "Division"), (d::FEEL, "Feel"), (d::HOLD, "Hold")]);
+                    knobs(table, track, device, session, color, &[(d::CHANCE, "Chance"), (d::PATTERN, "Pattern")]);
                     table.note("At every step of the Division others jump, as many as the Chance; each is back after its Hold");
                 }
                 d::TRACK => {

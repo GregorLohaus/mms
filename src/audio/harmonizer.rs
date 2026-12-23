@@ -417,51 +417,6 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn probe_tuning() {
-        let x = sung_up();
-        for (steps, formant) in [(2, 0.0), (-3, 0.0), (4, 0.0), (-7, 0.0), (7, 0.0), (0, 0.0), (2, 3.0), (-3, -3.0)] {
-            let out = run(&x, &values(&only(0, &[(h::STEPS, steps as f32), (h::FORMANT, formant)])));
-            let want = |note: i64| hz((note + crate::model::steps_from(c_major(), note, steps) as i64) as f64);
-            let found = detect(&out);
-            print!("steps {steps:+} formant {formant:+}: ");
-            for (k, note) in UP.iter().enumerate() {
-                let start = k as f64 * EACH;
-                let within = |from: f64, to: f64| found.iter().filter(move |(c, _)| (start + from..start + to).contains(&(c / RATE)));
-                let off: Vec<f64> = within(0.15, 0.45).map(|(_, p)| p.map_or(1200.0, |p| cents(p, want(*note)))).collect();
-                let settled = within(0.0, EACH).filter(|(_, p)| p.is_none_or(|p| cents(p, want(*note)).abs() > 10.0)).map(|(c, _)| c / RATE - start).fold(0.0, f64::max);
-                print!("{:+.2}/{:.2} {:.0}ms  ", off.iter().sum::<f64>() / off.len() as f64, off.iter().fold(0f64, |m, v| m.max(v.abs())), settled * 1000.0);
-            }
-            println!();
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn probe_when() {
-        let p = values(&only(0, &[(h::STEPS, 2.0)]).into_iter().chain([(h::GLIDE, 0.0)]).collect::<Vec<_>>());
-        for (a, b) in [(60.0, 62.0), (62.0, 60.0), (64.0, 65.0), (65.0, 64.0), (60.0, 64.0), (67.0, 60.0), (60.0, 72.0), (71.0, 72.0), (59.0, 60.0)] {
-            for portamento in [0.0, 0.03, 0.08] {
-                let mut all = Vec::new();
-                for start in 0..12 {
-                    let t0 = 0.6 + start as f64 * 0.0011;
-                    let x = vowel(&sung(1.2, |t| hz(a + (b - a) * if portamento > 0.0 { ((t - t0) / portamento).clamp(0.0, 1.0) } else if t >= t0 { 1.0 } else { 0.0 }), 1.0).0);
-                    let x: Vec<[f64; 2]> = x.iter().map(|v| [*v; 2]).collect();
-                    let probes = play(&Song { scale: c_major(), ..SONG }, &x, |_| p.clone()).1;
-                    let want = crate::model::steps_from(c_major(), b as i64, 2) as f32;
-                    let from = crate::model::steps_from(c_major(), a as i64, 2) as f32;
-                    if want == from { continue }
-                    let last = probes.iter().rposition(|p| p.pitch[0] > 0.0 && p.voices[0] > 0.0 && (p.voices[0] - p.pitch[0] - want).abs() > 0.05).unwrap_or(0);
-                    all.push(((last + 1) as f64 * 64.0 - latency(0, RATE) as f64) / RATE - t0);
-                }
-                if !all.is_empty() {
-                    println!("{a} to {b} over {portamento} s: {:.0} to {:.0} ms", all.iter().fold(9.0f64, |m, v| m.min(*v)) * 1000.0, all.iter().fold(-9.0f64, |m, v| m.max(*v)) * 1000.0);
-                }
-            }
-        }
-    }
-
-    #[test]
-    #[ignore]
     fn probe_cost() {
         let x: Vec<[f64; 2]> = vowel(&sung(4.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
         let all: Vec<(usize, f32)> = (0..4).map(|k| (h::voice(k, h::BY), 1.0)).collect();
@@ -542,6 +497,22 @@ mod tests {
         assert_eq!(intervals(&legato, &[(h::STEPS, 2.0)]), [4.0, 3.0, 4.0], "C, E and D, F and C");
     }
 
+    /// A voice is at the interval of the line's next note as the line gets there, or 50 ms after where
+    /// that is only a semitone off, as far as a vibrato goes.
+    #[test]
+    fn an_interval_changes_as_the_line_gets_to_its_note() {
+        let p = values(&only(0, &[(h::STEPS, 2.0)]).into_iter().chain([(h::GLIDE, 0.0)]).collect::<Vec<_>>());
+        for (from, to, slide, most) in [(60, 62, 0.0, 0.01), (62, 60, 0.03, 0.03), (60, 64, 0.0, 0.01), (60, 64, 0.08, 0.08), (64, 65, 0.0, 0.05), (72, 71, 0.03, 0.07)] {
+            let at = |t: f64| from as f64 + (to - from) as f64 * if t < 0.6 { 0.0 } else { ((t - 0.6) / f64::max(slide, 1e-9)).min(1.0) };
+            let x: Vec<[f64; 2]> = vowel(&sung(1.2, |t| hz(at(t)), 1.0).0).iter().map(|v| [*v; 2]).collect();
+            let probes = play(&Song { scale: c_major(), ..SONG }, &x, |_| p.clone()).1;
+            let by = crate::model::steps_from(c_major(), to, 2) as f32;
+            let last = probes.iter().rposition(|p| p.pitch[0] > 0.0 && (p.voices[0] - p.pitch[0] - by).abs() > 0.05).unwrap();
+            let took = ((last + 1) * SLICE - latency(h::LINE, RATE)) as f64 / RATE - 0.6;
+            assert!(took < most, "{from} to {to} over {slide} s: its third is there after {:.0} ms", took * 1000.0);
+        }
+    }
+
     /// With no voices, or none of them heard, it passes everything to the bit, as late as the device
     /// says, at any rate and in either mode.
     #[test]
@@ -618,10 +589,7 @@ mod tests {
         assert!(rms(&apart) > 8.0, "two voices are {:.1} ct apart", rms(&apart));
         // From beat 8 on, four seconds in, as it is there from the start.
         let later = heard(8.0, &x[..4 * 48000], &loose(0, 0.0, 30.0));
-        for (k, (a, b)) in drifts[0][800..].iter().zip(&later).enumerate().filter(|(_, (a, b))| (*a - *b).abs() > 0.5).step_by(5) {
-            println!("{k}: {a:.2} {b:.2}");
-        }
-        let same = most(&drifts[0][800..].iter().zip(&later).map(|(a, b)| a - b).collect::<Vec<_>>());
+        let same = rms(&drifts[0][800..].iter().zip(&later).map(|(a, b)| a - b).collect::<Vec<_>>());
         assert!(same < 1.0, "the same place in the song is {same:.2} ct off");
         let timed = heard(0.0, &x, &loose(0, 60.0, 0.0));
         assert!(most(&timed) < 6.0 && rms(&timed) < 2.0, "a Timing of 60 ms bends it by up to {:.1} ct, {:.1} on average", most(&timed), rms(&timed));

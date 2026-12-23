@@ -33,7 +33,7 @@ const NEAR: f64 = 0.05;
 /// of how far it is off it must lately have been to the other side for it to be one; how fast that is
 /// forgotten, in semitones a second.
 const SWAYING: f64 = 0.12;
-const EVEN: f64 = 0.6;
+const EVEN: f64 = 0.4;
 const FORGET: f64 = 1.0;
 
 #[derive(Clone, Copy, Default)]

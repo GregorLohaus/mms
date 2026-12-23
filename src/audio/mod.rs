@@ -2,6 +2,7 @@ pub mod acid;
 mod bands;
 pub mod beat_repeat;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;
@@ -188,6 +189,8 @@ pub struct Probe {
     /// caught; none while it repeats nothing.
     pub beat: f64,
     pub caught: Option<f64>,
+    /// The keys down on a note effect and the pitches they sound, a bit for each.
+    pub notes: [u128; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

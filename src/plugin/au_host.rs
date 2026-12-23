@@ -856,6 +856,8 @@ impl NoteTracker {
                 continue;
             }
             let start = at(n.beat);
+            // Struck again while it sounds, it plays on for as long as the longer of the two.
+            let sounding = if self.on[p] { self.end[p] } else { f64::NEG_INFINITY };
             if self.on[p] {
                 if struck[p].is_some_and(|s| s >= start) {
                     self.end[p] = self.end[p].max(n.end);
@@ -864,7 +866,7 @@ impl NoteTracker {
                 push(off(start.min(at(self.end[p])).max(struck[p].map_or(0, |s| s + 1)), p, self.channel[p]));
             }
             self.on[p] = true;
-            self.end[p] = n.end;
+            self.end[p] = n.end.max(sounding);
             self.channel[p] = n.channel;
             struck[p] = Some(start);
             push(NoteEvent { at: start, on: true, pitch: p as u8, velocity: n.velocity, channel: n.channel });
@@ -1042,6 +1044,8 @@ mod tests {
         // One key again before it ended, and right as it ends: a stop, then the start, which holds.
         assert_eq!(slice(&mut notes, &context(0.0, 1.0), &[note(60, 0.0, 50.0), note(60, 20.0, 500.0)]), [(0, true, 60), (20, false, 60), (20, true, 60)]);
         assert_eq!(slice(&mut notes, &context(len, 1.0), &[]), []);
+        // Struck again for less than it had left, it plays on to its end.
+        assert_eq!(slice(&mut notes, &context(0.0, 1.0), &[note(63, 0.0, 50.0), note(63, 20.0, 30.0)]), [(0, true, 63), (20, false, 63), (20, true, 63), (50, false, 63)]);
 
         // Live notes have no time: they start and stop at once, even both in one slice.
         notes.release_all();

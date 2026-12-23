@@ -112,7 +112,7 @@ fn light(color: Color32) -> Color32 {
     Color32::from_rgb((color.r() as u16 / 2 + 120) as u8, (color.g() as u16 / 2 + 120) as u8, (color.b() as u16 / 2 + 120) as u8)
 }
 
-fn is_black(pitch: u8) -> bool {
+pub(super) fn is_black(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
 }
 

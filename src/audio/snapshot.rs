@@ -90,14 +90,14 @@ fn following(track: &Track) -> impl Iterator<Item = (&crate::model::Device, &Mod
 fn ears(track: &Track, slots: &[DeviceSlot], sample_rate: f32, key: impl Fn(Sidechain) -> Option<KeySource>) -> Vec<Ear> {
     let modulators = following(track).map(|(d, m)| (Ear::following(d.id, m.id, &m.follow, sample_rate), d.followed(m)));
     let visualizers = track.devices.iter().filter(|d| d.on() && d.draws_sound()).map(|d| (Ear::showing(d.id), d.sidechain));
-    let placed = |(ear, from): (Ear, Option<Sidechain>)| {
-        let listens = match from.filter(|from| *from != Sidechain::Track(track.id)) {
+    let placed = |(mut ear, from): (Ear, Option<Sidechain>)| {
+        ear.listens = match from.filter(|from| *from != Sidechain::Track(track.id)) {
             // An effect's own track is what goes into it; an instrument has nothing before it, and a
             // picture's effect goes with the whole of the track's sound.
             None => slots.iter().position(|s| s.id == ear.device && s.effect).map_or(Listens::After, Listens::Before),
             Some(from) => key(from).map_or(Listens::Nothing, Listens::To),
         };
-        Ear { listens, ..ear }
+        ear
     };
     modulators.chain(visualizers).map(placed).collect()
 }

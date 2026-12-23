@@ -299,7 +299,8 @@ fn follow_editor(table: &mut Table<'_>, modulator: &mut Modulator, (device, m): 
         table.line(|ui| {
             widgets::columns(ui, row.len(), |ui, k| {
                 let param = &mut follow.params[row[k]];
-                let cell = widgets::param_cell(ui, param, None, tint, &[], true);
+                let name = param.name.clone();
+                let cell = widgets::param_cell(ui, param, &name, None, tint, &[], true);
                 if row[k] == follow::BY {
                     cell.on_hover_text("Level has it as far as the sound is loud; Hits has each hit in the sound send it there and let it go");
                 }

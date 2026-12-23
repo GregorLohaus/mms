@@ -383,6 +383,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
+        "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),

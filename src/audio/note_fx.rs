@@ -1,6 +1,6 @@
 //! The built-in note effects: what turns the notes on a track into others before its instrument.
 
-use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, param};
+use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, note_seed, param, scrambled, white};
 
 /// The most notes a note effect keeps at once: those of the keys held and those still to come out.
 const ROOM: usize = 1024;
@@ -181,6 +181,13 @@ impl Played {
         }
         self.next = ctx.beat;
     }
+}
+
+/// A number from -1 to 1 that is `note`'s alone, by where it falls in the song, its pitch and how
+/// hard it comes: the same each time it plays there, and another in the next of two effects in a row
+/// where the first has moved it.
+pub fn drawn(note: &NoteOn) -> f64 {
+    white(&mut scrambled((note_seed(note) as u64) << 32 | note.velocity.to_bits() as u64))
 }
 
 #[derive(Default)]

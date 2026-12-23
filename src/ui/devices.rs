@@ -184,6 +184,13 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Velocity" {
+        use crate::model::velocity as v;
+        if device.params[v::MODE].value >= 0.5 {
+            return vec![v::VELOCITY, v::IN_LOW, v::IN_HIGH, v::KEY_TILT, v::RANDOM, v::AMOUNT];
+        }
+        return vec![v::DRIVE, v::COMPAND, v::OUT_LOW, v::OUT_HIGH, v::RANDOM, v::AMOUNT];
+    }
     (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
 }
 

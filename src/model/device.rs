@@ -1715,7 +1715,7 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose", "Velocity"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
@@ -1795,6 +1795,7 @@ impl Device {
                 DeviceKind::NoteFx,
                 vec![Param::new("Semitones", -24.0, 24.0, 0.0, "st")],
             ),
+            "Velocity" => (DeviceKind::NoteFx, super::velocity::params()),
             "EQ" => (DeviceKind::AudioFx, eq_params()),
             "Compressor" => (
                 DeviceKind::AudioFx,

@@ -40,6 +40,7 @@ pub mod synth;
 mod thiran;
 pub mod time;
 pub mod transient;
+pub mod velocity;
 pub use snapshot::Snapshot;
 pub mod stretch;
 #[cfg(test)]

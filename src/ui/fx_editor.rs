@@ -608,7 +608,8 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         if let Some(now) = now {
             plot.paint(painter, &freqs, &turned(now), Stroke::new(2.0_f32, theme::text()));
         }
-        let middle = log_x(rect, (low * high).sqrt() as f32);
+        // On the curve, which on a slow output (a headset's) ends before the band does.
+        let middle = log_x(rect, (low * high.min(rate * 0.45)).sqrt() as f32);
         Some(Handle::new(de::AMOUNT, "Amount", pos2(middle, plot.db_y(-amount)), color))
     };
     if let Some((index, down)) = bands(table, track, device, session, &Bands { names: ["", "Esses", ""], colors: [rest, color, rest], edges: [(de::LOW, "Low Edge"), (de::HIGH, "High Edge")] }, curves) {

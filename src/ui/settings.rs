@@ -82,7 +82,7 @@ fn agents(ui: &mut egui::Ui, settings: &mut crate::config::Agents, shown: &crate
     let status = shown.get();
     widgets::table(ui, |table| {
         table.heading("Agents");
-        table.switch("Agents can use mms", &mut settings.on).on_hover_text("Coding agents on this computer get tools for all that mms does, over the Model Context Protocol (MCP). Only those that were given the address can use them");
+        table.switch("Agents can use mms", &mut settings.on).on_hover_text("Coding agents on this computer get tools to look at the project, change it and work the window, over the Model Context Protocol (MCP). Only those that were given the address can use them");
         if !settings.on {
             return;
         }

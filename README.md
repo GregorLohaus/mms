@@ -34,7 +34,9 @@ Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/b
 
 ## Agents
 
-While mms is open, coding agents on the same computer can use it: it is a server of the [Model Context Protocol](https://modelcontextprotocol.io) (MCP), with tools for all that mms does. What an agent does shows at once, and Undo takes it back.
+While mms is open, coding agents on the same computer can use it: it is a server of the [Model Context Protocol](https://modelcontextprotocol.io) (MCP), with [tools](#get_state) to look at the project, change it and work the window. What an agent does shows at once, and Undo takes an edit back.
+
+No tool yet writes single notes, renames anything, or sets a track's volume, pan, mute or solo: an agent can import a MIDI file, automate volume and pan, or click and type as the user would, with `input`.
 
 Settings → Agents has the switch for it, the address, which agents came and when, and for the agent picked there the command that adds mms to it, to copy and run in a terminal once:
 

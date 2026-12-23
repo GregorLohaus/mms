@@ -399,6 +399,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
+        "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),

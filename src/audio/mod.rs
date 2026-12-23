@@ -1,6 +1,7 @@
 pub mod acid;
 mod bands;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;

@@ -25,9 +25,7 @@ fn osc_color(osc: usize) -> Color32 {
 }
 
 pub(super) fn value(track: &Track, device: Uid, index: usize, playhead: f64) -> f32 {
-    let target = ParamTarget::Device { device, param: index };
-    let Some(p) = track.param(target) else { return 0.0 };
-    p.denormalize(track.live_value(target, playhead).unwrap_or(p.value))
+    track.device_value(device, index, playhead)
 }
 
 pub(super) fn knob(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, label: &str, color: Color32, session: &mut Session) {
@@ -641,7 +639,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Glow" | "Vocoder") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Strum" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -682,6 +680,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 }
                 let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
                 let scale = project.meter_at(session.transport.playhead).scale;
+                let masked = (name == "Mask").then(|| super::mask_editor::shown(table.ui(), project, &project.tracks[index], device, session, media));
                 let track = &mut project.tracks[index];
                 super::window::fitted_body(table, id, |table| {
                     let ui = table.ui();
@@ -695,12 +694,18 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "FM Synth" => super::fm_editor::body(table, track, device, session),
                         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
+                        "Strum" => super::strum_editor::body(table, track, device, session, tempo),
                         "Kick Synth" => super::kick_editor::body(table, track, device, session, media),
                         "Drum Synth" => super::drum_editor::body(table, track, device, session),
                         "String Synth" => super::string_editor::body(table, track, device, session),
                         "Wind Synth" => super::wind_editor::body(table, track, device, session),
                         "Acid Synth" => super::acid_editor::body(table, track, device, session, &time, scale),
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
+                        "Mask" => {
+                            if let Some(shown) = &masked {
+                                super::mask_editor::body(table, track, device, session, shown);
+                            }
+                        }
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Glow" => super::glow_editor::body(table, track, device, session),
                         "Utility" => super::utility_editor::body(table, track, device, session),
@@ -714,6 +719,9 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         if !keep {
             session.synth_editors.remove(&device);
         }
+    }
+    if let Some(screen) = media.screen.as_mut() {
+        screen.close_editors(|device| session.synth_editors.contains(&device));
     }
     pad_editors(ctx, project, session, media);
 }

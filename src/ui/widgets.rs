@@ -382,11 +382,25 @@ pub struct Handle<'a, K> {
     color: Color32,
     bends: bool,
     reach: f32,
+    area: Option<&'a [Pos2]>,
 }
 
 impl<'a, K> Handle<'a, K> {
     pub fn new(sets: K, name: &'a str, at: Pos2, color: Color32) -> Self {
-        Self { sets, name, at, color, bends: false, reach: HANDLE_REACH }
+        Self { sets, name, at, color, bends: false, reach: HANDLE_REACH, area: None }
+    }
+
+    /// All inside a line round (`area`) is taken hold of, where no other is in reach. It has no dot.
+    pub fn area(sets: K, name: &'a str, area: &'a [Pos2]) -> Self {
+        Self { area: Some(area), ..Self::new(sets, name, Pos2::ZERO, Color32::TRANSPARENT) }
+    }
+
+    /// How far `p` is from it, as far as it reaches.
+    fn near(&self, p: Pos2) -> Option<f32> {
+        match self.area {
+            Some(area) => inside(area, p).then_some(self.reach),
+            None => Some(self.at.distance(p)).filter(|d| *d <= self.reach),
+        }
     }
 
     /// It bends the line it is on, where others are where one ends: a ring, not a dot.
@@ -398,6 +412,12 @@ impl<'a, K> Handle<'a, K> {
     pub fn anywhere(self) -> Self {
         Self { reach: f32::INFINITY, ..self }
     }
+}
+
+/// Whether `p` is inside the closed line through `area`.
+fn inside(area: &[Pos2], p: Pos2) -> bool {
+    let sides = area.iter().zip(area.iter().cycle().skip(1));
+    sides.filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)).count() % 2 == 1
 }
 
 /// What the pointer does with a graph's handles.
@@ -443,7 +463,7 @@ pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(painter: &egui::
     const BUTTON: egui::PointerButton = egui::PointerButton::Primary;
     let ctx = &graph.ctx;
     let nearest = |p: Pos2| {
-        let near = handles.iter().map(|h| (h, h.at.distance(p))).filter(|(h, d)| *d <= h.reach);
+        let near = handles.iter().filter_map(|h| Some((h, h.near(p)?)));
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| h.sets)
     };
     let key = graph.id.with("held");
@@ -460,7 +480,7 @@ pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(painter: &egui::
     if on.is_some() {
         ctx.set_cursor_icon(if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab });
     }
-    for h in handles.iter().rev() {
+    for h in handles.iter().rev().filter(|h| h.area.is_none()) {
         let lit = on.is_some_and(|on| on.sets == h.sets);
         let radius = if lit { 6.0 } else { 4.5 };
         if h.bends {

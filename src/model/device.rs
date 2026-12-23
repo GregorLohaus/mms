@@ -1091,6 +1091,24 @@ pub mod key {
     pub const GREEN_SCREEN: [f32; 3] = [0.0, 177.0, 64.0];
 }
 
+/// The Glow: what of the picture glows, how far and which way it reaches, its colour, and how it is
+/// laid over the picture.
+pub mod glow {
+    pub const THRESHOLD: usize = 0;
+    pub const KNEE: usize = 1;
+    pub const RADIUS: usize = 2;
+    pub const INTENSITY: usize = 3;
+    pub const SATURATION: usize = 4;
+    pub const TINT: usize = 5;
+    pub const TINT_HUE: usize = 6;
+    pub const STRETCH: usize = 7;
+    pub const ANGLE: usize = 8;
+    pub const BLEND: usize = 9;
+    pub const BLENDS: [&str; 4] = ["Add", "Screen", "Lighten", "Behind"];
+    pub const VIEW: usize = 10;
+    pub const VIEWS: [&str; 2] = ["Result", "Glow"];
+}
+
 /// The Audio Layer and the Instrument Layer: up to `MOST` layers, each an output with a parallel
 /// chain, mixed back at each layer's level and pan. The Audio Layer gives every layer its input;
 /// the Instrument Layer gives every layer's chain the track's notes, for the instrument it starts with.
@@ -1693,6 +1711,7 @@ impl Device {
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
                 "Time" => return crate::audio::time::LATENCY as u32,
+                "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
                 // A sampled body is a partition late too.
@@ -1778,8 +1797,8 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key", "Mask"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
 
@@ -1965,6 +1984,7 @@ impl Device {
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
+            "Beat Repeat" => (DeviceKind::AudioFx, super::beat_repeat::params()),
             "Pitch Correct" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -2023,6 +2043,7 @@ impl Device {
                 DeviceKind::VideoFx,
                 vec![Param::new("Radius", 0.0, 100.0, 0.0, "px")],
             ),
+            "Glow" => (DeviceKind::VideoFx, glow_params()),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
             "Mask" => (DeviceKind::VideoFx, mask::params()),
             _ => return None,
@@ -2291,6 +2312,22 @@ fn eq_params() -> Vec<Param> {
     }
     params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
     params
+}
+
+fn glow_params() -> Vec<Param> {
+    vec![
+        Param::new("Threshold", 0.0, 100.0, 60.0, "%"),
+        Param::new("Knee", 0.0, 100.0, 50.0, "%"),
+        Param::with_curve("Radius", 4.0, 500.0, 80.0, "px", Curve::Log),
+        Param::with_curve("Intensity", 0.0, 1000.0, 100.0, "%", Curve::Square),
+        Param::new("Saturation", 0.0, 200.0, 100.0, "%"),
+        Param::new("Tint", 0.0, 100.0, 0.0, "%"),
+        Param::new("Tint Hue", 0.0, 360.0, 30.0, "°"),
+        Param::new("Stretch", 0.0, 100.0, 0.0, "%"),
+        Param::new("Angle", -90.0, 90.0, 0.0, "°"),
+        Param::choice("Blend", &glow::BLENDS, 1),
+        Param::choice("View", &glow::VIEWS, 0),
+    ]
 }
 
 fn key_params() -> Vec<Param> {

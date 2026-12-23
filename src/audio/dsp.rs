@@ -306,12 +306,13 @@ pub trait Instrument: Send {
 
 pub trait Effect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block);
-    /// The device's cycle, for an effect shaped by one, and how many samples late what reaches it
-    /// is, so it can keep to the song all the same; given before each block.
-    fn follow(&mut self, _cycle: &crate::model::Cycle, _late: u32) {}
+    /// The device's cycle, for an effect shaped by one; given before each block.
+    fn follow(&mut self, _cycle: &crate::model::Cycle) {}
     /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to
-    /// the song without a cycle (an LFO synced to it); given before each block.
+    /// the song; given before each block.
     fn comes_late(&mut self, _samples: u32) {}
+    /// Where the song's bars are, for an effect that counts from them; given before each block.
+    fn follow_bars(&mut self, _bars: &crate::model::Bars) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
     }
@@ -469,6 +470,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
+        "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(super::dynamics::Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),

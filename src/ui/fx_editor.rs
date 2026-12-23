@@ -1,5 +1,5 @@
 //! Editors for the built-in audio effects: EQ, Compressor, Multiband, Distortion, Chorus, Delay and Reverb (the
-//! Auto Filter's is in `auto_filter_editor`). Each
+//! Auto Filter's and the Phaser's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.
@@ -23,7 +23,7 @@ pub(super) const PLOT_H: f32 = 180.0;
 /// How tall the levels going in and out are.
 pub(super) const SCOPE_H: f32 = 120.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
-const SIDE_W: f32 = 220.0;
+pub(super) const SIDE_W: f32 = 220.0;
 /// How far from its middle an EQ band's dot takes the pointer.
 const HIT: f32 = 9.0;
 
@@ -896,7 +896,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 10] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Auto Filter", "Chorus", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 11] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb"];
 
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
     table.set_width(WIDTH);
@@ -911,6 +911,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Distortion" => distortion(table, track, device, session),
         "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),
         "Chorus" => chorus(table, track, device, session),
+        "Phaser" => super::phaser_editor::body(table, track, device, session),
         _ => {}
     }
 }

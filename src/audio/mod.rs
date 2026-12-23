@@ -13,6 +13,7 @@ pub mod eq;
 pub mod filter;
 mod follower;
 pub mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod input;
 mod capture;
@@ -28,9 +29,11 @@ pub mod note_fx;
 pub mod offline;
 pub mod oversample;
 pub mod pitch_correct;
+pub mod psola;
 pub mod reverb;
 mod render;
 pub mod scope;
+pub mod shift;
 mod snapshot;
 mod split;
 pub mod strings;
@@ -42,6 +45,7 @@ mod thiran;
 pub mod time;
 pub mod transient;
 pub use snapshot::Snapshot;
+pub mod stft;
 pub mod stretch;
 #[cfg(test)]
 mod audition;
@@ -177,7 +181,7 @@ pub struct Probe {
     pub phase: f32,
     /// Which of its turns that is, for a wave with something random in each.
     pub turn: i64,
-    /// Where an effect's sweep is on each side, in Hz: a filter's cutoff.
+    /// Where an effect's sweep is on each side, in Hz: a phaser's, a filter's cutoff.
     pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,

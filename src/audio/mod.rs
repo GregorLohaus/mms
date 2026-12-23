@@ -14,6 +14,7 @@ pub mod filter;
 mod follower;
 pub mod humanize;
 mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod input;
 mod capture;
@@ -29,9 +30,11 @@ pub mod note_fx;
 pub mod offline;
 pub mod oversample;
 pub mod pitch_correct;
+pub mod psola;
 pub mod reverb;
 mod render;
 pub mod scope;
+pub mod shift;
 mod snapshot;
 mod split;
 pub mod strings;
@@ -43,6 +46,7 @@ mod thiran;
 pub mod time;
 pub mod transient;
 pub use snapshot::Snapshot;
+pub mod stft;
 pub mod stretch;
 #[cfg(test)]
 mod audition;
@@ -176,6 +180,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// Where an effect's sweep is on each side, in Hz: a phaser's.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note

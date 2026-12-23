@@ -16,9 +16,9 @@ use std::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
 use super::dsp::{Block, Context, Effect, Glides, NoteOn, db_to_gain, param, peak};
 use super::hilbert::{Pair, Quarter};
 use super::lfo::{Lfo, Rate};
+use super::line::{Cuts, HIGHEST, LOWEST, Line, STRETCH, contain};
 use super::oversample::{self, Decimator, Interpolator};
 use super::synth::{band_limited_square, band_limited_triangle, level_for};
-use super::tape::{Cuts, HIGHEST, LOWEST, STRETCH, Tape, contain};
 use crate::model::frequency_shifter as f;
 
 /// How late it is, in samples: going up to the rate it runs at and back down again.
@@ -81,9 +81,9 @@ pub struct FrequencyShifter {
     lfo: Lfo,
     /// How many samples late what reaches it is, by the devices before it.
     late: f64,
-    tape: Tape,
+    line: Line,
     cuts: Cuts,
-    /// What came out over the last stretch, not on the tape yet; the sound held back to meet what is
+    /// What came out over the last stretch, not on the line yet; the sound held back to meet what is
     /// made of it; and the sample they are at.
     made: [[f64; 2]; STRETCH],
     dry: [[f64; 2]; LATENCY],
@@ -113,7 +113,7 @@ impl FrequencyShifter {
             next: None,
             lfo: Lfo::default(),
             late: 0.0,
-            tape: Tape::new(LONGEST, rate),
+            line: Line::new(LONGEST, rate),
             cuts: Cuts::default(),
             made: [[0.0; 2]; STRETCH],
             dry: [[0.0; 2]; LATENCY],
@@ -165,7 +165,7 @@ impl Effect for FrequencyShifter {
         let wave = f::WAVES[(param(params, f::LFO_SHAPE, 0.0).round() as usize).min(f::WAVES.len() - 1)];
         let turning = |hz: f64| Rate::of(param(params, f::LFO_SYNC, 0.0) >= 0.5, param(params, f::LFO_DIVISION, 3.0), param(params, f::LFO_FEEL, 0.0), hz);
         let time = param(params, f::TIME, 20.0) / 1000.0;
-        self.tape.set(f::beats(params), |beats| [crate::model::delay::lasts(beats, time * 1000.0, ctx.tempo) - AROUND as f64 / rate; 2]);
+        self.line.set(f::beats(params), |beats| [crate::model::delay::lasts(beats, time * 1000.0, ctx.tempo) - AROUND as f64 / rate; 2]);
         let glide = self.glides.begin(params, n);
         let settles = |seconds: f64, samples: f64| 1.0 - (-samples / (seconds * rate)).exp();
         let (switch, catch_up) = (settles(SWITCH, 1.0), 1.0 - settles(CATCH_UP, 1.0));
@@ -197,14 +197,14 @@ impl Effect for FrequencyShifter {
             let [l, r] = &mut sound;
             for (i, (l, r)) in l.iter_mut().zip(r).enumerate().take(m) {
                 let at = start + i;
-                if self.tape.run() {
+                if self.line.run() {
                     self.cuts.set(glide.at(f::LOW_CUT, at, LOWEST), glide.at(f::HIGH_CUT, at, HIGHEST), rate);
                 }
                 let feedback = (glide.at(f::FEEDBACK, at, 0.0) / 100.0).clamp(0.0, 0.98);
                 let other = other(glide.at(f::OTHER, at, 0.0));
                 let most = ways[0] * (other[0] + other[1]) + ways[1] * SQRT_2 + ways[2] * TRIANGLE + ways[3] * 1.2 + ways[4] * self.key;
-                let round = if feedback > 0.0 { self.tape.read([0.0; 2]).map(|x| contain(x * feedback / most.max(1.0))) } else { [0.0; 2] };
-                self.tape.write(self.made[(self.at + i) % STRETCH]);
+                let round = if feedback > 0.0 { self.line.read([0.0; 2]).map(|x| contain(x * feedback / most.max(1.0))) } else { [0.0; 2] };
+                self.line.write(self.made[(self.at + i) % STRETCH]);
                 (*l, *r) = (buf.l[at] as f64 + round[0], buf.r[at] as f64 + round[1]);
             }
             let mut fast = [[0.0; STRETCH * FASTEST]; 2];

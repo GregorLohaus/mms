@@ -1,5 +1,5 @@
 //! A line a sound is sent along and heard late, and again each time it is sent round: the Delay's
-//! echoes, and the delay in a Frequency Shifter's feedback.
+//! echoes, and a Pitch Shifter's.
 //! It works as a tape echo does. The line runs past its heads at a pace the time sets, and what is
 //! on it is heard once it has gone all the way: turn the time or change the tempo and what is on its
 //! way is heard sooner or later, bent in pitch by as much as the time changed (half the time, an
@@ -117,7 +117,7 @@ impl Head {
 }
 
 /// The line, both sides of it, and the heads along it.
-pub struct Tape {
+pub struct Line {
     rate: f64,
     /// Both sides of what was sent round, and how many samples were since the start (counted from
     /// the line's length, so there is always as much behind).
@@ -135,7 +135,7 @@ pub struct Tape {
     settle: f64,
 }
 
-impl Tape {
+impl Line {
     /// One with room for `seconds`.
     pub fn new(seconds: f64, rate: f64) -> Self {
         let stretches = (rate * (seconds + 0.1)) as usize / STRETCH + 1;

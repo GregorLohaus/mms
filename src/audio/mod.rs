@@ -15,6 +15,7 @@ pub mod filter;
 mod follower;
 pub mod humanize;
 mod lfo;
+mod line;
 pub mod phaser;
 mod denormal;
 pub mod frequency_shifter;
@@ -54,7 +55,6 @@ pub mod utility;
 pub use snapshot::Snapshot;
 pub mod stft;
 pub mod stretch;
-mod tape;
 #[cfg(test)]
 mod audition;
 #[cfg(test)]

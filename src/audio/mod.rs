@@ -1,6 +1,7 @@
 pub mod acid;
 mod bands;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;
@@ -12,6 +13,7 @@ pub mod eq;
 pub mod filter;
 mod follower;
 mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod input;
 mod capture;
@@ -174,6 +176,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// Where an effect's sweep is on each side, in Hz: a phaser's.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
@@ -182,7 +186,7 @@ pub struct Probe {
 }
 
 /// How many devices can have their sound or notes copied out at once, for their editors.
-pub const TAPS: usize = 4;
+pub const TAPS: usize = 8;
 
 /// A device's recent input and output, mixed to mono, while it hears anything.
 #[derive(Default)]
@@ -789,6 +793,11 @@ impl AudioEngine {
     /// What went through the watched note effects since last asked, into the pictures of them in `out`.
     pub fn take_flows(&mut self, out: &mut HashMap<Uid, note_fx::Flow>) {
         if let Some(running) = &mut self.running {
+            // Not asked for a while, as when the window is hidden, there was no room for the rest: what
+            // is known of the notes is out of date, one that has ended still sounding among them.
+            if running.flows.slots() == running.flows.buffer().capacity() {
+                out.clear();
+            }
             while let Ok((id, seen)) = running.flows.pop() {
                 out.entry(id).or_default().take(seen);
             }

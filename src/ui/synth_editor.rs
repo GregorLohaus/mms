@@ -681,7 +681,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
-                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name),
+                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name, scale.map_or(0, |s| s.mask())),
                         name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media),
                         _ => {}
                     }

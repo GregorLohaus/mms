@@ -13,10 +13,16 @@ use crate::session::Session;
 const WIDTH: f32 = 640.0;
 const FLOW_H: f32 = 120.0;
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str) {
-    table.set_width(WIDTH);
-    params(table, track, device, session, name);
-    flow(table, session.flows.get(&device));
+/// `scale` is the song's notes at the playhead (a bit for each of the twelve), 0 for none.
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, scale: u16) {
+    match name {
+        "Chord" => super::chord_editor::body(table, track, device, session, scale),
+        name => {
+            table.set_width(WIDTH);
+            params(table, track, device, session, name);
+            flow(table, session.flows.get(&device));
+        }
+    }
 }
 
 /// Its parameters as they are: a choice from a few in a row of its own, the rest as knobs.
@@ -35,7 +41,7 @@ fn params(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 
 /// The notes that lately went into the device and, brighter, what came out of it, up to now at the
 /// right.
-fn flow(table: &mut Table<'_>, flow: Option<&Flow>) {
+pub(super) fn flow(table: &mut Table<'_>, flow: Option<&Flow>) {
     table.title("Notes", "what goes in, outlined, and what comes out, filled");
     let (painter, response) = table.graph("Notes", FLOW_H, Sense::hover());
     let rect = response.rect;

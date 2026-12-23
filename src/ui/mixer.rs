@@ -1,5 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 
+use super::arranger::{ADD_RETURN, GroupAction, apply_group_action, return_items};
 use super::devices::param_knob;
 use super::{theme, widgets};
 use crate::model::{ParamTarget, Project, Uid};
@@ -9,6 +10,12 @@ use crate::session::Session;
 const STRIP_W: f32 = 100.0;
 const MASTER_W: f32 = 210.0;
 const NEST_H: f32 = 4.0;
+/// What keeps the returns, and the master, apart from the tracks.
+const GAP: f32 = 8.0;
+/// The column for adding a return, after them.
+const ADD_W: f32 = 30.0;
+/// The least of a strip its knob, fader and buttons under it need, over which its sends go.
+const CONTROLS_H: f32 = 250.0;
 /// A row of a strip's input and monitoring.
 const INPUT_H: f32 = 18.0;
 
@@ -34,6 +41,8 @@ fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>, 
     clip.text(pos2(x, rect.top() + 18.0), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme::text());
     let mut subtitle = if group {
         format!("Group · {members} tracks")
+    } else if index.is_some_and(|i| project.tracks[i].is_return) {
+        format!("Return · {devices} fx")
     } else if index.is_none() {
         format!("Output · {devices} fx")
     } else {
@@ -99,20 +108,23 @@ fn controls(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>
     if index.is_some() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            let count = if track.group { 3.0 } else { 4.0 };
+            let count = if track.takes_clips() { 4.0 } else { 3.0 };
             ui.add_space(((ui.available_width() - count * 21.0) * 0.5).max(0.0));
             widgets::chip(ui, &mut track.invert, "Ø", theme::accent()).on_hover_text("Invert phase: the track's output turned upside down");
             widgets::chip(ui, &mut track.mute, "M", theme::mute()).on_hover_text("Mute");
             widgets::chip(ui, &mut track.solo, "S", theme::solo()).on_hover_text("Solo");
-            if !track.group {
+            if track.takes_clips() {
                 widgets::chip(ui, &mut track.arm, "R", theme::arm()).on_hover_text("Record arm");
             }
         });
     }
 }
 
-fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: &mut Session, reserve: f32) {
-    let (id, group) = (project.tracks[index].id, project.tracks[index].group);
+/// `returns` are all there are, each a row of the strip's sends; `action` is what its menu says to do
+/// with one.
+#[allow(clippy::too_many_arguments)]
+fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: &mut Session, reserve: f32, returns: &[Uid], action: &mut Option<GroupAction>) {
+    let (id, group, returned) = (project.tracks[index].id, project.tracks[index].group, project.tracks[index].is_return);
     let selected = session.selection.track == Some(id);
     session.people.place_whole(ui, On::Strip(id), rect, ui.clip_rect());
     let response = ui.interact(rect, ui.id().with(("strip", id)), Sense::click());
@@ -121,14 +133,20 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
         session.selection.track = Some(id);
         session.show_view_beside(crate::ui::layout::View::Devices, crate::ui::layout::View::Mixer);
     }
+    if returned {
+        response.context_menu(|ui| return_items(ui, id, ["Move Left", "Move Right"], action));
+    }
     let fill = if selected {
         theme::row_selected()
-    } else if group {
+    } else if group || returned {
         theme::panel_dark()
     } else {
         theme::panel()
     };
     ui.painter().rect_filled(rect, 0.0, fill);
+    if returned {
+        ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0_f32, theme::separator()));
+    }
     ui.painter().line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
     let mut colors: Vec<Color32> = Vec::new();
     if group {
@@ -148,12 +166,24 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
         ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + NEST_H - 1.0)), 0.0, color.gamma_multiply(0.8));
     }
     let top = header(ui, rect, project, Some(index), session);
-    // Its input and monitoring, a row each; a group's strip keeps their room so faders line up.
+    // Its input and monitoring, a row each; a group's strip and a return's keep their room so faders
+    // line up.
     let row = |k: f32| Rect::from_min_size(pos2(rect.left() + 4.0, top + k * INPUT_H), vec2(rect.width() - 8.0, INPUT_H));
-    if !group {
+    if project.tracks[index].takes_clips() {
         crate::ui::track_input::cells(ui, row(0.0), row(1.0), &mut project.tracks[index], session.inputs.as_ref());
     }
-    controls(ui, rect, project, Some(index), session, top + 2.0 * INPUT_H + 4.0, reserve);
+    let mut top = top + 2.0 * INPUT_H + 4.0;
+    if !returns.is_empty() {
+        // As many as there is room for, the rest scrolled to.
+        let most = (rect.bottom() - reserve - top - CONTROLS_H).max(widgets::rows_height(1));
+        let sends = Rect::from_min_size(pos2(rect.left() + 4.0, top), vec2(rect.width() - 8.0, (widgets::rows_height(returns.len()) + 1.0).min(most)));
+        widgets::table_in(ui, ("sends", id), sends, |table| {
+            table.name("Sends");
+            widgets::List::new(("sends", id)).show(table, |table| super::sends::rows(table, &mut project.tracks[index], returns, session));
+        });
+        top = sends.bottom() + 6.0;
+    }
+    controls(ui, rect, project, Some(index), session, top, reserve);
 }
 
 fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, reserve: f32) {
@@ -171,7 +201,7 @@ fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session,
     let top = header(ui, rect, project, None, session);
     let size = (rect.width() - 16.0).min((rect.height() - 250.0).max(80.0));
     let scope = Rect::from_min_size(pos2(rect.center().x - size * 0.5, top), vec2(size, size));
-    widgets::stereo_scope(ui, scope, &session.scope);
+    widgets::stereo_scope(ui, scope, &[], &session.scope);
     ui.painter().text(
         pos2(rect.left() + 8.0, scope.bottom() + 10.0),
         Align2::LEFT_CENTER,
@@ -189,18 +219,33 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0.0, theme::bg());
     let visible: Vec<usize> = (0..project.tracks.len()).filter(|i| !project.hidden(*i)).collect();
-    let width = visible.len() as f32 * STRIP_W + 8.0 + MASTER_W;
+    let returns: Vec<Uid> = project.returns().iter().map(|t| t.id).collect();
+    // The returns are at the end, apart from the tracks, and the master after them.
+    let tracks = visible.len() - returns.len();
+    let returns_at = tracks as f32 * STRIP_W + GAP;
+    let add_at = returns_at + returns.len() as f32 * STRIP_W;
+    let width = add_at + ADD_W + MASTER_W;
     let reserve = visible.iter().map(|i| project.depth(*i) + project.tracks[*i].group as usize).max().unwrap_or(0) as f32 * NEST_H;
+    let mut action = None;
     ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
         let height = ui.available_height();
         let (area, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), height), Sense::hover());
+        let column = |x: f32, width: f32| Rect::from_min_size(pos2(area.left() + x, area.top()), vec2(width, height));
         for (slot, index) in visible.iter().enumerate() {
-            let strip_rect = Rect::from_min_size(pos2(area.left() + slot as f32 * STRIP_W, area.top()), vec2(STRIP_W, height));
-            strip(ui, strip_rect, project, *index, session, reserve);
+            let x = if slot < tracks { slot as f32 * STRIP_W } else { returns_at + (slot - tracks) as f32 * STRIP_W };
+            strip(ui, column(x, STRIP_W), project, *index, session, reserve, &returns, &mut action);
         }
-        let master_rect = Rect::from_min_size(pos2(area.left() + visible.len() as f32 * STRIP_W + 8.0, area.top()), vec2(MASTER_W, height));
-        master(ui, master_rect, project, session, reserve);
+        let button = Rect::from_min_size(column(add_at, ADD_W).min, vec2(ADD_W, theme::ROW_H));
+        widgets::bar(ui, "add_return", button, |ui| {
+            if widgets::fill_segment(ui, false, "+").on_hover_text(ADD_RETURN).clicked() {
+                action = Some(GroupAction::AddReturn);
+            }
+        });
+        master(ui, column(add_at + ADD_W, MASTER_W), project, session, reserve);
     });
+    if let Some(action) = action {
+        apply_group_action(project, session, action);
+    }
     if !session.scope.is_empty() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }

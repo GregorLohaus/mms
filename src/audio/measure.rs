@@ -1,7 +1,11 @@
 //! Measures of a sound for the devices' tests.
 
+use std::collections::HashSet;
+
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
+
+use crate::model::{ClipContent, ClipKind, Device, Note, Project, Uid};
 
 /// The share of the energy below 20 kHz in `x`'s last 8192 samples (at `rate`) that is away from
 /// `f0`'s harmonics, counting what is below half of `f0` (an offset, a hum) as away: what folded
@@ -43,4 +47,37 @@ pub fn true_peak(x: &[f32]) -> f32 {
     up[m - n / 2..].copy_from_slice(&s[n / 2..]);
     FftPlanner::new().plan_fft_inverse(m).process(&mut up);
     up.iter().fold(0f64, |a, c| a.max(c.re.abs() / n as f64)) as f32
+}
+
+/// The left side of a song at 120 BPM with a kick on each of `beats` through `devices`, from its
+/// start, `changed` first; with `looping`, that range of it over and over.
+pub fn song(beats: &[f64], devices: Vec<Device>, looping: Option<(f64, f64)>, seconds: f64, changed: impl FnOnce(&mut Project, Uid)) -> Vec<f32> {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let drums = project.add_track("Drums");
+    let mut clip = project.new_clip(ClipKind::Midi, 0.0, 16.0);
+    if let ClipContent::Midi(m) = &mut clip.content {
+        for beat in beats {
+            m.add(Note::new(36, *beat, 0.25, 1.0));
+        }
+    }
+    let kick = Device::create("Kick Synth", project.new_id()).unwrap();
+    let track = project.track_mut(drums).unwrap();
+    track.clips.push(clip);
+    track.devices = std::iter::once(kick).chain(devices).collect();
+    project.loop_range = looping.unwrap_or((0.0, 16.0));
+    changed(&mut project, drums);
+    let snapshot = super::snapshot::build(&project, looping.is_some(), None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let mut out = vec![0f32; (seconds * 48000.0) as usize * 2];
+    super::offline::Offline::new(snapshot, 48000.0, 0.0).render(&mut out);
+    out.into_iter().step_by(2).collect()
+}
+
+pub fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// The most `x` moves from one sample to the next.
+pub fn roughest(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
 }

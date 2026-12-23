@@ -1,13 +1,13 @@
 //! The Pitch Shifter: the sound moved up or down (`shift`), its formants with it or by themselves, the
 //! sides detuned apart, heard after a delay and sent through again. What comes out goes along two of
-//! the Delay's tapes (`tape`): one it is heard from, as late as the Delay is set, and one that sends
+//! the Delay's tapes (`echo_line`): one it is heard from, as late as the Delay is set, and one that sends
 //! it back in, cut a little below and above each time round. That one is shorter by as much as the
 //! shifter is late, so the echoes come as far apart as the Delay says (but no closer than it is
 //! late), each moved as far again as the last. The dry is held back to where the moved sound is.
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
 use super::shift::{Shift, Shifter, Way};
-use super::tape::{Cuts, HIGHEST, LOWEST, NEAREST, Tape, contain};
+use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, NEAREST, contain};
 use crate::model::pitch_shifter as p;
 
 /// The ways of moving it, in the order of the Mode's choices.
@@ -38,8 +38,8 @@ pub struct PitchShifter {
     dry: Vec<[f64; 2]>,
     taken: usize,
     /// What it is heard from, and what sends it back in.
-    echoes: Tape,
-    back: Tape,
+    echoes: EchoLine,
+    back: EchoLine,
     cuts: Cuts,
     glides: Glides,
     last: Option<super::Probe>,
@@ -48,7 +48,7 @@ pub struct PitchShifter {
 impl PitchShifter {
     pub fn new(rate: f64) -> Self {
         let most = (0..WAYS.len()).map(|mode| latency(mode, rate)).max().unwrap_or(0);
-        let tape = || Tape::new(crate::model::delay::MAX_SECONDS as f64, rate);
+        let tape = || EchoLine::new(crate::model::delay::MAX_SECONDS as f64, rate);
         Self {
             rate,
             mode: None,

@@ -1,253 +1,352 @@
-//! A line a sound is sent along and heard late, and again each time it is sent round: the Delay's
-//! echoes, and the delay in a Frequency Shifter's feedback.
-//! It works as a tape echo does. The line runs past its heads at a pace the time sets, and what is
-//! on it is heard once it has gone all the way: turn the time or change the tempo and what is on its
-//! way is heard sooner or later, bent in pitch by as much as the time changed (half the time, an
-//! octave up), until it has gone by. So an echo keeps to the beat it was due on, whatever the tempo
-//! did since it was played. Another note value moves the heads along the line instead, one place
-//! fading over to the other, and bends nothing.
+//! What the devices that play their input from another moment share (Time, Beat Repeat): a `Tape`
+//! of what was heard, a `Clock` that says where in the song the sound coming out is, and a
+//! `Player` that plays the tape from the place it is given for each sample and splices where that
+//! jumps, without a click. A sample goes through them so:
+//!
+//! ```ignore
+//! let news = clock.follow(ctx); // at the block's start
+//! tape.write([l, r]);
+//! let beat = clock.beat(i); // of the sound coming out, once what is before is made up for
+//! let wet = player.play(&tape, Place { at, gain: 1.0 }, fade, sink);
+//! let dry = tape.dry();
+//! clock.pass();
+//! ```
+//!
+//! Where a jump is known before, `player.moved` is set and the place jumped to is given on the way
+//! there, with as many samples to fade in as there are until the jump: so what starts there does so
+//! with all of its attack.
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use super::dsp::Context;
+use crate::model::Groove;
 
-/// How long a change of the time takes to get most of the way, in seconds.
-pub const SETTLE: f64 = 0.03;
-/// How long the heads take to fade over to another note value's place, in seconds.
-const MOVE: f64 = 0.03;
-/// The line keeps to one pace for this many samples at a time.
-pub const STRETCH: usize = 16;
-/// How far to either side of where it is a read reaches at the most, and at the line's own pace.
-const FARTHEST: f64 = 64.0;
-pub const NEAREST: f64 = 16.0;
-/// Echoes later than this many samples come a whole number of samples late (at most a hundredth of
-/// a millisecond off): read as they were written they lose nothing, however often they go round.
-/// Shorter ones ring at a pitch, which rounding would put out of tune.
-const WHOLE: f64 = 2000.0;
-/// The ends of the cuts' ranges, in Hz, where they are open.
-pub const LOWEST: f64 = 20.0;
-pub const HIGHEST: f64 = 20000.0;
+/// How many samples after a place a sound is read between samples from: a tape is at least as late.
+pub(super) const AHEAD: usize = 16;
+/// How far, in samples, from where it was heading the place to play is when it jumped.
+const JUMP: f64 = 4.0;
+/// How far it is when it turned round: a low tone that does so at once has a corner there, which
+/// ticks.
+const TURN: f64 = 1.25;
+/// Below this share of the speed it came at the sound sinks with its speed: it is all rumble by
+/// then, four octaves down, and an offset once it is still.
+const SINKS: f64 = 1.0 / 16.0;
+/// How long, in seconds, it takes to fall silent and come back, and at most to turn round.
+pub(super) const QUICK: f64 = 0.005;
+/// With no more than this of a sample left a fade is over, so rounding doesn't have the next one wait.
+const OVER: f64 = 1e-3;
+/// How many samples before a stretch set aside are kept with it, to fade in over.
+const BEFORE: u64 = 4096;
 
-/// How far the line has run past one side's heads, in lengths: what is on it is heard after one.
-struct Run {
-    /// How far it had at the start of each stretch, for as many as the line is long.
-    gone: Vec<f64>,
-    /// How many samples a length takes now, 0 before the first block, and the stretch it has since.
-    length: f64,
-    since: u64,
+/// Where to play the tape from, in samples written, and how loud.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub(super) at: f64,
+    pub(super) gain: f64,
 }
 
-impl Run {
-    fn at(&self, stretch: u64) -> f64 {
-        self.gone[(stretch % self.gone.len() as u64) as usize]
-    }
-
-    /// Runs on through `stretch`, what a length takes going `settle` of the way to `length` samples.
-    fn advance(&mut self, stretch: u64, length: f64, settle: f64) {
-        let kept = self.gone.len() as u64;
-        if self.length == 0.0 {
-            // As if it had always run at the first pace.
-            self.length = length;
-            for back in 0..kept - 1 {
-                self.gone[((stretch - back) % kept) as usize] = -((back * STRETCH as u64) as f64) / length;
-            }
-        }
-        let off = (length / self.length).ln();
-        if off.abs() > 1e-12 {
-            self.length = if off.abs() < 1e-6 { length } else { self.length * (off * settle).exp() };
-            self.since = stretch;
-        }
-        self.gone[((stretch + 1) % kept) as usize] = self.at(stretch) + STRETCH as f64 / self.length;
-    }
-}
-
-/// A head on each side of the line.
+/// A place the sound is played from.
 #[derive(Clone, Copy)]
 struct Head {
-    /// How many lengths along it is.
-    reach: [f64; 2],
-    /// The stretch each side read last, and how late, negative before it has.
-    stretch: [u64; 2],
-    was: [f64; 2],
+    /// In samples written, and how far it moves in one.
+    at: f64,
+    speed: f64,
+    /// How loud it is of its gain: silent when held still, or at the end of what is kept.
+    level: f64,
+    gain: f64,
+    /// The first sample it may play.
+    first: u64,
 }
 
-impl Head {
-    fn new(reach: [f64; 2], stretch: u64) -> Self {
-        Self { reach, stretch: [stretch; 2], was: [-1.0; 2] }
-    }
-
-    /// How late sample `now` is read on `side`: since what was written there has the line gone as far
-    /// as the head is along it.
-    fn late(&mut self, run: &Run, side: usize, now: u64) -> f64 {
-        const S: u64 = STRETCH as u64;
-        let late = self.reach[side] * run.length;
-        if (run.since * S) as f64 <= now as f64 - late {
-            // It has run at this pace all along.
-            self.stretch[side] = (now - late.ceil() as u64) / S;
-            return if (late - late.round()).abs() < 1e-6 { late.round() } else { late };
-        }
-        let gone = run.at(now / S) + (now % S) as f64 / run.length - self.reach[side];
-        let at = &mut self.stretch[side];
-        let oldest = (now / S + 2).saturating_sub(run.gone.len() as u64);
-        *at = (*at).max(oldest);
-        while *at > oldest && run.at(*at) > gone {
-            *at -= 1;
-        }
-        while *at < now / S && run.at(*at + 1) <= gone {
-            *at += 1;
-        }
-        let (from, to) = (run.at(*at), run.at(*at + 1));
-        now as f64 - (*at * S) as f64 - (gone - from) / (to - from) * STRETCH as f64
-    }
-
-    /// What both sides read for sample `now`, `wobble` samples later than they would.
-    fn read(&mut self, runs: &[Run; 2], line: &[[f64; 2]], now: u64, wobble: [f64; 2]) -> [f64; 2] {
-        let write = (now % line.len() as u64) as i64;
-        let late: [f64; 2] = std::array::from_fn(|side| (self.late(&runs[side], side, now) + wobble[side]).clamp(NEAREST, line.len() as f64 - FARTHEST));
-        let speed: [f64; 2] = std::array::from_fn(|side| if self.was[side] < 0.0 { 1.0 } else { (1.0 - (late[side] - self.was[side])).abs() });
-        self.was = late;
-        let read = |side: usize| {
-            super::stretch::sinc(-late[side], speed[side], |k| {
-                // Not written yet, there is nothing to read.
-                let at = write + k;
-                if k >= 0 { [0.0; 2] } else { line[(if at < 0 { at + line.len() as i64 } else { at }) as usize] }
-            })
-        };
-        let left = read(0);
-        if late[0] == late[1] && speed[0] == speed[1] { left } else { [left[0], read(1)[1]] }
-    }
-}
-
-/// The line, both sides of it, and the heads along it.
-pub struct Tape {
-    rate: f64,
-    /// Both sides of what was sent round, and how many samples were since the start (counted from
-    /// the line's length, so there is always as much behind).
-    line: Vec<[f64; 2]>,
+/// What was heard, as it came (32 bit, so kept as it was).
+pub(super) struct Tape {
+    buffer: [Vec<f32>; 2],
+    /// Samples written since the device started.
     written: u64,
-    runs: [Run; 2],
-    /// The note value the heads were put in place for, none for a time of its own.
-    beats: Option<f64>,
-    head: Head,
-    /// Where the heads were before another note value was picked, and how much of them is left.
-    leaving: Option<(Head, f64)>,
-    /// How many samples a length is to take on each side.
-    lengths: [f64; 2],
-    /// How much of the way to a new pace a stretch takes.
-    settle: f64,
+    /// How many samples behind the newest the sound coming out is.
+    late: usize,
+    /// The first sample that may be reached back to: from when the song was started or stopped.
+    pub(super) first: u64,
+    /// A stretch set aside, from which sample on and up to where it has been copied so far; empty
+    /// for a tape that sets nothing aside.
+    aside: [Vec<f32>; 2],
+    kept: Option<(u64, u64)>,
 }
+
+/// How many samples of what is set aside are copied with each one written.
+const COPIED: u64 = 4;
 
 impl Tape {
-    /// One with room for `seconds`.
-    pub fn new(seconds: f64, rate: f64) -> Self {
-        let stretches = (rate * (seconds + 0.1)) as usize / STRETCH + 1;
-        let run = || Run { gone: vec![0.0; stretches + 2], length: 0.0, since: 0 };
-        Self {
-            rate,
-            line: vec![[0.0; 2]; stretches * STRETCH],
-            written: (stretches * STRETCH) as u64,
-            runs: [run(), run()],
-            beats: None,
-            head: Head::new([1.0; 2], 0),
-            leaving: None,
-            lengths: [0.0; 2],
-            settle: 1.0 - (-(STRETCH as f64) / (SETTLE * rate)).exp(),
-        }
+    /// One that keeps `seconds` and comes out `late` samples after it went in (at least `AHEAD`).
+    pub(super) fn new(rate: f64, seconds: f64, late: usize) -> Self {
+        let len = (rate * seconds) as usize + 4;
+        Self { buffer: [vec![0.0; len], vec![0.0; len]], written: 0, late, first: 0, aside: [Vec::new(), Vec::new()], kept: None }
     }
 
-    /// Whether nothing has been sent along it yet.
-    pub fn fresh(&self) -> bool {
-        self.runs[0].length == 0.0
+    /// The same, able to set `seconds` aside (see `keep`).
+    pub(super) fn setting_aside(self, rate: f64, seconds: f64) -> Self {
+        let len = (rate * seconds) as usize;
+        Self { aside: [vec![0.0; len], vec![0.0; len]], ..self }
     }
 
-    /// Has what goes on it heard as many seconds late, on each side, as `late` gives for a note value:
-    /// `beats`, or none for a time of its own. Before each block.
-    pub fn set(&mut self, beats: Option<f64>, late: impl Fn(Option<f64>) -> [f64; 2]) {
-        let rate = self.rate;
-        let samples = |beats: Option<f64>| {
-            late(beats).map(|seconds| {
-                let late = seconds * rate;
-                if late > WHOLE { late.round() } else { late.max(NEAREST) }
-            })
-        };
-        let is = samples(beats);
-        if self.fresh() {
-            self.beats = beats;
-        } else if beats != self.beats && self.leaving.is_none() {
-            let was = samples(self.beats);
-            self.beats = beats;
-            // The heads go to their new place; one next to where they are is as well reached by the
-            // line's pace.
-            if (is[0] / was[0]).ln().abs() > 0.05 {
-                self.leaving = Some((self.head, 1.0));
-                self.head = Head::new(std::array::from_fn(|side| self.head.reach[side] * is[side] / was[side]), self.written / STRETCH as u64);
-            }
-        }
-        let is = if beats == self.beats { is } else { samples(self.beats) };
-        self.lengths = std::array::from_fn(|side| is[side] / self.head.reach[side]);
+    /// Sets aside what is from `at` on (and just before it), as much as there is room for, also what
+    /// is still to come: it stays when the tape has long gone round, until something else is.
+    pub(super) fn keep(&mut self, at: f64) {
+        let from = (at as u64).saturating_sub(BEFORE).max(self.oldest());
+        self.kept = Some((from, from));
     }
 
-    /// Before each sample: runs the line on. True on the first of every `STRETCH`.
-    pub fn run(&mut self) -> bool {
-        let starts = self.written.is_multiple_of(STRETCH as u64);
-        if starts {
-            for (run, length) in self.runs.iter_mut().zip(self.lengths) {
-                run.advance(self.written / STRETCH as u64, length, self.settle);
-            }
-        }
-        starts
-    }
-
-    /// What is heard now, `wobble` samples later than it would be.
-    pub fn read(&mut self, wobble: [f64; 2]) -> [f64; 2] {
-        let mut heard = self.head.read(&self.runs, &self.line, self.written, wobble);
-        if let Some((mut head, left)) = self.leaving {
-            let old = head.read(&self.runs, &self.line, self.written, wobble);
-            let (was, is) = (FRAC_PI_2 * left).sin_cos();
-            heard = [0, 1].map(|side| heard[side] * is + old[side] * was);
-            let left = left - 1.0 / (MOVE * self.rate);
-            self.leaving = (left > 0.0).then_some((head, left));
-        }
-        heard
-    }
-
-    /// Sends `x` along it, once what is heard at this sample has been read.
-    pub fn write(&mut self, x: [f64; 2]) {
-        let write = (self.written % self.line.len() as u64) as usize;
-        self.line[write] = x;
+    pub(super) fn write(&mut self, [l, r]: [f32; 2]) {
+        let w = (self.written % self.buffer[0].len() as u64) as usize;
+        self.buffer[0][w] = l;
+        self.buffer[1][w] = r;
         self.written += 1;
+        if let Some((from, to)) = self.kept {
+            let end = (to + COPIED).min(self.written).min(from + self.aside[0].len() as u64);
+            for k in to..end {
+                let j = (k % self.buffer[0].len() as u64) as usize;
+                for (aside, buffer) in self.aside.iter_mut().zip(&self.buffer) {
+                    aside[(k - from) as usize] = buffer[j];
+                }
+            }
+            self.kept = Some((from, end));
+        }
+    }
+
+    /// Sample `k`, from what is set aside when it is there.
+    fn sample(&self, k: u64) -> [f64; 2] {
+        let (from, j) = match self.kept {
+            Some((from, to)) if (from..to).contains(&k) => (&self.aside, (k - from) as usize),
+            _ => (&self.buffer, (k % self.buffer[0].len() as u64) as usize),
+        };
+        [from[0][j] as f64, from[1][j] as f64]
+    }
+
+    /// How many samples were written: where the next one goes.
+    pub(super) fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// The oldest sample kept.
+    fn oldest(&self) -> u64 {
+        self.written.saturating_sub(self.buffer[0].len() as u64 - 4)
+    }
+
+    /// The oldest kept without a gap up to `at`: what is set aside around it, or the tape.
+    fn oldest_to(&self, at: f64) -> u64 {
+        match self.kept {
+            Some((from, to)) if (from as f64..to as f64).contains(&at) => from.min(self.oldest()),
+            _ => self.oldest(),
+        }
+    }
+
+    /// Whether what is from `at` on is still there.
+    pub(super) fn has(&self, at: f64) -> bool {
+        at >= self.oldest_to(at) as f64
+    }
+
+    /// The sample coming out as it came, once the newest is written.
+    pub(super) fn now(&self) -> f64 {
+        self.written as f64 - 1.0 - self.late as f64
+    }
+
+    /// The sound as it came, coming out now.
+    pub(super) fn dry(&self) -> [f64; 2] {
+        (self.written - 1).checked_sub(self.late as u64).map_or([0.0; 2], |at| self.sample(at))
+    }
+
+    /// What `head` plays: between samples as clips are read (faster than it came, lowpassed so
+    /// nothing folds back), or silence where it may not reach. Past the newest it holds at the
+    /// newest.
+    fn read(&self, head: &Head) -> [f64; 2] {
+        let (first, last) = (head.first.max(self.oldest_to(head.at)), self.written - 1);
+        if head.level <= 0.0 || head.gain <= 0.0 || !(first as f64..=last as f64).contains(&head.at) {
+            return [0.0, 0.0];
+        }
+        super::stretch::sinc(head.at, head.speed.abs(), |k| if k < first as i64 { [0.0; 2] } else { self.sample((k as u64).min(last)) }).map(|v| v * head.level * head.gain)
+    }
+
+    /// Where `head` is a sample on, at `at`, its level on its way to what it should be there.
+    fn step(&self, head: Head, at: f64, sink: f64) -> Head {
+        let speed = at - head.at;
+        let level = self.level(at, speed, head.first, sink);
+        Head { at, speed, level: level.clamp(head.level - sink, head.level + sink), ..head }
+    }
+
+    /// How loud a head at `at` moving `speed` samples a sample should be, `sink` of it a sample.
+    fn level(&self, at: f64, speed: f64, first: u64, sink: f64) -> f64 {
+        // Going back faster than the end of what is kept does, it is silent by the time it is there.
+        let oldest = self.oldest_to(at);
+        let (end, closing) = if oldest > first { (oldest, 1.0 - speed) } else { (first, -speed) };
+        if closing > 0.0 && at - (end as f64) < closing / sink {
+            return 0.0;
+        }
+        (speed.abs() / SINKS).min(1.0)
     }
 }
 
-/// A low and a high cut on what goes round, a little more each time.
-#[derive(Clone, Copy, Default)]
-pub struct Cuts {
-    /// What each holds, per side, and how much of what comes in it takes on a sample.
-    low: [f64; 2],
-    high: [f64; 2],
-    takes: [f64; 2],
+/// A jump on its way: the place come from, dying away.
+struct Fade {
+    from: Head,
+    /// Samples until it is gone, and how many it was given.
+    left: f64,
+    all: f64,
+    /// Whether what is jumped to is there from the start rather than coming up as this dies away:
+    /// the song started or stopped.
+    under: bool,
 }
 
-impl Cuts {
-    /// Puts them at `low` and `high` Hz.
-    pub fn set(&mut self, low: f64, high: f64, rate: f64) {
-        self.takes = cuts(low, high).map(|hz| 1.0 - (-TAU * hz / rate).exp());
+/// How far a fade is, from 0 to 1, with `left` of `all` samples to go: as half a cosine rises.
+pub(super) fn faded(left: f64, all: f64) -> f64 {
+    0.5 + 0.5 * (std::f64::consts::PI * left / all).cos()
+}
+
+/// Plays a tape from where it is told to, sample for sample.
+#[derive(Default)]
+pub(super) struct Player {
+    head: Option<Head>,
+    fade: Option<Fade>,
+    /// Whether the place to play may have jumped away from where the head is going.
+    pub(super) moved: bool,
+}
+
+impl Player {
+    /// Starts over at the next place it is given, with nothing to fade from.
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
     }
 
-    pub fn run(&mut self, x: f64, side: usize) -> f64 {
-        self.low[side] += (x - self.low[side]) * self.takes[0];
-        self.high[side] += (x - self.low[side] - self.high[side]) * self.takes[1];
-        self.high[side]
+    /// Goes on from the sound as it comes, which was heard until now.
+    pub(super) fn go_on(&mut self, tape: &Tape) {
+        *self = Self { head: Some(Head { at: tape.now(), speed: 1.0, level: 1.0, gain: 1.0, first: tape.first }), fade: None, moved: true };
+    }
+
+    /// Plays the next sample from `to`, fading over there within `smooth` samples when that is a
+    /// jump from where it was heading (or as loud no more), or round the corner when it turns. A
+    /// jump while another is still fading waits for it. `sink` is how much of its level it loses a
+    /// sample when it is to fall silent.
+    pub(super) fn play(&mut self, tape: &Tape, to: Place, smooth: f64, sink: f64) -> [f64; 2] {
+        if self.fade.is_none() {
+            self.moved = false;
+            if let Some(from) = self.head {
+                let louder = to.gain != from.gain;
+                let off = if louder { f64::INFINITY } else { (to.at - from.at - from.speed).abs() };
+                let all = if off > JUMP { smooth } else { smooth.min(1.0 / sink) };
+                if off > TURN && all > 0.0 {
+                    self.fade = Some(Fade { from, left: all, all, under: from.first != tape.first });
+                }
+                self.head = (off <= JUMP).then_some(Head { first: tape.first, ..from });
+            }
+        }
+        let now = tape.now();
+        let head = match self.head {
+            // It jumped with a fade under way: on as it was going until that is over.
+            Some(head) if self.moved => tape.step(head, (head.at + head.speed).min(now), sink),
+            Some(head) => tape.step(head, to.at, sink),
+            None => Head { at: to.at, speed: 1.0, level: tape.level(to.at, 1.0, tape.first, sink), gain: to.gain, first: tape.first },
+        };
+        self.head = Some(head);
+        let mut out = tape.read(&head);
+        if let Some(mut fade) = self.fade.take() {
+            fade.from = tape.step(fade.from, (fade.from.at + fade.from.speed).min(now), sink);
+            let was = tape.read(&fade.from);
+            let come = faded(fade.left, fade.all);
+            let new = if fade.under { 1.0 } else { come };
+            out = [out[0] * new + was[0] * (1.0 - come), out[1] * new + was[1] * (1.0 - come)];
+            fade.left -= 1.0;
+            self.fade = (fade.left > OVER).then_some(fade);
+        }
+        out
     }
 }
 
-/// Where the Low Cut and High Cut are when set to `low` and `high`: there, but opening the rest of
-/// the way over the end of their ranges, so neither steps in as it leaves it. Open, the Low Cut is at
-/// 3 Hz, under all there is to hear, and keeps an offset from piling up as it goes round.
-fn cuts(low: f64, high: f64) -> [f64; 2] {
-    [low * (1.0 - 0.85 * (LOWEST / low).powi(4)), high / (1.0 - (high / HIGHEST).powi(16)).max(1e-9)]
+/// What became of the song's clock since the block before.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) struct News {
+    /// The device was off until now, and heard nothing.
+    pub(super) woke: bool,
+    /// The song was started or stopped.
+    pub(super) started: bool,
+    /// It went on from elsewhere: round a loop, or to where it was sent.
+    pub(super) jumped: bool,
+    /// It has another swing or tempo.
+    pub(super) turned: bool,
 }
 
-/// What is sent round again, as it is up to full scale, then bent toward twice that: a long
-/// feedback on a held note adds up no further.
-pub fn contain(x: f64) -> f64 {
-    if x.abs() <= 1.0 { x } else { x.signum() * (1.0 + (x.abs() - 1.0).tanh()) }
+/// Where in the song the sound coming out is. Stopped, the song's clock goes on for what is played
+/// live, and this keeps to that.
+pub(super) struct Clock {
+    /// The song's beat and the frame the next block should start at, while it plays on, and
+    /// whether the song played.
+    expected: Option<(f64, u64)>,
+    playing: bool,
+    /// The beat this block started at.
+    beat: f64,
+    /// How many samples behind the clock what comes out is, with the devices before this one.
+    late: usize,
+    /// How many samples before a jump what comes out is told by the clock jumped to.
+    early: usize,
+    /// After the clock jumped, for the samples still to come out from before: how far from it, in
+    /// beats, theirs was, and how many there are.
+    before: (f64, usize),
+    /// The song's swing and its tempo (beats a sample).
+    pub(super) swing: Groove,
+    pub(super) pace: f64,
+}
+
+impl Clock {
+    /// For what comes out `late` samples after it went in, told of a jump `early` samples before it.
+    pub(super) fn new(late: usize, early: usize) -> Self {
+        Self { expected: None, playing: false, beat: 0.0, late, early, before: (0.0, 0), swing: Groove::default(), pace: 0.0 }
+    }
+
+    pub(super) fn late(&self) -> usize {
+        self.late
+    }
+
+    /// Takes in how late what comes out is altogether, and says whether that is something new.
+    pub(super) fn set_late(&mut self, late: usize) -> bool {
+        std::mem::replace(&mut self.late, late) != late
+    }
+
+    /// Takes in where the song's clock is for a block.
+    pub(super) fn follow(&mut self, ctx: &Context) -> News {
+        let mut news = News { woke: self.expected.is_some_and(|(_, frame)| frame != ctx.frame), ..News::default() };
+        let ahead = self.expected.map_or(0.0, |(beat, _)| beat - ctx.beat);
+        if news.woke {
+            self.before = (0.0, 0);
+        } else if ctx.playing != self.playing {
+            news.started = true;
+            self.before = (0.0, 0);
+        } else if ahead.abs() > ctx.beats_per_sample * 2.0 + 1e-9 {
+            // What was heard on the way here still comes out by the clock it came by.
+            news.jumped = true;
+            self.before = (ahead, self.late - self.early);
+        }
+        let pace = ctx.beats_per_sample.max(1e-12);
+        news.turned = ctx.swing != self.swing || pace != self.pace;
+        (self.swing, self.pace) = (ctx.swing, pace);
+        self.playing = ctx.playing;
+        self.beat = ctx.beat;
+        self.expected = Some((ctx.beat + ctx.len as f64 * ctx.beats_per_sample, ctx.frame + ctx.len as u64));
+        news
+    }
+
+    /// Where in the song the sound coming out at the block's sample `i` is, as heard.
+    pub(super) fn beat(&self, i: usize) -> f64 {
+        let beat = self.beat + (i as f64 - self.late as f64) * self.pace;
+        if self.before.1 > 0 { beat + self.before.0 } else { beat }
+    }
+
+    /// Whether what comes out is still from before a jump.
+    pub(super) fn behind_a_jump(&self) -> bool {
+        self.before.1 > 0
+    }
+
+    /// Moves on a sample, and says whether the next is the first from after a jump.
+    pub(super) fn pass(&mut self) -> bool {
+        if self.before.1 == 0 {
+            return false;
+        }
+        self.before.1 -= 1;
+        self.before.1 == 0
+    }
 }

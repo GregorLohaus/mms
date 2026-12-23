@@ -5,7 +5,7 @@
 //! The Meters panel draws the spectrum of what it meters the same way (`draw`), its peaks held
 //! where the effects draw their input.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -28,9 +28,9 @@ const TILT: f32 = 4.5;
 /// Points between the frequencies the spectrum is measured at; the shader interpolates between.
 const STEP: f32 = 2.0;
 
-/// The effects whose editors show a spectrum.
+/// The effects whose editors show what they hear, as a spectrum or a stereo picture.
 pub fn shown_for(device: &str) -> bool {
-    matches!(device, "EQ" | "Multiband" | "Phaser" | "Pitch Shifter")
+    matches!(device, "EQ" | "Multiband" | "Auto Filter" | "Phaser" | "Pitch Shifter" | "Utility")
 }
 
 /// Where a frequency sits across `rect`, on a log scale from 20 Hz to 20 kHz.
@@ -61,7 +61,7 @@ fn fft() -> &'static Arc<dyn Fft<f32>> {
 /// of an octave: an average of the bins around each frequency where they lie that close together,
 /// and between the two nearest bins where they lie further apart (in the bass), so the curve rounds
 /// off instead of stepping from bin to bin.
-pub fn levels(samples: &std::collections::VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
+pub fn levels(samples: &VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
     if samples.len() < SIZE {
         return None;
     }
@@ -130,10 +130,17 @@ pub fn smoothed(ui: &Ui, id: egui::Id, fresh: Vec<f32>) -> Vec<f32> {
 /// mid one up to the second, the high one past it.
 pub fn paint(ui: &Ui, painter: &egui::Painter, rect: Rect, device: crate::model::Uid, session: &Session, colors: [Color32; 3], crossovers: [f32; 2]) {
     let Some(tap) = session.taps.get(&device).filter(|_| session.hearing(device)) else { return };
+    let mono = |side: &VecDeque<[f32; 2]>| side.iter().map(|[l, r]| (l + r) * 0.5).collect();
+    paint_two(ui, painter, rect, device, [mono(&tap.input), mono(&tap.output)], session.tap_rate, colors, crossovers);
+}
+
+/// Paints the spectra of two of `device`'s sounds at `rate` as `paint` does, the first faint.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_two(ui: &Ui, painter: &egui::Painter, rect: Rect, device: crate::model::Uid, sounds: [VecDeque<f32>; 2], rate: f32, colors: [Color32; 3], crossovers: [f32; 2]) {
     let freqs = frequencies(rect);
     let id = ui.id().with(("spectrum", device));
-    let mut rows = [&tap.input, &tap.output].into_iter().enumerate().map(|(k, samples)| {
-        let fresh = levels(samples, session.tap_rate, &freqs)?;
+    let mut rows = sounds.iter().enumerate().map(|(k, samples)| {
+        let fresh = levels(samples, rate, &freqs)?;
         Some(smoothed(ui, id.with(k), fresh).into_iter().map(height).collect::<Vec<f32>>())
     });
     let (Some(Some(before)), Some(Some(after))) = (rows.next(), rows.next()) else { return };
@@ -288,7 +295,7 @@ mod tests {
     #[test]
     fn a_sine_peaks_at_its_frequency_at_full_scale() {
         let rate = 48000.0;
-        let samples: std::collections::VecDeque<f32> = (0..SIZE).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / rate).sin()).collect();
+        let samples: VecDeque<f32> = (0..SIZE).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / rate).sin()).collect();
         let freqs = [250.0, 1000.0, 4000.0];
         let db = levels(&samples, rate, &freqs).unwrap();
         assert!(db[1] > -8.0 && db[1] < 0.5, "a full-scale 1 kHz sine reads near 0 dB there, a little less for the smoothing: {db:?}");

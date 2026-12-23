@@ -170,40 +170,7 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
     }
     param_info(ui, &response, param);
     let painter = ui.painter_at(rect.expand(2.0));
-    let center = pos2(rect.center().x, rect.top() + 2.0 + size / 2.0);
-    let radius = size / 2.0 - 2.0;
-    let start = 0.75 * PI;
-    let sweep = 1.5 * PI;
-    let angle = |v: f32| start + sweep * v;
-    painter.circle_filled(center, radius - 4.0, theme::header());
-    painter.add(Shape::line(
-        arc_points(center, radius, start, start + sweep),
-        Stroke::new(3.0_f32, theme::grid_beat()),
-    ));
-    let bipolar = param.min < 0.0 && param.max > 0.0;
-    let origin = if bipolar { -param.min / (param.max - param.min) } else { 0.0 };
-    let shown = automated.unwrap_or(param.value);
-    let (a, b) = if shown >= origin { (origin, shown) } else { (shown, origin) };
-    if b - a > 0.001 {
-        painter.add(Shape::line(
-            arc_points(center, radius, angle(a), angle(b)),
-            Stroke::new(3.0_f32, color),
-        ));
-    }
-    for (ring, (amount, tint)) in mods.iter().enumerate() {
-        let to = (param.value + amount).clamp(0.0, 1.0);
-        let (a, b) = if to >= param.value { (param.value, to) } else { (to, param.value) };
-        if b - a > 0.001 {
-            painter.add(Shape::line(arc_points(center, radius + 3.5 + ring as f32 * 2.5, angle(a), angle(b)), Stroke::new(1.5_f32, *tint)));
-        }
-    }
-    let tip = center + (radius - 6.0) * vec2(angle(shown).cos(), angle(shown).sin());
-    painter.line_segment([center, tip], Stroke::new(2.0_f32, theme::text()));
-    if automated.is_some() {
-        let base = center + (radius + 3.0) * vec2(angle(param.value).cos(), angle(param.value).sin());
-        painter.circle_filled(base, 2.0, theme::text_dim());
-        painter.circle_stroke(center, radius - 4.0, Stroke::new(1.0_f32, color));
-    }
+    let shown = dial(&painter, pos2(rect.center().x, rect.top() + 2.0 + size / 2.0), size / 2.0 - 2.0, param, automated, color, mods);
     let active = response.hovered() || response.dragged();
     let label = if active {
         param.format(shown)
@@ -218,6 +185,69 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
         if active { theme::text() } else { theme::text_dim() },
     );
     response
+}
+
+/// A small knob for `param` with its name beside it, or its value while it is pointed at, filling
+/// the rest of `ui`'s row; the rest is as for `knob_labeled`.
+pub fn knob_cell(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(ui)), Sense::click_and_drag());
+    if editable && drag_value(ui, &response, &mut param.value, param.default, 180.0) {
+        response.mark_changed();
+    }
+    param_info(ui, &response, param);
+    let active = response.hovered() || response.dragged();
+    let painter = ui.painter_at(rect);
+    if active {
+        painter.rect_filled(rect, 0.0, hover_tint());
+    }
+    let radius = rect.height() / 2.0 - 4.0;
+    let shown = dial(&painter, pos2(rect.left() + radius + 4.0, rect.center().y + 1.0), radius, param, automated, color, mods);
+    let x = rect.left() + 2.0 * radius + 9.0;
+    let (text, tint) = if active { (param.format(shown), theme::text()) } else { (param.name.clone(), if shown > 0.0 { theme::text() } else { theme::text_dim() }) };
+    let text = egui::WidgetText::from(egui::RichText::new(text).size(10.5)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.right() - x - 1.0, egui::TextStyle::Body);
+    painter.galley(pos2(x, rect.center().y - text.size().y / 2.0), text, tint);
+    response
+}
+
+/// Draws a knob's dial, everything about it as large as its `radius` has it; the rest is as for
+/// `knob_labeled`. Gives the value it shows.
+fn dial(painter: &egui::Painter, center: Pos2, radius: f32, param: &Param, automated: Option<f32>, color: Color32, mods: &[(f32, Color32)]) -> f32 {
+    let scale = radius / 15.0;
+    let line = (3.0 * scale).max(2.0);
+    let start = 0.75 * PI;
+    let sweep = 1.5 * PI;
+    let angle = |v: f32| start + sweep * v;
+    painter.circle_filled(center, radius - 4.0 * scale, theme::header());
+    painter.add(Shape::line(
+        arc_points(center, radius, start, start + sweep),
+        Stroke::new(line, theme::grid_beat()),
+    ));
+    let bipolar = param.min < 0.0 && param.max > 0.0;
+    // A level starts from where it is left alone: a volume from 0 dB, a send from off.
+    let origin = if param.level { param.default } else if bipolar { -param.min / (param.max - param.min) } else { 0.0 };
+    let shown = automated.unwrap_or(param.value);
+    let (a, b) = if shown >= origin { (origin, shown) } else { (shown, origin) };
+    if b - a > 0.001 {
+        painter.add(Shape::line(
+            arc_points(center, radius, angle(a), angle(b)),
+            Stroke::new(line, color),
+        ));
+    }
+    for (ring, (amount, tint)) in mods.iter().enumerate() {
+        let to = (param.value + amount).clamp(0.0, 1.0);
+        let (a, b) = if to >= param.value { (param.value, to) } else { (to, param.value) };
+        if b - a > 0.001 {
+            painter.add(Shape::line(arc_points(center, radius + 3.5 + ring as f32 * 2.5, angle(a), angle(b)), Stroke::new(1.5_f32, *tint)));
+        }
+    }
+    let tip = center + (radius - 6.0 * scale) * vec2(angle(shown).cos(), angle(shown).sin());
+    painter.line_segment([center, tip], Stroke::new((2.0 * scale).max(1.5), theme::text()));
+    if automated.is_some() {
+        let base = center + (radius + 3.0 * scale) * vec2(angle(param.value).cos(), angle(param.value).sin());
+        painter.circle_filled(base, (2.0 * scale).max(1.2), theme::text_dim());
+        painter.circle_stroke(center, radius - 4.0 * scale, Stroke::new(1.0_f32, color));
+    }
+    shown
 }
 
 pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32) -> Response {
@@ -2781,9 +2811,11 @@ pub fn band_waveform(painter: &egui::Painter, rect: Rect, columns: &std::collect
     painter.line_segment([pos2(rect.left(), mid + 0.5), pos2(rect.right(), mid + 0.5)], Stroke::new(1.0_f32, theme::grid_beat()));
 }
 
-pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32> {
+/// How alike the two sides of `samples` are, from -1 (opposite) through 0 (unrelated) to 1 (the
+/// same); none for silence, or with one side silent.
+pub fn correlation<'a>(samples: impl IntoIterator<Item = &'a [f32; 2]>) -> Option<f32> {
     let (mut lr, mut ll, mut rr) = (0f64, 0f64, 0f64);
-    for [l, r] in samples.iter().copied() {
+    for [l, r] in samples.into_iter().copied() {
         lr += (l * r) as f64;
         ll += (l * l) as f64;
         rr += (r * r) as f64;
@@ -2792,7 +2824,34 @@ pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32
     (energy > 1e-9).then(|| (lr / energy) as f32)
 }
 
-pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDeque<[f32; 2]>) {
+/// Where a goniometer's picture is, for what is drawn over it.
+#[derive(Clone, Copy)]
+pub struct StereoField {
+    pub centre: Pos2,
+    /// How far from the middle its edge is.
+    pub half: f32,
+}
+
+impl StereoField {
+    /// Where a sample is in it: what the sides share up, what sets them apart across, the left
+    /// louder toward the left. A sound on one side alone lies half way between.
+    pub fn at(&self, [l, r]: [f32; 2]) -> Pos2 {
+        let (mid, side) = ((l + r) * std::f32::consts::FRAC_1_SQRT_2, (r - l) * std::f32::consts::FRAC_1_SQRT_2);
+        self.centre + vec2(side.clamp(-1.0, 1.0), -mid.clamp(-1.0, 1.0)) * self.half
+    }
+
+    fn dots<'a>(&self, painter: &egui::Painter, samples: impl IntoIterator<Item = &'a [f32; 2]> + Clone, color: Color32) {
+        let peak = samples.clone().into_iter().map(|s| s[0].abs().max(s[1].abs())).fold(0f32, f32::max);
+        let gain = if peak > 1e-4 { (0.9 / peak).min(8.0) } else { 1.0 };
+        for sample in samples.into_iter().step_by(2) {
+            painter.rect_filled(Rect::from_center_size(self.at(sample.map(|x| x * gain)), vec2(1.5, 1.5)), 0.0, color);
+        }
+    }
+}
+
+/// A goniometer of the latest `samples` of a sound, over those `before` what a device did to it
+/// (dim; none elsewhere), each enlarged to fill it, and how alike its sides are as a bar under it.
+pub fn stereo_scope<'a>(ui: &Ui, rect: Rect, before: impl IntoIterator<Item = &'a [f32; 2]> + Clone, samples: impl IntoIterator<Item = &'a [f32; 2]> + Clone) -> StereoField {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::separator());
     let field = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 14.0));
@@ -2806,15 +2865,9 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     painter.text(pos2(c.x, field.top() + 2.0), Align2::CENTER_TOP, "M", FontId::proportional(8.5), theme::text_dim());
     painter.text(pos2(field.left() + 3.0, c.y), Align2::LEFT_CENTER, "L", FontId::proportional(8.5), theme::text_dim());
     painter.text(pos2(field.right() - 3.0, c.y), Align2::RIGHT_CENTER, "R", FontId::proportional(8.5), theme::text_dim());
-    let peak = samples.iter().map(|s| s[0].abs().max(s[1].abs())).fold(0f32, f32::max);
-    let gain = if peak > 1e-4 { (0.9 / peak).min(8.0) } else { 1.0 };
-    let dot = theme::accent().gamma_multiply(0.55);
-    for [l, r] in samples.iter().copied().step_by(2) {
-        let side = (r - l) * std::f32::consts::FRAC_1_SQRT_2 * gain;
-        let mid = (l + r) * std::f32::consts::FRAC_1_SQRT_2 * gain;
-        let p = c + vec2(side.clamp(-1.0, 1.0) * half, -mid.clamp(-1.0, 1.0) * half);
-        painter.rect_filled(Rect::from_center_size(p, vec2(1.5, 1.5)), 0.0, dot);
-    }
+    let scope = StereoField { centre: c, half };
+    scope.dots(&painter, before, theme::text_dim().gamma_multiply(0.4));
+    scope.dots(&painter, samples.clone(), theme::accent().gamma_multiply(0.55));
     let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
     painter.rect_filled(bar, 0.0, theme::panel());
     painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0_f32, theme::text_dim()));
@@ -2827,6 +2880,7 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
         let to = bar.center().x.max(x);
         painter.rect_filled(Rect::from_min_max(pos2(from, bar.top()), pos2(to.max(from + 2.0), bar.bottom())), 1.0, color);
     }
+    scope
 }
 
 /// How big a cell of a `CellGrid` is (a slot of the Clip Launcher), with the lines it shares with
@@ -3251,6 +3305,21 @@ mod tests {
         let wide: std::collections::VecDeque<[f32; 2]> = (0..2048).map(|i| [(i as f32 * 0.1).sin(), (i as f32 * 0.173).cos()]).collect();
         assert!(correlation(&wide).unwrap().abs() < 0.2);
         assert!(correlation(&std::collections::VecDeque::new()).is_none());
+    }
+
+    #[test]
+    fn a_sound_lies_in_the_stereo_field_where_it_is_panned() {
+        let field = StereoField { centre: pos2(100.0, 100.0), half: 50.0 };
+        // How far a sound panned to `at` points from up, in the way from one side alone to the other.
+        let turn = |at: f64| {
+            let to = field.at(crate::audio::stereo::pan(at).map(|side| side as f32 * 0.5)) - field.centre;
+            to.x.atan2(-to.y) / std::f32::consts::FRAC_PI_4
+        };
+        for at in [-1.0, -0.4, 0.0, 0.25, 1.0] {
+            assert!((turn(at) - at as f32).abs() < 1e-3, "panned to {at} it points to {}", turn(at));
+        }
+        assert_eq!(field.at([0.0; 2]), field.centre);
+        assert!((field.at([0.5, -0.5]).y - 100.0).abs() < 1e-4, "what the sides don't share at all lies flat");
     }
 
     #[test]

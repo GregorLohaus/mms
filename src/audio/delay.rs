@@ -1,12 +1,13 @@
 //! The Delay: echoes of the sound, each as late as its Time, or as a note value at the song's tempo.
-//! They are on a tape's line (see `tape`), which keeps an echo to the beat it was due on whatever the
+//! They are on a tape's line (see `echo_line`), which keeps an echo to the beat it was due on whatever the
 //! time and the tempo do. What its heads read is rounded off (Saturation) and cut below and above,
 //! and heard and sent round again like that, each time round a little more.
 
 use std::f64::consts::TAU;
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
-use super::tape::{Cuts, HIGHEST, LOWEST, SETTLE, Tape, contain};
+use super::stereo;
+use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, SETTLE, contain};
 use crate::model::delay as d;
 
 /// How long switching Ping-Pong on or off takes to get most of the way, in seconds.
@@ -20,7 +21,7 @@ const DRIVE: f64 = 2.5;
 
 pub struct Delay {
     rate: f64,
-    tape: Tape,
+    tape: EchoLine,
     /// How far Ping-Pong is on.
     bounce: f64,
     /// The wobble's depth as it settles, in samples, and its phase.
@@ -38,7 +39,7 @@ impl Delay {
     pub fn new(rate: f64) -> Self {
         Self {
             rate,
-            tape: Tape::new(d::MAX_SECONDS as f64, rate),
+            tape: EchoLine::new(d::MAX_SECONDS as f64, rate),
             bounce: 0.0,
             depth: 0.0,
             phase: 0.0,
@@ -110,9 +111,9 @@ impl Effect for Delay {
             self.env = (self.env * duck_release).max(dry[0].abs()).max(dry[1].abs());
             let heard = 1.0 - duck * ((20.0 * self.env.max(1e-6).log10() + 40.0) / 30.0).clamp(0.0, 1.0);
             self.heard += (heard - self.heard) * duck_attack;
-            let (mid, side) = ((wet[0] + wet[1]) * 0.5 * self.heard, (wet[0] - wet[1]) * 0.5 * width * self.heard);
-            buf.l[i] = (dry[0] * (1.0 - mix) + (mid + side) * mix) as f32;
-            buf.r[i] = (dry[1] * (1.0 - mix) + (mid - side) * mix) as f32;
+            let wet = stereo::widen(wet, width).map(|x| x * self.heard);
+            buf.l[i] = (dry[0] * (1.0 - mix) + wet[0] * mix) as f32;
+            buf.r[i] = (dry[1] * (1.0 - mix) + wet[1] * mix) as f32;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }

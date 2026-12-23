@@ -1,6 +1,68 @@
 //! The built-in note effects: what turns the notes on a track into others before its instrument.
 
+use std::collections::VecDeque;
+
 use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, param};
+
+/// What the renderer tells of a note effect whose editor is open.
+#[derive(Clone, Copy, Debug)]
+pub enum Seen {
+    In(NoteOn),
+    Out(NoteOn),
+    /// Where the clock its notes are on has got to.
+    Now(f64),
+}
+
+/// The notes that lately went into a note effect and came out of it, for its picture.
+pub struct Flow {
+    /// In the order they came: whether each came out of it, and the note.
+    pub notes: VecDeque<(bool, NoteOn)>,
+    pub now: f64,
+    heard: std::time::Instant,
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self { notes: VecDeque::new(), now: 0.0, heard: std::time::Instant::now() }
+    }
+}
+
+impl Flow {
+    /// How many beats of them are kept.
+    pub const BEATS: f64 = 8.0;
+
+    /// Whether anything still comes from it: not once it is switched off, or the sound is.
+    pub fn live(&self) -> bool {
+        self.heard.elapsed().as_secs_f32() < 0.3
+    }
+
+    pub fn take(&mut self, seen: Seen) {
+        self.heard = std::time::Instant::now();
+        match seen {
+            Seen::In(note) => self.note(false, note),
+            Seen::Out(note) => self.note(true, note),
+            Seen::Now(now) => {
+                // The song jumped, or stopped and went on to the clock it has then.
+                if now < self.now || now > self.now + 1.0 {
+                    self.notes.retain(|(_, n)| (n.beat - now).abs() < 0.5);
+                }
+                self.now = now;
+                self.notes.retain(|(_, n)| n.end > now - Self::BEATS);
+            }
+        }
+    }
+
+    fn note(&mut self, out: bool, note: NoteOn) {
+        if !note.is_off() {
+            self.notes.push_back((out, NoteOn { beat: if note.beat.is_finite() { note.beat } else { self.now }, ..note }));
+            return;
+        }
+        let at = if note.beat.is_finite() { note.beat } else { self.now };
+        for (_, n) in self.notes.iter_mut().filter(|(o, n)| *o == out && n.pitch == note.pitch && n.end.is_infinite()) {
+            n.end = at.max(n.beat);
+        }
+    }
+}
 
 /// The most notes a note effect keeps at once: those of the keys held and those still to come out.
 const ROOM: usize = 1024;
@@ -511,6 +573,23 @@ mod tests {
 
     fn shown(heard: &[NoteOn]) -> Vec<(f64, u8, bool)> {
         heard.iter().map(|n| ((n.beat * 1e4).round() / 1e4, n.pitch, !n.is_off())).collect()
+    }
+
+    #[test]
+    fn what_went_in_and_came_out_is_kept_for_the_picture() {
+        let mut flow = Flow::default();
+        for seen in [Seen::In(down(1.0, 60)), Seen::Out(down(1.0, 72)), Seen::Out(timed(1.2, 0.25, 67)), Seen::Now(1.5), Seen::In(up(1.6, 60)), Seen::Out(up(1.7, 72))] {
+            flow.take(seen);
+        }
+        let kept: Vec<(bool, u8, f64, f64)> = flow.notes.iter().map(|(out, n)| (*out, n.pitch, n.beat, n.end)).collect();
+        assert_eq!(kept, [(false, 60, 1.0, 1.6), (true, 72, 1.0, 1.7), (true, 67, 1.2, 1.45)], "each side's notes end with that side's ends");
+        flow.take(Seen::Now(2.0));
+        assert_eq!(flow.notes.len(), 3);
+        // The last beats of them, and none from before a jump.
+        (3..11).for_each(|b| flow.take(Seen::Now(b as f64 - 0.35)));
+        assert_eq!(flow.notes.len(), 1, "{:?}", flow.notes);
+        flow.take(Seen::Now(0.0));
+        assert!(flow.notes.is_empty());
     }
 
     #[test]

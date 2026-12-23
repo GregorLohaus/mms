@@ -286,7 +286,7 @@ A device with several outputs (a Drum Machine: one per pad, after its level and 
 | `outputs <device> [<output> open\|close]` | A multi-output device's outputs, each with its parallel chain (device IDs and names) and whether it is unfolded in the device panel; `open`/`close` unfolds or folds one. While the device itself is folded none shows. |
 | `device-fold <device> [device\|modulators on\|off]` | Folds a device in the device panel to its name, its outputs and their chains with it, or its modulators to a strip. Each is an undoable action. Without more, says which are folded. |
 | `remove-device <device>` | Removes the device and its automation lanes, then prunes selections. A device's parallel chains go with it. |
-| `editor <device> open\|close` | Opens/closes the plugin's native editor. Only `close` chooses closing; missing/other values attempt to open. Opening can fail, for example if the plugin has no supported editor. |
+| `editor <device> open\|close` | Opens/closes the plugin's native editor, or a built-in device's own (every note effect and most instruments and audio effects have one). Only `close` chooses closing; missing/other values attempt to open. Opening can fail, for example if the plugin has no supported editor. |
 | `params <device> [filter]` | Lists parameter index, parameter ID, name, normalized value and formatted value. Optional filter is a case-insensitive substring of the parameter name. No match gives an empty payload. |
 | `set-param <device> <index> <value>` | Sets a **normalized** value, clamped to 0–1. Returns its formatted value. Does not accept Hz, milliseconds, dB, or a parameter name in place of the index. |
 
@@ -466,7 +466,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same.
+The editor windows and device cards have a Presets menu for the same. A note effect's editor shows, under its parameters, the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 

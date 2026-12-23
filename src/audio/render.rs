@@ -87,6 +87,8 @@ pub struct Renderer {
     taps: Option<Producer<(Uid, f32, f32)>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    /// Where what goes through watched note effects goes.
+    flows: Option<Producer<(Uid, super::note_fx::Seen)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -577,6 +579,7 @@ impl Renderer {
             probes: None,
             taps: None,
             grains: None,
+            flows: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -780,6 +783,10 @@ impl Renderer {
 
     pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
         self.grains = Some(grains);
+    }
+
+    pub fn connect_flows(&mut self, flows: Producer<(Uid, super::note_fx::Seen)>) {
+        self.flows = Some(flows);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<(Uid, f32, f32)>) {
@@ -1246,6 +1253,17 @@ impl Renderer {
                     }
                     self.notes_b.clear();
                     fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
+                    if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
+                        use super::note_fx::Seen;
+                        let (went_in, came_out) = (self.notes_a.as_slice().iter(), self.notes_b.as_slice().iter());
+                        for seen in went_in.map(|n| Seen::In(*n)).chain(came_out.map(|n| Seen::Out(*n))) {
+                            let _ = tx.push((slot.id, seen));
+                        }
+                        // Where it is, every fourth block: plenty for a picture.
+                        if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4) {
+                            let _ = tx.push((slot.id, Seen::Now(end)));
+                        }
+                    }
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                 }
             }

@@ -35,7 +35,7 @@ pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
-pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, gate, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, winds, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, gate, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, winds, Sidechain};
 pub use device_board::DeviceBoard;
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};

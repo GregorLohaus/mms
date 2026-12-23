@@ -21,7 +21,6 @@ pub const SPEAKER: usize = 20;
 pub const VOLUME: usize = 21;
 /// Where its rotary speaker's own start.
 pub const ROTARY: usize = 22;
-pub const COUNT: usize = ROTARY + rotary::COUNT;
 
 /// Each drawbar by the length of the pipe it stands for, and how many semitones above the key it
 /// sounds.
@@ -33,10 +32,8 @@ pub const OUT: f32 = 8.0;
 pub const PERCUSSIONS: [&str; 3] = ["Off", "Second", "Third"];
 pub const PERCUSSION_LEVELS: [&str; 2] = ["Normal", "Soft"];
 pub const PERCUSSION_DECAYS: [&str; 2] = ["Fast", "Slow"];
-pub const NORMAL: usize = 0;
 pub const SOFT: usize = 1;
 pub const FAST: usize = 0;
-pub const SLOW: usize = 1;
 /// The drawbar whose pitch each percussion strikes, and the one it takes the contacts of, which is
 /// silent while it is on.
 pub const STRUCK: [Option<usize>; 3] = [None, Some(3), Some(4)];

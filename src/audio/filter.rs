@@ -11,8 +11,8 @@
 //! }
 //! ```
 //!
-//! The pieces are here for other devices too: a state-variable stage (`Svf`), a ladder's four poles
-//! (`Ladder`), the drive (`Drive`). `response` is what one passes, for the editors' pictures.
+//! The pieces are here for other devices too: a single pole (`Pole`), a state-variable stage (`Svf`), a
+//! ladder's four poles (`Ladder`), the drive (`Drive`). `response` is what one passes, for the editors' pictures.
 
 use std::f64::consts::{PI, TAU};
 
@@ -70,30 +70,42 @@ impl Svf {
     }
 }
 
+/// A one-pole lowpass (Zavalishin's), which passes what an analog one does at any rate.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pole(f64);
+
+impl Pole {
+    /// How much of the way to what comes in one with its corner at `hz` goes in a sample.
+    pub(super) fn part(hz: f64, rate: f64) -> f64 {
+        let g = warped(hz, rate);
+        g / (1.0 + g)
+    }
+
+    pub(super) fn run(&mut self, x: f64, part: f64) -> f64 {
+        let v = part * (x - self.0);
+        let y = v + self.0;
+        self.0 = y + v;
+        y
+    }
+}
+
 /// The four one-pole stages of a ladder (Moog's, as Zavalishin has it), the last fed back round them
 /// all: what comes back is this sample's, solved for, not the last one's. Where its limit bends the
 /// sound is each synth's own.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Ladder([f64; 4]);
+pub(super) struct Ladder([Pole; 4]);
 
 impl Ladder {
     /// What the last stage gives this sample of what they hold, before anything goes in: at the
     /// warped cutoff `g`, `part` the share of it a stage moves by (`g / (1 + g)`).
     pub(super) fn back(&self, g: f64, part: f64) -> f64 {
-        let s = &self.0;
+        let s = self.0.map(|pole| pole.0);
         (part * part * part * s[0] + part * part * s[1] + part * s[2] + s[3]) / (1.0 + g)
     }
 
     /// `x` through the four.
     pub(super) fn run(&mut self, x: f64, part: f64) -> f64 {
-        let mut u = x;
-        for state in self.0.iter_mut() {
-            let v = part * (u - *state);
-            let y = v + *state;
-            *state = y + v;
-            u = y;
-        }
-        u
+        self.0.iter_mut().fold(x, |x, pole| pole.run(x, part))
     }
 }
 

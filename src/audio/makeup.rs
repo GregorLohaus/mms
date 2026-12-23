@@ -1,5 +1,5 @@
-//! The Compressor's and Multiband's automatic makeup: it brings what they let out back to the
-//! loudness of what came in, as Ma, De Man, Pestana, Black and Reiss set it ("the loudness difference
+//! The Compressor's, Multiband's and Saturator's automatic makeup: it brings what they let out back to
+//! the loudness of what came in, as Ma, De Man, Pestana, Black and Reiss set it ("the loudness difference
 //! between the input and output of the DRC, measured following the EBU loudness standard", JAES
 //! 2015), the input and the compressed signal (before any makeup) both measured as BS.1770 does
 //! (`meter::KPower`). See docs/research/dynamics-and-crossovers.md for why it is set as it is.
@@ -23,7 +23,7 @@ const WARM: f64 = 10.0;
 /// one whose block is under BS.1770's absolute gate: a pause, a tail or silence holds the makeup
 /// where it is.
 const RELATIVE_GATE: f64 = -20.0;
-/// The most it makes up, in dB.
+/// The most it makes up, in dB; and, for a device that can come out louder than it went in, takes off.
 pub const MOST: f64 = 24.0;
 
 pub struct AutoMakeup {
@@ -48,6 +48,8 @@ pub struct AutoMakeup {
     target: f64,
     gain: f64,
     glide: f64,
+    /// The least it makes up, in dB.
+    least: f64,
     rate: f64,
 }
 
@@ -69,8 +71,14 @@ impl AutoMakeup {
             target: 0.0,
             gain: 0.0,
             glide: 0.0,
+            least: 0.0,
             rate,
         }
+    }
+
+    /// One that turns down too what comes out louder than it went in.
+    pub fn either_way(rate: f64) -> Self {
+        Self { least: -MOST, ..Self::new(rate) }
     }
 
     /// Before a block of `len` samples: whether the settings that change what it lets out (not the
@@ -128,7 +136,7 @@ impl AutoMakeup {
         self.weight = self.weight * self.forget + 1.0;
         let glide = GLIDE * (self.weight / WARM).clamp(0.1, 1.0);
         self.glide = 1.0 - (-1.0 / (glide * self.rate)).exp();
-        self.target = (10.0 * (self.sums[0] / self.sums[1].max(1e-30)).log10()).clamp(0.0, MOST);
+        self.target = (10.0 * (self.sums[0] / self.sums[1].max(1e-30)).log10()).clamp(self.least, MOST);
     }
 
     /// The makeup now, in dB.

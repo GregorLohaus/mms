@@ -12,8 +12,9 @@
 
 use std::f64::consts::{PI, TAU};
 
-use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, db_to_gain, param, peak};
-use super::oversample::hermite;
+use super::dsp::{Biquad, Block, Context, Eased, Effect, Glides, SLICE, db_to_gain, param, peak};
+use super::filter::Pole;
+use super::line::{self, Line};
 use super::shaping::{self, Held, Shape, Shaper};
 use super::split::Splitter;
 use crate::model::rotary as r;
@@ -27,10 +28,10 @@ const SOUND: f64 = 343.0;
 const RUN_UP: [[f64; 2]; 2] = [[0.3, 0.33], [1.8, 1.6]];
 /// How late the cabinet's sound is, in samples: how far each side of where it is a delay line's read
 /// reaches.
-pub const LATENCY: usize = 16;
-/// How long the microphones and the balance take to settle where they are moved to, in seconds: moved
+pub const LATENCY: usize = line::WHOLE;
+/// How long the microphones and the balance take to where they are moved to, in seconds a stage: moved
 /// at once, they would bend the pitch.
-const SETTLE: f64 = 0.03;
+const SETTLE: f64 = 0.015;
 /// Quieter than this for this long, in seconds, the rotors go where the song has them without a run.
 const SILENT: f64 = 1e-4;
 const QUIET: f64 = 0.3;
@@ -153,40 +154,6 @@ impl Rotors {
     }
 }
 
-/// A delay line read between its samples.
-struct Line {
-    samples: Vec<f64>,
-    at: usize,
-}
-
-impl Line {
-    /// One holding `reach` samples and what reading them takes.
-    fn new(reach: f64) -> Self {
-        // A power of two, so a place in it is found by masking.
-        Self { samples: vec![0.0; (reach as usize + 2 * LATENCY + 8).next_power_of_two()], at: 0 }
-    }
-
-    fn write(&mut self, x: f64) {
-        self.at = (self.at + 1) & (self.samples.len() - 1);
-        self.samples[self.at] = x;
-    }
-
-    /// What went in `late` samples ago (at least `LATENCY`), read as clips are, its top end whole.
-    fn read(&self, late: f64) -> f64 {
-        let mask = self.samples.len() - 1;
-        super::stretch::sinc((self.at + mask + 1) as f64 - late, 1.0, |k| [self.samples[k as usize & mask], 0.0])[0]
-    }
-
-    /// The same read quicker, for a sound with no top end.
-    fn glance(&self, late: f64) -> f64 {
-        let mask = self.samples.len() - 1;
-        let place = (self.at + mask + 1) as f64 - late;
-        let (whole, part) = (place as usize, place.fract());
-        let back = |k: usize| self.samples[(whole + k) & mask];
-        hermite(back(mask), back(0), back(1), back(2), part)
-    }
-}
-
 /// Where a microphone stands, in metres in front of the axis (x) and to the left of it (y).
 type Place = [f64; 2];
 
@@ -209,15 +176,6 @@ const WALLS: [f64; 2] = [0.24, 0.36];
 const GIVES: [f64; 2] = [0.42, 0.3];
 const WOOD: f64 = 3000.0;
 
-/// How the cabinet is set: how loud the horn and the drum are, and where the left microphone stands.
-#[derive(Clone, Copy)]
-struct Setting {
-    loud: [f64; 2],
-    mic: Place,
-    /// How far from the axis it is.
-    far: f64,
-}
-
 /// The cabinet: a mono sound in, what the two microphones hear of it out, `LATENCY` samples late.
 pub struct Cabinet {
     rotors: Rotors,
@@ -228,12 +186,12 @@ pub struct Cabinet {
     horn: Line,
     /// What the walls give back of the horn.
     walls: Line,
-    wood: f64,
+    wood: Pole,
     drum: Line,
     /// What each microphone hears of the horn and of the drum below where they beam.
-    round: [[f64; 2]; 2],
-    /// How it is set, as it settles; none before the first block.
-    set: Option<Setting>,
+    round: [[Pole; 2]; 2],
+    /// How loud the horn and the drum are, where the left microphone stands, and how far from the axis.
+    set: Eased<5>,
     /// Where the rotors are at the last block's end, in turns.
     turns: [f64; 2],
     /// How long nothing loud enough to hear has come in, in seconds.
@@ -243,7 +201,7 @@ pub struct Cabinet {
 impl Cabinet {
     pub fn new(rate: f64) -> Self {
         let farthest = 2.0 * (WALLS[1].max(WALLS[0]) + r::HORN_RADIUS) + 0.1;
-        let reach = farthest / SOUND * rate;
+        let reach = farthest / SOUND * rate + 2.0 * LATENCY as f64;
         Self {
             rotors: Rotors::default(),
             splitter: Splitter::new(rate),
@@ -251,10 +209,10 @@ impl Cabinet {
             tuned: f64::NAN,
             horn: Line::new(reach),
             walls: Line::new(reach),
-            wood: 0.0,
+            wood: Pole::default(),
             drum: Line::new(reach),
-            round: [[0.0; 2]; 2],
-            set: None,
+            round: Default::default(),
+            set: Eased::new(SETTLE, rate),
             turns: [0.0; 2],
             quiet: f64::INFINITY,
         }
@@ -295,23 +253,10 @@ impl Cabinet {
         let (sin, cos) = (param(params, r::SPREAD, 120.0) * PI / 360.0).sin_cos();
         // The nearer it is, the more the horn's coming close stands out over its average: held to that.
         let near = |radius: f64| (1.0 - (radius / far) * (radius / far)).sqrt();
-        let to = Setting {
-            loud: [LOUD[0] * (1.0 + balance).min(1.0) * near(r::HORN_RADIUS), LOUD[1] * (1.0 - balance).min(1.0) * near(r::DRUM_RADIUS)],
-            mic: [far * cos, far * sin],
-            far,
-        };
-        let from = self.set.unwrap_or(to);
-        let settled = 1.0 - (-(n as f64) / (SETTLE * rate)).exp();
-        let toward = |from: f64, to: f64, part: f64| from + (to - from) * part;
-        let place = |part: f64| Setting {
-            loud: std::array::from_fn(|k| toward(from.loud[k], to.loud[k], part)),
-            mic: std::array::from_fn(|k| toward(from.mic[k], to.mic[k], part)),
-            far: toward(from.far, to.far, part),
-        };
-        self.set = Some(place(settled));
+        self.set.ask([LOUD[0] * (1.0 + balance).min(1.0) * near(r::HORN_RADIUS), LOUD[1] * (1.0 - balance).min(1.0) * near(r::DRUM_RADIUS), far * cos, far * sin, far]);
         let samples = rate / SOUND;
-        let follow = BEAMS.map(|hz| 1.0 - (-TAU * hz / rate).exp());
-        let wood = 1.0 - (-TAU * WOOD / rate).exp();
+        let beams = BEAMS.map(|hz| Pole::part(hz, rate));
+        let wood = Pole::part(WOOD, rate);
         // Each rotor's direction, turned on a step a sample; the drum turns the other way.
         let mut facing: [[f64; 2]; 2] = std::array::from_fn(|k| {
             let (sin, cos) = (TAU * turns[k][0] * if k == 0 { 1.0 } else { -1.0 }).sin_cos();
@@ -325,32 +270,30 @@ impl Cabinet {
             let mut bands = [0.0; MOST];
             self.splitter.split(sound[i], 0, 2, &mut bands);
             let high = self.tone.iter_mut().fold(bands[1], |x, half| half.run(x, 0));
-            self.wood += (high - self.wood) * wood;
             self.horn.write(high);
-            self.walls.write(self.wood);
+            self.walls.write(self.wood.run(high, wood));
             self.drum.write(bands[0]);
-            let set = place(settled * (i + 1) as f64 / n as f64);
+            self.set.step();
+            let [horn_loud, drum_loud, ahead, aside, mics] = self.set.at();
             let [horn, drum] = facing;
             for (side, out) in out.iter_mut().enumerate() {
-                let y = if side == 0 { set.mic[1] } else { -set.mic[1] };
-                let mic = [set.mic[0], y];
-                // As late as the way to it, less the way at the horn's nearest.
-                let late = |far: f64| LATENCY as f64 + ((far - set.far + r::HORN_RADIUS) * samples).max(0.0);
+                let mic = [ahead, if side == 0 { aside } else { -aside }];
+                // As late as the way to it, less the way at the horn's nearest; one is what just went in.
+                let late = |far: f64| (LATENCY + 1) as f64 + ((far - mics + r::HORN_RADIUS) * samples).max(0.0);
                 let (far, faces) = heard(mic, r::HORN_RADIUS, horn);
-                let x = self.horn.read(late(far));
-                let round = &mut self.round[side];
-                round[0] += (x - round[0]) * follow[0];
-                let direct = (round[0] * (0.5 + 0.5 * faces) + (x - round[0]) * (0.06 + 0.94 * faces * faces)) * set.far / far;
+                let x = self.horn.whole(late(far));
+                let round = self.round[side][0].run(x, beams[0]);
+                let direct = (round * (0.5 + 0.5 * faces) + (x - round) * (0.06 + 0.94 * faces * faces)) * mics / far;
                 // Off a wall it is heard as another horn as far behind it, turning the other way.
                 let behind = heard([-2.0 * WALLS[0] - mic[0], mic[1]], r::HORN_RADIUS, horn);
                 let beside = heard([mic[0], (2.0 * WALLS[1]).copysign(if side == 0 { 1.0 } else { -1.0 }) - mic[1]], r::HORN_RADIUS, horn);
-                let given: f64 = [behind, beside].into_iter().zip(GIVES).map(|((far, faces), gives)| self.walls.glance(late(far)) * (0.25 + 0.75 * faces) * gives * set.far / far).sum();
+                let given: f64 = [behind, beside].into_iter().zip(GIVES).map(|((far, faces), gives)| self.walls.read(late(far)) * (0.25 + 0.75 * faces) * gives * mics / far).sum();
                 let (far, faces) = heard(mic, r::DRUM_RADIUS, drum);
-                let x = self.drum.glance(late(far));
-                round[1] += (x - round[1]) * follow[1];
+                let x = self.drum.read(late(far));
+                let round = self.round[side][1].run(x, beams[1]);
                 // The lowest fill the box and come out of all of it, wherever the drum is.
-                let low = round[1] + (x - round[1]) * (0.3 + 0.7 * faces) * set.far / far;
-                out[i] = (direct + given) * set.loud[0] + low * set.loud[1];
+                let low = round + (x - round) * (0.3 + 0.7 * faces) * mics / far;
+                out[i] = (direct + given) * horn_loud + low * drum_loud;
             }
             for (facing, step) in facing.iter_mut().zip(step) {
                 *facing = [facing[0] * step[0] - facing[1] * step[1], facing[1] * step[0] + facing[0] * step[1]];
@@ -380,7 +323,7 @@ pub struct Rotary {
 
 impl Rotary {
     pub fn new(rate: f64) -> Self {
-        Self { amplifier: Shaper::default(), cabinet: Cabinet::new(rate), dry: Held::default(), glides: Glides::new(), last: None }
+        Self { amplifier: Shaper::new(1), cabinet: Cabinet::new(rate), dry: Held::default(), glides: Glides::new(), last: None }
     }
 }
 
@@ -573,7 +516,7 @@ mod tests {
         let [a, _] = play(RATE, 0.0, 2.0, &[SLICE], speed, input);
         let [b, _] = play(RATE, 0.0, 2.0, &[24, 8, 32], speed, input);
         let off: Vec<f32> = a.iter().zip(&b).map(|(a, b)| a - b).collect();
-        assert!(rms(&off) < rms(&a) * 3e-3, "other blocks are {:.1} dB off", 2.0 * db(rms(&off) / rms(&a)));
+        assert!(rms(&off) < rms(&a) * 1e-3, "other blocks are {:.1} dB off", 2.0 * db(rms(&off) / rms(&a)));
         let [loud, slow, fast] = [48000.0, 44100.0, 96000.0].map(|rate| rms(&play(rate, 0.0, 3.0, &[SLICE], set(&[]), input)[0]));
         assert!((slow / loud - 1.0).abs() < 0.02 && (fast / loud - 1.0).abs() < 0.02, "{slow} at 44.1 and {fast} at 96 for {loud}");
     }

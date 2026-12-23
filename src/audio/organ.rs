@@ -17,7 +17,8 @@
 
 use std::f64::consts::TAU;
 
-use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Route, Routes, SLICE, db_to_gain, note_seed, param, peak, soft_clip};
+use super::dsp::{Block, Context, Eased, Expression, Glides, Instrument, NoteOn, Route, Routes, SLICE, db_to_gain, note_seed, param, peak, soft_clip};
+use super::filter::Pole;
 use super::rotary::{Cabinet, Clock, amplifier};
 use super::shaping::{self, Held, Shape, Shaper};
 use super::voices::{Keys, Note, Took, Voice, random};
@@ -324,41 +325,41 @@ impl Key {
 /// The vibrato: the sound goes down a line of coils and capacitors, each later than the last, and a
 /// scanner goes along it and back, so what it hears comes later and later, its pitch down, then sooner
 /// and sooner, its pitch up. With the sound itself beside it that is the chorus.
-#[derive(Default)]
 struct Scanner {
     /// What is on each capacitor and what goes through each coil.
     volts: [f64; SECTIONS + 1],
     amps: [f64; SECTIONS],
     last: f64,
-    /// How much of the line it goes along, and how much of the line and of the sound itself is heard, as
-    /// they settle; none before the first block.
-    set: Option<[f64; 3]>,
+    /// How much of the line it goes along, and how much of the line and of the sound itself is heard.
+    set: Eased<3>,
 }
 
 impl Scanner {
+    fn new(rate: f64) -> Self {
+        Self { volts: [0.0; SECTIONS + 1], amps: [0.0; SECTIONS], last: 0.0, set: Eased::new(0.005, rate) }
+    }
+
     /// Takes `sound` through, the wheels having turned for `turned` seconds at its start and `by` a
     /// sample on, set to one of `VIBRATOS`.
     fn run(&mut self, sound: &mut [f64], turned: f64, by: f64, setting: usize, rate: f64) {
         let to = match setting {
-            0 => [self.set.map_or(1.0, |set| set[0]), 0.0, 1.0],
+            // As far along as it was, while it fades out.
+            0 => [Some(self.set.at()[0]).filter(|along| along.is_finite()).unwrap_or(1.0), 0.0, 1.0],
             // The sound and the line's together: as loud as one.
             k if k % 2 == 0 => [DEPTHS[(k - 1) / 2], 0.62, 0.62],
             k => [DEPTHS[(k - 1) / 2], 1.0, 0.0],
         };
-        let set = self.set.get_or_insert(to);
-        if set[1] < 1e-6 && to[1] == 0.0 {
-            *set = to;
+        self.set.ask(to);
+        if self.set.rests_at(to) && to[1] == 0.0 {
             (self.volts, self.amps) = Default::default();
             return;
         }
-        let settle = 1.0 - (-1.0 / (0.01 * rate)).exp();
         // Often enough that a wave going down it doesn't outrun how it is worked out.
         let steps = (80000.0 / rate).ceil().max(1.0);
         let a = 1.0 / (rate * steps * SECTION);
         for (i, x) in sound.iter_mut().enumerate() {
-            for (set, to) in set.iter_mut().zip(to) {
-                *set += (to - *set) * settle;
-            }
+            self.set.step();
+            let [reach, line, own] = self.set.at();
             for step in 0..steps as usize {
                 let x = self.last + (*x - self.last) * (step + 1) as f64 / steps;
                 for k in 0..SECTIONS {
@@ -378,13 +379,13 @@ impl Scanner {
             let tap = |k: usize| {
                 let k = if k < TAPS { k } else { 2 * (TAPS - 1) - k.min(2 * (TAPS - 1)) };
                 // Closer together near its ends, as the scanner turning evenly would sweep them.
-                let along = PLACES[k] * set[0] * SECTIONS as f64;
+                let along = PLACES[k] * reach * SECTIONS as f64;
                 let (section, part) = ((along as usize).min(SECTIONS - 1), along);
                 let part = part - section as f64;
                 self.volts[section] + (self.volts[section + 1] - self.volts[section]) * part
             };
             let heard = tap(at) + (tap(at + 1) - tap(at)) * part;
-            *x = *x * set[2] + heard * set[1];
+            *x = *x * own + heard * line;
         }
     }
 }
@@ -407,16 +408,16 @@ pub struct Organ {
     /// How many semitones every note is bent.
     bend: f64,
     /// How much of the wiring's whine is heard.
-    whine: f64,
+    whine: Eased<1>,
     scanner: Scanner,
     /// The lows, which the pedal takes less of, and what is below the Tone.
-    lows: f64,
-    tone: f64,
+    lows: Pole,
+    tone: Pole,
     amplifier: Shaper,
     cabinet: Cabinet,
-    /// The sound past the cabinet, and how much of the cabinet is heard; none before the first block.
+    /// The sound past the cabinet, and how much of the cabinet is heard.
     direct: Held<{ rotary::LATENCY }>,
-    speaker: Option<f64>,
+    speaker: Eased<1>,
     glides: Glides,
     /// Whether a key was heard at the last block's end, and how long nothing has been since, in seconds.
     sounding: bool,
@@ -439,14 +440,14 @@ impl Organ {
             bars: None,
             percussion: 0.0,
             bend: 0.0,
-            whine: 0.0,
-            scanner: Scanner::default(),
-            lows: 0.0,
-            tone: 0.0,
-            amplifier: Shaper::default(),
+            whine: Eased::new(0.002, rate),
+            scanner: Scanner::new(rate),
+            lows: Pole::default(),
+            tone: Pole::default(),
+            amplifier: Shaper::new(1),
             cabinet: Cabinet::new(rate),
             direct: Held::default(),
-            speaker: None,
+            speaker: Eased::new(0.005, rate),
             glides: Glides::new(),
             sounding: false,
             resting: f64::INFINITY,
@@ -616,7 +617,10 @@ impl Instrument for Organ {
         self.bend = bend;
         let leakage = param(params, o::LEAKAGE, 0.0) / 100.0;
         let by = speed / rate;
-        let turned = if playing || self.whine > 1e-6 { self.generator.turn(ctx, speed, self.sounding) } else { self.generator.clock.tick(ctx).0 * speed };
+        let whine = [if playing { leakage * WHINE } else { 0.0 }];
+        self.whine.ask(whine);
+        let whines = !self.whine.rests_at([0.0]);
+        let turned = if playing || whines { self.generator.turn(ctx, speed, self.sounding) } else { self.generator.clock.tick(ctx).0 * speed };
         if playing {
             self.play(ctx, params, turned, speed, &mut rails);
             self.drawbars.hear(&self.generator.waves, leakage, &mut rails[0][..n]);
@@ -624,21 +628,19 @@ impl Instrument for Organ {
                 self.struck.hear(&self.generator.waves, leakage, &mut rails[1][..n]);
             }
         }
-        let whine = if playing { leakage * WHINE } else { 0.0 };
-        if self.whine > 1e-6 || whine > 0.0 {
+        if whines {
             let mut all = [0.0; SLICE];
             for wave in self.generator.waves.iter() {
                 for (all, x) in all[..n].iter_mut().zip(wave) {
                     *all += x;
                 }
             }
-            let settle = 1.0 - (-1.0 / (0.004 * rate)).exp();
             for (x, all) in rails[0][..n].iter_mut().zip(all) {
-                self.whine += (whine - self.whine) * settle;
-                *x += all * self.whine;
+                self.whine.step();
+                *x += all * self.whine.at()[0];
             }
         }
-        self.sounding = playing || self.whine > 1e-6;
+        self.sounding = playing || whines;
 
         let [mut sound, struck] = rails;
         self.scanner.run(&mut sound[..n], turned, by, param(params, o::VIBRATO, 0.0).round() as usize, rate);
@@ -647,20 +649,18 @@ impl Instrument for Organ {
 
         // The preamplifier: the percussion joins, the pedal takes more of the middle than of the lows, and
         // the Tone rounds the top.
-        let below = 1.0 - (-TAU * 150.0 / rate).exp();
+        let below = Pole::part(150.0, rate);
         let mut tone = 0.0;
         for i in 0..n {
             let x = sound[i] + struck[i] * self.percussion * level;
             self.percussion *= fall;
             let pedal = glide.at(o::SWELL, i, 100.0) / 100.0;
             let swell = 0.02 + 0.98 * pedal * pedal;
-            self.lows += (x - self.lows) * below;
-            let x = x * swell + self.lows * (swell.sqrt() - swell) * 0.4;
+            let x = x * swell + self.lows.run(x, below) * (swell.sqrt() - swell) * 0.4;
             if i % 16 == 0 {
-                tone = 1.0 - (-TAU * glide.at(o::TONE, i, 12000.0) / rate).exp();
+                tone = Pole::part(glide.at(o::TONE, i, 12000.0), rate);
             }
-            self.tone += (x - self.tone) * tone;
-            sound[i] = self.tone;
+            sound[i] = self.tone.run(x, tone);
         }
         let amplifiers: [(Shape, f64); SLICE] = if glide.moved([o::DRIVE]) { std::array::from_fn(|i| amplifier(glide.at(o::DRIVE, i, 10.0))) } else { [amplifier(param(params, o::DRIVE, 10.0)); SLICE] };
         let mut sound = [sound];
@@ -669,23 +669,20 @@ impl Instrument for Organ {
             *x *= level * db_to_gain(glide.at(o::VOLUME, i, 0.0));
         }
 
-        let to = if param(params, o::SPEAKER, 1.0) >= 0.5 { 1.0 } else { 0.0 };
-        let mut speaker = self.speaker.unwrap_or(to);
+        self.speaker.ask([if param(params, o::SPEAKER, 1.0) >= 0.5 { 1.0 } else { 0.0 }]);
         let mut heard = [[0.0; SLICE]; 2];
-        if speaker > 1e-5 || to > 0.0 {
-            self.cabinet.run(ctx, cabinet, &sound[0], &mut heard);
-        } else {
+        if self.speaker.rests_at([0.0]) {
             self.cabinet.turn(ctx, cabinet, false);
-            speaker = 0.0;
+        } else {
+            self.cabinet.run(ctx, cabinet, &sound[0], &mut heard);
         }
-        let settle = 1.0 - (-1.0 / (0.01 * rate)).exp();
         for i in 0..n {
             let [direct, _] = self.direct.pass([sound[0][i], 0.0]);
-            speaker += (to - speaker) * settle;
+            self.speaker.step();
+            let [speaker] = self.speaker.at();
             out.l[i] += soft_clip((direct + (heard[0][i] - direct) * speaker) as f32);
             out.r[i] += soft_clip((direct + (heard[1][i] - direct) * speaker) as f32);
         }
-        self.speaker = Some(speaker);
         self.last = Some(Probe { output: peak(out, n), gain: 1.0, turns: self.cabinet.turns(), ..Default::default() });
     }
 

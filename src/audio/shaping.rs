@@ -15,7 +15,7 @@
 
 use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
 
-use super::dsp::SLICE;
+use super::dsp::{DcBlock, SLICE};
 use super::hysteresis::{Magnet, Magnetised};
 use super::oversample::{self, Decimator, Interpolator};
 
@@ -222,20 +222,16 @@ impl Shape {
         if matches!(self.way, Way::Rectify { .. } | Way::Crush { .. }) { 2 } else { 1 }
     }
 
-    /// Whether it goes another way up than down.
-    pub fn loops(&self) -> bool {
-        matches!(self.way, Way::Looped(_) | Way::Cored(_))
-    }
-
     /// What it makes of a cycle of a sine `level` loud, once it has settled: `N` times round it, from
-    /// where it starts rising from its middle, what goes in and what comes out.
+    /// where it starts rising from its middle, what goes in and what comes out, each on average since the
+    /// last: a curve is one line, however steep.
     pub fn cycle<const N: usize>(&self, level: f64) -> [[f64; 2]; N] {
         let (mut bend, swing) = (Bend::default(), level * self.drive);
         let mut round = [[0.0; 2]; N];
         for _ in 0..3 {
             for (k, at) in round.iter_mut().enumerate() {
-                let x = (TAU * k as f64 / N as f64).sin();
-                *at = [x * level, bend.run(self, x * swing, swing)];
+                let [from, x] = [k as f64 - 1.0, k as f64].map(|k| (TAU * k / N as f64).sin());
+                *at = [(from + x) * 0.5 * level, bend.run(self, x * swing, swing)];
             }
         }
         // What stays in a magnet, and a lopsided shape's offset, don't reach the output.
@@ -335,8 +331,8 @@ impl Swing {
     }
 }
 
-/// How many samples the offset of a lopsided shape is found for at a time.
-const STRETCH: usize = 16;
+/// What is under this, in Hz, is cut from what is shaped: what is left of an offset.
+pub const LOWEST: f64 = 10.0;
 
 /// How late what is shaped is, in samples: going up to the shaping's rate and back down again.
 pub const LATENCY: usize = 2 * oversample::DELAY;
@@ -350,19 +346,27 @@ struct Side {
     swung: f64,
     offset: f64,
     lifts: [Lift; 2],
-    dc_in: f64,
-    dc_out: f64,
+    dc: DcBlock,
 }
 
 /// Bends both sides of a sound, or the one of a mono sound, `LATENCY` samples late.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Shaper {
+    /// How many samples of a block the offset of a lopsided shape is found for at a time.
+    stretch: usize,
     sides: [Side; 2],
     up: Interpolator,
     down: Decimator,
 }
 
 impl Shaper {
+    /// One that finds how far off the middle a lopsided shape comes out every `stretch` samples of a
+    /// block and goes there in between. At 1 it is the same however the blocks fall; a shape with steps
+    /// wants more, as its offset has them too.
+    pub fn new(stretch: usize) -> Self {
+        Self { stretch, sides: Default::default(), up: Interpolator::default(), down: Decimator::default() }
+    }
+
     /// How many times faster than the output it shapes when asked for `oversample`.
     pub fn factor(oversample: usize) -> usize {
         oversample.clamp(1, oversample::FASTEST)
@@ -375,12 +379,12 @@ impl Shaper {
 
     /// Bends the first `n` samples of `sound`, each by its own of `shapes`, as many times faster than
     /// `rate` as `oversample` asks. What a shape makes above what the output holds is filtered away
-    /// coming back down, not folded back; what is left of an offset under 10 Hz is cut.
+    /// coming back down, not folded back; what is left of an offset is cut (under `LOWEST`).
     pub fn run(&mut self, shapes: &[Shape], sound: &mut [[f64; SLICE]], n: usize, rate: f64, oversample: usize) {
         let f = Self::factor(oversample);
         self.up.set(f);
         self.down.set(f);
-        let dc = 1.0 - TAU * 10.0 / rate;
+        let keep = DcBlock::keep(LOWEST, rate);
         let (mut swings, mut offsets) = ([[0f64; SLICE]; 2], [[0f64; SLICE]; 2]);
         for (c, sound) in sound.iter_mut().enumerate() {
             let side = &mut self.sides[c];
@@ -388,8 +392,8 @@ impl Shaper {
                 sound[i] *= shapes[i].drive;
                 swings[c][i] = side.swing.run(sound[i], rate);
             }
-            for start in (0..n).step_by(STRETCH) {
-                let end = (start + STRETCH).min(n);
+            for start in (0..n).step_by(self.stretch) {
+                let end = (start + self.stretch).min(n);
                 let from = std::mem::replace(&mut side.offset, shapes[end - 1].offset(swings[c][end - 1]));
                 for (i, offset) in offsets[c][start..end].iter_mut().enumerate() {
                     *offset = from + (side.offset - from) * (i + 1) as f64 / (end - start) as f64;
@@ -414,9 +418,7 @@ impl Shaper {
             let side = &mut self.sides[c];
             for (i, x) in sound[..n].iter_mut().enumerate() {
                 let shaped = side.lifts[..shapes[i].curves()].iter_mut().fold(*x, |x, lift| lift.run(x, f)) - offsets[c][i];
-                *x = shaped - side.dc_in + dc * side.dc_out;
-                side.dc_in = shaped;
-                side.dc_out = *x;
+                *x = side.dc.run(shaped, keep);
             }
         }
     }
@@ -442,5 +444,46 @@ impl<const N: usize> Held<N> {
         let out = std::mem::replace(&mut self.frames[self.at], frame);
         self.at = (self.at + 1) % N;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_curve_has_its_area_and_quiet_sounds_pass_the_gentle_ones_whole() {
+        for (name, curve) in [("soft", &SOFT), ("hard", &HARD), ("tube", &TUBE), ("fold", &FOLD), ("steps", &STEPS), ("tape", &TAPE), ("triode", &TRIODE)] {
+            assert!((curve.area)(0.0).abs() < 1e-12, "{name}'s starts at its middle");
+            for k in -60..60 {
+                // A little off the steps' edges.
+                let (a, b) = (k as f64 * 0.1 + 0.013, k as f64 * 0.1 + 0.113);
+                let within = (0..1000).map(|i| (curve.value)(a + (b - a) * (i as f64 + 0.5) / 1000.0)).sum::<f64>() / 1000.0 * (b - a);
+                let area = (curve.area)(b) - (curve.area)(a);
+                assert!((within - area).abs() < 1.1e-4, "{name} from {a:.3} to {b:.3}: {within} under it, {area} as it says");
+            }
+        }
+        for (name, curve) in [("tape", &TAPE), ("triode", &TRIODE)] {
+            for x in [-0.01, 0.01] {
+                assert!(((curve.value)(x) / x - 1.0).abs() < 1e-3, "{name} at {x}: {}", (curve.value)(x));
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_is_open_as_far_as_its_magnet_is_slow() {
+        // How far apart it is on the way up and on the way down through the middle.
+        let open = |free: f64| {
+            let round = Shape::looped(&TAPE, 2.0, Magnet { width: 0.4, free }).cycle::<4096>(1.0);
+            round[2048][1] - round[0][1]
+        };
+        assert!(open(1.0).abs() < 0.01, "all free, there is no loop: {}", open(1.0));
+        assert!(open(0.5) > 0.3 && open(0.8) > 0.12 && open(0.5) > open(0.8), "{} and {}", open(0.5), open(0.8));
+        // A core's is open for the lows alone.
+        let cored = |hz: f64| {
+            let round = Shape::cored(&SOFT, 1.0, 0.0, Core::new(40.0, 6.0, Magnet { width: 0.2, free: 0.5 }, hz * 256.0)).cycle::<256>(0.5);
+            (round[128][1] - round[0][1]).abs()
+        };
+        assert!(cored(40.0) > 10.0 * cored(4000.0), "{} at 40 Hz, {} at 4 kHz", cored(40.0), cored(4000.0));
     }
 }

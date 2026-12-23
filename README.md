@@ -119,7 +119,7 @@ Tells of what goes through the whole song, and of what is heard of it.
 - `target`: What of the track: its volume, its pan, or `param` of `target_device`
 - `target_device`: With target param: the id of the device it is of
 - `param`: A parameter's index in its device, as get_device tells it
-- `beat`: Where in the song; else at the playhead, in beats
+- `beat`: Where in the song; else at the playhead (in beats)
 - `entry`: Only this one of one's own steps, with all that it did
 
 ### `get_library`
@@ -164,10 +164,10 @@ Plays, stops and records the song.
 | `loop on [start] [end]` | turns the loop on or off |
 | `record on` | starts or stops recording: MIDI into the selected track, and each armed track with an input into an audio clip |
 
-- `beat`: Where in the song, in beats
+- `beat`: Where in the song (in beats)
 - `on`: On (true) or off (false)
-- `start`: Where the loop starts; as it is without it and end, in beats
-- `end`: Where the loop ends, in beats
+- `start`: Where the loop starts; as it is without it and end (in beats)
+- `end`: Where the loop ends (in beats)
 
 ### `song`
 
@@ -183,15 +183,15 @@ Sets what goes for the whole song or a section of it: tempo, time signature, swi
 | `remove_section start` | joins the section that starts there to the one before |
 | `move_section start to` | has the section that starts there start elsewhere |
 
-- `bpm`: The tempo, in beats per minute
+- `bpm`: The tempo (in beats per minute)
 - `beats_per_bar`: The time signature: so many quarter notes to a bar
-- `beat`: Where in the song: the section there; without it, at the playhead, in beats
-- `percent`: How late every second note comes, in percent
+- `beat`: For time_signature, swing, scale: Where in the song: the section there; without it, at the playhead (in beats). For add_section: Where in the song (in beats)
+- `percent`: How late every second note comes (in percent)
 - `of`: Which notes swing
 - `root`: The note the scale starts from; without it there is no scale
 - `scale`: Which scale, with root
-- `start`: Where it starts, in beats
-- `to`: Where it goes, in beats
+- `start`: Where it starts (in beats)
+- `to`: Where it goes (in beats)
 
 ### `tracks`
 
@@ -240,19 +240,19 @@ Makes, opens, links and fills clips of the arrangement. get_clips tells of them.
 | `loop clip [range]` | sets what of its content a clip repeats |
 | `choose_take clip take start end` | has a part of a clip play one of its takes |
 
-- `track`: A track's id
+- `track`: For add, link_identical: A track's id. For import, place: A track's id; without it, a new track
 - `kind`: What it holds
-- `start`: Where it starts, in beats
-- `length`: How long it is, in beats
+- `start`: For add: Where it starts (in beats). For choose_take: From where (in beats of the content)
+- `length`: How long it is (in beats)
 - `path`: A file's whole path
-- `beat`: Where in the song, in beats
+- `beat`: Where in the song (in beats)
 - `entry`: A clip in the clip bank, by its id there (get_song bank)
 - `entries`: Clips in the clip bank, by their ids there
 - `clip`: A clip's id
 - `clips`: The ids of clips
 - `range`: What of its content plays round and round, in beats of it; without it, no loop
 - `take`: Which take (get_clips takes): 0 is what is drawn, or the clip's own file
-- `end`: To where, in beats of the content
+- `end`: To where (in beats of the content)
 
 ### `clip_range`
 
@@ -266,10 +266,10 @@ Copies, cuts, pastes and duplicates a range of time inside one clip.
 | `duplicate clip start end [sliced]` | repeats the range right after itself |
 
 - `clip`: A clip's id
-- `start`: From where, in beats of the content
-- `end`: To where, in beats of the content
+- `start`: From where (in beats of the content)
+- `end`: To where (in beats of the content)
 - `sliced`: By cutting the clip into slices, which leaves what it is made of as it is. Without it, its notes or frames themselves change
-- `at`: Where in the clip, in beats of the content
+- `at`: Where in the clip (in beats of the content)
 
 ### `clip_slices`
 
@@ -296,14 +296,14 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 | `clear clip` | makes the clip whole again |
 
 - `clip`: A clip's id
-- `at`: Where in the clip, in beats of the content
+- `at`: Where in the clip (in beats of the content)
 - `slice`: A slice's id (get_clips slices)
 - `edge`: Which end of it
 - `right`: The id of the slice after it
 - `source`: Where in the original it starts: in seconds of a file, in beats of notes and drawings
-- `start`: From where, in beats of the content
-- `end`: To where, in beats of the content
-- `length`: How long it is, in beats
+- `start`: From where (in beats of the content)
+- `end`: To where (in beats of the content)
+- `length`: How long it is (in beats)
 - `fade`: Which of its fades
 - `slices`: The ids of slices
 
@@ -325,12 +325,12 @@ Stretches audio, video and animation clips and puts their beats where they belon
 
 - `clip`: A clip's id
 - `mode`: How its sound is stretched: beats keeps hits, tonal keeps chords, repitch is as tape does it
-- `bpm`: The tempo its file is in, in beats per minute
+- `bpm`: The tempo its file is in (in beats per minute)
 - `found`: Instead of bpm: the tempo found in the file
-- `length`: How long it is, in beats
+- `length`: How long it is (in beats)
 - `picture`: What a slowed video shows between two frames: the last, a blend, or what moved
 - `strength`: How far the hits go to the grid; all the way without it
-- `at`: Where in the clip, in beats of the content
+- `at`: Where in the clip (in beats of the content)
 - `marker`: A stretch marker's id (get_clips markers)
 
 ### `edit`
@@ -357,11 +357,11 @@ Selects time in the arrangement and works on it, as the Edit menu does, and goes
 | `grid grid` | sets the grid that edits snap to |
 
 - `step`: A step of the history (get_song history); 0 is before the first
-- `start`: Where it starts, in beats
-- `end`: Where it ends, in beats
+- `start`: Where it starts (in beats)
+- `end`: Where it ends (in beats)
 - `tracks`: The tracks it takes the clips of, by their ids
 - `lanes`: The automation lanes it takes the curves of
-- `beat`: Where; without it at the time selection, else the playhead, in beats
+- `beat`: For paste: Where; without it at the time selection, else the playhead (in beats). For slice: Where in the song (in beats)
 - `clip`: A clip's id
 - `tool`: What the mouse does in the arrangement and the editors
 - `grid`: Off, Auto, a note value from 1/1 to 1/32, with D for dotted or T for triplets (1/8T), finer or coarser
@@ -384,7 +384,7 @@ Draws how a track's volume, pan and device parameters change over the song. get_
 - `target_device`: With target param: the id of the device it is of
 - `param`: A parameter's index in its device, as get_device tells it
 - `lane`: A lane's index in its track (get_song automation)
-- `beat`: Where in the song, in beats
+- `beat`: For add_point: Where in the song (in beats). For set_point: Where the point goes (in beats)
 - `value`: The value there, from the lowest to the highest
 - `point`: A point's index in the lane
 - `shape`: How it goes from this point to the next
@@ -410,10 +410,10 @@ Changes the notes of a MIDI clip, and how the piano roll shows them. get_clips n
 | `fold on` | shows only the rows of the piano roll that are of use: named notes, the scale's, and those there are notes on |
 
 - `clip`: A clip's id
-- `grid`: How far apart its steps are: 0.25 is a sixteenth, in beats
+- `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
 - `note`: A note's id in its clip (get_clips notes)
-- `at`: Where in the clip, in beats of the content
-- `expression`: Pitch in semitones from the note's own, pressure or timbre from 0 to 1
+- `at`: Where in the clip (in beats of the content)
+- `expression`: Slide is the pitch, in semitones from the note's own; pressure and timbre go from 0 to 1
 - `curve`: The points it goes through; without it, none
 - `pan`: From left (-1) to right (1)
 - `lane`: What the bars under the notes are
@@ -436,9 +436,9 @@ Puts effects over a stretch of a MIDI clip's notes that change what plays and le
 
 - `clip`: A clip's id
 - `kind`: What it does to the notes under it
-- `start`: Where it starts, in beats of the content
-- `end`: Where it ends, in beats of the content
-- `grid`: How far apart its steps are: 0.25 is a sixteenth, in beats
+- `start`: Where it starts (in beats of the content)
+- `end`: Where it ends (in beats of the content)
+- `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
 - `layer`: A layer's index in the clip (get_clips layers)
 - `strength`: quantize: how far notes go to the grid
 - `ends`: quantize: the ends of notes too
@@ -447,9 +447,9 @@ Puts effects over a stretch of a MIDI clip's notes that change what plays and le
 - `direction`: arpeggiate and strum: the order of the notes
 - `octaves`: arpeggiate: over how many octaves
 - `gate`: arpeggiate: how much of a step a note lasts
-- `gap`: legato: between a note and the next, in beats
+- `gap`: legato: between a note and the next (in beats)
 - `glide`: slide: how much of a note the slide takes
-- `spread`: strum: from one note to the next, in beats
+- `spread`: strum: from one note to the next (in beats)
 - `ramp`: strum: how much louder the last note is than the first
 - `velocity`: humanize: how far velocities stray
 - `pan`: humanize: how far notes stray to the sides
@@ -488,7 +488,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `track`: A track's id
 - `name`: Which of mms's own devices
 - `output_of`: Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain
-- `output`: With output_of: which output, from 1
+- `output`: For add, move: With output_of: which output, from 1. For key_input: With from_device: which output, from 1. For show_output: Which output, from 1
 - `plugin`: What the plugin is called (get_library plugins)
 - `format`: Which of several of that name
 - `device`: A device's id
@@ -544,7 +544,7 @@ Gives a device modulators: curves that go round and move parameters of its track
 - `param`: A parameter's index in its device, as get_device tells it
 - `amount`: How far it moves the parameter, of its whole range; 0.25 without it
 - `on`: On (true) or off (false)
-- `beat`: Where the point goes, in beats
+- `beat`: Where the point goes (in beats)
 - `value`: The value there, from the lowest to the highest
 - `point`: A point's index in the curve
 - `shape`: How it goes from this point to the next
@@ -610,7 +610,7 @@ Sets up the pads of a Drum Machine and writes its patterns. get_device kit tells
 - `source`: What the pad plays
 - `choke`: The group whose pads cut each other off; 0 is none
 - `param`: What the parameter of the pad's synth is called
-- `value`: What it is set to, in the parameter's own unit
+- `value`: What it is set to (in the parameter's own unit)
 - `preset`: A preset of the pad's synth
 - `path`: A file's whole path
 - `pattern`: A pattern, from 1
@@ -639,7 +639,7 @@ Loads samples, wavetables and impulse responses into mms's own devices, and draw
 - `table`: Which wavetable
 - `path`: A file's whole path
 - `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
-- `beat`: Where the point goes, in beats
+- `beat`: Where the point goes (in beats)
 - `value`: The value there, from the lowest to the highest
 - `point`: A point's index in the curve
 - `on`: On (true) or off (false)
@@ -663,7 +663,7 @@ Fills the Clip Launcher's slots from the clip bank, and plays them. A column is 
 | `keys on` | whether the computer's keys launch |
 | `quantize quantize` | sets what launched clips wait for |
 
-- `track`: A track's id
+- `track`: For launch, stop, fill, clear, move: A track's id. For fold: A group's id
 - `row`: A row of slots, from 0
 - `toggle`: Stops it if it plays
 - `entry`: A clip in the clip bank, by its id there (get_song bank)
@@ -724,7 +724,7 @@ Makes, opens, saves and closes projects. Each open one is a tab, and the tools w
 | `check_history` | checks that the undo history leads to the project as it is |
 | `quit` | quits mms, without asking about changes that aren't saved |
 
-- `path`: A file's whole path
+- `path`: For open: A file's whole path. For save: Where to, as an .mmsp file's whole path; without it, where it was saved last
 - `tab`: A tab's number, from 1 (get_library projects)
 - `discard`: Closes it also when it has changes that aren't saved, which are lost
 
@@ -738,7 +738,7 @@ Exports the song or a clip to a file. It goes on after the answer: get_state tel
 | `cancel` | stops that |
 | `export_clip clip path` | writes a clip into a folder, as a file of its own |
 
-- `path`: The file's whole path. Its ending says what it is: mp4 or mov with video, wav, mp3 or flac
+- `path`: For start: The file's whole path. Its ending says what it is: mp4 or mov with video, wav, mp3 or flac. For export_clip: A folder's whole path
 - `part`: The whole song or the loop; without it, what was exported last
 - `clip`: A clip's id
 
@@ -788,9 +788,9 @@ Draws in animation clips, frame by frame. get_clips frames tells what frames the
 | `brush [tool] [color] [size] [smoothing] [taper] [backdrop] [song_opacity]` | sets what is given of the Paint panel's brush, for the user |
 
 - `clip`: A clip's id
-- `beat`: Where in the clip, in its content, in beats
+- `beat`: Where in the clip, in its content (in beats)
 - `color`: A colour with how solid it is, as #rrggbbaa
-- `size`: How thick, in pixels of a picture 1080 high
+- `size`: How thick (in pixels of a picture 1080 high)
 - `points`: What the stroke goes through, from 0 to 1 of the picture's width and height
 - `taper`: How far a stroke thins out at its ends
 - `erase`: Takes away what is there
@@ -820,8 +820,8 @@ Shows parts of mms to the user. get_library layouts tells what layouts and panel
 - `as`: The clip on its own, or where it is in the song
 - `dialog`: Which
 - `message`: What to write in it, for the user to send or not
-- `width`: How wide, in points
-- `height`: How high, in points
+- `width`: How wide (in points)
+- `height`: How high (in points)
 
 ### `panels`
 
@@ -843,12 +843,12 @@ Arranges the panels of the window. What changes is the layout that is on.
 
 - `panel`: A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, history, bank, launcher) or a tabbed panel's name
 - `place`: The side of the window, its middle, or a window of its own
-- `x`: With place window: how far from the left, in points
-- `y`: With place window: how far from the top, in points
+- `x`: With place window: how far from the left (in points)
+- `y`: With place window: how far from the top (in points)
 - `side`: Which side
-- `size`: How wide or high it is, in points
+- `size`: How wide or high it is (in points)
 - `share`: How much of its side a panel has, against the 1 of others
-- `name`: What it is called
+- `name`: For add_layout, rename_layout: What it is called. For add_tabbed, set_tabs, rename_tabbed, remove_tabbed: A tabbed panel's name
 - `layout`: A layout's name (get_library layouts)
 - `views`: The views in its tabs, in order
 - `new_name`: What it is called from now on
@@ -889,12 +889,12 @@ Changes mms's settings, which go for every project, and the few of the project. 
 | `reset_shortcut [shortcut]` | gives a shortcut, or all without one, the keys they come with |
 
 - `preview_autoplay`: Files picked in the browser play at once
-- `preview_volume`: How loud they do, in dB
+- `preview_volume`: How loud they do (in dB)
 - `auto_stretch`: Loops are stretched to the song's tempo when they are added
 - `audio_export`: What audio clips are exported as
 - `video_quality`: The CRF of exported video: lower is better and larger
 - `device_params`: How the device panel shows the parameters of mms's own devices
-- `clip_opacity`: How solid clips are in the arrangement, in percent
+- `clip_opacity`: How solid clips are in the arrangement (in percent)
 - `oversampling`: How much faster than the output distortion and synths run while playing
 - `render_oversampling`: The same for exports
 - `name`: What others in a session see the user as
@@ -907,7 +907,7 @@ Changes mms's settings, which go for every project, and the few of the project. 
 - `render_format`: In this project: what is exported
 - `render_height`: In this project: how many pixels high exported video is
 - `render_fps`: In this project: how many frames a second it has
-- `render_tail`: In this project: how long exports go on after the end, for what rings on, in seconds
+- `render_tail`: In this project: how long exports go on after the end, for what rings on (in seconds)
 - `theme`: A theme's name (get_library themes)
 - `colors`: What waveforms are coloured by
 - `item`: Something in the top bar
@@ -929,17 +929,17 @@ Works the window with the mouse and keys, for what no other tool does. Take a sc
 | `key key [held]` | presses a key, which does what its shortcut does |
 | `type text` | types text where the caret is |
 
-- `x`: From the left of the window, in points
-- `y`: From its top, in points
+- `x`: From the left of the window (in points)
+- `y`: From its top (in points)
 - `right`: With the right button
 - `double`: Twice
 - `held`: Keys held down meanwhile
-- `to_x`: Where it is dragged to, in points
-- `to_y`: Where it is dragged to, in points
+- `to_x`: Where it is dragged to (in points)
+- `to_y`: Where it is dragged to (in points)
 - `steps`: Over how many frames; 12 without it
 - `middle`: With the middle button
-- `dx`: How far to the right, in points
-- `dy`: How far down the content moves, in points
+- `dx`: How far to the right (in points)
+- `dy`: How far down the content moves (in points)
 - `key`: A key: A, 1, Space, Enter, Escape, Delete, ArrowLeft, F1
 - `text`: What is typed
 <!-- The end of the tools -->

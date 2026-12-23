@@ -122,7 +122,7 @@ impl Kind {
                 let needed: Vec<&str> = fields.iter().filter(|f| f.needed).map(|f| f.name).collect();
                 json!({
                     "type": "object",
-                    "properties": fields.iter().map(|f| (f.name.to_string(), f.schema(f.told()))).collect::<Map<_, _>>(),
+                    "properties": fields.iter().map(|f| (f.name.to_string(), f.schema())).collect::<Map<_, _>>(),
                     "required": needed,
                     "additionalProperties": false,
                 })
@@ -235,9 +235,9 @@ impl Param {
         }
     }
 
-    fn schema(&self, told: String) -> Value {
+    fn schema(&self) -> Value {
         let mut schema = self.kind.schema();
-        schema["description"] = told.into();
+        schema["description"] = self.told().into();
         schema
     }
 }
@@ -315,28 +315,37 @@ impl<R> Tool<R> {
         text
     }
 
-    /// All that its actions take, each once and with what it is. Where that is another in some of
-    /// the actions, it says in which.
-    fn params(&self) -> Vec<(&'static Param, String)> {
-        let mut params: Vec<(&'static Param, Vec<(String, Vec<&str>)>)> = Vec::new();
-        for action in self.actions {
-            for param in action.takes {
-                let at = params.iter().position(|(p, _)| p.name == param.name).unwrap_or_else(|| {
-                    params.push((param, Vec::new()));
-                    params.len() - 1
-                });
-                let texts = &mut params[at].1;
-                match texts.iter_mut().find(|(text, _)| *text == param.told()) {
-                    Some((_, actions)) => actions.push(action.name),
-                    None => texts.push((param.told(), vec![action.name])),
-                }
+    /// All that its actions take, each once: its name, its schema and what it is. Where it is
+    /// described otherwise in some of the actions, that says in which, and where it may be less or
+    /// more in some, the schema leaves that to their check.
+    fn params(&self) -> Vec<(&'static str, Value, String)> {
+        let mut names: Vec<&'static str> = Vec::new();
+        for param in self.actions.iter().flat_map(|a| a.takes) {
+            if !names.contains(&param.name) {
+                names.push(param.name);
             }
         }
-        let told = |texts: Vec<(String, Vec<&str>)>| match texts.as_slice() {
-            [(text, _)] => text.clone(),
-            texts => texts.iter().map(|(text, actions)| format!("For {}: {text}", actions.join(", "))).collect::<Vec<_>>().join(". "),
+        let merged = |name: &'static str| {
+            let mut schema = Value::Null;
+            let mut texts: Vec<(String, Vec<&str>)> = Vec::new();
+            for (action, param) in self.actions.iter().filter_map(|a| Some((a.name, a.takes.iter().find(|p| p.name == name)?))) {
+                let (told, kind) = (param.told(), param.kind.schema());
+                match texts.iter_mut().find(|(text, _)| *text == told) {
+                    Some((_, actions)) => actions.push(action),
+                    None => texts.push((told, vec![action])),
+                }
+                match schema.as_object_mut() {
+                    None => schema = kind,
+                    Some(schema) => schema.retain(|k, v| !["minimum", "maximum"].contains(&k.as_str()) || kind.get(k) == Some(v)),
+                }
+            }
+            let told = match texts.as_slice() {
+                [(text, _)] => text.clone(),
+                texts => texts.iter().map(|(text, actions)| format!("For {}: {text}", actions.join(", "))).collect::<Vec<_>>().join(". "),
+            };
+            (name, schema, told)
         };
-        params.into_iter().map(|(param, texts)| (param, told(texts))).collect()
+        names.into_iter().map(merged).collect()
     }
 
     /// One flat object, as some models are given no schema that chooses between several.
@@ -348,10 +357,11 @@ impl<R> Tool<R> {
             properties.insert("action".into(), json!({ "type": "string", "enum": names, "description": "What to do" }));
             needed.push("action");
         }
-        for (param, told) in self.params() {
-            properties.insert(param.name.into(), param.schema(told));
-            if self.actions.iter().all(|a| a.takes.iter().any(|p| p.name == param.name && p.needed)) {
-                needed.push(param.name);
+        for (name, mut schema, told) in self.params() {
+            schema["description"] = told.into();
+            properties.insert(name.into(), schema);
+            if self.actions.iter().all(|a| a.takes.iter().any(|p| p.name == name && p.needed)) {
+                needed.push(name);
             }
         }
         let schema = json!({ "type": "object", "properties": properties, "required": needed, "additionalProperties": false });
@@ -410,8 +420,8 @@ pub fn readme<R>(tools: &[&Tool<R>]) -> String {
         }
         let params = tool.params();
         if !params.is_empty() {
-            for (param, told) in params {
-                let _ = writeln!(out, "- `{}`: {told}", param.name);
+            for (name, _, told) in params {
+                let _ = writeln!(out, "- `{name}`: {told}");
             }
             out.push('\n');
         }
@@ -437,7 +447,7 @@ mod tests {
                 name: "make",
                 about: "makes one",
                 takes: &[
-                    Param { about: "Where to", ..AT },
+                    Param { about: "Where to", kind: Kind::any("beats"), ..AT },
                     Param::new("kind", Kind::Choice(|| vec!["midi", "audio"]), "Which"),
                     Param::new("level", Kind::Number { least: -60.0, most: 6.0, unit: "dB" }, "How loud"),
                     Param::new("notes", Kind::List(&Kind::Fields(&[Param::new("pitch", Kind::count(0, 127), "Which").needed()])), "What is in it"),
@@ -480,7 +490,7 @@ mod tests {
         assert_eq!(schema["properties"]["action"]["enum"], json!(["cut", "make"]));
         assert_eq!(schema["required"], json!(["action"]), "clip is needed by one of them only");
         assert_eq!(schema["properties"]["level"], json!({ "type": "number", "minimum": -60.0, "maximum": 6.0, "description": "How loud (in dB)" }));
-        assert_eq!(schema["properties"]["at"]["description"], "For cut: Where (in beats). For make: Where to (in beats)");
+        assert_eq!(schema["properties"]["at"], json!({ "type": "number", "description": "For cut: Where (in beats). For make: Where to (in beats)" }), "make takes one below 0");
         assert_eq!(schema["properties"]["notes"]["items"]["required"], json!(["pitch"]));
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(CLIPS.description(), "Works on clips.\nActions, with what each takes ([] may be left out):\n- cut clip at [sliced]: cuts one\n- make [at] [kind] [level] [notes] [word]: makes one");

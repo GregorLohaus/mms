@@ -441,6 +441,9 @@ impl App {
             for look in self.looks.drain(..) {
                 look(image.clone());
             }
+        } else if !self.looks.is_empty() {
+            // The picture comes back from the graphics card only while there are more to draw.
+            ctx.request_repaint();
         }
         let requests: Vec<Request> = self.control.as_ref().map(|c| c.requests()).unwrap_or_default();
         for request in requests {

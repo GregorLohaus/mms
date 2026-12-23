@@ -70,9 +70,10 @@ fn every_tool_is_as_agents_and_their_makers_want_it() {
             for param in action.takes {
                 assert!(plain(param.name) && param.name != "action", "{called} {}", param.name);
                 assert!(taken.insert(param.name), "{called} takes {} twice", param.name);
-                // Agents are told once in a tool what it may be.
-                let kind = param.kind.schema();
-                assert_eq!(kinds.entry(param.name).or_insert_with(|| kind.clone()), &kind, "{called}: {} may be something else in the same tool", param.name);
+                // Agents are told once in a tool what it is, but for how low and high it goes.
+                let mut kind = param.kind.schema();
+                kind.as_object_mut().unwrap().retain(|k, _| !["minimum", "maximum"].contains(&k.as_str()));
+                assert_eq!(kinds.entry(param.name).or_insert_with(|| kind.clone()), &kind, "{called}: {} is something else in the same tool", param.name);
             }
             if let Run::Says(words, _) = action.run {
                 let named = named(words);

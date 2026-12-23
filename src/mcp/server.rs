@@ -397,7 +397,7 @@ impl ServerHandler for Mms {
         let answer = match answered {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err("mms closed before it was done".into()),
-            Err(_) => Err(format!("mms didn't answer for {} seconds: it is busy, or shows a system dialog. What was asked for may have been begun, so look before asking again", PATIENCE.as_secs())),
+            Err(_) => Err(format!("mms didn't answer for {} seconds: it is busy, shows a system dialog, or its window is hidden. What was asked for may have been begun, so look before asking again", PATIENCE.as_secs())),
         };
         Ok(match answer {
             Ok(Answer { value, picture }) => {

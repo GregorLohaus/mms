@@ -98,7 +98,7 @@ pub enum Gives {
     Tracks(&'static str),
 }
 
-/// Makes an answer of the window's picture.
+/// Makes an answer of the window's picture, off the thread that draws.
 type Look = Box<dyn FnOnce(&ColorImage) -> Result<Answer, String> + Send>;
 
 pub enum Reply {

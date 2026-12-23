@@ -158,7 +158,7 @@ impl DrumMachine {
     pub fn new() -> Self {
         Self {
             kit: *Compiled::new(&Kit::starter()),
-            synths: (0..PADS).map(|_| DrumSynth::new()).collect(),
+            synths: (0..PADS).map(DrumSynth::on_pad).collect(),
             kicks: (0..PADS).map(|_| KickSynth::new()).collect(),
             samplers: [Sampler::default(); PADS],
             running: [None; PATTERNS],
@@ -413,7 +413,8 @@ mod tests {
         let open = [(0.0, NoteOn::held(46, 1.0))];
         let (ringing, _) = play(&mut DrumMachine::new(), &params, &[], &open, 0.6);
         let (choked, _) = play(&mut DrumMachine::new(), &params, &[], &[(0.0, NoteOn::held(46, 1.0)), (0.2, NoteOn::held(42, 1.0))], 0.6);
-        let window = at(0.25)..at(0.35);
+        // By when the closed one has died away too.
+        let window = at(0.35)..at(0.45);
         assert!(rms(&ringing[window.clone()]) > 0.01, "an open hat rings");
         assert!(rms(&choked[window.clone()]) < rms(&ringing[window]) * 0.05, "until a closed one cuts it");
     }

@@ -13,13 +13,18 @@ use super::synth::{Level, band_limited_square, square_level};
 use crate::audio_data::AudioBuffer;
 use crate::model::drum;
 
-const VOICES: usize = 8;
+/// How many hits ring over each other; and room for those cut off to fade out in, as the hits after
+/// them start.
+const RINGING: usize = 8;
+const VOICES: usize = RINGING + 4;
 /// How long a choked or stolen hit takes to fade out.
 const FADE: f64 = 0.004;
 /// The attack of every part, just long enough not to click.
 const ATTACK: f64 = 0.0003;
-/// How the parts fall: quickly at first, then a tail.
-const CURVE: f64 = 0.45;
+/// A part falls as evenly as a capacitor empties or a drum rings down: 30 dB over its decay, and is
+/// over after twice that, 60 dB down.
+const OVER: f64 = 2.0;
+const OVER_LEVEL: f64 = 0.001;
 /// The six square waves of the metal, as ratios of its pitch: the 808's.
 const METAL: [f64; 6] = [1.0, 1.4826, 1.8004, 2.5459, 2.6303, 3.8968];
 /// How far apart the two sides' metal is tuned at full width, as a fraction of its pitch.
@@ -34,6 +39,9 @@ const TOP_RING: f64 = 20000.0;
 /// How loud the model is against its modes' own level, and its snares against it.
 const MODEL_LEVEL: f64 = 0.7;
 const SNARE_LEVEL: f64 = 1.0;
+/// How far the head moves where the snares rattle as hard as it moves; a smaller move shakes them
+/// more than that, by its square root.
+const SNARE_FULL: f64 = 0.9;
 /// The rate noise is as loud at: elsewhere it is scaled so its power per Hz is the same.
 const NOISE_RATE: f64 = 48000.0;
 /// Pink noise's poles and their gains at 44.1 kHz (P. Kellet's), then its level, so it has white's
@@ -58,8 +66,19 @@ const VEL_OCTAVES: f64 = 2.0;
 const VARY_CENTS: f64 = 50.0;
 const VARY_DB: f64 = 3.0;
 const VARY_OCTAVES: f64 = 0.5;
+/// And how far across the model full Variation moves where it is struck, and how hard the mallet is.
+const VARY_PLACE: f64 = 0.3;
 /// A sample plays whole for this many of its decays, then fades over one.
 const SAMPLE_HOLD: f64 = 4.0;
+/// The click: how many cycles of its tone it is, and how loud at full.
+const CLICK_CYCLES: f64 = 2.0;
+const CLICK_GAIN: f64 = 0.4;
+/// The rate Crush counts the samples it holds at, so it sounds the same at any.
+const CRUSH_RATE: f64 = 48000.0;
+/// How many octaves down a silent hit's metal's top goes at full Vel Cutoff.
+const METAL_VEL_OCTAVES: f64 = 1.0;
+/// How far the metal's top falls over its decay, in octaves: its highest partials die first.
+const METAL_DULLS: f64 = 0.6;
 /// How hard the wash's noise drives the model at full, and where the tone tilt turns.
 const WASH: f64 = 0.02;
 const TILT_HZ: f64 = 1000.0;
@@ -204,9 +223,9 @@ impl Settings {
 
     /// How long a hit lasts, its gate aside (a sample's own length added by whoever has it).
     fn length(&self) -> f64 {
-        let noise = if self.noise_level > 0.0 { self.lead() + self.noise_decay } else { 0.0 };
-        let tone = if self.tone_level > 0.0 { self.tone_decay } else { 0.0 };
-        let metal = if self.metal_level > 0.0 { self.metal_decay } else { 0.0 };
+        let noise = if self.noise_level > 0.0 { self.lead() + self.noise_decay * OVER } else { 0.0 };
+        let tone = if self.tone_level > 0.0 { self.tone_decay * OVER } else { 0.0 };
+        let metal = if self.metal_level > 0.0 { self.metal_decay * OVER } else { 0.0 };
         let model = if self.model_level > 0.0 { Body::length(&self.strike(1.0, 1.0, 1.0)) } else { 0.0 };
         let sample = if self.sample_level > 0.0 { self.sample_decay * (SAMPLE_HOLD + 6.0) } else { 0.0 };
         self.attack + tone.max(noise).max(metal).max(model).max(sample).max(0.01)
@@ -238,7 +257,7 @@ impl Settings {
     }
 
     fn tone_env(&self, t: f64) -> f64 {
-        amp_at(t, self.attack, 0.0, self.tone_decay, CURVE)
+        falling(t, self.attack, self.tone_decay)
     }
 
     /// The noise's level: a short burst each gap, then the last one falling over the decay.
@@ -248,11 +267,11 @@ impl Settings {
             let local = t % self.burst_gap;
             return amp_at(local, self.attack.min(self.burst_gap * 0.2), 0.0, self.burst_gap * 0.8, 0.6);
         }
-        amp_at(t - lead, self.attack, 0.0, self.noise_decay, CURVE)
+        falling(t - lead, self.attack, self.noise_decay)
     }
 
     fn metal_env(&self, t: f64) -> f64 {
-        amp_at(t, self.attack, 0.0, self.metal_decay, CURVE)
+        falling(t, self.attack, self.metal_decay)
     }
 
     /// The sample's level: played whole for a few decays, then fading over one.
@@ -260,6 +279,16 @@ impl Settings {
         let hold = self.sample_decay * SAMPLE_HOLD;
         if t < self.attack { t / self.attack } else if t < hold { 1.0 } else { (-(t - hold) / self.sample_decay).exp() }
     }
+}
+
+/// A part's level `t` seconds into a hit: up over the attack, then falling evenly in dB over the
+/// decay and on to nothing.
+fn falling(t: f64, attack: f64, decay: f64) -> f64 {
+    if t < attack {
+        return t / attack;
+    }
+    let x = (t - attack) / (decay * OVER);
+    if x >= 1.0 { 0.0 } else { ((OVER_LEVEL.ln() * x).exp() - OVER_LEVEL) / (1.0 - OVER_LEVEL) }
 }
 
 /// The level of each part `t` seconds into a hit, as the editor draws them: tone, noise, metal, model.
@@ -361,6 +390,12 @@ struct Voice {
     active: bool,
     age: u64,
     pitch: u8,
+    /// The beat its note falls on, infinite for one played by hand; whether it is a flam's grace
+    /// hit; and whether what it plays at random has been drawn (in its first block, which knows
+    /// where a note played by hand falls).
+    beat: f64,
+    grace: bool,
+    drawn: bool,
     /// How far into the hit it is: less than none while a flam's main hit waits its turn.
     t: f64,
     gain: f64,
@@ -375,15 +410,17 @@ struct Voice {
     fade: f64,
     fading: bool,
     tone: [f64; 2],
-    /// The metal's squares and filters, and the noise's filters (a second set for 24 dB), for
-    /// each side.
+    /// Where the metal's squares are in their cycles, its filters, and the noise's filters (a second
+    /// set for 24 dB), for each side.
     metal: [[f64; 6]; 2],
     noise_filter: [Svf; 2],
     noise_filter2: [Svf; 2],
     metal_filter: [[Svf; 3]; 2],
     /// The noise both sides share, and the noise that sets them apart, from its note.
     noise: [Noise; 2],
-    /// How much softer than its hardness the model is struck, from the velocity.
+    /// How much softer than the loudest the hit is, and than its hardness the model is struck, from
+    /// the velocity.
+    soft: f64,
     softer: f64,
     /// Whether the model has been struck yet (on the first sample it plays, which knows the rate).
     struck: bool,
@@ -401,11 +438,42 @@ struct Voice {
     pitch_mul: f64,
     level_mul: f64,
     cutoff_mul_vary: f64,
-    /// The wash's noise, the tone tilt's state each side, and what Crush holds and for how long.
+    /// How far from where it is set the model is struck, and how much harder.
+    astray: [f64; 2],
+    /// The wash's noise, the tone tilt's state each side, and what Crush holds and for how much
+    /// longer, in samples at `CRUSH_RATE`.
     wash_noise: u32,
     tilt: [f64; 2],
     crush_held: [f64; 2],
-    crush_count: [u32; 2],
+    crush_left: f64,
+}
+
+impl Voice {
+    /// Draws what the hit plays at random from its note, where it falls and which of a machine's pads
+    /// it is: the same every time it is played there (a copy of the track inverted cancels it), but
+    /// for its variation, which wanders from hit to hit.
+    fn draw(&mut self, beat: f64, pad: u32, variation: f64) {
+        self.drawn = true;
+        // A machine's pattern plays its steps without saying where they fall: taken as the next 96th of
+        // a beat, wherever before it the block it starts in does.
+        let beat = if self.beat.is_finite() { self.beat } else { (beat * 96.0 - 1e-6).ceil() / 96.0 };
+        // A grace hit hisses apart from the hit it comes before, and two pads struck together.
+        let part = (2 * pad + self.grace as u32).wrapping_mul(0x9E37_79B9);
+        let seed = super::dsp::note_seed(&NoteOn { beat, ..NoteOn::held(self.pitch, 1.0) }) ^ part | 1;
+        self.noise = [Noise { seed, ..Noise::default() }, Noise { seed: seed.rotate_left(16) ^ 0x8765_4321 | 1, ..Noise::default() }];
+        self.snare_noise = [seed.rotate_left(8) ^ 0x2545_F491 | 1, seed.rotate_left(24) ^ 0x9E37_79B9 | 1];
+        self.wash_noise = seed.rotate_left(4) ^ 0x1234_5678 | 1;
+        // The metal's oscillators run all the time in the machines it is from, so a hit finds them
+        // anywhere in their cycles, both sides' alike.
+        let mut turning = seed.rotate_left(12) ^ 0x5BD1_E995 | 1;
+        self.metal = [std::array::from_fn(|_| 0.5 + 0.5 * white(&mut turning)); 2];
+        let mut varying = seed ^ (self.age as u32).wrapping_mul(0x9E37_79B9) | 1;
+        let mut wander = || white(&mut varying) * variation;
+        self.pitch_mul = 2f64.powf(wander() * VARY_CENTS / 1200.0);
+        self.level_mul = 10f64.powf(-wander().abs() * VARY_DB / 20.0);
+        self.cutoff_mul_vary = 2f64.powf(wander() * VARY_OCTAVES);
+        self.astray = [wander() * VARY_PLACE, wander() * VARY_PLACE];
+    }
 }
 
 pub struct DrumSynth {
@@ -414,57 +482,61 @@ pub struct DrumSynth {
     bodies: Box<[Body; VOICES]>,
     counter: u64,
     glides: Glides,
+    /// Which of a machine's pads it is.
+    pad: u32,
 }
 
 impl DrumSynth {
     pub fn new() -> Self {
+        Self::on_pad(0)
+    }
+
+    /// The drum of a machine's pad `pad`: its noise is its own, so pads struck together don't play one
+    /// noise twice.
+    pub fn on_pad(pad: usize) -> Self {
         super::modal::prepare();
-        Self { voices: [Voice::default(); VOICES], bodies: Box::new(std::array::from_fn(|_| Body::default())), counter: 0, glides: Glides::new() }
+        Self { voices: [Voice::default(); VOICES], bodies: Box::new(std::array::from_fn(|_| Body::default())), counter: 0, glides: Glides::new(), pad: pad as u32 }
     }
 
-    /// A free voice, or the oldest.
-    fn slot(&self) -> usize {
-        match self.voices.iter().position(|v| !v.active) {
-            Some(slot) => slot,
-            None => self.voices.iter().enumerate().min_by_key(|(_, v)| v.age).map_or(0, |(i, _)| i),
+    /// A free voice; with as many ringing as may, the oldest fades out. Only when hits come quicker
+    /// than those fade is the one that has faded most cut off.
+    fn slot(&mut self) -> usize {
+        if self.voices.iter().filter(|v| v.active && !v.fading).count() >= RINGING
+            && let Some(oldest) = self.voices.iter_mut().filter(|v| v.active && !v.fading).min_by_key(|v| v.age)
+        {
+            oldest.fading = true;
         }
+        let free = self.voices.iter().position(|v| !v.active);
+        free.or_else(|| (0..VOICES).min_by(|a, b| self.voices[*a].fade.total_cmp(&self.voices[*b].fade))).unwrap_or(0)
     }
 
-    /// Starts a hit of `note` `gain` as loud, `delay` seconds from now.
-    fn start(&mut self, note: NoteOn, s: &Settings, gain: f64, delay: f64) {
+    /// Starts a hit of `note`, or the grace hit `grace` as loud before it, `delay` seconds from now.
+    fn start(&mut self, note: NoteOn, s: &Settings, grace: Option<f64>, delay: f64) {
         let slot = self.slot();
         self.counter += 1;
         let semis = s.tune + s.key_track * (note.pitch as f64 - drum::ROOT as f64);
-        // What this hit's velocity and the drum's variation make of it: a soft hit sweeps less,
-        // has less noise and a darker one, and drives less; every hit wanders a little.
-        let soft = 1.0 - note.velocity as f64;
-        // The noise is the note's, the same every time it is played (a copy of the track inverted
-        // cancels it); only the variation changes from hit to hit.
-        let seed = super::dsp::note_seed(&note);
-        let mut varying = seed ^ (self.counter as u32).wrapping_mul(0x9E37_79B9) | 1;
-        let wander = |seed: &mut u32| white(seed) * s.variation;
-        let (dp, dl, dc) = (wander(&mut varying), wander(&mut varying), wander(&mut varying));
+        // What this hit's velocity makes of it: a soft one (a grace hit as soft as it is) sweeps
+        // less, has less noise and a darker one, and drives less.
+        let gain = grace.unwrap_or(1.0);
+        let soft = 1.0 - note.velocity as f64 * gain;
         self.voices[slot] = Voice {
             active: true,
             age: self.counter,
             pitch: note.pitch,
+            beat: note.beat,
+            grace: grace.is_some(),
             t: -delay,
             gain: (1.0 - s.velocity + s.velocity * note.velocity as f64) * gain,
             scale: 2f64.powf(semis / 12.0),
             end: note.end,
             gate: 1.0,
             fade: 1.0,
-            noise: [Noise { seed, ..Noise::default() }, Noise { seed: seed.rotate_left(16) ^ 0x8765_4321 | 1, ..Noise::default() }],
+            soft,
             softer: s.velocity * soft,
-            snare_noise: [seed.rotate_left(8) ^ 0x2545_F491 | 1, seed.rotate_left(24) ^ 0x9E37_79B9 | 1],
             sweep_mul: 1.0 - s.vel_sweep * soft,
             noise_mul: 1.0 - s.vel_noise * soft,
             cutoff_mul: 2f64.powf(-VEL_OCTAVES * s.vel_cutoff * soft),
             drive_mul: 1.0 - s.vel_drive * soft,
-            pitch_mul: 2f64.powf(dp * VARY_CENTS / 1200.0),
-            level_mul: 10f64.powf(-dl.abs() * VARY_DB / 20.0),
-            cutoff_mul_vary: 2f64.powf(dc * VARY_OCTAVES),
-            wash_noise: seed.rotate_left(4) ^ 0x1234_5678 | 1,
             ..Voice::default()
         };
     }
@@ -505,10 +577,10 @@ impl Instrument for DrumSynth {
         }
         // A flam: a softer grace hit now, the hit itself a moment later.
         if s.flam > 0.0 {
-            self.start(note, &s, s.flam, 0.0);
-            self.start(note, &s, 1.0, s.flam_time);
+            self.start(note, &s, Some(s.flam), 0.0);
+            self.start(note, &s, None, s.flam_time);
         } else {
-            self.start(note, &s, 1.0, 0.0);
+            self.start(note, &s, None, 0.0);
         }
     }
 
@@ -550,11 +622,16 @@ impl Instrument for DrumSynth {
         let sounds = |index: usize, fallback: f64| level_at(index, 0, fallback) > 0.0 || param(params, index, fallback) > 0.0;
         let (tone_on, noise_on, metal_on, click_on) = (sounds(drum::TONE_LEVEL, 65.0), sounds(drum::NOISE_LEVEL, 70.0), sounds(drum::METAL_LEVEL, 0.0), sounds(drum::CLICK_LEVEL, 35.0));
         let model_on = sounds(drum::MODEL_LEVEL, 0.0);
+        let output: [f64; super::dsp::SLICE] = std::array::from_fn(|i| db_to_gain(knobs.at(drum::OUTPUT, i.min(ctx.len - 1), 0.0)));
         let pinking = Pinking::at(rate);
         // Noise as loud per Hz at any rate: more samples a second, each a little louder.
         let loud = (rate / NOISE_RATE).sqrt();
         let snare_g = coefficient(SNARE_BAND, rate);
         let fall = (-dt / SNARE_FALL).exp();
+        // When each part has died away, and plays no more.
+        let [tone_over, noise_over, metal_over] = [s.tone_decay, s.lead() / OVER + s.noise_decay, s.metal_decay].map(|decay| s.attack + decay * OVER);
+        let bent_until = if s.bend == 0.0 { s.sweep_time } else { s.sweep_time.max(s.bend_time) };
+        let crush_step = CRUSH_RATE / rate;
         let tilt_c = 1.0 - (-TAU * TILT_HZ.min(rate * 0.4) / rate).exp();
         for k in 0..VOICES {
             if !self.voices[k].active {
@@ -564,11 +641,19 @@ impl Instrument for DrumSynth {
                 self.voices[k].closing = true;
             }
             let mut v = self.voices[k];
+            if !v.drawn {
+                v.draw(ctx.beat, self.pad, s.variation);
+            }
             let cutoff = s.noise_cutoff * v.scale * v.cutoff_mul * v.cutoff_mul_vary;
             let mut noise_g = coefficient(cutoff, rate);
             let metal_g = coefficient(s.metal_tone * v.scale, rate);
-            // The metal is a band from its tone up: the squares' highest partials are left out.
-            let metal_top = coefficient(s.metal_tone * v.scale * 2.5, rate);
+            // The metal is a band from its tone up: the squares' highest partials are left out, more
+            // of them for a soft hit, and as it dies away.
+            let metal_top_at = |t: f64| {
+                let dulled = METAL_DULLS * (t / s.metal_decay).clamp(0.0, OVER) + METAL_VEL_OCTAVES * s.vel_cutoff * v.soft;
+                coefficient(s.metal_tone * v.scale * 2.5 * 2f64.powf(-dulled), rate)
+            };
+            let mut metal_top = metal_top_at(v.t);
             // The noise on each side: what they share and, by the width, what sets them apart, at
             // the level one alone has.
             let spread = 1.0 / (1.0 + s.width * s.width).sqrt();
@@ -597,7 +682,8 @@ impl Instrument for DrumSynth {
                     continue;
                 }
                 if !v.struck && model_on {
-                    body.strike(&s.strike(v.scale * v.pitch_mul, v.gain, v.softer), rate);
+                    let strike = s.strike(v.scale * v.pitch_mul, v.gain, v.softer);
+                    body.strike(&Strike { position: (strike.position + v.astray[0]).clamp(0.0, 1.0), hardness: (strike.hardness + v.astray[1]).clamp(0.0, 1.0), ..strike }, rate);
                     v.struck = true;
                 }
                 if s.metal_sweep > 0.0 && i % 16 == 0 && t < s.metal_sweep_time {
@@ -605,9 +691,10 @@ impl Instrument for DrumSynth {
                 }
                 let mut x = 0.0;
                 let mut sides = [0.0f64; 2];
-                if tone_on {
+                if tone_on && t < tone_over {
                     // The sweep (less for a soft hit) and the bend under it.
-                    let freq = s.pitch * v.scale * v.pitch_mul * 2f64.powf((s.sweep * v.sweep_mul * sweep_at(t, s.sweep_time, 0.4) + s.bend * sweep_at(t, s.bend_time, 0.6)) / 12.0);
+                    let bent = if t < bent_until { 2f64.powf((s.sweep * v.sweep_mul * sweep_at(t, s.sweep_time, 0.4) + s.bend * sweep_at(t, s.bend_time, 0.6)) / 12.0) } else { 1.0 };
+                    let freq = s.pitch * v.scale * v.pitch_mul * bent;
                     v.tone[0] = (v.tone[0] + freq * dt).fract();
                     v.tone[1] = (v.tone[1] + freq * s.overtone * dt).fract();
                     let env = s.tone_env(t);
@@ -616,7 +703,7 @@ impl Instrument for DrumSynth {
                     let body = wave((v.tone[0] + s.fm * over).fract(), s.triangle) + s.overtone_level * over;
                     x += body / (1.0 + s.overtone_level) * env * level_at(drum::TONE_LEVEL, i, 65.0);
                 }
-                if noise_on {
+                if noise_on && t < noise_over {
                     let shape = s.noise_env(t);
                     if s.noise_env != 0.0 {
                         // The cutoff's envelope: up or down by its octaves, falling over its time.
@@ -636,7 +723,10 @@ impl Instrument for DrumSynth {
                         sides[side] += filtered * env;
                     }
                 }
-                if metal_on {
+                if metal_on && t < metal_over {
+                    if i % 16 == 0 {
+                        metal_top = metal_top_at(t);
+                    }
                     let env = s.metal_env(t) * level_at(drum::METAL_LEVEL, i, 0.0);
                     for side in 0..2 {
                         let mut square = [0.0; 6];
@@ -676,19 +766,22 @@ impl Instrument for DrumSynth {
                     v.rattle = y.abs().max(v.rattle * fall);
                     let snares = level_at(drum::MODEL_SNARES, i, 0.0) * level_at(drum::MODEL_LEVEL, i, 0.0);
                     if snares > 0.0 {
+                        // A small move still shakes them well, so they outlast a hard hit's crack.
+                        let pushed = (SNARE_FULL * v.rattle).sqrt();
                         let (shared, apart) = (white(&mut v.snare_noise[0]) * loud, white(&mut v.snare_noise[1]) * loud * s.width);
                         for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
                             let rattle = v.snare_filter[side].run(shared + sign * apart, snare_g, 1.5)[1] * 1.5;
-                            sides[side] += rattle * v.rattle * snares * spread * SNARE_LEVEL;
+                            sides[side] += rattle * pushed * snares * spread * SNARE_LEVEL;
                         }
                     }
                 }
-                // The attack's ramp, for the click and the sample (the parts have their own).
-                let rising = (t / s.attack).min(1.0);
                 if click_on {
+                    // Two cycles rising and falling smoothly, so the shortest attack has nothing to
+                    // round off: only a longer one's ramp softens it.
                     let n = t * s.click_tone * v.scale.sqrt();
-                    if n < 1.0 {
-                        x += (1.0 - n) * (PI * n * 2.0).cos() * level_at(drum::CLICK_LEVEL, i, 35.0) * rising;
+                    if n < CLICK_CYCLES {
+                        let rising = (t / (s.attack - ATTACK).max(1e-9)).min(1.0);
+                        x += (TAU * n).sin() * (PI * n / CLICK_CYCLES).sin().powi(2) * CLICK_GAIN * level_at(drum::CLICK_LEVEL, i, 35.0) * rising;
                     }
                 }
                 if let Some(buffer) = sample
@@ -700,7 +793,7 @@ impl Instrument for DrumSynth {
                     let pos = s.sample_start * buffer.len() as f64 + t * rate * ratio;
                     if (pos as usize) + 2 < buffer.len() {
                         let [l, r] = super::stretch::sinc(pos, ratio, |j| super::stretch::frame(buffer, j));
-                        let env = s.sample_env(t) * level_at(drum::SAMPLE_LEVEL, i, 0.0) * rising;
+                        let env = s.sample_env(t) * level_at(drum::SAMPLE_LEVEL, i, 0.0);
                         sides[0] += l * env;
                         sides[1] += r * env;
                     }
@@ -711,8 +804,11 @@ impl Instrument for DrumSynth {
                 if v.fading {
                     v.fade -= dt / FADE;
                 }
-                let level = db_to_gain(knobs.at(drum::OUTPUT, i, 0.0)) * v.level_mul * v.gate.max(0.0) * v.fade.max(0.0);
+                let level = output[i] * v.level_mul * v.gate.max(0.0) * v.fade.max(0.0);
                 let amount = drive_amount(i);
+                let hold = 1.0 + (amount * amount * 24.0).floor();
+                let take = hold == 1.0 || v.crush_left <= 0.0;
+                v.crush_left = if take { (v.crush_left + hold).min(hold) } else { v.crush_left } - crush_step;
                 for (side, out_side) in [&mut out.l, &mut out.r].into_iter().enumerate() {
                     // The tilt, the highs up or down against the lows, into the drive (which
                     // keeps it under full scale).
@@ -721,11 +817,9 @@ impl Instrument for DrumSynth {
                     let y = y + s.tone_tilt * (y - v.tilt[side]) * if s.tone_tilt > 0.0 { 2.0 } else { 1.0 };
                     let y = if s.drive_type == 3 {
                         // Crush holds each sample for a few, fewer bits the harder.
-                        let hold = 1 + (amount * amount * 24.0) as u32;
-                        if v.crush_count[side].is_multiple_of(hold) {
+                        if take {
                             v.crush_held[side] = y;
                         }
-                        v.crush_count[side] = v.crush_count[side].wrapping_add(1);
                         v.crush_held[side]
                     } else {
                         y
@@ -1035,8 +1129,8 @@ mod tests {
             let open = preview(&preset(name), 1.0, RATE);
             assert!(rms(&open[at(0.3)..at(0.4)]) > 0.005, "{name} is still open at 0.3 s: {}", rms(&open[at(0.3)..at(0.4)]));
         }
-        let tom = preview(&preset("Tom"), 1.0, RATE);
-        assert!(rms(&tom[at(0.6)..]) < 1e-3, "a tom is done by then");
+        let tom = preview(&preset("Tom"), 1.2, RATE);
+        assert!(rms(&tom[at(0.9)..]) < 1e-3, "a tom is done by then");
     }
 
     fn hit(params: &[f32], notes: &[(f32, NoteOn)], seconds: f32) -> Vec<f32> {
@@ -1113,7 +1207,7 @@ mod tests {
         assert!((octave_down - 70.0).abs() < 6.0, "an octave down: {octave_down}");
         // Without key tracking every note plays the same drum: its tone exactly, its noise (drawn
         // from the note) as loud.
-        let mut snare = preset("Snare");
+        let mut snare = edited("Snare", &[(drum::VARIATION, 0.0)]);
         let (noise, snares) = (snare[drum::NOISE_LEVEL], snare[drum::MODEL_SNARES]);
         (snare[drum::NOISE_LEVEL], snare[drum::MODEL_SNARES]) = (0.0, 0.0);
         let a = hit(&snare, &[(0.0, NoteOn::held(40, 1.0))], 0.1);
@@ -1317,5 +1411,203 @@ mod tests {
         };
         let ((dark, _), (flat, _), (bright, peak)) = (tilted(-100.0), tilted(0.0), tilted(100.0));
         assert!(dark < 0.3 * flat && bright > 1.3 * flat && peak <= 1.0, "{dark:.0}, {flat:.0}, {bright:.0} Hz, peak {peak:.2}");
+    }
+
+    /// How alike `a` and `b` are, −1 to 1.
+    fn alike(a: &[f32], b: &[f32]) -> f64 {
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
+        dot(a, b) / (dot(a, a) * dot(b, b)).sqrt().max(1e-12)
+    }
+
+    /// One part alone, undriven, in the middle, with `edits`.
+    fn part(level: usize, edits: &[(usize, f32)]) -> Vec<f32> {
+        let mut all = vec![(drum::TONE_LEVEL, 0.0), (drum::NOISE_LEVEL, 0.0), (drum::METAL_LEVEL, 0.0), (drum::CLICK_LEVEL, 0.0), (drum::DRIVE, 0.0), (drum::WIDTH, 0.0), (drum::SWEEP, 0.0), (level, 60.0)];
+        all.extend(edits);
+        with(&all)
+    }
+
+    #[test]
+    fn a_part_falls_evenly_rather_than_shutting_like_a_gate() {
+        for (level, decay) in [(drum::TONE_LEVEL, drum::TONE_DECAY), (drum::NOISE_LEVEL, drum::NOISE_DECAY), (drum::METAL_LEVEL, drum::METAL_DECAY)] {
+            let x = preview(&part(level, &[(decay, 400.0)]), 1.0, RATE);
+            let fell = |from: f32, to: f32| level_db(&x[at(from)..at(from + 0.04)]) - level_db(&x[at(to)..at(to + 0.04)]);
+            let (first, second, third) = (fell(0.05, 0.2), fell(0.2, 0.35), fell(0.35, 0.5));
+            // It fell 13 dB, then 35, then over 100: the last of a snare's noise went at once, its head ringing on.
+            assert!((first - 11.25).abs() < 2.0, "30 dB over its decay: {first:.1} dB in 150 ms");
+            assert!((second - first).abs() < 2.5 && (third - first).abs() < 2.5, "and as quickly later: {second:.1}, {third:.1} dB");
+            assert!(rms(&x[at(0.81)..]) < 1e-6, "done by twice its decay");
+        }
+    }
+
+    #[test]
+    fn a_click_is_as_strong_whatever_its_tone() {
+        let peak = |tone: f32| preview(&part(drum::CLICK_LEVEL, &[(drum::CLICK_TONE, tone)]), 0.02, RATE).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let low = peak(1000.0);
+        for tone in [2500.0, 6000.0, 12000.0] {
+            let apart = 20.0 * (peak(tone) / low).log10();
+            // The attack's ramp took 11 dB off a 6 kHz one and 17 off a 12 kHz one: a hat's never came through.
+            assert!(apart.abs() < 1.5, "{tone} Hz: {apart:.1} dB against 1 kHz's");
+        }
+        assert!(peak(6000.0) > 2.0 * preview(&part(drum::CLICK_LEVEL, &[(drum::CLICK_TONE, 6000.0), (drum::ATTACK, 5.0)]), 0.02, RATE).iter().fold(0.0f32, |m, v| m.max(v.abs())), "a slow attack still softens it");
+    }
+
+    /// Hits a pad plays by hand or from a pattern, whose notes have no beat of their own: each from
+    /// its first sample, `step` seconds apart, on `pad`.
+    fn by_hand(params: &[f32], pad: usize, step: f32, count: usize) -> Vec<Vec<f32>> {
+        const SLICE: usize = super::super::dsp::SLICE;
+        let mut synth = DrumSynth::on_pad(pad);
+        let every = (step * RATE) as usize / SLICE;
+        (0..count * every)
+            .map(|frame| {
+                if frame % every == 0 {
+                    synth.note_on(NoteOn::held(drum::ROOT, 1.0), params);
+                }
+                let beat = (frame * SLICE) as f64 / RATE as f64 * 2.0;
+                let ctx = Context { sample_rate: RATE, beat, position: beat, beats_per_sample: 2.0 / RATE as f64, len: SLICE, tempo: 120.0, playing: true, frame: (frame * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+                let mut block = Block::default();
+                synth.render(&ctx, params, &[], &mut block);
+                block.l
+            })
+            .collect::<Vec<_>>()
+            .chunks(every)
+            .map(|c| c.concat())
+            .collect()
+    }
+
+    #[test]
+    fn hits_repeated_and_pads_struck_together_each_have_their_own_noise() {
+        // Each was the last over again, sample for sample (1.000): notes with no beat drew one seed,
+        // and the metal's squares all started at once.
+        let noise = part(drum::NOISE_LEVEL, &[(drum::NOISE_DECAY, 60.0)]);
+        let cowbell = part(drum::METAL_LEVEL, &[(drum::METAL_TYPE, 2.0), (drum::METAL_PITCH, 205.3), (drum::METAL_TONE, 1400.0), (drum::METAL_DECAY, 60.0)]);
+        for (name, params, most) in [("noise", &noise, 0.1), ("a cowbell", &cowbell, 0.99)] {
+            let hits = by_hand(params, 0, 0.2, 4);
+            for k in 1..4 {
+                let same = alike(&hits[0], &hits[k]);
+                assert!(same < most, "{name}: hit {k} is {same:.3} the first");
+                assert!((level_db(&hits[0]) - level_db(&hits[k])).abs() < 1.5, "but as loud");
+            }
+        }
+        let same = alike(&by_hand(&noise, 2, 0.2, 1)[0], &by_hand(&noise, 3, 0.2, 1)[0]);
+        assert!(same.abs() < 0.1, "a snare and a clap on one step: {same:.3} alike");
+        let drawn = |beat: f64| {
+            let mut v = Voice { pitch: drum::ROOT, beat: f64::NEG_INFINITY, ..Voice::default() };
+            v.draw(beat, 0, 0.0);
+            v.noise[0].seed
+        };
+        assert!(drawn(1.75) == drawn(1.7475) && drawn(1.75) == drawn(1.75 + 1e-12), "a step plays the same wherever its block starts");
+        assert_ne!(drawn(1.75), drawn(2.0), "and the next another");
+    }
+
+    #[test]
+    fn variation_moves_where_a_model_is_struck() {
+        let four = |variation: f32| by_hand(&edited("Bongo", &[(drum::VARIATION, variation), (drum::CLICK_LEVEL, 0.0)]), 0, 0.5, 4).iter().map(|x| centroid(x)).collect::<Vec<f32>>();
+        let spread = |c: &[f32]| c.iter().fold(0.0f32, |m, v| m.max(*v)) / c.iter().fold(f32::MAX, |m, v| m.min(*v));
+        assert!(spread(&four(0.0)) < 1.001, "struck alike each time without it");
+        // A model's hits only moved in pitch: 1.01 at 40%.
+        assert!(spread(&four(40.0)) > 1.05, "each a little brighter or duller with it: {:?}", four(40.0));
+    }
+
+    #[test]
+    fn a_flams_two_hits_do_not_comb_each_other() {
+        let params = part(drum::NOISE_LEVEL, &[(drum::FLAM, 60.0), (drum::FLAM_TIME, 25.0)]);
+        let x = preview(&params, 0.3, RATE);
+        let same = alike(&x[..x.len() - at(0.025)], &x[at(0.025)..]);
+        // One noise twice, 25 ms apart, is notched every 40 Hz: 0.49 alike.
+        assert!(same.abs() < 0.1, "the grace hit's noise is {same:.3} the hit's");
+    }
+
+    #[test]
+    fn a_ringing_hit_fades_out_as_a_ninth_takes_its_place() {
+        for name in ["Singing Bowl", "Concert Bass Drum"] {
+            let params = edited(name, &[(drum::VARIATION, 0.0), (drum::VELOCITY, 100.0)]);
+            // One loud hit, then seven so soft they only fill the voices, and a ninth: what it does to
+            // the first, its own sound taken away.
+            let notes: Vec<(f32, u8, f32)> = (0..9).map(|k| (k as f32 * 0.128, drum::ROOT, if k == 0 { 1.0 } else { 0.01 })).collect();
+            let play = |notes: &[(f32, u8, f32)]| hits(&params, notes, 1.2, &[]);
+            let rung = play(&notes[..8]);
+            let taken: Vec<f32> = play(&notes).iter().zip(play(&notes[8..])).map(|(all, ninth)| all - ninth).collect();
+            let ninth = at(8.0 * 0.128);
+            let steepest = |x: &[f32]| x[ninth - 480..ninth + 480].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+            let (had, has) = (steepest(&rung), steepest(&taken));
+            // Cut off there, it jumped 18 times as far as a bowl moves in a sample, and 82 a bass drum.
+            assert!(has < 1.6 * had, "{name}: a step of {has} where it moves {had}");
+        }
+    }
+
+    #[test]
+    fn metal_dulls_as_it_dies_and_when_struck_softly() {
+        let params = |vel_cutoff: f32| part(drum::METAL_LEVEL, &[(drum::METAL_TONE, 5000.0), (drum::METAL_DECAY, 500.0), (drum::VEL_CUTOFF, vel_cutoff)]);
+        let x = preview(&params(0.0), 1.0, RATE);
+        let (early, late) = (centroid(&x[at(0.01)..at(0.06)]), centroid(&x[at(0.42)..at(0.47)]));
+        // It kept its colour to its end: 0.98 of it.
+        assert!(late < 0.96 * early, "{early:.0} Hz early, {late:.0} late");
+        let soft = |vel_cutoff: f32| centroid(&hits(&params(vel_cutoff), &[(0.0, drum::ROOT, 0.3)], 0.06, &[]));
+        // Vel Cutoff left metal as bright however softly it was struck.
+        assert!(soft(100.0) < 0.9 * soft(0.0), "{:.0} Hz against {:.0}", soft(100.0), soft(0.0));
+    }
+
+    #[test]
+    fn crush_sounds_the_same_at_any_rate() {
+        let params = edited("Tom", &[(drum::DRIVE_TYPE, 3.0), (drum::DRIVE, 65.0), (drum::NOISE_LEVEL, 0.0), (drum::CLICK_LEVEL, 0.0), (drum::VARIATION, 0.0)]);
+        let grit = |rate: f32| {
+            let bands = band_power(&preview(&params, 0.3, rate), rate, &[20.0, 3000.0, 6000.0, 10000.0, 20000.0]);
+            bands.iter().map(|b| 10.0 * b.log10()).collect::<Vec<f64>>()
+        };
+        let (low, high) = (grit(48000.0), grit(96000.0));
+        // It held as many samples at any rate, so half as long at 96 kHz: 7.5 dB less from 3 to 6 kHz.
+        for (l, h) in low.iter().zip(&high) {
+            assert!((l - h).abs() < 1.5, "48 kHz {low:.1?} against 96 kHz {high:.1?}");
+        }
+    }
+
+    #[test]
+    fn a_snares_wires_outlast_the_crack() {
+        let params = edited("Acoustic Snare", &[(drum::CLICK_LEVEL, 0.0), (drum::VARIATION, 0.0)]);
+        let x = preview(&params, 0.5, RATE);
+        let wires = |from: f32, to: f32| 10.0 * band_power(&x[at(from)..at(to)], RATE, &[2500.0, 10000.0])[0].log10();
+        let fell = wires(0.0, 0.02) - wires(0.08, 0.1);
+        // Only as loud as the head's movement, they were 29.6 dB down by then, the head ringing on bare.
+        assert!(fell < 21.0, "{fell:.1} dB down 80 ms on");
+    }
+
+    #[test]
+    fn a_bowl_and_a_bell_beat_as_they_ring() {
+        for (name, pitch) in [("Singing Bowl", 330.0f64), ("Church Bell", 880.0)] {
+            let x = preview(&edited(name, &[(drum::VARIATION, 0.0)]), 3.5, RATE);
+            // The level of one of its partials every 50 ms, against an even fall.
+            let level: Vec<f64> = (0..60)
+                .map(|k| {
+                    let a = at(0.1 + k as f32 * 0.05);
+                    let (re, im) = x[a..a + 4800].iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                        let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / 4800.0).cos();
+                        let turn = std::f64::consts::TAU * pitch * i as f64 / RATE as f64;
+                        (re + *v as f64 * w * turn.cos(), im + *v as f64 * w * turn.sin())
+                    });
+                    10.0 * (re * re + im * im).log10()
+                })
+                .collect();
+            let n = level.len() as f64;
+            let (mx, my) = ((n - 1.0) / 2.0, level.iter().sum::<f64>() / n);
+            let slope = level.iter().enumerate().map(|(i, v)| (i as f64 - mx) * (v - my)).sum::<f64>() / level.iter().enumerate().map(|(i, _)| (i as f64 - mx).powi(2)).sum::<f64>();
+            let off: Vec<f64> = level.iter().enumerate().map(|(i, v)| v - my - slope * (i as f64 - mx)).collect();
+            let sway = off.iter().fold(f64::MIN, |m, v| m.max(*v)) - off.iter().fold(f64::MAX, |m, v| m.min(*v));
+            // Each partial alone, falling along a straight line, it swayed under 1 dB: a sine dying away.
+            assert!(sway > 5.0, "{name}'s partial sways {sway:.1} dB");
+        }
+    }
+
+    #[test]
+    fn a_soft_hit_on_a_preset_is_duller_and_presets_are_about_as_loud() {
+        // These lost only level: 0.95 to 1.02 of the loud hit's brightness.
+        for name in ["Snare", "Clap", "Hi-Hat", "Open Hat Techno", "Open Hat House", "Cymbal", "Shaker"] {
+            let hit = |velocity: f32| centroid(&hits(&preset(name), &[(0.0, drum::ROOT, velocity)], 0.1, &[]));
+            assert!(hit(0.3) < 0.93 * hit(1.0), "{name}: {:.0} Hz against {:.0}", hit(0.3), hit(1.0));
+        }
+        // The loudest 100 ms of what isn't over in a moment: 12 dB apart, a triangle over a snare.
+        let loudest = |name: &str| preview(&preset(name), 0.6, RATE).chunks(4800).map(level_db).fold(f32::MIN, f32::max);
+        let levels: Vec<(f32, &str)> = ["Snare", "Acoustic Snare", "909 Snare", "Brush Snare", "Clap", "909 Clap", "Tom", "Electronic Tom", "Simmons Tom", "Hi-Hat", "Open Hat House", "Open Hat Techno", "Cymbal", "Crash", "Ride", "Cowbell", "Triangle", "Glockenspiel", "Gong", "Church Bell", "Singing Bowl", "Zap"].map(|n| (loudest(n), n)).to_vec();
+        let (low, high) = (levels.iter().fold(f32::MAX, |m, v| m.min(v.0)), levels.iter().fold(f32::MIN, |m, v| m.max(v.0)));
+        assert!(high - low < 9.0, "{levels:?}");
     }
 }

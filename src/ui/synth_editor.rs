@@ -4,8 +4,11 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::devices::param_knob_labeled;
+use super::filter_plot::{Drawn, RANGE, dropped};
+use super::fx_editor::set;
+use super::response::Response;
 use super::theme;
-use super::widgets::{self, Blocks, Table};
+use super::widgets::{self, Blocks, Handle, Table, handles};
 use crate::media_cache::MediaCache;
 use crate::model::{ClipKind, MediaRef, ModSource, Modulator, ParamTarget, Project, Track, Uid, poly};
 use crate::multiplayer::On;
@@ -397,6 +400,17 @@ fn filter_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &
             }
         });
         table.line(|ui| combo(ui, track, device, kind));
+        let playhead = session.transport.playhead;
+        let v = |index: usize| value(track, device, index, playhead);
+        let drawn = Drawn { kind: v(kind).round() as usize, cutoff: v(cutoff), resonance: v(reso) / 100.0, mix: 1.0, rate: session.tap_rate };
+        let (painter, response) = table.graph("Response", PREVIEW_H, Sense::drag());
+        drawn.paint(&painter, &Response::new(&painter, response.rect, RANGE), Stroke::new(1.6_f32, color));
+        if let Some((_, pos)) = handles(&painter, &response, &[Handle::new(cutoff, "Cutoff and Resonance", drawn.dot(response.rect), color)]).dragged() {
+            let (hz, resonance) = dropped(response.rect, pos);
+            set(track, device, cutoff, hz);
+            set(track, device, reso, resonance * 100.0);
+            session.action_label = Some("Filter".into());
+        }
         let mut shown = vec![(cutoff, "Cutoff"), (reso, "Reso"), (track_i, "Key Track"), (env, "Env Amt")];
         if !second {
             shown.extend([(poly::DRIVE, "Drive"), (poly::FILTER_VEL, "Env Vel"), (poly::ENV_PITCH, "Env Pitch")]);
@@ -620,7 +634,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Glow" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -688,6 +702,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Glow" => super::glow_editor::body(table, track, device, session),
                         "Utility" => super::utility_editor::body(table, track, device, session),
+                        "Vocoder" => super::vocoder_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
                         name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media, &keys),
                         _ => {}

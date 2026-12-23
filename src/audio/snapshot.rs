@@ -7,7 +7,7 @@ use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{comp, AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, StretchMode, Track, Uid, WarpMarker};
+use crate::model::{comp, AutomationLane, ClipContent, Edge, Flow, Modulator, Param, ParamTarget, Project, StretchMode, Track, Uid, WarpMarker};
 
 pub struct ParamSource {
     param: Param,
@@ -159,6 +159,22 @@ pub struct Region {
     pub swing: Option<(crate::model::Swing, f64)>,
 }
 
+/// What a track sends to a return.
+pub struct SendSlot {
+    pub to: Uid,
+    /// Where the return is in the snapshot.
+    pub dest: Option<usize>,
+    pub amount: ParamSource,
+    /// Taken before the fader.
+    pub pre: bool,
+    pub heard: bool,
+    /// Holds it back so it lines up with what else is sent there.
+    pub delay: DelayLine,
+    pub gains: [f32; 2],
+    /// How many samples of what was sent are still in `delay`.
+    pub held: usize,
+}
+
 pub struct TrackSnapshot {
     pub id: Uid,
     pub regions: Vec<Region>,
@@ -170,8 +186,10 @@ pub struct TrackSnapshot {
     pub audible: bool,
     /// Its output inverted, after the fader.
     pub invert: bool,
-    pub group: bool,
+    /// It plays what others play into its bus, as a group and a return do.
+    pub fed: bool,
     pub dest: Option<usize>,
+    pub sends: Vec<SendSlot>,
     pub state: TrackState,
     /// Plugin delay compensation: holds the track back so it lines up with slower tracks where it's summed.
     pub delay: DelayLine,
@@ -209,31 +227,6 @@ impl DelayLine {
             self.at = (self.at + 1) % self.buffer.len();
         }
     }
-}
-
-/// Plugin delay compensation for a set of tracks, in samples.
-pub struct Compensation {
-    /// How long each track's output is late, before it is held back: its own plugins' latency,
-    /// and for a group, that of the slowest track inside it as well.
-    pub reach: Vec<u32>,
-    /// How much each track is held back so every path lines up where it is summed (a group's
-    /// input or the master).
-    pub wait: Vec<u32>,
-    /// How late everything reaching the master is.
-    pub total: u32,
-}
-
-pub fn compensation(own: &[u32], dest: &[Option<usize>], depth: &[usize]) -> Compensation {
-    let mut reach = own.to_vec();
-    let mut groups: Vec<usize> = (0..own.len()).filter(|g| dest.contains(&Some(*g))).collect();
-    groups.sort_by_key(|g| std::cmp::Reverse(depth[*g]));
-    for g in groups {
-        let inner = (0..own.len()).filter(|c| dest[*c] == Some(g)).map(|c| reach[c]).max().unwrap_or(0);
-        reach[g] = own[g] + inner;
-    }
-    let slowest = |at: Option<usize>| (0..own.len()).filter(|j| dest[*j] == at).map(|j| reach[j]).max().unwrap_or(0);
-    let wait = (0..own.len()).map(|i| slowest(dest[i]) - reach[i]).collect();
-    Compensation { total: slowest(None), reach, wait }
 }
 
 pub struct Snapshot {
@@ -522,7 +515,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
     out
 }
 
-fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
+fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
     let (notes, expressions) = if with_notes { notes(track, &b.silent, &b.swing) } else { (Vec::new(), Vec::new()) };
     let devices = track
         .devices
@@ -624,14 +617,22 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         devices,
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
-        audible,
+        audible: true,
         invert: track.invert,
-        group: track.group,
+        fed: !track.takes_clips(),
         dest: None,
+        sends: track
+            .sends
+            .iter()
+            .filter_map(|send| {
+                let amount = ParamSource::new(track, ParamTarget::Send(send.to))?;
+                Some(SendSlot { to: send.to, dest: None, amount, pre: send.pre, heard: false, delay: DelayLine::default(), gains: [0.0; 2], held: 0 })
+            })
+            .collect(),
         state: TrackState::default(),
         delay: DelayLine::default(),
         latency: 0,
-        input: if track.group { crate::model::TrackInput::None } else { track.input },
+        input: if track.takes_clips() { track.input } else { crate::model::TrackInput::None },
         monitor: track.monitor,
         armed: track.arm,
     }
@@ -661,16 +662,7 @@ pub fn build(
         positions: project.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(),
         swing: project.swing(),
     };
-    let audible = project.audible();
-    let mut tracks: Vec<TrackSnapshot> = project
-        .tracks
-        .iter()
-        .zip(&audible)
-        .map(|(t, audible)| track(t, *audible, !t.group, &mut b))
-        .collect();
-    for (i, t) in project.tracks.iter().enumerate() {
-        tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
-    }
+    let mut tracks: Vec<TrackSnapshot> = project.tracks.iter().map(|t| track(t, t.takes_clips(), &mut b)).collect();
     // Keys from parallel chains: the track and slot of the device whose output it is, on another track.
     for (i, t) in project.tracks.iter().enumerate() {
         for d in &t.devices {
@@ -691,45 +683,57 @@ pub fn build(
             slot.output_delays = late.iter().map(|l| if most > *l { DelayLine::new((most - l) as usize) } else { DelayLine::default() }).collect();
         }
     }
-    let dest: Vec<Option<usize>> = tracks.iter().map(|t| t.dest).collect();
-    let depth: Vec<usize> = (0..tracks.len()).map(|i| project.depth(i)).collect();
-    let plan = compensation(&own, &dest, &depth);
+    // Every way sound goes from one to another: how late what goes along it leaves the one, and is
+    // wanted at the other.
+    let late: Vec<Vec<Late>> = project.tracks.iter().map(|t| lateness(t, 0, &latency_of)).collect();
+    let at = |track: usize, device: Uid| late[track].iter().find(|l| l.device == device);
+    let mut graph = project.graph();
+    let heard = project.heard_along(&graph);
+    graph.edges.iter_mut().for_each(|e| e.late = own[e.from]);
+    for (i, track) in tracks.iter().enumerate() {
+        for (j, slot) in track.devices.iter().enumerate() {
+            let Some(source) = slot.sidechain else { continue };
+            let from = source.track();
+            let leaves = match source {
+                KeySource::Track(_) => own[from],
+                KeySource::Chain { device, .. } => at(from, tracks[from].devices[device].id).map_or(0, |l| l.after),
+            };
+            graph.edges.push(Edge { firm: false, late: leaves, wanted: at(i, slot.id).map_or(0, |l| l.before), ..Edge::new(from, i, Flow::Key(j)) });
+        }
+    }
+    let timing = graph.timing();
     for (i, track) in tracks.iter_mut().enumerate() {
         track.latency = own[i];
-        if plan.wait[i] > 0 {
-            track.delay = DelayLine::new(plan.wait[i] as usize);
+        for slot in &mut track.devices {
+            slot.late = timing.input[i] + at(i, slot.id).map_or(0, |l| l.before);
         }
     }
-    // A sidechain is held back to line up with the signal at the device it keys: what reaches that
-    // device is as late as the track's input (for a group, its slowest member) and the plugins
-    // before it, in its parallel chain too. A source later than that can't be lined up without
-    // holding the track back.
-    for (i, t) in project.tracks.iter().enumerate() {
-        for (id, late) in lateness(t, plan.reach[i] - own[i], &latency_of) {
-            let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == id) else { continue };
-            slot.late = late;
-            let Some(src) = slot.sidechain else { continue };
-            let lag = late.saturating_sub(plan.reach.get(src.track()).copied().unwrap_or(0));
-            if lag > 0 {
-                slot.key_delay = DelayLine::new(lag as usize);
+    for (n, (edge, wait)) in graph.edges.iter().zip(&timing.wait).enumerate() {
+        let line = DelayLine::new(*wait as usize);
+        match edge.flow {
+            Flow::Output => {
+                let track = &mut tracks[edge.from];
+                (track.dest, track.audible, track.delay) = (Some(edge.to).filter(|to| *to < project.tracks.len()), heard[n], line);
             }
+            Flow::Send(k) => {
+                let send = &mut tracks[edge.from].sends[k];
+                (send.dest, send.heard, send.delay) = (Some(edge.to), heard[n], line);
+            }
+            // One that comes later than it is wanted can't be lined up without holding the track back.
+            Flow::Key(slot) => tracks[edge.to].devices[slot].key_delay = line,
         }
     }
-    let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
-    let sources: HashSet<usize> = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain.map(KeySource::track))).collect();
-    order.sort_by_key(|i| !sources.contains(i));
-    let mut groups: Vec<usize> = (0..tracks.len()).filter(|i| tracks[*i].group).collect();
-    groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
-    order.extend(groups);
-    let mut master = track(&project.master, true, false, &mut b);
+    let total = timing.input[project.tracks.len()];
+    let order = graph.order().into_iter().filter(|n| *n < project.tracks.len()).collect();
+    let mut master = track(&project.master, false, &mut b);
     let latency_of = |d: &crate::model::Device| b.latency(d);
     master.latency = own_latency(&project.master, &latency_of);
-    for (id, late) in lateness(&project.master, plan.total, &latency_of) {
-        if let Some(slot) = master.devices.iter_mut().find(|s| s.id == id) {
-            slot.late = late;
+    for late in lateness(&project.master, total, &latency_of) {
+        if let Some(slot) = master.devices.iter_mut().find(|s| s.id == late.device) {
+            slot.late = late.before;
         }
     }
-    let latency = plan.total + master.latency;
+    let latency = total + master.latency;
     Box::new(Snapshot {
         latency,
         click: if latency > 0 { DelayLine::new(latency as usize) } else { DelayLine::default() },
@@ -746,24 +750,34 @@ pub fn build(
     })
 }
 
+/// How late what a device takes and what it gives are, in samples.
+struct Late {
+    device: Uid,
+    before: u32,
+    /// What comes out of it, or out of the slowest of the parallel chains on its outputs, for which
+    /// the others wait.
+    after: u32,
+}
+
 /// How late what reaches each of a track's devices is, its input being `input` late: by the devices
 /// before it, in its parallel chain too.
-fn lateness(track: &Track, input: u32, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> Vec<(Uid, u32)> {
+fn lateness(track: &Track, input: u32, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> Vec<Late> {
     let mut out = Vec::new();
     let mut before = input;
     for d in track.devices.iter().filter(|d| d.branch.is_none()) {
-        out.push((d.id, before));
-        before += latency_of(d);
-        let mut slowest = 0;
+        let own = before + latency_of(d);
+        let mut after = own;
         for output in 0..d.output_capacity() {
-            let mut at = before;
+            let mut at = own;
             for j in track.chain(Some(crate::model::Branch { source: d.id, output })) {
-                out.push((track.devices[j].id, at));
-                at += latency_of(&track.devices[j]);
+                let device = &track.devices[j];
+                out.push(Late { device: device.id, before: at, after: at + latency_of(device) });
+                at += latency_of(device);
             }
-            slowest = slowest.max(at - before);
+            after = after.max(at);
         }
-        before += slowest;
+        out.push(Late { device: d.id, before, after });
+        before = after;
     }
     out
 }
@@ -864,20 +878,7 @@ mod compensation_tests {
     }
 
     #[test]
-    fn every_path_lines_up_where_it_is_summed() {
-        // 0: kick (no plugins), 1: group, 2: bass in the group with a 64-sample plugin,
-        // 3: pad in the group, 4: vocal with a 256-sample limiter.
-        let own = [0, 32, 64, 0, 256];
-        let dest = [None, None, Some(1), Some(1), None];
-        let depth = [0, 0, 1, 1, 0];
-        let plan = compensation(&own, &dest, &depth);
-        let wait = &plan.wait;
-        assert_eq!(plan.total, 256, "the mix is as late as its slowest path");
-        assert_eq!(plan.reach[1], 32 + 64, "a group's output is late by its own plugins and its slowest member");
-        assert_eq!(wait[3], 64, "the pad waits for the bass inside the group");
-        assert_eq!(wait[2], 0);
-        assert_eq!(wait[1], 256 - (32 + 64), "the group (32 + 64) waits for the vocal at the master");
-        assert_eq!((wait[0], wait[4]), (256, 0));
+    fn a_delay_line_holds_back_what_goes_through_it() {
         let mut line = DelayLine::new(3);
         let mut block = Block::default();
         for i in 0..8 {

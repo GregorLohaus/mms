@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use super::clip::Piece;
-use super::{Clip, ClipContent, Frame, MediaRef, Project, Segment, Slice, Slices, Uid};
+use super::note_ops::NoteLayer;
+use super::{Clip, ClipContent, Frame, MediaRef, NextId, Project, Segment, Slice, Slices, Uid};
 
 /// A stretch of one of the joined clips, in song beats: where it starts, until where it is heard
 /// (the next stretch takes over where they overlap), and whether it is its clip's first or last.
@@ -72,6 +73,10 @@ fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
                 }
                 if (g.end - own.end()).abs() < 1e-9 {
                     slice.fade_out = own.fade_out;
+                }
+                // Its crossfade, where what it crossfades with plays before it here too.
+                if (g.start - own.start).abs() < 1e-9 && g.start > c + 1e-9 {
+                    slice.crossfade = own.crossfade;
                 }
             }
             // A clip's own fades go to the slices at its edges.
@@ -146,7 +151,7 @@ fn join_notes(parts: &[Part], start: f64) -> Vec<super::Note> {
     for part in parts {
         let ClipContent::Midi(m) = &part.clip.content else { continue };
         let (c, span) = (part.piece.content, part.end - part.piece.start);
-        for n in m.slices.notes(&m.notes, c, c + span).iter().filter(|n| n.start >= c - 1e-9 && n.start < c + span - 1e-9) {
+        for n in m.slices.notes(&m.comped(), c, c + span).iter().filter(|n| n.start >= c - 1e-9 && n.start < c + span - 1e-9) {
             let mut note = if n.end() > c + span + 1e-9 { n.split_at(c + span).0 } else { n.clone() };
             note.start = part.piece.start - start + (n.start - c);
             notes.push(note);
@@ -157,6 +162,19 @@ fn join_notes(parts: &[Part], start: f64) -> Vec<super::Note> {
         n.id = i as u32 + 1;
     }
     notes
+}
+
+/// The parts' layers, each over what of its stretch lies in a part.
+fn join_layers(parts: &[Part], start: f64, ids: &mut NextId) -> Vec<NoteLayer> {
+    let mut layers: Vec<NoteLayer> = Vec::new();
+    for part in parts {
+        let ClipContent::Midi(m) = &part.clip.content else { continue };
+        let (a, c, span) = (part.piece.start - start, part.piece.content, part.end - part.piece.start);
+        for l in m.layers.iter().filter(|l| l.start < c + span - 1e-9 && l.end > c + 1e-9) {
+            layers.push(NoteLayer { id: ids.give(), start: a + l.start.max(c) - c, end: a + l.end.min(c + span) - c, ..l.clone() });
+        }
+    }
+    layers
 }
 
 /// The parts' frames where they showed, as they showed: each part starts with what showed at its
@@ -201,6 +219,9 @@ impl Project {
             if clips.iter().any(|c| c.kind() != first.kind()) {
                 return Err(format!("{}: clips of different kinds can't be joined", t.name));
             }
+            if clips.iter().all(|c| c.silent(start, end)) {
+                return Err(format!("{}: nothing plays there to join", t.name));
+            }
             if let ClipContent::Audio(a) | ClipContent::Video(a) = &first.content {
                 for c in &clips {
                     if let ClipContent::Audio(b) | ClipContent::Video(b) = &c.content
@@ -226,7 +247,7 @@ impl Project {
                 inside.push(id);
             }
             let id = self.new_id();
-            let Some(t) = self.track(track) else { continue };
+            let Some(t) = self.tracks.iter().find(|t| t.id == track) else { continue };
             let clips: Vec<&Clip> = t.clips.iter().filter(|c| inside.contains(&c.id) && c.start >= start - 1e-9 && c.end() <= end + 1e-9).collect();
             let Some(first) = clips.first() else { continue };
             let length = end - start;
@@ -242,7 +263,8 @@ impl Project {
                 // played, a slice where each did.
                 ClipContent::Midi(_) => {
                     let slices = as_heard(&parts(&clips, false), start, length);
-                    clip.content = ClipContent::Midi(super::MidiData { notes: join_notes(&parts(&clips, true), start), slices, ..Default::default() });
+                    let layers = join_layers(&parts(&clips, false), start, &mut self.next_id);
+                    clip.content = ClipContent::Midi(super::MidiData { notes: join_notes(&parts(&clips, true), start), slices, layers, ..Default::default() });
                 }
                 ClipContent::Animation(_) => {
                     let parts = parts(&clips, false);
@@ -329,6 +351,19 @@ mod tests {
             };
             assert!(same, "beat {}: {x:?} then {y:?}", k as f64 * 0.25 + 0.1);
         }
+    }
+
+    #[test]
+    fn a_silent_stretch_of_a_file_isnt_joined_or_turned_around() {
+        let mut project = Project::empty();
+        let track = project.add_track("Audio");
+        let id = audio(&mut project, track, 0.0, 8.0, "/loop.wav");
+        project.silence_time(id, 2.0, 6.0, crate::model::View::Song, true);
+        let before = project.clone();
+        assert!(project.join_range(3.0, 5.0, &[track]).unwrap_err().contains("nothing plays"));
+        assert!(!project.reverse_time(&[id], 3.0, 5.0));
+        assert!(project.tracks == before.tracks, "and stays as it was");
+        assert!(project.join_range(1.0, 5.0, &[track]).is_ok(), "with something playing in it, it is");
     }
 
     #[test]

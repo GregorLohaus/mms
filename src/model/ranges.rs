@@ -171,23 +171,6 @@ impl Clip {
         self.content.slices_mut().reverse(a, b, extent);
     }
 
-    /// Makes its content from `a` to `b` one slice (see `join_slices`). Gives the slice's id: none
-    /// where it can't be one, and then it stays as it was.
-    pub fn join_range(&mut self, a: f64, b: f64) -> Option<u32> {
-        let (extent, before) = (self.visible_content(), self.content.slices().clone());
-        let joined = self.content.slice_range(a, b, extent);
-        if joined.is_none() {
-            *self.content.slices_mut() = before;
-        }
-        joined
-    }
-
-    /// Makes each stretch of its content `view` shows from `start` to `end` of the song one slice.
-    /// Says whether any could be.
-    pub fn join_time(&mut self, start: f64, end: f64, view: View) -> bool {
-        self.content_ranges(start, end, view).into_iter().filter(|(a, b)| self.join_range(*a, *b).is_some()).count() > 0
-    }
-
     /// Cuts the slices playing at `start` and `end` of the song, where `view` shows it there. Says
     /// whether it cut any.
     pub fn cut_time(&mut self, start: f64, end: f64, view: View) -> bool {
@@ -536,22 +519,6 @@ impl ClipContent {
         self.slices_mut().join(ids, Some(source))
     }
 
-    /// Makes the content from `a` to `b` one slice: cut at both, the slices between joined (see
-    /// `join_slices`). The content runs over `extent` when the clip isn't sliced yet. Gives the
-    /// slice's id: none where it can't be one (a file's slices there that don't play on).
-    pub(super) fn slice_range(&mut self, a: f64, b: f64, extent: (f64, f64)) -> Option<u32> {
-        let slices = self.slices_mut();
-        slices.begin(extent);
-        slices.cut(a, extent);
-        slices.cut(b, extent);
-        let inside: Vec<u32> = slices.iter().filter(|s| s.start >= a - 1e-9 && s.end() <= b + 1e-9).map(|s| s.id).collect();
-        match inside[..] {
-            [only] => Some(only),
-            [] => None,
-            _ => self.join_slices(&inside),
-        }
-    }
-
     /// Gives slice `id` a copy of what it plays of its own, so editing it no longer changes the
     /// slices it shared that with. Says whether it did: a file's slices play the file as it is.
     pub(super) fn unlink_slice(&mut self, id: u32) -> bool {
@@ -615,16 +582,6 @@ mod material_tests {
         raise_first(&mut c);
         assert_eq!(played(&c), before, "on material of its own");
         assert_eq!(c.slices().get(joined).map(|s| (s.start, s.length)), Some((0.0, 4.0)));
-    }
-
-    #[test]
-    fn a_range_becomes_one_slice() {
-        let mut c = sliced();
-        let before = played(&c);
-        let made = c.slice_range(1.0, 3.0, (0.0, 4.0)).unwrap();
-        assert_eq!(c.slices().get(made).map(|s| (s.start, s.length)), Some((1.0, 2.0)));
-        assert_eq!(c.slices().iter().map(|s| (s.start, s.end())).collect::<Vec<_>>(), vec![(0.0, 1.0), (1.0, 3.0), (3.0, 4.0)]);
-        assert_eq!(played(&c), before, "what plays is what played");
     }
 
     #[test]
@@ -827,15 +784,6 @@ mod border_tests {
                 assert!((value as f64 - (at - 3.0) / 6.0).abs() < 1e-3, "at {at} the pressure is {value}");
             }
         }
-    }
-
-    #[test]
-    fn a_range_that_cant_be_one_slice_stays_as_it_was() {
-        let mut c = file(vec![slice(1, 0.0, 4.0, 0.0), slice(2, 4.0, 4.0, 9.0)]);
-        let before = c.clone();
-        assert_eq!(c.join_range(3.0, 5.0), None);
-        assert!(c == before, "no cuts left behind");
-        assert!(c.join_range(1.0, 3.0).is_some());
     }
 
     #[test]

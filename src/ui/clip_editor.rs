@@ -1621,6 +1621,18 @@ mod tests {
             .collect()
     }
 
+    /// The same of whichever clips are there, through the 16 beats of the song from beat 8.
+    fn plays_there(project: &Project) -> Vec<Vec<String>> {
+        let clips: Vec<(&Clip, Vec<Vec<String>>)> = project.tracks.iter().flat_map(|t| &t.clips).map(|c| (c, plays(project, c.id))).collect();
+        (0..64)
+            .map(|k| {
+                let at = 8.0 + k as f64 * 0.25 + 0.125;
+                let here = clips.iter().find(|(c, _)| c.start <= at && c.end() > at);
+                here.map(|(c, plays)| plays[((at - (c.start - c.offset)) * 4.0) as usize].clone()).unwrap_or_default()
+            })
+            .collect()
+    }
+
     /// A clip of 16 beats from beat 8 of the song, with something else in every beat, played by four
     /// slices: the first 4 beats, beats 8 to 12 backwards, beats 4 to 8, a beat of silence, the last 3.
     fn bordered(kind: ClipKind) -> (Project, Session, Uid) {
@@ -1663,13 +1675,15 @@ mod tests {
                     let (mut project, mut session, id) = bordered(kind);
                     let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
                     let mut follow = TimeAxis::at(0.0, 0.0, 20.0);
+                    session.selection.editor_clip = Some(id);
                     let mut frame = |project: &mut Project, session: &mut Session, press: Option<(Event, Modifiers)>| {
                         let (events, modifiers) = press.map_or((Vec::new(), Modifiers::NONE), |(e, m)| (vec![e], m));
                         let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
                         let _ = ctx.run(input, |ctx| {
                             egui::CentralPanel::default().show(ctx, |ui| {
                                 if single {
-                                    editor.show_clip(ui, project, session, &mut media, id)
+                                    let open = session.selection.editor_clip.unwrap_or(id);
+                                    editor.show_clip(ui, project, session, &mut media, open)
                                 } else {
                                     editor.show_timeline(ui, project, session, &mut media, &mut follow)
                                 }
@@ -1679,7 +1693,7 @@ mod tests {
                     session.selection.time = Some(TimeSelection { start: 8.0 + a, end: 8.0 + b });
                     frame(&mut project, &mut session, None);
                     let mut history = History::start(&project, &session.selection, "Start");
-                    let mut states = vec![plays(&project, id)];
+                    let mut states = vec![plays_there(&project)];
                     for (at, press) in keys {
                         if let Some(at) = at {
                             session.selection.time = Some(TimeSelection { start: 8.0 + at, end: 8.0 + at + b - a });
@@ -1688,27 +1702,30 @@ mod tests {
                         frame(&mut project, &mut session, Some(press.clone()));
                         frame(&mut project, &mut session, None);
                         history.commit(&mut project, &session.selection, false, session.action_label.take());
-                        states.push(plays(&project, id));
+                        states.push(plays_there(&project));
                     }
                     let clips = project.tracks[0].clips.len();
-                    let slices = project.clip(id).unwrap().content.slices();
-                    let apart = slices.windows(2).all(|w| w[0].end() <= w[1].start + 1e-9);
+                    let apart = project.tracks[0].clips.iter().all(|c| c.content.slices().windows(2).all(|w| w[0].end() <= w[1].start + 1e-9));
                     // Back to the start and on again, as it was.
                     let entries = history.entries().len();
                     history.jump(1, &mut project, &mut session.selection).unwrap();
-                    let undone = plays(&project, id) == states[0];
+                    let undone = plays_there(&project) == states[0];
                     history.jump(entries, &mut project, &mut session.selection).unwrap();
-                    let redone = plays(&project, id) == *states.last().unwrap();
-                    (states.pop().unwrap(), clips == 1 && apart && undone && redone)
+                    let redone = plays_there(&project) == *states.last().unwrap();
+                    (states.pop().unwrap(), clips, apart && undone && redone)
                 };
                 let before = steps(&[]).0;
                 let index = |c: f64| (c * 4.0).round() as usize;
                 let (ia, ib) = (index(a), index(b));
                 let n = ib - ia;
-                let mut check = |name: &str, (after, sound): (Vec<Vec<String>>, bool), expected: Vec<Vec<String>>| {
+                // A file's clip can't be silent, so a gap in one stays one.
+                let nothing = matches!(kind, ClipKind::Audio | ClipKind::Video) && before[ia..ib].iter().all(Vec::is_empty);
+                let mut check = |name: &str, (after, clips, sound): (Vec<Vec<String>>, usize, bool), expected: Vec<Vec<String>>| {
+                    // The range joined is a clip of its own, between what is left of the one it was in.
+                    let sound = sound && clips == if name == "join" && !nothing { 2 + usize::from(a > 0.0) } else { 1 };
                     let off: Vec<String> = (0..64).filter(|&k| after[k] != expected[k]).map(|k| format!("{}: {:?} not {:?}", k as f64 * 0.25, after[k], expected[k])).collect();
                     if !off.is_empty() || !sound {
-                        wrong.push(format!("{kind:?} {} {a}..{b} {name}: {}{}", if single { "clip" } else { "timeline" }, if sound { "" } else { "not one clip, overlapping slices or history; " }, off.join(", ")));
+                        wrong.push(format!("{kind:?} {} {a}..{b} {name}: {}{}", if single { "clip" } else { "timeline" }, if sound { "" } else { "not as many clips as there should be, overlapping slices or history; " }, off.join(", ")));
                     }
                 };
                 let silent: Vec<_> = before.iter().enumerate().map(|(k, v)| if k >= ia && k < ib { Vec::new() } else { v.clone() }).collect();
@@ -1826,6 +1843,7 @@ mod tests {
             Duplicate,
             Paste(f64),
             Reverse,
+            Join,
         }
         // What is selected, what is done, what is then heard, and the range then selected.
         let loops = [
@@ -1842,13 +1860,21 @@ mod tests {
             ((3.0, 5.0), Do::Paste(9.0), "0 3 0 3 0 3 0 3 0 3 0 3", (9.0, 11.0)),
             ((2.0, 7.0), Do::Paste(9.0), "0 2 3 0 1 2 0 2 3 0 1 2", (7.0, 12.0)),
             ((5.0, 7.0), Do::Reverse, "0 2 1 3 0 2 1 3 0 2 1 3", (5.0, 7.0)),
-            ((2.0, 7.0), Do::Reverse, "3 2 1 0 3 2 1 0 3 2 1 0", (2.0, 7.0)),
+            // Over more than one pass: a clip of its own, in place, played backwards as a whole.
+            ((2.0, 7.0), Do::Reverse, "0 1 2 1 0 3 2 3 0 1 2 3", (2.0, 7.0)),
+            ((3.0, 5.0), Do::Reverse, "0 1 2 0 3 1 2 3 0 1 2 3", (3.0, 5.0)),
+            // Joining changes nothing that is heard.
+            ((5.0, 7.0), Do::Join, "0 1 2 3 0 1 2 3 0 1 2 3", (5.0, 7.0)),
+            ((2.0, 11.0), Do::Join, "0 1 2 3 0 1 2 3 0 1 2 3", (2.0, 11.0)),
         ];
         let clips = [
             ((3.0, 5.0), Do::Delete, "0 1 2 . . 5 6 7 8 9 10 11", (3.0, 5.0)),
             ((3.0, 5.0), Do::Duplicate, "0 1 2 3 4 3 4 7 8 9 10 11", (5.0, 7.0)),
             ((2.0, 7.0), Do::Duplicate, "0 1 2 3 4 5 6 2 3 4 5 6", (7.0, 12.0)),
             ((6.0, 8.0), Do::Duplicate, "0 1 2 3 4 5 6 7 6 7 10 11", (8.0, 10.0)),
+            ((2.0, 7.0), Do::Reverse, "0 1 6 5 4 3 2 7 8 9 10 11", (2.0, 7.0)),
+            ((3.0, 9.0), Do::Join, "0 1 2 3 4 5 6 7 8 9 10 11", (3.0, 9.0)),
+            ((1.0, 3.0), Do::Join, "0 1 2 3 4 5 6 7 8 9 10 11", (1.0, 3.0)),
             // Past the end of the last clip, which gets longer.
             ((10.0, 12.0), Do::Duplicate, "0 1 2 3 4 5 6 7 8 9 10 11 10 11", (12.0, 14.0)),
             ((2.0, 7.0), Do::Paste(9.0), "0 1 2 3 4 5 6 7 8 2 3 4 5 6", (9.0, 14.0)),
@@ -1869,6 +1895,7 @@ mod tests {
                         Do::Duplicate => vec![(None, key(Key::D, modifiers))],
                         Do::Paste(at) => vec![(None, (Event::Copy, Modifiers::COMMAND)), (Some(at), (Event::Paste("text".into()), modifiers))],
                         Do::Reverse => vec![(None, key(Key::R, Modifiers::SHIFT))],
+                        Do::Join => vec![(None, key(Key::J, Modifiers::COMMAND))],
                     };
                     let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
                     let mut follow = TimeAxis::at(0.0, 0.0, 20.0);
@@ -1890,6 +1917,12 @@ mod tests {
                         frame(&mut project, &mut session, Some(press));
                     }
                     let (after, time) = (heard_song(&project), session.selection.time.map(|t| (t.start, t.end)));
+                    // Joined, or turned around over more than one clip or pass: one clip of just that time.
+                    let whole = matches!(what, Do::Join) || matches!(what, Do::Reverse) && (a / 4.0).floor() != ((b - 0.5) / 4.0).floor();
+                    let here = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.start < b && c.end() > a).map(|c| (c.start, c.end())).collect::<Vec<_>>();
+                    if whole && here != [(a, b)] {
+                        wrong.push(format!("{kind:?} {a}..{b} {what:?}: clips {here:?}"));
+                    }
                     history.commit(&mut project, &session.selection, false, session.action_label.take());
                     history.jump(1, &mut project, &mut session.selection).unwrap();
                     let undone = heard_song(&project) == before;
@@ -1902,6 +1935,32 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_range_joined_in_a_clip_open_on_its_own_is_a_clip_in_place_and_then_open() {
+        use egui::{Event, Key, Modifiers};
+        for kind in ClipKind::ALL {
+            let (mut project, mut session, id) = bordered(kind);
+            session.selection.editor_clip = Some(id);
+            session.selection.time = Some(TimeSelection { start: 10.0, end: 18.0 });
+            let before = plays(&project, id);
+            let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
+            for press in [false, true] {
+                let modifiers = if press { Modifiers::COMMAND } else { Modifiers::NONE };
+                let events = if press { vec![Event::Key { key: Key::J, physical_key: None, pressed: true, repeat: false, modifiers }] } else { Vec::new() };
+                let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, &mut project, &mut session, &mut media, id));
+                });
+            }
+            let mut clips: Vec<(f64, f64)> = project.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start, c.end())).collect();
+            clips.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(clips, vec![(8.0, 10.0), (10.0, 18.0), (18.0, 24.0)], "{kind:?}");
+            let open = session.selection.editor_clip.expect("a clip is open");
+            assert_eq!(project.clip(open).map(|c| c.start), Some(10.0), "{kind:?}: the joined one is open");
+            assert_eq!(plays(&project, open)[..32], before[8..40], "{kind:?}: and plays what was there");
+        }
     }
 }
 

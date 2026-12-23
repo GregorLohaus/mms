@@ -265,8 +265,8 @@ pub fn specs() -> &'static [Spec] {
         let slices: &'static [Scope] = &[Scope::Slices];
         // A time range inside clips, in the editors.
         let editing: &'static [Scope] = &[Scope::NoteEditor, Scope::AudioEditor];
-        // The picked slices, else those in a time range inside clips.
-        let joins: &'static [Scope] = &[Scope::Slices, Scope::NoteEditor, Scope::AudioEditor];
+        // What is heard in a time range made one clip, in the arranger and the editors.
+        let joins: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor];
         let paint: &'static [Scope] = &[Scope::Paint];
         let devices: &'static [Scope] = &[Scope::Devices];
         let launcher: &'static [Scope] = &[Scope::Launcher];
@@ -330,7 +330,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::ClipDelete, "clip.delete", "Delete", clips, &[(none, Key::Delete), (none, Key::Backspace)]),
             key(Action::ClipDuplicate, "clip.duplicate", "Duplicate", clips, &[(ctrl, Key::D)]),
             key(Action::Split, "clip.split", "Split", ranges, &[(ctrl, Key::E)]),
-            key(Action::Join, "clip.join", "Join Clips in Range", arranger, &[(ctrl, Key::J)]),
+            key(Action::Join, "clip.join", "Join Range", joins, &[(ctrl, Key::J)]),
             key(Action::ClipMute, "clip.mute", "Mute Clip", arranger, &[(none, Key::M)]),
             key(Action::Reverse, "clip.reverse", "Reverse", ranges, &[(shift, Key::R)]),
             key(Action::ClipSelectAll, "clip.select-all", "Select All", arranger, &[(ctrl, Key::A)]),
@@ -373,7 +373,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::SliceCut, "slice.cut", "Cut", slices, &[(ctrl, Key::X)]),
             key(Action::SlicePaste, "slice.paste", "Paste", slices, &[(ctrl, Key::V)]),
             key(Action::SliceDuplicate, "slice.duplicate", "Duplicate", slices, &[(ctrl, Key::D)]),
-            key(Action::SliceJoin, "slice.join", "Join Slices", joins, &[(ctrl, Key::J)]),
+            key(Action::SliceJoin, "slice.join", "Join Slices", slices, &[(ctrl, Key::J)]),
             key(Action::SliceDelete, "slice.delete", "Delete", slices, &[(none, Key::Delete), (none, Key::Backspace)]),
             key(Action::DeviceCopy, "device.copy", "Copy", devices, &[(ctrl, Key::C)]),
             key(Action::DeviceCut, "device.cut", "Cut", devices, &[(ctrl, Key::X)]),

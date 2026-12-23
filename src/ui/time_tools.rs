@@ -89,7 +89,7 @@ pub fn reverse(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[U
     if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
         return;
     }
-    if let Some(label) = crate::ops::reverse(project, &session.selection, clips, view) {
+    if let Some(label) = crate::ops::reverse(project, &mut session.selection, clips, view) {
         session.action_label = Some(label.into());
     }
 }
@@ -199,22 +199,34 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
         }
         return;
     }
-    // A time range inside clips made one slice in each: cut at its edges, what is between joined
-    // (picked slices take the key first, see `slices::keys`).
-    if let Some(t) = time
-        && pressed(Action::SliceJoin)
-    {
-        let chosen = on_tracks(project, session, clips);
-        let joined = chosen.iter().filter(|id| project.clip_mut(**id).is_some_and(|c| c.join_time(t.start, t.end, view))).count() > 0;
-        if joined {
-            session.action_label = Some("Join Slices".into());
-        } else if !chosen.is_empty() {
-            session.status = Some((super::slices::CANT_JOIN.into(), std::time::Instant::now()));
-        }
+    if time.is_some() && pressed(Action::Join) {
+        join(project, session, clips, view);
         return;
     }
     if time.is_some() && pressed(Action::RangeDuplicateSliced) {
         apply(project, session, clips, TimeOp::DuplicateSliced, view);
+    }
+}
+
+/// Join Time: what is heard in the time selection made one clip of exactly that time on each of its
+/// tracks, in place, as in the arranger. With a clip open on its own, the new one is then open.
+fn join(project: &mut Project, session: &mut Session, clips: &[Uid], view: View) {
+    let Some(t) = session.selection.time else { return };
+    let chosen = on_tracks(project, session, clips);
+    let Some((start, end)) = chosen.first().and_then(|id| project.song_time(*id, t.start, t.end, view)) else {
+        session.status = Some(("The clip doesn't play all of that time in the song".into(), std::time::Instant::now()));
+        return;
+    };
+    session.selection.time = Some(TimeSelection { start, end });
+    session.selection.time_tracks = chosen.iter().filter_map(|id| project.clip_track(*id)).map(|t| t.id).collect();
+    match crate::ops::join_time(project, &mut session.selection) {
+        Ok(label) => {
+            if view == View::Alone {
+                session.selection.editor_clip = session.selection.clips.first().copied();
+            }
+            session.action_label = Some(label.into());
+        }
+        Err(why) => session.status = Some((why, std::time::Instant::now())),
     }
 }
 

@@ -88,20 +88,20 @@ pub fn join_time(project: &mut Project, selection: &mut Selection) -> Result<&'s
     Ok(label)
 }
 
-pub fn reverse(project: &mut Project, selection: &Selection, clips: &[Uid], view: View) -> Option<&'static str> {
-    let mut done = false;
-    for id in clips {
-        let Some(track) = project.clip_track(*id).map(|t| t.id) else { continue };
-        let range = match selection.time {
-            Some(t) if selection.time_tracks.contains(&track) => Some((t.start, t.end)),
-            Some(_) => None,
-            // All of it, whichever way it is shown.
-            None => Some((f64::NEG_INFINITY, f64::INFINITY)),
-        };
-        if let (Some((a, b)), Some(clip)) = (range, project.clip_mut(*id)) {
-            done |= clip.reverse_range(a, b, view);
+/// Plays `clips` backwards: what `view` shows of them in the selected time on its tracks (see
+/// `Project::reverse_time`), or without one all of each.
+pub fn reverse(project: &mut Project, selection: &mut Selection, clips: &[Uid], view: View) -> Option<&'static str> {
+    let done = match selection.time {
+        Some(t) => {
+            let chosen: Vec<Uid> = clips.iter().copied().filter(|id| project.clip_track(*id).is_some_and(|t| selection.time_tracks.contains(&t.id))).collect();
+            match view {
+                View::Song => project.reverse_time(&chosen, t.start, t.end),
+                View::Alone => chosen.into_iter().filter(|id| project.clip_mut(*id).is_some_and(|c| c.reverse_range(t.start, t.end, view))).count() > 0,
+            }
         }
-    }
+        None => clips.iter().filter(|id| project.clip_mut(**id).is_some_and(|c| c.reverse_range(f64::NEG_INFINITY, f64::INFINITY, view))).count() > 0,
+    };
+    selection.prune(project);
     done.then_some("Reverse")
 }
 

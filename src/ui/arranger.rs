@@ -2056,7 +2056,7 @@ impl Arranger {
                 Some(t) => project.clips_in_range(t.start, t.end, &session.selection.time_tracks.iter().copied().collect::<Vec<_>>()),
                 None => ids.clone(),
             };
-            if let Some(label) = crate::ops::reverse(project, &session.selection, &targets, crate::model::View::Song) {
+            if let Some(label) = crate::ops::reverse(project, &mut session.selection, &targets, crate::model::View::Song) {
                 session.action_label = Some(label.into());
             }
         }

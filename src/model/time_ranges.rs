@@ -3,7 +3,7 @@
 //! clip of its own, and how far clips and their loops grow for it is found out here; what happens
 //! inside a clip is the clip's own (see `ranges`).
 
-use super::clip::Clip;
+use super::clip::{Clip, ClipContent};
 use super::ranges::RangeBoard;
 use super::{Project, Uid};
 
@@ -72,11 +72,32 @@ impl Clip {
         self.stretches(start, end, view).into_iter().map(part).collect()
     }
 
+    /// Whether nothing of its file plays from `start` to `end` of the song. Notes and frames are
+    /// never silent this way: a clip of them can be empty, one of a file can't.
+    pub(super) fn silent(&self, start: f64, end: f64) -> bool {
+        match &self.content {
+            ClipContent::Audio(m) | ClipContent::Video(m) => self.stretches(start, end, View::Song).iter().all(|s| m.slices.parts(s.content, s.content + s.length).is_empty()),
+            _ => false,
+        }
+    }
+
     /// The moment of its content at `at` of the song; where a pass ends there, `on` from it rather
     /// than from the start of the next.
     fn content_under(&self, at: f64, on: bool) -> f64 {
         let ending = self.pieces().into_iter().find(|p| p.start < at - 1e-9 && p.end >= at - 1e-9).filter(|_| on || at >= self.end() - 1e-9);
         ending.map_or_else(|| self.content_at(at - self.start), |p| p.content + at - p.start)
+    }
+
+    /// Plays all of it backwards, its fades and layers turning around with it.
+    fn turn_around(&mut self) {
+        let (a, b) = self.visible_content();
+        self.reverse_content(a, b);
+        std::mem::swap(&mut self.fade_in, &mut self.fade_out);
+        if let ClipContent::Midi(m) = &mut self.content {
+            for l in &mut m.layers {
+                (l.start, l.end) = (a + b - l.end, a + b - l.start);
+            }
+        }
     }
 
     /// Where in the song it plays all of its content from `content` for `length`, nearest to `near`.
@@ -168,6 +189,73 @@ impl Project {
             heard = heard.or(at);
         }
         heard
+    }
+
+    /// Where in the song clip `id` first plays all of what `view` shows from `start` to `end`. None
+    /// where it doesn't.
+    pub fn song_time(&self, id: Uid, start: f64, end: f64, view: View) -> Option<(f64, f64)> {
+        match view {
+            View::Song => Some((start, end)),
+            View::Alone => {
+                let clip = self.clip(id)?;
+                let at = clip.heard_whole(start - clip.origin(), end - start, start)?;
+                Some((at, at + end - start))
+            }
+        }
+    }
+
+    /// Plays what is heard from `start` to `end` of the song in clips `ids` backwards, on each of
+    /// their tracks as a whole. One stretch of one clip is turned around in it; more, of several
+    /// clips or passes of a loop, are first made one clip of exactly that time (see `join_range`), or,
+    /// where they can't be one, turned around each as a clip of its own, the last first. Says whether
+    /// anything plays there.
+    pub fn reverse_time(&mut self, ids: &[Uid], start: f64, end: f64) -> bool {
+        let mut done = false;
+        for track in self.clip_tracks() {
+            let heard = |c: &&Clip| ids.contains(&c.id) && !c.stretches(start, end, View::Song).is_empty();
+            let Some(clips) = self.track(track).map(|t| t.clips.iter().filter(heard).collect::<Vec<_>>()) else { continue };
+            if clips.iter().all(|c| c.silent(start, end)) {
+                continue;
+            }
+            let parts: usize = clips.iter().map(|c| c.stretches(start, end, View::Song).len()).sum();
+            done |= parts > 0;
+            // Muted ones aren't part of what is heard, unless there is nothing else.
+            let muted = clips.iter().all(|c| c.muted);
+            let playing: Vec<Clip> = clips.into_iter().filter(|c| muted || !c.muted).cloned().collect();
+            if parts == 1 || muted {
+                for clip in playing {
+                    self.clip_mut(clip.id).map(|c| c.reverse_range(start, end, View::Song));
+                }
+                continue;
+            }
+            let turned = match self.join_range(start, end, &[track]) {
+                Ok(made) => made,
+                Err(_) => {
+                    let mut made = Vec::new();
+                    for clip in &playing {
+                        for part in clip.heard_parts(start, end, View::Song) {
+                            let id = self.new_id();
+                            made.push(id);
+                            let (fade_in, fade_out) = clip.fades();
+                            let edge = |a: f64, b: f64, fade: f64| if (a - b).abs() < 1e-9 { fade } else { 0.0 };
+                            let (fade_in, fade_out) = (edge(start + part.start, clip.start, fade_in), edge(start + part.end(), clip.end(), fade_out));
+                            let part = Clip { id, start: end - part.end(), fade_in, fade_out, ..part };
+                            if let Some(t) = self.track_mut(track) {
+                                t.clips.push(part);
+                            }
+                        }
+                    }
+                    self.settle(&made);
+                    made
+                }
+            };
+            for id in turned {
+                if let Some(clip) = self.clip_mut(id) {
+                    clip.turn_around();
+                }
+            }
+        }
+        done
     }
 
     /// Makes clip `id` silent from `start` to `end` of the song, in every pass of its loop, as long
@@ -275,7 +363,7 @@ fn lay(parts: &[&Clip], from: f64, length: f64, gone: bool) -> RangeBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ClipContent, ClipKind};
+    use crate::model::ClipKind;
 
     /// An audio clip of `file` on `track`, 4 beats from `start` on, playing from beat `offset`.
     fn audio(p: &mut Project, track: Uid, file: &str, start: f64, offset: f64) -> Uid {
@@ -381,5 +469,32 @@ mod tests {
         let board = p.copy_time(&[id], 8.0, 10.0, View::Alone).unwrap();
         assert!(p.paste_time_into(&board, id, 10.0, false));
         assert_eq!(heard(&p, 0, 14), ". . . . . . . . . . a1 . a1 .");
+    }
+
+    #[test]
+    fn clips_that_cant_be_one_turn_around_each_the_last_first() {
+        let mut project = Project::empty();
+        let track = project.add_track("Track");
+        for (k, file) in ["/a.wav", "/b.wav"].into_iter().enumerate() {
+            let mut clip = project.new_clip(ClipKind::Audio, k as f64 * 4.0, 4.0);
+            let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+            m.path = Some(file.into());
+            project.track_mut(track).unwrap().clips.push(clip);
+        }
+        let ids: Vec<Uid> = project.track(track).unwrap().clips.iter().map(|c| c.id).collect();
+        let heard = |p: &Project, at: f64| {
+            let c = p.track(track).unwrap().clips.iter().find(|c| c.start <= at && c.end() > at)?;
+            let (ClipContent::Audio(m), piece) = (&c.content, c.pieces()[0]) else { return None };
+            let source = m.slices.sounding(piece.content + at - piece.start).first()?.0;
+            Some((m.path.clone()?, (source * 1000.0).round()))
+        };
+        // Beats 3 to 6: the last beat of a, then two of b.
+        let before: Vec<_> = (0..32).map(|k| heard(&project, k as f64 * 0.25 + 0.125)).collect();
+        assert!(before.iter().all(Option::is_some));
+        assert!(project.reverse_time(&ids, 3.0, 6.0));
+        let after: Vec<_> = (0..32).map(|k| heard(&project, k as f64 * 0.25 + 0.125)).collect();
+        let mut expected = before.clone();
+        expected[12..24].reverse();
+        assert_eq!(after, expected);
     }
 }

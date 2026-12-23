@@ -61,7 +61,7 @@ note-curve pitch|pressure|timbre   (the curve drawn and edited over the notes) |
 note-layer <clip> [add quantize|arpeggiate|legato|slide|strum|humanize <start> <end> [grid] | move <i> <start> <end> | toggle|remove <i> | order <i> <to> | apply <i> [start end] | set <i> grid|strength|ends|pattern|accent|direction|octaves|gate|gap|glide|spread|ramp|velocity|pan|pressure|timbre|seed <value>]   (pattern: grid|triplets|swing|shuffle|dotted|push; accent: how far quantized velocities follow the pattern's accents, 0 to 1; ramp: how much louder the last note of a strum comes than the first, -0.5 to 0.5) | show-layers on|off
 select-clips <clip>...
 clip-range <clip> copy <start> <end> | cut <start> <end> [sliced] | paste <at> [sliced] | duplicate <start> <end> [sliced]   (a range of the clip's content: copied as written and as slices; cut is copied and deleted, sliced as a gap between slices, what they play staying as it is; pasted as notes or frames over what is there, or sliced with material of its own; duplicated right after itself, sliced as linked copies)
-clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | join-range <start> <end> | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
+clip-slice <clip> [list] | cut <beat> | remove|reverse <slice> | move <slice> <start> | trim <slice> start|end <beat> | meet <left> <right> <beat> | slip <slice> <source> | duplicate <slice> <start> | join <slice>... | crossfade <left> <right> <length> | fade <slice> in|out <length> | copy <slice>... | paste <start> | reverse-range <start> <end> | clear   (the parts of the original a clip is made of; beats of its content, the source in the original's)
 link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
@@ -1699,11 +1699,6 @@ impl App {
                     Some("paste") => {
                         let at: f64 = arg(args, 3, "start")?;
                         ("Paste Slices", !clip.paste_slices(&self.session.slice_clipboard, at).is_empty())
-                    }
-                    Some("join-range") => {
-                        let made = clip.join_range(arg(args, 3, "start")?, arg(args, 4, "end")?).ok_or("that range can't be one slice")?;
-                        self.session.action_label = Some("Join Slices".into());
-                        return Ok(ok(made.to_string()));
                     }
                     Some("join") => {
                         let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();

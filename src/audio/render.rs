@@ -1288,11 +1288,20 @@ impl Renderer {
                         // Switched off with keys held: what it made of them ends here, as their ends
                         // no longer pass through it.
                         fx.let_go(&mut self.notes_a);
-                        continue;
+                    } else {
+                        self.notes_b.clear();
+                        fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
+                        std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                     }
-                    self.notes_b.clear();
-                    fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
-                    std::mem::swap(&mut self.notes_a, &mut self.notes_b);
+                    // Its picture, while it has notes and once as they are over.
+                    let notes = fx.shown();
+                    let any = notes != [0; 2];
+                    if (any || slot.hearing > 0)
+                        && let Some(tx) = self.probes.as_mut()
+                    {
+                        let _ = tx.push((slot.id, super::Probe { notes, ..Default::default() }));
+                    }
+                    slot.hearing = any as u32;
                 }
             }
             let mut effects = Effects {

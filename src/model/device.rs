@@ -1756,7 +1756,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1808,6 +1808,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![

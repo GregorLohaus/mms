@@ -210,7 +210,7 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
                 eq::LOW_SHELF | eq::HIGH_SHELF => "How steep its step is",
                 eq::BAND_PASS => "How steeply each side falls",
                 eq::NOTCH => "How deep and square the notch is",
-                _ => "A bell at 12; steeper or gentler, its band lifted or cut flat across with sides that steep",
+                _ => "A bell at 12, with sides half as steep at 6; steeper, its band lifted or cut flat across with sides that steep",
             };
             table.heading_with("Slope", |ui| {
                 if choice(ui, track, device, field(i, eq::SLOPE), &eq::SLOPES, band_color(i)) {

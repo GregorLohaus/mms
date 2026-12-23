@@ -7,6 +7,7 @@ mod multiplayer;
 mod preview;
 mod projects;
 mod report;
+mod tools;
 
 use crate::audio::AudioEngine;
 use crate::control::{Request, Server};
@@ -50,11 +51,15 @@ pub struct App {
     clip_renders: Vec<crate::render::ClipRender>,
     waker: crate::plugin::Waker,
     control: Option<Server>,
-    screenshots: Vec<(PathBuf, std::sync::mpsc::Sender<String>)>,
+    /// What agents reach mms at, while that is on in the settings.
+    server: Option<crate::mcp::server::Server>,
+    /// What to do with the picture of the window that was asked for, once it is there.
+    looks: Vec<Box<dyn FnOnce(std::sync::Arc<egui::ColorImage>)>>,
     input_queue: std::collections::VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
     withheld: Vec<egui::Event>,
     paste_key: crate::keymap::PasteKey,
-    input_replies: Vec<std::sync::mpsc::Sender<String>>,
+    /// What to do once the input queue is empty.
+    input_done: Vec<Box<dyn FnOnce()>>,
     path: Option<PathBuf>,
     /// What the project is called while it has no file: its host's name for it.
     name: Option<String>,
@@ -146,14 +151,13 @@ impl App {
             render_pending: None,
             clip_renders: Vec::new(),
             waker: waker.clone(),
-            control: Server::start(waker)
-                .inspect_err(|e| eprintln!("control socket disabled: {e}"))
-                .ok(),
-            screenshots: Vec::new(),
+            control: if cfg!(test) { None } else { Server::start(waker).inspect_err(|e| eprintln!("control socket disabled: {e}")).ok() },
+            server: None,
+            looks: Vec::new(),
             input_queue: Default::default(),
             withheld: Vec::new(),
             paste_key: Default::default(),
-            input_replies: Vec::new(),
+            input_done: Vec::new(),
             path: None,
             name: None,
             multiplayer: None,
@@ -417,8 +421,8 @@ impl App {
 
     fn serve_control(&mut self, ctx: &egui::Context) {
         if self.input_queue.is_empty() {
-            for reply in self.input_replies.drain(..) {
-                let _ = reply.send("ok".into());
+            for done in self.input_done.drain(..) {
+                done();
             }
         } else {
             ctx.request_repaint();
@@ -434,12 +438,12 @@ impl App {
                 .collect()
         });
         if let Some((_, image)) = shots.last() {
-            for (path, reply) in self.screenshots.drain(..) {
-                let _ = reply.send(match crate::control::write_png(&path, image) {
-                    Ok(()) => format!("ok\n{}", path.display()),
-                    Err(e) => format!("error {e}"),
-                });
+            for look in self.looks.drain(..) {
+                look(image.clone());
             }
+        } else if !self.looks.is_empty() {
+            // The picture comes back from the graphics card only while there are more to draw.
+            ctx.request_repaint();
         }
         let requests: Vec<Request> = self.control.as_ref().map(|c| c.requests()).unwrap_or_default();
         for request in requests {
@@ -447,10 +451,17 @@ impl App {
                 Reply::Now(text) => {
                     let _ = request.reply.send(text);
                 }
-                Reply::Screenshot(path) => self.screenshots.push((path, request.reply)),
+                Reply::Screenshot(path) => self.looks.push(Box::new(move |image| {
+                    let _ = request.reply.send(match crate::control::write_png(&path, &image) {
+                        Ok(()) => format!("ok\n{}", path.display()),
+                        Err(e) => format!("error {e}"),
+                    });
+                })),
                 Reply::Input(batches) => {
                     self.input_queue.extend(batches);
-                    self.input_replies.push(request.reply);
+                    self.input_done.push(Box::new(move || {
+                        let _ = request.reply.send("ok".into());
+                    }));
                     ctx.request_repaint();
                 }
             }
@@ -1251,6 +1262,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve_control(ctx);
+        self.serve_agents(ctx);
         let withheld = std::mem::take(&mut self.withheld);
         if !withheld.is_empty() {
             ctx.input_mut(|i| i.events.extend(withheld));

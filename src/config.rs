@@ -72,6 +72,29 @@ pub struct Settings {
     /// The input device tracks record and monitor, by name; none for the output device's own
     /// inputs when it has them, else the system's default input.
     pub audio_input: Option<String>,
+    pub agents: Agents,
+}
+
+/// How coding agents reach mms (see `mcp::server`), in a table of its own.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Agents {
+    pub on: bool,
+    /// The port agents were told, once there is one.
+    pub port: Option<u16>,
+    /// What only those who were given the address know, so that no one else on this computer can
+    /// work mms.
+    pub key: String,
+    /// The port is another than agents were told, and hasn't been copied or used since.
+    pub moved: bool,
+    /// The one the settings show the command for.
+    pub shown: crate::mcp::agents::Agent,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self { on: true, port: None, key: String::new(), moved: false, shown: Default::default() }
+    }
 }
 
 /// How many times faster than the output built-in devices may run what they shape (a synth's
@@ -178,6 +201,7 @@ impl Default for Settings {
             name: String::new(),
             relay: String::new(),
             audio_input: None,
+            agents: Agents::default(),
         }
     }
 }
@@ -232,9 +256,23 @@ fn save(path: &Path, table: &toml::Table) {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = path.with_extension("toml.tmp");
-    if std::fs::write(&tmp, text).is_ok() {
+    if write_private(&tmp, &text).is_ok() {
         let _ = std::fs::rename(tmp, path);
     }
+}
+
+/// Writes a file only this user can read: with the key in it anyone could work mms.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = options.mode(0o600).open(path)?;
+        // One that was left there may have been anyone's to read.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::io::Write::write_all(&mut options.open(path)?, text.as_bytes())
 }
 
 static SETTINGS: RwLock<Option<Settings>> = RwLock::new(None);
@@ -274,7 +312,8 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_toml_and_fill_in_missing_keys() {
-        let s = Settings { preview_volume: -12.0, audio_export: AudioExport::Flac, plugin_folders: vec!["/x/plugins".into()], shortcut_hints: false, render_oversampling: Oversampling::Two, ..Settings::default() };
+        let agents = Agents { port: Some(23456), key: "abc".into(), shown: crate::mcp::agents::Agent::OpenCode, ..Agents::default() };
+        let s = Settings { agents, preview_volume: -12.0, audio_export: AudioExport::Flac, plugin_folders: vec!["/x/plugins".into()], shortcut_hints: false, render_oversampling: Oversampling::Two, ..Settings::default() };
         let text = toml::to_string(&s).unwrap();
         assert!(text.contains("audio_export = \"flac\""), "{text}");
         assert!(text.contains("render_oversampling = \"2x\""), "{text}");
@@ -282,6 +321,24 @@ mod tests {
         assert_eq!(back, s);
         let partial: Settings = toml::from_str("preview_autoplay = false").unwrap();
         assert!(!partial.preview_autoplay);
+        assert!(partial.agents.on);
         assert_eq!(partial.video_quality, Settings::default().video_quality);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mms-config-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut table = toml::Table::new();
+        for value in [1, 2] {
+            table.insert("value".into(), value.into());
+            save(&path, &table);
+            assert_eq!(load(&path), table);
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 }

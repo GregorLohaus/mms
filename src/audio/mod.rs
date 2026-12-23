@@ -31,17 +31,20 @@ mod system_mac;
 pub mod recording;
 pub mod kick;
 mod layer;
+mod line;
 mod makeup;
 pub mod meter;
 pub mod modal;
 pub mod note_fx;
 pub mod offline;
+pub mod organ;
 pub mod oversample;
 pub mod pitch_correct;
 pub mod pitch_shifter;
 pub mod psola;
 pub mod reverb;
 mod render;
+pub mod rotary;
 pub mod saturator;
 pub mod scope;
 pub mod shaping;
@@ -201,6 +204,8 @@ pub struct Probe {
     pub turn: i64,
     /// Where an effect's sweep is on each side, in Hz: a phaser's, a filter's cutoff.
     pub swept: [f32; 2],
+    /// Where a rotary speaker's horn and its drum are round their turns, from 0 (facing the front) to 1.
+    pub turns: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
@@ -563,6 +568,9 @@ impl AudioEngine {
     }
 
     fn open(&mut self) -> Result<(), String> {
+        if cfg!(test) {
+            return Err("Tests make no sound".into());
+        }
         let host = match self.settings.host {
             Some(id) => cpal::host_from_id(id).map_err(|e| e.to_string())?,
             None => cpal::default_host(),

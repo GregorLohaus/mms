@@ -79,10 +79,11 @@ pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
 
 /// The beats of a note value chosen by its index among the note values and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
-    let values = note_values();
-    let value = &values[(index.round().max(0.0) as usize).min(values.len() - 1)];
+    // Worked out rather than looked up among `note_values`, whose names take memory: the audio
+    // thread asks.
+    let halvings = index.round().clamp(0.0, 5.0) as i32;
     let feel = super::division::Feel::ALL[(feel.round().max(0.0) as usize).min(2)];
-    value.beats * feel.factor()
+    4.0 * 0.5f64.powi(halvings) * feel.factor()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -91,7 +92,13 @@ pub enum Curve {
     Square,
     Log,
     Steps,
+    /// Finest at zero and by ever larger steps away from it, to either side where the range goes both
+    /// ways: near zero hundredths of a unit, further out about as a logarithm.
+    Fine,
 }
+
+/// How much of a `Curve::Fine` is fine: the size of its steps grows as cosh over this far.
+const FINE: f32 = 9.0;
 
 /// How a parameter's value runs over its knob, from 0 to 1: what it takes to move it by a share of
 /// its range where no `Param` can go (the audio thread).
@@ -112,7 +119,16 @@ impl ParamScale {
             Curve::Linear | Curve::Steps => linear,
             Curve::Square => linear.sqrt(),
             Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+            Curve::Fine => {
+                let (least, most) = (self.fine(self.min), self.fine(self.max));
+                ((self.fine(value) - least) / (most - least)).clamp(0.0, 1.0)
+            }
         }
+    }
+
+    /// How far from zero along a `Curve::Fine` `value` is, 1 at the end farther from it.
+    fn fine(&self, value: f32) -> f32 {
+        (value / self.min.abs().max(self.max.abs()) * FINE.sinh()).asinh() / FINE
     }
 
     pub fn denormalize(&self, value: f32) -> f32 {
@@ -121,6 +137,11 @@ impl ParamScale {
             Curve::Steps => (self.min + value * (self.max - self.min)).round(),
             Curve::Square => self.min + value * value * (self.max - self.min),
             Curve::Log => self.min * (self.max / self.min).powf(value),
+            Curve::Fine => {
+                let (least, most) = (self.fine(self.min), self.fine(self.max));
+                let far = least + value * (most - least);
+                (self.min.abs().max(self.max.abs()) * (far * FINE).sinh() / FINE.sinh()).clamp(self.min, self.max)
+            }
         }
     }
 }
@@ -227,6 +248,11 @@ impl Param {
         if self.curve == Curve::Steps {
             let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
             return format!("{sign}{v:.0} {}", self.unit).trim_end().to_string();
+        }
+        if self.curve == Curve::Fine {
+            let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
+            let digits = if v.abs() < 9.995 { 2 } else if v.abs() < 99.95 { 1 } else { 0 };
+            return format!("{sign}{v:.digits$} {}", self.unit);
         }
         if range >= 1000.0 {
             format!("{v:.0} {}", self.unit)
@@ -531,6 +557,11 @@ impl Device {
         self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "String Synth" | "Wind Synth")
     }
 
+    /// Whether it listens to a key, and so shows what to take one from.
+    pub fn takes_key(&self) -> bool {
+        self.plugin.is_none() && matches!(self.name.as_str(), "Ducker" | "Compressor" | "Frequency Shifter")
+    }
+
     /// Whether a note's expression can move its parameter `param` for that note alone: any of its
     /// own but a choice and what goes over all its notes together (a Polysynth's chorus; a String
     /// Synth's body, mics and volume; a Wind Synth's volume).
@@ -680,6 +711,62 @@ pub mod delay {
     /// How long an echo takes, in seconds, from the real values of its parameters.
     pub fn seconds(params: &[f32], tempo: f64) -> f32 {
         lasts(beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
+    }
+}
+
+/// The Frequency Shifter: every partial moved by the same number of Hz, up or down (Shift), or
+/// ring modulation by a carrier at that frequency (Ring).
+pub mod frequency_shifter {
+    pub use super::super::lfo::{DIVISIONS, Wave, labels};
+
+    pub const MODE: usize = 0;
+    pub const SHIFT: usize = 1;
+    /// Shifting: how much is heard of the sound moved the other way too, at full both alike.
+    pub const OTHER: usize = 2;
+    /// Ring: what the sound is multiplied by, and how much louder the key is made for it.
+    pub const CARRIER: usize = 3;
+    pub const KEY_GAIN: usize = 4;
+    /// How far the Shift follows the track's notes, from where it is set at `ROOT`.
+    pub const KEY_TRACK: usize = 5;
+    /// How much further up the right is moved than the Shift, and the left down.
+    pub const SPREAD: usize = 6;
+    pub const LFO_SHAPE: usize = 7;
+    pub const LFO_RATE: usize = 8;
+    pub const LFO_SYNC: usize = 9;
+    pub const LFO_DIVISION: usize = 10;
+    pub const LFO_FEEL: usize = 11;
+    pub const LFO_DEPTH: usize = 12;
+    /// How far round its wave the right's is from the left's, in degrees.
+    pub const LFO_PHASE: usize = 13;
+    pub const FEEDBACK: usize = 14;
+    /// How long what comes out takes to go in again, to be moved once more.
+    pub const TIME: usize = 15;
+    pub const SYNC: usize = 16;
+    pub const DIVISION: usize = 17;
+    pub const FEEL: usize = 18;
+    pub const LOW_CUT: usize = 19;
+    pub const HIGH_CUT: usize = 20;
+    pub const MIX: usize = 21;
+    pub const MODES: [&str; 2] = ["Shift", "Ring"];
+    pub const RING: usize = 1;
+    pub const CARRIERS: [&str; 4] = ["Sine", "Triangle", "Square", "Key"];
+    pub const KEY: usize = 3;
+    pub const WAVES: [Wave; 7] = [Wave::Sine, Wave::Triangle, Wave::Square, Wave::Saw, Wave::Ramp, Wave::Random, Wave::Wander];
+    pub const SHAPES: [&str; 7] = labels(WAVES);
+    pub const ROOT: u8 = 60;
+    /// The furthest anything is moved, in Hz, however the notes and the LFO add up.
+    pub const FURTHEST: f64 = 20000.0;
+
+    /// The note value a round of the feedback takes with Sync on, in beats; none with it off.
+    pub fn beats(params: &[f32]) -> Option<f64> {
+        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
+        (p(SYNC, 0.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 4.0), p(FEEL, 0.0)))
+    }
+
+    /// How far each side is moved, in Hz, with the Shift at `shift` (as the notes have it), the sides
+    /// `spread` from it and the LFO, `depth` Hz deep, at `waves`.
+    pub fn sides(shift: f64, spread: f64, depth: f64, waves: [f64; 2]) -> [f64; 2] {
+        [shift - spread + depth * waves[0], shift + spread + depth * waves[1]].map(|hz| hz.clamp(-FURTHEST, FURTHEST))
     }
 }
 
@@ -1647,6 +1734,7 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Frequency Shifter" => return crate::audio::frequency_shifter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
@@ -1724,7 +1812,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Frequency Shifter", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1776,6 +1864,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Frequency Shifter" => (DeviceKind::AudioFx, frequency_shifter_params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -1998,6 +2087,35 @@ impl Device {
             plugin: None,
         })
     }
+}
+
+/// Moved up slowly and mixed with itself: notches that rise without end.
+fn frequency_shifter_params() -> Vec<Param> {
+    use frequency_shifter as f;
+    vec![
+        Param::choice("Mode", &f::MODES, 0),
+        Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine),
+        Param::new("Other Sideband", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Carrier", &f::CARRIERS, 0),
+        Param::new("Key Gain", -12.0, 36.0, 12.0, "dB"),
+        Param::new("Key Track", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Spread", 0.0, 1000.0, 0.0, "Hz", Curve::Fine),
+        Param::choice("LFO Shape", &f::SHAPES, 0),
+        Param::with_curve("LFO Rate", 0.01, 20.0, 0.2, "Hz", Curve::Log),
+        Param::choice("LFO Sync", &["Off", "On"], 0),
+        Param::choice("LFO Division", &f::DIVISIONS, 3),
+        Param::choice("LFO Feel", &feel_names(), 0),
+        Param::with_curve("LFO Depth", 0.0, 2000.0, 0.0, "Hz", Curve::Fine),
+        Param::new("LFO Phase", 0.0, 180.0, 0.0, "°"),
+        Param::new("Feedback", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Delay", 2.0, 1000.0, 20.0, "ms", Curve::Log),
+        Param::choice("Delay Sync", &["Off", "On"], 0),
+        Param::choice("Delay Division", &note_value_names(), 4),
+        Param::choice("Delay Feel", &feel_names(), 0),
+        Param::with_curve("Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+        Param::with_curve("High Cut", 1000.0, 20000.0, 20000.0, "Hz", Curve::Log),
+        Param::new("Mix", 0.0, 100.0, 50.0, "%"),
+    ]
 }
 
 /// A 303-style bass line: one saw or square through a resonant filter, played by its own step
@@ -2415,6 +2533,37 @@ mod tests {
         assert_eq!(d.cycle.as_ref().map(|c| c.points.len()), Some(poly::PARTIALS));
         assert_eq!(d.params[poly::osc(2, poly::OCTAVE)].format(d.params[poly::osc(2, poly::OCTAVE)].value), "-1");
         assert_eq!(d.samples.len(), poly::OSC_COUNT);
+    }
+
+    #[test]
+    fn a_fine_knob_is_finest_at_zero_and_reaches_all_of_its_range() {
+        for p in [Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine), Param::with_curve("Spread", 0.0, 1000.0, 0.0, "Hz", Curve::Fine)] {
+            assert_eq!((p.denormalize(0.0), p.denormalize(1.0)), (p.min, p.max));
+            for hz in [-4999.0, -120.0, -0.02, 0.0, 0.01, 0.3, 7.0, 440.0, 990.0f32] {
+                let hz = hz.max(p.min);
+                let back = p.denormalize(p.normalize(hz));
+                assert!((back - hz).abs() <= 1e-3 * hz.abs() + 1e-3, "{hz} Hz comes back as {back}");
+            }
+            // A thousandth of the way: hundredths of a Hz at zero, and more the further out.
+            let at = p.normalize(0.0);
+            let step = |from: f32| p.denormalize(from + 0.001) - p.denormalize(from);
+            assert!(step(at) < 0.03, "{} Hz at zero", step(at));
+            let steps: Vec<f32> = (0..9).map(|i| step(at + (1.0 - at) * i as f32 / 9.0)).collect();
+            assert!(steps.windows(2).all(|w| w[1] > w[0] * 1.5), "{steps:?}");
+        }
+        let p = Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine);
+        let shown = |hz: f32| p.format(p.normalize(hz));
+        assert_eq!([0.3, -12.5, 440.0, 0.0].map(shown), ["+0.30 Hz", "-12.5 Hz", "+440 Hz", "0.00 Hz"]);
+        assert_eq!(p.denormalize(0.5), 0.0, "no shift in the middle");
+    }
+
+    #[test]
+    fn a_note_value_is_as_long_as_it_is_called() {
+        for (i, value) in note_values().iter().enumerate() {
+            for (f, feel) in super::super::division::Feel::ALL.iter().enumerate() {
+                assert_eq!(note_value(i as f32, f as f32), value.beats * feel.factor(), "{}", value.name);
+            }
+        }
     }
 
     #[test]

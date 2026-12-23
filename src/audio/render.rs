@@ -397,6 +397,7 @@ impl Effects<'_> {
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle, slot.late);
                 }
+                fx.hear(ctx, self.notes.as_slice());
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);
@@ -466,13 +467,12 @@ impl Effects<'_> {
     fn play(&mut self, inst: &mut dyn dsp::Instrument, values: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], ctx: &Context, outs: &mut [Block], multi: bool) {
         let notes = self.notes.as_slice();
         let len = ctx.len;
-        let at = |n: &NoteOn| if ctx.beats_per_sample > 0.0 { (((n.beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as usize).min(len.saturating_sub(1)) } else { 0 };
         // In the order they fall; notes on one sample keep theirs (an end before a start). An
         // insertion sort, so nothing is allocated.
         let count = notes.len().min(128);
         let mut order = [(0usize, 0usize); 128];
         for (k, n) in notes.iter().take(count).enumerate() {
-            let entry = (at(n), k);
+            let entry = (n.sample(ctx), k);
             let mut p = k;
             while p > 0 && order[p - 1].0 > entry.0 {
                 order[p] = order[p - 1];

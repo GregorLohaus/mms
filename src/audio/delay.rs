@@ -1,155 +1,32 @@
 //! The Delay: echoes of the sound, each as late as its Time, or as a note value at the song's tempo.
-//! It works as a tape echo does. The line runs past its heads at a pace the time sets, and what is
-//! on it is heard once it has gone all the way: turn the time or change the tempo and what is on its
-//! way is heard sooner or later, bent in pitch by as much as the time changed (half the time, an
-//! octave up), until it has gone by. So an echo keeps to the beat it was due on, whatever the tempo
-//! did since it was played. Another note value moves the heads along the line instead, one place
-//! fading over to the other, and bends nothing.
-//! What a head reads is rounded off (Saturation) and cut below and above, and heard and sent round
-//! again like that, each time round a little more.
+//! They are on a tape's line (see `tape`), which keeps an echo to the beat it was due on whatever the
+//! time and the tempo do. What its heads read is rounded off (Saturation) and cut below and above,
+//! and heard and sent round again like that, each time round a little more.
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::TAU;
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
+use super::tape::{Cuts, HIGHEST, LOWEST, SETTLE, Tape, contain};
 use crate::model::delay as d;
 
-/// How long a change of the time, or of how far it wobbles, takes to get most of the way, in seconds.
-const SETTLE: f64 = 0.03;
-/// How long the heads take to fade over to another note value's place, in seconds.
-const MOVE: f64 = 0.03;
 /// How long switching Ping-Pong on or off takes to get most of the way, in seconds.
 const SWITCH: f64 = 0.01;
 /// How long the echoes take to give way to the dry (most of the way) and how long its level takes
 /// to fall once it stops, in seconds.
 const DUCK_ATTACK: f64 = 0.005;
 const DUCK_RELEASE: f64 = 0.15;
-/// The line keeps to one pace for this many samples at a time, and the cuts to where they are.
-const STRETCH: usize = 16;
-/// How far to either side of where it is a read reaches at the most, and at the line's own pace.
-const FARTHEST: f64 = 64.0;
-const NEAREST: f64 = 16.0;
-/// Echoes later than this many samples come a whole number of samples late (at most a hundredth of
-/// a millisecond off): read as they were written they lose nothing, however often they go round.
-/// Shorter ones ring at a pitch, which rounding would put out of tune.
-const WHOLE: f64 = 2000.0;
-/// The ends of the cuts' ranges, in Hz, where they are open.
-const LOWEST: f64 = 20.0;
-const HIGHEST: f64 = 20000.0;
 /// How hard full Saturation drives the curve echoes are rounded off by: they stay under one over it.
 const DRIVE: f64 = 2.5;
 
-/// How far the line has run past one side's heads, in lengths: what is on it is heard after one.
-struct Run {
-    /// How far it had at the start of each stretch, for as many as the line is long.
-    gone: Vec<f64>,
-    /// How many samples a length takes now, 0 before the first block, and the stretch it has since.
-    length: f64,
-    since: u64,
-}
-
-impl Run {
-    fn at(&self, stretch: u64) -> f64 {
-        self.gone[(stretch % self.gone.len() as u64) as usize]
-    }
-
-    /// Runs on through `stretch`, what a length takes going `settle` of the way to `length` samples.
-    fn advance(&mut self, stretch: u64, length: f64, settle: f64) {
-        let kept = self.gone.len() as u64;
-        if self.length == 0.0 {
-            // As if it had always run at the first pace.
-            self.length = length;
-            for back in 0..kept - 1 {
-                self.gone[((stretch - back) % kept) as usize] = -((back * STRETCH as u64) as f64) / length;
-            }
-        }
-        let off = (length / self.length).ln();
-        if off.abs() > 1e-12 {
-            self.length = if off.abs() < 1e-6 { length } else { self.length * (off * settle).exp() };
-            self.since = stretch;
-        }
-        self.gone[((stretch + 1) % kept) as usize] = self.at(stretch) + STRETCH as f64 / self.length;
-    }
-}
-
-/// A head on each side of the line.
-#[derive(Clone, Copy)]
-struct Head {
-    /// How many lengths along it is.
-    reach: [f64; 2],
-    /// The stretch each side read last, and how late, negative before it has.
-    stretch: [u64; 2],
-    was: [f64; 2],
-}
-
-impl Head {
-    fn new(reach: [f64; 2], stretch: u64) -> Self {
-        Self { reach, stretch: [stretch; 2], was: [-1.0; 2] }
-    }
-
-    /// How late sample `now` is read on `side`: since what was written there has the line gone as far
-    /// as the head is along it.
-    fn late(&mut self, run: &Run, side: usize, now: u64) -> f64 {
-        const S: u64 = STRETCH as u64;
-        let late = self.reach[side] * run.length;
-        if (run.since * S) as f64 <= now as f64 - late {
-            // It has run at this pace all along.
-            self.stretch[side] = (now - late.ceil() as u64) / S;
-            return if (late - late.round()).abs() < 1e-6 { late.round() } else { late };
-        }
-        let gone = run.at(now / S) + (now % S) as f64 / run.length - self.reach[side];
-        let at = &mut self.stretch[side];
-        let oldest = (now / S + 2).saturating_sub(run.gone.len() as u64);
-        *at = (*at).max(oldest);
-        while *at > oldest && run.at(*at) > gone {
-            *at -= 1;
-        }
-        while *at < now / S && run.at(*at + 1) <= gone {
-            *at += 1;
-        }
-        let (from, to) = (run.at(*at), run.at(*at + 1));
-        now as f64 - (*at * S) as f64 - (gone - from) / (to - from) * STRETCH as f64
-    }
-
-    /// What both sides read for sample `now`, `wobble` samples later than they would.
-    fn read(&mut self, runs: &[Run; 2], line: &[[f64; 2]], now: u64, wobble: [f64; 2]) -> [f64; 2] {
-        let write = (now % line.len() as u64) as i64;
-        let late: [f64; 2] = std::array::from_fn(|side| (self.late(&runs[side], side, now) + wobble[side]).clamp(NEAREST, line.len() as f64 - FARTHEST));
-        let speed: [f64; 2] = std::array::from_fn(|side| if self.was[side] < 0.0 { 1.0 } else { (1.0 - (late[side] - self.was[side])).abs() });
-        self.was = late;
-        let read = |side: usize| {
-            super::stretch::sinc(-late[side], speed[side], |k| {
-                // Not written yet, there is nothing to read.
-                let at = write + k;
-                if k >= 0 { [0.0; 2] } else { line[(if at < 0 { at + line.len() as i64 } else { at }) as usize] }
-            })
-        };
-        let left = read(0);
-        if late[0] == late[1] && speed[0] == speed[1] { left } else { [left[0], read(1)[1]] }
-    }
-}
-
 pub struct Delay {
     rate: f64,
-    /// Both sides of what was sent round, and how many samples were since the start (counted from
-    /// the line's length, so there is always as much behind).
-    line: Vec<[f64; 2]>,
-    written: u64,
-    runs: [Run; 2],
-    /// The Sync, Division and Feel the heads were put in place for, and the note value those make.
-    picked: [f32; 3],
-    beats: Option<f64>,
-    head: Head,
-    /// Where the heads were before another note value was picked, and how much of them is left.
-    leaving: Option<(Head, f64)>,
+    tape: Tape,
     /// How far Ping-Pong is on.
     bounce: f64,
     /// The wobble's depth as it settles, in samples, and its phase.
     depth: f64,
     phase: f64,
-    /// What each cut holds, per side, and how much of what comes in it takes on a sample.
-    low: [f64; 2],
-    high: [f64; 2],
-    cuts: [f64; 2],
+    cuts: Cuts,
     /// The dry's level the echoes duck under, and how much of them is heard.
     env: f64,
     heard: f64,
@@ -159,36 +36,18 @@ pub struct Delay {
 
 impl Delay {
     pub fn new(rate: f64) -> Self {
-        let stretches = (rate * (d::MAX_SECONDS as f64 + 0.1)) as usize / STRETCH + 1;
-        let run = || Run { gone: vec![0.0; stretches + 2], length: 0.0, since: 0 };
         Self {
             rate,
-            line: vec![[0.0; 2]; stretches * STRETCH],
-            written: (stretches * STRETCH) as u64,
-            runs: [run(), run()],
-            picked: [f32::NAN; 3],
-            beats: None,
-            head: Head::new([1.0; 2], 0),
-            leaving: None,
+            tape: Tape::new(d::MAX_SECONDS as f64, rate),
             bounce: 0.0,
             depth: 0.0,
             phase: 0.0,
-            low: [0.0; 2],
-            high: [0.0; 2],
-            cuts: [0.0; 2],
+            cuts: Cuts::default(),
             env: 0.0,
             heard: 1.0,
             glides: Glides::new(),
             last: None,
         }
-    }
-
-    /// How late each side is with the note value `beats`, in samples; the right's by `offset` more.
-    fn lates(&self, beats: Option<f64>, ms: f64, tempo: f64, offset: f64) -> [f64; 2] {
-        [1.0, 1.0 + offset].map(|k| {
-            let late = (d::lasts(beats, ms, tempo) * k).min(d::MAX_SECONDS as f64) * self.rate;
-            if late > WHOLE { late.round() } else { late.max(NEAREST) }
-        })
     }
 
     /// How much of the way there a sample takes what settles in `seconds`.
@@ -204,23 +63,11 @@ impl Effect for Delay {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = peak(buf, ctx.len);
-        let first = self.runs[0].length == 0.0;
+        let first = self.tape.fresh();
         let offset = (param(params, d::OFFSET, 0.0) / 100.0).clamp(-0.5, 0.5);
         let ms = param(params, d::TIME, 375.0);
-        let picked = [param(params, d::SYNC, 1.0), param(params, d::DIVISION, 3.0), param(params, d::FEEL, 0.0)].map(|v| v as f32);
-        if picked != self.picked && self.leaving.is_none() {
-            let beats = d::beats(params);
-            let (was, is) = (self.lates(self.beats, ms, ctx.tempo, offset), self.lates(beats, ms, ctx.tempo, offset));
-            (self.picked, self.beats) = (picked, beats);
-            // The heads go to their new place; one next to where they are is as well reached by the
-            // line's pace.
-            if !first && (is[0] / was[0]).ln().abs() > 0.05 {
-                self.leaving = Some((self.head, 1.0));
-                self.head = Head::new(std::array::from_fn(|side| self.head.reach[side] * is[side] / was[side]), self.written / STRETCH as u64);
-            }
-        }
-        let lates = self.lates(self.beats, ms, ctx.tempo, offset);
-        let lengths: [f64; 2] = std::array::from_fn(|side| lates[side] / self.head.reach[side]);
+        // The right side's is later by the Offset.
+        self.tape.set(d::beats(params), |beats| [1.0, 1.0 + offset].map(|k| (d::lasts(beats, ms, ctx.tempo) * k).min(d::MAX_SECONDS as f64)));
         let ping_pong = if param(params, d::MODE, 0.0).round() as usize == d::PING_PONG { 1.0 } else { 0.0 };
         let depth = param(params, d::MOD_DEPTH, 0.0) / 1000.0 * self.rate;
         if first {
@@ -231,13 +78,8 @@ impl Effect for Delay {
         let duck_release = 1.0 - self.settle(DUCK_RELEASE);
         let rate = param(params, d::MOD_RATE, 0.5);
         for i in 0..ctx.len {
-            if self.written.is_multiple_of(STRETCH as u64) {
-                let stretch = self.written / STRETCH as u64;
-                let settle = 1.0 - (1.0 - settle).powi(STRETCH as i32);
-                for (run, length) in self.runs.iter_mut().zip(lengths) {
-                    run.advance(stretch, length, settle);
-                }
-                self.cuts = cuts(glide.at(d::LOW_CUT, i, LOWEST), glide.at(d::HIGH_CUT, i, HIGHEST)).map(|hz| 1.0 - (-TAU * hz / self.rate).exp());
+            if self.tape.run() {
+                self.cuts.set(glide.at(d::LOW_CUT, i, LOWEST), glide.at(d::HIGH_CUT, i, HIGHEST), self.rate);
             }
             let feedback = (glide.at(d::FEEDBACK, i, 35.0) / 100.0).clamp(0.0, 0.98);
             let mix = (glide.at(d::MIX, i, 25.0) / 100.0).clamp(0.0, 1.0);
@@ -249,33 +91,21 @@ impl Effect for Delay {
             self.phase = (self.phase + rate / self.rate).fract();
             // Both sides wobble a quarter turn apart.
             let wobble = if self.depth > 1e-3 { [0.0, 0.25].map(|turn| self.depth * (TAU * (self.phase + turn)).sin()) } else { [0.0; 2] };
-            let mut wet = self.head.read(&self.runs, &self.line, self.written, wobble);
-            if let Some((mut head, left)) = self.leaving {
-                let old = head.read(&self.runs, &self.line, self.written, wobble);
-                let (was, is) = (FRAC_PI_2 * left).sin_cos();
-                wet = [0, 1].map(|side| wet[side] * is + old[side] * was);
-                let left = left - 1.0 / (MOVE * self.rate);
-                self.leaving = (left > 0.0).then_some((head, left));
-            }
+            let mut wet = self.tape.read(wobble);
             for (side, x) in wet.iter_mut().enumerate() {
                 if drive > 0.0 {
                     *x = (*x * drive).tanh() / drive;
                 }
-                self.low[side] += (*x - self.low[side]) * self.cuts[0];
-                *x -= self.low[side];
-                self.high[side] += (*x - self.high[side]) * self.cuts[1];
-                *x = self.high[side];
+                *x = self.cuts.run(*x, side);
             }
             let dry = [buf.l[i] as f64, buf.r[i] as f64];
             let fed = wet.map(|x| contain(x * feedback));
             // Bouncing, all of it goes in on the left and each side sends its echo to the other.
             let bounce = self.bounce;
-            let write = (self.written % self.line.len() as u64) as usize;
-            self.line[write] = [
+            self.tape.write([
                 dry[0] + ((dry[0] + dry[1]) * 0.5 - dry[0]) * bounce + fed[0] + (fed[1] - fed[0]) * bounce,
                 dry[1] * (1.0 - bounce) + fed[1] + (fed[0] - fed[1]) * bounce,
-            ];
-            self.written += 1;
+            ]);
             // The echoes duck under the dry while it plays.
             self.env = (self.env * duck_release).max(dry[0].abs()).max(dry[1].abs());
             let heard = 1.0 - duck * ((20.0 * self.env.max(1e-6).log10() + 40.0) / 30.0).clamp(0.0, 1.0);
@@ -286,19 +116,6 @@ impl Effect for Delay {
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }
-}
-
-/// Where the Low Cut and High Cut are when set to `low` and `high`: there, but opening the rest of
-/// the way over the end of their ranges, so neither steps in as it leaves it. Open, the Low Cut is at
-/// 3 Hz, under all there is to hear, and keeps an offset from piling up as it goes round.
-fn cuts(low: f64, high: f64) -> [f64; 2] {
-    [low * (1.0 - 0.85 * (LOWEST / low).powi(4)), high / (1.0 - (high / HIGHEST).powi(16)).max(1e-9)]
-}
-
-/// What is sent round again, as it is up to full scale, then bent toward twice that: a long
-/// feedback on a held note adds up no further.
-fn contain(x: f64) -> f64 {
-    if x.abs() <= 1.0 { x } else { x.signum() * (1.0 + (x.abs() - 1.0).tanh()) }
 }
 
 #[cfg(test)]

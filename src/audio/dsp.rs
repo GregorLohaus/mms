@@ -51,6 +51,11 @@ impl NoteOn {
     pub fn is_off(&self) -> bool {
         self.velocity <= 0.0
     }
+
+    /// The sample of the block it falls on.
+    pub fn sample(&self, ctx: &Context) -> usize {
+        if ctx.beats_per_sample > 0.0 { (((self.beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as usize).min(ctx.len.saturating_sub(1)) } else { 0 }
+    }
 }
 
 pub struct NoteBuffer {
@@ -303,6 +308,8 @@ pub trait Effect: Send {
     /// The device's cycle, for an effect shaped by one, and how many samples late what reaches it
     /// is, so it can keep to the song all the same; given before each block.
     fn follow(&mut self, _cycle: &crate::model::Cycle, _late: u32) {}
+    /// The notes its track plays in the block, for an effect tuned by them; given before each block.
+    fn hear(&mut self, _ctx: &Context, _notes: &[NoteOn]) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
     }
@@ -382,6 +389,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
+        "Frequency Shifter" => Processor::Effect(Box::new(super::frequency_shifter::FrequencyShifter::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
@@ -395,7 +403,12 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
 /// falls in the song and its pitch, so every copy of an instrument plays it the same, whatever it
 /// played before, and a render as it played live. Never 0, which xorshift would keep.
 pub fn note_seed(note: &NoteOn) -> u32 {
-    let mut h = note.beat.to_bits() ^ ((note.pitch as u64) << 56) ^ 0x9E37_79B9_7F4A_7C15;
+    scrambled(note.beat.to_bits() ^ ((note.pitch as u64) << 56))
+}
+
+/// A random number that is `h`'s alone, never 0.
+pub fn scrambled(h: u64) -> u32 {
+    let mut h = h ^ 0x9E37_79B9_7F4A_7C15;
     h ^= h >> 33;
     h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     h ^= h >> 33;

@@ -184,6 +184,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Frequency Shifter" {
+        use crate::model::frequency_shifter as f;
+        return vec![f::MODE, f::SHIFT, f::SPREAD, f::LFO_RATE, f::LFO_DEPTH, f::FEEDBACK, f::TIME, f::MIX];
+    }
     (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
 }
 
@@ -457,16 +461,15 @@ fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 }
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
-    if matches!(device.name.as_str(), "Ducker" | "Compressor") && device.plugin.is_none() {
-        return 350.0;
-    }
+    // Wide enough for the picker of its sidechain.
+    let least = if device.takes_key() { 350.0 } else { 0.0 };
     if device.plugin.is_some() || bars {
-        return LIST_W;
+        return LIST_W.max(least);
     }
     let rows = ((card_h - HEAD_H) / KNOB_H).floor().max(1.0) as usize;
     // At least `MIN_COLS` across, so its heading's buttons fit beside its kind.
     let cols = card_params(device).len().div_ceil(rows).clamp(MIN_COLS, KNOB_COLS);
-    cols as f32 * KNOB_W + 1.0
+    (cols as f32 * KNOB_W + 1.0).max(least)
 }
 
 /// How the cards are laid out: across a wide panel in one row, each its whole height, scrolling
@@ -910,7 +913,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         param_list(table, track, index, accent, session, flow);
                                         return;
                                     }
-                                    let keyed = matches!(name.as_str(), "Ducker" | "Compressor");
+                                    let keyed = track.devices[index].takes_key();
                                     table.title_with(kind.label(), "", |ui| {
                                         if name == "Scope" && widgets::segment(ui, false, "Show").on_hover_text("Show the Scope panel").clicked() {
                                             session.show_view(crate::ui::layout::View::Scope);

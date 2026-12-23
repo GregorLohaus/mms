@@ -10,6 +10,8 @@ pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 mod denormal;
+pub mod frequency_shifter;
+mod hilbert;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]
@@ -17,6 +19,7 @@ mod system_mac;
 pub mod recording;
 pub mod kick;
 mod layer;
+mod lfo;
 mod makeup;
 pub mod meter;
 pub mod modal;
@@ -38,6 +41,7 @@ pub mod time;
 pub mod transient;
 pub use snapshot::Snapshot;
 pub mod stretch;
+mod tape;
 #[cfg(test)]
 mod audition;
 #[cfg(test)]
@@ -175,6 +179,9 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// How far a Frequency Shifter moves the left and the right side now, in Hz: its Shift, where
+    /// the notes, the Spread and the LFO have it.
+    pub shift: [f32; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

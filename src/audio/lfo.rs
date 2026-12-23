@@ -50,6 +50,12 @@ fn held(turn: f64) -> f64 {
     scrambled(turn as i64 as u64) as f64 / u32::MAX as f64 * 2.0 - 1.0
 }
 
+/// Where `wave` is so many turns from the song's start, from -1 to 1.
+pub fn wave_at(wave: Wave, turns: f64) -> f64 {
+    let turn = turns.floor();
+    wave.at(turns - turn, [held(turn), held(turn + 1.0)])
+}
+
 impl Lfo {
     /// To where it is at sample `i` of the block, for a sound that comes `late` samples late.
     pub(super) fn place(&mut self, ctx: &Context, i: usize, late: f64, rate: Rate) {
@@ -85,14 +91,17 @@ impl Lfo {
 
     /// Where `wave` is, `offset` of a turn on, from -1 to 1.
     pub(super) fn at(&self, wave: Wave, offset: f64) -> f64 {
-        let turns = self.turns + self.off + offset;
-        let turn = turns.floor();
-        wave.at(turns - turn, [held(turn), held(turn + 1.0)])
+        wave_at(wave, self.turns + self.off + offset)
     }
 
     /// Where in its turn it is, from 0 to 1, for an editor to show.
     pub(super) fn phase(&self) -> f32 {
         (self.turns + self.off).rem_euclid(1.0) as f32
+    }
+
+    /// Which turn that is.
+    pub(super) fn turn(&self) -> i64 {
+        (self.turns + self.off).floor() as i64
     }
 }
 

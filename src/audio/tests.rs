@@ -2152,3 +2152,222 @@ fn a_comped_clip_plays_each_take_where_the_comp_picks_it_crossfading_between() {
     let steepest = 0.5 * std::f32::consts::TAU * 660.0 / SR * std::f32::consts::SQRT_2;
     assert!(worst < steepest, "a click of {worst} (the tones change by {steepest} at most)");
 }
+
+/// Sets what `from` sends to the return `to`, in dB.
+fn send(project: &mut Project, from: Uid, to: Uid, db: f32, pre: bool) {
+    let send = project.track_mut(from).unwrap().send_mut(to).expect("there is a send");
+    (send.amount.value, send.pre) = (send.amount.normalize(db), pre);
+    project.fit_sends();
+}
+
+/// A device that only makes what goes through it 1, 5 or 10 `ms` late.
+fn late(project: &mut Project, track: Uid, ms: u32) {
+    use crate::model::{compressor as c, lookahead};
+    let mut device = Device::create("Compressor", project.new_id()).unwrap();
+    let choice = lookahead::CHOICES.iter().position(|c| *c == format!("{ms} ms")).expect("a lookahead there is");
+    for (param, value) in [(c::LOOKAHEAD, choice as f32), (c::MIX, 0.0), (c::MAKEUP, 0.0)] {
+        device.params[param].value = device.params[param].normalize(value);
+    }
+    project.track_mut(track).unwrap().devices.push(device);
+}
+
+/// How loud the body of a tone is as `project` plays it, with room up to where the mix is clipped.
+fn heard(project: &Project) -> f32 {
+    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let mut project = project.clone();
+    quiet(&mut project);
+    rig.sync(&project, false);
+    rms(&capture(&mut rig, 2.5)[(1.2 * SR) as usize..(2.4 * SR) as usize])
+}
+
+/// Turns the master 20 dB down.
+fn quiet(project: &mut Project) {
+    project.master.volume.value = project.master.volume.normalize(-20.0);
+}
+
+#[test]
+fn a_return_plays_what_is_sent_to_it_as_loud_as_the_send_says() {
+    let (mut project, _) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    let plain = heard(&project);
+    let reverb = project.add_return(None);
+    let level = |project: &Project| heard(project) / plain;
+    let near = |level: f32, expected: f32, why: &str| assert!((level - expected).abs() < 2e-3, "{why}: {level}, not {expected}");
+    near(level(&project), 1.0, "nothing is sent yet");
+    let half = -6.0206;
+    send(&mut project, tone, reverb, half, false);
+    near(level(&project), 1.5, "the track, and half of it from the return");
+    // The fader takes what is sent after it down too, not what is sent before it.
+    let fader = &mut project.track_mut(tone).unwrap().volume;
+    fader.value = fader.normalize(half);
+    near(level(&project), 0.75, "after the fader");
+    send(&mut project, tone, reverb, half, true);
+    near(level(&project), 1.0, "before the fader");
+    let fader = &mut project.track_mut(tone).unwrap().volume;
+    fader.value = 0.0;
+    near(level(&project), 0.5, "with the fader down");
+    // Muted, a track sends nothing, before its fader or after; soloed, its return is heard with it.
+    project.track_mut(tone).unwrap().mute = true;
+    near(level(&project), 0.0, "muted");
+    let fader = &mut project.track_mut(tone).unwrap().volume;
+    fader.value = fader.default;
+    let track = project.track_mut(tone).unwrap();
+    (track.mute, track.solo) = (false, true);
+    near(level(&project), 1.5, "soloed");
+    project.track_mut(tone).unwrap().solo = false;
+    project.track_mut(reverb).unwrap().solo = true;
+    near(level(&project), 0.5, "the return soloed, which what feeds it isn't heard beside");
+    let track = project.track_mut(reverb).unwrap();
+    (track.mute, track.solo) = (true, false);
+    near(level(&project), 1.0, "the return muted");
+    // On to another return, from a group, and turned over there.
+    project.track_mut(reverb).unwrap().mute = false;
+    let second = project.add_return(None);
+    send(&mut project, reverb, second, 0.0, false);
+    near(level(&project), 2.0, "the first return again from the second");
+    project.track_mut(second).unwrap().invert = true;
+    near(level(&project), 1.0, "against it");
+    let group = project.group_tracks(&[tone]).unwrap();
+    send(&mut project, group, second, 0.0, false);
+    near(level(&project), 0.0, "and against the group's output too");
+}
+
+#[test]
+fn what_is_sent_lines_up_with_what_isnt() {
+    let (mut project, _) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    // Each path turned over against the other: silence where they are in step to the sample.
+    let first = project.add_return(None);
+    let second = project.add_return(None);
+    late(&mut project, first, 5);
+    project.track_mut(first).unwrap().invert = true;
+    send(&mut project, tone, first, 0.0, true);
+    assert!(heard(&project) < 1e-5, "a late return: {}", heard(&project));
+    // A late track beside it, in a late group.
+    let copy = project.duplicate_tracks(&[tone])[0];
+    late(&mut project, copy, 10);
+    let group = project.group_tracks(&[copy]).unwrap();
+    late(&mut project, group, 1);
+    assert!(heard(&project) < 1e-5, "with a late track sent there too: {}", heard(&project));
+    // On from one late return to the next, which takes the tracks from before their faders too: the
+    // tone twice, less it twice from the first, and the second's 2 − 2.
+    late(&mut project, second, 10);
+    late(&mut project, second, 1);
+    send(&mut project, first, second, 0.0, false);
+    send(&mut project, tone, second, 0.0, true);
+    send(&mut project, group, second, 0.0, false);
+    assert!(heard(&project) < 1e-5, "through two of them: {}", heard(&project));
+    // They are there: without the second's share of one, that is what is left.
+    let plain = 0.05 / 2f32.sqrt();
+    send(&mut project, tone, second, -60.0, true);
+    assert!((heard(&project) - plain).abs() < 1e-4, "{}", heard(&project));
+}
+
+#[test]
+fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
+    use crate::model::{Branch, Sidechain};
+    let mut project = Project::empty();
+    let (drums, pad) = (project.add_track("Drums"), project.add_track("Pad"));
+    let machine = project.new_id();
+    let mut device = Device::create("Band Split", machine).unwrap();
+    device.enabled = true;
+    project.track_mut(drums).unwrap().devices.push(device);
+    // What comes after the split makes the track late, not what its bands play.
+    late(&mut project, drums, 10);
+    late(&mut project, pad, 1);
+    let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
+    ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output: 0 }));
+    project.track_mut(pad).unwrap().devices.push(ducker);
+    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let keyed = snapshot.tracks[1].devices.last().unwrap();
+    assert!(keyed.sidechain.is_some());
+    assert_eq!(keyed.key_delay.len(), 48, "1 ms, as late as the pad is there");
+    assert_eq!((snapshot.tracks[0].delay.len(), snapshot.tracks[1].delay.len()), (0, 432), "and the pad 9 ms for the drums");
+}
+
+/// The largest step from one sample to the next.
+fn steepest(signal: &[f32]) -> f32 {
+    signal.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_send_goes_up_and_down_without_a_click() {
+    for ms in [0, 10] {
+        let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+        let tone = project.tracks[0].id;
+        let back = project.add_return(None);
+        // Another track that is late, so what is sent waits in a delay line there.
+        if ms > 0 {
+            let slow = project.add_track("Slow");
+            late(&mut project, slow, ms);
+            send(&mut project, slow, back, 0.0, false);
+        }
+        quiet(&mut project);
+        rig.sync(&project, false);
+        capture(&mut rig, 1.3);
+        let mut out = Vec::new();
+        for db in [0.0, -60.0, -12.0, 6.0, -60.0] {
+            send(&mut project, tone, back, db, false);
+            rig.sync(&project, false);
+            out.extend(capture(&mut rig, 0.1));
+        }
+        // As steep as the tone at the most it gets to, and what going there over 64 samples adds.
+        let steep = 0.05 * 3.0 * (std::f32::consts::TAU * 440.0 / SR + 1.0 / 64.0);
+        assert!(steepest(&out) < steep, "{ms} ms: {} at most {steep}", steepest(&out));
+        // Eleven times round.
+        let last = &out[out.len() - 1200..];
+        assert!((rms(last) - 0.05 / 2f32.sqrt()).abs() < 1e-4, "{ms} ms: off again, the track alone: {}", rms(last));
+    }
+}
+
+#[test]
+fn sends_sound_the_same_however_the_blocks_fall() {
+    let (mut project, _) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    let back = project.add_return(None);
+    late(&mut project, back, 5);
+    let id = project.new_id();
+    project.track_mut(back).unwrap().insert_device(Device::create("Reverb", id).unwrap());
+    send(&mut project, tone, back, -3.0, false);
+    let play = |block: usize| {
+        let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+        rig.sync(&project, false);
+        let mut out = vec![0f32; 2 * 96_000];
+        out.chunks_mut(2 * block).for_each(|buf| rig.renderer.process(buf));
+        out
+    };
+    let (whole, parts) = (play(512), play(100));
+    assert!(rms(&whole) > 0.1);
+    let off = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(off(&whole, &parts) < 1e-3, "{}", off(&whole, &parts));
+    // Rendered to a file it is the same, from where the mix begins.
+    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, rig.media.as_mut(), &mut HashSet::new());
+    let latency = snapshot.latency as usize;
+    assert_eq!(latency, 240);
+    let mut file = vec![0f32; 2 * 90_000];
+    super::offline::Offline::new(snapshot, SR, 0.0).render(&mut file);
+    assert!(off(&whole[2 * latency..], &file) < 1e-3, "{}", off(&whole[2 * latency..], &file));
+}
+
+#[test]
+fn a_returns_tail_goes_on_after_what_was_sent_to_it() {
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    let back = project.add_return(None);
+    let id = project.new_id();
+    project.track_mut(back).unwrap().insert_device(Device::create("Reverb", id).unwrap());
+    send(&mut project, tone, back, 0.0, true);
+    rig.sync(&project, false);
+    let out = capture(&mut rig, 3.5);
+    let after = &out[(3.05 * SR) as usize..(3.3 * SR) as usize];
+    assert!(rms(after) > 1e-3, "the clip ends at 3 s, its reverb doesn't: {}", rms(after));
+    // And it is metered as every track is.
+    let mut peak = 0f32;
+    while let Ok(m) = rig.meters.pop() {
+        if m.id == back {
+            peak = peak.max(m.peak[0]);
+        }
+    }
+    assert!(peak > 0.05, "{peak}");
+}

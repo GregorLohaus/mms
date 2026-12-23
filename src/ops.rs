@@ -155,7 +155,7 @@ impl Clipboard {
 }
 
 fn leaves(project: &Project) -> Vec<Uid> {
-    project.tracks.iter().filter(|t| !t.group).map(|t| t.id).collect()
+    project.tracks.iter().filter(|t| t.takes_clips()).map(|t| t.id).collect()
 }
 
 pub fn copy(project: &Project, selection: &Selection) -> Option<Clipboard> {
@@ -240,7 +240,7 @@ pub fn paste(project: &mut Project, selection: &mut Selection, board: &Clipboard
     let base = selection
         .track
         .and_then(|t| project.track_index(t))
-        .and_then(|i| project.tracks[i..].iter().find(|t| !t.group))
+        .and_then(|i| project.tracks[i..].iter().find(|t| t.takes_clips()))
         .and_then(|t| leaves.iter().position(|x| *x == t.id))
         .unwrap_or(0);
     let mut made = Vec::new();

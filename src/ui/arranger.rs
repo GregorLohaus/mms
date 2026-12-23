@@ -25,6 +25,8 @@ use crate::keymap::{self, Action};
 const HEADER_W: f32 = 210.0;
 const RULER_H: f32 = 26.0;
 const MAP_H: f32 = 34.0;
+/// What keeps the returns apart from the tracks above them.
+const RETURNS_GAP: f32 = 8.0;
 const LANE_H: f32 = 52.0;
 const CLIP_HEADER: f32 = 14.0;
 
@@ -82,33 +84,36 @@ enum ContextTarget {
 #[derive(Clone, Copy)]
 enum Row {
     Track { index: usize, rect: Rect },
-    /// The master's, under every track's: it holds no clips, only its lanes under it.
-    Master { rect: Rect },
-    /// Lane `lane` of track `track`, at `index` among the tracks (none for the master's lanes).
+    /// A return's, at `index` among the tracks, or (none) the master's under them, at the bottom:
+    /// they hold no clips, only their lanes under them.
+    Bus { index: Option<usize>, rect: Rect },
+    /// Lane `lane` of track `track`, at `index` among the tracks (none for a return's and the
+    /// master's lanes).
     Lane { track: Uid, index: Option<usize>, lane: usize, rect: Rect },
 }
 
 impl Row {
     fn rect(&self) -> Rect {
         match self {
-            Row::Track { rect, .. } | Row::Master { rect } | Row::Lane { rect, .. } => *rect,
+            Row::Track { rect, .. } | Row::Bus { rect, .. } | Row::Lane { rect, .. } => *rect,
         }
     }
 
-    /// Where among the tracks the track of the row is; none for the master's rows.
+    /// Where among the tracks the track of the row is that clips go on, or a group of such; none for
+    /// a return's rows and the master's.
     fn track(&self) -> Option<usize> {
         match self {
             Row::Track { index, .. } => Some(*index),
-            Row::Master { .. } => None,
+            Row::Bus { .. } => None,
             Row::Lane { index, .. } => *index,
         }
     }
 
-    /// The track the row is of, the master too.
+    /// The track the row is of, a return and the master too.
     fn id(&self, project: &Project) -> Uid {
         match self {
             Row::Track { index, .. } => project.tracks[*index].id,
-            Row::Master { .. } => project.master.id,
+            Row::Bus { index, .. } => index.map_or(project.master.id, |i| project.tracks[i].id),
             Row::Lane { track, .. } => *track,
         }
     }
@@ -149,7 +154,11 @@ impl Default for Arranger {
 
 const INDENT: f32 = 12.0;
 
+/// What adding a return does, where that is offered.
+pub const ADD_RETURN: &str = "Add a return: a track for effects that others send to, as a reverb for all of them";
+
 pub enum GroupAction {
+    AddReturn,
     Group(Vec<Uid>),
     Ungroup(Uid),
     AddInside(Uid),
@@ -159,7 +168,12 @@ pub enum GroupAction {
 }
 
 pub fn apply_group_action(project: &mut Project, session: &mut Session, action: GroupAction) {
+    let returned = |id: Uid| project.track(id).is_some_and(|t| t.is_return);
     match action {
+        GroupAction::AddReturn => {
+            session.selection.track = Some(project.add_return(None));
+            session.action_label = Some("Add Return".into());
+        }
         GroupAction::Group(ids) => {
             if let Some(group) = project.group_tracks(&ids) {
                 session.selection.track = Some(group);
@@ -180,16 +194,83 @@ pub fn apply_group_action(project: &mut Project, session: &mut Session, action: 
             }
         }
         GroupAction::Shift(id, up) => {
+            let label = if returned(id) { "Move Return" } else { "Move Track" };
             if project.shift_track(id, up) {
-                session.action_label = Some("Move Track".into());
+                session.action_label = Some(label.into());
             }
         }
         GroupAction::Delete(id) => {
+            session.action_label = Some(if returned(id) { "Delete Return" } else { "Delete Track" }.into());
             project.remove_track(id);
-            session.action_label = Some("Delete Track".into());
         }
     }
     session.selection.prune(project);
+}
+
+/// What there is to do with the return `id` in its menus, `moves` saying which way it goes there.
+pub fn return_items(ui: &mut Ui, id: Uid, moves: [&str; 2], action: &mut Option<GroupAction>) {
+    for (text, up) in moves.into_iter().zip([true, false]) {
+        if widgets::menu_item(ui, text).clicked() {
+            *action = Some(GroupAction::Shift(id, up));
+            ui.close();
+        }
+    }
+    if widgets::menu_item(ui, "Delete Return").on_hover_text("With what is sent to it from every track").clicked() {
+        *action = Some(GroupAction::Delete(id));
+        ui.close();
+    }
+}
+
+/// The buttons at the end of a header, `rect`: the track's automation lanes, whether it is armed,
+/// soloed, muted or inverted. The master, which isn't `mixed` with others, has only the first.
+fn header_chips(ui: &mut Ui, area: Rect, visible: Rect, rect: Rect, track: &mut crate::model::Track, mixed: bool) {
+    let chips = Rect::from_min_size(pos2(rect.right() - 113.0, rect.top() + 4.0), vec2(109.0, 18.0));
+    if !chips.intersects(area) {
+        return;
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    child.set_clip_rect(visible);
+    child.spacing_mut().item_spacing.x = 3.0;
+    widgets::name(&child, chips.intersect(visible), &track.name);
+    let was = track.automation_open;
+    widgets::chip(&mut child, &mut track.automation_open, "A", theme::accent()).on_hover_text(format!("Automation lanes ({}: every track's)", keymap::text(Action::ExpandAutomation)));
+    if track.automation_open && !was && track.automation.is_empty() {
+        track.ensure_lane(ParamTarget::Volume);
+    }
+    if !mixed {
+        return;
+    }
+    if track.takes_clips() {
+        widgets::chip(&mut child, &mut track.arm, "R", theme::arm()).on_hover_text("Record arm");
+    }
+    widgets::chip(&mut child, &mut track.solo, "S", theme::solo()).on_hover_text("Solo");
+    widgets::chip(&mut child, &mut track.mute, "M", theme::mute()).on_hover_text("Mute");
+    widgets::chip(&mut child, &mut track.invert, "Ø", theme::accent()).on_hover_text("Invert phase: the track's output turned upside down");
+}
+
+/// Shows a lane of what a track's header sets: its volume, its pan, and what it sends.
+fn automation_items(ui: &mut Ui, track: &mut crate::model::Track, session: &mut Session) {
+    let sends: Vec<(Uid, String)> = track.sends.iter().map(|s| (s.to, s.amount.name.clone())).collect();
+    let mut open = |ui: &mut Ui, target: ParamTarget| {
+        let lane = track.ensure_lane(target);
+        track.automation_open = true;
+        session.open_lane(track.id, lane, Some(crate::ui::layout::View::Arranger));
+        ui.close();
+    };
+    for (label, target) in [("Show Volume Automation", ParamTarget::Volume), ("Show Pan Automation", ParamTarget::Pan)] {
+        if widgets::menu_item(ui, label).clicked() {
+            open(ui, target);
+        }
+    }
+    if !sends.is_empty() {
+        widgets::submenu(ui, "Show Send Automation", |ui| {
+            for (to, name) in &sends {
+                if widgets::menu_item(ui, name).clicked() {
+                    open(ui, ParamTarget::Send(*to));
+                }
+            }
+        });
+    }
 }
 
 fn ancestry(project: &Project, index: usize) -> Vec<Color32> {
@@ -541,25 +622,31 @@ impl Arranger {
 
     fn total_height(&self, project: &Project) -> f32 {
         let tracks = project.tracks.iter().enumerate().filter(|(i, _)| !project.hidden(*i)).map(|(_, t)| t);
-        tracks.chain(std::iter::once(&project.master)).map(|t| self.track_height(t) + self.shown_lanes(t) as f32 * LANE_H).sum()
+        let rows: f32 = tracks.chain(std::iter::once(&project.master)).map(|t| self.track_height(t) + self.shown_lanes(t) as f32 * LANE_H).sum();
+        rows + if project.returns().is_empty() { 0.0 } else { RETURNS_GAP }
     }
 
-    /// The rows of the tracks that aren't folded away, each followed by its lanes, then the master's.
+    /// The rows of the tracks that aren't folded away, each followed by its lanes, then apart from
+    /// them the returns', and the master's.
     fn rows(&self, project: &Project, content: Rect) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut y = content.top() - self.scroll_y;
         let tracks = project.tracks.iter().enumerate().filter(|(i, _)| !project.hidden(*i)).map(|(i, t)| (Some(i), t));
         for (index, track) in tracks.chain(std::iter::once((None, &project.master))) {
             let height = self.track_height(track);
+            if index == Some(project.first_return()) {
+                y += RETURNS_GAP;
+            }
+            let index = index.filter(|_| !track.is_return).map_or(Err(index), Ok);
             let rect = Rect::from_min_max(pos2(content.left(), y.round()), pos2(content.right(), (y + height).round()));
             rows.push(match index {
-                Some(index) => Row::Track { index, rect },
-                None => Row::Master { rect },
+                Ok(index) => Row::Track { index, rect },
+                Err(index) => Row::Bus { index, rect },
             });
             y += height;
             for lane in 0..self.shown_lanes(track) {
                 let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), LANE_H));
-                rows.push(Row::Lane { track: track.id, index, lane, rect });
+                rows.push(Row::Lane { track: track.id, index: index.ok(), lane, rect });
                 y += LANE_H;
             }
         }
@@ -570,7 +657,8 @@ impl Arranger {
         rows.iter().copied().find(|r| r.rect().y_range().contains(y))
     }
 
-    /// The track at `y`: above the rows the first, below the tracks (on the master's rows too) the last.
+    /// The track at `y`: above the rows the first, below the tracks (on the returns' and the master's
+    /// rows too) the last.
     fn track_at_clamped(rows: &[Row], y: f32) -> usize {
         if let Some(index) = Self::row_at(rows, y).and_then(|r| r.track()) {
             return index;
@@ -581,7 +669,7 @@ impl Arranger {
         }
     }
 
-    /// Where the tracks end and a new one would go: above the master's row.
+    /// Where the tracks end and a new one would go: above the returns' and the master's rows.
     fn tracks_end(rows: &[Row], top: f32) -> f32 {
         rows.iter().rev().find(|r| r.track().is_some()).map_or(top, |r| r.rect().bottom())
     }
@@ -684,16 +772,18 @@ impl Arranger {
         // Beside the ruler: add a track, how many there are, and whether their lanes show.
         widgets::corner(ui, "corner", corner, |ui| {
             if widgets::segment(ui, false, "+ Track").on_hover_text("Add a track").clicked() {
-                let n = project.tracks.len() + 1;
-                let id = project.add_track(format!("Track {n}"));
+                let id = project.add_track(project.next_track_name());
                 session.selection.track = Some(id);
+            }
+            if widgets::segment(ui, false, "+ Return").on_hover_text(ADD_RETURN).clicked() {
+                apply_group_action(project, session, GroupAction::AddReturn);
             }
             widgets::at_end(ui, |ui| {
                 if widgets::segment(ui, session.show_automation, "A").on_hover_text(format!("Show automation lanes ({})", keymap::text(Action::ToggleAutomation))).clicked() {
                     session.show_automation = !session.show_automation;
                 }
             });
-            widgets::note_cell(ui, format!("{} tracks", project.tracks.len()));
+            widgets::note_cell(ui, format!("{} tracks", project.first_return()));
         });
 
         let painter = ui.painter_at(content.union(ruler));
@@ -728,7 +818,7 @@ impl Arranger {
         for row in rows {
             let track = row.id(project);
             match *row {
-                Row::Track { rect, .. } | Row::Master { rect } => {
+                Row::Track { rect, .. } | Row::Bus { rect, .. } => {
                     people.place_in_time(ui, On::Track(track), rect, content, &self.axis);
                     let head = Rect::from_x_y_ranges(headers.x_range(), rect.y_range());
                     people.place_whole(ui, On::Head(track), head, headers);
@@ -752,7 +842,7 @@ impl Arranger {
         }
         // Its lane where that shows, else the track itself, which comes first.
         let shows = |r: &&Row| match r {
-            Row::Track { .. } | Row::Master { .. } => Some(r.id(project)) == track,
+            Row::Track { .. } | Row::Bus { .. } => Some(r.id(project)) == track,
             Row::Lane { track: id, lane, .. } => Some(*id) == track && matches!(spot.on, On::Lane(_, l) if l == *lane),
         };
         if let Some(rect) = self.rows(project, content).iter().rfind(shows).map(|r| r.rect())
@@ -830,8 +920,8 @@ impl Arranger {
                 };
                 painter.rect_filled(*r, 0.0, fill);
             }
-            if let Row::Master { rect: r } = row {
-                painter.rect_filled(*r, 0.0, if session.selection.track == Some(project.master.id) { theme::row_selected() } else { theme::panel_dark() });
+            if let Row::Bus { rect: r, .. } = row {
+                painter.rect_filled(*r, 0.0, if session.selection.track == Some(row.id(project)) { theme::row_selected() } else { theme::panel_dark() });
             }
         }
         let time = axis::SongTime::of(project);
@@ -971,7 +1061,7 @@ impl Arranger {
                     let min_start = items.iter().map(|i| i.2).fold(f64::MAX, f64::min);
                     let target = snap.apply(primary_start + self.axis.beat(pos.x) - anchor_beat, bypass);
                     let delta = (target - primary_start).max(-min_start);
-                    let n = project.tracks.len() as isize;
+                    let n = project.first_return() as isize;
                     let lo = items.iter().map(|i| i.1).min().unwrap_or(0) as isize;
                     let hi = items.iter().map(|i| i.1).max().unwrap_or(0) as isize;
                     let dt = (Self::track_at_clamped(rows, pos.y) as isize - *anchor_track as isize).clamp(-lo, n - 1 - hi);
@@ -1038,7 +1128,7 @@ impl Arranger {
                         selection.time_lanes = crossed
                             .filter_map(|r| match r {
                                 Row::Lane { track, lane, .. } => Some((*track, *lane)),
-                                Row::Track { .. } | Row::Master { .. } => None,
+                                Row::Track { .. } | Row::Bus { .. } => None,
                             })
                             .collect();
                         selection.time_tracks.clear();
@@ -1070,14 +1160,13 @@ impl Arranger {
             {
                 let lo = items.iter().map(|i| i.1).min().unwrap_or(0);
                 let hi = items.iter().map(|i| i.1).max().unwrap_or(0);
-                let base = project.tracks.len();
+                let base = project.first_return();
                 for k in 0..=(hi - lo) {
-                    let n = project.tracks.len() + 1;
                     let name = items
                         .iter()
                         .find(|i| i.1 == lo + k)
                         .and_then(|i| project.clip(i.0))
-                        .map_or(format!("Track {n}"), |c| c.name.clone());
+                        .map_or(project.next_track_name(), |c| c.name.clone());
                     project.add_track(name);
                 }
                 for (id, track, _) in items {
@@ -1101,7 +1190,8 @@ impl Arranger {
             && let Some(pos) = latest
         {
             let beat = session.grid.snap(self.axis.px_per_beat).floor(self.axis.beat(pos.x), bypass).max(0.0);
-            // On a track or one of its lanes, the track; else (the master's rows too) a new one.
+            // On a track or one of its lanes, the track; else (the returns' and the master's rows
+            // too) a new one.
             let row = Self::row_at(rows, pos.y).and_then(|r| r.track()).and_then(|t| rows.iter().find(|x| matches!(x, Row::Track { index, .. } if *index == t))).map(|x| x.rect());
             let target = row.unwrap_or_else(|| {
                 let top = Self::tracks_end(rows, rect.top());
@@ -1188,8 +1278,7 @@ impl Arranger {
                     }
                     Some(_) => {}
                     None => {
-                        let n = project.tracks.len() + 1;
-                        let id = project.add_track(format!("Track {n}"));
+                        let id = project.add_track(project.next_track_name());
                         session.selection.track = Some(id);
                     }
                 },
@@ -1272,7 +1361,7 @@ impl Arranger {
             for row in rows {
                 let chosen = match *row {
                     Row::Track { index, .. } => session.selection.time_tracks.contains(&project.tracks[index].id),
-                    Row::Master { .. } => false,
+                    Row::Bus { .. } => false,
                     Row::Lane { track, lane, .. } => session.selection.time_lanes.contains(&(track, lane)),
                 };
                 if chosen {
@@ -1368,8 +1457,8 @@ impl Arranger {
                                 session.selection.time_tracks = [id].into();
                                 session.selection.time_lanes.clear();
                             }
-                            // The master has no clips to take a time of.
-                            Row::Master { .. } => {
+                            // A return and the master have no clips to take a time of.
+                            Row::Bus { .. } => {
                                 session.selection.time_tracks.clear();
                                 session.selection.time_lanes.clear();
                             }
@@ -1508,8 +1597,11 @@ impl Arranger {
                     ui.close();
                 }
                 if crate::ui::widgets::menu_item(ui, "Add Track").clicked() {
-                    let n = project.tracks.len() + 1;
-                    project.add_track(format!("Track {n}"));
+                    project.add_track(project.next_track_name());
+                    ui.close();
+                }
+                if crate::ui::widgets::menu_item(ui, "Add Return").on_hover_text(ADD_RETURN).clicked() {
+                    apply_group_action(project, session, GroupAction::AddReturn);
                     ui.close();
                 }
             }
@@ -1611,18 +1703,7 @@ impl Arranger {
                         session.focus = Focus::Arranger;
                     }
                     response.context_menu(|ui| {
-                        if crate::ui::widgets::menu_item(ui, "Show Volume Automation").clicked() {
-                            let lane = track.ensure_lane(ParamTarget::Volume);
-                            track.automation_open = true;
-                            session.open_lane(track.id, lane, Some(crate::ui::layout::View::Arranger));
-                            ui.close();
-                        }
-                        if crate::ui::widgets::menu_item(ui, "Show Pan Automation").clicked() {
-                            let lane = track.ensure_lane(ParamTarget::Pan);
-                            track.automation_open = true;
-                            session.open_lane(track.id, lane, Some(crate::ui::layout::View::Arranger));
-                            ui.close();
-                        }
+                        automation_items(ui, track, session);
                         if crate::ui::widgets::menu_item(ui, "Link Identical Clips").on_hover_text("Find clips on this track that are exact copies and link them, so editing one edits all").clicked() {
                             link_track = Some(id);
                             ui.close();
@@ -1719,31 +1800,22 @@ impl Arranger {
                         child.set_clip_rect(visible);
                         crate::ui::track_input::cells(&mut child, Rect::from_x_y_ranges(row.left()..=split, row.y_range()), Rect::from_x_y_ranges(split..=row.right(), row.y_range()), track, session.inputs.as_ref());
                     }
-                    let chips = Rect::from_min_size(pos2(rect.right() - 113.0, rect.top() + 4.0), vec2(109.0, 18.0));
-                    if chips.intersects(area) {
-                        let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
-                        child.set_clip_rect(visible);
-                        child.spacing_mut().item_spacing.x = 3.0;
-                        widgets::name(&child, chips.intersect(visible), &track.name);
-                        let was = track.automation_open;
-                        widgets::chip(&mut child, &mut track.automation_open, "A", theme::accent()).on_hover_text(format!("Automation lanes ({}: every track's)", keymap::text(Action::ExpandAutomation)));
-                        if track.automation_open && !was && track.automation.is_empty() {
-                            track.ensure_lane(ParamTarget::Volume);
-                        }
-                        if !track.group {
-                            widgets::chip(&mut child, &mut track.arm, "R", theme::arm()).on_hover_text("Record arm");
-                        }
-                        widgets::chip(&mut child, &mut track.solo, "S", theme::solo()).on_hover_text("Solo");
-                        widgets::chip(&mut child, &mut track.mute, "M", theme::mute()).on_hover_text("Mute");
-                        widgets::chip(&mut child, &mut track.invert, "Ø", theme::accent()).on_hover_text("Invert phase: the track's output turned upside down");
-                    }
+                    header_chips(ui, area, visible, rect, track, true);
                 }
-                Row::Master { .. } => {
-                    let master = &mut project.master;
-                    let id = master.id;
-                    let selected = session.selection.track == Some(id);
-                    let response = ui.interact(visible, ui.id().with("master_header"), Sense::click());
-                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &master.name));
+                Row::Bus { index, .. } => {
+                    let track = match index {
+                        Some(i) => &mut project.tracks[i],
+                        None => &mut project.master,
+                    };
+                    let id = track.id;
+                    let selected = session.selection.selected_tracks().contains(&id);
+                    // The returns are dragged among themselves; the master stays where it is.
+                    let sense = if index.is_some() { Sense::click_and_drag() } else { Sense::click() };
+                    let response = ui.interact(visible, ui.id().with(("track_header", id)), sense);
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &track.name));
+                    if response.dragged() {
+                        response.dnd_set_drag_payload(TrackDrag(vec![id]));
+                    }
                     if response.clicked() {
                         session.selection.clips.clear();
                         session.selection.time = None;
@@ -1753,41 +1825,34 @@ impl Arranger {
                         session.focus = Focus::Arranger;
                     }
                     response.context_menu(|ui| {
-                        for (label, target) in [("Show Volume Automation", ParamTarget::Volume), ("Show Pan Automation", ParamTarget::Pan)] {
-                            if crate::ui::widgets::menu_item(ui, label).clicked() {
-                                let lane = master.ensure_lane(target);
-                                master.automation_open = true;
-                                session.open_lane(id, lane, Some(crate::ui::layout::View::Arranger));
-                                ui.close();
-                            }
+                        automation_items(ui, track, session);
+                        if index.is_some() {
+                            return_items(ui, id, ["Move Up", "Move Down"], &mut group_action);
                         }
                     });
                     let p = ui.painter_at(visible);
                     p.rect_filled(rect, 0.0, if selected { theme::row_selected() } else { theme::panel() });
-                    p.rect_filled(Rect::from_min_size(rect.left_top(), vec2(4.0, rect.height())), 0.0, master.color);
+                    p.rect_filled(Rect::from_min_size(rect.left_top(), vec2(4.0, rect.height())), 0.0, track.color);
                     p.text(
                         pos2(rect.left() + 12.0, rect.top() + 12.0),
                         Align2::LEFT_CENTER,
-                        &master.name,
+                        &track.name,
                         FontId::proportional(12.5),
                         if selected { theme::text() } else { theme::text().gamma_multiply(0.85) },
                     );
+                    if index.is_some() && rect.height() > 34.0 {
+                        let latency = session.latency.get(&id).map_or(0, |l| l.0);
+                        let subtitle = if latency > 0 { format!("Return · {} latency", session.latency_text(latency)) } else { "Return".into() };
+                        let line = p.text(pos2(rect.left() + 12.0, rect.top() + 28.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(10.0), theme::text_dim());
+                        if let Some(hint) = session.latency_hint(id).filter(|_| latency > 0) {
+                            ui.interact(line.intersect(visible), ui.id().with(("track_latency", id)), Sense::hover()).on_hover_text(hint);
+                        }
+                    }
                     p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                     let peak = session.meters.get(&id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
-                    let chips = Rect::from_min_size(pos2(rect.right() - 113.0, rect.top() + 4.0), vec2(109.0, 18.0));
-                    if chips.intersects(area) {
-                        let mut child = ui.new_child(UiBuilder::new().max_rect(chips).layout(egui::Layout::right_to_left(egui::Align::Center)));
-                        child.set_clip_rect(visible);
-                        child.spacing_mut().item_spacing.x = 3.0;
-                        widgets::name(&child, chips.intersect(visible), &master.name);
-                        let was = master.automation_open;
-                        widgets::chip(&mut child, &mut master.automation_open, "A", theme::accent()).on_hover_text(format!("Automation lanes ({}: every track's)", keymap::text(Action::ExpandAutomation)));
-                        if master.automation_open && !was && master.automation.is_empty() {
-                            master.ensure_lane(ParamTarget::Volume);
-                        }
-                    }
+                    header_chips(ui, area, visible, rect, track, index.is_some());
                 }
                 Row::Lane { track, index, lane, .. } => {
                     let Some(t) = project.track(track) else { continue };
@@ -1851,7 +1916,8 @@ impl Arranger {
             && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
             && area.contains(pos)
         {
-            let target = Self::track_drop(project, rows, pos);
+            let returned = payload.0.iter().any(|id| project.track(*id).is_some_and(|t| t.is_return));
+            let target = Self::track_drop(project, rows, pos, returned);
             let painter = ui.painter_at(area);
             match target.highlight {
                 Some(r) => {
@@ -1870,26 +1936,28 @@ impl Arranger {
                 let ids = payload.0.clone();
                 egui::DragAndDrop::clear_payload(ui.ctx());
                 if project.move_tracks(&ids, target.before, target.parent) {
-                    session.action_label = Some(if target.highlight.is_some() { "Move to Group".into() } else { format!("Move Track{}", if ids.len() == 1 { "" } else { "s" }) });
+                    session.action_label = Some(if returned { "Move Return".into() } else if target.highlight.is_some() { "Move to Group".into() } else { format!("Move Track{}", if ids.len() == 1 { "" } else { "s" }) });
                 }
             }
         }
         ui.painter().line_segment([area.right_top(), area.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
     }
 
-    fn track_drop(project: &Project, rows: &[Row], pos: Pos2) -> TrackDrop {
+    /// Where a track dropped at `pos` goes among the tracks, or a return (`returned`) among those.
+    fn track_drop(project: &Project, rows: &[Row], pos: Pos2, returned: bool) -> TrackDrop {
         let tracks: Vec<(usize, Rect)> = rows
             .iter()
             .filter_map(|r| match r {
-                Row::Track { index, rect } => Some((*index, *rect)),
+                Row::Track { index, rect } if !returned => Some((*index, *rect)),
+                Row::Bus { index: Some(index), rect } if returned => Some((*index, *rect)),
                 _ => None,
             })
             .collect();
         let span = |index: usize| -> Rect {
             let mut r = tracks.iter().find(|t| t.0 == index).map_or(Rect::NOTHING, |t| t.1);
             for row in rows {
-                if let Row::Lane { index: Some(track), rect, .. } = row
-                    && *track == index
+                if let Row::Lane { track, rect, .. } = row
+                    && *track == project.tracks[index].id
                 {
                     r = r.union(*rect);
                 }

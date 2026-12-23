@@ -3,6 +3,39 @@
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
+use super::dsp::Context;
+
+/// What device `device` works with, its knobs at their defaults but for `edits`, each to a value.
+pub fn values(device: &str, edits: &[(usize, f32)]) -> Vec<f32> {
+    let mut device = crate::model::Device::create(device, crate::model::Uid(1)).unwrap();
+    for (i, v) in edits {
+        device.params[*i].value = device.params[*i].normalize(*v);
+    }
+    device.params.iter().map(|p| p.denormalize(p.value)).collect()
+}
+
+/// A block of `len` samples at `rate`, from sample `at` of a song playing at 120.
+pub fn song(rate: f32, at: usize, len: usize) -> Context {
+    let beats_per_sample = 2.0 / rate as f64;
+    let beat = at as f64 * beats_per_sample;
+    Context { sample_rate: rate, beat, position: beat, beats_per_sample, len, tempo: 120.0, playing: true, frame: at as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
+}
+
+pub fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|v| *v as f64 * *v as f64).sum::<f64>() / x.len().max(1) as f64).sqrt()
+}
+
+/// How loud `hz` is in `x` (at `rate`), as the amplitude of a sine there.
+pub fn level(x: &[f32], hz: f64, rate: f32) -> f64 {
+    let (mut re, mut im, mut sum) = (0.0, 0.0, 0.0);
+    for (i, v) in x.iter().enumerate() {
+        let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / x.len() as f64).cos();
+        let (sin, cos) = (std::f64::consts::TAU * hz * i as f64 / rate as f64).sin_cos();
+        (re, im, sum) = (re + *v as f64 * w * cos, im + *v as f64 * w * sin, sum + w);
+    }
+    2.0 * re.hypot(im) / sum
+}
+
 /// The share of the energy below 20 kHz in `x`'s last 8192 samples (at `rate`) that is away from
 /// `f0`'s harmonics, counting what is below half of `f0` (an offset, a hum) as away: what folded
 /// back, or anything else that isn't the note.

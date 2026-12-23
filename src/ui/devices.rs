@@ -29,10 +29,23 @@ pub fn param_knob(
 }
 
 pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
+    param_control(ui, track, target, session, 180.0, |ui, param, automated, mods, editable| widgets::knob_labeled(ui, param, automated, color, label, mods, editable));
+}
+
+/// An organ's drawbar for `target` in `rect`, `label` over it.
+pub fn param_drawbar(ui: &mut Ui, rect: Rect, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
+    param_control(ui, track, target, session, rect.height(), |ui, param, automated, mods, editable| widgets::drawbar(ui, rect, param, automated, color, label, mods, editable));
+}
+
+/// The control `draw` puts in `ui` for `target`, which shows where automation and modulators have it
+/// and how far those reach, gives way to mapping them, and has the parameter's menu. It is given the
+/// parameter, where that is now if something moves it, each modulator's reach, and whether to take
+/// drags itself; `pixels` is how far one goes for the whole range.
+fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, session: &mut Session, pixels: f32, draw: impl FnOnce(&mut Ui, &mut crate::model::Param, Option<f32>, &[(f32, Color32)], bool) -> Response) {
     // A drum machine pad's sound, edited on a stand-in track, has nothing to automate or modulate.
     if track.id == crate::model::drum_machine::STAND_IN {
         if let Some(param) = track.param_mut(target) {
-            widgets::knob_labeled(ui, param, None, color, label, &[], true).on_hover_text(param.name.clone());
+            draw(ui, param, None, &[], true).on_hover_text(param.name.clone());
         }
         return;
     }
@@ -41,12 +54,12 @@ pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, c
     let modulating = super::modulators::takes_over(ui, track, session);
     let on = On::Param(track.id, target);
     let Some(param) = track.param_mut(target) else { return };
-    let mut response = widgets::knob_labeled(ui, param, automated, color, label, &mods, !modulating);
+    let mut response = draw(ui, param, automated, &mods, !modulating);
     session.people.place_whole(ui, on, response.rect, ui.clip_rect());
     if !modulating {
         response = response.on_hover_text(param.name.clone());
     }
-    if super::modulators::interact(ui, &response, track, target, session, 180.0) {
+    if super::modulators::interact(ui, &response, track, target, session, pixels) {
         response.mark_changed();
     }
     param_menu(response, track, target, session);

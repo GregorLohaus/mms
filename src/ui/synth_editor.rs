@@ -622,7 +622,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Pitch Correct") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Pitch Correct") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -676,6 +676,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Drum Synth" => super::drum_editor::body(table, track, device, session),
                         "String Synth" => super::string_editor::body(table, track, device, session),
                         "Wind Synth" => super::wind_editor::body(table, track, device, session),
+                        "Organ" => super::organ_editor::body(table, track, device, session),
                         "Acid Synth" => super::acid_editor::body(table, track, device, session, &time, scale),
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),

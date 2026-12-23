@@ -16,23 +16,23 @@ use crate::media_cache::MediaCache;
 use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
-const WIDTH: f32 = 640.0;
+pub(super) const WIDTH: f32 = 640.0;
 const PLOT_H: f32 = 180.0;
 /// How tall the levels going in and out are.
-const SCOPE_H: f32 = 120.0;
+pub(super) const SCOPE_H: f32 = 120.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
-const SIDE_W: f32 = 220.0;
+pub(super) const SIDE_W: f32 = 220.0;
 /// How far from its middle an EQ band's dot takes the pointer.
 const HIT: f32 = 9.0;
 
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
+pub(super) fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
     if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
         p.value = p.normalize(real);
     }
 }
 
 /// The most recent probe while playing.
-fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
+pub(super) fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
     session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device))
 }
 
@@ -714,16 +714,18 @@ fn distortion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
     });
 }
 
-/// Where the Chorus's wave is as it plays, held where it was while it doesn't.
-fn chorus_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
-    let id = egui::Id::new(("chorus_phase", device));
+/// Where what turns in a device is as it plays (a chorus's wave, a speaker's rotors), as `read` finds it
+/// in its probe; held where it was while it doesn't.
+pub(super) fn turning<T: Clone + Default + Send + Sync + 'static>(ui: &Ui, session: &Session, device: Uid, read: impl FnOnce(&crate::audio::Probe) -> T) -> T {
+    let id = egui::Id::new(("turning", device));
     match latest(session, device) {
         Some(p) => {
             ui.ctx().request_repaint();
-            ui.data_mut(|d| d.insert_temp(id, p.phase as f64));
-            p.phase as f64
+            let at = read(&p);
+            ui.data_mut(|d| d.insert_temp(id, at.clone()));
+            at
         }
-        None => ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(0.0),
+        None => ui.data(|d| d.get_temp::<T>(id)).unwrap_or_default(),
     }
 }
 
@@ -765,7 +767,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     let voices = (get(track, ch::VOICES).round() as usize + 1).clamp(1, ch::MOST);
     let shape = get(track, ch::SHAPE).round() as usize;
     let (rate, depth, delay, spread) = (get(track, ch::RATE), get(track, ch::DEPTH), get(track, ch::DELAY), get(track, ch::SPREAD) / 100.0);
-    let phase = chorus_phase(table.ui(), session, device);
+    let phase = turning(table.ui(), session, device, |p| p.phase as f64);
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Motion", "further out is later");
@@ -897,7 +899,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 9] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Chorus", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 10] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Chorus", "Rotary", "Delay", "Reverb"];
 
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache) {
     table.set_width(WIDTH);
@@ -911,6 +913,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Reverb" => reverb(table, track, device, session, media),
         "Distortion" => distortion(table, track, device, session),
         "Chorus" => chorus(table, track, device, session),
+        "Rotary" => super::rotary_editor::body(table, track, device, session),
         _ => {}
     }
 }

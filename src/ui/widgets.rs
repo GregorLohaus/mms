@@ -250,6 +250,67 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
     response.on_hover_text(param.format(shown))
 }
 
+/// An organ's drawbar for `param` in `rect`: a handle in `color` drawn out toward the player as far as
+/// it is on, the steps it has passed numbered on its stem, `name` over it. It goes where the pointer
+/// takes it, a whole step at a time unless dragged finely. `automated`, `mods` and `editable` are as for
+/// `knob_labeled`.
+#[allow(clippy::too_many_arguments)]
+pub fn drawbar(ui: &mut Ui, rect: Rect, param: &mut Param, automated: Option<f32>, color: Color32, name: &str, mods: &[(f32, Color32)], editable: bool) -> Response {
+    const CAP: f32 = 24.0;
+    let mut response = ui.interact(rect, ui.id().with(("drawbar", &param.name)), Sense::click_and_drag());
+    let slot = Rect::from_min_max(pos2(rect.left() + 3.0, rect.top() + 18.0), pos2(rect.right() - 3.0, rect.bottom() - 4.0));
+    let travel = slot.height() - CAP;
+    let steps = param.max - param.min;
+    if editable {
+        if response.double_clicked() {
+            param.value = param.default;
+            response.mark_changed();
+        } else if response.is_pointer_button_down_on()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let to = ((at.y - slot.top() - CAP / 2.0) / travel).clamp(0.0, 1.0);
+            let to = if crate::keymap::active(ui, crate::keymap::Action::Fine) { to } else { (to * steps).round() / steps };
+            if to != param.value {
+                param.value = to;
+                response.mark_changed();
+            }
+        }
+    }
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    param_info(ui, &response, param);
+    let painter = ui.painter_at(rect);
+    let shown = automated.unwrap_or(param.value);
+    let y = slot.top() + shown * travel;
+    let stem = Rect::from_min_max(pos2(slot.center().x - slot.width() * 0.32, slot.top()), pos2(slot.center().x + slot.width() * 0.32, y));
+    painter.rect_filled(Rect::from_min_max(pos2(stem.left(), slot.top()), pos2(stem.right(), slot.bottom())), 0.0, theme::panel_dark());
+    painter.rect_filled(stem, 0.0, theme::hover());
+    for step in 1..=steps as usize {
+        // It is as far out as the highest number showing.
+        let at = y - (step as f32 - 0.5) / steps * travel;
+        if at > stem.top() + 2.0 {
+            painter.text(pos2(stem.center().x, at), Align2::CENTER_CENTER, step.to_string(), FontId::proportional(9.0), theme::text_dim());
+        }
+    }
+    let cap = Rect::from_min_size(pos2(slot.left(), y), vec2(slot.width(), CAP));
+    painter.rect_filled(cap, 3.0, color);
+    // Rounded toward the player: lit along the top, in its own shade along the foot.
+    painter.line_segment([cap.left_top() + vec2(3.0, 3.5), cap.right_top() + vec2(-3.0, 3.5)], Stroke::new(1.5_f32, theme::text().gamma_multiply(0.35)));
+    painter.rect_stroke(cap, 3.0, Stroke::new(1.0_f32, if response.hovered() || response.dragged() { theme::text() } else { theme::separator() }), egui::StrokeKind::Inside);
+    for (k, (amount, tint)) in mods.iter().enumerate() {
+        let x = slot.right() + 1.0 - 2.5 * k as f32;
+        let to = |v: f32| slot.top() + CAP / 2.0 + v.clamp(0.0, 1.0) * travel;
+        painter.line_segment([pos2(x, to(param.value)), pos2(x, to(param.value + amount))], Stroke::new(1.5_f32, *tint));
+    }
+    if automated.is_some() {
+        painter.circle_filled(pos2(cap.center().x, slot.top() + param.value * travel + CAP / 2.0), 2.0, theme::contrast_text(color));
+    }
+    let active = response.hovered() || response.dragged();
+    painter.text(pos2(rect.center().x, rect.top() + 9.0), Align2::CENTER_CENTER, if active { param.format(shown) } else { name.to_string() }, FontId::proportional(10.5), if active { theme::text() } else { theme::text_dim() });
+    response
+}
+
 /// A row of `table` for `param`, its name at the start and its value at the end: a switch or a
 /// choice to click where it has names for its values, else a bar to drag. `automated`, `mods` and
 /// `editable` are as for `knob_labeled`, each modulator's reach a line along the row's foot.

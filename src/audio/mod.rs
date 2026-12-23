@@ -10,6 +10,7 @@ pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 mod denormal;
+pub mod hysteresis;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]
@@ -22,11 +23,14 @@ pub mod meter;
 pub mod modal;
 pub mod note_fx;
 pub mod offline;
+pub mod organ;
 pub mod oversample;
 pub mod pitch_correct;
 pub mod reverb;
 mod render;
+pub mod rotary;
 pub mod scope;
+mod shaping;
 mod snapshot;
 mod split;
 pub mod strings;
@@ -170,6 +174,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// Where a rotary speaker's horn and its drum are round their turns, from 0 (facing the front) to 1.
+    pub turns: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note

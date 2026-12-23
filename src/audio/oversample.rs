@@ -95,7 +95,8 @@ impl Decimator {
         self.channel(0, input, out);
     }
 
-    fn channel(&mut self, ch: usize, input: &[f64], out: &mut [f64]) {
+    /// The same for one side, 0 or 1.
+    pub fn channel(&mut self, ch: usize, input: &[f64], out: &mut [f64]) {
         let f = self.factor;
         let taps = if f > 1 { taps(f) } else { &[] };
         let history = 2 * DELAY * f + f;
@@ -152,29 +153,34 @@ impl Interpolator {
 
     /// Takes `input` and writes `factor` samples for each of them into `out`.
     pub fn run(&mut self, input: [&[f64]; 2], out: [&mut [f64]; 2]) {
+        for (ch, (input, out)) in input.into_iter().zip(out).enumerate() {
+            self.channel(ch, input, out);
+        }
+    }
+
+    /// The same for one side, 0 or 1.
+    pub fn channel(&mut self, ch: usize, input: &[f64], out: &mut [f64]) {
         let f = self.factor;
         let taps = if f > 1 { taps(f) } else { &[] };
-        for (ch, (input, out)) in input.into_iter().zip(out).enumerate() {
-            let past = &mut self.past[ch];
-            let at = |k: isize| if k >= 0 { input[k as usize] } else { past[(REACH as isize + k) as usize] };
-            for (n, period) in out.chunks_mut(f).enumerate() {
-                if f == 1 {
-                    period[0] = at(n as isize - DELAY as isize);
-                    continue;
-                }
-                // Sample `p` of the period from every `f`th tap from the `p`th, each on a sample in;
-                // the zeros between them weigh nothing. Times `f`, for the level the zeros took away.
-                for (p, o) in period.iter_mut().enumerate() {
-                    *o = f as f64 * taps.iter().skip(p).step_by(f).enumerate().map(|(k, h)| h * at(n as isize - k as isize)).sum::<f64>();
-                }
+        let past = &mut self.past[ch];
+        let at = |k: isize| if k >= 0 { input[k as usize] } else { past[(REACH as isize + k) as usize] };
+        for (n, period) in out.chunks_mut(f).enumerate() {
+            if f == 1 {
+                period[0] = at(n as isize - DELAY as isize);
+                continue;
             }
-            let n = input.len();
-            if n >= REACH {
-                past.copy_from_slice(&input[n - REACH..]);
-            } else {
-                past.copy_within(n.., 0);
-                past[REACH - n..].copy_from_slice(input);
+            // Sample `p` of the period from every `f`th tap from the `p`th, each on a sample in;
+            // the zeros between them weigh nothing. Times `f`, for the level the zeros took away.
+            for (p, o) in period.iter_mut().enumerate() {
+                *o = f as f64 * taps.iter().skip(p).step_by(f).enumerate().map(|(k, h)| h * at(n as isize - k as isize)).sum::<f64>();
             }
+        }
+        let n = input.len();
+        if n >= REACH {
+            past.copy_from_slice(&input[n - REACH..]);
+        } else {
+            past.copy_within(n.., 0);
+            past[REACH - n..].copy_from_slice(input);
         }
     }
 }

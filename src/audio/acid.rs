@@ -3,10 +3,11 @@
 //! them pushes the filter further each time. Notes that slide glide into the next without striking
 //! it. It plays its own step pattern, with the song or while a key is held, or the notes it is sent.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, DcBlock, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param};
+use super::filter::{Ladder, warped};
 use super::note_fx::snap_to_scale;
 use super::oversample::{self, Decimator};
 use crate::audio_data::AudioBuffer;
@@ -83,7 +84,7 @@ pub struct AcidSynth {
     charge: f64,
     /// How much louder than plain the accent has the note now.
     punch: f64,
-    ladder: [f64; 4],
+    ladder: Ladder,
     /// Brings the oscillator, ladder and drive down from the rate they run at.
     down: Decimator,
     dc: DcBlock,
@@ -111,7 +112,7 @@ impl AcidSynth {
             accented: false,
             charge: 0.0,
             punch: 0.0,
-            ladder: [0.0; 4],
+            ladder: Ladder::default(),
             down: Decimator::default(),
             dc: DcBlock::default(),
             glides: Glides::new(),
@@ -258,7 +259,7 @@ impl Instrument for AcidSynth {
     fn kill_all(&mut self) {
         self.release_all();
         self.amp = 0.0;
-        self.ladder = [0.0; 4];
+        self.ladder = Ladder::default();
     }
 
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
@@ -319,9 +320,9 @@ impl Instrument for AcidSynth {
             self.charge += (self.env * accent - self.charge) * charge;
             let octaves = self.env * knobs.at(acid::ENV_MOD, i, 55.0) / 100.0 * (3.5 + accent * 1.5) + self.charge * 2.5;
             let hz = (knobs.at(acid::CUTOFF, i, 420.0) * 2f64.powf(octaves)).min(rate * 0.42);
-            let g = (PI * hz * fast_dt).tan();
-            let g = g / (1.0 + g);
-            let solve = 1.0 / (1.0 + k * g.powi(4));
+            let g = warped(hz, rate * f as f64);
+            let part = g / (1.0 + g);
+            let solve = 1.0 / (1.0 + k * part.powi(4));
             // The passband drops as the feedback rises: made up for in part.
             let makeup = (1.0 + k * 0.45) / INTO_LADDER;
             self.punch += (self.env * accent * ACCENT_LEVEL - self.punch) * onset;
@@ -337,18 +338,11 @@ impl Instrument for AcidSynth {
                 } else {
                     2.0 * self.phase - 1.0 - blep(self.phase, step)
                 };
-                // The ladder: four one-pole stages with the last fed back, through a soft limit. What
-                // comes back is this sample's, solved for, not the last one's: that weakened the
-                // resonance the higher the cutoff and the fewer times faster it runs.
-                let l = &mut self.ladder;
-                let back = (1.0 - g) * (l[3] + g * (l[2] + g * (l[1] + g * l[0])));
-                let mut x = ((osc * INTO_LADDER - k * back) * solve).tanh();
-                for pole in l {
-                    let step = g * (x - *pole);
-                    x = *pole + step;
-                    *pole = x + step;
-                }
-                *y = (x * gain).tanh() * level;
+                // The ladder with its last stage fed back, through a soft limit. What comes back is
+                // this sample's, solved for, not the last one's: that weakened the resonance the
+                // higher the cutoff and the fewer times faster it runs.
+                let x = ((osc * INTO_LADDER - k * self.ladder.back(g, part)) * solve).tanh();
+                *y = (self.ladder.run(x, part) * gain).tanh() * level;
             }
         }
         let mut voice = [0f64; SLICE];
@@ -363,7 +357,7 @@ impl Instrument for AcidSynth {
         }
         // An idle ladder can be left ringing; let it settle so silence is silence.
         if !self.gate && self.amp < 1e-5 {
-            self.ladder = [0.0; 4];
+            self.ladder = Ladder::default();
             self.amp = 0.0;
         }
     }

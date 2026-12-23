@@ -88,6 +88,8 @@ pub struct Renderer {
     taps: Option<Producer<Tapped>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    /// Where watched effects' bands go, for their editors' pictures.
+    bands: Option<Producer<(Uid, super::vocoder::BandView)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -375,6 +377,7 @@ const HEARING: f32 = 0.5;
 struct Effects<'a> {
     taps: &'a mut Option<Producer<Tapped>>,
     grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    bands: &'a mut Option<Producer<(Uid, super::vocoder::BandView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
     scopes: &'a mut super::scope::Tap,
@@ -440,6 +443,14 @@ impl Effects<'_> {
                     && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
                 {
                     let _ = tx.push((slot.id, p));
+                }
+                // As the grains, every fourth block.
+                if watched
+                    && live
+                    && (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
+                    && let (Some(view), Some(tx)) = (fx.bands(), self.bands.as_mut())
+                {
+                    let _ = tx.push((slot.id, view));
                 }
             }
             Some(Processor::Plugin(plugin)) => {
@@ -600,6 +611,7 @@ impl Renderer {
             probes: None,
             taps: None,
             grains: None,
+            bands: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -803,6 +815,10 @@ impl Renderer {
 
     pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
         self.grains = Some(grains);
+    }
+
+    pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
+        self.bands = Some(bands);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<Tapped>) {
@@ -1288,6 +1304,7 @@ impl Renderer {
             let mut effects = Effects {
                 taps: &mut self.taps,
                 grains: &mut self.grains,
+                bands: &mut self.bands,
                 scratch: &mut self.between[..],
                 scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,

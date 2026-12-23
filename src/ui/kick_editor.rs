@@ -8,7 +8,8 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui
 
 use std::path::PathBuf;
 
-use super::synth_editor::{choice, knob, load_row, set, toggle, value};
+use super::fx_editor::set;
+use super::synth_editor::{choice, knob, load_row, toggle, value};
 use super::theme;
 use super::widgets::{self, Handle, Table};
 use crate::audio::kick::{amp_at, pitch_at, preview};

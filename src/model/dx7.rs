@@ -40,7 +40,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Voice>, String> {
         let Some(data) = rest.get(..length).filter(|d| d.iter().all(|b| *b < 0x80)) else { continue };
         match (kind, length) {
             (0, LENGTH) => voices.push(Voice::new(data.try_into().map_err(|_| "a voice cut short")?)),
-            (9, _) if length == BANK * PACKED => voices.extend(data.chunks_exact(PACKED).map(Voice::unpack)),
+            (9, _) if length == BANK * PACKED => voices.extend(data.as_chunks::<PACKED>().0.iter().map(|packed| Voice::unpack(packed))),
             _ => {}
         }
     }

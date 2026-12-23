@@ -7,7 +7,8 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::devices::param_cell;
-use super::synth_editor::{choice, combo, knobs, mpe, set, toggle, tuning, value};
+use super::fx_editor::set;
+use super::synth_editor::{choice, combo, knobs, mpe, toggle, tuning, value};
 use super::theme;
 use super::widgets::{self, Handle, Table};
 use crate::audio::fm::{NOTE, preview};

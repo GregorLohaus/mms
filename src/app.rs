@@ -1099,19 +1099,21 @@ impl App {
         if self.session.probes_seen.values().sum::<u64>() != probes {
             ctx.request_repaint();
         }
-        // Devices whose editors show what they hear (a spectrum), or their grains (a Polysynth).
+        // Devices whose editors show what they hear (a spectrum), their grains (a Polysynth) or bands.
         let watched: Vec<crate::model::Uid> = self
             .session
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || d.name == "Polysynth")))
+            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder"))))
             .collect();
         self.audio.watch(&watched);
         self.session.taps.retain(|id, _| watched.contains(id));
         self.audio.take_taps(&mut self.session.taps, crate::ui::spectrum::SIZE);
         self.session.grains.retain(|(id, _), (_, when)| watched.contains(id) && when.elapsed().as_secs_f32() < 1.0);
         self.audio.take_grains(&mut self.session.grains);
+        self.session.bands.retain(|id, _| watched.contains(id));
+        self.audio.take_bands(&mut self.session.bands);
         // Grains move while they play.
         if self.session.grains.values().any(|(_, when)| when.elapsed().as_secs_f32() < 0.3) {
             ctx.request_repaint();

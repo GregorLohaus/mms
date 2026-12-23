@@ -4,7 +4,8 @@
 
 use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
 use super::filter::{Stage, Svf, warped};
-use super::shaping::{FOLD, HARD, Held, SOFT, Shape, Shaper, TUBE};
+use super::oversample::Held;
+use super::shaping::{FOLD, HARD, SOFT, Shape, Shaper, TUBE};
 use crate::model::distortion as d;
 
 pub use super::shaping::LATENCY;
@@ -50,8 +51,8 @@ pub struct Distortion {
     channels: [Channel; 2],
     shaper: Shaper,
     /// What came in and the clean lows of it, held back as long as the shaping takes.
-    dry: Held<LATENCY>,
-    lows: Held<LATENCY>,
+    dry: Held,
+    lows: Held,
     mode: usize,
     glides: Glides,
     last: Option<super::Probe>,

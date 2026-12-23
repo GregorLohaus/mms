@@ -1,4 +1,5 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Saturator, Chorus, Delay and Reverb. Each
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
+//! Auto Filter's and the Phaser's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.
@@ -913,14 +914,15 @@ fn saturator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
     makeup_row(table, track, device, s::MAKEUP_MODE, "Output", session, color);
 }
 
-/// Where an effect's wave is as it plays, held where it was while it doesn't.
+/// Where an effect's wave is as it plays, in turns of it, held where it was while it doesn't.
 pub(super) fn wave_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
     let id = egui::Id::new(("wave_phase", device));
     match latest(session, device) {
         Some(p) => {
             ui.ctx().request_repaint();
-            ui.data_mut(|d| d.insert_temp(id, p.phase as f64));
-            p.phase as f64
+            let turns = p.turn as f64 + p.phase as f64;
+            ui.data_mut(|d| d.insert_temp(id, turns));
+            turns
         }
         None => ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(0.0),
     }
@@ -1096,7 +1098,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 12] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Chorus", "Phaser", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 13] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
@@ -1112,6 +1114,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Reverb" => reverb(table, track, device, session, media),
         "Distortion" => distortion(table, track, device, session),
         "Saturator" => saturator(table, track, device, session),
+        "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),
         "Chorus" => chorus(table, track, device, session),
         "Phaser" => super::phaser_editor::body(table, track, device, session),
         _ => {}

@@ -932,12 +932,12 @@ pub mod reverb {
     pub const LOW_CUT: usize = 6;
     pub const HIGH_CUT: usize = 7;
     pub const WIDTH: usize = 8;
-    /// How far the hall's combs sway, so it doesn't ring on one note; how much of the early
+    /// How far the hall's delay lines sway, so it doesn't ring on one note; how much of the early
     /// reflections; and how much of the impulse response plays.
     pub const MODULATION: usize = 9;
     pub const EARLY: usize = 10;
     pub const LENGTH: usize = 11;
-    /// How much the hall's allpasses scatter; and holding the hall as it is, nothing more going in.
+    /// How much the allpasses before the hall scatter; and holding the hall as it is, nothing more going in.
     pub const DIFFUSION: usize = 12;
     pub const FREEZE: usize = 13;
     pub const MODES: [&str; 2] = ["Hall", "Convolution"];

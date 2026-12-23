@@ -3,6 +3,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2, TAU};
 
 use super::dsp::{Block, Context, Effect, STRETCH, db_to_gain, param, peak};
+use super::stereo::{left_right, mid_side};
 use crate::model::eq;
 
 /// The most sections an EQ band runs: a band-pass or a flat-topped bell at 48 dB an octave.
@@ -500,16 +501,6 @@ fn slope_db(choice: f32) -> f32 {
     eq::SLOPE_DB[(choice.round().max(0.0) as usize).min(eq::SLOPE_DB.len() - 1)]
 }
 
-/// The middle and the sides of a pair of samples.
-fn to_mid_side(l: f64, r: f64) -> (f64, f64) {
-    ((l + r) * 0.5, (l - r) * 0.5)
-}
-
-/// The left and the right of the middle and the sides.
-fn from_mid_side(mid: f64, side: f64) -> (f64, f64) {
-    (mid + side, mid - side)
-}
-
 /// The EQ's response in dB at each frequency for each place it is drawn for, as the editor
 /// draws them: Stereo alone while every band works on both sides; the middle and the sides
 /// where a band works on one of them, the left and the right where one works on one side, each
@@ -614,7 +605,7 @@ impl Playing {
 
     /// Has its filter start as if it had heard `l` and `r` all along.
     fn settle(&mut self, l: f64, r: f64) {
-        let (a, b) = if self.band.is_some_and(|b| matches!(b.place, eq::MID | eq::SIDE)) { to_mid_side(l, r) } else { (l, r) };
+        let [a, b] = if self.band.is_some_and(|b| matches!(b.place, eq::MID | eq::SIDE)) { mid_side([l, r]) } else { [l, r] };
         self.filter.settle(a, 0);
         self.filter.settle(b, 1);
     }
@@ -627,8 +618,8 @@ impl Playing {
             // The middle or the sides alone: the two taken apart, one filtered, put back. A Stereo
             // band takes nothing apart.
             eq::MID | eq::SIDE => {
-                let (mid, side) = to_mid_side(l, r);
-                if band.place == eq::MID { from_mid_side(filter.run(mid, 0), side) } else { from_mid_side(mid, filter.run(side, 1)) }
+                let [mid, side] = mid_side([l, r]);
+                left_right(if band.place == eq::MID { [filter.run(mid, 0), side] } else { [mid, filter.run(side, 1)] }).into()
             }
             eq::LEFT => (filter.run(l, 0), r),
             eq::RIGHT => (l, filter.run(r, 1)),
@@ -1226,18 +1217,6 @@ mod tests {
         // And they do work on what is theirs.
         let (l, _) = pair(48000.0, &bands(eq::MID), &tone, &tone);
         assert!(l.iter().zip(&tone).any(|(a, b)| (a - b).abs() > 0.01));
-    }
-
-    #[test]
-    fn mid_side_round_trip_is_exact() {
-        let mut seed = 11u64;
-        for _ in 0..100000 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let (l, r) = ((seed >> 11) as f64 / (1u64 << 53) as f64 * 4.0 - 2.0, (seed as u32) as f64 / u32::MAX as f64 * 4.0 - 2.0);
-            let (mid, side) = to_mid_side(l, r);
-            let (back_l, back_r) = from_mid_side(mid, side);
-            assert!((back_l - l).abs() <= 4.0 * f64::EPSILON && (back_r - r).abs() <= 4.0 * f64::EPSILON, "{l} {r} came back {back_l} {back_r}");
-        }
     }
 
     #[test]

@@ -15,7 +15,7 @@
 
 use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
 
-use super::dsp::SLICE;
+use super::dsp::{DcBlock, SLICE};
 use super::hysteresis::{Magnet, Magnetised};
 use super::oversample::{self, Decimator, Interpolator};
 
@@ -346,8 +346,7 @@ struct Side {
     swung: f64,
     offset: f64,
     lifts: [Lift; 2],
-    dc_in: f64,
-    dc_out: f64,
+    dc: DcBlock,
 }
 
 /// Bends both sides of a sound, `LATENCY` samples late.
@@ -385,7 +384,7 @@ impl Shaper {
         let f = Self::factor(oversample);
         self.up.set(f);
         self.down.set(f);
-        let dc = 1.0 - TAU * LOWEST / rate;
+        let keep = DcBlock::keep(LOWEST, rate);
         let (mut swings, mut offsets) = ([[0f64; SLICE]; 2], [[0f64; SLICE]; 2]);
         for (c, sound) in sound.iter_mut().enumerate() {
             let side = &mut self.sides[c];
@@ -421,9 +420,7 @@ impl Shaper {
             let side = &mut self.sides[c];
             for (i, x) in sound[..n].iter_mut().enumerate() {
                 let shaped = side.lifts[..shapes[i].curves()].iter_mut().fold(*x, |x, lift| lift.run(x, f)) - offsets[c][i];
-                *x = shaped - side.dc_in + dc * side.dc_out;
-                side.dc_in = shaped;
-                side.dc_out = *x;
+                *x = side.dc.run(shaped, keep);
             }
         }
     }

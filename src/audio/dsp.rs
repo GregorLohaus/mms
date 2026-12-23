@@ -335,8 +335,55 @@ pub trait Effect: Send {
     fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 }
 
+/// More of the song than its block, for a note effect: a clip's notes can be known before they play.
+#[derive(Clone, Copy)]
+pub struct Score<'a> {
+    /// The song's bars, as written.
+    pub bars: &'a crate::model::Bars,
+    /// From where which notes are in the song's scale, a bit for each of the twelve.
+    pub scales: &'a [(f64, u16)],
+    /// The loop the song goes round: past its end comes what is at its start.
+    pub round: Option<(f64, f64)>,
+    /// How often it has gone round since playback started.
+    pub lap: u32,
+    /// How far past the block's end all there is of a clip's notes has been given, in beats; and how
+    /// far past it the note effects after this one want to have what it makes.
+    pub known: f64,
+    pub wanted: f64,
+}
+
+impl Score<'_> {
+    /// Where in the song `beat` is, which may be ahead of the playhead and round the loop.
+    pub fn place(&self, beat: f64) -> f64 {
+        match self.round {
+            Some((start, end)) if beat >= end - 1e-9 => beat - (end - start),
+            _ => beat,
+        }
+    }
+
+    /// The scale `n` is played in: the block's, or for a note given ahead of it the one there.
+    pub fn scale(&self, ctx: &Context, n: &NoteOn) -> u16 {
+        if n.beat < ctx.beat + ctx.len as f64 * ctx.beats_per_sample || !n.beat.is_finite() {
+            return ctx.scale;
+        }
+        let at = self.place(n.beat);
+        self.scales[..self.scales.partition_point(|s| s.0 <= at + 1e-9)].last().map_or(ctx.scale, |s| s.1)
+    }
+}
+
+/// A note effect: it has a `process`, or a `process_in` where it needs to know more of the song.
 pub trait NoteEffect: Send {
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
+    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        static BARS: std::sync::LazyLock<crate::model::Bars> = std::sync::LazyLock::new(|| crate::model::Bars::new(&[]));
+        self.process_in(ctx, &Score { bars: &BARS, scales: &[], round: None, lap: 0, known: 0.0, wanted: 0.0 }, params, input, output);
+    }
+    /// As `process`, told more of the song than the block.
+    fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        if let Some(played) = self.played() {
+            played.heed(score);
+        }
+        self.process(ctx, params, input, output);
+    }
     /// What keeps the notes it plays, for one that has it: all below is done with that.
     fn played(&mut self) -> Option<&mut super::note_fx::Played> {
         None
@@ -358,7 +405,10 @@ pub trait NoteEffect: Send {
             played.let_go(output);
         }
     }
-    fn lookahead(&self, _params: &[f32]) -> f64 {
+    /// How far ahead it wants to hear a clip's notes, in beats. Those before it that keep their notes
+    /// (`played`) let them out as much sooner; one without makes its own only as they fall, so there
+    /// is nothing to hear ahead after it.
+    fn lookahead(&self, _params: &[f32], _tempo: f64) -> f64 {
         0.0
     }
     /// The keys down and the pitches they sound, a bit for each, for its picture.
@@ -405,6 +455,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
+        "Humanize" => Processor::NoteEffect(Box::<super::humanize::Humanize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
@@ -412,6 +463,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Gate" => Processor::Effect(Box::new(super::gate::Gate::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
+        "Utility" => Processor::Effect(Box::new(super::utility::Utility::new(sample_rate as f64))),
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
@@ -536,6 +588,84 @@ impl Glide<'_> {
     }
 }
 
+/// Values on their way to where they are asked to be, through two one-pole stages: what is set in
+/// steps (a dragged knob moves sixty times a second, a switch at once) moves without a corner that
+/// would buzz or tick. They start where they are first asked to be, and arrive there exactly.
+#[derive(Clone, Copy)]
+pub(super) struct Eased<const N: usize> {
+    /// How much of the way each stage goes in a sample.
+    follow: f64,
+    /// Where they are, the stage before that, and where they are going (NaN before they are asked).
+    at: [f64; N],
+    lag: [f64; N],
+    to: [f64; N],
+}
+
+impl<const N: usize> Eased<N> {
+    /// Each stage goes 63% of the way in `seconds`.
+    pub(super) fn new(seconds: f64, sample_rate: f64) -> Self {
+        Self { follow: 1.0 - (-1.0 / (seconds * sample_rate)).exp(), at: [f64::NAN; N], lag: [f64::NAN; N], to: [f64::NAN; N] }
+    }
+
+    /// Asks for them at `to`; whether that is the first they are asked for, where they start.
+    pub(super) fn ask(&mut self, to: [f64; N]) -> bool {
+        self.to = to;
+        let starts = self.at[0].is_nan();
+        if starts {
+            (self.lag, self.at) = (to, to);
+        }
+        starts
+    }
+
+    /// Moves them a sample on; whether they moved.
+    #[inline]
+    pub(super) fn step(&mut self) -> bool {
+        if self.at == self.to {
+            return false;
+        }
+        for ((at, lag), to) in self.at.iter_mut().zip(&mut self.lag).zip(self.to) {
+            *lag += (to - *lag) * self.follow;
+            *at += (*lag - *at) * self.follow;
+            if (to - *at).abs().max((to - *lag).abs()) < to.abs().max(1e-3) * 1e-9 {
+                (*lag, *at) = (to, to);
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn at(&self) -> [f64; N] {
+        self.at
+    }
+
+    /// Whether they are at `values` and stay there.
+    pub(super) fn rests_at(&self, values: [f64; N]) -> bool {
+        self.at == values && self.to == values
+    }
+}
+
+/// Takes a constant offset off a sound, and with it what is slower than anything to be heard: a
+/// first-order highpass.
+#[derive(Default, Clone, Copy)]
+pub(super) struct DcBlock {
+    /// The last sample in, and out.
+    last: [f64; 2],
+}
+
+impl DcBlock {
+    /// What it keeps of its last sample for each to come, for `run`, to cut below `freq`.
+    pub(super) fn keep(freq: f64, sample_rate: f64) -> f64 {
+        1.0 - TAU * freq / sample_rate
+    }
+
+    #[inline]
+    pub(super) fn run(&mut self, x: f64, keep: f64) -> f64 {
+        let y = x - self.last[0] + keep * self.last[1];
+        self.last = [x, y];
+        y
+    }
+}
+
 /// A value gliding to where it is asked to be, a sample at a time.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Ramp {
@@ -656,6 +786,43 @@ pub(super) const STRETCH: usize = 16;
 /// Peak level of a block, for probes.
 pub(super) fn peak(buf: &Block, len: usize) -> f32 {
     buf.l[..len].iter().chain(&buf.r[..len]).fold(0f32, |m, v| m.max(v.abs()))
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    #[test]
+    fn eased_values_start_where_they_are_asked_and_arrive_exactly() {
+        for rate in [44100.0, 96000.0] {
+            let mut eased = Eased::new(0.002, rate);
+            assert!(eased.ask([0.3, -5.0]) && eased.rests_at([0.3, -5.0]) && !eased.step());
+            assert!(!eased.ask([0.0, 7.0]));
+            let (mut took, mut last, mut fastest) = (0, eased.at()[1], (0.0f64, 0));
+            while eased.step() {
+                took += 1;
+                let step = eased.at()[1] - last;
+                last = eased.at()[1];
+                assert!(step >= 0.0 && last <= 7.0, "back or past it at sample {took}");
+                if step > fastest.0 {
+                    fastest = (step, took);
+                }
+            }
+            // It sets off gently: fastest a stage's time in, not at once.
+            let ms = |samples: usize| samples as f64 / rate * 1000.0;
+            assert!((1.8..2.2).contains(&ms(fastest.1)) && ms(took) < 60.0, "fastest after {:.2} ms, there after {:.1}", ms(fastest.1), ms(took));
+            assert!(eased.rests_at([0.0, 7.0]));
+        }
+    }
+
+    #[test]
+    fn an_offset_blocker_cuts_3_db_where_it_is_set() {
+        let (mut dc, keep) = (DcBlock::default(), DcBlock::keep(10.0, 48000.0));
+        let out: Vec<f64> = (0..96000).map(|i| dc.run(0.5 + (TAU * 10.0 * i as f64 / 48000.0).sin(), keep)).collect();
+        let last = &out[48000..];
+        let (mean, power) = (last.iter().sum::<f64>() / 48000.0, last.iter().map(|x| x * x).sum::<f64>() / 48000.0);
+        assert!(mean.abs() < 1e-6 && (10.0 * (power * 2.0).log10() + 3.01).abs() < 0.02, "{mean} left, {:.3} dB", 10.0 * (power * 2.0).log10());
+    }
 }
 
 #[cfg(test)]

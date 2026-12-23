@@ -7,7 +7,7 @@ use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
-use super::{Command, LiveEvent, Meter, Played, Shared};
+use super::{Command, LiveEvent, Meter, Played, Shared, Tapped};
 use super::input::{MOST_CHANNELS, Reader};
 use super::recording::Piece;
 use crate::audio_data::AudioBuffer;
@@ -83,7 +83,7 @@ pub struct Renderer {
     /// Where the Scope devices' sound goes for the Scope panel.
     scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
-    taps: Option<Producer<(Uid, [f32; 2], [f32; 2])>>,
+    taps: Option<Producer<Tapped>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     tap_input: Block,
@@ -347,7 +347,7 @@ const HEARING: f32 = 0.5;
 /// What an effect needs of the renderer besides its slot: where its sound and probe are copied
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
-    taps: &'a mut Option<Producer<(Uid, [f32; 2], [f32; 2])>>,
+    taps: &'a mut Option<Producer<Tapped>>,
     grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
@@ -776,7 +776,7 @@ impl Renderer {
         self.grains = Some(grains);
     }
 
-    pub fn connect_taps(&mut self, taps: Producer<(Uid, [f32; 2], [f32; 2])>) {
+    pub fn connect_taps(&mut self, taps: Producer<Tapped>) {
         self.taps = Some(taps);
     }
 
@@ -1236,11 +1236,20 @@ impl Renderer {
                         // Switched off with keys held: what it made of them ends here, as their ends
                         // no longer pass through it.
                         fx.let_go(&mut self.notes_a);
-                        continue;
+                    } else {
+                        self.notes_b.clear();
+                        fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
+                        std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                     }
-                    self.notes_b.clear();
-                    fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
-                    std::mem::swap(&mut self.notes_a, &mut self.notes_b);
+                    // Its picture, while it has notes and once as they are over.
+                    let notes = fx.shown();
+                    let any = notes != [0; 2];
+                    if (any || slot.hearing > 0)
+                        && let Some(tx) = self.probes.as_mut()
+                    {
+                        let _ = tx.push((slot.id, super::Probe { notes, ..Default::default() }));
+                    }
+                    slot.hearing = any as u32;
                 }
             }
             let mut effects = Effects {

@@ -125,10 +125,8 @@ impl Splitter {
             *self = Self { slope, ..Self::new(self.sample_rate) };
         }
         for ((at, was), f) in self.at.iter_mut().zip(&mut self.freqs).zip(freqs) {
-            if f != *was && f.is_finite() {
-                if at.g.ask([(PI * f.clamp(10.0, self.sample_rate * 0.45) / self.sample_rate).tan()]) {
-                    at.tune(BUTTERWORTH[slope]);
-                }
+            if f != *was && f.is_finite() && at.g.ask([(PI * f.clamp(10.0, self.sample_rate * 0.45) / self.sample_rate).tan()]) {
+                at.tune(BUTTERWORTH[slope]);
             }
             *was = f;
         }

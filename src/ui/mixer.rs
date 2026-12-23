@@ -201,7 +201,7 @@ fn master(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session,
     let top = header(ui, rect, project, None, session);
     let size = (rect.width() - 16.0).min((rect.height() - 250.0).max(80.0));
     let scope = Rect::from_min_size(pos2(rect.center().x - size * 0.5, top), vec2(size, size));
-    widgets::stereo_scope(ui, scope, &session.scope);
+    widgets::stereo_scope(ui, scope, &[], &session.scope);
     ui.painter().text(
         pos2(rect.left() + 8.0, scope.bottom() + 10.0),
         Align2::LEFT_CENTER,

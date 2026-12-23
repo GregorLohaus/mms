@@ -268,9 +268,9 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
                 let side = area.width().min(area.height()) - 8.0;
                 let square = Rect::from_center_size(area.center(), vec2(side, side).max(vec2(8.0, 8.0)));
                 match &panel.analyzer {
-                    Some(analyzer) => widgets::stereo_scope(&mut child, square, analyzer.goniometer()),
-                    None => widgets::stereo_scope(&mut child, square, &Default::default()),
-                }
+                    Some(analyzer) => widgets::stereo_scope(&child, square, &[], analyzer.goniometer()),
+                    None => widgets::stereo_scope(&child, square, &[], &[]),
+                };
             }
         }
     }

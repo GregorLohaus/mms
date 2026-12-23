@@ -1,4 +1,5 @@
 pub mod acid;
+mod bands;
 mod body;
 mod chorus;
 pub mod distortion;

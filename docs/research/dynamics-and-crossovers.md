@@ -2,7 +2,8 @@
 
 This is a short annotated bibliography: the papers behind how mms's Compressor, Multiband and Band
 Split work, and the one finding taken from each. The measurements quoted are mms's own, from the
-tests named in brackets: `src/audio/dsp.rs` (`dynamics_tests`) and `src/audio/split.rs` (`tests`).
+tests named in brackets: `src/audio/dsp.rs` (`dynamics_tests`), `src/audio/bands.rs` and
+`src/audio/split.rs` (`tests`).
 Where only an abstract or a summary could be read, it says so.
 
 ## Compressors
@@ -122,15 +123,74 @@ read).
 
 - Recommends "an all-pass-filter-based Linkwitz-Riley crossover network" when a computationally
   efficient minimum-phase solution is wanted; linear-phase designs have a larger throughput delay.
-  This is why mms keeps allpass-compensated Linkwitz-Riley crossovers in both the Band Split and the
-  Multiband, and why it does not (yet) offer linear-phase ones: see below.
+  This is why mms keeps allpass-compensated Linkwitz-Riley crossovers in the Band Split, whose bands
+  go through chains of their own and so have to be parted, and why it does not (yet) offer
+  linear-phase ones: see below. The Multiband only turns its bands up and down, and does without
+  parting them: see "The Multiband's bands".
 
 **FabFilter, *Pro-MB* help, "Processing mode".**
 <https://www.fabfilter.com/help/pro-mb/using/processingmode> (a manufacturer's manual, not a paper).
 
 - Linear-phase band splitting gives "much more transparent results" but costs "quite a bit of extra
   latency and possible pre-ringing artifacts"; minimum phase "does not introduce extra latency, but it
-  will introduce static phase changes at the crossover frequencies instead".
+  will introduce static phase changes at the crossover frequencies instead", which with steep slopes
+  it calls "virtually unusable for mastering purposes".
+- Its default, "Dynamic Phase", doesn't part the sound: "Minor phase effects will only be introduced
+  when the gain of a band is actually changed". How it is done isn't said; mms's own way to the same
+  end is below.
+
+## The Multiband's bands
+
+**Turning them, not parting them** (`Shelves` in `src/audio/bands.rs`). The Multiband parted its sound
+with the crossovers above and added the bands up again: flat, but an allpass, turning the phase
+right round at each crossover whether anything was compressed or not. At 200 and 2500 Hz with nothing
+turned down, 100 Hz came out 2.8 ms late, a drum loop peaked 2.4 dB higher and a square wave up to
+4.9 dB, and beside its dry in a parallel chain the drums lost 1.8 dB, the two against each other at
+the crossovers.
+
+- Gains `a` and `b` on a 4th-order Linkwitz-Riley crossover's halves add up to
+  `(a + b s⁴) / (s² + √2 s + 1)²`. The same size at every frequency, in minimum phase, is
+  `((√a + √2 ⁴√(ab) s + √b s²) / (s² + √2 s + 1))²`: two state-variable sections alike, whose poles
+  stay at the crossover and whose zeros the gains move. So the bands are as steep, and as loud at every
+  frequency, as they were (within 0.03 dB of the Band Split's with the same gains,
+  [`the_shelves_turn_each_band_as_a_linkwitz_riley_crossover_would`]), and where the gains are alike the
+  zeros lie on the poles and the sound passes to the bit
+  [`where_nothing_is_turned_down_the_multiband_passes_a_sound_as_it_was`].
+- Nothing the gains do reaches the filters' poles, so they may move every sample. The crossovers glide
+  there sample by sample, through two smoothing stages of 5 ms. What is over 2 kHz under a full-scale
+  100 Hz sine at 1:1, from biquads set every 16 samples: 75 dB under it with the lower crossover
+  dragged from 60 to 1000 Hz in 60 steps a second, 51 dB with an LFO at 10 Hz, 17 dB thrown between 100
+  and 1000 Hz; now nothing at 1:1, and 124 dB under at worst with the bands' gains at −12, 0 and +6 dB
+  [`crossovers_thrown_about_do_not_tick`].
+- *The price.* By Bode's relation a filter this steep turns the phase somewhere: parted, always and
+  by the same amount; turned, only while the bands' gains differ, and moving with them. So a steady
+  tone is swayed a little by what is turned down in the band next to it. At the heaviest tried (bursts
+  turned down 21 dB, −30 dB 8:1 at 1/60 ms) what that adds to a tone two octaves from the crossover is
+  21 dB under it, and to one an octave from it 13 dB; parted, it was 61 and 37 dB. Under mids swaying
+  at the default settings it is 26 to 50 dB under a bass, a turn of 4° at most. Taken as the better
+  bargain, since most settings turn down a few dB, and the crossovers turned everything round at
+  every one.
+
+**Hearing them** (`Ears`). **E. Lindemann, T. L. Worrall, "Continuous frequency dynamic range audio
+compressor", US patent 6,097,824, 2000.** <https://patents.google.com/patent/US6097824A/en> Read in
+part. Bands that meet at −6 dB hear a tone at their crossover 6 dB down in each, so both turn it down
+too little: at 4:1 it comes out 4.5 dB over one in the middle of a band. Their cure is more overlap
+(many more bands, for them).
+
+- Measured in the Multiband on tones at −6 dB: 4.5 dB at −20 dB 4:1, 4.0 dB at its default, over an
+  octave either side: with crossovers at 120 to 200 Hz, the very notes of a bass line.
+- Each band now hears through filters of its own, 4th-order Butterworth (3 dB down at their corner, not
+  6), a sixth of an octave past the crossover: 1.5 dB down there, 20 dB an octave past it (24.6 by the
+  crossover's own). The tones are now within 1.7 and 2.1 dB
+  [`a_note_at_a_multibands_crossover_is_turned_down_as_those_beside_it`]. Further past, the bump goes on
+  shrinking (0.9 dB at 0.4 of an octave) but a band hears its neighbour 15 dB down an octave away, and a
+  kick would press the mids. What is spread over the spectrum is heard a little louder by it: a mix
+  comes out about 0.5 dB lower at the same settings.
+- The upper bands hold a level for half a cycle an octave below their crossover, not at it, as they
+  still hear a bass there: 100 Hz through 0.1/10 ms had −49 dB beside it, now −130. And they hear
+  halfway between samples (a windowed sinc of six), as a tone near a simple fraction of the rate beat
+  against its samples by up to 3 dB: 7990 Hz at 48 kHz had −37 dB beside it, now −50
+  [`the_multibands_upper_bands_leave_a_tone_a_tone`].
 
 ## Considered and not done
 
@@ -165,11 +225,11 @@ cumulative values". EBU R 128 / BS.1770-4 for the measurement itself.
 
 **What it measures.** The input and the compressed signal before any makeup, both K-weighted in
 steps of 100 ms by the same code the Meters panel's loudness uses (`meter::KPower`, factored out of
-its `Loudness`). The input is taken as late as the output (through the lookahead; in the Multiband,
-its bands summed again), so the two differ only by what the compression did. The Multiband measures
-its bands summed, compressed but before each band's Gain, and applies one makeup to all of them:
-per band it would undo the change in tone the compression makes, and the band Gains stay what they
-say, trims like Output.
+its `Loudness`). The input is taken as late as the output (through the lookahead), so the two differ
+only by what the compression did. The Multiband measures the sound with every band compressed but
+before each band's Gain, and applies one makeup to all of them: per band it would undo the change in
+tone the compression makes, and the band Gains stay what they say, trims like Output. Switched on or
+off, the Multiband's makeup fades in or out over 20 ms: it jumped by all of it, a click.
 
 **Window.** The makeup is 10·log10 of the ratio of the summed powers in and out, every step counting
 once (so it is the difference of the two integrated loudnesses over what it remembers), each step

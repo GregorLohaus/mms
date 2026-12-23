@@ -1482,34 +1482,46 @@ impl Delay {
     }
 }
 
-/// A three-band compressor: Linkwitz-Riley crossovers split the signal (as the Band Split does, at
-/// 24 dB an octave), each band compresses on its own with its own attack and release, and the bands
-/// are summed again. Each band's level is the highest over half a cycle of the lowest it holds, so a
-/// fast release lets go after a cycle rather than within it; how far it is turned down is smoothed
-/// after the curve, as the Compressor's is.
+/// A three-band compressor: each band compresses on its own with its own attack and release, by what
+/// it hears between its crossovers (`bands::Ears`), and the sound is turned down in each by shelves
+/// that leave it as it was where nothing is (`bands::Shelves`). Each band's level is the highest over
+/// half a cycle of the lowest it hears, so a fast release lets go after a cycle rather than within
+/// it; how far it is turned down is smoothed after the curve, as the Compressor's is.
 pub struct Multiband {
-    splitter: super::split::Splitter,
+    crossovers: super::bands::Crossovers,
+    ears: super::bands::Ears,
+    shelves: super::bands::Shelves,
     smooth: [Smooth; 3],
     holds: [PeakHold; 3],
     glides: Glides,
     last: Option<super::Probe>,
-    /// Each band on each side, held back by the lookahead.
-    ahead: Lookahead<[[f64; 3]; 2]>,
-    /// With Makeup Mode on Auto, one makeup for the bands summed, bringing them back to the
-    /// loudness of the input: per band it would undo the change in tone the compression makes.
+    ahead: Lookahead<[f64; 2]>,
+    /// With Makeup Mode on Auto, one makeup for all three bands, bringing the sound compressed
+    /// (`compressed`: before the bands' Gain, Mix and makeup) back to the loudness of the input: per
+    /// band it would undo the change in tone the compression makes.
     makeup: super::makeup::AutoMakeup,
+    compressed: super::bands::Shelves,
+    /// How far the makeup is in, 0 to 1: it fades in and out as the mode is switched.
+    faded: f64,
 }
+
+/// How long the Multiband's auto makeup takes to fade in or out when switched, in seconds.
+const MAKEUP_FADE: f64 = 0.02;
 
 impl Multiband {
     fn new(sample_rate: f64) -> Self {
         Self {
-            splitter: super::split::Splitter::new(sample_rate),
+            crossovers: super::bands::Crossovers::new(sample_rate),
+            ears: Default::default(),
+            shelves: Default::default(),
             smooth: Default::default(),
             holds: std::array::from_fn(|_| PeakHold::new(sample_rate)),
             glides: Glides::new(),
             last: None,
             ahead: Lookahead::new(sample_rate),
             makeup: super::makeup::AutoMakeup::new(sample_rate),
+            compressed: Default::default(),
+            faded: 0.0,
         }
     }
 }
@@ -1521,7 +1533,6 @@ impl Effect for Multiband {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::multiband as mb;
-        use crate::model::split::MOST;
         let sr = ctx.sample_rate as f64;
         let glide = self.glides.begin(params, ctx.len);
         let crossovers_at = |i: usize| {
@@ -1530,57 +1541,63 @@ impl Effect for Multiband {
         };
         let times: [Times; 3] = std::array::from_fn(|b| Times::new(param(params, mb::band(b, mb::ATTACK), mb::ATTACKS[b] as f64), param(params, mb::band(b, mb::RELEASE), mb::RELEASES[b] as f64), false, sr));
         self.ahead.set(param(params, mb::LOOKAHEAD, 0.0), sr);
-        // Auto measures the bands summed as they come in (held back as what goes out is) and
-        // compressed before their Gain, Mix and makeup, afresh once settings that change what they
-        // let out have been changed.
+        // Auto measures the sound as it comes in (held back as what goes out is) and compressed,
+        // afresh once settings that change what the bands let out have been changed.
         let auto_makeup = param(params, mb::MAKEUP_MODE, 0.0).round() as usize == crate::model::makeup::AUTO;
         if auto_makeup {
+            // Switched on again, what it measured before may be of other settings.
+            let switched = self.faded == 0.0 && self.makeup.db() > 0.0;
             let each_band = (0..3).flat_map(|b| [mb::THRESHOLD, mb::RATIO, mb::ATTACK, mb::RELEASE].map(|f| mb::band(b, f)));
             let moved = glide.moved(each_band.chain([mb::LOW_CROSS, mb::HIGH_CROSS, mb::LOOKAHEAD, mb::KNEE]));
-            self.makeup.settings(moved, ctx.len);
+            self.makeup.settings(moved || switched, ctx.len);
         }
+        // A gain is worked out sample by sample only while it glides.
+        let steady = |index: usize| (!glide.moved([index])).then(|| db_to_gain(glide.at(index, 0, 0.0)));
+        let gain = |index: usize, steady: Option<f64>, i: usize| steady.unwrap_or_else(|| db_to_gain(glide.at(index, i, 0.0)));
+        let (steady_gains, steady_output) = ([0, 1, 2].map(|b| steady(mb::band(b, mb::GAIN))), steady(mb::OUTPUT));
+        let fade = 1.0 / (MAKEUP_FADE * sr);
         let input = peak(buf, ctx.len);
         let mut least = [1f64; 3];
-        let mut each = [[0f64; MOST]; 2];
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
-            // The crossovers move a stretch at a time as they glide.
+            // What the bands hear follows the crossovers a stretch at a time, the shelves a sample at a
+            // time.
             let crossovers = crossovers_at(end - 1);
-            let mut freqs = [f64::INFINITY; MOST - 1];
-            freqs[..2].copy_from_slice(&crossovers);
-            self.splitter.set(freqs, 1);
-            // Half a cycle of the lowest each band holds: 20 Hz for the low band, its crossover for each above.
-            let windows = [HOLD, 0.5 / crossovers[0], 0.5 / crossovers[1]].map(|s| (s * sr).round() as u64);
+            self.crossovers.ask(crossovers);
+            self.ears.follow(&self.crossovers);
+            // Half a cycle of the lowest each band hears: 20 Hz for the low band, an octave below
+            // its crossover for each above, where it still hears a loud bass.
+            let windows = [HOLD, 1.0 / crossovers[0], 1.0 / crossovers[1]].map(|s| (s * sr).round() as u64);
             for i in start..end {
-                self.splitter.split(buf.l[i] as f64, 0, 3, &mut each[0]);
-                self.splitter.split(buf.r[i] as f64, 1, 3, &mut each[1]);
-                let split = each.map(|side| [side[0], side[1], side[2]]);
-                let (mut l, mut r) = (0f64, 0f64);
-                let late = self.ahead.pass(split);
+                self.crossovers.step();
+                let frame = [buf.l[i] as f64, buf.r[i] as f64];
+                let heard = self.ears.hear(frame);
+                let late = self.ahead.pass(frame);
                 let knee = glide.at(mb::KNEE, i, 0.0);
                 let mix = (glide.at(mb::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
                 let mut reductions = [1f64; 3];
                 for (b, reduction) in reductions.iter_mut().enumerate() {
-                    let level = self.holds[b].next(split[0][b].abs().max(split[1][b].abs()), windows[b]);
+                    let level = self.holds[b].next(heard[b], windows[b]);
                     let threshold = glide.at(mb::band(b, mb::THRESHOLD), i, -18.0);
                     let ratio = glide.at(mb::band(b, mb::RATIO), i, 3.0).max(1.0);
                     let asked = -reduction_db(20.0 * level.max(1e-6).log10() - threshold, ratio, knee);
                     *reduction = db_to_gain(-self.smooth[b].next(asked, &times[b]));
                     least[b] = least[b].min(*reduction);
                 }
-                let auto = if auto_makeup {
-                    let sum = |side: &[f64; 3], weights: [f64; 3]| side.iter().zip(weights).map(|(x, w)| x * w).sum::<f64>();
-                    self.makeup.next(late.map(|side| sum(&side, [1.0; 3])), late.map(|side| sum(&side, reductions)))
+                let made_up = if auto_makeup {
+                    self.faded = (self.faded + fade).min(1.0);
+                    self.makeup.next(late, self.compressed.turn(late, reductions, &self.crossovers))
+                } else if self.faded > 0.0 {
+                    self.faded = (self.faded - fade).max(0.0);
+                    db_to_gain(self.makeup.db())
                 } else {
                     1.0
                 };
-                for (b, reduction) in reductions.into_iter().enumerate() {
-                    let gain = db_to_gain(glide.at(mb::band(b, mb::GAIN), i, 0.0));
-                    let through = (1.0 - mix) + reduction * gain * auto * mix;
-                    l += late[0][b] * through;
-                    r += late[1][b] * through;
-                }
-                let output = db_to_gain(glide.at(mb::OUTPUT, i, 0.0));
+                let auto = 1.0 + (made_up - 1.0) * self.faded;
+                // Each band's compressed sound against its own dry.
+                let gains = std::array::from_fn(|b| (1.0 - mix) + reductions[b] * gain(mb::band(b, mb::GAIN), steady_gains[b], i) * auto * mix);
+                let [l, r] = self.shelves.turn(late, gains, &self.crossovers);
+                let output = gain(mb::OUTPUT, steady_output, i);
                 buf.l[i] = (l * output) as f32;
                 buf.r[i] = (r * output) as f32;
             }
@@ -1795,7 +1812,7 @@ mod lookahead_tests {
         let low = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -30.0), (mb::band(0, mb::RATIO), 8.0), (mb::band(0, mb::ATTACK), 0.1), (mb::band(0, mb::RELEASE), 10.0)]);
         for (name, out) in [("compressor", run(&mut Compressor::new(48000.0), &fast, &tone)), ("multiband", run(&mut Multiband::new(48000.0), &low, &tone))] {
             // What comes out is the tone turned down, and nothing else: against the tone at its best
-            // fitting level (and turn, for the multiband's crossovers), what is left over.
+            // fitting level (and turn, for the multiband's shelves), what is left over.
             let (out, tone) = (&out[48000..], &tone[48000..]);
             let shifted: Vec<f32> = (0..tone.len()).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * (48000 + i) as f64 / 48000.0).cos()) as f32).collect();
             let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum::<f64>();
@@ -2327,7 +2344,7 @@ mod dynamics_tests {
                     input[at] = 0.01;
                     let (out, makeup) = run_probed(&mut *effect(name), &[(0, params)], &input);
                     let tail = &out[at - 100..];
-                    // The Multiband's crossovers smear the click; its peak is where it was put, late.
+                    // The Multiband's shelves smear the click where its bands are turned down apart.
                     let first = if name == "Compressor" { tail.iter().enumerate().fold((0, 0f32), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m }).0 } else { tail.iter().position(|v| v.abs() > 1e-6).unwrap() };
                     let late = first - 100;
                     assert_eq!(late as u32, device.builtin_latency(RATE as f32), "{name} lookahead {}, makeup {}", crate::model::lookahead::CHOICES[choice], makeup::MODES[mode]);
@@ -2473,8 +2490,8 @@ mod dynamics_tests {
             println!("{name} {label}: {left:.3} dB at the end, then {least:.3} to {most:.3}");
             assert!(left > 0.5, "{name} {label}: it made up something: {left:.2} dB");
             assert!(most - left < 0.05 && left - least < 0.05, "{name} {label}: held at {left:.3} dB, went {least:.3} to {most:.3}");
-            // The Multiband's crossovers die away below the smallest normal number in silence, as
-            // they did before; the render thread treats those as zero.
+            // The Multiband's filters die away below the smallest normal number in silence; the
+            // render thread treats those as zero.
             assert!(out.iter().all(|v| v.is_finite() && (name == "Multiband" || *v == 0.0 || v.abs() >= f32::MIN_POSITIVE)), "every sample finite and normal");
         }
     }
@@ -2527,7 +2544,7 @@ mod dynamics_tests {
 
     #[test]
     fn the_multiband_adds_its_bands_back_flat_and_each_keeps_its_own_times() {
-        // At 1:1, 20 Hz to 20 kHz comes out at its level within 0.01 dB (measured: under 1e-5 dB).
+        // At 1:1, 20 Hz to 20 kHz comes out at its level within 0.01 dB.
         let mut edits = Vec::new();
         for b in 0..3 {
             edits.push((mb::band(b, mb::RATIO), 1.0));
@@ -2552,6 +2569,72 @@ mod dynamics_tests {
         let at = |ms: f64| 20.0 * reductions[(ms / 1000.0 * RATE) as usize / SLICE][0].log10();
         assert!(at(15.0) > full * 0.6 && at(90.0) < full * 0.9, "the low band comes down over its 30 ms: {:.1} at 15 ms, {:.1} at 90, {full:.1} in all", at(15.0), at(90.0));
         assert!(reductions.iter().all(|r| r[1] > 0.99), "the mid band, quiet, is left alone");
+    }
+
+    #[test]
+    fn where_nothing_is_turned_down_the_multiband_passes_a_sound_as_it_was() {
+        // Drums at −3 dBFS at 1:1, to the bit, at any Mix and while the crossovers sweep. Parted by
+        // Linkwitz-Riley crossovers and added up again they peaked 2.4 dB higher, 100 Hz 2.8 ms late,
+        // turned over at both crossovers (so beside their dry in a parallel chain they lost 1.8 dB),
+        // and a crossover sweeping 3 octaves 8 times a second left sidebands 54 dB under a tone.
+        let input = drums(-3.0, 2.0);
+        for mix in [100.0, 50.0] {
+            let mut fx = Multiband::new(RATE);
+            for (k, block) in input.chunks(SLICE).enumerate() {
+                let sway = (std::f64::consts::TAU * 8.0 * (k * SLICE) as f64 / RATE).sin() as f32;
+                let mut edits = vec![(mb::LOW_CROSS, 200.0 * 2f32.powf(sway)), (mb::HIGH_CROSS, 3000.0 * 2f32.powf(-sway)), (mb::MIX, mix)];
+                edits.extend((0..3).map(|b| (mb::band(b, mb::RATIO), 1.0)));
+                assert_eq!(run(&mut fx, &values("Multiband", &edits), block), block, "block {k} at {mix}%");
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_at_a_multibands_crossover_is_turned_down_as_those_beside_it() {
+        // Steady tones at −6 dB from 42 Hz to 11 kHz, every band alike. Each band hearing only what
+        // the crossover passed of it, 6 dB down there, a note at 200 or 2500 Hz came out 4.0 dB over
+        // those between at −18 dB 3:1, and 4.5 dB at −20 dB 4:1; now 1.7 and 2.1 dB at most.
+        for (threshold, ratio, most) in [(-18.0, 3.0, 2.0), (-20.0, 4.0, 2.4)] {
+            let bands: Vec<(usize, f32)> = (0..3).flat_map(|b| [(mb::band(b, mb::THRESHOLD), threshold), (mb::band(b, mb::RATIO), ratio)]).collect();
+            let params = values("Multiband", &bands);
+            let levels: Vec<f64> = (2..=34)
+                .map(|k| 30.0 * 2f64.powf(k as f64 / 4.0))
+                .map(|hz| 20.0 * (fit(&run(&mut Multiband::new(RATE), &params, &tone(hz, 0.5, 1.2))[43200..], hz, 43200).0 / 0.5).log10())
+                .collect();
+            let (loud, quiet) = levels.iter().fold((f64::MIN, f64::MAX), |(a, b), v| (a.max(*v), b.min(*v)));
+            assert!(loud - quiet < most, "{threshold} dB {ratio}:1: {quiet:.2} to {loud:.2} dB");
+        }
+    }
+
+    #[test]
+    fn the_multibands_upper_bands_leave_a_tone_a_tone() {
+        // Attack 0.1 ms, release 10 ms. A bass under the mid band's crossover, which it still hears,
+        // was let go within its cycle: 49 dB besides it at 100 Hz, 71 at 150. A tone near a sixth of
+        // the rate, heard at its samples alone, beat: 37 dB.
+        let bands = |threshold: f32, ratio: f32| (0..3).flat_map(|b| [(mb::band(b, mb::THRESHOLD), threshold), (mb::band(b, mb::RATIO), ratio), (mb::band(b, mb::ATTACK), 0.1), (mb::band(b, mb::RELEASE), 10.0)]).collect::<Vec<_>>();
+        for (hz, threshold, ratio, under) in [(100.0, -36.0, 8.0, -110.0), (150.0, -36.0, 8.0, -110.0), (7990.0, -30.0, 20.0, -46.0)] {
+            let out = run(&mut Multiband::new(RATE), &values("Multiband", &bands(threshold, ratio)), &tone(hz, 0.5, 1.0));
+            let (_, left) = fit(&out[24000..], hz, 24000);
+            assert!(left < under, "{hz} Hz: {left:.1} dB besides the tone");
+        }
+    }
+
+    #[test]
+    fn switching_the_multibands_makeup_mode_does_not_click() {
+        // A tone turned down and made up by over 10 dB, Auto off after 4 s and on again after 8: how
+        // sharply the wave bends there against its own bends. It jumped the whole makeup in a sample,
+        // over a thousand times as sharply.
+        let mode = |auto: usize| values("Multiband", &[(mb::band(1, mb::THRESHOLD), -30.0), (mb::band(1, mb::RATIO), 4.0), (mb::MAKEUP_MODE, auto as f32)]);
+        let input = tone(700.0, 0.5, 12.0);
+        let second = RATE as usize;
+        let mut fx = Multiband::new(RATE);
+        let (out, makeup) = run_probed(&mut fx, &[(0, mode(makeup::AUTO)), (4 * second, mode(makeup::MANUAL)), (8 * second, mode(makeup::AUTO))], &input);
+        assert!(makeup[4 * second / SLICE - 1].unwrap() > 10.0, "it made up a good deal");
+        let bend = |range: std::ops::Range<usize>| out[range].windows(3).fold(0f32, |m, w| m.max((w[0] - 2.0 * w[1] + w[2]).abs()));
+        let own = bend(3 * second..4 * second - 8);
+        for at in [4 * second, 8 * second] {
+            assert!(bend(at - 8..at + 4800) < own * 1.2, "at {at}: {:.1} times its own", bend(at - 8..at + 4800) / own);
+        }
     }
 
     #[test]

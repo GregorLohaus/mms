@@ -9,6 +9,10 @@ pub mod drum_machine;
 pub mod dsp;
 pub mod dynamics;
 pub mod eq;
+pub mod filter;
+mod follower;
+mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod input;
 mod capture;
@@ -30,6 +34,7 @@ pub mod scope;
 mod snapshot;
 mod split;
 pub mod strings;
+pub mod voices;
 mod wind_body;
 pub mod winds;
 pub mod synth;
@@ -170,6 +175,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// Where an effect's sweep is on each side, in Hz: a phaser's.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note

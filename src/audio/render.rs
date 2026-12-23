@@ -376,6 +376,7 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle, slot.late);
                 }
+                fx.comes_late(slot.late);
                 fx.process(ctx, &slot.values, &mut state.block);
                 if let Some(gather) = &mut slot.gather {
                     scopes.feed(slot.id, gather, &state.block, ctx);
@@ -443,6 +444,7 @@ impl Effects<'_> {
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle, slot.late);
                 }
+                fx.comes_late(slot.late);
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);
@@ -1059,6 +1061,15 @@ impl Renderer {
                     self.chase = true;
                 }
                 Command::Snapshot(mut new) => {
+                    // A note effect taken off its track ends what it made of the keys held.
+                    for track in &mut self.snapshot.tracks {
+                        let stays = |id| new.tracks.iter().any(|t| t.id == track.id && t.devices.iter().any(|d| d.id == id));
+                        for slot in track.devices.iter_mut().filter(|d| !stays(d.id)) {
+                            if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
+                                fx.let_go(&mut track.state.let_go);
+                            }
+                        }
+                    }
                     for track in &mut new.tracks {
                         migrate_track(track, &mut self.snapshot);
                     }
@@ -1267,8 +1278,18 @@ impl Renderer {
                 }
             }
             let TrackSnapshot { devices, state, .. } = track;
-            for slot in devices.iter_mut().filter(|s| s.enabled) {
+            for n in state.let_go.as_slice() {
+                self.notes_a.push(*n);
+            }
+            state.let_go.clear();
+            for slot in devices.iter_mut() {
                 if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
+                    if !slot.enabled {
+                        // Switched off with keys held: what it made of them ends here, as their ends
+                        // no longer pass through it.
+                        fx.let_go(&mut self.notes_a);
+                        continue;
+                    }
                     self.notes_b.clear();
                     fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);

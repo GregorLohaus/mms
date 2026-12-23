@@ -1,5 +1,6 @@
 pub mod acid;
 mod bands;
+pub mod beat_repeat;
 mod body;
 mod chorus;
 pub mod delay;
@@ -37,6 +38,7 @@ pub mod voices;
 mod wind_body;
 pub mod winds;
 pub mod synth;
+mod tape;
 mod thiran;
 pub mod time;
 pub mod transient;
@@ -179,6 +181,10 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// Where in the song, as written, what comes out of a Beat Repeat is, and what it is repeating was
+    /// caught; none while it repeats nothing.
+    pub beat: f64,
+    pub caught: Option<f64>,
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

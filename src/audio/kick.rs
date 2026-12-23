@@ -1,7 +1,7 @@
 //! The Kick Synth: a sine body whose pitch sweeps down (in two stages) under an attack-hold-decay
 //! envelope, a knock (a second oscillator at a ratio of the body, dying sooner, bending the body's
-//! wave), a click (noise, an impulse, a tok, a zap or a sample), through a punch, a drive, a crush,
-//! a tone and a low cut, with a rumble (a dark feedback tail) under it. Velocity moves more than the
+//! wave), a click (noise, an impulse, a tok, a zap or a sample), through a drive, a punch, a crush,
+//! a tone and a low cut, with a rumble (a dark feedback tail) that makes way for each hit. Velocity moves more than the
 //! level, every hit can wander a little, a note's length can gate a long kick, and a key-tracked
 //! kick slides into a note played over it.
 
@@ -12,7 +12,13 @@ use super::dsp::{Biquad, Block, Context, Glides, Instrument, NoteOn, db_to_gain,
 use crate::audio_data::AudioBuffer;
 use crate::model::kick;
 
+/// How long a hit another cuts off takes to fade, in seconds.
 const FADE: f64 = 0.003;
+/// How long the end of a decay is eased out over, in seconds: one that falls late (a curve below 0)
+/// is still loud there, and stopping dead it clicks.
+const EASE: f64 = 0.004;
+/// The drive below which its shaper is mixed in, so leaving 0 doesn't step.
+const DRIVE_IN: f64 = 0.1;
 /// How far the knock moves the body's phase at full Knock FM, in turns; how much the punch adds
 /// at full and how long it lasts; how far full Variation wanders in cents, dB (only down) and the
 /// click's level; how much a silent hit's decay shortens at full Vel Decay.
@@ -29,6 +35,11 @@ const RUMBLE_LINES: [f64; 4] = [0.0531, 0.0673, 0.0797, 0.0971];
 const RUMBLE_SPREAD: f64 = 0.05;
 const RUMBLE_SOFT: f64 = 2.0;
 const RUMBLE: f64 = 1.0;
+/// How far a hit at its loudest takes the rumble down, and how fast that follows it, in seconds.
+const RUMBLE_DUCK: f64 = 0.85;
+const RUMBLE_DUCK_T: f64 = 0.004;
+/// The rate the noise click's level is set at: white noise spreads thinner at a higher one.
+const NOISE_RATE: f64 = 48000.0;
 /// The most keys held at once, for the glide.
 const HELD: usize = 32;
 
@@ -124,7 +135,17 @@ pub fn amp_at(t: f64, attack: f64, hold: f64, decay: f64, curve: f64) -> f64 {
         return 1.0;
     }
     let x = (t - hold) / decay.max(1e-6);
-    if x >= 1.0 { 0.0 } else { (1.0 - x).powf(2f64.powf(curve.clamp(-1.0, 1.0) * 3.0)) }
+    if x >= 1.0 {
+        return 0.0;
+    }
+    let left = 1.0 - x;
+    left.powf(2f64.powf(curve.clamp(-1.0, 1.0) * 3.0)) * ease(left * decay / EASE.min(decay * 0.5))
+}
+
+/// From 0 to 1 with no corner at either end.
+fn ease(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 pub fn sweep_at(t: f64, time: f64, curve: f64) -> f64 {
@@ -255,25 +276,30 @@ pub struct KickSynth {
     /// the same samples.
     held_step: u64,
     rumble: Rumble,
+    /// How loud the hit over the rumble is, 0 to 1, followed smoothly.
+    over: f64,
     glides: Glides,
 }
 
 impl KickSynth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); 2], current: 0, counter: 0, held: Vec::with_capacity(HELD), lowpass: [0.0; 2], low_cut: Biquad::default(), held_sample: [0.0; 2], held_step: u64::MAX, rumble: Rumble::new(), glides: Glides::new() }
+        Self { voices: [Voice::default(); 2], current: 0, counter: 0, held: Vec::with_capacity(HELD), lowpass: [0.0; 2], low_cut: Biquad::default(), held_sample: [0.0; 2], held_step: u64::MAX, rumble: Rumble::new(), over: 0.0, glides: Glides::new() }
     }
 }
 
+/// Shapes `x`: a body at full comes out at full in every mode and at any amount, and an amount
+/// leaving 0 mixes the shaper in rather than stepping to it.
 fn drive(x: f64, mode: usize, amount: f64) -> f64 {
     if amount <= 0.0 {
         return x;
     }
     let g = 1.0 + amount * amount * 7.0;
-    match mode {
-        1 => (x * g).clamp(-1.0, 1.0) / g.sqrt(),
-        2 => (x * g * PI / 2.0).sin() / (1.0 + amount),
+    let shaped = match mode {
+        1 => (x * g).clamp(-1.0, 1.0),
+        2 => (x * g * PI / 2.0).sin(),
         _ => (x * g).tanh() / g.tanh(),
-    }
+    };
+    x + (shaped - x) * (amount / DRIVE_IN).min(1.0)
 }
 
 impl Instrument for KickSynth {
@@ -374,6 +400,8 @@ impl Instrument for KickSynth {
         let click_g = (PI * s.click_tone.clamp(20.0, sr * 0.45) / sr).tan();
         // The levels, drive and tone glide from where they were.
         let knobs = self.glides.begin(params, ctx.len);
+        let noise_level = 2.0 * (sr / NOISE_RATE).sqrt();
+        let duck = 1.0 - (-dt / RUMBLE_DUCK_T).exp();
         let bits = 2f64.powf(16.0 - s.crush * 13.0);
         let step = 1.0 + s.crush * s.crush * 15.0;
         let rumbling = s.rumble_level > 0.0 || knobs.at(kick::RUMBLE_LEVEL, 0, 0.0) > 0.0;
@@ -387,8 +415,9 @@ impl Instrument for KickSynth {
         let closing = s.gate && self.voices.iter().any(|v| v.active && v.end.is_finite());
         for i in 0..ctx.len {
             // Each voice's hit, the sub, the knock and the click in the middle and the noise click
-            // spread by the width.
-            let mut mix = [0.0; 2];
+            // spread by the width, through its own drive: a hit cut off by a softer one keeps its.
+            let mut driven = [0.0; 2];
+            let mut over = 0.0;
             for k in 0..2 {
                 if !self.voices[k].active {
                     continue;
@@ -428,7 +457,8 @@ impl Instrument for KickSynth {
                 let sine = (TAU * (v.phase + s.knock_fm * knock).fract()).sin();
                 let shape = knobs.at(kick::SHAPE, i, 0.0) / 100.0;
                 let body = if shape > 0.0 { (sine * (1.0 + shape * 8.0)).tanh() / (1.0 + shape * 8.0).tanh() } else { sine };
-                let sub = body * amp_at(t, s.attack, s.hold, decay, s.curve) * knobs.at(kick::SUB_LEVEL, i, 90.0) / 100.0;
+                let amp = amp_at(t, s.attack, s.hold, decay, s.curve);
+                let sub = body * amp * knobs.at(kick::SUB_LEVEL, i, 90.0) / 100.0;
                 let knock = knock * s.knock_level * knobs.at(kick::KNOCK_LEVEL, i, 0.0).min(100.0) / 100.0 * (t / s.attack.max(1e-4)).min(1.0);
                 let env = (-t / s.click_decay).exp();
                 let mut clicks = [0.0; 2];
@@ -452,7 +482,7 @@ impl Instrument for KickSynth {
                             let v2 = band[1] + a2 * band[0] + a3 * v3;
                             band[0] = 2.0 * v1 - band[0];
                             band[1] = 2.0 * v2 - band[1];
-                            v1 * 2.0 * env
+                            v1 * noise_level * env
                         }
                         (None, 1) => {
                             let n = t * s.click_tone;
@@ -477,27 +507,22 @@ impl Instrument for KickSynth {
                     let (shared, apart) = ((clicks[0] + clicks[1]) * 0.5, (clicks[0] - clicks[1]) * 0.5 * s.width);
                     clicks = [shared + apart, shared - apart];
                 }
-                // The punch: more at the start, before the drive.
+                // The punch: more at the start, after the drive, which would flatten it.
                 let punch = 1.0 + s.punch * PUNCH * (-t / PUNCH_T).exp();
                 let click_level = knobs.at(kick::CLICK_LEVEL, i, 45.0) / 100.0 * v.click_mul;
+                let amount = (knobs.at(kick::DRIVE, i, 20.0) / 100.0 * v.drive_mul).clamp(0.0, 1.0);
+                let going = if v.fading { ease(v.fade) } else { 1.0 };
+                let gate = if v.closing { v.gate.max(0.0) } else { 1.0 };
                 for side in 0..2 {
-                    let mut x = (sub + knock + clicks[side] * click_level) * v.gain * v.level_mul * punch;
-                    if v.fading {
-                        x *= v.fade;
-                    }
-                    if v.closing {
-                        x *= v.gate.max(0.0);
-                    }
-                    mix[side] += x;
+                    let x = (sub + knock + clicks[side] * click_level) * v.gain * v.level_mul * gate;
+                    driven[side] += drive(x, s.drive_mode, amount) * punch * going;
                 }
+                over += amp * gate * going * v.gain;
                 v.t += dt;
                 if v.t > s.attack + s.hold + decay && v.t > s.click_decay * 8.0 && v.t > sample_end && v.t > s.knock_decay * 8.0 {
                     v.active = false;
                 }
             }
-            let drive_amount = |v: &Voice| (knobs.at(kick::DRIVE, i, 20.0) / 100.0 * v.drive_mul).clamp(0.0, 1.0);
-            let amount = drive_amount(&self.voices[self.current]);
-            let mut driven = mix.map(|x| drive(x, s.drive_mode, amount));
             if s.crush > 0.0 {
                 let at = ((ctx.frame + i as u64) as f64 / step) as u64;
                 // Made in the middle of a step, it held the silence it had at its start.
@@ -510,9 +535,11 @@ impl Instrument for KickSynth {
                 }
                 driven = self.held_sample;
             }
-            // The rumble under it, fed by the hit (both sides alike, spread by the width).
+            // The rumble, fed by the hit (both sides alike, spread by the width) and coming up as it
+            // dies away, so it doesn't blur the hit's low end.
+            self.over += (over.min(1.0) - self.over) * duck;
             if rumbling {
-                let level = knobs.at(kick::RUMBLE_LEVEL, i, 0.0) / 100.0 * RUMBLE;
+                let level = knobs.at(kick::RUMBLE_LEVEL, i, 0.0) / 100.0 * RUMBLE * (1.0 - RUMBLE_DUCK * self.over);
                 let tail = self.rumble.run((driven[0] + driven[1]) * 0.5, sr, s.rumble_decay, s.rumble_tone, s.width);
                 driven[0] += tail[0] * level;
                 driven[1] += tail[1] * level;
@@ -795,5 +822,65 @@ mod tests {
         let sides = |width: f32| hits(&values(&[(kick::CLICK_TYPE, 0.0), (kick::WIDTH, width), (kick::RUMBLE_LEVEL, 60.0)]), &[(0.0, 9.0, 36, 1.0)], 0.5, rate);
         let apart = |(l, r): (Vec<f32>, Vec<f32>)| l.iter().zip(&r).map(|(a, b)| (a - b).abs()).sum::<f32>() / l.len() as f32;
         assert!(apart(sides(0.0)) < 1e-6 && apart(sides(100.0)) > 0.01, "the sides agree at no width and differ at full");
+    }
+
+    /// The highest what is above 1.5 kHz in `x` reaches from sample `from` on, in dB: where a jump
+    /// in a low body is heard.
+    fn clicks_db(x: &[f32], from: usize, rate: f32) -> f32 {
+        let mut cut = Biquad::default();
+        cut.highpass(1500.0, rate as f64);
+        let mut second = cut;
+        let high: Vec<f32> = x.iter().map(|v| second.run(cut.run(*v as f64, 0), 0) as f32).collect();
+        20.0 * peak(&high[from..]).max(1e-9).log10()
+    }
+
+    #[test]
+    fn a_decay_that_falls_late_and_a_softer_hit_over_a_hard_one_dont_click() {
+        let rate = 48000.0;
+        let s = |t: f32| (t * rate) as usize;
+        let bare = [(kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 0.0), (kick::ATTACK, 5.0)];
+        // At a curve of -100 the body was still loud where the decay stopped it dead.
+        let late = values(&[&bare[..], &[(kick::DRIVE, 0.0), (kick::HOLD, 50.0), (kick::DECAY, 205.0), (kick::CURVE, -100.0)]].concat());
+        let end = clicks_db(&hit(&late, 1.0, 0.4, rate), s(0.1), rate);
+        assert!(end < -45.0, "the decay's end clicks at {end:.1} dB");
+        // The drive is each hit's own: a soft hit's took over the hard one still fading, a jump of
+        // 0.39 of full scale.
+        let driven = values(&[&bare[..], &[(kick::DRIVE, 80.0), (kick::VEL_DRIVE, 100.0), (kick::HOLD, 500.0)]].concat());
+        let x = hits(&driven, &[(0.0, 9.0, 36, 1.0), (0.105, 9.0, 36, 0.1)], 0.3, rate).0;
+        let jump = x[s(0.1)..s(0.12)].windows(2).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(jump < 0.05, "a jump of {jump} between the hits");
+    }
+
+    #[test]
+    fn the_drive_keeps_its_level_and_the_punch_gets_through_it() {
+        let rate = 48000.0;
+        for mode in 0..kick::DRIVES.len() {
+            let played = |drive: f32, punch: f32| hit(&values(&[(kick::DRIVE_MODE, mode as f32), (kick::DRIVE, drive), (kick::PUNCH, punch), (kick::CLICK_LEVEL, 0.0)]), 1.0, 0.3, rate);
+            let clean = peak(&played(0.0, 0.0));
+            // Hard at full came out 8 dB down and Fold 5 dB.
+            for drive in [0.5, 10.0, 30.0, 60.0, 100.0] {
+                let level = peak(&played(drive, 0.0));
+                assert!(level > clean * 0.99 && level < clean * 1.15, "{} at {drive}% peaks at {level}, clean at {clean}", kick::DRIVES[mode]);
+            }
+            // Leaving 0 it doesn't step: the shaper came in whole.
+            let step = played(0.0, 0.0).iter().zip(&played(0.5, 0.0)).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(step < 0.02, "{} steps {step} leaving 0", kick::DRIVES[mode]);
+            // The punch went into the drive, which flattened it to under 1 dB at 60%.
+            let push = level_db(&played(60.0, 100.0)[..480]) - level_db(&played(60.0, 0.0)[..480]);
+            assert!(push > 1.5, "{} leaves {push:.1} dB of the punch", kick::DRIVES[mode]);
+        }
+    }
+
+    #[test]
+    fn the_rumble_makes_way_for_the_hit_and_the_noise_click_is_as_loud_at_any_rate() {
+        let rate = 48000.0;
+        let notes = [(0.0, 9.0, 36, 1.0), (0.46, 9.0, 36, 1.0), (0.92, 9.0, 36, 1.0)];
+        let played = |level: f32| hits(&values(&[(kick::RUMBLE_LEVEL, level), (kick::RUMBLE_DECAY, 1200.0)]), &notes, 1.4, rate).0;
+        let rumble: Vec<f32> = played(70.0).iter().zip(&played(0.0)).map(|(a, b)| a - b).collect();
+        let at = |t: f32| level_db(&rumble[(t * rate) as usize..((t + 0.03) * rate) as usize]);
+        // It was as loud under the hit as between them, within a few dB.
+        assert!(at(0.93) < at(1.22) - 12.0, "{:.1} dB under the hit, {:.1} after it", at(0.93), at(1.22));
+        let noise = |rate: f32| level_db(&hit(&values(&[(kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 80.0), (kick::CLICK_DECAY, 60.0), (kick::SUB_LEVEL, 0.0), (kick::DRIVE, 0.0)]), 1.0, 0.1, rate)[..(0.05 * rate) as usize]);
+        assert!((noise(96000.0) - noise(48000.0)).abs() < 1.2, "{:.1} dB at 96 kHz, {:.1} at 48", noise(96000.0), noise(48000.0));
     }
 }

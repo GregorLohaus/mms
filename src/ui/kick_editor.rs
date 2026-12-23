@@ -309,12 +309,12 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading_with("Drive", |ui| choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, fx));
             knobs(table, track, device, session, &[(kick::PUNCH, "Punch", fx), (kick::DRIVE, "Drive", fx), (kick::CRUSH, "Crush", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx)]);
-            table.note("Punch is a short push of the first moments into the drive; Low Cut takes out what the system can't play");
+            table.note("Punch is a short push of the first moments, over the drive; Low Cut takes out what the system can't play");
         });
         row.block(|table| {
             table.heading("Rumble");
             knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
-            table.note("A dark tail under the hit, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
+            table.note("A dark tail that comes up as the hit dies away, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
         });
     });
 }

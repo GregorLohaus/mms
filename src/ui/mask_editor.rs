@@ -11,7 +11,7 @@ use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::compositor::look::{self, Placing};
-use crate::compositor::{Camera, Image, Layer, Pixels, Scene, Transform};
+use crate::compositor::{Camera, Effect, Image, Layer, Scene, Transform};
 use crate::media_cache::MediaCache;
 use crate::model::{Project, Track, Uid, mask};
 use crate::session::Session;
@@ -49,15 +49,18 @@ pub fn shown(ui: &Ui, project: &Project, track: &Track, device: Uid, session: &S
     let aspect = look::placing(track, device, beat, aspect, [1920, 1080]).map_or(aspect, |p| p.aspect);
     let place = canvas(Rect::from_min_size(pos2(0.0, 0.0), vec2(GRAPH_W, GRAPH_H)), aspect);
     let size = [place.width(), place.height()].map(|s| ((s * ui.ctx().pixels_per_point()).round() as u32).max(1));
-    let (before, mut masks) = look::masks(track, device, beat);
-    super::preview::give_mattes(ui, project, &mut masks, track.id, beat, media, size);
-    // Where the track shows nothing now, white.
-    static WHITE: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
-    let white = || Image { slot: 0, pixels: Pixels::Raw(WHITE.get_or_init(|| Arc::new(vec![255; 4])).clone()), size: [1, 1] };
-    let picture = picture.unwrap_or_else(|| Layer { image: white(), blend: None, aspect, effects: vec![crate::compositor::Effect::Transform(Transform::default())], opacity: 1.0 });
-    let effects = if picture.image.size == [1, 1] { picture.effects.clone() } else { before };
-    let dim = Layer { effects: effects.clone(), opacity: DIM, ..picture.clone() };
-    let kept = Layer { effects: [effects, masks].concat(), opacity: 1.0, ..picture };
+    let (mut before, mut masks) = look::masks(track, device, beat);
+    for effects in [&mut before, &mut masks] {
+        super::preview::give_mattes(ui, project, effects, track.id, beat, media, size);
+    }
+    let picture = picture.unwrap_or_else(|| {
+        // Where the track shows nothing now, white, drawn as big as the picture by being moved nowhere.
+        static WHITE: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
+        before = vec![Effect::Transform(Transform::default())];
+        Layer { image: Image::raw(0, WHITE.get_or_init(|| Arc::new(vec![255; 4])).clone(), [1, 1]), blend: None, aspect, effects: Vec::new(), opacity: 1.0 }
+    });
+    let dim = Layer { effects: before.clone(), opacity: DIM, ..picture.clone() };
+    let kept = Layer { effects: [before, masks].concat(), opacity: 1.0, ..picture };
     let scene = Scene { size, camera: Camera::default(), layers: vec![dim, kept] };
     let texture = media.screen.as_mut().map(|screen| screen.editor(device, &scene));
     Shown { texture, aspect, sources: super::devices::video_sources(project, track.id) }

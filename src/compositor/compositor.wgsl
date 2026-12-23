@@ -85,12 +85,6 @@ fn fs_grade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(v * c.a, c.a);
 }
 
-@vertex
-fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
-
 @fragment
 fn fs_blur(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(blur_a));
@@ -122,8 +116,6 @@ struct Key {
 };
 
 @group(0) @binding(0) var<uniform> key: Key;
-
-const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 // Rec. 709 luma and colour differences, scaled so each runs -0.5..0.5.
 fn chroma(c: vec3<f32>) -> vec2<f32> {

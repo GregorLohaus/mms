@@ -330,7 +330,7 @@ const NOW: f64 = 0.002;
 /// A compressor's attack and release as one-pole coefficients, each reaching 1 − 1/e of a step in its
 /// time: `exp(-1 / (time · rate))`.
 #[derive(Clone, Copy)]
-struct Times {
+pub(super) struct Times {
     attack: f64,
     /// The release stage's: the release less the attack, which the attack stage after it adds back.
     release: f64,
@@ -339,7 +339,7 @@ struct Times {
 }
 
 impl Times {
-    fn new(attack_ms: f64, release_ms: f64, auto: bool, sample_rate: f64) -> Self {
+    pub(super) fn new(attack_ms: f64, release_ms: f64, auto: bool, sample_rate: f64) -> Self {
         let coef = |seconds: f64| if seconds * sample_rate < 1.0 { 0.0 } else { (-1.0 / (seconds * sample_rate)).exp() };
         let (attack, release) = (attack_ms / 1000.0, release_ms / 1000.0);
         Self { attack: coef(attack), release: coef(release - attack), auto: auto.then(|| (coef(AUTO_CHARGE), coef(release * AUTO_SLOWER))) }
@@ -356,7 +356,7 @@ impl Times {
 /// second capacitor does) and lets go ten times slower than the release: after a hit the gain comes
 /// back at the release's pace, after long compression slower.
 #[derive(Default, Clone, Copy)]
-struct Smooth {
+pub(super) struct Smooth {
     release: f64,
     slow: f64,
     out: f64,
@@ -364,7 +364,7 @@ struct Smooth {
 
 impl Smooth {
     /// Takes how many dB the curve asks to turn down (0 or more) and gives how many to.
-    fn next(&mut self, asked: f64, times: &Times) -> f64 {
+    pub(super) fn next(&mut self, asked: f64, times: &Times) -> f64 {
         self.release = asked.max(times.release * self.release + (1.0 - times.release) * asked);
         self.attack(1.0, times)
     }
@@ -558,14 +558,14 @@ impl Effect for Compressor {
 /// The highest of the levels given it over the last few samples: steady for a steady tone, whose
 /// level a follower would otherwise ride up and down each cycle (turning its gain with the waveform,
 /// which bends it), and up at once when something louder comes.
-struct PeakHold {
+pub(super) struct PeakHold {
     /// The levels that could still be the highest, highest first: (sample, level), each later and lower.
     recent: std::collections::VecDeque<(u64, f64)>,
     sample: u64,
 }
 
 /// Long enough to hold through half a cycle of 20 Hz, where a rectified tone peaks again.
-const HOLD: f64 = 0.025;
+pub(super) const HOLD: f64 = 0.025;
 
 impl PeakHold {
     /// Room for `HOLD` at `sample_rate`, so it never grows on the audio thread.
@@ -574,7 +574,7 @@ impl PeakHold {
     }
 
     /// Takes `level` and gives the highest over the last `window` samples, this one's included.
-    fn next(&mut self, level: f64, window: u64) -> f64 {
+    pub(super) fn next(&mut self, level: f64, window: u64) -> f64 {
         while self.recent.back().is_some_and(|b| b.1 <= level) {
             self.recent.pop_back();
         }

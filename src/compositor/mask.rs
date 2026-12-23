@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use eframe::egui_wgpu::wgpu;
 
-use super::{Camera, Compositor, Layer, Picture, Transform, bytes};
+use super::passes::{Depth, Fragment, Frame, Passes};
+use super::{Camera, Compositor, Layer, Picture};
 use crate::model::Uid;
 use crate::model::mask::Point;
 
@@ -72,12 +73,12 @@ const LINES: usize = 256;
 const FLAT: f32 = 0.1;
 /// The furthest a matte is softened, in its own pixels: past that it is made smaller.
 const FURTHEST: f32 = 24.0;
-const CLEAR: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
 
 /// The number of the shader's shape that is a matte.
 const MATTE: f32 = 4.0;
-/// How many numbers the shader's mask is.
+/// How many numbers the shader's mask is, and where in them is how it joins those before it.
 const VALUES: usize = 24 + LINES * 4;
+const JOINS: usize = 21;
 
 /// The closed curve through `points` (where each is, and how far it is a curve) as straight lines,
 /// with which point each starts at or after. A curve leaves its point along the circle through it
@@ -222,7 +223,7 @@ impl Mask {
         line
     }
 
-    /// How far inside its edge and outside it it fades over a picture of so many lines, in those.
+    /// How far it fades inside its edge and outside, in the lines of a picture of so many.
     fn faded(&self, lines: f32) -> [f32; 2] {
         self.feather.map(|f| f.max(0.0) * lines / 1080.0)
     }
@@ -265,13 +266,6 @@ impl Mask {
         values.resize(VALUES, 0.0);
         values
     }
-
-    /// `values` as it is laid on others: inverted, and as much of it as its opacity has.
-    fn laid(&self, mut values: Vec<f32>) -> Vec<f32> {
-        values[1] = if self.invert { 1.0 } else { 0.0 };
-        values[2] = self.opacity.clamp(0.0, 1.0);
-        values
-    }
 }
 
 /// How big a matte over a picture `size` pixels big is made that is then softened by `soften` of
@@ -288,31 +282,19 @@ fn matte(size: [u32; 2]) -> Vec<f32> {
     values
 }
 
-/// The passes of masks, each drawn onto what is there: added to it, keeping as much of it, taking
-/// as much away; and those that make mattes: a shape's, and another track's picture's.
-pub(super) struct Pipelines {
-    add: wgpu::RenderPipeline,
-    keep: wgpu::RenderPipeline,
-    cut: wgpu::RenderPipeline,
-    draw: wgpu::RenderPipeline,
-    lay: wgpu::RenderPipeline,
+/// The passes of masks: one more of them, with what those before it keep; the picture through all of
+/// them; and another track's picture laid as a matte.
+pub(super) struct Fragments {
+    mask: Fragment,
+    keep: Fragment,
+    lay: Fragment,
 }
 
-impl Pipelines {
-    /// `pipeline` makes one of a fragment shader and how it blends.
-    pub(super) fn new(pipeline: impl Fn(&str, Option<wgpu::BlendState>) -> wgpu::RenderPipeline) -> Self {
-        let blend = |src_factor, dst_factor| {
-            let part = wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
-            Some(wgpu::BlendState { color: part, alpha: part })
-        };
-        use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
-        Self {
-            add: pipeline("fs_mask", blend(One, One)),
-            keep: pipeline("fs_mask", blend(Zero, SrcAlpha)),
-            cut: pipeline("fs_mask", blend(Zero, OneMinusSrcAlpha)),
-            draw: pipeline("fs_mask", None),
-            lay: pipeline("fs_lay", None),
-        }
+impl Fragments {
+    pub(super) fn new(passes: &Passes) -> Self {
+        let shader = passes.shader("mask", include_str!("mask.wgsl"));
+        let fragment = |name: &str, frames: usize| passes.fragment(&shader, name, frames, Depth::Picture);
+        Self { mask: fragment("fs_mask", 2), keep: fragment("fs_keep", 3), lay: fragment("fs_lay", 1) }
     }
 }
 
@@ -320,58 +302,50 @@ impl Compositor {
     /// Keeps of a picture what `masks` do, in order: the first of them of the whole of it, or, when
     /// it adds, of nothing.
     pub(super) fn mask(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, masks: &[&Mask], camera: &Camera) -> Picture {
-        let size = picture.size;
-        let [out, together] = self.scratch(size);
-        // The picture as it is, premultiplied and in one, over the whole of its own frame.
-        let whole = Picture { aspect: size[0] as f32 / size[1] as f32, ..picture.clone() };
-        self.draw(encoder, &self.raster_pipeline, &[(&whole, &[], 1.0)], size, &Camera::default(), &out, wgpu::Color::TRANSPARENT);
-        // One that only takes away from what is there does so from the picture itself; what adds
-        // needs the mask on its own first.
-        let straight = masks.iter().skip(1).all(|m| m.combine != Combine::Add);
-        let onto = if straight { &out } else { &together };
-        for (i, mask) in masks.iter().enumerate() {
-            let lines = size[1] as f32;
+        let (size, lines) = (picture.size, picture.size[1] as f32);
+        let mut kept: Option<Frame> = None;
+        for mask in masks {
             let feather = mask.faded(lines);
             let made = match &mask.shape {
                 Shape::Track(source) => Some(self.lay(encoder, picture, mask, source, camera)),
                 _ if feather[0] + feather[1] > 1.0 => Some(self.feathered(encoder, picture, mask, feather)),
                 _ => None,
             };
-            let values = match made {
+            let mut values = match made {
                 Some(_) => matte(size),
                 // An edge that doesn't fade is as soft as a pixel.
                 None => mask.drawn(size, picture.aspect, lines, [0.5; 2]),
             };
-            let pipeline = match mask.combine {
-                Combine::Add if i > 0 => &self.mask_pipelines.add,
-                Combine::Subtract => &self.mask_pipelines.cut,
-                Combine::Add | Combine::Intersect => &self.mask_pipelines.keep,
+            values[1] = if mask.invert { 1.0 } else { 0.0 };
+            values[2] = mask.opacity.clamp(0.0, 1.0);
+            values[JOINS] = mask.combine as usize as f32;
+            values[JOINS + 1] = match (&kept, mask.combine) {
+                (Some(_), _) => -1.0,
+                (None, Combine::Add) => 0.0,
+                (None, _) => 1.0,
             };
-            let load = if i == 0 && !straight { wgpu::LoadOp::Clear(wgpu::Color::WHITE) } else { wgpu::LoadOp::Load };
-            self.over(encoder, pipeline, &mask.laid(values), made.as_ref().unwrap_or(&picture.a), onto, load);
+            let before = kept.as_ref().unwrap_or(&picture.a);
+            kept = Some(self.passes.run(encoder, &self.masks.mask, &values, &[before, made.as_ref().unwrap_or(&picture.a)], size));
         }
-        if !straight {
-            self.over(encoder, &self.mask_pipelines.keep, &matte(size), &together, &out, wgpu::LoadOp::Load);
-        }
-        picture.made(out)
+        let Some(kept) = kept else { return picture.clone() };
+        let numbers = [picture.mix, if picture.premultiplied { 1.0 } else { 0.0 }];
+        picture.made(self.passes.run(encoder, &self.masks.keep, &numbers, &[&picture.a, &picture.b, &kept], size))
     }
 
     /// A mask's shape as a matte in alpha, fading over its feather. Half of that is how far each
     /// point is from its edge, and the other half a blur of it, which takes away the creases the
     /// first has where two sides are as near.
-    fn feathered(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, mask: &Mask, feather: [f32; 2]) -> wgpu::TextureView {
+    fn feathered(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, mask: &Mask, feather: [f32; 2]) -> Frame {
         let wide = feather[0] + feather[1];
         let (soften, edge) = (wide / 8.0, feather.map(|f| f - wide / 4.0));
         let (size, smaller) = softened(picture.size, soften);
-        let scratch = self.scratch(size);
-        self.over(encoder, &self.mask_pipelines.draw, &mask.drawn(size, picture.aspect, picture.size[1] as f32, edge), &picture.a, &scratch[0], CLEAR);
-        let at = self.refine(encoder, &scratch, 0, 0.0, soften / smaller);
-        scratch[at].clone()
+        let shape = self.passes.run(encoder, &self.masks.mask, &mask.drawn(size, picture.aspect, picture.size[1] as f32, edge), &[&picture.a, &picture.a], size);
+        self.refine(encoder, shape, 0.0, soften / smaller)
     }
 
     /// Another track's picture as a matte over `picture`, moved as its mask is, grown and softened,
     /// in alpha.
-    fn lay(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, mask: &Mask, source: &Source, camera: &Camera) -> wgpu::TextureView {
+    fn lay(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, mask: &Mask, source: &Source, camera: &Camera) -> Frame {
         let lines = picture.size[1] as f32;
         // Two boxes one after the other blur an edge over twice their width; what is wanted further
         // outside than inside moves it out first.
@@ -379,21 +353,10 @@ impl Compositor {
         let soften = (inside + outside) / 4.0;
         let grow = mask.expand * lines / 1080.0 + (outside - inside) / 2.0;
         let (size, smaller) = softened(picture.size, soften);
-        let scratch = self.scratch(size);
         let canvas = source.matte.as_ref().map_or([1, 1], |m| m.canvas);
-        let frame = self.scratch(canvas)[0].clone();
-        let placed: Vec<(Picture, Vec<Transform>, f32)> = source
-            .matte
-            .iter()
-            .flat_map(|m| &m.layers)
-            .filter(|l| l.shows())
-            .map(|layer| {
-                let (made, moves) = self.apply(encoder, self.picture(layer), &layer.effects, canvas, camera);
-                (made, moves, layer.opacity)
-            })
-            .collect();
-        let list: Vec<(&Picture, &[Transform], f32)> = placed.iter().map(|(p, m, o)| (p, m.as_slice(), *o)).collect();
-        self.draw(encoder, &self.raster_pipeline, &list, canvas, camera, &frame, wgpu::Color::TRANSPARENT);
+        let frame = self.passes.frame(canvas, Depth::Picture);
+        let layers: Vec<&Layer> = source.matte.iter().flat_map(|m| &m.layers).filter(|l| l.shows()).collect();
+        self.draw_layers(encoder, &self.raster_pipeline, &layers, canvas, camera, &frame.view, wgpu::Color::TRANSPARENT);
         let (s, c) = mask.rotation.sin_cos();
         let width = lines * picture.aspect;
         let wide = canvas[0] as f32 / canvas[1] as f32;
@@ -404,33 +367,16 @@ impl Compositor {
         let mut values = vec![(mask.position[0] + 1.0) * 0.5 * width, (1.0 - mask.position[1]) * 0.5 * lines, c, s];
         values.extend([width, lines, width / size[0] as f32, lines / size[1] as f32]);
         values.extend([fit[0], fit[1], scale, if source.brightness { 1.0 } else { 0.0 }]);
-        values.extend([fine, 0.0, 0.0, 0.0]);
-        self.over(encoder, &self.mask_pipelines.lay, &values, &frame, &scratch[0], CLEAR);
-        let at = self.refine(encoder, &scratch, 0, -grow / smaller, soften / smaller);
-        scratch[at].clone()
-    }
-
-    /// One pass over all of `onto`, blended with what is there as `load` leaves it.
-    fn over(&self, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, values: &[f32], texture: &wgpu::TextureView, onto: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>) {
-        let uniform = self.uniform(&bytes(values));
-        let group = self.layer_group(&uniform, texture, texture);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("mask"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: onto, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
+        values.push(fine);
+        let laid = self.passes.run(encoder, &self.masks.lay, &values, &[&frame], size);
+        self.refine(encoder, laid, -grow / smaller, soften / smaller)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{compositor, image, layer, scene};
-    use super::super::{Effect, Image};
+    use super::super::{Effect, Transform};
     use super::*;
 
     fn mask(shape: Shape) -> Mask {
@@ -578,7 +524,8 @@ mod tests {
         let moved = Effect::Transform(Transform { position: [0.5, 0.0, 0.0], ..Default::default() });
         let places = [[240 + 120, 135], [240, 135 - 105]];
         close(&kept_of([540, 540], vec![Effect::Mask(round.clone()), moved.clone()], &places).unwrap(), &[1.0, 0.0], 0.01);
-        close(&kept_of([540, 540], vec![moved, Effect::Mask(Mask { size: [0.3, 1.0], ..round })], &places).unwrap(), &[0.0, 0.0], 0.01);
+        // The picture now goes from 225 to 495, and the mask after it is still in the canvas's middle.
+        close(&kept_of([540, 540], vec![moved, Effect::Mask(Mask { size: [0.3, 1.0], ..round })], &places).unwrap(), &[0.0, 1.0], 0.01);
     }
 
     #[test]

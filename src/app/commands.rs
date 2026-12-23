@@ -3162,7 +3162,7 @@ impl App {
                         self.session.action_label = Some("Remove Mask Point".into());
                         ok("")
                     }
-                    Some(other) => Err(format!("path: {other}?")),
+                    Some(other) => return Err(format!("path: {other}?")),
                 }
             }
             "param-value" => {

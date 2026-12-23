@@ -698,7 +698,7 @@ mod reverse_tests {
 
     #[test]
     fn a_muted_tracks_picture_masks_the_same_in_the_preview_and_the_export() {
-        use crate::model::{ParamTarget, Stroke, mask};
+        use crate::model::{Device, ParamTarget, Stroke, mask};
         let Ok(gpu) = compositor::Gpu::headless() else { return };
         let mut compositor = Compositor::new(gpu);
         let mut project = Project::empty();
@@ -719,7 +719,7 @@ mod reverse_tests {
             d
         };
         let t = project.track_mut(shape).unwrap();
-        t.muted = true;
+        t.mute = true;
         // The mask is what the track shows with its own effects, a mask of its own among them.
         t.devices = vec![Device::create("Blur", blur).unwrap(), mask_of(second, mask::LINE)];
         t.devices[0].params[0].value = 0.3;

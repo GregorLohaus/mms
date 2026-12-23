@@ -223,14 +223,14 @@ impl Ears {
 /// of the rate has its peaks fall on samples and between them in turns, which heard at the samples
 /// alone is a beat of up to 3 dB.
 #[derive(Clone, Copy, Default)]
-struct Between {
+pub(super) struct Between {
     recent: [f64; 6],
 }
 
 impl Between {
     /// Takes `x` in; how far it is from zero, or, if that is further, the point halfway between two
     /// samples a little before it (a windowed sinc of six samples).
-    fn peak(&mut self, x: f64) -> f64 {
+    pub(super) fn peak(&mut self, x: f64) -> f64 {
         let [_, a, b, c, d, e] = self.recent;
         let f = x;
         self.recent = [a, b, c, d, e, f];

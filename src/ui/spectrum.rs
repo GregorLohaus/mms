@@ -30,7 +30,7 @@ const STEP: f32 = 2.0;
 
 /// The effects whose editors show a spectrum.
 pub fn shown_for(device: &str) -> bool {
-    matches!(device, "EQ" | "Multiband")
+    matches!(device, "EQ" | "Dynamic EQ" | "Multiband")
 }
 
 /// Where a frequency sits across `rect`, on a log scale from 20 Hz to 20 kHz.

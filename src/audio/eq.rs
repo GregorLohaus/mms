@@ -1,4 +1,5 @@
-//! The EQ: eight bands, each a cascade of second-order sections designed from analog ones.
+//! The EQ: eight bands, each a cascade of second-order sections designed from analog ones; and what
+//! a band is, for the Dynamic EQ to play its bands with too.
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2, TAU};
 
@@ -10,9 +11,9 @@ const SECTIONS: usize = 8;
 
 /// How long a band takes to be switched on or off, or to become one of another type, slope or
 /// place, in seconds: what it was fades into what it is.
-const SWITCH: f64 = 0.01;
+pub(super) const SWITCH: f64 = 0.01;
 /// The longest a setting takes to where it is put, in seconds: a little over a frame of the screen.
-const GLIDE: f64 = 0.02;
+pub(super) const GLIDE: f64 = 0.02;
 
 /// An analog section, (b2 s² + b1 s + b0) / (a2 s² + a1 s + a0) as `[b2, b1, b0]` and
 /// `[a2, a1, a0]`, its frequencies as multiples of `freq`.
@@ -480,10 +481,18 @@ pub struct EqBand {
 impl EqBand {
     /// Each slot's band, when it is switched on, from an EQ's parameter values.
     pub fn read(params: &[f32]) -> [Option<EqBand>; eq::BANDS] {
-        std::array::from_fn(|i| {
-            let p = |field: usize, fallback: f64| param(params, eq::band(i, field), fallback) as f32;
-            (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)), place: (p(eq::PLACE, 0.0).round() as usize).min(eq::RIGHT) })
-        })
+        std::array::from_fn(|i| EqBand::at(params, eq::band(i, 0)))
+    }
+
+    /// The band whose parameters start at `first`, when it is switched on.
+    pub fn at(params: &[f32], first: usize) -> Option<EqBand> {
+        let p = |field: usize, fallback: f64| param(params, first + field, fallback) as f32;
+        (p(eq::ON, 0.0) >= 0.5).then(|| EqBand { kind: p(eq::TYPE, 0.0).round() as usize, freq: p(eq::FREQ, 1000.0), gain: p(eq::GAIN, 0.0), q: p(eq::Q, 0.7), slope: slope_db(p(eq::SLOPE, eq::SLOPE_12 as f64)), place: (p(eq::PLACE, 0.0).round() as usize).min(eq::RIGHT) })
+    }
+
+    /// It with its gain moved `by` dB.
+    pub fn moved(self, by: f32) -> EqBand {
+        EqBand { gain: self.gain + by, ..self }
     }
 
     /// This band's response in dB at each frequency.
@@ -552,7 +561,7 @@ pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
 /// or loaded it jumps: it then takes as long as it had stood still, up to `GLIDE`, so a drag's
 /// steps join up rather than being heard one by one.
 #[derive(Default, Clone, Copy)]
-struct Ease {
+pub(super) struct Ease {
     at: f64,
     to: f64,
     /// How many samples it still takes, and how many ago it was last put somewhere new.
@@ -562,12 +571,12 @@ struct Ease {
 
 impl Ease {
     /// Already where it is put, having stood there.
-    fn at(to: f64) -> Self {
+    pub(super) fn at(to: f64) -> Self {
         Self { at: to, to, left: 0, still: usize::MAX }
     }
 
     /// Puts it at `to` for a block of `len` samples, there in `most` at the latest.
-    fn aim(&mut self, to: f64, len: usize, most: usize) {
+    pub(super) fn aim(&mut self, to: f64, len: usize, most: usize) {
         if to != self.to {
             self.left = self.still.min(most).max(len).max(1);
             self.to = to;
@@ -577,7 +586,7 @@ impl Ease {
     }
 
     /// Where it is `len` samples on.
-    fn step(&mut self, len: usize) -> f64 {
+    pub(super) fn step(&mut self, len: usize) -> f64 {
         if self.left <= len {
             (self.at, self.left) = (self.to, 0);
         } else {
@@ -586,6 +595,52 @@ impl Ease {
         }
         self.at
     }
+}
+
+/// What comes out of the bands, turned up or down: a gain set in dB that glides there.
+#[derive(Clone, Copy)]
+pub(super) struct Output {
+    db: Ease,
+    /// The gain a stretch started from, what it changes by a sample, how many samples in it is, and
+    /// the gain it gets to.
+    from: f64,
+    step: f64,
+    into: usize,
+    to: f64,
+}
+
+impl Output {
+    pub(super) fn new(db: f64) -> Self {
+        let gain = db_to_gain(db);
+        Self { db: Ease::at(db), from: gain, step: 0.0, into: 0, to: gain }
+    }
+
+    /// Puts it at `db` for a block of `len` samples.
+    pub(super) fn aim(&mut self, db: f64, len: usize, sr: f64) {
+        self.db.aim(db, len, (GLIDE * sr) as usize);
+    }
+
+    /// Starts the next stretch of `len` samples.
+    pub(super) fn move_on(&mut self, len: usize) {
+        self.from = self.to;
+        if self.db.left > 0 {
+            self.to = db_to_gain(self.db.step(len));
+        }
+        (self.step, self.into) = ((self.to - self.from) / len as f64, 0);
+    }
+
+    /// The next sample's gain.
+    pub(super) fn next(&mut self) -> f64 {
+        self.into += 1;
+        self.from + self.step * self.into as f64
+    }
+}
+
+/// From what was to what is, `left` of `whole` samples still to go: no corner at either end.
+pub(super) fn crossed(was: (f64, f64), now: (f64, f64), left: usize, whole: usize) -> (f64, f64) {
+    let t = left as f64 / whole as f64;
+    let old = t * t * (3.0 - 2.0 * t);
+    (now.0 + (was.0 - now.0) * old, now.1 + (was.1 - now.1) * old)
 }
 
 /// A band as it plays: what it is set to (nothing while it is off) and its filter.
@@ -635,11 +690,30 @@ impl Playing {
             _ => (filter.run(l, 0), filter.run(r, 1)),
         }
     }
+
+    /// What its filter lets through of its place alone: of the middle of a sound, say, and nothing of
+    /// its sides. Nothing while it is off.
+    fn pick(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let Some(band) = &self.band else { return (0.0, 0.0) };
+        let filter = &mut self.filter;
+        filter.tick();
+        match band.place {
+            eq::MID => from_mid_side(filter.run(to_mid_side(l, r).0, 0), 0.0),
+            eq::SIDE => from_mid_side(0.0, filter.run(to_mid_side(l, r).1, 1)),
+            eq::LEFT => (filter.run(l, 0), 0.0),
+            eq::RIGHT => (0.0, filter.run(r, 1)),
+            _ => (filter.run(l, 0), filter.run(r, 1)),
+        }
+    }
 }
 
-/// One of the EQ's bands: as it is and, for a while after a switch, as it was before.
+/// How far a band's gain has to be moved for its filter to follow, in dB: less can't be heard, and a
+/// gain dying away would have it designed again for as long as it takes.
+const BARELY: f64 = 1e-4;
+
+/// One of an EQ's bands: as it is and, for a while after a switch, as it was before.
 #[derive(Default, Clone, Copy)]
-struct Slot {
+pub(super) struct Slot {
     now: Playing,
     was: Playing,
     /// How many samples what it was still fades for.
@@ -648,12 +722,14 @@ struct Slot {
     freq: Ease,
     gain: Ease,
     q: Ease,
+    /// How far its gain is moved from where it is set, in dB: a Dynamic EQ's.
+    by: f64,
 }
 
 impl Slot {
     /// Has it become `band` over a block of `len` samples and what follows; at once with nothing
     /// played yet (`first`). A switch while another still fades waits for it.
-    fn aim(&mut self, band: Option<EqBand>, len: usize, first: bool, sr: f64) {
+    pub(super) fn aim(&mut self, band: Option<EqBand>, len: usize, first: bool, sr: f64) {
         if self.now.glides_to(&band) {
             if let Some(band) = band {
                 let most = (GLIDE * sr) as usize;
@@ -663,7 +739,7 @@ impl Slot {
             }
         } else if self.fading == 0 {
             self.was = self.now;
-            self.now = Playing::new(band, sr);
+            self.now = Playing::new(band.map(|b| b.moved(self.by as f32)), sr);
             self.fading = if first { 0 } else { (SWITCH * sr) as usize };
             if let Some(band) = band {
                 (self.freq, self.gain, self.q) = (Ease::at((band.freq as f64).log2()), Ease::at(band.gain as f64), Ease::at((band.q as f64).log2()));
@@ -671,41 +747,51 @@ impl Slot {
         }
     }
 
-    /// Has its filter step to where its settings are `len` samples on: coefficients changed a
-    /// stretch at a time buzzed at the stretch rate as a band was swept.
-    fn move_on(&mut self, len: usize, sr: f64) {
-        if self.freq.left == 0 && self.gain.left == 0 && self.q.left == 0 {
+    /// Has its filter step to where its settings are `len` samples on, its gain moved `by` dB from
+    /// where it is set: coefficients changed a stretch at a time buzzed at the stretch rate as a band
+    /// was swept.
+    pub(super) fn move_on(&mut self, by: f64, len: usize, sr: f64) {
+        let moved = (by - self.by).abs() > BARELY || by == 0.0 && self.by != 0.0;
+        if self.freq.left == 0 && self.gain.left == 0 && self.q.left == 0 && !moved {
             return;
         }
+        self.by = by;
         let (freq, gain, q) = (self.freq.step(len).exp2(), self.gain.step(len), self.q.step(len).exp2());
         if let Some(band) = &mut self.now.band {
-            (band.freq, band.gain, band.q) = (freq as f32, gain as f32, q as f32);
+            (band.freq, band.gain, band.q) = (freq as f32, (gain + by) as f32, q as f32);
             self.now.filter.set(band, sr);
             self.now.filter.ramp(len);
         }
     }
 
-    fn run(&mut self, l: f64, r: f64, sr: f64) -> (f64, f64) {
+    pub(super) fn run(&mut self, l: f64, r: f64, sr: f64) -> (f64, f64) {
+        self.play(l, r, sr, Playing::run)
+    }
+
+    /// What it lets through of its place alone (see `Playing::pick`).
+    pub(super) fn pick(&mut self, l: f64, r: f64, sr: f64) -> (f64, f64) {
+        self.play(l, r, sr, Playing::pick)
+    }
+
+    fn play(&mut self, l: f64, r: f64, sr: f64, how: impl Fn(&mut Playing, f64, f64) -> (f64, f64)) -> (f64, f64) {
         if self.fading == 0 {
-            return self.now.run(l, r);
+            return how(&mut self.now, l, r);
         }
         let whole = (SWITCH * sr) as usize;
         if self.fading == whole {
             self.now.settle(l, r);
         }
-        let (was, now) = (self.was.run(l, r), self.now.run(l, r));
-        let t = self.fading as f64 / whole as f64;
-        let old = t * t * (3.0 - 2.0 * t);
+        let (was, now) = (how(&mut self.was, l, r), how(&mut self.now, l, r));
         self.fading -= 1;
-        (now.0 + (was.0 - now.0) * old, now.1 + (was.1 - now.1) * old)
+        crossed(was, now, self.fading + 1, whole)
     }
 }
 
 pub struct Eq {
     sample_rate: f64,
     slots: [Slot; eq::BANDS],
-    /// Its output in dB, on its way, and the gain it is at; nothing before there was a block.
-    output: Option<(Ease, f64)>,
+    /// Nothing before there was a block.
+    output: Option<Output>,
     last: Option<super::Probe>,
 }
 
@@ -727,21 +813,17 @@ impl Effect for Eq {
             slot.aim(band, ctx.len, self.output.is_none(), sr);
         }
         let db = param(params, eq::OUTPUT, 0.0);
-        let (output, gain) = self.output.get_or_insert_with(|| (Ease::at(db), db_to_gain(db)));
-        output.aim(db, ctx.len, (GLIDE * sr) as usize);
+        let output = self.output.get_or_insert_with(|| Output::new(db));
+        output.aim(db, ctx.len, sr);
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
             for slot in &mut self.slots {
-                slot.move_on(end - start, sr);
+                slot.move_on(0.0, end - start, sr);
             }
-            let from = *gain;
-            if output.left > 0 {
-                *gain = db_to_gain(output.step(end - start));
-            }
-            let step = (*gain - from) / (end - start) as f64;
+            output.move_on(end - start);
             for i in start..end {
                 let (l, r) = self.slots.iter_mut().fold((buf.l[i] as f64, buf.r[i] as f64), |(l, r), slot| slot.run(l, r, sr));
-                let out = from + step * (i + 1 - start) as f64;
+                let out = output.next();
                 buf.l[i] = (l * out) as f32;
                 buf.r[i] = (r * out) as f32;
             }

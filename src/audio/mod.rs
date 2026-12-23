@@ -7,6 +7,7 @@ pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
 pub mod dsp;
+pub mod dynamic_eq;
 pub mod dynamics;
 pub mod eq;
 mod denormal;
@@ -175,6 +176,8 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// How far each of a Dynamic EQ's bands has moved its gain, and how loud it hears its part, in dB.
+    pub moving: [[f32; 2]; crate::model::dynamic_eq::BANDS],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

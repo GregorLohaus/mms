@@ -8,6 +8,7 @@ pub mod division;
 pub mod drum_machine;
 mod drawing;
 pub mod filter;
+pub mod humanize;
 pub mod ids;
 mod input;
 mod join;

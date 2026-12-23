@@ -18,6 +18,7 @@ pub mod editor;
 pub mod fx_editor;
 pub mod hints;
 pub mod history_panel;
+mod humanize_editor;
 pub mod chord_editor;
 pub mod inspector;
 pub mod layout;

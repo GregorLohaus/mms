@@ -1,9 +1,9 @@
 //! The Acid Synth: a 303-style bass line. One saw or square through a four-pole resonant filter
-//! whose envelope is short and sharp; accented notes are louder with a sharper sweep, and a run of
+//! whose envelope is short and sharp; accented notes hit louder with a sharper sweep, and a run of
 //! them pushes the filter further each time. Notes that slide glide into the next without striking
 //! it. It plays its own step pattern, with the song or while a key is held, or the notes it is sent.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param, snap_to_scale};
@@ -14,6 +14,15 @@ use crate::model::{acid, note_value};
 
 /// A filter envelope's decay on an accented note, whatever the Decay knob says, as on a 303.
 const ACCENT_DECAY: f64 = 0.2;
+/// How much louder a full accent makes a note where it is struck. It falls with the filter's
+/// envelope, which a 303 adds to its volume there, so an accent is a hit, not a louder note.
+const ACCENT_LEVEL: f64 = 1.3;
+/// How far behind the envelope that follows, so an accent coming or going under a note held on by a
+/// slide doesn't click.
+const ACCENT_ONSET: f64 = 0.0015;
+/// How loud the oscillator goes into the ladder, whose soft limit holds the resonance down the more
+/// the louder that is: at full level it stopped it 3 to 5 dB lower.
+const INTO_LADDER: f64 = 0.7;
 const ATTACK: f64 = 0.002;
 const RELEASE: f64 = 0.008;
 const HELD: usize = 16;
@@ -29,6 +38,7 @@ struct Held {
 #[derive(Clone, Copy)]
 struct Settings {
     square: bool,
+    /// The seconds a slide takes to get within a twentieth of the way of its note.
     slide: f64,
     sequencer: usize,
     step: f64,
@@ -70,6 +80,8 @@ pub struct AcidSynth {
     accented: bool,
     /// The accent circuit's charge: a run of accents builds it up.
     charge: f64,
+    /// How much louder than plain the accent has the note now.
+    punch: f64,
     ladder: [f64; 4],
     /// Brings the oscillator, ladder and drive down from the rate they run at.
     down: Decimator,
@@ -98,6 +110,7 @@ impl AcidSynth {
             env: 0.0,
             accented: false,
             charge: 0.0,
+            punch: 0.0,
             ladder: [0.0; 4],
             down: Decimator::default(),
             dc: [0.0; 2],
@@ -260,8 +273,9 @@ impl Instrument for AcidSynth {
         }
         let attack = 1.0 - (-dt / ATTACK).exp();
         let release = 1.0 - (-dt / RELEASE).exp();
-        let glide = 1.0 - (-dt / s.slide).exp();
+        let glide = 1.0 - (-3.0 * dt / s.slide).exp();
         let charge = 1.0 - (-dt / 0.06).exp();
+        let onset = 1.0 - (-dt / ACCENT_ONSET).exp();
         // The knobs a line is played with, gliding from where they were to where they are.
         let knobs = self.glides.begin(params, ctx.len);
         // The oscillator, the ladder (whose soft limit, with the resonance up, shapes hard) and the
@@ -305,8 +319,13 @@ impl Instrument for AcidSynth {
             self.charge += (self.env * accent - self.charge) * charge;
             let octaves = self.env * knobs.at(acid::ENV_MOD, i, 55.0) / 100.0 * (3.5 + accent * 1.5) + self.charge * 2.5;
             let hz = (knobs.at(acid::CUTOFF, i, 420.0) * 2f64.powf(octaves)).min(rate * 0.42);
-            let g = 1.0 - (-TAU * hz * fast_dt).exp();
-            let loud = 1.0 + accent * 0.9;
+            let g = (PI * hz * fast_dt).tan();
+            let g = g / (1.0 + g);
+            let solve = 1.0 / (1.0 + k * g.powi(4));
+            // The passband drops as the feedback rises: made up for in part.
+            let makeup = (1.0 + k * 0.45) / INTO_LADDER;
+            self.punch += (self.env * accent * ACCENT_LEVEL - self.punch) * onset;
+            let gain = self.amp * (1.0 + self.punch) * drive * makeup;
             for y in &mut fast[i * f..(i + 1) * f] {
                 self.phase += step;
                 if self.phase >= 1.0 {
@@ -318,14 +337,18 @@ impl Instrument for AcidSynth {
                 } else {
                     2.0 * self.phase - 1.0 - blep(self.phase, step)
                 };
-                // The ladder: four one-pole stages with the last fed back, through a soft limit.
-                let u = (osc - k * self.ladder[3]).tanh();
-                self.ladder[0] += g * (u - self.ladder[0]);
-                self.ladder[1] += g * (self.ladder[0] - self.ladder[1]);
-                self.ladder[2] += g * (self.ladder[1] - self.ladder[2]);
-                self.ladder[3] += g * (self.ladder[2] - self.ladder[3]);
-                let filtered = self.ladder[3] * (1.0 + k * 0.45);
-                *y = (filtered * self.amp * loud * drive).tanh() * level;
+                // The ladder: four one-pole stages with the last fed back, through a soft limit. What
+                // comes back is this sample's, solved for, not the last one's: that weakened the
+                // resonance the higher the cutoff and the fewer times faster it runs.
+                let l = &mut self.ladder;
+                let back = (1.0 - g) * (l[3] + g * (l[2] + g * (l[1] + g * l[0])));
+                let mut x = ((osc * INTO_LADDER - k * back) * solve).tanh();
+                for pole in l {
+                    let step = g * (x - *pole);
+                    x = *pole + step;
+                    *pole = x + step;
+                }
+                *y = (x * gain).tanh() * level;
             }
         }
         let mut voice = [0f64; SLICE];
@@ -482,6 +505,85 @@ mod tests {
             rms(&out[at(0.005)..at(0.06)])
         };
         assert!(loud(true) > loud(false) * 1.3, "accented {} plain {}", loud(true), loud(false));
+    }
+
+    /// How strong `hz` is in `x`, Hann-windowed.
+    fn strength(x: &[f32], hz: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in x.iter().enumerate() {
+            let w = 0.5 - 0.5 * (TAU * i as f64 / x.len() as f64).cos();
+            let a = TAU * hz * i as f64 / RATE as f64;
+            (re, im) = (re + *v as f64 * w * a.cos(), im + *v as f64 * w * a.sin());
+        }
+        re.hypot(im)
+    }
+
+    #[test]
+    fn the_resonance_is_at_the_cutoff_and_as_strong_wherever_that_is() {
+        // How far the harmonics of a low note stand out where the filter rings, over the saw's own.
+        let peak = |cutoff: f32, oversample: usize| {
+            let params = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, cutoff), (acid::RESONANCE, 90.0), (acid::ENV_MOD, 0.0), (acid::DRIVE, 0.0)]);
+            let mut synth = AcidSynth::new();
+            synth.note_on(NoteOn::held(24, 0.7), &params);
+            let mut out = Vec::new();
+            for _ in 0..(RATE as usize / SLICE) {
+                let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: false, frame: 0, scale: 0, swing: Groove::default(), oversample, behind: 0.0 };
+                let mut block = Block::default();
+                synth.render(&ctx, &params, &[], &mut block);
+                out.extend_from_slice(&block.l);
+            }
+            let (x, f0) = (&out[out.len() / 2..], midi_hz(24.0));
+            let over_saw = |h: usize| strength(x, h as f64 * f0) * h as f64;
+            let near = (cutoff as f64 * 0.6 / f0) as usize..(cutoff as f64 * 1.6 / f0) as usize;
+            let top = near.max_by(|a, b| over_saw(*a).total_cmp(&over_saw(*b))).unwrap();
+            (20.0 * (over_saw(top) / over_saw(1)).log10(), top as f64 * f0 / cutoff as f64)
+        };
+        let (low, _) = peak(500.0, 4);
+        for (cutoff, oversample) in [(2000.0, 4), (6000.0, 4), (500.0, 1), (2000.0, 1), (6000.0, 1)] {
+            let (high, at) = peak(cutoff, oversample);
+            // With the feedback a sample late it was 14 dB at 420 Hz, 8 at 6 kHz, and 3 there with
+            // Oversampling off.
+            assert!((high - low).abs() < 1.5, "{high:.1} dB at {cutoff} Hz, {oversample}×, {low:.1} at 500");
+            assert!((at - 0.96).abs() < 0.04, "{oversample}×: rings at {at:.2} of {cutoff} Hz");
+        }
+    }
+
+    #[test]
+    fn a_slide_gets_to_its_note_within_the_step() {
+        // An octave in a sixteenth at 120 bpm: at the Slide it starts with it was still 148 cents
+        // short when the next step came, at 120 ms 421.
+        for (slide, short) in [(60.0, 5.0), (120.0, 60.0)] {
+            let params = values(&[(acid::SLIDE, slide)]);
+            let c = Pattern::ROOT;
+            let mut s = synth(&[Step::note(c).sliding(), Step::note(c + 12), Step::rest(c)]);
+            play(&mut s, &params, 0.249, true, Groove::default());
+            assert!(s.gliding && s.target - s.pitch < short / 100.0, "Slide {slide} ms: {} cents short", (s.target - s.pitch) * 100.0);
+        }
+    }
+
+    #[test]
+    fn an_accent_is_a_hit_that_fades_and_comes_without_a_click() {
+        let params = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::ACCENT, 100.0)]);
+        let level = |velocity: f32, from: f32| {
+            let mut s = AcidSynth::new();
+            s.note_on(NoteOn::held(36, velocity), &params);
+            let out = play(&mut s, &params, 0.8, false, Groove::default());
+            rms(&out[at(from)..at(from + 0.1)])
+        };
+        // It held the note 1.4 times as loud for as long as it lasted.
+        let (struck, later) = (level(1.0, 0.0) / level(0.5, 0.0), level(1.0, 0.6) / level(0.5, 0.6));
+        assert!(struck > 1.4 && later < 1.1, "an accent is {struck} as loud as a plain note where it is struck, {later} later");
+        // Slid to with the filter low, so what is quick in it is the change of level: it came
+        // within a sample, a hundred times this.
+        let params = values(&[(acid::CUTOFF, 100.0), (acid::RESONANCE, 0.0), (acid::ENV_MOD, 0.0), (acid::DRIVE, 0.0), (acid::ACCENT, 100.0)]);
+        let c = Pattern::ROOT;
+        let mut s = synth(&[Step::note(c).sliding(), Step::note(c).accented().sliding(), Step::note(c)]);
+        let mut quick = play(&mut s, &params, 0.2, true, Groove::default());
+        for _ in 0..4 {
+            quick = quick.windows(2).map(|w| w[1] - w[0]).collect();
+        }
+        let jump = quick[at(0.12)..].iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(jump < 0.01, "the accent clicks: {jump}");
     }
 
     #[test]

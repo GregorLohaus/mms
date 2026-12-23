@@ -24,6 +24,8 @@ pub(super) struct WindFormants {
     peaks: [Biquad; 3],
     lp: Biquad,
     makeup: f64,
+    /// What it is set for, so as not to be worked out again until that changes.
+    set: Option<[f64; 5]>,
 }
 
 impl WindFormants {
@@ -34,6 +36,11 @@ impl WindFormants {
     /// Configures formants for instrument `kind`, scaled by instrument `size` (`2^(tune/12)`),
     /// brightness `tone` (0..1), and playing intensity `force` (0..1).
     pub(super) fn configure(&mut self, kind: usize, size: f64, tone: f64, force: f64, rate: f64) {
+        let asked = [kind as f64, size, tone, force, rate];
+        if self.set == Some(asked) {
+            return;
+        }
+        self.set = Some(asked);
         let top = rate * 0.43;
         let clamp_f = |f: f64| f.clamp(25.0, top);
         // Formants shift down with larger instrument size, roughly as sqrt(size) for most winds

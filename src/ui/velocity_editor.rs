@@ -227,12 +227,12 @@ mod tests {
         for seen in [Seen::Now(1.0), Seen::In(down(1.0, 60)), Seen::Out(loud(down(1.0, 60))), Seen::In(timed(1.0, 0.5, 64)), Seen::Out(timed(1.0, 0.5, 64)), Seen::In(timed(1.0, 0.5, 67)), Seen::In(timed(4.0, 0.5, 72))] {
             flow.take(seen);
         }
-        [1.6, 2.5, 3.5].map(|now| flow.take(Seen::Now(now)));
+        [1.6, 2.5, 3.5].into_iter().for_each(|now| flow.take(Seen::Now(now)));
         let shown: Vec<(u8, f32, Option<f32>, f32)> = played(&flow).iter().map(|n| (n.pitch, n.came.round(), n.went.map(f32::round), n.left)).collect();
         assert_eq!(shown, [(60, 102.0, Some(127.0), 1.0), (64, 102.0, Some(102.0), 0.5), (67, 102.0, None, 0.5)]);
         // Let go, it fades as the others do.
         flow.take(Seen::In(up(3.5, 60)));
-        [4.4, 5.3, 6.2, 7.1, 7.6].map(|now| flow.take(Seen::Now(now)));
+        [4.4, 5.3, 6.2, 7.1, 7.6].into_iter().for_each(|now| flow.take(Seen::Now(now)));
         assert_eq!(played(&flow).iter().map(|n| n.pitch).collect::<Vec<_>>(), [72]);
     }
 }

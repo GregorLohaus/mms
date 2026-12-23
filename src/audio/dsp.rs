@@ -713,6 +713,43 @@ pub(super) fn peak(buf: &Block, len: usize) -> f32 {
 }
 
 #[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    #[test]
+    fn eased_values_start_where_they_are_asked_and_arrive_exactly() {
+        for rate in [44100.0, 96000.0] {
+            let mut eased = Eased::new(0.002, rate);
+            assert!(eased.ask([0.3, -5.0]) && eased.rests_at([0.3, -5.0]) && !eased.step());
+            assert!(!eased.ask([0.0, 7.0]));
+            let (mut took, mut last, mut fastest) = (0, eased.at()[1], (0.0f64, 0));
+            while eased.step() {
+                took += 1;
+                let step = eased.at()[1] - last;
+                last = eased.at()[1];
+                assert!(step >= 0.0 && last <= 7.0, "back or past it at sample {took}");
+                if step > fastest.0 {
+                    fastest = (step, took);
+                }
+            }
+            // It sets off gently: fastest a stage's time in, not at once.
+            let ms = |samples: usize| samples as f64 / rate * 1000.0;
+            assert!((1.8..2.2).contains(&ms(fastest.1)) && ms(took) < 60.0, "fastest after {:.2} ms, there after {:.1}", ms(fastest.1), ms(took));
+            assert!(eased.rests_at([0.0, 7.0]));
+        }
+    }
+
+    #[test]
+    fn an_offset_blocker_cuts_3_db_where_it_is_set() {
+        let (mut dc, keep) = (DcBlock::default(), DcBlock::keep(10.0, 48000.0));
+        let out: Vec<f64> = (0..96000).map(|i| dc.run(0.5 + (TAU * 10.0 * i as f64 / 48000.0).sin(), keep)).collect();
+        let last = &out[48000..];
+        let (mean, power) = (last.iter().sum::<f64>() / 48000.0, last.iter().map(|x| x * x).sum::<f64>() / 48000.0);
+        assert!(mean.abs() < 1e-6 && (10.0 * (power * 2.0).log10() + 3.01).abs() < 0.02, "{mean} left, {:.3} dB", 10.0 * (power * 2.0).log10());
+    }
+}
+
+#[cfg(test)]
 mod effect_tests {
     use super::*;
     use super::super::dynamics::*;

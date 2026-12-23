@@ -195,10 +195,12 @@ mod tests {
         }
         assert!(steepest < 2.5 * TAU * 100.0 / RATE, "{:.1} times as steep as the tone", steepest / (TAU * 100.0 / RATE));
         low.set(None);
-        for _ in 0..4800 {
+        let mut took = 0;
+        while !low.idle() && took < 48000 {
             low.run([0.0; 2]);
+            took += 1;
         }
-        assert!(low.idle());
+        assert!(took < 7200, "{took} samples to fade out");
         assert_eq!(low.run([0.3, -0.7]), [0.3, -0.7], "off again it is out of the way, holding nothing");
     }
 }

@@ -1467,6 +1467,10 @@ fn a_utility_turns_a_track_down_and_pans_it_as_its_own_fader_does() {
     use crate::model::utility;
     let demo = |by_device: bool| {
         let mut project = Project::demo();
+        // What another track keys hears it before its fader but after its devices.
+        for track in &mut project.tracks {
+            track.devices.retain(|d| d.sidechain.is_none());
+        }
         for id in project.tracks.iter().filter(|t| !t.group).map(|t| t.id).collect::<Vec<_>>() {
             let device = project.new_id();
             let track = project.track_mut(id).unwrap();

@@ -3278,6 +3278,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_lies_in_the_stereo_field_where_it_is_panned() {
+        let field = StereoField { centre: pos2(100.0, 100.0), half: 50.0 };
+        // How far a sound panned to `at` points from up, in the way from one side alone to the other.
+        let turn = |at: f64| {
+            let to = field.at(crate::audio::stereo::pan(at).map(|side| side as f32 * 0.5)) - field.centre;
+            to.x.atan2(-to.y) / std::f32::consts::FRAC_PI_4
+        };
+        for at in [-1.0, -0.4, 0.0, 0.25, 1.0] {
+            assert!((turn(at) - at as f32).abs() < 1e-3, "panned to {at} it points to {}", turn(at));
+        }
+        assert_eq!(field.at([0.0; 2]), field.centre);
+        assert!((field.at([0.5, -0.5]).y - 100.0).abs() < 1e-4, "what the sides don't share at all lies flat");
+    }
+
+    #[test]
     fn of_a_graphs_handles_the_nearest_in_reach_is_dragged() {
         let ctx = egui::Context::default();
         let frame = |handles: &[Handle<u8>], x: f32, pressed: Option<bool>| {

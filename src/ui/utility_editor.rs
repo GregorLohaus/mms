@@ -18,7 +18,7 @@ use crate::session::Session;
 const WIDTH: f32 = 640.0;
 /// The stereo picture's block.
 const PICTURE_W: f32 = 260.0;
-const LEVELS_H: f32 = 106.0;
+const LEVELS_H: f32 = 118.0;
 const SPREAD_H: f32 = 110.0;
 /// How far out in the picture the Pan's and the Width's handles are, its edge at 1.
 const PAN_AT: f64 = 0.86;
@@ -77,8 +77,10 @@ fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
         session.action_label = Some("Utility".into());
     }
     let alike = |k: Option<f32>| k.map_or("—".to_string(), |k| format!("{k:+.2}"));
-    let text = format!("correlation {} → {}", alike(widgets::correlation(before)), alike(widgets::correlation(after)));
-    painter.text(graph.rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, text, FontId::monospace(10.0), theme::text_dim());
+    // In figures over the bar's ends: how alike the sides came in and how alike they go out.
+    let font = FontId::monospace(10.0);
+    painter.text(graph.rect.left_bottom() + vec2(6.0, -14.0), Align2::LEFT_BOTTOM, format!("in {}", alike(widgets::correlation(before))), font.clone(), theme::text_dim());
+    painter.text(graph.rect.right_bottom() + vec2(-6.0, -14.0), Align2::RIGHT_BOTTOM, format!("out {}", alike(widgets::correlation(after))), font, theme::text());
 }
 
 /// How far apart it leaves each frequency, up from the middle to twice as far as it came: flat but
@@ -95,8 +97,11 @@ fn spread(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         painter.text(pos2(rect.right() - 4.0, to_y(width)), if width == 200.0 { Align2::RIGHT_TOP } else { Align2::RIGHT_BOTTOM }, format!("{width:.0}%"), FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
     }
     if let Some(tap) = session.taps.get(&device).filter(|_| session.hearing(device)) {
-        let of = |part: fn(&[f32; 2]) -> f32| tap.output.iter().map(part).collect();
-        spectrum::paint_two(table.ui(), &painter, rect, device, [of(|[l, r]| (l + r) * 0.5), of(|[l, r]| (l - r) * 0.5)], session.tap_rate, [theme::accent(); 3], [rect.right(); 2]);
+        // With the Pan taken off again, which would show as width; not where it silences a side.
+        let gains = stereo::pan(params[u::PAN] as f64 / 100.0);
+        let back = if gains.iter().all(|g| *g > 0.05) { gains.map(|g| 0.5 / g as f32) } else { [0.5; 2] };
+        let of = |sign: f32| tap.output.iter().map(|[l, r]| l * back[0] + r * back[1] * sign).collect();
+        spectrum::paint_two(table.ui(), &painter, rect, device, [of(1.0), of(-1.0)], session.tap_rate, [theme::accent(); 3], [rect.right(); 2]);
     }
     let mode = params[u::CHANNELS].round() as usize;
     // What only one side, or only the middle, is heard of has no width.

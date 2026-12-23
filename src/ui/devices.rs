@@ -199,6 +199,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::chord;
         return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];
     }
+    if device.plugin.is_none() && device.name == "Vocoder" {
+        use crate::model::vocoder;
+        return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
+    }
     if device.plugin.is_none() && device.name == "Velocity" {
         use crate::model::velocity as v;
         if device.params[v::MODE].value >= 0.5 {

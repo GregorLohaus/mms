@@ -88,6 +88,8 @@ pub struct Renderer {
     taps: Option<Producer<Tapped>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    /// Where watched effects' bands go, for their editors' pictures.
+    bands: Option<Producer<(Uid, super::vocoder::BandView)>>,
     /// Where what goes through watched note effects goes.
     flows: Option<Producer<(Uid, super::note_fx::Seen)>>,
     tap_input: Block,
@@ -343,15 +345,16 @@ fn send_metered(to: &mut Option<Producer<[f32; 2]>>, block: &Block, len: usize) 
     }
 }
 
-fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::Tap) {
+fn effects(track: &mut TrackSnapshot, ctx: &Context, bars: &crate::model::Bars, scopes: &mut super::scope::Tap) {
     let TrackSnapshot { devices, state, .. } = track;
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => {
-                if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle, slot.late);
-                }
                 fx.comes_late(slot.late);
+                fx.follow_bars(bars);
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
                 fx.process(ctx, &slot.values, &mut state.block);
                 if let Some(gather) = &mut slot.gather {
                     scopes.feed(slot.id, gather, &state.block, ctx);
@@ -376,6 +379,7 @@ const HEARING: f32 = 0.5;
 struct Effects<'a> {
     taps: &'a mut Option<Producer<Tapped>>,
     grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    bands: &'a mut Option<Producer<(Uid, super::vocoder::BandView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
     scopes: &'a mut super::scope::Tap,
@@ -385,6 +389,7 @@ struct Effects<'a> {
     notes: &'a NoteBuffer,
     expressions: &'a dsp::ExpressionBuffer,
     controls: &'a [[u8; 3]],
+    bars: &'a crate::model::Bars,
     playing: bool,
 }
 
@@ -416,10 +421,11 @@ impl Effects<'_> {
                     self.tap_input.r[..len].copy_from_slice(&block.r[..len]);
                 }
                 let heard = dsp::peak(block, len);
-                if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle, slot.late);
-                }
                 fx.comes_late(slot.late);
+                fx.follow_bars(self.bars);
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);
@@ -439,6 +445,14 @@ impl Effects<'_> {
                     && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
                 {
                     let _ = tx.push((slot.id, p));
+                }
+                // As the grains, every fourth block.
+                if watched
+                    && live
+                    && (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
+                    && let (Some(view), Some(tx)) = (fx.bands(), self.bands.as_mut())
+                {
+                    let _ = tx.push((slot.id, view));
                 }
             }
             Some(Processor::Plugin(plugin)) => {
@@ -599,6 +613,7 @@ impl Renderer {
             probes: None,
             taps: None,
             grains: None,
+            bands: None,
             flows: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
@@ -803,6 +818,10 @@ impl Renderer {
 
     pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
         self.grains = Some(grains);
+    }
+
+    pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
+        self.bands = Some(bands);
     }
 
     pub fn connect_flows(&mut self, flows: Producer<(Uid, super::note_fx::Seen)>) {
@@ -1294,6 +1313,7 @@ impl Renderer {
             let mut effects = Effects {
                 taps: &mut self.taps,
                 grains: &mut self.grains,
+                bands: &mut self.bands,
                 scratch: &mut self.between[..],
                 scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,
@@ -1302,6 +1322,7 @@ impl Renderer {
                 notes: &self.notes_a,
                 expressions: &self.expressions,
                 controls,
+                bars: &self.snapshot.bars,
                 playing,
             };
             for j in 0..devices.len() {
@@ -1374,7 +1395,7 @@ impl Renderer {
         let master = &mut self.snapshot.master;
         update_values(master, written);
         master.state.block = self.master.clone();
-        effects(master, &ctx, &mut self.scopes);
+        effects(master, &ctx, &self.snapshot.bars, &mut self.scopes);
         self.scopes.finish(&ctx);
         fader(master, &ctx, written);
         if self.shared.metered(master.id) {

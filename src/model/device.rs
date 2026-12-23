@@ -955,8 +955,8 @@ pub mod eq {
     pub const GAIN: usize = 3;
     pub const Q: usize = 4;
     /// How steep a band's sides are (`SLOPES`, in dB an octave): a cut's or a band-pass's fall, a
-    /// shelf's step, a notch's depth; a bell is the bell it is at 12, a band lifted or cut flat
-    /// across with sides that steep otherwise.
+    /// shelf's step, a notch's depth; a bell is the bell it is at 12, one with sides half as steep
+    /// at 6, and a band lifted or cut flat across with sides that steep past 12.
     pub const SLOPE: usize = 5;
     /// Where the band works: both sides, the middle, the sides, or one side.
     pub const PLACE: usize = 6;

@@ -1,12 +1,18 @@
 //! The EQ: eight bands, each a cascade of second-order sections designed from analog ones.
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2, TAU};
 
-use super::dsp::{Block, Context, Effect, Glides, STRETCH, db_to_gain, param, peak};
+use super::dsp::{Block, Context, Effect, STRETCH, db_to_gain, param, peak};
 use crate::model::eq;
 
 /// The most sections an EQ band runs: a band-pass or a flat-topped bell at 48 dB an octave.
 const SECTIONS: usize = 8;
+
+/// How long a band takes to be switched on or off, or to become one of another type, slope or
+/// place, in seconds: what it was fades into what it is.
+const SWITCH: f64 = 0.01;
+/// The longest a setting takes to where it is put, in seconds: a little over a frame of the screen.
+const GLIDE: f64 = 0.02;
 
 /// An analog section, (b2 s² + b1 s + b0) / (a2 s² + a1 s + a0) as `[b2, b1, b0]` and
 /// `[a2, a1, a0]`, its frequencies as multiples of `freq`.
@@ -36,10 +42,16 @@ fn analog_power([c2, c1, c0]: [f64; 3], w: f64) -> f64 {
 /// (Välimäki & Reiss 2016, p. 24): a +12 dB bell at 18 kHz came out 2 dB high at 8.7 kHz at
 /// 44.1 kHz matched at 0.9 π, within 0.7 dB everywhere matched here.
 const MATCH_MAX: f64 = 0.6 * PI;
-/// How near Nyquist (in radians a sample) a pair of analog poles may ring for their digital ones
-/// to be put where the analog's are; past it (a high shelf's poles above Nyquist) the digital
-/// poles are fitted to the analog's power instead.
-const POLE_MAX: f64 = 0.95 * PI;
+/// Where a pair of analog poles or zeros rings (in radians a sample) for its digital one to be put
+/// where the analog's is, up to the first, or fitted to the analog's power, from the second: past
+/// Nyquist it would fold back below it. Changing over at one point instead, a 48 dB bell swept
+/// past 11.8 kHz jumped 3 dB at 20 kHz.
+const PLACED: [f64; 2] = [PI, 1.05 * PI];
+/// How damped the zeros are (the poles, where those are the more damped) that are put where the
+/// analog's are, and that are fitted: three points say little of where a sharp pair lies. Always
+/// fitted, a 48 dB high shelf at 14 kHz with a Q of 6 came out 13 dB off at 44.1 kHz and a 48 dB
+/// bell at 18 kHz with a Q of 4 more than 20.
+const SHARP: [f64; 2] = [0.05, 0.35];
 
 /// The terms of a digital polynomial c0 + c1 z⁻¹ + c2 z⁻²'s power along the unit circle at ω,
 /// P0 φ0 + P1 φ1 + P2 φ2 with φ1 = sin²(ω/2), φ0 = 1 − φ1 and φ2 = 4 φ0 φ1 (as Vicanek writes it).
@@ -69,10 +81,48 @@ fn from_power([p0, p1, p2]: [f64; 3]) -> [f64; 3] {
     [c0, 0.5 * (r0 - r1), c2]
 }
 
+/// The digital polynomial with its roots where the analog c2 s² + c1 s + c0 (or c1 s + c0) has
+/// them, z = e^sT.
+fn placed([c2, c1, c0]: [f64; 3], w0: f64) -> [f64; 3] {
+    if c2 == 0.0 {
+        return [1.0, -(-c0 / c1 * w0).exp(), 0.0];
+    }
+    let half = 0.5 * c1 / c2;
+    let apart = half * half - c0 / c2;
+    if apart >= 0.0 {
+        let (e1, e2) = (((-half + apart.sqrt()) * w0).exp(), ((-half - apart.sqrt()) * w0).exp());
+        [1.0, -(e1 + e2), e1 * e2]
+    } else {
+        let r = (-half * w0).exp();
+        [1.0, -2.0 * r * ((-apart).sqrt() * w0).cos(), r * r]
+    }
+}
+
 /// The polynomial of degree two or less whose power is `p0` at 0 Hz, `p1` at Nyquist and `pm`
-/// where φ is `m`.
-fn fit([p0, p1, pm]: [f64; 3], m: [f64; 3]) -> [f64; 3] {
-    from_power([p0, p1, (pm - p0 * m[0] - p1 * m[1]) / m[2]])
+/// where φ is `m`; as far as `sure` (0 to 1) says, the one with its roots where `analog`'s are
+/// and that power at 0 Hz.
+fn fit([p0, p1, pm]: [f64; 3], m: [f64; 3], analog: [f64; 3], w0: f64, sure: f64) -> [f64; 3] {
+    let fitted = [p0, p1, (pm - p0 * m[0] - p1 * m[1]) / m[2]];
+    if sure == 0.0 {
+        return from_power(fitted);
+    }
+    let own = power_terms(placed(analog, w0));
+    from_power(std::array::from_fn(|i| fitted[i] + sure * (own[i] * p0 / own[0] - fitted[i])))
+}
+
+/// From 1 at `from` or less down to 0 at `to` or more, smoothly.
+fn fading([from, to]: [f64; 2], x: f64) -> f64 {
+    let t = ((to - x) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Whether a pair rings low enough for its digital one to be put where it is (see `PLACED`), 0 to 1.
+fn rings_below([c2, c1, c0]: [f64; 3], w0: f64) -> f64 {
+    if c2 == 0.0 {
+        return 1.0;
+    }
+    let half = 0.5 * c1 / c2;
+    fading(PLACED, (c0 / c2 - half * half).max(0.0).sqrt() * w0)
 }
 
 fn times([a0, a1, a2]: [f64; 3], [b0, b1, b2]: [f64; 3]) -> [f64; 3] {
@@ -99,9 +149,9 @@ fn stable([a0, a1, a2]: [f64; 3]) -> bool {
 
 /// The analog section b(s)/a(s), its frequencies as multiples of `w0` (in radians a sample),
 /// as digital numerator and denominator: the poles where the analog's are (z = e^sT, as long
-/// as they ring below Nyquist), zeros the analog has at 0 Hz or on the frequency axis where its
-/// are, and the rest of the zeros so the power is the analog's at 0 Hz, at Nyquist and at `w0`
-/// (Vicanek, "Matched Second Order Digital Filters", 2016).
+/// as they ring below Nyquist), zeros the analog has at 0 Hz, on the frequency axis or close to it
+/// where its are, and the rest of the zeros so the power is the analog's at 0 Hz, at Nyquist and at
+/// `w0` (Vicanek, "Matched Second Order Digital Filters", 2016).
 fn matched(b: [f64; 3], a: [f64; 3], w0: f64) -> ([f64; 3], [f64; 3]) {
     // 0 Hz, Nyquist and the third point, and φ at each.
     let wm = w0.min(MATCH_MAX);
@@ -109,22 +159,8 @@ fn matched(b: [f64; 3], a: [f64; 3], w0: f64) -> ([f64; 3], [f64; 3]) {
     let m = points[2].1;
     let analog_at = |c: [f64; 3]| points.map(|(w, _)| analog_power(c, w / w0));
     let (num_at, den_at) = (analog_at(b), analog_at(a));
-    let [a2, a1, a0] = a;
-    let den = if a2 == 0.0 {
-        [1.0, -(-a0 / a1 * w0).exp(), 0.0]
-    } else {
-        let (half, square) = (0.5 * a1 / a2, a0 / a2);
-        let apart = half * half - square;
-        if apart >= 0.0 {
-            let (e1, e2) = (((-half + apart.sqrt()) * w0).exp(), ((-half - apart.sqrt()) * w0).exp());
-            [1.0, -(e1 + e2), e1 * e2]
-        } else if (-apart).sqrt() * w0 < POLE_MAX {
-            let r = (-half * w0).exp();
-            [1.0, -2.0 * r * ((-apart).sqrt() * w0).cos(), r * r]
-        } else {
-            fit(den_at, m)
-        }
-    };
+    let below = rings_below(a, w0);
+    let den = if below == 1.0 { placed(a, w0) } else { fit(den_at, m, a, w0, below) };
     let den_terms = power_terms(den);
     // The power the numerator is to have at each point.
     let target: [f64; 3] = std::array::from_fn(|i| num_at[i] / den_at[i] * at(den_terms, points[i].1));
@@ -139,14 +175,15 @@ fn matched(b: [f64; 3], a: [f64; 3], w0: f64) -> ([f64; 3], [f64; 3]) {
         // One zero at 0 Hz, whose power is 4 φ1, and a free one: rising from 0 Hz as the analog's
         // does and matched at `wm`. Matched at Nyquist instead, a 48 dB band-pass at 15 kHz
         // (eight such sections) came out 7.3 dB high on its skirt at 5.4 kHz.
-        let p0 = (b1 / (a0 * w0)).powi(2) * den_terms[0];
+        let p0 = (b1 / (a[2] * w0)).powi(2) * den_terms[0];
         let p1 = (target[2] / (4.0 * m[1]) - p0 * m[0]) / m[1];
         times([1.0, -1.0, 0.0], from_power([p0, p1, 0.0]))
-    } else if b1 == 0.0 && b2 > 0.0 && wz < POLE_MAX {
+    } else if b1 == 0.0 && b2 > 0.0 && wz < PI {
         let pair = [1.0, -2.0 * wz.cos(), 1.0];
         times(pair, [(target[0] / power_terms(pair)[0]).sqrt(), 0.0, 0.0])
     } else {
-        fit(target, m)
+        let sure = shape(b).map_or(0.0, |(zeta, _)| fading(SHARP, zeta) * rings_below(b, w0));
+        fit(target, m, b, w0, sure)
     };
     (num, den)
 }
@@ -178,8 +215,8 @@ impl Section {
     /// `analog` made digital so its power follows the analog's up to Nyquist, rather than being
     /// squeezed into it as the bilinear transform does (Välimäki & Reiss 2016, section 5.2).
     /// The sharper of its pairs (the less damped, or of two damped alike the lower), the poles or
-    /// the zeros, goes where the analog's is, the other is fitted: a cut's zeros, a boost's poles,
-    /// a shelf's lower pair.
+    /// the zeros, goes where the analog's is, the other is fitted unless it is sharp too: a cut's
+    /// zeros, a boost's poles, a shelf's lower pair.
     fn design(&mut self, analog: &Analog, sr: f64) {
         let w0 = TAU * analog.freq / sr;
         let sharper = |(zeta, w): (f64, f64), (than_zeta, than_w): (f64, f64)| zeta < than_zeta - 1e-9 || (zeta < than_zeta + 1e-9 && w < than_w);
@@ -317,27 +354,54 @@ impl Cascade {
                     self.push([1.0, 0.0, 1.0], [1.0, 1.0 / q, 1.0], freq, sr);
                 }
             }
-            _ if order == 2 => {
-                let a = 10f64.powf(gain / 40.0);
-                self.push([1.0, a / q, 1.0], [1.0, 1.0 / (a * q), 1.0], freq, sr);
+            // Two bells of half the gain, one as much wider as the other is narrower: together they
+            // still have half the gain a Q's width apart, whatever the gain, and at this much
+            // (k with 4k² = ½(k² + 1)²) their sides are half as steep there as one bell's.
+            _ if order == 1 => {
+                for q in [q * (1.0 + SQRT_2), q / (1.0 + SQRT_2)] {
+                    self.bell(freq, 0.5 * gain, q, sr);
+                }
             }
+            _ if order == 2 => self.bell(freq, gain, q, sr),
             _ => self.band_shelf(freq, gain, q, order, sr),
         }
     }
 
-    /// A bell at another slope than 12: the band a Q's width either side of `freq` lifted or cut
-    /// flat across by two Butterworth shelves of `order`, made up so `freq` has the whole `gain`
-    /// though their steps overlap. A shelf's power at `freq`, x octaves' worth of its order away
-    /// ((freq / low)^2·order), is (g + x)/(1/g + x) for the one, (1/g + x)/(g + x) for the other,
-    /// so together they reach (g x + 1)/(x + g) there, and g follows from the gain.
+    /// The textbook bell: `gain` dB at `freq` and half of it a Q's width apart.
+    fn bell(&mut self, freq: f64, gain: f64, q: f64, sr: f64) {
+        let a = 10f64.powf(gain / 40.0);
+        self.push([1.0, a / q, 1.0], [1.0, 1.0 / (a * q), 1.0], freq, sr);
+    }
+
+    /// A bell steeper than 12: the band a Q's width about `freq` lifted or cut flat across
+    /// by a Butterworth shelf of `order` wrapped around `freq` (its p = q (s + 1/s); Orfanidis 2005,
+    /// Holters & Zölzer 2006), so `freq` has all of `gain` and the band's edges half of it, however
+    /// narrow. Each pair of the shelf's becomes one above `freq` and one below, an odd order's
+    /// single one a bell.
     fn band_shelf(&mut self, freq: f64, gain: f64, q: f64, order: usize, sr: f64) {
-        let low = freq * ((1.0 + 0.25 / (q * q)).sqrt() - 0.5 / q);
-        let high = freq * freq / low;
-        let (t, x) = (10f64.powf(gain / 20.0), (freq / low).powi(2 * order as i32));
-        let most = 8.0 * gain.abs();
-        let shelves = if x > t.max(1.0 / t) { (20.0 * ((t * x - 1.0) / (x - t)).log10()).clamp(-most, most) } else { most.copysign(gain) };
-        self.shelf(false, high, shelves, FRAC_1_SQRT_2, order, sr);
-        self.shelf(false, low, -shelves, FRAC_1_SQRT_2, order, sr);
+        let g = 10f64.powf(gain / 20.0);
+        let (rz, rp) = (g.powf(0.5 / order as f64), g.powf(-0.5 / order as f64));
+        // A pair p² + 2ζ r p + r² wrapped: how far above and below `freq` its two lie, and how
+        // damped both are.
+        let wrap = |r: f64, zeta: f64| {
+            let m = (r / q).powi(2);
+            let apart = (0.5 * (4.0 + m + ((4.0 + m).powi(2) - 16.0 * zeta * zeta * m).sqrt())).sqrt();
+            (0.5 * (apart + (apart * apart - 4.0).max(0.0).sqrt()), zeta * r / q / apart)
+        };
+        for (zeta, second) in butterworth(order, FRAC_1_SQRT_2) {
+            if !second {
+                self.push([1.0, rz / q, 1.0], [1.0, rp / q, 1.0], freq, sr);
+                continue;
+            }
+            let ((up_z, zeta_z), (up_p, zeta_p)) = (wrap(rz, zeta), wrap(rp, zeta));
+            for (z, p) in [(up_z, up_p), (1.0 / up_z, 1.0 / up_p)] {
+                // As multiples of the frequency between the two, where the section is matched:
+                // matched at `freq`, a wide 48 dB bell at 15 kHz came out 6 dB off.
+                let own = (z * p).sqrt();
+                let (z, p) = (z / own, p / own);
+                self.push([1.0, 2.0 * zeta_z * z, z * z], [1.0, 2.0 * zeta_p * p, p * p], freq * own, sr);
+            }
+        }
     }
 
     /// Its gain in dB at `hz`.
@@ -357,6 +421,16 @@ impl Cascade {
             s.ramp(len);
         }
         self.left = len;
+    }
+
+    /// Has its sections hold what they would if side `ch` had been at `x` all along, so that a
+    /// filter starting in the middle of a sound isn't hit by that sound's beginning.
+    fn settle(&mut self, mut x: f64, ch: usize) {
+        for s in &mut self.sections[..self.count] {
+            let y = x * s.b.iter().sum::<f64>() / (1.0 + s.a[0] + s.a[1]);
+            s.z[ch] = [x, x, y, y];
+            x = y;
+        }
     }
 
     /// Steps its sections a sample nearer what they are going to.
@@ -473,18 +547,171 @@ pub fn eq_curve(bands: &[EqBand], freqs: &[f32], sample_rate: f32) -> Vec<f32> {
     total
 }
 
+/// A setting on its way to where it is put. Automated or modulated, it is put somewhere new every
+/// block and is there by the block's end. Dragged, it moves once a frame of the screen, and typed
+/// or loaded it jumps: it then takes as long as it had stood still, up to `GLIDE`, so a drag's
+/// steps join up rather than being heard one by one.
+#[derive(Default, Clone, Copy)]
+struct Ease {
+    at: f64,
+    to: f64,
+    /// How many samples it still takes, and how many ago it was last put somewhere new.
+    left: usize,
+    still: usize,
+}
+
+impl Ease {
+    /// Already where it is put, having stood there.
+    fn at(to: f64) -> Self {
+        Self { at: to, to, left: 0, still: usize::MAX }
+    }
+
+    /// Puts it at `to` for a block of `len` samples, there in `most` at the latest.
+    fn aim(&mut self, to: f64, len: usize, most: usize) {
+        if to != self.to {
+            self.left = self.still.min(most).max(len).max(1);
+            self.to = to;
+            self.still = 0;
+        }
+        self.still = self.still.saturating_add(len);
+    }
+
+    /// Where it is `len` samples on.
+    fn step(&mut self, len: usize) -> f64 {
+        if self.left <= len {
+            (self.at, self.left) = (self.to, 0);
+        } else {
+            self.at += (self.to - self.at) * len as f64 / self.left as f64;
+            self.left -= len;
+        }
+        self.at
+    }
+}
+
+/// A band as it plays: what it is set to (nothing while it is off) and its filter.
+#[derive(Default, Clone, Copy)]
+struct Playing {
+    band: Option<EqBand>,
+    filter: Cascade,
+}
+
+impl Playing {
+    fn new(band: Option<EqBand>, sr: f64) -> Self {
+        let mut playing = Self { band, ..Default::default() };
+        if let Some(band) = &band {
+            playing.filter.set(band, sr);
+            playing.filter.ramp(0);
+        }
+        playing
+    }
+
+    /// Whether it becomes `band` by its filter's coefficients moving there: the same type, slope
+    /// and place, or off as it is.
+    fn glides_to(&self, band: &Option<EqBand>) -> bool {
+        let shape = |b: &EqBand| (b.kind, b.slope, b.place);
+        self.band.as_ref().map(shape) == band.as_ref().map(shape)
+    }
+
+    /// Has its filter start as if it had heard `l` and `r` all along.
+    fn settle(&mut self, l: f64, r: f64) {
+        let (a, b) = if self.band.is_some_and(|b| matches!(b.place, eq::MID | eq::SIDE)) { to_mid_side(l, r) } else { (l, r) };
+        self.filter.settle(a, 0);
+        self.filter.settle(b, 1);
+    }
+
+    fn run(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let Some(band) = &self.band else { return (l, r) };
+        let filter = &mut self.filter;
+        filter.tick();
+        match band.place {
+            // The middle or the sides alone: the two taken apart, one filtered, put back. A Stereo
+            // band takes nothing apart.
+            eq::MID | eq::SIDE => {
+                let (mid, side) = to_mid_side(l, r);
+                if band.place == eq::MID { from_mid_side(filter.run(mid, 0), side) } else { from_mid_side(mid, filter.run(side, 1)) }
+            }
+            eq::LEFT => (filter.run(l, 0), r),
+            eq::RIGHT => (l, filter.run(r, 1)),
+            _ => (filter.run(l, 0), filter.run(r, 1)),
+        }
+    }
+}
+
+/// One of the EQ's bands: as it is and, for a while after a switch, as it was before.
+#[derive(Default, Clone, Copy)]
+struct Slot {
+    now: Playing,
+    was: Playing,
+    /// How many samples what it was still fades for.
+    fading: usize,
+    /// Its frequency and Q in octaves and its gain in dB, on their way.
+    freq: Ease,
+    gain: Ease,
+    q: Ease,
+}
+
+impl Slot {
+    /// Has it become `band` over a block of `len` samples and what follows; at once with nothing
+    /// played yet (`first`). A switch while another still fades waits for it.
+    fn aim(&mut self, band: Option<EqBand>, len: usize, first: bool, sr: f64) {
+        if self.now.glides_to(&band) {
+            if let Some(band) = band {
+                let most = (GLIDE * sr) as usize;
+                self.freq.aim((band.freq as f64).log2(), len, most);
+                self.gain.aim(band.gain as f64, len, most);
+                self.q.aim((band.q as f64).log2(), len, most);
+            }
+        } else if self.fading == 0 {
+            self.was = self.now;
+            self.now = Playing::new(band, sr);
+            self.fading = if first { 0 } else { (SWITCH * sr) as usize };
+            if let Some(band) = band {
+                (self.freq, self.gain, self.q) = (Ease::at((band.freq as f64).log2()), Ease::at(band.gain as f64), Ease::at((band.q as f64).log2()));
+            }
+        }
+    }
+
+    /// Has its filter step to where its settings are `len` samples on: coefficients changed a
+    /// stretch at a time buzzed at the stretch rate as a band was swept.
+    fn move_on(&mut self, len: usize, sr: f64) {
+        if self.freq.left == 0 && self.gain.left == 0 && self.q.left == 0 {
+            return;
+        }
+        let (freq, gain, q) = (self.freq.step(len).exp2(), self.gain.step(len), self.q.step(len).exp2());
+        if let Some(band) = &mut self.now.band {
+            (band.freq, band.gain, band.q) = (freq as f32, gain as f32, q as f32);
+            self.now.filter.set(band, sr);
+            self.now.filter.ramp(len);
+        }
+    }
+
+    fn run(&mut self, l: f64, r: f64, sr: f64) -> (f64, f64) {
+        if self.fading == 0 {
+            return self.now.run(l, r);
+        }
+        let whole = (SWITCH * sr) as usize;
+        if self.fading == whole {
+            self.now.settle(l, r);
+        }
+        let (was, now) = (self.was.run(l, r), self.now.run(l, r));
+        let t = self.fading as f64 / whole as f64;
+        let old = t * t * (3.0 - 2.0 * t);
+        self.fading -= 1;
+        (now.0 + (was.0 - now.0) * old, now.1 + (was.1 - now.1) * old)
+    }
+}
+
 pub struct Eq {
     sample_rate: f64,
-    filters: [Cascade; eq::BANDS],
-    /// What each filter is set to.
-    bands: [Option<EqBand>; eq::BANDS],
-    glides: Glides,
+    slots: [Slot; eq::BANDS],
+    /// Its output in dB, on its way, and the gain it is at; nothing before there was a block.
+    output: Option<(Ease, f64)>,
     last: Option<super::Probe>,
 }
 
 impl Eq {
     pub(super) fn new(sample_rate: f64) -> Self {
-        Self { sample_rate, filters: [Cascade::default(); eq::BANDS], bands: [None; eq::BANDS], glides: Glides::new(), last: None }
+        Self { sample_rate, slots: [Slot::default(); eq::BANDS], output: None, last: None }
     }
 }
 
@@ -495,50 +722,26 @@ impl Effect for Eq {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = peak(buf, ctx.len);
-        let glide = self.glides.begin(params, ctx.len);
-        // Each band as it is at sample `i`: on and its kind as they are, the rest gliding.
-        let band_at = |b: usize, i: usize| {
-            let at = |field: usize, fallback: f64| glide.at(eq::band(b, field), i, fallback) as f32;
-            (param(params, eq::band(b, eq::ON), 0.0) >= 0.5).then(|| EqBand { kind: param(params, eq::band(b, eq::TYPE), 0.0).round() as usize, freq: at(eq::FREQ, 1000.0), gain: at(eq::GAIN, 0.0), q: at(eq::Q, 0.7), slope: slope_db(param(params, eq::band(b, eq::SLOPE), eq::SLOPE_12 as f64) as f32), place: (param(params, eq::band(b, eq::PLACE), 0.0).round() as usize).min(eq::RIGHT) })
-        };
+        let sr = self.sample_rate;
+        for (slot, band) in self.slots.iter_mut().zip(EqBand::read(params)) {
+            slot.aim(band, ctx.len, self.output.is_none(), sr);
+        }
+        let db = param(params, eq::OUTPUT, 0.0);
+        let (output, gain) = self.output.get_or_insert_with(|| (Ease::at(db), db_to_gain(db)));
+        output.aim(db, ctx.len, (GLIDE * sr) as usize);
         for start in (0..ctx.len).step_by(STRETCH) {
             let end = (start + STRETCH).min(ctx.len);
-            // A filter changes (keeping what it holds) where its settings do, a stretch at a time.
-            for b in 0..eq::BANDS {
-                let band = band_at(b, end - 1);
-                if band != self.bands[b]
-                    && let Some(band) = band
-                {
-                    // Coefficients step towards the new ones sample by sample: changed a stretch
-                    // at a time, a band swept buzzed at the stretch rate.
-                    let glides = self.bands[b].is_some_and(|was| was.kind == band.kind && was.slope == band.slope);
-                    self.filters[b].set(&band, self.sample_rate);
-                    self.filters[b].ramp(if glides { end - start } else { 0 });
-                }
-                self.bands[b] = band;
+            for slot in &mut self.slots {
+                slot.move_on(end - start, sr);
             }
+            let from = *gain;
+            if output.left > 0 {
+                *gain = db_to_gain(output.step(end - start));
+            }
+            let step = (*gain - from) / (end - start) as f64;
             for i in start..end {
-                let (mut l, mut r) = (buf.l[i] as f64, buf.r[i] as f64);
-                for (filter, band) in self.filters.iter_mut().zip(&self.bands) {
-                    let Some(band) = band else { continue };
-                    filter.tick();
-                    match band.place {
-                        // The middle or the sides alone: the two taken apart, one filtered, put
-                        // back. A Stereo band takes nothing apart.
-                        eq::MID | eq::SIDE => {
-                            let (mid, side) = to_mid_side(l, r);
-                            let (mid, side) = if band.place == eq::MID { (filter.run(mid, 0), side) } else { (mid, filter.run(side, 1)) };
-                            (l, r) = from_mid_side(mid, side);
-                        }
-                        eq::LEFT => l = filter.run(l, 0),
-                        eq::RIGHT => r = filter.run(r, 1),
-                        _ => {
-                            l = filter.run(l, 0);
-                            r = filter.run(r, 1);
-                        }
-                    }
-                }
-                let out = db_to_gain(glide.at(eq::OUTPUT, i, 0.0));
+                let (l, r) = self.slots.iter_mut().fold((buf.l[i] as f64, buf.r[i] as f64), |(l, r), slot| slot.run(l, r, sr));
+                let out = from + step * (i + 1 - start) as f64;
                 buf.l[i] = (l * out) as f32;
                 buf.r[i] = (r * out) as f32;
             }
@@ -706,10 +909,11 @@ mod tests {
         // 20 kHz, a −12 dB one at 18 kHz (Q 2) 8.4 dB over it, a +12 dB high shelf at 15 kHz 3.3 dB
         // over, a 12 dB high cut at 15 kHz 16.7 dB under, a 12 dB band-pass there 22.5 dB under, a
         // Q 2 notch at 15 kHz 8.1 dB too narrow. Matched to the prototype, bells and shelves of every
-        // slope from 30 Hz to 20 kHz at 44.1, 48 and 96 kHz are within 2.5 dB of it up to 20 kHz
-        // (worst: a −15 dB Q 7 bell at 20 kHz, at 19.96 kHz) and 1.5 dB up to 16 kHz; cuts, band-passes
-        // and notches within 3 dB up to 16 kHz, 8.5 dB (a 48 dB band-pass at 10 kHz, at 19.96 kHz)
-        // above. A band at a sixteenth of the rate or lower is within 0.5 dB of it up to an eighth.
+        // slope from 30 Hz to 20 kHz at 44.1, 48 and 96 kHz are within 2 dB of it up to 20 kHz and
+        // 1.2 dB up to 16 kHz (2.2 and 1.4 dB with only one pair of a sharp section where the
+        // analog's is); cuts, band-passes and notches within 3 dB up to 16 kHz, 8.5 dB (a 48 dB
+        // band-pass at 10 kHz, at 19.96 kHz) above. A band at a sixteenth of the rate or lower is
+        // within 0.5 dB of it up to an eighth.
         let f = |kind, freq, gain, q, slope| EqBand { kind, freq, gain, q, slope, place: 0 };
         let mut off = Vec::new();
         for sr in [44100.0, 48000.0, 96000.0] {
@@ -725,7 +929,7 @@ mod tests {
                     }
                     for band in bands {
                         let cut = matches!(band.kind, eq::LOW_CUT | eq::HIGH_CUT | eq::BAND_PASS | eq::NOTCH) as usize;
-                        let checks = [(20000.0f64.min(sr * 0.499), -40.0, if cut == 1 { 8.5 } else { 2.5 }), (16000.0f64.min(sr * 0.499), -40.0, if cut == 1 { 3.0 } else { 1.5 }), (sr / 8.0, -20.0, 0.5)];
+                        let checks = [(20000.0f64.min(sr * 0.499), -40.0, if cut == 1 { 8.5 } else { 2.0 }), (16000.0f64.min(sr * 0.499), -40.0, if cut == 1 { 3.0 } else { 1.2 }), (sr / 8.0, -20.0, 0.5)];
                         for (c, (top, floor, most)) in checks.into_iter().enumerate() {
                             if c == 2 && freq as f64 > sr / 16.0 {
                                 continue;
@@ -740,6 +944,143 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "{} bands off their prototypes:\n{}", off.len(), off.join("\n"));
+    }
+
+    #[test]
+    fn sharp_shelves_and_narrow_bells_follow_their_prototypes_too() {
+        // With only the sharper pair of each section where the analog's is and the other fitted at
+        // three points, a high shelf with a Q of 6 fell short at its upper peak or dip: 8 dB off at
+        // 8 kHz, up to 12.9 dB at 14 kHz. A Q 18 bell at 20 kHz was 2.2 dB off.
+        for sr in [44100.0, 48000.0] {
+            for freq in [2000.0, 5000.0, 8000.0, 10000.0, 12000.0, 14000.0] {
+                for gain in [-15.0, -6.0, 6.0, 15.0] {
+                    let shelves = eq::SLOPE_DB.map(|slope| (EqBand { q: 6.0, slope, ..band(eq::HIGH_SHELF, freq, gain) }, if freq > 8000.0 { [7.0, 3.5] } else { [1.5, 1.0] }));
+                    let bell = (EqBand { q: 18.0, ..band(eq::BELL, freq + 6000.0, gain) }, [0.6, 0.2]);
+                    for (band, most) in shelves.into_iter().chain([bell]) {
+                        for (top, most) in [20000.0, 16000.0].into_iter().zip(most) {
+                            let (e, at) = worst(&band, sr, 200.0, top, -40.0);
+                            assert!(e.abs() < most, "{band:?} at {sr}: {e:+.2} dB at {at:.0} Hz, below {top:.0} Hz");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_swept_band_changes_smoothly_near_nyquist() {
+        // A pair passing Nyquist is put where the analog's is below it and fitted above: changed
+        // over at one point, a 48 dB bell swept past 11.8 kHz jumped 3.2 dB at 20 kHz.
+        for slope in eq::SLOPE_DB {
+            for q in [0.7f32, 1.5] {
+                for gain in [6.0, 18.0] {
+                    let mut last: Option<[f64; 8]> = None;
+                    let mut freq = 6000.0f32;
+                    while freq < 20000.0 {
+                        let mut c = Cascade::default();
+                        c.set(&EqBand { q, slope, ..band(eq::BELL, freq, gain) }, 44100.0);
+                        c.ramp(0);
+                        let off: [f64; 8] = std::array::from_fn(|i| c.response(6000.0 + 2000.0 * i as f64, 44100.0) - c.analog_response(6000.0 + 2000.0 * i as f64));
+                        if let Some(last) = last {
+                            let jump = off.iter().zip(&last).fold(0f64, |m, (a, b)| m.max((a - b).abs()));
+                            assert!(jump < 1.0, "{slope} dB, Q {q}, {gain:+} dB: jumps {jump:.2} dB at {freq:.0} Hz");
+                        }
+                        last = Some(off);
+                        freq *= 1.002;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bell_has_its_gain_and_width_at_any_slope_and_q() {
+        // Made of two shelves, one either side, a bell at another slope than 12 couldn't be narrow:
+        // at 24 dB an octave and a Q of 5 +12 dB gave 6.9 dB over 3.3 octaves, at 6 dB and a Q of 0.7
+        // 11.5 dB over the whole range.
+        for slope in eq::SLOPE_DB {
+            for q in [0.3f32, 0.7, 2.0, 5.0, 18.0] {
+                for gain in [-24.0f32, 3.0, 12.0] {
+                    let edge = |up: f32| 1000.0 * ((1.0 + 0.25 / (q * q)).sqrt() + up * 0.5 / q);
+                    let db = band_db(eq::BELL, 1000.0, gain, q, slope, &[1000.0, edge(-1.0), edge(1.0)]);
+                    let gain = gain as f64;
+                    assert!((db[0] - gain).abs() < 0.05 && (db[1] - 0.5 * gain).abs() < 0.2 && (db[2] - 0.5 * gain).abs() < 0.2, "{slope} dB, Q {q}, {gain:+} dB: {db:?}");
+                }
+            }
+        }
+        // How far it falls between 3% inside and 3% outside its edge: at 6 dB half as much as at 12,
+        // and the more the steeper.
+        let falls = |slope| {
+            let db = band_db(eq::BELL, 1000.0, 3.0, 1.0, slope, &[1618.0 / 1.03, 1618.0 * 1.03]);
+            db[0] - db[1]
+        };
+        let (gentle, bell) = (falls(6.0), falls(12.0));
+        assert!((gentle / bell - 0.5).abs() < 0.03, "at 6 dB it falls {gentle:.3} dB, at 12 {bell:.3}");
+        assert!(eq::SLOPE_DB.windows(2).all(|s| falls(s[1]) > 1.2 * falls(s[0])));
+    }
+
+    /// The loudest of `x` from sample `from` on above 4 kHz, in dBFS.
+    fn click(x: &[f32], from: usize) -> f64 {
+        let mut high = Cascade::default();
+        high.set(&EqBand { slope: 48.0, ..band(eq::LOW_CUT, 4000.0, 0.0) }, 48000.0);
+        high.ramp(0);
+        20.0 * x.iter().enumerate().map(|(i, v)| (i, high.run(*v as f64, 0).abs())).filter(|(i, _)| *i >= from).fold(1e-15, |m, (_, v)| v.max(m)).log10()
+    }
+
+    #[test]
+    fn a_band_switched_doesnt_click() {
+        // A 1 kHz tone at −6 dBFS, a band switched at 0.5 s: jumping from one filter to the other, a
+        // bell switched off clicked at −14 dBFS above 4 kHz, a 48 dB low cut's switching on at −23 and
+        // overshot the tone by 15 dB, its going to 12 dB clicked at −15, a bell's going to the
+        // sides at −22.
+        let tone: Vec<f32> = (0..48000).map(|i| 0.5 * (TAU * 1000.0 * i as f64 / 48000.0).sin() as f32).collect();
+        type Bands<'a> = &'a [(usize, f32, f32, f32, usize, usize)];
+        let bell = (eq::BELL, 1000.0, 6.0, 0.7, 1, eq::STEREO);
+        let cut = (eq::LOW_CUT, 100.0, 0.0, 0.7, 5, eq::STEREO);
+        let cases: [(&str, Bands, Bands); 7] = [
+            ("bell on", &[], &[bell]),
+            ("bell off", &[bell], &[]),
+            ("cut on", &[], &[cut]),
+            ("cut off", &[cut], &[]),
+            ("cut to 12 dB", &[(eq::LOW_CUT, 200.0, 0.0, 0.7, 5, eq::STEREO)], &[(eq::LOW_CUT, 200.0, 0.0, 0.7, 1, eq::STEREO)]),
+            ("bell to shelf", &[bell], &[(eq::LOW_SHELF, 1000.0, 6.0, 0.7, 1, eq::STEREO)]),
+            ("bell to the sides", &[bell], &[(eq::BELL, 1000.0, 6.0, 0.7, 1, eq::SIDE)]),
+        ];
+        for (name, from, to) in cases {
+            let (from, to) = (placed(from), placed(to));
+            let out = through(48000.0, |k, p| *p = if k * SLICE < 24000 { from.clone() } else { to.clone() }, &tone);
+            let clicks = click(&out, 20000);
+            assert!(clicks < -85.0, "{name}: {clicks:.1} dBFS above 4 kHz");
+            let (loudest, before) = (out[24000..].iter().fold(0f32, |m, v| m.max(v.abs())), out[12000..24000].iter().chain(&out[36000..]).fold(0f32, |m, v| m.max(v.abs())));
+            assert!(loudest < 1.15 * before, "{name}: {loudest:.2} over {before:.2}");
+        }
+        // Off while the sound stops and on again: what it held rang on at −14 dBFS.
+        let mut stops = tone.clone();
+        stops[12000..].fill(0.0);
+        let on = placed(&[(eq::BELL, 100.0, 12.0, 4.0, 1, eq::STEREO)]);
+        let out = through(48000.0, |k, p| *p = if (9600..30000).contains(&(k * SLICE)) { placed(&[]) } else { on.clone() }, &stops);
+        assert!(out[24000..].iter().all(|v| *v == 0.0), "a band switched on in silence stays silent");
+    }
+
+    #[test]
+    fn a_dragged_band_moves_as_one() {
+        // A 1 kHz tone through a band dragged for two seconds, its values given 60 times a second as
+        // the screen gives them: there within a block each time, a bell's gain moved 12 dB a second
+        // left the steps 48 dB under the tone (more than 150 Hz from it), a low cut swept two octaves
+        // a second 35 dB.
+        let tone: Vec<f32> = (0..96000).map(|i| 0.5 * (TAU * 1000.0 * i as f64 / 48000.0).sin() as f32).collect();
+        let secs = |k: usize| ((k * SLICE) as f32 / 48000.0 * 60.0).floor() / 60.0;
+        type Dragged<'a> = Box<dyn Fn(usize) -> Vec<f32> + 'a>;
+        let cases: [(&str, Dragged<'_>, f64); 2] = [
+            ("gain", Box::new(|k| only(&[(eq::BELL, 1000.0, -12.0 + 12.0 * secs(k), 0.7, 1)])), -65.0),
+            ("low cut", Box::new(|k| only(&[(eq::LOW_CUT, 250.0 * 4f32.powf(secs(k)), 0.0, 0.7, 3)])), -52.0),
+        ];
+        for (name, params, most) in cases {
+            let spec = spectrum(&through(48000.0, |k, p| *p = params(k), &tone));
+            let bin = |hz: usize| hz * spec.len() * 2 / 48000;
+            let beside = 10.0 * ((spec[1..bin(850)].iter().sum::<f64>() + spec[bin(1150)..].iter().sum::<f64>()) / spec[1..].iter().sum::<f64>()).log10();
+            assert!(beside < most, "{name} dragged: {beside:.1} dB beside the tone");
+        }
     }
 
     #[test]
@@ -925,7 +1266,8 @@ mod tests {
         // form II, a bell swept 60 Hz–12 kHz twice a second added −82 dB there, its Q jumping
         // between 0.5 and 18 −75 dB, its gain jumping 0/+24 dB at 100 Hz −98 dB, a 48 dB low
         // cut swept 20 Hz–2 kHz −83 dB, a 24 dB shelf's gain ramping −24..+24 dB −82 dB. Stepped
-        // every sample in direct form I: −135, −112, −146, −145, −137 dB.
+        // every sample in direct form I: −135, −112, −146, −145, −137 dB; a jump gliding over 20 ms
+        // too: −137, −139, −154, −146, −137 dB.
         let n = 48000 * 4;
         let input: Vec<f32> = (0..n).map(|i| [110.0, 440.0, 1250.0, 2500.0].iter().map(|f| 0.2 * (TAU * f * i as f64 / 48000.0).sin()).sum::<f64>() as f32).collect();
         let secs = |k: usize| (k * SLICE) as f32 / 48000.0;
@@ -936,7 +1278,7 @@ mod tests {
         type Moving<'a> = Box<dyn Fn(usize) -> Vec<f32> + 'a>;
         let cases: [(&str, Moving<'_>, f64); 5] = [
             ("bell swept", Box::new(|k| only(&[(eq::BELL, 60.0 * 200f32.powf(tri(k, 2.0)), 12.0, 4.0, 1)])), -120.0),
-            ("Q jumping", Box::new(|k| only(&[(eq::BELL, 1000.0, 12.0, if (k / 200) % 2 == 0 { 0.5 } else { 18.0 }, 1)])), -100.0),
+            ("Q jumping", Box::new(|k| only(&[(eq::BELL, 1000.0, 12.0, if (k / 200) % 2 == 0 { 0.5 } else { 18.0 }, 1)])), -130.0),
             ("gain jumping", Box::new(|k| only(&[(eq::BELL, 100.0, if (k / 200) % 2 == 0 { 0.0 } else { 24.0 }, 1.0, 1)])), -130.0),
             ("low cut swept", Box::new(|k| only(&[(eq::LOW_CUT, 20.0 * 100f32.powf(tri(k, 2.0)), 0.0, 0.707, 5)])), -130.0),
             ("shelf ramping", Box::new(|k| only(&[(eq::LOW_SHELF, 200.0, -24.0 + 48.0 * (secs(k) * 4.0).fract(), 0.707, 3)])), -120.0),

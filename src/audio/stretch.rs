@@ -1,10 +1,10 @@
-use std::f32::consts::{PI, TAU};
-use std::sync::{Arc, OnceLock};
+use std::f32::consts::TAU;
+use std::sync::OnceLock;
 
 use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
 
 use super::dsp::{Block, SLICE};
+use super::stft::{Overlap, Transform, find_peaks, turned};
 use crate::audio_data::AudioBuffer;
 use crate::model::StretchMode;
 
@@ -98,8 +98,7 @@ fn kernel(x: f32) -> f32 {
     table[i] as f32 + (table[i + 1] as f32 - table[i] as f32) * f
 }
 
-fn kernel64(x: f64) -> f64 {
-    let table = kernel_table();
+fn kernel64(table: &[f64], x: f64) -> f64 {
     let p = x.abs() * TABLE_RES as f64;
     let i = p as usize;
     if i + 1 >= table.len() {
@@ -108,10 +107,30 @@ fn kernel64(x: f64) -> f64 {
     table[i] + (table[i + 1] - table[i]) * (p - i as f64)
 }
 
+/// How far `near` reaches to either side, in zero crossings.
+const NEAR: usize = 8;
+
 /// What a sound holds at `pos` (in its samples), between them, read as clips are read but in 64 bit,
 /// for devices: `at` gives both sides of sample `i`. Moving `step` of its samples a sample, faster
 /// than its own rate, it is lowpassed below the new Nyquist frequency, so nothing folds back.
 pub fn sinc(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
+    between(kernel_table(), ZEROS, pos, step, at)
+}
+
+/// `sinc`, reaching half as far to either side, in half the time: for grains, whose fading over one
+/// another is louder than what that lets by.
+pub fn near(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
+    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let window = |t: f64| 0.42 + 0.5 * (std::f64::consts::PI * t).cos() + 0.08 * (2.0 * std::f64::consts::PI * t).cos();
+        let sinc = |x: f64| if x == 0.0 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+        (0..NEAR * TABLE_RES + 2).map(|i| i as f64 / TABLE_RES as f64).map(|x| if x < NEAR as f64 { sinc(x) * window(x / NEAR as f64) } else { 0.0 }).collect()
+    });
+    between(table, NEAR, pos, step, at)
+}
+
+/// What a sound holds at `pos` through the kernel in `table`, `zeros` zero crossings to either side.
+fn between(table: &[f64], zeros: usize, pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
     let base = pos.floor();
     let frac = pos - base;
     let i = base as i64;
@@ -119,10 +138,10 @@ pub fn sinc(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
     if frac < 1e-9 && cutoff == 1.0 {
         return at(i);
     }
-    let half = ((ZEROS as f64 / cutoff).ceil() as i64).min(64);
+    let half = ((zeros as f64 / cutoff).ceil() as i64).min(64);
     let mut out = [0.0; 2];
     for k in -half + 1..=half {
-        let w = kernel64((k as f64 - frac) * cutoff) * cutoff;
+        let w = kernel64(table, (k as f64 - frac) * cutoff) * cutoff;
         if w != 0.0 {
             let [l, r] = at(i + k);
             out = [out[0] + l * w, out[1] + r * w];
@@ -273,43 +292,6 @@ impl Stretcher for Beats {
     }
 }
 
-struct Ola {
-    l: Vec<f32>,
-    r: Vec<f32>,
-}
-
-impl Ola {
-    fn new(size: usize) -> Self {
-        Self {
-            l: vec![0.0; size],
-            r: vec![0.0; size],
-        }
-    }
-
-    fn clear(&mut self) {
-        self.l.fill(0.0);
-        self.r.fill(0.0);
-    }
-
-    fn index(&self, n: i64) -> usize {
-        n.rem_euclid(self.l.len() as i64) as usize
-    }
-
-    fn add(&mut self, n: i64, l: f32, r: f32) {
-        let i = self.index(n);
-        self.l[i] += l;
-        self.r[i] += r;
-    }
-
-    fn take(&mut self, n: i64) -> (f32, f32) {
-        let i = self.index(n);
-        let v = (self.l[i], self.r[i]);
-        self.l[i] = 0.0;
-        self.r[i] = 0.0;
-        v
-    }
-}
-
 const WS_N: usize = 1024;
 const WS_HS: i64 = 512;
 const WS_TOL: i64 = 384;
@@ -319,7 +301,7 @@ const WS_REACH: f64 = (WS_N / 2) as f64 + WS_TOL as f64;
 
 pub struct Wsola {
     window: Vec<f32>,
-    ola: Ola,
+    ola: Overlap,
     next_center: i64,
     expected: i64,
     previous: Option<i64>,
@@ -329,7 +311,7 @@ impl Wsola {
     fn new() -> Self {
         Self {
             window: (0..WS_N).map(|i| 0.5 - 0.5 * (TAU * i as f32 / WS_N as f32).cos()).collect(),
-            ola: Ola::new(WS_N * 4 + SLICE),
+            ola: Overlap::new(WS_N * 4 + SLICE),
             next_center: 0,
             expected: i64::MIN,
             previous: None,
@@ -342,41 +324,59 @@ impl Wsola {
 
     fn choose(&self, buf: &AudioBuffer, target: i64) -> i64 {
         let Some(prev) = self.previous else { return target };
-        let natural = prev + WS_HS;
-        let half = WS_N as i64 / 2;
-        let score = |delta: i64, step: usize| -> f32 {
-            let cand = target + delta;
-            let mut acc = 0f32;
-            let mut i = 0;
-            while i < WS_N {
-                let a = Self::mono(buf, natural - half + i as i64);
-                let b = Self::mono(buf, cand - half + i as i64);
-                acc += a * b * self.window[i];
-                i += step;
-            }
-            acc
-        };
-        let mut best = 0i64;
-        let mut best_score = f32::MIN;
-        let mut delta = -WS_TOL;
-        while delta <= WS_TOL {
-            let s = score(delta, 4);
-            if s > best_score {
-                best_score = s;
-                best = delta;
-            }
-            delta += 4;
-        }
-        let coarse = best;
-        for d in coarse - 3..=coarse + 3 {
-            let s = score(d, 2);
-            if s > best_score {
-                best_score = s;
-                best = d;
-            }
-        }
-        target + best
+        fit(prev + WS_HS, target, WS_TOL, &self.window, false, |i| Self::mono(buf, i)) as i64
     }
+}
+
+/// Where within `reach` of `target` a sound goes on most as it does at `natural`, for a grain taken
+/// there to follow one that would have gone on at `natural` without a seam: the two are compared
+/// over `window`, weighted by it, about their middles. The louder of two as like is taken, and a
+/// whole sample, unless they are compared `even`ly: then only how like they are counts, between
+/// samples too.
+pub fn fit(natural: i64, target: i64, reach: i64, window: &[f32], even: bool, at: impl Fn(i64) -> f32) -> f64 {
+    let half = window.len() as i64 / 2;
+    let score = |delta: i64, step: usize| -> f32 {
+        let cand = target + delta;
+        let (mut acc, mut all) = (0f32, 1e-9f32);
+        let mut i = 0;
+        while i < window.len() {
+            let a = at(natural - half + i as i64);
+            let b = at(cand - half + i as i64);
+            acc += a * b * window[i];
+            if even {
+                all += b * b * window[i];
+            }
+            i += step;
+        }
+        if even { acc / all.sqrt() } else { acc }
+    };
+    let mut best = 0i64;
+    let mut best_score = f32::MIN;
+    let mut delta = -reach;
+    while delta <= reach {
+        let s = score(delta, 4);
+        if s > best_score {
+            best_score = s;
+            best = delta;
+        }
+        delta += 4;
+    }
+    let coarse = best;
+    for d in coarse - 3..=coarse + 3 {
+        let s = score(d, 2);
+        if s > best_score {
+            best_score = s;
+            best = d;
+        }
+    }
+    let part = if even {
+        let (p, c, q) = (score(best - 1, 1), score(best, 1), score(best + 1, 1));
+        let bend = p - 2.0 * c + q;
+        if bend < 0.0 { (0.5 * (p - q) / bend).clamp(-0.5, 0.5) } else { 0.0 }
+    } else {
+        0.0
+    };
+    (target + best) as f64 + part as f64
 }
 
 impl Stretcher for Wsola {
@@ -424,44 +424,30 @@ const PV_HS: i64 = 1024;
 const PV_REACH: f64 = (PV_N / 2) as f64;
 
 pub struct Vocoder {
-    forward: Arc<dyn Fft<f32>>,
-    inverse: Arc<dyn Fft<f32>>,
-    window: Vec<f32>,
-    scratch: Vec<Complex<f32>>,
+    transform: Transform,
     cur: Vec<Complex<f32>>,
     prev: Vec<Complex<f32>>,
     phase: [Vec<f32>; 2],
     energy: [f32; 2],
     mags: Vec<f32>,
     peaks: Vec<usize>,
-    ola: Ola,
+    ola: Overlap,
     next_center: i64,
     expected: i64,
     fresh: bool,
 }
 
-fn princarg(x: f32) -> f32 {
-    x - TAU * ((x + PI) / TAU).floor()
-}
-
 impl Vocoder {
     fn new() -> Self {
-        let mut planner = FftPlanner::<f32>::new();
-        let forward = planner.plan_fft_forward(PV_N);
-        let inverse = planner.plan_fft_inverse(PV_N);
-        let scratch_len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
         Self {
-            forward,
-            inverse,
-            window: (0..PV_N).map(|i| 0.5 - 0.5 * (TAU * i as f32 / PV_N as f32).cos()).collect(),
-            scratch: vec![Complex::new(0.0, 0.0); scratch_len],
+            transform: Transform::new(PV_N),
             cur: vec![Complex::new(0.0, 0.0); PV_N],
             prev: vec![Complex::new(0.0, 0.0); PV_N],
             phase: [vec![0.0; PV_N / 2 + 1], vec![0.0; PV_N / 2 + 1]],
             energy: [0.0; 2],
             mags: vec![0.0; PV_N / 2 + 1],
             peaks: Vec::with_capacity(PV_N / 2),
-            ola: Ola::new(PV_N * 3 + SLICE),
+            ola: Overlap::new(PV_N * 3 + SLICE),
             next_center: 0,
             expected: i64::MIN,
             fresh: true,
@@ -472,9 +458,9 @@ impl Vocoder {
         let half = PV_N as i64 / 2;
         let target = if into_prev { &mut self.prev } else { &mut self.cur };
         for (i, c) in target.iter_mut().enumerate() {
-            *c = Complex::new(read(buf, ch, center - half + i as i64) * self.window[i], 0.0);
+            *c = Complex::new(read(buf, ch, center - half + i as i64) * self.transform.window[i], 0.0);
         }
-        self.forward.process_with_scratch(target, &mut self.scratch);
+        self.transform.forward(target);
     }
 
     /// One frame of `ch`, read around `source` and written around `out_center`; `held` where the
@@ -491,14 +477,7 @@ impl Vocoder {
         let onset = energy > self.energy[ch] * 4.0 + 1e-9;
         self.energy[ch] = energy;
         let reset = self.fresh || onset;
-        self.peaks.clear();
-        for m in 2..bins - 2 {
-            let v = self.mags[m];
-            if v > self.mags[m - 1] && v >= self.mags[m + 1] && v > self.mags[m - 2] && v >= self.mags[m + 2] {
-                self.peaks.push(m);
-            }
-        }
-        let hs = PV_HS as f32;
+        find_peaks(&self.mags, 2, &mut self.peaks);
         let phase = &mut self.phase[ch];
         if reset {
             for (p, c) in phase.iter_mut().zip(&self.cur[..bins]) {
@@ -513,9 +492,7 @@ impl Vocoder {
                     phase[m] = cur[m].arg();
                     return;
                 }
-                let omega = TAU * m as f32 / PV_N as f32;
-                let delta = princarg(cur[m].arg() - prev[m].arg() - omega * hs);
-                phase[m] += hs * (omega + delta / hs);
+                phase[m] += turned(m, prev[m], cur[m], PV_N, PV_HS as usize);
             };
             if self.peaks.is_empty() {
                 for m in 0..bins {
@@ -543,11 +520,11 @@ impl Vocoder {
         for m in 1..PV_N / 2 {
             self.cur[PV_N - m] = self.cur[m].conj();
         }
-        self.inverse.process_with_scratch(&mut self.cur, &mut self.scratch);
+        self.transform.inverse(&mut self.cur);
         let norm = 1.0 / (PV_N as f32 * 1.5);
         let half = PV_N as i64 / 2;
         for i in 0..PV_N {
-            let v = self.cur[i].re * self.window[i] * norm;
+            let v = self.cur[i].re * self.transform.window[i] * norm;
             let n = out_center - half + i as i64;
             if ch == 0 {
                 self.ola.add(n, v, 0.0);
@@ -595,6 +572,7 @@ impl Stretcher for Vocoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustfft::FftPlanner;
 
     const RATE: u32 = 48000;
 

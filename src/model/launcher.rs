@@ -5,7 +5,7 @@
 
 use super::{Clip, Project, Uid};
 
-/// How many rows the launcher shows at least.
+/// How many rows the launcher shows at least, before any are added.
 pub const MIN_ROWS: usize = 8;
 
 /// A clip in the launcher: in the column of `track`, `row` down.
@@ -50,10 +50,36 @@ impl Project {
         self.slots.iter().rev().find(|s| s.track == track && s.row == row)
     }
 
-    /// How many rows the launcher shows: one empty below the last filled, and at least `MIN_ROWS`.
+    /// How many rows the launcher shows: those there are (`slot_rows`), and always one empty below
+    /// the last filled.
     pub fn launcher_rows(&self) -> usize {
+        self.rows_needed().max(self.slot_rows)
+    }
+
+    /// The fewest rows it can have: one empty below the last filled, and at least `MIN_ROWS`.
+    fn rows_needed(&self) -> usize {
         let shown = |s: &&Slot| self.track(s.track).is_some_and(|t| !t.group);
         self.slots.iter().filter(shown).map(|s| s.row + 2).max().unwrap_or(0).max(MIN_ROWS)
+    }
+
+    /// Adds an empty row at the launcher's end.
+    pub fn add_launcher_row(&mut self) {
+        self.slot_rows = self.launcher_rows() + 1;
+    }
+
+    /// Whether the launcher's last row can go: it is empty, and leaves another
+    /// empty one below the clips.
+    pub fn can_remove_launcher_row(&self) -> bool {
+        self.launcher_rows() > self.rows_needed()
+    }
+
+    /// Takes the launcher's last row away, if it can go. Says whether it did.
+    pub fn remove_launcher_row(&mut self) -> bool {
+        let can = self.can_remove_launcher_row();
+        if can {
+            self.slot_rows = self.launcher_rows() - 1;
+        }
+        can
     }
 
     /// Puts `clip` in the slot at `row` of `track`, in place of what it held. Not on a group.
@@ -209,6 +235,31 @@ mod tests {
             history.undo(&mut project, &mut selection);
             assert_eq!(project.slots.len(), 1);
         }
+    }
+
+    #[test]
+    fn rows_are_added_at_the_end_and_taken_away_down_to_those_in_use() {
+        let (mut project, mut selection, mut history, entry) = banked(ClipKind::Midi);
+        let lead = project.tracks[0].id;
+        assert!(!project.remove_launcher_row(), "the first eight stay");
+        project.add_launcher_row();
+        history.commit(&mut project, &selection, false, None);
+        assert_eq!((project.launcher_rows(), history.entries().last().unwrap().label.as_str()), (MIN_ROWS + 1, "Clip Launcher Rows"));
+        // It is saved, and a step of the history.
+        let (read, _) = crate::file::read_document(&crate::file::document(&project, &selection, false)).unwrap();
+        assert_eq!(read, project);
+        history.undo(&mut project, &mut selection);
+        assert_eq!(project.launcher_rows(), MIN_ROWS);
+        history.redo(&mut project, &mut selection);
+        assert_eq!(project.launcher_rows(), MIN_ROWS + 1);
+        // A clip in the last row has an empty one below it, and those above it can't go.
+        project.fill_slot(lead, MIN_ROWS, entry);
+        assert_eq!(project.launcher_rows(), MIN_ROWS + 2);
+        assert!(!project.remove_launcher_row());
+        project.add_launcher_row();
+        assert_eq!(project.launcher_rows(), MIN_ROWS + 3, "one more than are shown");
+        assert!(project.remove_launcher_row() && !project.remove_launcher_row());
+        assert_eq!(project.launcher_rows(), MIN_ROWS + 2);
     }
 
     #[test]

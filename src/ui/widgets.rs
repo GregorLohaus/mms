@@ -587,7 +587,10 @@ pub fn bar<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, add: impl 
 
 /// The `bar` over a panel: its tabs, and what it shows.
 pub fn panel_bar<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    bar_in(ui, id_salt, rect, theme::panel_dark(), add)
+    // Its ends lie on the lines beside the panel, as those of the tables under it do.
+    let inner = bar_in(ui, id_salt, rect.shrink2(vec2(1.0, 0.0)), theme::panel_dark(), add);
+    sides(ui, rect);
+    inner
 }
 
 /// The `bar` in the corner beside a ruler, over the names of what is along it.
@@ -2264,7 +2267,7 @@ fn cells_across(ui: &mut Ui, count: usize, stretch: bool, mut add: impl FnMut(&m
     let fit = (((width - 1.0) / (KNOB_CELL.x - 1.0)).floor().max(1.0) as usize).min(count);
     // A full row is stretched to fill the width; a short one only so far, the rest left blank.
     let (cols, cell_w) = match stretch {
-        true if count >= fit => (fit, width / fit as f32),
+        true if count >= fit => (fit, (width - 1.0) / fit as f32),
         true => (fit, (width / fit as f32).min(KNOB_CELL.x * 1.75)),
         false => (((width + 1.0) / (KNOB_CELL.x - 1.0)).floor().max(1.0) as usize, KNOB_CELL.x - 1.0),
     };
@@ -2831,6 +2834,27 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
 const GRID_CELL: egui::Vec2 = vec2(116.0, 40.0);
 /// How wide the cells down a `CellGrid`'s start are, which name its rows.
 const GRID_START_W: f32 = 52.0;
+/// How wide a slim column of a `CellGrid` is: two buttons in its head.
+const GRID_SLIM_W: f32 = theme::ROW_H * 2.0 - 1.0;
+/// How tall a band over the heads of a `CellGrid` is.
+const GRID_BAND_H: f32 = 16.0;
+
+/// How wide a column of a `CellGrid` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GridColumn {
+    /// Wide enough for a slot.
+    Full,
+    /// For buttons alone: what stands for a group of columns.
+    Slim,
+}
+
+/// A band over the heads of some columns next to each other, showing that they belong together.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GridBand {
+    pub columns: std::ops::Range<usize>,
+    /// How many bands it is inside of, over it.
+    pub level: usize,
+}
 
 /// A cell of a `CellGrid`, for its caller to fill.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -2841,6 +2865,10 @@ pub enum GridCell {
     Head(usize),
     /// The cell at a row's start, naming it.
     Start(usize),
+    /// The band of this index over the heads.
+    Band(usize),
+    /// The cell under the last row's start, one row high.
+    Foot,
     /// The cell of a column in a row.
     Cell(usize, usize),
 }
@@ -2854,28 +2882,43 @@ pub struct GridView {
 
 /// A table of cells in columns and rows (the Clip Launcher's slots): a row of heads across the
 /// top, a cell naming each row down its start, and the cells between, sharing their lines as a
-/// table's rows do. Where it is larger than its room it scrolls both ways, its heads and its start
-/// staying in view. Each cell is a row of cells of its own (`fold_cell`, `text_cell`, `at_end`…),
+/// table's rows do. Bands over the heads hold columns together. Where it is larger than its room it
+/// scrolls both ways, its bands, its heads and its start staying in view. Each cell is a row of cells of its own (`fold_cell`, `text_cell`, `at_end`…),
 /// as tall as it is.
 pub struct CellGrid {
     id: egui::Id,
-    columns: usize,
+    columns: Vec<GridColumn>,
     rows: usize,
+    bands: Vec<GridBand>,
 }
 
 impl CellGrid {
     /// A grid of `columns` and `rows`, `id_salt` telling it from others in its table.
-    pub fn new(id_salt: impl std::hash::Hash, columns: usize, rows: usize) -> Self {
-        Self { id: egui::Id::new(id_salt), columns, rows }
+    pub fn new(id_salt: impl std::hash::Hash, columns: Vec<GridColumn>, rows: usize) -> Self {
+        Self { id: egui::Id::new(id_salt), columns, rows, bands: Vec::new() }
+    }
+
+    /// With `bands` over its heads.
+    pub fn bands(self, bands: Vec<GridBand>) -> Self {
+        Self { bands, ..self }
     }
 
     /// The grid under the rows of `table` so far, filling the rest of it, `add` filling the cells in
     /// view. Says how far it is scrolled.
     pub fn show(self, table: &mut Table<'_>, mut add: impl FnMut(&mut Ui, GridCell)) -> GridView {
         // Sharing their lines, each takes a point less than its size.
-        let step = GRID_CELL - vec2(1.0, 1.0);
-        let head_h = theme::ROW_H;
-        let content = vec2(GRID_START_W + self.columns as f32 * step.x, head_h + self.rows as f32 * step.y);
+        let row_step = GRID_CELL.y - 1.0;
+        let band_step = GRID_BAND_H - 1.0;
+        let bands_h = self.bands.iter().map(|b| b.level + 1).max().unwrap_or(0) as f32 * band_step;
+        let head_h = bands_h + theme::ROW_H;
+        // How far each column's start is from the first's, and the last one's end.
+        let mut starts = vec![0.0];
+        for column in &self.columns {
+            let width = if *column == GridColumn::Slim { GRID_SLIM_W } else { GRID_CELL.x };
+            starts.push(starts[starts.len() - 1] + width - 1.0);
+        }
+        let columns = self.columns.len();
+        let content = vec2(GRID_START_W + starts[columns], head_h + self.rows as f32 * row_step + theme::ROW_H - 1.0);
         let output = egui::ScrollArea::both().id_salt(self.id).auto_shrink([false, false]).show_viewport(table.ui(), |ui, viewport| {
             let (area, _) = ui.allocate_exact_size(content.max(ui.available_size()), Sense::hover());
             // On whole points, so that the lines are sharp wherever it is scrolled to.
@@ -2885,8 +2928,14 @@ impl CellGrid {
             let heads = Rect::from_x_y_ranges(corner.right()..=seen.right(), corner.y_range()).intersect(seen);
             let start = Rect::from_x_y_ranges(corner.x_range(), corner.bottom()..=seen.bottom()).intersect(seen);
             let body = Rect::from_min_max(pos2(corner.right(), corner.bottom()), seen.max).intersect(seen);
-            let column_x = |c: usize| origin.x + GRID_START_W - 1.0 + c as f32 * step.x;
-            let row_y = |r: usize| origin.y + head_h - 1.0 + r as f32 * step.y;
+            // Of the columns from one to another, with the line after the last.
+            let across = |from: usize, to: usize| {
+                let first = origin.x + GRID_START_W - 1.0;
+                egui::Rangef::new(first + starts[from], first + starts[to] + 1.0)
+            };
+            let row_y = |r: usize| origin.y + head_h - 1.0 + r as f32 * row_step;
+            let row = |r: usize| egui::Rangef::new(row_y(r), row_y(r) + GRID_CELL.y);
+            let head = egui::Rangef::new(corner.bottom() - theme::ROW_H, corner.bottom());
             let mut cell = |ui: &mut Ui, rect: Rect, clip: Rect, what: GridCell| {
                 if !clip.intersects(rect) {
                     return;
@@ -2900,21 +2949,32 @@ impl CellGrid {
                 outline(cell.painter(), rect);
             };
             for r in 0..self.rows {
-                for c in 0..self.columns {
-                    cell(ui, Rect::from_min_size(pos2(column_x(c), row_y(r)), GRID_CELL), body, GridCell::Cell(c, r));
+                for c in 0..columns {
+                    cell(ui, Rect::from_x_y_ranges(across(c, c + 1), row(r)), body, GridCell::Cell(c, r));
                 }
             }
             for r in 0..self.rows {
-                cell(ui, Rect::from_min_size(pos2(corner.left(), row_y(r)), vec2(GRID_START_W, GRID_CELL.y)), start, GridCell::Start(r));
+                cell(ui, Rect::from_x_y_ranges(corner.x_range(), row(r)), start, GridCell::Start(r));
             }
-            for c in 0..self.columns {
-                cell(ui, Rect::from_min_size(pos2(column_x(c), corner.top()), vec2(GRID_CELL.x, head_h)), heads, GridCell::Head(c));
+            let foot = Rect::from_min_size(pos2(corner.left(), row_y(self.rows)), vec2(GRID_START_W, theme::ROW_H));
+            cell(ui, foot, start, GridCell::Foot);
+            for c in 0..columns {
+                cell(ui, Rect::from_x_y_ranges(across(c, c + 1), head), heads, GridCell::Head(c));
+            }
+            for (i, band) in self.bands.iter().enumerate() {
+                let top = corner.top() + band.level as f32 * band_step;
+                let whole = across(band.columns.start, band.columns.end);
+                // From where it comes into view, so that its name does too.
+                let shown = egui::Rangef::new(whole.min.max(corner.right() - 1.0), whole.max);
+                if shown.span() > 1.0 {
+                    cell(ui, Rect::from_x_y_ranges(shown, egui::Rangef::new(top, top + GRID_BAND_H)), heads, GridCell::Band(i));
+                }
             }
             cell(ui, corner, corner.intersect(seen), GridCell::Corner);
         });
         let offset = output.state.offset;
-        let first = |offset: f32, step: f32| (offset / step - 0.01).ceil().max(0.0) as usize;
-        GridView { column: first(offset.x, step.x), row: first(offset.y, step.y) }
+        // One a hair out of view counts as in it.
+        GridView { column: starts.iter().position(|x| *x + 1.0 >= offset.x).unwrap_or(columns), row: (offset.y / row_step - 0.01).ceil().max(0.0) as usize }
     }
 }
 
@@ -3016,7 +3076,7 @@ impl<'a> SlotCell<'a> {
         let lit = !matches!(self.launched, State::Queued) || blink(ui);
         let playing = matches!(self.launched, State::Playing | State::Recording | State::Stopping);
         let tone = if self.launched == State::Recording { theme::arm() } else { theme::live() };
-        let button = Rect::from_min_size(inner.min, vec2(20.0, inner.height()));
+        let button = if self.group { inner } else { Rect::from_min_size(inner.min, vec2(20.0, inner.height())) };
         // The key that launches it, at its top right, which its name stops short of.
         let key = self.key.map(|key| painter.layout_no_wrap(key, FontId::monospace(BADGE_TEXT), theme::text()));
         let name_end = inner.right() - 4.0 - key.as_ref().map_or(0.0, |k| k.size().x + 6.0);
@@ -3072,30 +3132,21 @@ pub struct ColumnHead {
     pub name: Response,
     /// The stop button.
     pub stop: Response,
-    /// A group's fold arrow.
-    pub fold: Option<Response>,
 }
 
 /// The head of a column of the Clip Launcher, a head of its `CellGrid`: its track's colour at its
-/// start (as a lane's name has it), a group's fold arrow, its name, and at its end the button
-/// stopping what plays there, lit while something does.
+/// start (as a lane's name has it), its name, and at its end the button stopping what plays there,
+/// lit while something does.
 pub struct ColumnHeadCell<'a> {
     name: &'a str,
     color: Color32,
-    fold: Option<bool>,
     selected: bool,
     playing: bool,
 }
 
 impl<'a> ColumnHeadCell<'a> {
     pub fn new(name: &'a str, color: Color32) -> Self {
-        ColumnHeadCell { name, color, fold: None, selected: false, playing: false }
-    }
-
-    /// A group's, folded or not.
-    pub fn fold(mut self, folded: Option<bool>) -> Self {
-        self.fold = folded;
-        self
+        ColumnHeadCell { name, color, selected: false, playing: false }
     }
 
     /// Its track is the one selected.
@@ -3112,22 +3163,61 @@ impl<'a> ColumnHeadCell<'a> {
 
     /// The head in the cell `ui` is.
     pub fn show(self, ui: &mut Ui) -> ColumnHead {
-        let ColumnHeadCell { name, color, fold, selected, playing } = self;
+        let ColumnHeadCell { name, color, selected, playing } = self;
         let rect = ui.max_rect();
         if selected {
             ui.painter().rect_filled(rect, 0.0, theme::selection());
         }
         ui.painter().rect_filled(rect.with_max_x(rect.left() + 3.0), 0.0, color);
         let stop = at_end(ui, |ui| stop_cell(ui, playing, &format!("Stop {name}")));
-        let fold = fold.map(|folded| fold_cell(ui, folded));
         let (cell, name_response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(ui)), Sense::click());
         name_response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name));
         if name_response.hovered() {
             ui.painter().rect_filled(cell, 0.0, hover_tint());
         }
         small_text(ui.painter(), cell.shrink2(vec2(INDENT, 0.0)), name, theme::text());
-        ColumnHead { name: name_response, stop: stop.on_hover_text("Stop what plays here, at the next bar"), fold }
+        ColumnHead { name: name_response, stop: stop.on_hover_text(STOPS) }
     }
+}
+
+const STOPS: &str = "Stop what plays here, at the next bar";
+
+/// The head of a group's slim column in the Clip Launcher: its fold arrow, and the button stopping
+/// what plays in the group, called `name`, which its `band_cell` shows. Gives the arrow and the button.
+pub fn group_head_cell(ui: &mut Ui, name: &str, folded: bool, selected: bool, playing: bool) -> (Response, Response) {
+    if selected {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::selection());
+    }
+    let fold = fold_cell(ui, folded);
+    (fold, stop_cell(ui, playing, &format!("Stop {name}")).on_hover_text(STOPS))
+}
+
+/// A band over the heads of a `CellGrid`, `id` its own: a group's colour across its columns, its
+/// name at the start.
+pub fn band_cell(ui: &mut Ui, id: egui::Id, name: &str, color: Color32, selected: bool) -> Response {
+    let rect = ui.max_rect();
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name));
+    ui.painter().rect_filled(rect, 0.0, color);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, hover_tint());
+    }
+    small_text(ui.painter(), rect.shrink2(vec2(4.0, 0.0)), name, theme::contrast_text(color));
+    response.on_hover_text(name)
+}
+
+/// Two buttons in a cell at a list's end, adding to it (`add` saying what) and, where one can go,
+/// taking its last away (`remove`). Says which was clicked: true for adding.
+pub fn add_remove_cell(ui: &mut Ui, add: &str, remove: &str, can_remove: bool) -> Option<bool> {
+    let mut clicked = None;
+    columns(ui, 2, |ui, i| {
+        let (text, tip) = if i == 0 { ("+", add) } else { ("−", remove) };
+        let enabled = i == 0 || can_remove;
+        if ui.add_enabled_ui(enabled, |ui| fill_segment(ui, false, text)).inner.on_hover_text(tip).clicked() {
+            clicked = Some(i == 0);
+        }
+    });
+    clicked
 }
 
 /// A row's cell at the start of the Clip Launcher, a start of its `CellGrid`: its number, and the

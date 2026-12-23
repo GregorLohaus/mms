@@ -1320,8 +1320,9 @@ impl eframe::App for App {
         let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
         let any = |slots: &[layout::Slot]| slots.iter().any(|s| shown(&s.panel));
         let dock_frame = Frame::new().fill(theme::panel());
+        let (at_left, at_right) = (any(&layout.left), any(&layout.right));
 
-        if any(&layout.left) {
+        if at_left {
             let response = egui::SidePanel::left(dock_id("left"))
                 .resizable(true)
                 .default_width(layout.left_width)
@@ -1334,7 +1335,7 @@ impl eframe::App for App {
                 });
             layout.left_width = response.response.rect.width();
         }
-        if any(&layout.right) {
+        if at_right {
             let response = egui::SidePanel::right(dock_id("right"))
                 .resizable(true)
                 .default_width(layout.right_width)
@@ -1355,7 +1356,7 @@ impl eframe::App for App {
             let side = if dock == layout::Dock::Top { egui::TopBottomPanel::top(dock_id(key)) } else { egui::TopBottomPanel::bottom(dock_id(key)) };
             let response = side.resizable(true).default_height(height).height_range(60.0..=900.0).frame(dock_frame).show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                layout::stack(ui, dock_id(key), rect, slots, false, &shown, &mut draw);
+                layout::stack(ui, dock_id(key), layout::between(rect, at_left, at_right), slots, false, &shown, &mut draw);
                 ui.allocate_rect(rect, egui::Sense::hover());
             });
             *layout.height_mut(dock) = response.response.rect.height();
@@ -1364,7 +1365,7 @@ impl eframe::App for App {
             .frame(Frame::new().fill(theme::panel()))
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                layout::stack(ui, dock_id("center"), rect, &mut layout.center, true, &shown, &mut draw);
+                layout::stack(ui, dock_id("center"), layout::between(rect, at_left, at_right), &mut layout.center, true, &shown, &mut draw);
                 ui.advance_cursor_after_rect(rect);
             });
 

@@ -10,7 +10,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::model::drum_machine::{DrumPattern, LINE, PADS, PATTERNS, Source};
 use crate::model::{
-    AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Cycle, Device, DeviceKind, MediaRef, Note,
+    AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Cycle, Device, DeviceKind, MIN_LAUNCHER_ROWS, MediaRef, Note,
     Param, ParamTarget, Pattern, PluginFormat, PluginRef, Project, Settings, Step, Track, Tuning, Uid,
 };
 use crate::history::{self, History};
@@ -717,7 +717,7 @@ pub fn document(project: &Project, selection: &Selection, with_state: bool) -> E
                 .child(Element::new("tracks").children(project.tracks.iter().map(|t| track_element("track", t, with_state))))
                 .child(track_element("master", &project.master, with_state))
                 .child(Element::new("bank").children(project.bank.iter().map(bank_element)))
-                .child(Element::new("launcher").children(project.slots.iter().map(slot_element)))
+                .child(Element::new("launcher").attr_opt("rows", (project.slot_rows > MIN_LAUNCHER_ROWS).then_some(project.slot_rows)).children(project.slots.iter().map(slot_element)))
                 .child(settings_element(&project.settings)),
         )
         .child(selection_element(selection))
@@ -979,6 +979,9 @@ fn read_document_with(root: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<
     }
     project.bank = el.nested("bank", "clip").map(|c| read_banked(c, &mut ids)).collect::<Result<_, _>>()?;
     project.slots = el.nested("launcher", "clip").map(|c| read_slot(c, &mut ids)).collect::<Result<_, _>>()?;
+    if let Some(launcher) = el.find("launcher") {
+        project.slot_rows = launcher.parse_or("rows", MIN_LAUNCHER_ROWS)?.max(MIN_LAUNCHER_ROWS);
+    }
     project.settings = read_settings(el.find("settings"))?;
     project.tidy();
     project.reserve_ids(ids.0.max(el.parse_or("nextId", 0)?));

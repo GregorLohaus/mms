@@ -142,6 +142,7 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         ("project", "tempo") => "Tempo".into(),
         ("project", "beatsPerBar") => "Time Signature".into(),
         ("project", "loopStart") | ("project", "loopEnd") => "Set Loop".into(),
+        ("launcher", "rows") => "Clip Launcher Rows".into(),
         ("settings", _) => "Change Settings".into(),
         _ => format!("Edit {}", titled(name)),
     }

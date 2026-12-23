@@ -66,7 +66,7 @@ link-clips <clip>... | unlink-clips <clip>... | link-identical <track>
 open-clip <clip>
 add-clip <track> midi|audio|video|animation <start> <length>
 bank | bank-place <entry> <track|new> <beat> | bank-remove <entry>...
-launcher | launcher-set <track> <row> <entry> | launcher-clear <track> <row> | launcher-move <track> <row> <to track> <to row> [copy]   (the Clip Launcher's slots, filled from the clip bank; rows from 0)
+launcher | launcher-set <track> <row> <entry> | launcher-clear <track> <row> | launcher-move <track> <row> <to track> <to row> [copy] | launcher-rows [add|remove]   (the Clip Launcher's slots, filled from the clip bank; rows from 0)
 launch <track> <row> [toggle] | launch-row <row> | launcher-stop <track>|all | launcher-fold <group> [on|off] | launcher-keys [on|off] | launcher-quantize [off|beat|bar|2bars|4bars]   (playing them: a group's column launches and stops its tracks')
 paint <clip> [stroke <beat> <#rrggbbaa> <size px of 1080> [taper=0..1] [erase] <x,y>... (0..1 of the frame) | delete <beat> | tween <beat> on|off]   (an animation clip's frames)
 brush [tool brush|eraser|line | color <#rrggbbaa> | size <px> | smoothing <0..1> | taper <0..1> | backdrop paper|song | song-opacity <0..1>]   (the Paint panel's brush)
@@ -1417,6 +1417,23 @@ impl App {
                 let id = self.project.move_slot(from, to, copy).ok_or("nothing to move there: an empty slot, the same one, or a group's")?;
                 self.session.action_label = Some(if copy { "Copy Slot" } else { "Move Slot" }.into());
                 ok(id.0.to_string())
+            }
+            "launcher-rows" => {
+                match args.get(1).map(String::as_str) {
+                    Some("add") => {
+                        self.project.add_launcher_row();
+                        self.session.action_label = Some("Add Launcher Row".into());
+                    }
+                    Some("remove") => {
+                        if !self.project.remove_launcher_row() {
+                            return Err("the last row stays: one empty row below the last clip, and eight at least".into());
+                        }
+                        self.session.action_label = Some("Remove Launcher Row".into());
+                    }
+                    None => {}
+                    _ => return Err("expected add|remove".into()),
+                }
+                ok(self.project.launcher_rows().to_string())
             }
             "launch" => {
                 let track = self.project.tracks[self.track_index(args, 1)?].id;

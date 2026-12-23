@@ -627,6 +627,14 @@ const SPLIT: f32 = 1.0;
 const GRAB: f32 = 3.0;
 const MIN_SHARE: f32 = 0.06;
 
+/// `rect`, a dock's between those at the sides (`left` and `right`, where there are), reaching onto the
+/// lines that close them off, which are theirs: so the lines a panel draws along its edges lie on them,
+/// in place of beside them.
+pub fn between(rect: Rect, left: bool, right: bool) -> Rect {
+    let reach = |there: bool| if there { SPLIT } else { 0.0 };
+    Rect::from_min_max(pos2(rect.left() - reach(left), rect.top()), pos2(rect.right() + reach(right), rect.bottom()))
+}
+
 /// Lays a dock's shown panels out along `rect`, one after another, with draggable splitters between
 /// them that trade size between neighbours.
 pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool, shown: &dyn Fn(&Panel) -> bool, draw: &mut dyn FnMut(&mut Ui, Rect, &Panel)) {

@@ -5,14 +5,15 @@
 //! button at the start launches all of it. Clips come in by dragging an entry of the Clip Bank onto
 //! a slot, or by picking one from the list a click on an empty slot (a right-click on a full one)
 //! opens; a slot dragged onto another moves its clip there, or copies it with the copy modifier.
-//! With Keys on, the computer keyboard launches the slots in view: four rows of ten keys.
+//! A group's column is a slim one, its band reaching over the columns of its tracks; the buttons under
+//! the last row add rows and take them away. With Keys on, the computer keyboard launches the slots in view: four rows of ten keys.
 
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, Event, PointerButton, Rect, Ui};
 
 use super::arranger::{Looks, paint_preview};
-use super::widgets::{self, CellGrid, Dropdown, GridCell, Opener, SlotCell};
+use super::widgets::{self, CellGrid, Dropdown, GridBand, GridCell, GridColumn, Opener, SlotCell};
 use crate::keymap::{self, LAUNCH_COLUMNS, LAUNCH_KEYS};
 use crate::launch::{Quantize, State};
 use crate::media_cache::MediaCache;
@@ -33,6 +34,25 @@ fn members(project: &Project, index: usize) -> Vec<Uid> {
     }
 }
 
+/// The columns the computer keyboard launches, of `cols`: the first ten from the one at `from` that
+/// have slots, which a group's hasn't.
+fn key_columns(project: &Project, cols: &[usize], from: usize) -> Vec<usize> {
+    (from..cols.len()).filter(|c| !project.tracks[cols[*c]].group).take(LAUNCH_COLUMNS).collect()
+}
+
+/// The groups among `cols`, each with the columns a band over them reaches across: its own and those
+/// of what is in it.
+fn bands(project: &Project, cols: &[usize]) -> Vec<(usize, GridBand)> {
+    let groups = cols.iter().enumerate().filter(|(_, i)| project.tracks[**i].group);
+    groups
+        .map(|(c, &index)| {
+            let end = project.block_end(index);
+            let inside = cols[c..].iter().take_while(|i| **i < end).count();
+            (index, GridBand { columns: c..c + inside, level: project.depth(index) })
+        })
+        .collect()
+}
+
 enum Action {
     Launch(Uid, usize),
     LaunchRow(usize),
@@ -43,12 +63,14 @@ enum Action {
     Move((Uid, usize), (Uid, usize), bool),
     Select(Uid),
     Fold(Uid),
+    AddRow,
+    RemoveRow,
 }
 
 /// What the computer keyboard does while it launches slots, for a hover text.
 fn keys_help() -> String {
     format!(
-        "Launch the slots in view from the computer keyboard ({}): the row of digits, then QWERTY, ASDF and ZXCV, ten columns each, from the first in view; a slot's key pressed again stops it. Meanwhile those keys play no notes and are no other shortcuts; Space still plays and stops",
+        "Launch the slots in view from the computer keyboard ({}): the row of digits, then QWERTY, ASDF and ZXCV, ten columns each, from the first in view (groups have no keys); a slot's key pressed again stops it. Meanwhile those keys play no notes and are no other shortcuts; Space still plays and stops",
         keymap::text(keymap::Action::LauncherKeys)
     )
 }
@@ -61,6 +83,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
     let spb = project.seconds_per_beat();
     let copying = keymap::active(ui, keymap::Action::CopyDrag);
     let (keys, window) = (session.launch.keys, session.launch.window);
+    let keyed = key_columns(project, &cols, window.0);
+    let (groups, bands): (Vec<usize>, Vec<GridBand>) = bands(project, &cols).into_iter().unzip();
     let view = widgets::table(ui, |table| {
         let playing = session.launch.playing.len();
         let detail = match playing {
@@ -80,23 +104,42 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
             table.note("Add a track to launch clips on it.");
             return None;
         }
-        let view = CellGrid::new("launcher", cols.len(), rows).show(table, |ui, cell| match cell {
+        let widths = cols.iter().map(|i| if project.tracks[*i].group { GridColumn::Slim } else { GridColumn::Full }).collect();
+        let view = CellGrid::new("launcher", widths, rows).bands(bands).show(table, |ui, cell| match cell {
             GridCell::Corner => {}
+            GridCell::Band(i) => {
+                let track = &project.tracks[groups[i]];
+                if widgets::band_cell(ui, egui::Id::new(("launcher_group", track.id)), &track.name, track.color, session.selection.track == Some(track.id)).clicked() {
+                    actions.push(Action::Select(track.id));
+                }
+            }
+            GridCell::Foot => match widgets::add_remove_cell(ui, "Add a row", "Remove the last row, an empty one", project.can_remove_launcher_row()) {
+                Some(true) => actions.push(Action::AddRow),
+                Some(false) => actions.push(Action::RemoveRow),
+                None => {}
+            },
             GridCell::Head(c) => {
                 let index = cols[c];
                 let track = &project.tracks[index];
                 let members = members(project, index);
                 let playing = session.launch.playing.iter().any(|p| members.contains(&p.track));
-                let fold = track.group.then(|| session.launcher_folded.contains(&track.id));
-                let head = widgets::ColumnHeadCell::new(&track.name, track.color).fold(fold).selected(session.selection.track == Some(track.id)).playing(playing).show(ui);
+                let selected = session.selection.track == Some(track.id);
+                if track.group {
+                    let (fold, stop) = widgets::group_head_cell(ui, &track.name, session.launcher_folded.contains(&track.id), selected, playing);
+                    if fold.clicked() {
+                        actions.push(Action::Fold(track.id));
+                    }
+                    if stop.clicked() {
+                        actions.push(Action::Stop(track.id));
+                    }
+                    return;
+                }
+                let head = widgets::ColumnHeadCell::new(&track.name, track.color).selected(selected).playing(playing).show(ui);
                 if head.name.clicked() {
                     actions.push(Action::Select(track.id));
                 }
                 if head.stop.clicked() {
                     actions.push(Action::Stop(track.id));
-                }
-                if head.fold.is_some_and(|f| f.clicked()) {
-                    actions.push(Action::Fold(track.id));
                 }
             }
             GridCell::Start(row) => {
@@ -110,9 +153,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                 let index = cols[c];
                 let track = &project.tracks[index];
                 let id = egui::Id::new(("launcher_slot", track.id, row));
-                let n = (c.checked_sub(window.0), row.checked_sub(window.1));
-                let key = match n {
-                    (Some(x), Some(y)) if keys && x < LAUNCH_COLUMNS && y * LAUNCH_COLUMNS + x < LAUNCH_KEYS => Some(keymap::text(keymap::Action::Launch((y * LAUNCH_COLUMNS + x) as u8))).filter(|k| !k.is_empty()),
+                let key = match (keyed.iter().position(|k| *k == c), row.checked_sub(window.1)) {
+                    (Some(x), Some(y)) if keys && y * LAUNCH_COLUMNS + x < LAUNCH_KEYS => Some(keymap::text(keymap::Action::Launch((y * LAUNCH_COLUMNS + x) as u8))).filter(|k| !k.is_empty()),
                     _ => None,
                 };
                 if track.group {
@@ -126,7 +168,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                     } else {
                         State::Idle
                     };
-                    let response = SlotCell::group(track.color, filled).launched(state, None).key(key).show(ui, id);
+                    let response = SlotCell::group(track.color, filled).launched(state, None).show(ui, id).on_hover_text(format!("Launch the slots of {} in this row", track.name));
                     if response.clicked() && filled {
                         actions.push(Action::Launch(track.id, row));
                     }
@@ -209,6 +251,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                 }
             }
             Action::Select(track) => session.selection.track = Some(track),
+            Action::AddRow => {
+                project.add_launcher_row();
+                session.action_label = Some("Add Launcher Row".into());
+            }
+            Action::RemoveRow => {
+                if project.remove_launcher_row() {
+                    session.action_label = Some("Remove Launcher Row".into());
+                }
+            }
             Action::Fold(track) => {
                 if !session.launcher_folded.remove(&track) {
                     session.launcher_folded.insert(track);
@@ -242,13 +293,14 @@ pub fn keys(ctx: &egui::Context, project: &Project, session: &mut Session) {
     ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key, repeat: true, .. } if bound.contains(key))));
     let cols = columns(project, &session.launcher_folded);
     let window = session.launch.window;
+    let keyed = key_columns(project, &cols, window.0);
     for n in 0..LAUNCH_KEYS {
         if !ctx.input_mut(|i| keymap::pressed(i, keymap::Action::Launch(n as u8))) {
             continue;
         }
-        let (column, row) = (window.0 + n % LAUNCH_COLUMNS, window.1 + n / LAUNCH_COLUMNS);
-        if let Some(&index) = cols.get(column) {
-            let track = project.tracks[index].id;
+        let row = window.1 + n / LAUNCH_COLUMNS;
+        if let Some(&column) = keyed.get(n % LAUNCH_COLUMNS) {
+            let track = project.tracks[cols[column]].id;
             session.launch.toggle(project, &mut session.transport, track, row);
         }
     }
@@ -275,5 +327,54 @@ mod tests {
         folded.insert(group);
         project.track_mut(group).unwrap().collapsed = false;
         assert_eq!(names(&project, columns(&project, &folded)), ["Drums", "Bass"]);
+    }
+
+    #[test]
+    fn a_groups_band_reaches_over_its_tracks_and_the_keys_pass_it_by() {
+        let mut project = Project::empty();
+        let group = |project: &mut Project, name: &str, inside: Option<Uid>| {
+            let id = project.add_track_in(name, inside);
+            project.track_mut(id).unwrap().group = true;
+            id
+        };
+        project.add_track("Bass");
+        let drums = group(&mut project, "Drums", None);
+        project.add_track_in("Kick", Some(drums));
+        let tops = group(&mut project, "Tops", Some(drums));
+        project.add_track_in("Hats", Some(tops));
+        project.add_track("Pad");
+        let mut folded = BTreeSet::new();
+        // Bass, Drums, Kick, Tops, Hats, Pad.
+        let cols = columns(&project, &folded);
+        let band = |columns, level| GridBand { columns, level };
+        assert_eq!(bands(&project, &cols), [(1, band(1..5, 0)), (3, band(3..5, 1))]);
+        assert_eq!(key_columns(&project, &cols, 0), [0, 2, 4, 5]);
+        assert_eq!(key_columns(&project, &cols, 3), [4, 5], "from the first in view");
+        folded.insert(tops);
+        let cols = columns(&project, &folded);
+        assert_eq!(bands(&project, &cols), [(1, band(1..4, 0)), (3, band(3..4, 1))]);
+        for i in 0..12 {
+            project.add_track(format!("{i}"));
+        }
+        assert_eq!(key_columns(&project, &columns(&project, &folded), 0).len(), LAUNCH_COLUMNS);
+    }
+
+    #[test]
+    fn a_key_launches_the_slot_that_shows_it_after_a_groups_column() {
+        let mut project = Project::empty();
+        let drums = project.add_track("Drums");
+        project.track_mut(drums).unwrap().group = true;
+        let (kick, hats) = (project.add_track_in("Kick", Some(drums)), project.add_track_in("Hats", Some(drums)));
+        for track in [kick, hats] {
+            let clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 4.0);
+            project.set_slot(track, 0, clip);
+        }
+        let mut session = Session::default();
+        session.launch.keys = true;
+        let ctx = egui::Context::default();
+        let press = egui::Event::Key { key: egui::Key::Num1, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let _ = ctx.run(egui::RawInput { events: vec![press], ..Default::default() }, |ctx| keys(ctx, &project, &mut session));
+        let launched: Vec<Uid> = session.launch.queued.iter().map(|q| q.track).collect();
+        assert_eq!(launched, [kick], "the first key is the first track's, not the group's");
     }
 }

@@ -22,7 +22,7 @@ mod time_ranges;
 
 pub use bank::Banked;
 pub use input::{Monitor, TrackInput};
-pub use launcher::{Slot, looped};
+pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
@@ -386,6 +386,8 @@ pub struct Project {
     pub bank: Vec<Banked>,
     /// The Clip Launcher's slots that hold a clip (see `launcher`).
     pub slots: Vec<Slot>,
+    /// How many rows the Clip Launcher has; it shows more where clips are further down.
+    pub slot_rows: usize,
 }
 
 impl Project {
@@ -404,6 +406,7 @@ impl Project {
             settings: Settings::default(),
             bank: Vec::new(),
             slots: Vec::new(),
+            slot_rows: launcher::MIN_ROWS,
         };
         project.master.id = project.new_id();
         project

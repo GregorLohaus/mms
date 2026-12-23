@@ -1,6 +1,6 @@
 //! The Kick Synth's editor: the hit drawn with its amplitude envelope and pitch curve over it, their
-//! handles to drag; the click and the knock beside it; then a row of cards for the pitch, the
-//! envelope, what velocity moves, the effects and the rumble.
+//! handles to drag; the click and the gate beside it; then a row of cards for the pitch, the knock,
+//! what velocity moves, the effects and the rumble.
 
 use std::sync::Arc;
 
@@ -19,10 +19,13 @@ use crate::session::Session;
 
 const T_MAX: f32 = 3.6;
 const RATE: f32 = 48000.0;
-const WIDTH: f32 = 929.0;
-/// The hit's block, the click and the knock beside it.
-const GRAPH_W: f32 = 640.0;
-const GRAPH_H: f32 = 210.0;
+/// A knob's cell, less the line it shares with the next. The whole editor stands on ten of them, so that
+/// its knobs and its blocks line up from top to bottom: seven under the hit and three beside it, and two
+/// in each of the blocks below.
+const KNOB: f32 = 93.0;
+const WIDTH: f32 = KNOB * 10.0 + 1.0;
+const GRAPH_W: f32 = KNOB * 7.0 + 1.0;
+const GRAPH_H: f32 = 240.0;
 const SWEEP_MAX: f32 = 48.0;
 
 struct Envelope {
@@ -280,9 +283,9 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 session.action_label = Some("Load Click Sample".into());
             }
             table.part(|table| {
-                table.heading("Knock");
-                knobs(table, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
-                table.note("The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
+                table.heading_with("Gate", |ui| choice(ui, track, device, kick::GATE, &["Off", "On"], amp));
+                knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
+                table.note("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
             });
         });
     });
@@ -297,9 +300,9 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.note("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note over one that isn't over yet slides into it over the Glide");
         });
         row.block(|table| {
-            table.heading_with("Gate", |ui| choice(ui, track, device, kick::GATE, &["Off", "On"], amp));
-            knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
-            table.note("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
+            table.heading("Knock");
+            knobs(table, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
+            table.note("The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
         });
         row.block(|table| {
             table.heading("Velocity to");

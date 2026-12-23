@@ -417,6 +417,41 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn probe_series() {
+        let x: Vec<[f64; 2]> = vowel(&sung(8.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
+        let p = values(&only(0, &[(h::STEPS, 0.0), (h::TIMING, 60.0), (h::DRIFT, 0.0)]));
+        let mut fx = Harmonizer::new(RATE);
+        let (mut out, mut inner) = (Vec::new(), Vec::new());
+        let bps = 2.0 / RATE;
+        for chunk in x.chunks(64) {
+            let mut b = Block::default();
+            for (i, v) in chunk.iter().enumerate() {
+                (b.l[i], b.r[i]) = (v[0] as f32, v[1] as f32);
+            }
+            let beat = out.len() as f64 * bps;
+            fx.process(&Context { sample_rate: RATE as f32, beat, position: beat, beats_per_sample: bps, len: chunk.len(), tempo: 120.0, playing: true, frame: out.len() as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }, &p, &mut b);
+            out.extend((0..chunk.len()).map(|i| b.l[i] as f64));
+            inner.push((fx.voices[0].late.at, fx.voices[0].made.at));
+        }
+        for (c, p) in detect(&out).into_iter().skip(100).step_by(4) {
+            let k = (c / 64.0) as usize;
+            let late = |k: usize| inner[k.min(inner.len() - 1)].0;
+            let bend = 1200.0 * (1.0 - (late(k + 3) - late(k - 3)) / 384.0).log2();
+            let made = inner[((c - late(k) - 8.0) / 64.0) as usize].1 * 100.0;
+            println!("{:.3} s: {:+.1} ct, late {:.0}, bent {bend:+.1}, made {made:+.1}", c / RATE, p.map_or(999.0, |p| cents(p, 220.0)), late(k));
+        }
+        let p = values(&only(0, &[(h::STEPS, 2.0)]).into_iter().chain([(h::GLIDE, 0.0)]).collect::<Vec<_>>());
+        let x: Vec<[f64; 2]> = vowel(&sung(1.2, |t| hz(if t < 0.6 { 60.0 } else { 62.0 }), 1.0).0).iter().map(|v| [*v; 2]).collect();
+        for (k, p) in play(&Song { scale: c_major(), ..SONG }, &x, |_| p.clone()).1.iter().enumerate() {
+            let t = ((k + 1) as f64 * 64.0 - 1556.0) / RATE - 0.6;
+            if (-0.02..0.15).contains(&t) {
+                println!("{:.0} ms: sung {:.2}, voice {:.2}", t * 1000.0, p.pitch[0], p.voices[0]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
     fn probe_cost() {
         let x: Vec<[f64; 2]> = vowel(&sung(4.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
         let all: Vec<(usize, f32)> = (0..4).map(|k| (h::voice(k, h::BY), 1.0)).collect();
@@ -685,6 +720,27 @@ mod tests {
             loud |= worst > 0.003;
         }
         assert!(!loud);
+    }
+
+    /// Every preset's voices are heard with the line, and none of them clips one as loud as people
+    /// are recorded.
+    #[test]
+    fn the_presets_are_heard_and_stay_under_full_scale() {
+        let x = sung_up();
+        let loudest = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let x: Vec<f64> = x.iter().map(|v| v * 0.35 / loudest).collect();
+        let presets = crate::presets::built_in("Harmonizer");
+        assert!(presets.len() >= 10, "{}", presets.len());
+        for preset in presets {
+            let mut device = device(&[]);
+            preset.apply(&mut device);
+            let p: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let y = sides(&Song { scale: c_major(), ..SONG }, &x, &p);
+            let most = y.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+            let over = level(y.iter().flatten().copied()) - level(x.iter().copied());
+            println!("{}: {over:.1} dB over the line, {:.1} dB at most", preset.name, 20.0 * most.log10());
+            assert!(most < 1.0 && (0.5..5.5).contains(&over), "{}: {over:.1} dB over the line, {:.1} dB at most", preset.name, 20.0 * most.log10());
+        }
     }
 
     /// Silence stays silent, and noise and a square at full scale stay finite and within reach.

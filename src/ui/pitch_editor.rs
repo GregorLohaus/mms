@@ -68,6 +68,9 @@ pub(super) struct Line<'a> {
     pub pitch: &'a dyn Fn(&Probe) -> f32,
 }
 
+/// Words side by side, each in its colour.
+pub(super) type Words = Vec<(String, Color32)>;
+
 /// What the plot shows besides its lines.
 pub(super) struct Plot<'a> {
     pub height: f32,
@@ -75,8 +78,8 @@ pub(super) struct Plot<'a> {
     pub mask: u16,
     /// How many semitones under and over what is sung it reaches.
     pub span: [f32; 2],
-    /// Said in the corner of what is heard now (none for nothing), each in its colour.
-    pub says: &'a dyn Fn(Option<&Probe>) -> Vec<(String, Color32)>,
+    /// Said in the corner of what is heard now (none for nothing).
+    pub says: &'a dyn Fn(Option<&Probe>) -> Words,
     /// What each line is for a few notes, one after the other, drawn until something is sung, the
     /// notes themselves last; or, empty, what is said there.
     pub until: &'a [Vec<f32>],

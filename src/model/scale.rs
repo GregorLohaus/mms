@@ -122,6 +122,22 @@ impl Scale {
     }
 }
 
+/// What a device that follows a scale can follow: the song's where it plays, all twelve notes, or
+/// one of its own, on a root of its own.
+pub fn choices() -> Vec<&'static str> {
+    ["Song", "Chromatic"].into_iter().chain(ScaleKind::ALL.iter().map(|k| k.label())).collect()
+}
+
+/// The notes of the scale chosen, a bit for each of the twelve, from which of the `choices` and its
+/// root and the song's scale `song` there (every note when the song has none).
+pub fn mask(choice: usize, root: usize, song: u16) -> u16 {
+    match choice {
+        0 if song != 0 => song,
+        0 | 1 => 0xFFF,
+        k => ScaleKind::ALL.get(k - 2).map_or(0xFFF, |&kind| Scale { root: (root % 12) as u8, kind }.mask()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

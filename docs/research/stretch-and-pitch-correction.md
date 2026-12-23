@@ -140,6 +140,8 @@ Tonal 0.14 s, about what it was.
 ## Pitch Correct
 
 A new audio effect, `src/audio/pitch_correct.rs`, with its editor in `src/ui/pitch_editor.rs`.
+What finds the pitch and lays the voice down again is in `src/audio/psola.rs`, which the Pitch
+Shifter's Voice mode uses too.
 
 ### Finding the pitch
 
@@ -315,3 +317,39 @@ A clean vowel, moved:
 - Hard Tune puts a note sung more than half way to the next one on that one, as any such device does.
 - A voice that glides from a note is corrected as it was until its average has moved on: with
   Natural, a step up starts up to the last correction off the pitch sung.
+
+## Moving pitch as a sound plays
+
+`src/audio/shift.rs` moves the pitch of what comes in sample by sample, for the Pitch Shifter
+(`src/audio/pitch_shifter.rs`) and whatever else is to. Its `Shifter` makes any number of moved voices
+of one sound, in one of three ways:
+- **Tonal** stands on `src/audio/stft.rs`: the frames taken apart (`Analysis`) and laid together
+  again (`Synthesis`), with the finding of peaks the clips' Tonal stretch uses. Peaks are moved whole
+  (Laroche and Dolson, WASPAA 1999), an attack's partials turned from where it starts (Röbel, DAFx
+  2003), the formants the true envelope over them (Röbel and Rodet, DAFx 2005).
+- **Voice** is the Pitch Correct's grains (`src/audio/psola.rs`). They differ in what Pitch Correct
+  must not change: moved far down they leave silence between the pulses, moved no more they come back
+  into step, and a voice starts on a grain that can rise from nothing.
+- **Grain** reads faster or slower and is taken up anew where it fits best, by the clips' Stretch's
+  search.
+
+### Measured at 48 kHz
+
+Sines and saws from 82 Hz, −24 to +24 semitones; "beside" is all there is that shouldn't be, against
+what should. Chords are triads of saws, close, on C3 and on A2.
+
+| | Tonal | Voice | Grain |
+| --- | --- | --- | --- |
+| Late | 6143 samples (128 ms) | 1548 (32 ms) | 1920 (40 ms) |
+| Tuning of sines and saws | within 0.3 ct | 0.6 ct | 0.3 ct |
+| Beside a saw at 220 Hz | −83 dB | −50 dB | −50 dB |
+| Beside a chord, −12 / +7 st, C3 | −27 / −29 dB | not for chords | −9 / −6 dB |
+| the same, A2 | −25 / −17 dB | | −7 / −3 dB |
+| Before a hit (−32 dB as it came), ±7 st | −25 dB | −27 dB, −19 at worst | −31 dB |
+| Formants kept, ±12 st, 110–330 Hz: off by | 1.1–4.9 dB | 0.3–5.1 dB | go along |
+| Moved by nothing | −138 dB off the input | the input | the input |
+| A core's time at rest / a fifth up | 0.7 / 0.8% (1.4% with formants kept) | 1.0 / 1.3% | 0.1 / 0.7% |
+
+The Tonal way is as late as its frames are long, and they are that long for chords: a close triad on
+C3 has partials 25 Hz apart, and a peak is 31 Hz wide in a frame of 6144 samples, twice that in one
+half as long. The lower and closer a chord, the more its partials share peaks and beat.

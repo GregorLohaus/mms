@@ -454,7 +454,9 @@ fn bands(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     }
     for (x, hz) in edges[1..].iter().zip(cross) {
         painter.line_segment([pos2(*x, rect.top()), pos2(*x, rect.bottom())], Stroke::new(1.5_f32, theme::text()));
-        painter.text(pos2(x + 4.0, rect.top() + 4.0), Align2::LEFT_TOP, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text_dim());
+        // Beside its line, on the side it fits.
+        let (at, align) = if x + 60.0 < rect.right() { (4.0, Align2::LEFT_TOP) } else { (-4.0, Align2::RIGHT_TOP) };
+        painter.text(pos2(x + at, rect.top() + 4.0), align, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text());
     }
     let edge = |k: usize| Handle::new(look.edges[k].0, look.edges[k].1, pos2(edges[k + 1], rect.center().y - 6.0), theme::text());
     let mut all = vec![edge(0), edge(1)];
@@ -515,7 +517,7 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let level = chosen(track, de::DETECT) == de::LEVEL;
     table.blocks(2, |row| {
         row.block(|table| {
-            table.title("Detector", if level { "the band's level; drag where an ess starts" } else { "the band over what is under it; drag where an ess starts" });
+            table.title("Detector", if level { "the band's level; drag where an ess starts" } else { "the band over the rest; drag where an ess starts" });
             let (index, range) = if level { (de::THRESHOLD, [-72.0, 0.0]) } else { (de::SENSITIVITY, [-36.0, 36.0]) };
             let set_to = value(track, device, index, playhead);
             let threshold = if level { set_to } else { de::over(set_to as f64) as f32 };
@@ -528,7 +530,7 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 session.action_label = Some("De-esser".into());
             }
             let reading = latest(session, device).filter(|p| p.level > range[0]).map_or(String::new(), |p| format!("  now {:+.1} dB", p.level));
-            graph.painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("over {threshold:+.1} dB{reading}"), FontId::monospace(10.0), theme::text_dim());
+            graph.painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("an ess over {threshold:+.1} dB{reading}"), FontId::monospace(10.0), theme::text_dim());
         });
         row.block(|table| {
             table.title("Levels", "input, output and gain reduction");

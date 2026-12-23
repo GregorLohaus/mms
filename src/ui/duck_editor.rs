@@ -124,19 +124,19 @@ impl Columns {
 pub(super) struct Detector {
     pub painter: Painter,
     pub response: Response,
+    /// Where the level is drawn: right of its scale, and under a line for what the caller has to say.
+    pub plot: Rect,
     /// The level at its foot and at its top, in dB.
     range: [f32; 2],
 }
 
 impl Detector {
     pub fn y(&self, db: f32) -> f32 {
-        let rect = self.response.rect;
-        rect.bottom() - ((db - self.range[0]) / (self.range[1] - self.range[0])).clamp(0.0, 1.0) * rect.height()
+        self.plot.bottom() - ((db - self.range[0]) / (self.range[1] - self.range[0])).clamp(0.0, 1.0) * self.plot.height()
     }
 
     pub fn db(&self, y: f32) -> f32 {
-        let rect = self.response.rect;
-        self.range[0] + ((rect.bottom() - y) / rect.height()).clamp(0.0, 1.0) * (self.range[1] - self.range[0])
+        self.range[0] + ((self.plot.bottom() - y) / self.plot.height()).clamp(0.0, 1.0) * (self.range[1] - self.range[0])
     }
 }
 
@@ -144,24 +144,26 @@ impl Detector {
 /// the `threshold`, whose line the caller may put a handle on.
 pub(super) fn detector(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, range: [f32; 2], threshold: f32, color: Color32) -> Detector {
     let (painter, response) = table.graph("Detector", height, Sense::drag());
-    let (ui, rect) = (table.ui(), response.rect);
-    let graph = Detector { painter, response, range };
+    let ui = table.ui();
+    let plot = Rect::from_min_max(response.rect.min + vec2(26.0, 20.0), response.rect.max);
+    let graph = Detector { painter, response, plot, range };
     for db in (range[0] as i32..range[1] as i32).filter(|db| db % 12 == 0 && *db as f32 > range[0]) {
         let y = graph.y(db as f32);
-        graph.painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
-        graph.painter.text(pos2(rect.left() + 4.0, y - 1.0), Align2::LEFT_BOTTOM, format!("{db}"), FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+        graph.painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
+        graph.painter.text(pos2(plot.left() - 4.0, y), Align2::RIGHT_CENTER, format!("{db}"), FontId::proportional(9.0), theme::text_dim());
     }
-    match Columns::of(ui, &graph.painter, rect, device, session, ui.id().with(("detector", device))) {
+    match Columns::of(ui, &graph.painter, plot, device, session, ui.id().with(("detector", device))) {
         Some(columns) => {
             // From -1 at the foot to 1 at the top.
             let to = |db: f32| 2.0 * ((db - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0) - 1.0;
-            super::waveform::paint(&graph.painter, columns.rect, columns.bars(|p| [-1.0, to(p.level.min(threshold))]), theme::text_dim().gamma_multiply(0.6));
-            super::waveform::paint(&graph.painter, columns.rect, columns.bars(|p| if p.level > threshold { [to(threshold), to(p.level)] } else { super::waveform::GAP }), color.gamma_multiply(0.9));
+            let clipped = graph.painter.with_clip_rect(plot);
+            super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-1.0, to(p.level.min(threshold))]), theme::text_dim().gamma_multiply(0.6));
+            super::waveform::paint(&clipped, columns.rect, columns.bars(|p| if p.level > threshold { [to(threshold), to(p.level)] } else { super::waveform::GAP }), color.gamma_multiply(0.9));
         }
-        None => widgets::placeholder(&graph.painter, rect, "Play the song to see what it goes by"),
+        None => widgets::placeholder(&graph.painter, plot, "Play the song to see what it goes by"),
     }
     let y = graph.y(threshold);
-    graph.painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.5_f32, color));
+    graph.painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.5_f32, color));
     graph
 }
 

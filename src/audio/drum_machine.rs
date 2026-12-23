@@ -241,9 +241,9 @@ impl DrumMachine {
     }
 
     /// Lets go of a pad's note, for the sounds that end with it.
-    fn release(&mut self, pad: usize) {
+    fn release(&mut self, pad: usize, note: NoteOn) {
         let p = self.kit.pads[pad];
-        let off = NoteOn::off(p.source.root());
+        let off = NoteOn { pitch: p.source.root(), ..note };
         let v = p.values;
         match p.source {
             Source::Synth => self.synths[pad].note_on(off, &v[..p.len]),
@@ -261,7 +261,7 @@ impl Instrument for DrumMachine {
     fn note_on(&mut self, note: NoteOn, _params: &[f32]) {
         if let Some(pattern) = self.kit.pattern_for(note.pitch) {
             if note.is_off() {
-                self.running[pattern] = self.running[pattern].filter(|r| r.end.is_finite());
+                self.running[pattern] = self.running[pattern].filter(|r| !note.ends(r.end));
             } else {
                 // From its first step on the next sample, for as long as the note lasts.
                 self.running[pattern] = Some(Running { pattern, note: note.pitch, velocity: note.velocity, at: note.beat, end: note.end, from: None, struck: None, now: f64::NAN });
@@ -270,7 +270,7 @@ impl Instrument for DrumMachine {
         }
         let Some(pad) = self.kit.pad_for(note.pitch) else { return };
         if note.is_off() {
-            self.release(pad);
+            self.release(pad, note);
         } else {
             // Samples are given at render; a sample pad struck here starts in the next block.
             self.pending[pad] = Some(note);

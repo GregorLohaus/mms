@@ -45,6 +45,17 @@ impl NoteOn {
         Self { pitch, velocity: 0.0, beat: f64::NEG_INFINITY, end: f64::NEG_INFINITY, channel: 0 }
     }
 
+    /// Cuts the note sounding on `pitch` at `beat`, even a clip's, which was to end later by itself.
+    pub fn cut(pitch: u8, beat: f64) -> Self {
+        Self { beat, end: beat, ..Self::off(pitch) }
+    }
+
+    /// Whether this end of a note ends one lasting to `end`: a key let go of only what it holds
+    /// down, not a clip's note on its pitch, a cut either.
+    pub fn ends(&self, end: f64) -> bool {
+        self.end.is_finite() || end.is_infinite()
+    }
+
     pub fn on_channel(self, channel: u8) -> Self {
         Self { channel, ..self }
     }
@@ -85,14 +96,6 @@ impl NoteBuffer {
         self.notes.len() - self.len
     }
 
-    /// Takes out the note at `index`; the last one takes its place.
-    pub fn remove(&mut self, index: usize) -> NoteOn {
-        let note = self.as_slice()[index];
-        self.len -= 1;
-        self.notes[index] = self.notes[self.len];
-        note
-    }
-
     pub fn as_slice(&self) -> &[NoteOn] {
         &self.notes[..self.len]
     }
@@ -127,6 +130,16 @@ pub struct Context {
     /// The most times faster than the output a built-in device may run what it shapes: 1, 2 or 4,
     /// as the settings ask (see `config::Oversampling`).
     pub oversample: usize,
+}
+
+impl Context {
+    /// The sample of the block a note at `beat` falls on.
+    pub fn sample_at(&self, beat: f64) -> usize {
+        if self.beats_per_sample <= 0.0 {
+            return 0;
+        }
+        (((beat - self.beat) / self.beats_per_sample).round().max(0.0) as usize).min(self.len.saturating_sub(1))
+    }
 }
 
 pub use crate::model::ExpressionKind;
@@ -361,6 +374,19 @@ pub trait NoteEffect: Send {
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
     }
+    /// The device's step pattern, for one that plays one, and the bar the block starts in, from and
+    /// to, as written; given before each block.
+    fn follow(&mut self, _pattern: Option<&crate::model::Pattern>, _bar: [f64; 2]) {}
+    /// Playback is about to start at `ctx.beat`: `note` is one from before that, given one after the
+    /// other in the order they fall, for one that plays by what came before. `output` gets what it made
+    /// of it then, for the note effect after it. (`ctx.scale` and `ctx.swing` are those there.)
+    fn recall(&mut self, _ctx: &Context, _params: &[f32], note: &NoteOn, output: &mut NoteBuffer) {
+        output.push(*note);
+    }
+    /// What its arpeggio is doing, for its picture, when it plays one.
+    fn arpeggio(&self) -> Option<super::arp::View> {
+        None
+    }
 }
 
 pub trait PluginProcessor: Send {
@@ -397,7 +423,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
-        "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
+        "Arpeggiator" => Processor::NoteEffect(Box::<super::arp::Arpeggiator>::default()),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),

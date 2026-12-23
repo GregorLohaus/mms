@@ -242,6 +242,36 @@ fn gather(notes: &[(f64, NoteOn)], from: f64, to: f64, shift: f64, out: &mut Not
     }
 }
 
+/// The most notes before where playback starts that the note effects are told of: with no more than
+/// that it takes a millisecond or so at worst.
+const RECALLED: usize = 4096;
+
+/// Tells the note effects among `devices` what was played before `from`, where playback starts, so
+/// what goes by what came before is as it would be had it played up to there. `scales` are the
+/// song's, from where each holds.
+fn recall(devices: &mut [DeviceSlot], ctx: &Context, scales: &[(f64, u16)], swing: &crate::model::Swing, notes: &[(f64, NoteOn)], from: f64) {
+    if !devices.iter().any(|s| s.enabled && matches!(s.processor, Some(Processor::NoteEffect(_)))) {
+        return;
+    }
+    let before = &notes[..notes.partition_point(|(b, _)| *b < from - 1e-6)];
+    let (mut a, mut b) = (NoteBuffer::default(), NoteBuffer::default());
+    let (mut past, mut made) = (&mut a, &mut b);
+    for (_, note) in &before[before.len().saturating_sub(RECALLED)..] {
+        let scale = scales[..scales.partition_point(|m| m.0 <= note.beat + 1e-9)].last().map_or(0, |m| m.1);
+        let ctx = Context { scale, swing: swing.at(note.beat), ..*ctx };
+        past.clear();
+        past.push(*note);
+        for slot in devices.iter_mut().filter(|s| s.enabled) {
+            let Some(Processor::NoteEffect(fx)) = &mut slot.processor else { continue };
+            made.clear();
+            for n in past.as_slice() {
+                fx.recall(&ctx, &slot.values, n, made);
+            }
+            std::mem::swap(&mut past, &mut made);
+        }
+    }
+}
+
 fn lookahead(track: &TrackSnapshot, wrap: Option<(f64, f64)>) -> f64 {
     let first = track.devices.iter().filter(|s| s.enabled).find_map(|s| match &s.processor {
         Some(Processor::NoteEffect(fx)) => Some(fx.lookahead(&s.values)),
@@ -470,13 +500,12 @@ impl Effects<'_> {
     fn play(&mut self, inst: &mut dyn dsp::Instrument, values: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], ctx: &Context, outs: &mut [Block], multi: bool) {
         let notes = self.notes.as_slice();
         let len = ctx.len;
-        let at = |n: &NoteOn| if ctx.beats_per_sample > 0.0 { (((n.beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as usize).min(len.saturating_sub(1)) } else { 0 };
         // In the order they fall; notes on one sample keep theirs (an end before a start). An
         // insertion sort, so nothing is allocated.
         let count = notes.len().min(128);
         let mut order = [(0usize, 0usize); 128];
         for (k, n) in notes.iter().take(count).enumerate() {
-            let entry = (at(n), k);
+            let entry = (ctx.sample_at(n.beat), k);
             let mut p = k;
             while p > 0 && order[p - 1].0 > entry.0 {
                 order[p] = order[p - 1];
@@ -1100,6 +1129,7 @@ impl Renderer {
             t.state.bus.clear();
         }
         self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)), self.shared.scope_buckets.load(Ordering::Relaxed) as usize);
+        let bar = [self.snapshot.bars.bar_at(written).1, self.snapshot.bars.bar_end(written)];
         let order = std::mem::take(&mut self.snapshot.order);
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
@@ -1238,7 +1268,10 @@ impl Renderer {
                     _ => {}
                 }
             }
-            let TrackSnapshot { devices, state, .. } = track;
+            let TrackSnapshot { devices, state, notes, .. } = track;
+            if chase {
+                recall(devices, &ctx, &self.snapshot.meters, &self.snapshot.swing, notes, from);
+            }
             for n in state.let_go.as_slice() {
                 self.notes_a.push(*n);
             }
@@ -1252,6 +1285,7 @@ impl Renderer {
                         continue;
                     }
                     self.notes_b.clear();
+                    fx.follow(slot.pattern.as_ref(), bar);
                     fx.process(&ctx, &slot.values, &self.notes_a, &mut self.notes_b);
                     if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
                         use super::note_fx::Seen;
@@ -1261,7 +1295,7 @@ impl Renderer {
                         }
                         // Where it is, every fourth block: plenty for a picture.
                         if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4) {
-                            let _ = tx.push((slot.id, Seen::Now(end)));
+                            let _ = tx.push((slot.id, Seen::Now(ctx.beat + len as f64 * beats_per_sample, fx.arpeggio())));
                         }
                     }
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);
@@ -1371,6 +1405,8 @@ impl Renderer {
             if after >= total {
                 self.count_in = None;
                 self.playing = true;
+                // What was timed by the clock it was counted in on ends with that.
+                self.release_clips();
                 self.shared.counting.store(false, Ordering::Release);
             } else {
                 self.count_in = Some((total, after));

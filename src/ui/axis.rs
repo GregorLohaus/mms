@@ -223,7 +223,7 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
     }
 }
 
-/// A pattern's steps across a rect (a drum machine's, an Acid Synth's): `count` steps of `beats`
+/// A pattern's steps across a rect (a drum machine's, an Acid Synth's, an arpeggio's): `count` steps of `beats`
 /// each from its first, written straight and heard through the swing as the instruments play
 /// them, on an axis of their own and drawn as every timeline's grid is.
 pub struct Steps {
@@ -234,16 +234,22 @@ pub struct Steps {
 }
 
 impl Steps {
-    /// Across `left` to `right`, swinging from its first step as the song swings at `at`.
-    pub fn new(song: &SongTime, at: f64, left: f32, right: f32, count: usize, beats: f64) -> Self {
+    /// Across `left` to `right`, swinging from its first step as the song swings at `at`, after a
+    /// swing of its `own`.
+    pub fn new(song: &SongTime, at: f64, left: f32, right: f32, count: usize, beats: f64, own: crate::model::Groove) -> Self {
         let mut axis = TimeAxis::at(left, 0.0, (right - left) / (count as f64 * beats) as f32);
-        axis.swing(crate::model::Swing::only(crate::model::Groove { origin: 0.0, ..song.swing.at(at) }));
+        axis.swing(crate::model::Swing::only(crate::model::Groove { origin: 0.0, ..song.swing.at(at) }).after(own));
         Self { axis, bars: song.bars.clone(), beats, count }
     }
 
     /// Where step `step` starts (`count` for where the last ends), as it is heard.
     pub fn x(&self, step: usize) -> f32 {
-        self.axis.x_written(step as f64 * self.beats)
+        self.within(step as f64)
+    }
+
+    /// Where `steps` from the first is, between steps too.
+    pub fn within(&self, steps: f64) -> f32 {
+        self.axis.x_written(steps * self.beats)
     }
 
     /// The step heard at `x`.
@@ -535,7 +541,7 @@ mod tests {
         // Full swing on sixteenths, from beat 1 of the song: each second sixteenth a third of one late.
         let song = SongTime { bars: Bars::new(&[]), swing: Swing::only(Groove { origin: 1.0, unit: 0.25, amount: 1.0 }) };
         // Sixteen sixteenths across 400 points: 25 a step, straight.
-        let steps = Steps::new(&song, 2.0, 0.0, 400.0, 16, 0.25);
+        let steps = Steps::new(&song, 2.0, 0.0, 400.0, 16, 0.25, Default::default());
         assert_eq!(steps.x(0), 0.0, "from its first step");
         assert!((steps.x(1) - 25.0 * 4.0 / 3.0).abs() < 1e-3, "the second step comes late: {}", steps.x(1));
         assert!((steps.x(2) - 50.0).abs() < 1e-3, "the third on time: {}", steps.x(2));

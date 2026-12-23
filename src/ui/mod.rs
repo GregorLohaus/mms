@@ -48,6 +48,7 @@ pub mod settings;
 pub mod slices;
 pub mod spectrogram;
 pub mod spectrum;
+pub mod step_row;
 pub mod synth_editor;
 pub mod theme;
 pub mod title_bar;

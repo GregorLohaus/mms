@@ -542,7 +542,7 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             knobs(table, track, device, session, play, &[(poly::ARP_OCTAVES, "Octaves"), (poly::ARP_GATE, "Gate")]);
             table.heading("Chord");
             table.line(|ui| combo(ui, track, device, poly::CHORD));
-            table.note("The arpeggiator steps through the held keys on the song's beat, or its own while the song is stopped; a chord plays its notes with every key (the arpeggiator steps through them too)");
+            table.note("The arpeggiator steps through the held keys on the song's beat, or from the first one while the song is stopped, as the Arpeggiator does; a chord plays its notes with every key (the arpeggiator steps through them too)");
         });
         let fx = theme::text_dim();
         row.block(|table| {
@@ -681,7 +681,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
-                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name, scale.map_or(0, |s| s.mask())),
+                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name, &time, scale.map_or(0, |s| s.mask())),
                         name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media),
                         _ => {}
                     }

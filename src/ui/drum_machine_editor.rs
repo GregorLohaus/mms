@@ -4,20 +4,19 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use super::axis::{SongTime, Steps};
+use super::step_row::{self, Graph, Lane, Shows, Timing};
 use super::synth_editor::{NO_SAMPLE, knob, load_row, value, waveform};
 use super::widgets::{List, Table};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
 use crate::model::drum_machine::{self as dm, CHOKES, LEVELS, Kit, Source};
 use crate::model::pattern::note_name;
-use crate::model::{Track, Uid, drum, kick};
+use crate::model::{Groove, Track, Uid, drum, kick};
 use crate::session::Session;
 
 const PAD_W: f32 = 74.0;
 const PAD_H: f32 = 44.0;
-const ROW_H: f32 = 15.0;
 const SAMPLE_H: f32 = 54.0;
-const NAMES_W: f32 = 82.0;
 /// Four pads sharing the lines between them.
 const PADS_W: f32 = PAD_W * 4.0 - 3.0;
 /// The pads and, beside them, the chosen one.
@@ -302,65 +301,24 @@ fn patterns(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit
         if widgets::segment(ui, false, "+").on_hover_text("Played by a note higher").clicked() {
             p.note = (p.note + 1).min(127);
         }
-        widgets::caption_cell(ui, "Length");
-        let mut length = p.length;
-        widgets::number_cell(ui, egui::DragValue::new(&mut length).range(1..=dm::MAX_STEPS).suffix(" steps").speed(0.2)).on_hover_text("Drag or type how many steps it plays before it starts again");
-        for n in [8, 12, 16, 24, 32, 64] {
-            if widgets::segment_in(ui, length == n, n.to_string(), color).on_hover_text(format!("{n} steps")).clicked() {
-                length = n;
-            }
-        }
-        if length != p.length {
-            p.set_length(length);
-            session.action_label = Some("Pattern Length".into());
-        }
-        if ui.add_enabled_ui(p.length * 2 <= dm::MAX_STEPS, |ui| widgets::segment(ui, false, "×2")).inner.on_hover_text("Twice as long, the steps there played again in the new half").clicked() {
-            p.double();
-            session.action_label = Some("Double Pattern".into());
-        }
+        step_row::tools(ui, p, color, session);
         if widgets::segment(ui, false, "Clear").on_hover_text("Every step of this pattern off").clicked() {
             p.steps = [[0; dm::MAX_STEPS]; dm::PADS];
         }
     });
     let timing = [(dm::RATE, "Rate"), (dm::FEEL, "Feel")];
     table.strip(timing.len(), |ui, k| knob(ui, track, device, timing[k].0, timing[k].1, color, session));
-    let n = p.length;
-    let (painter, response) = table.graph("Steps", dm::PADS as f32 * ROW_H, Sense::click());
-    let rect = response.rect;
-    let grid = Rect::from_min_max(pos2(rect.left() + NAMES_W, rect.top()), rect.max);
-    let playhead = session.transport.playhead;
-    let step_beats = crate::model::note_value(value(track, device, dm::RATE, playhead), value(track, device, dm::FEEL, playhead)).max(1e-3);
-    let steps = Steps::new(time, playhead, grid.left(), grid.right(), n, step_beats);
-    if let Some(step) = playing_step(device, *chosen, &steps, session, tempo) {
-        painter.rect_filled(Rect::from_x_y_ranges(steps.x(step)..=steps.x(step + 1), rect.y_range()), 0.0, theme::text().gamma_multiply(0.08));
-        table.ui().ctx().request_repaint();
-    }
     // Rows from the highest note at the top, as in the piano roll.
     let mut order: Vec<usize> = (0..dm::PADS).collect();
     order.sort_by_key(|i| std::cmp::Reverse(kit.pads[*i].note));
-    for (row, pad) in order.iter().enumerate() {
-        let y = rect.top() + row as f32 * ROW_H;
-        if row % 2 == 1 {
-            painter.rect_filled(Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), ROW_H)), 0.0, Color32::from_black_alpha(40));
-        }
-        painter.text(pos2(rect.left() + 4.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, &kit.pads[*pad].name, FontId::proportional(9.5), theme::text_dim());
-        for step in 0..n {
-            let level = p.steps[*pad][step] as usize % 4;
-            if level > 0 {
-                let cell = Rect::from_min_max(pos2(steps.x(step) + 1.0, y + 2.0), pos2(steps.x(step + 1) - 1.0, y + ROW_H - 2.0));
-                painter.rect_filled(cell, 2.0, source_color(kit.pads[*pad].source).gamma_multiply(0.35 + 0.65 * LEVELS[level]));
-            }
-        }
-    }
-    steps.draw(&painter, grid);
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos().filter(|p| grid.contains(*p))
-    {
-        let step = steps.at(pos.x);
-        let pad = order[(((pos.y - rect.top()) / ROW_H) as usize).min(dm::PADS - 1)];
-        // Off, then normal, accent, soft and off again.
-        let next = [2, 0, 3, 1];
-        p.steps[pad][step] = next[p.steps[pad][step] as usize % 4];
+    // Off, then normal, accent, soft and off again.
+    let lanes: Vec<Lane> = order.iter().map(|pad| Lane { name: &kit.pads[*pad].name, shows: Shows::Block { color: source_color(kit.pads[*pad].source), levels: &LEVELS, next: &[2, 0, 3, 1] } }).collect();
+    let playhead = session.transport.playhead;
+    let beats = crate::model::note_value(value(track, device, dm::RATE, playhead), value(track, device, dm::FEEL, playhead));
+    let graph = Graph::new(table, 0.0, &lanes, &Timing { song: time, at: playhead, count: p.length, beats, own: Groove::default() });
+    graph.lines(playing_step(device, *chosen, &graph.steps, session, tempo));
+    for edit in graph.lanes(|lane, step| p.steps[order[lane]][step] as i32 % 4) {
+        p.steps[order[edit.lane]][edit.step] = edit.value as u8;
     }
     table.note("Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play and starting the song do.");
 }

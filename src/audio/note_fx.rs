@@ -9,8 +9,8 @@ use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, param};
 pub enum Seen {
     In(NoteOn),
     Out(NoteOn),
-    /// Where the clock its notes are on has got to.
-    Now(f64),
+    /// Where the clock its notes are on has got to, and what its arpeggio is doing if it plays one.
+    Now(f64, Option<super::arp::View>),
 }
 
 /// The notes that lately went into a note effect and came out of it, for its picture.
@@ -19,12 +19,13 @@ pub struct Flow {
     pub notes: VecDeque<(bool, NoteOn)>,
     /// Not a number before it is known.
     pub now: f64,
+    pub arpeggio: Option<super::arp::View>,
     heard: std::time::Instant,
 }
 
 impl Default for Flow {
     fn default() -> Self {
-        Self { notes: VecDeque::new(), now: f64::NAN, heard: std::time::Instant::now() }
+        Self { notes: VecDeque::new(), now: f64::NAN, arpeggio: None, heard: std::time::Instant::now() }
     }
 }
 
@@ -51,12 +52,12 @@ impl Flow {
         match seen {
             Seen::In(note) => self.note(false, note),
             Seen::Out(note) => self.note(true, note),
-            Seen::Now(now) => {
+            Seen::Now(now, arpeggio) => {
                 // The song jumped, or stopped and went on to the clock it has then.
                 if now < self.now || now > self.now + 1.0 {
                     self.notes.retain(|(_, n)| (n.beat - now).abs() < 0.5);
                 }
-                self.now = now;
+                (self.now, self.arpeggio) = (now, arpeggio);
                 self.notes.retain(|(_, n)| n.end > now - Self::BEATS);
             }
         }
@@ -68,8 +69,7 @@ impl Flow {
             return;
         }
         let at = if note.beat.is_finite() { note.beat } else { self.now };
-        // A key let go ends what it held down, a cut (see `NoteOn::end`) a clip's note too.
-        let ends = |end: f64| end.is_infinite() || note.end.is_finite() && end > at;
+        let ends = |end: f64| note.ends(end) && end > at;
         for (_, n) in self.notes.iter_mut().filter(|(o, n)| *o == out && n.pitch == note.pitch && ends(n.end)) {
             n.end = at.max(n.beat);
         }
@@ -148,11 +148,10 @@ impl Played {
         if !n.is_off() && n.end != f64::INFINITY {
             return false;
         }
-        let cut = n.is_off() && n.end.is_finite();
         let now = n.beat.max(ctx.beat);
         let (mut i, mut found) = (0, false);
         while i < self.made.len() {
-            if self.made[i].key != n.pitch || !cut && self.made[i].end < f64::INFINITY {
+            if self.made[i].key != n.pitch || !n.ends(self.made[i].end) {
                 i += 1;
                 continue;
             }
@@ -280,15 +279,23 @@ pub struct Transpose {
     played: Played,
 }
 
+fn transposed(params: &[f32], n: &NoteOn) -> NoteOn {
+    let shift = param(params, 0, 0.0).round() as i32;
+    NoteOn { pitch: (n.pitch as i32 + shift).clamp(0, 127) as u8, ..*n }
+}
+
 impl NoteEffect for Transpose {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let shift = param(params, 0, 0.0).round() as i32;
         for n in input.as_slice() {
             if !self.played.ends(ctx, n) {
-                self.played.play(ctx, n, NoteOn { pitch: (n.pitch as i32 + shift).clamp(0, 127) as u8, ..*n });
+                self.played.play(ctx, n, transposed(params, n));
             }
         }
         self.played.run(ctx, output);
+    }
+
+    fn recall(&mut self, _ctx: &Context, params: &[f32], note: &NoteOn, output: &mut NoteBuffer) {
+        output.push(transposed(params, note));
     }
 
     fn played(&mut self) -> Option<&mut Played> {
@@ -297,89 +304,8 @@ impl NoteEffect for Transpose {
 }
 
 #[derive(Default)]
-pub struct Arpeggiator {
-    held: NoteBuffer,
-    step: u64,
-}
-
-impl NoteEffect for Arpeggiator {
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let step_len = crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32);
-        let gate = (param(params, 1, 50.0) / 100.0).clamp(0.05, 1.0);
-        let octaves = param(params, 2, 1.0).round().clamp(1.0, 4.0) as usize;
-
-        let mut i = 0;
-        while i < self.held.as_slice().len() {
-            if self.held.as_slice()[i].end <= ctx.beat {
-                self.held.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        for n in input.as_slice() {
-            if n.is_off() {
-                if let Some(j) = self.held.as_slice().iter().position(|h| h.pitch == n.pitch && h.end.is_infinite()) {
-                    self.held.remove(j);
-                }
-            } else if !self.held.as_slice().iter().any(|h| h.pitch == n.pitch) {
-                self.held.push(*n);
-            }
-        }
-        self.held.as_mut_slice().sort_unstable_by_key(|n| n.pitch);
-        let held = self.held.as_slice();
-        if held.is_empty() {
-            return;
-        }
-
-        // The steps are on the grid, so they swing: stepped straight, heard swung.
-        let groove = ctx.swing;
-        let end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
-        let mut t = step_after(ctx.beat, step_len, &groove);
-        while t < end {
-            let count = held.len() * octaves;
-            let index = (self.step as usize) % count;
-            let note = held[index % held.len()];
-            let octave = (index / held.len()) as i32;
-            output.push(NoteOn {
-                pitch: (note.pitch as i32 + octave * 12).clamp(0, 127) as u8,
-                velocity: note.velocity,
-                beat: t,
-                end: steps_on(t, step_len * gate, &groove),
-                channel: note.channel,
-            });
-            self.step += 1;
-            t = steps_on(t, step_len, &groove);
-        }
-    }
-
-    fn reset(&mut self) {
-        self.held.clear();
-        self.step = 0;
-    }
-
-    fn release_timed(&mut self) {
-        let live: Vec<NoteOn> = self.held.as_slice().iter().filter(|n| n.end.is_infinite()).copied().collect();
-        self.held.clear();
-        for n in live {
-            self.held.push(n);
-        }
-    }
-}
-
-#[derive(Default)]
 pub struct Quantize {
     played: Played,
-}
-
-/// The grid line at or after `t`, heard as `groove` swings it: the next step of an arpeggio.
-pub fn step_after(t: f64, grid: f64, groove: &crate::model::Groove) -> f64 {
-    groove.heard((groove.written(t) / grid).ceil() * grid)
-}
-
-/// `length` of the grid on from the step heard at `t`, heard as `groove` swings it: where a step's
-/// gate closes, or the step after it.
-pub fn steps_on(t: f64, length: f64, groove: &crate::model::Groove) -> f64 {
-    groove.heard(groove.written(t) + length)
 }
 
 /// The grid line (in written time, where the grid is straight) a note played live at `t` was
@@ -476,18 +402,26 @@ pub struct KeyFilter {
     played: Played,
 }
 
+fn filtered(ctx: &Context, params: &[f32], n: &NoteOn) -> Option<NoteOn> {
+    let mode = param(params, 0, 0.0).round().max(0.0) as usize;
+    snap_to_scale(n.pitch, ctx.scale, mode).map(|pitch| NoteOn { pitch, ..*n })
+}
+
 impl NoteEffect for KeyFilter {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let mode = param(params, 0, 0.0).round().max(0.0) as usize;
         for n in input.as_slice() {
             if self.played.ends(ctx, n) {
                 continue;
             }
-            if let Some(pitch) = snap_to_scale(n.pitch, ctx.scale, mode) {
-                self.played.play(ctx, n, NoteOn { pitch, ..*n });
+            if let Some(note) = filtered(ctx, params, n) {
+                self.played.play(ctx, n, note);
             }
         }
         self.played.run(ctx, output);
+    }
+
+    fn recall(&mut self, ctx: &Context, params: &[f32], note: &NoteOn, output: &mut NoteBuffer) {
+        filtered(ctx, params, note).into_iter().for_each(|n| output.push(n));
     }
 
     fn played(&mut self) -> Option<&mut Played> {
@@ -596,22 +530,22 @@ mod tests {
     #[test]
     fn what_went_in_and_came_out_is_kept_for_the_picture() {
         let mut flow = Flow::default();
-        for seen in [Seen::In(down(1.0, 60)), Seen::Out(down(1.0, 72)), Seen::Out(timed(1.2, 0.25, 67)), Seen::Now(1.5), Seen::In(up(1.6, 60)), Seen::Out(up(1.7, 72))] {
+        for seen in [Seen::In(down(1.0, 60)), Seen::Out(down(1.0, 72)), Seen::Out(timed(1.2, 0.25, 67)), Seen::Now(1.5, None), Seen::In(up(1.6, 60)), Seen::Out(up(1.7, 72))] {
             flow.take(seen);
         }
         let kept: Vec<(bool, u8, f64, f64)> = flow.notes.iter().map(|(out, n)| (*out, n.pitch, n.beat, n.end)).collect();
         assert_eq!(kept, [(false, 60, 1.0, 1.6), (true, 72, 1.0, 1.7), (true, 67, 1.2, 1.45)], "each side's notes end with that side's ends");
         let bits = |pitches: &[u8]| pitches.iter().fold(0u128, |b, p| b | 1 << p);
-        flow.take(Seen::Now(1.4));
+        flow.take(Seen::Now(1.4, None));
         assert_eq!(flow.sounding(), [bits(&[60]), bits(&[72, 67])]);
-        flow.take(Seen::Now(1.65));
+        flow.take(Seen::Now(1.65, None));
         assert_eq!(flow.sounding(), [0, bits(&[72])]);
-        flow.take(Seen::Now(2.0));
+        flow.take(Seen::Now(2.0, None));
         assert_eq!((flow.notes.len(), flow.sounding()), (3, [0; 2]));
         // The last beats of them, and none from before a jump.
-        (3..11).for_each(|b| flow.take(Seen::Now(b as f64 - 0.35)));
+        (3..11).for_each(|b| flow.take(Seen::Now(b as f64 - 0.35, None)));
         assert_eq!(flow.notes.len(), 1, "{:?}", flow.notes);
-        flow.take(Seen::Now(0.0));
+        flow.take(Seen::Now(0.0, None));
         assert!(flow.notes.is_empty());
     }
 
@@ -710,11 +644,9 @@ mod tests {
 
     #[test]
     fn a_note_cut_short_is_cut_with_all_it_made() {
-        // As an arpeggiator before it cuts its own notes: an end that says when, for a note that knew
-        // its own. What another note plays on the same pitch plays on.
-        let cut = |beat: f64, pitch: u8| NoteOn { end: beat, ..up(beat, pitch) };
+        // What another note plays on the same pitch plays on.
         let cuts = |other: u8| {
-            let heard = run(&mut Later::default(), |_| vec![12.0, 0.25], &[timed(0.0, 1.0, 60), timed(0.5, 1.0, other), cut(0.6, 60)], 0, 3.0, 64);
+            let heard = run(&mut Later::default(), |_| vec![12.0, 0.25], &[timed(0.0, 1.0, 60), timed(0.5, 1.0, other), NoteOn::cut(60, 0.6)], 0, 3.0, 64);
             heard.iter().filter(|n| n.is_off()).map(|n| ((n.end * 1e6).round() / 1e6, n.pitch)).collect::<Vec<_>>()
         };
         assert_eq!(cuts(74), [(0.6, 60), (0.85, 72), (1.1, 84)]);

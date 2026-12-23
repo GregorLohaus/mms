@@ -75,34 +75,44 @@ impl Groove {
 /// The song's swing: each section's groove from where it starts. Everything on the grid plays
 /// through it: what is written at a beat is heard at `heard` of it.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Swing(Vec<Groove>);
+pub struct Swing {
+    sections: Vec<Groove>,
+    /// A swing of what plays through it, before the song's own: an arpeggio's.
+    own: Groove,
+}
 
 impl Swing {
     pub fn new(sections: &[Section]) -> Self {
-        Self(sections.iter().map(|s| Groove { origin: s.start, unit: s.swing_unit, amount: s.swing }).collect())
+        Self { sections: sections.iter().map(|s| Groove { origin: s.start, unit: s.swing_unit, amount: s.swing }).collect(), own: Groove::default() }
     }
 
     pub fn straight(&self) -> bool {
-        self.0.iter().all(Groove::straight)
+        self.own.straight() && self.sections.iter().all(Groove::straight)
     }
 
     /// One groove throughout: a pattern's, swinging from its first step.
     pub fn only(groove: Groove) -> Self {
-        Self(vec![groove])
+        Self { sections: vec![groove], own: Groove::default() }
+    }
+
+    /// The same for something that swings by itself as `own` first.
+    pub fn after(self, own: Groove) -> Self {
+        Self { own, ..self }
     }
 
     /// The groove of the section `beat` is in (a section starts at the same beat written or heard).
     pub fn at(&self, beat: f64) -> Groove {
-        let i = self.0.partition_point(|g| g.origin <= beat + 1e-9);
-        self.0.get(i.saturating_sub(1)).copied().unwrap_or_default()
+        let i = self.sections.partition_point(|g| g.origin <= beat + 1e-9);
+        self.sections.get(i.saturating_sub(1)).copied().unwrap_or_default()
     }
 
     pub fn heard(&self, beat: f64) -> f64 {
+        let beat = self.own.heard(beat);
         self.at(beat).heard(beat)
     }
 
     pub fn written(&self, beat: f64) -> f64 {
-        self.at(beat).written(beat)
+        self.own.written(self.at(beat).written(beat))
     }
 }
 

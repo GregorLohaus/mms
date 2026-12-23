@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{ParamTarget, Uid, filter};
+use super::{ParamTarget, Uid, arp, filter};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -45,8 +45,11 @@ impl DeviceKind {
 /// The note values a note effect steps on, a whole note to a 32nd, picked by index with a Feel
 /// choice beside it.
 fn note_values() -> Vec<super::division::Value> {
-    super::division::notes(1, 32)
+    super::division::notes(1, SHORTEST)
 }
+
+/// The shortest of them: one 32nd of a whole note.
+const SHORTEST: u32 = 32;
 
 pub(super) fn note_value_names() -> Vec<String> {
     note_values().into_iter().map(|v| v.name).collect()
@@ -77,12 +80,12 @@ pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
     seconds / seconds_per_beat(tempo)
 }
 
-/// The beats of a note value chosen by its index among the note values and its feel's.
+/// The beats of a note value chosen by its index among the note values (each half the one before,
+/// from a whole note's four beats) and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
-    let values = note_values();
-    let value = &values[(index.round().max(0.0) as usize).min(values.len() - 1)];
+    let index = (index.round().max(0.0) as i32).min(SHORTEST.ilog2() as i32);
     let feel = super::division::Feel::ALL[(feel.round().max(0.0) as usize).min(2)];
-    value.beats * feel.factor()
+    4.0 * 0.5f64.powi(index) * feel.factor()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -304,7 +307,7 @@ pub struct Device {
     pub cycle: Option<Cycle>,
     /// A tuning loaded from a file, for a Polysynth tuned to one.
     pub tuning: Option<Tuning>,
-    /// A built-in device's step sequence: the Acid Synth's bass line.
+    /// A built-in device's step sequence: the Acid Synth's bass line, the Arpeggiator's steps.
     pub pattern: Option<super::Pattern>,
     /// The Drum Machine's pads and patterns.
     pub kit: Option<super::drum_machine::Kit>,
@@ -1403,7 +1406,6 @@ pub mod poly {
     pub const NOISES: [&str; 2] = ["White", "Pink"];
     pub const SUB_WAVES: [&str; 3] = ["Sine", "Triangle", "Square"];
     pub const SUB_OCTAVES: [&str; 2] = ["-1", "-2"];
-    pub const ARP_MODES: [&str; 6] = ["Up", "Down", "Up & Down", "Random", "As Played", "Chord"];
     pub const TUNINGS: [&str; 9] = ["12-TET", "Just", "Pythagorean", "Meantone", "Werckmeister III", "Kirnberger III", "19-TET", "24-TET", "Scale File"];
     pub const SCALE_FILE: usize = 8;
     pub const MOD_SOURCES: [&str; 16] = ["Off", "LFO 1", "LFO 2", "LFO 3", "Filter Env", "Amp Env", "Mod Env", "Velocity", "Key", "Pressure", "Timbre", "Random", "Macro 1", "Macro 2", "Macro 3", "Macro 4"];
@@ -1746,15 +1748,7 @@ impl Device {
                 ],
             ),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
-            "Arpeggiator" => (
-                DeviceKind::NoteFx,
-                vec![
-                    Param::choice("Rate", &note_value_names(), 4),
-                    Param::new("Gate", 0.0, 100.0, 50.0, "%"),
-                    Param::new("Octaves", 1.0, 4.0, 1.0, ""),
-                    Param::choice("Feel", &feel_names(), 0),
-                ],
-            ),
+            "Arpeggiator" => (DeviceKind::NoteFx, arp::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Quantize" => (
                 DeviceKind::NoteFx,
@@ -1957,7 +1951,11 @@ impl Device {
                 _ => None,
             },
             tuning: None,
-            pattern: (name == "Acid Synth").then(super::Pattern::starter),
+            pattern: match name {
+                "Acid Synth" => Some(super::Pattern::starter()),
+                "Arpeggiator" => Some(super::Pattern::even()),
+                _ => None,
+            },
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             branch: None,
             stands_in_for: None,
@@ -2283,7 +2281,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::choice("Sub Octave", &poly::SUB_OCTAVES, 0),
         Param::new("Sub Level", 0.0, 100.0, 0.0, "%"),
         Param::choice("Arp", &["Off", "On"], 0),
-        Param::choice("Arp Mode", &poly::ARP_MODES, 0),
+        Param::choice("Arp Mode", &arp::PATTERNS, 0),
         Param::choice("Arp Rate", &note_value_names(), 4),
         Param::with_curve("Arp Octaves", 1.0, 4.0, 1.0, "", Curve::Steps),
         Param::new("Arp Gate", 5.0, 100.0, 50.0, "%"),

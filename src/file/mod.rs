@@ -11,7 +11,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::model::drum_machine::{DrumPattern, LINE, PADS, PATTERNS, Source};
 use crate::model::{
     AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Cycle, Device, DeviceKind, MIN_LAUNCHER_ROWS, MediaRef, Note,
-    Param, ParamTarget, Pattern, PluginFormat, PluginRef, Project, Settings, Step, Track, Tuning, Uid,
+    Param, ParamTarget, Pattern, Row, PluginFormat, PluginRef, Project, Settings, Step, Track, Tuning, Uid,
 };
 use crate::history::{self, History};
 use crate::session::{Selection, TimeSelection};
@@ -101,14 +101,29 @@ fn read_tuning(el: &Element) -> Option<Tuning> {
 fn pattern_element(p: &Pattern) -> Element {
     Element::new("pattern")
         .attr("length", p.length)
-        .children(p.steps.iter().map(|s| Element::new("step").attr("note", s.note).attr("play", s.play.key()).attr("accent", s.accent).attr("slide", s.slide)))
+        .children(p.steps.iter().map(|s| {
+            Element::new("step")
+                .attr("note", s.note)
+                .attr("play", s.play.key())
+                .attr("accent", s.accent)
+                .attr("slide", s.slide)
+                .attr_opt("velocity", (s.velocity != 100).then_some(s.velocity))
+                .attr_opt("ratchet", (s.ratchet != 1).then_some(s.ratchet))
+        }))
 }
 
 fn read_pattern(el: &Element) -> Result<Pattern, String> {
     let mut pattern = Pattern { length: 1, steps: [Step::default(); Pattern::MAX] };
     for (slot, s) in pattern.steps.iter_mut().zip(el.all("step")) {
         let play = s.get("play").and_then(crate::model::pattern::Play::from_key).ok_or("a step plays as note, tie or rest")?;
-        *slot = Step { note: s.parse::<u8>("note")?.min(127), play, accent: s.parse_or("accent", false)?, slide: s.parse_or("slide", false)? };
+        *slot = Step {
+            note: s.parse::<u8>("note")?.min(127),
+            play,
+            accent: s.parse_or("accent", false)?,
+            slide: s.parse_or("slide", false)?,
+            velocity: s.parse_or("velocity", 100u8)?.clamp(1, Step::HARDEST),
+            ratchet: s.parse_or("ratchet", 1u8)?.clamp(1, Step::MOST_RATCHET),
+        };
     }
     pattern.set_length(el.parse("length")?);
     Ok(pattern)
@@ -1461,6 +1476,13 @@ mod tests {
         pattern.steps[3] = crate::model::Step { play: crate::model::pattern::Play::Tie, ..pattern.steps[3] };
         pattern.set_length(12);
         project.tracks[2].devices.push(acid);
+        // An arpeggio's steps, each with how hard, how often and how far off it plays.
+        let mut arpeggiator = Device::create("Arpeggiator", project.new_id()).unwrap();
+        let steps = arpeggiator.pattern.as_mut().unwrap();
+        steps.vary(7);
+        steps.steps[5] = crate::model::Step { velocity: 200, ratchet: 8, ..crate::model::Step::note(12) };
+        steps.set_length(7);
+        project.tracks[2].devices.push(arpeggiator);
         // A kit changed from the one it starts with: a pad's sound and place, and a pattern.
         let mut drums = Device::create("Drum Machine", project.new_id()).unwrap();
         let kit = drums.kit.as_mut().unwrap();

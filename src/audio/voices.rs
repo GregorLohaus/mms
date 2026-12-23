@@ -450,11 +450,12 @@ impl Keys {
         Took::Free(slot)
     }
 
-    /// Lets go of the voices the key `root` started (a key's, not a clip's timed ones), or in Mono
-    /// and Legato sends the one playing back to the last key still held.
-    pub fn release<V: Voice>(&mut self, voices: &mut [V], root: u8, mode: usize, arp: bool) {
+    /// Lets go of the voices the key `off` ends started (a key's, not a clip's timed ones, unless it
+    /// cuts those), or in Mono and Legato sends the one playing back to the last key still held.
+    pub fn release<V: Voice>(&mut self, voices: &mut [V], off: NoteOn, mode: usize, arp: bool) {
+        let root = off.pitch;
         let voices = voices.iter_mut().map(|v| v.note_mut()).filter(|v| v.active && v.root == root);
-        if matches!(mode, poly::MONO | poly::LEGATO) && !arp {
+        if matches!(mode, poly::MONO | poly::LEGATO) && !arp && !off.end.is_finite() {
             self.held.let_go(root);
             let back = self.held.last();
             for v in voices.filter(|v| !v.stolen && v.end.is_infinite() && !v.arp) {
@@ -465,7 +466,7 @@ impl Keys {
             }
             return;
         }
-        for v in voices.filter(|v| v.arp == arp && (arp || v.end.is_infinite())) {
+        for v in voices.filter(|v| v.arp == arp && (arp || off.ends(v.end))) {
             v.releasing = true;
         }
     }

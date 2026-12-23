@@ -6,6 +6,8 @@
 //! a Linkwitz-Riley crossover of 24 dB an octave with those gains on its halves would, but in minimum
 //! phase: such a crossover's halves add up to an allpass, which turns the phase right round at each
 //! crossover whether anything is compressed or not. See docs/research/dynamics-and-crossovers.md.
+//!
+//! The De-esser hears one band against what is well under it (`Contrast`), and turns that alone (`Span`).
 
 use std::f64::consts::{PI, SQRT_2};
 
@@ -219,6 +221,124 @@ impl Ears {
     }
 }
 
+/// Hears what is between the two crossovers, as far past them as `Ears`, and what is more than an octave
+/// under it. The octave between is left out: what lies in the band spreads into it, and heard as what
+/// is under it, it would never let the band stand out by more than 6 to 15 dB.
+#[derive(Default)]
+pub(super) struct Contrast {
+    /// Where the crossovers were when the edges were last tuned.
+    at: [f64; 2],
+    under: Edge,
+    within: [Edge; 2],
+}
+
+impl Contrast {
+    /// Tunes the edges to where the crossovers are now.
+    pub(super) fn follow(&mut self, crossovers: &Crossovers) {
+        if self.at == crossovers.at {
+            return;
+        }
+        self.at = crossovers.at;
+        let [lower, upper] = self.at;
+        self.under.tune(lower / 2.0);
+        self.within[0].tune(lower / REACH);
+        self.within[1].tune(upper * REACH);
+    }
+
+    /// Side `side`'s `x`: what is under the band, and what is in it.
+    pub(super) fn hear(&mut self, x: f64, side: usize) -> [f64; 2] {
+        let above = self.within[0].above(x, side);
+        [self.under.below(x, side), self.within[1].below(above, side)]
+    }
+}
+
+/// Turns what is between the two crossovers up or down, each side by a gain of its own that may change
+/// every sample, and passes the rest as it was.
+///
+/// `Shelves` would do it with a gain on its mid band alone, but in a band narrower than a few octaves
+/// a crossover's halves overlap: one an octave wide, asked down 12 dB, came down by 6 in its middle. This
+/// is a fourth-order Butterworth shelf (24 dB an octave) wrapped around the band's middle, as the EQ's
+/// steep bells are, so the middle has all of the gain however narrow the band. As in `Shelves` the
+/// poles stay where they are and the gain moves only the zeros, onto the poles at a gain of 1, where
+/// the sound passes to the bit. It reaches as far past the crossovers as `Ears` hear, so what is heard at
+/// an edge is turned nearly as far as the rest.
+#[derive(Default)]
+pub(super) struct Span {
+    /// Where the crossovers were when it was last tuned, and how wide that is against its middle.
+    at: [f64; 2],
+    width: f64,
+    /// For each pair of the shelf's: how far above and below the middle its two pairs of poles lie and
+    /// how damped they are, and the sections there, the lower first.
+    poles: [(f64, f64); 2],
+    tunings: [[Tuning; 2]; 2],
+    sections: [[Section; 2]; 2],
+    /// Each side's gain, and what its sections are read with for it.
+    gains: [f64; 2],
+    weights: [[[[f64; 3]; 2]; 2]; 2],
+}
+
+impl Span {
+    /// Tunes it to where the crossovers are now.
+    pub(super) fn follow(&mut self, crossovers: &Crossovers) {
+        if self.at == crossovers.at {
+            return;
+        }
+        self.at = crossovers.at;
+        let (middle, width) = span(self.at);
+        self.width = width;
+        for ((pole, tunings), damping) in self.poles.iter_mut().zip(&mut self.tunings).zip(BUTTERWORTH) {
+            *pole = super::eq::wrapped(width, damping / 2.0);
+            *tunings = [middle / pole.0, middle * pole.0].map(|g| Tuning::new(g, 2.0 * pole.1));
+        }
+        self.gains = [f64::NAN; 2];
+    }
+
+    /// What the sections are read with at `gain`. The lower one gives all that is above it the band's
+    /// gain and the upper one takes it off again above the band, so what is below passes both as it is.
+    fn weights(&self, gain: f64) -> [[[f64; 3]; 2]; 2] {
+        let root = gain.sqrt().sqrt();
+        std::array::from_fn(|k| {
+            let (pole, zero) = (self.poles[k], super::eq::wrapped(root * self.width, BUTTERWORTH[k] / 2.0));
+            let (damped, nearer) = (zero.1 / pole.1, zero.0 / pole.0);
+            [[1.0, damped * nearer, nearer * nearer], [1.0, damped / nearer, 1.0 / (nearer * nearer)]]
+        })
+    }
+
+    /// The next frame with the band of each side times its gain (over 0).
+    pub(super) fn turn(&mut self, frame: [f64; 2], gains: [f64; 2]) -> [f64; 2] {
+        if gains != self.gains {
+            let left = self.weights(gains[0]);
+            self.weights = [left, if gains[1] == gains[0] { left } else { self.weights(gains[1]) }];
+            self.gains = gains;
+        }
+        let mut out = frame;
+        for (k, (sections, tunings)) in self.sections.iter_mut().zip(&self.tunings).enumerate() {
+            for (n, (section, tuning)) in sections.iter_mut().zip(tunings).enumerate() {
+                for (side, x) in out.iter_mut().enumerate() {
+                    *x = section.weigh(*x, side, tuning, self.weights[side][k][n]);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The middle of the band `Span` turns between crossovers at `at`, and how wide it is against that.
+fn span([lower, upper]: [f64; 2]) -> (f64, f64) {
+    let (lower, upper) = (lower / REACH, upper * REACH);
+    let middle = (lower * upper).sqrt();
+    (middle, (upper - lower) / middle)
+}
+
+/// How many dB a `Span` between crossovers at `freqs` turns `hz` by at `gain` dB, at a rate of `rate`.
+pub fn span_db(hz: f64, freqs: [f64; 2], gain: f64, rate: f64) -> f64 {
+    let warped = |hz: f64| (PI * hz.clamp(10.0, rate * 0.4999) / rate).tan();
+    let (middle, width) = span(freqs.map(|f| warped(f.min(rate * 0.45))));
+    let from = warped(hz) / middle;
+    let off = ((from - 1.0 / from) / width).powi(8);
+    10.0 * ((10f64.powf(gain / 10.0) + off) / (1.0 + off)).log10()
+}
+
 /// The last samples of a band, to find what it reaches between them: a tone near a simple fraction
 /// of the rate has its peaks fall on samples and between them in turns, which heard at the samples
 /// alone is a beat of up to 3 dB.
@@ -302,6 +422,58 @@ mod tests {
             let frame = [super::super::dsp::white(&mut state), super::super::dsp::white(&mut state)];
             assert_eq!(shelves.turn(frame, [1.0; 3], &crossovers), frame, "sample {i}");
         }
+    }
+
+    #[test]
+    fn a_span_turns_its_middle_by_all_of_its_gain_however_narrow_and_as_it_is_drawn() {
+        // A band an octave wide asked down 12 dB came down 5.7 in its middle from a crossover's halves.
+        for (freqs, rate) in [([5000.0, 6250.0], 48000.0), ([4000.0, 8000.0], 44100.0), ([4000.0, 14000.0], 48000.0), ([2000.0, 20000.0], 96000.0)] {
+            for gain in [-24.0, -12.0, -3.0, 6.0] {
+                let turned = |hz: f64| {
+                    let (mut span, mut at) = (Span::default(), Crossovers::new(rate));
+                    at.ask(freqs);
+                    span.follow(&at);
+                    // `level` counts the tone at `RATE`.
+                    level(hz * RATE / rate, |frame| span.turn(frame, [10f64.powf(gain / 20.0); 2]))
+                };
+                let drawn = |hz: f64| span_db(hz, freqs, gain, rate);
+                assert!((drawn((freqs[0] * freqs[1]).sqrt()) - gain).abs() < 0.3, "{freqs:?} at {gain} dB: {:.2} in its middle", drawn((freqs[0] * freqs[1]).sqrt()));
+                for hz in [300.0, 1000.0, freqs[0], (freqs[0] * freqs[1]).sqrt(), freqs[1], 18000.0] {
+                    assert!((turned(hz) - drawn(hz)).abs() < 0.02, "{freqs:?} at {gain} dB: {hz:.0} Hz by {:.3} dB, drawn {:.3}", turned(hz), drawn(hz));
+                }
+                assert!(drawn(freqs[0] / 2.0).abs() < 0.25, "and little an octave under it: {:.2} dB", drawn(freqs[0] / 2.0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_span_leaves_a_side_it_does_not_turn_as_it_was_and_what_is_under_it_without_a_tick() {
+        // The left's gain going down 20 dB and back up at random, over a millisecond, the right's at 1,
+        // the band moving: the right to the bit, and on the left what a full-scale 100 Hz sine has over
+        // 2 kHz.
+        let mut span = Span::default();
+        let mut crossovers = Crossovers::new(RATE);
+        let mut over = [Edge::default(); 2];
+        over.iter_mut().for_each(|edge| edge.tune((PI * 2000.0 / RATE).tan()));
+        let (mut state, mut to, mut gain, mut power) = (3u32, 1.0, 1.0, 0f64);
+        for i in 0..96000 {
+            if i % 64 == 0 {
+                to = if super::super::dsp::white(&mut state) > 0.0 { 0.1 } else { 1.0 };
+                crossovers.ask([4000.0 * 2f64.powf(super::super::dsp::white(&mut state)), 14000.0]);
+            }
+            crossovers.step();
+            span.follow(&crossovers);
+            gain += (to - gain) / (0.001 * RATE);
+            let noise = super::super::dsp::white(&mut state);
+            let [left, right] = span.turn([(std::f64::consts::TAU * 100.0 * i as f64 / RATE).sin(), noise], [gain, 1.0]);
+            assert_eq!(right, noise, "sample {i}");
+            let left = over.iter_mut().fold(left, |x, edge| edge.above(x, 0));
+            if i >= 48000 {
+                power += left * left / 48000.0;
+            }
+        }
+        let under = 10.0 * (2.0 * power).log10();
+        assert!(under < -75.0, "{under:.1} dB");
     }
 
     #[test]

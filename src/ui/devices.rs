@@ -457,7 +457,7 @@ fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 }
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
-    if matches!(device.name.as_str(), "Ducker" | "Compressor") && device.plugin.is_none() {
+    if matches!(device.name.as_str(), "Ducker" | "Compressor" | "De-esser") && device.plugin.is_none() {
         return 350.0;
     }
     if device.plugin.is_some() || bars {
@@ -910,7 +910,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         param_list(table, track, index, accent, session, flow);
                                         return;
                                     }
-                                    let keyed = matches!(name.as_str(), "Ducker" | "Compressor");
+                                    let keyed = matches!(name.as_str(), "Ducker" | "Compressor" | "De-esser");
                                     table.title_with(kind.label(), "", |ui| {
                                         if name == "Scope" && widgets::segment(ui, false, "Show").on_hover_text("Show the Scope panel").clicked() {
                                             session.show_view(crate::ui::layout::View::Scope);

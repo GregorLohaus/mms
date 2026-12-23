@@ -1,9 +1,9 @@
-# Dynamics and crossovers: what the Compressor, Multiband, Limiter and Band Split are built on
+# Dynamics and crossovers: what the Compressor, Multiband, Limiter, Band Split and De-esser are built on
 
-This is a short annotated bibliography: the papers behind how mms's Compressor, Multiband, Limiter
-and Band Split work, and the one finding taken from each. The measurements quoted are mms's own, from the
-tests named in brackets: `src/audio/dsp.rs` (`dynamics_tests`), `src/audio/bands.rs` and
-`src/audio/split.rs` (`tests`).
+This is a short annotated bibliography: the papers behind how mms's Compressor, Multiband, Limiter,
+Band Split and De-esser work, and the one finding taken from each. The measurements quoted are mms's own, from the
+tests named in brackets: `src/audio/dsp.rs` (`dynamics_tests`), `src/audio/bands.rs`,
+`src/audio/split.rs` and `src/audio/de_esser.rs` (`tests`).
 Where only an abstract or a summary could be read, it says so.
 
 ## Compressors
@@ -294,6 +294,27 @@ too little: at 4:1 it comes out 4.5 dB over one in the middle of a band. Their c
   halfway between samples (a windowed sinc of six), as a tone near a simple fraction of the rate beat
   against its samples by up to 3 dB: 7990 Hz at 48 kHz had −37 dB beside it, now −50
   [`the_multibands_upper_bands_leave_a_tone_a_tone`].
+
+## The De-esser
+
+- **dbx, "De-esser", Canadian patent CA 1157953.** The difference of two RMS levels in dB, the highs' and
+  the whole sound's, measured with the same time constants, says how sibilant a voice is however loud it
+  is. *Taken:* the ratio of the band's power to the rest's, both means over 10 ms.
+- **Linhard, Bulling and Wolf, "Frequency Domain De-Essing for Hands-free Applications", DAGA 2017.**
+  A threshold of −10 to −6 dB for the band against all of a voice over 200 Hz. *Taken:* that an ess starts at −8 dB. *Not taken:* the
+  whole voice as the rest. An ess is most of the whole, so it can't stand out from it by much; against
+  what is more than an octave under the band it stands out by 25 to 40 dB, a vowel stays 40 dB under,
+  and there is room to go down by the whole Amount [`what_an_ess_is_stands_far_from_what_is_none`].
+- **The band** is turned by one shelf wrapped round its middle, the fourth-order Butterworth the
+  Multiband's bands are turned with. Parted with Linkwitz-Riley crossovers and added up again, the sound
+  would come back with its phase turned even where nothing is turned down; here it comes back to the bit
+  [`doing_nothing_it_passes_a_sound_to_the_bit`], and a narrow band's middle still goes down by all that
+  is asked [`a_span_turns_its_middle_by_all_of_its_gain_however_narrow_and_as_it_is_drawn`].
+
+**Measured** [`esses_come_down_by_what_is_asked_and_vowels_stay_however_loud_the_voice`]: sung vowels at
+110 to 700 Hz with esses of filtered noise between them, at −10, −30 and −60 dB: Whole takes an ess down
+by the 3, 8 or 16 dB asked within 0.05 dB, Split by within a seventh of it (its edges and what lies past
+them come down less).
 
 ## Considered and not done
 

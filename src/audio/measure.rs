@@ -1,4 +1,4 @@
-//! Measures of a sound for the devices' tests.
+//! Measures of a sound for the devices' tests, and voices to try them on.
 
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
@@ -43,4 +43,56 @@ pub fn true_peak(x: &[f32]) -> f32 {
     up[m - n / 2..].copy_from_slice(&s[n / 2..]);
     FftPlanner::new().plan_fft_inverse(m).process(&mut up);
     up.iter().fold(0f64, |a, c| a.max(c.re.abs() / n as f64)) as f32
+}
+
+/// A voice's pulses at `rate`, at the pitch `hz` has at each moment: a sawtooth of at most `most`
+/// partials, its phase kept exactly, the lowest `first` times as loud; and its pitch at each sample.
+pub fn sung(rate: f64, seconds: f64, hz: impl Fn(f64) -> f64, first: f64, most: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = (rate * seconds) as usize;
+    let (mut phase, mut x, mut f) = (0.0f64, Vec::with_capacity(n), Vec::with_capacity(n));
+    for i in 0..n {
+        let freq = hz(i as f64 / rate);
+        let harmonics = ((rate * 0.45) / freq).floor() as usize;
+        // A sawtooth's partials: every harmonic, each as loud as 1/k.
+        let v: f64 = (1..=harmonics.min(most)).map(|k| (k as f64 * phase).sin() / k as f64 * if k == 1 { first } else { 1.0 }).sum();
+        x.push(v * 0.3);
+        f.push(freq);
+        phase += std::f64::consts::TAU * freq / rate;
+    }
+    (x, f)
+}
+
+/// The same through three formants (two-pole resonators at a vowel's F1–F3), as a voice's
+/// throat and mouth shape its pulses, peaking at a half.
+pub fn vowel(x: &[f64], rate: f64) -> Vec<f64> {
+    let mut out = x.to_vec();
+    for (f, bw) in [(700.0, 110.0), (1220.0, 120.0), (2600.0, 160.0)] {
+        let r = (-std::f64::consts::PI * bw / rate).exp();
+        let (a1, a2) = (2.0 * r * (std::f64::consts::TAU * f / rate).cos(), -r * r);
+        let gain = 1.0 - r;
+        let (mut y1, mut y2) = (0.0, 0.0);
+        let input = out.clone();
+        for (o, v) in out.iter_mut().zip(&input) {
+            let y = gain * v + a1 * y1 + a2 * y2;
+            (y2, y1) = (y1, y);
+            *o = y;
+        }
+    }
+    let peak = out.iter().fold(0f64, |m, v| m.max(v.abs()));
+    out.iter().map(|v| v / peak * 0.5).collect()
+}
+
+/// An ess: noise between `low` and `high` Hz, 24 dB an octave either side, its RMS at 1.
+pub fn hiss(rate: f64, seconds: f64, low: f64, high: f64, seed: u32) -> Vec<f64> {
+    use super::dsp::Biquad;
+    let mut filters = [Biquad::default(); 4];
+    for (filter, q) in filters.chunks_mut(2).zip([0.541, 1.307]) {
+        filter[0].highpass_q(low, q, rate);
+        filter[1].lowpass_q(high, q, rate);
+    }
+    let mut state = seed;
+    let settle = (rate * 0.02) as usize;
+    let x: Vec<f64> = (0..settle + (rate * seconds) as usize).map(|_| filters.iter_mut().fold(super::dsp::white(&mut state), |x, f| f.run(x, 0))).skip(settle).collect();
+    let rms = (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+    x.iter().map(|v| v / rms).collect()
 }

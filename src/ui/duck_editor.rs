@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use super::devices::{duck_graph, sidechain_picker};
 use super::synth_editor::knobs;
@@ -19,21 +19,20 @@ fn db(level: f32) -> f32 {
 }
 
 /// The scope's own clock. Probes arrive in audio-callback bursts, so the picture scrolls on a steady
-/// estimate of the probe rate that trails the newest probe slightly, and the level scale falls slowly.
+/// estimate of the probe rate that trails the newest probe slightly.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Clock {
     position: f64,
     rate: f64,
     anchor: (u64, f64),
     time: f64,
-    level: f32,
 }
 
 impl Clock {
     pub(super) fn advance(&mut self, seen: u64, now: f64, playing: bool) -> f64 {
         let newest = seen as f64;
         if self.time == 0.0 || self.position > newest || newest - self.position > crate::audio::PROBE_HISTORY as f64 {
-            *self = Self { position: newest, anchor: (seen, now), time: now, ..*self };
+            *self = Self { position: newest, anchor: (seen, now), time: now, rate: self.rate };
         }
         if seen != self.anchor.0 {
             let dt = now - self.anchor.1;
@@ -57,11 +56,118 @@ impl Clock {
     }
 }
 
+/// What a device's probes said over the last while, in columns across a plot that scroll by as it plays.
+struct Columns {
+    /// Each the furthest its probes went, none where there weren't any.
+    probes: Vec<Option<Probe>>,
+    /// Where `waveform::paint` puts them.
+    rect: Rect,
+    /// Where the first one's middle is, and how far apart they are.
+    first: f32,
+    apart: f32,
+}
+
+impl Columns {
+    /// Those of `device` across `plot`, under `id`; none before it has said anything.
+    fn of(ui: &Ui, painter: &Painter, plot: Rect, device: Uid, session: &Session, id: egui::Id) -> Option<Self> {
+        let history = session.probes.get(&device).filter(|h| !h.is_empty())?;
+        let (seen, playing) = (session.probes_seen.get(&device).copied().unwrap_or(0), session.hearing(device));
+        let mut clock: Clock = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        let position = clock.advance(seen, ui.input(|i| i.time), playing);
+        ui.data_mut(|d| d.insert_temp(id, clock));
+        if playing {
+            ui.ctx().request_repaint();
+        }
+        // Columns hold a fixed number of probes counted from the very first one, so a column's contents
+        // never change as the picture scrolls; only the newest column fills up.
+        let px = 1.0 / ui.ctx().pixels_per_point();
+        let columns = super::waveform::columns_for(painter, plot);
+        let per = (crate::audio::PROBE_HISTORY / columns).max(1) as u64;
+        let oldest = seen.saturating_sub(history.len() as u64);
+        let end = position / per as f64;
+        let shift = end.fract() as f32 * px;
+        let last = end.floor() as i64;
+        let mut probes: Vec<Option<Probe>> = Vec::with_capacity(columns + 1);
+        for c in 0..=columns as i64 {
+            let b = last - columns as i64 + c;
+            let (a, z) = ((b.max(0) as u64 * per).max(oldest), ((b + 1).max(0) as u64 * per).min(seen).min(position.ceil() as u64));
+            if b < 0 || z <= a {
+                probes.push(None);
+                continue;
+            }
+            let mut p = Probe { gain: 1.0, level: f32::NEG_INFINITY, ..Default::default() };
+            for s in history.range((a - oldest) as usize..(z - oldest) as usize) {
+                p.key = p.key.max(s.key);
+                p.input = p.input.max(s.input);
+                p.output = p.output.max(s.output);
+                p.gain = p.gain.min(s.gain);
+                p.level = p.level.max(s.level);
+            }
+            probes.push(Some(p));
+        }
+        let left = plot.left() - shift;
+        Some(Self { probes, rect: Rect::from_min_max(pos2(left, plot.top()), pos2(left + (columns + 1) as f32 * px, plot.bottom())), first: left + 0.5 * px, apart: px })
+    }
+
+    /// A bar for each from and to where `f` says, as `waveform::paint` takes them.
+    fn bars(&self, f: impl Fn(&Probe) -> [f32; 2]) -> Vec<[f32; 2]> {
+        self.probes.iter().map(|b| b.as_ref().map_or(super::waveform::GAP, &f)).collect()
+    }
+
+    /// A line through each at the height `y` gives it.
+    fn line(&self, y: impl Fn(&Probe) -> f32, stroke: Stroke) -> egui::Shape {
+        egui::Shape::line(self.probes.iter().enumerate().filter_map(|(c, b)| b.as_ref().map(|p| pos2(self.first + c as f32 * self.apart, y(p)))).collect(), stroke)
+    }
+}
+
+/// A graph of the level a device goes by (its probes' `level`).
+pub(super) struct Detector {
+    pub painter: Painter,
+    pub response: Response,
+    /// The level at its foot and at its top, in dB.
+    range: [f32; 2],
+}
+
+impl Detector {
+    pub fn y(&self, db: f32) -> f32 {
+        let rect = self.response.rect;
+        rect.bottom() - ((db - self.range[0]) / (self.range[1] - self.range[0])).clamp(0.0, 1.0) * rect.height()
+    }
+
+    pub fn db(&self, y: f32) -> f32 {
+        let rect = self.response.rect;
+        self.range[0] + ((rect.bottom() - y) / rect.height()).clamp(0.0, 1.0) * (self.range[1] - self.range[0])
+    }
+}
+
+/// The level a device goes by across `table`, scrolling by as it plays, lit in `color` where it is over
+/// the `threshold`, whose line the caller may put a handle on.
+pub(super) fn detector(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, range: [f32; 2], threshold: f32, color: Color32) -> Detector {
+    let (painter, response) = table.graph("Detector", height, Sense::drag());
+    let (ui, rect) = (table.ui(), response.rect);
+    let graph = Detector { painter, response, range };
+    for db in (range[0] as i32..range[1] as i32).filter(|db| db % 12 == 0 && *db as f32 > range[0]) {
+        let y = graph.y(db as f32);
+        graph.painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
+        graph.painter.text(pos2(rect.left() + 4.0, y - 1.0), Align2::LEFT_BOTTOM, format!("{db}"), FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+    }
+    match Columns::of(ui, &graph.painter, rect, device, session, ui.id().with(("detector", device))) {
+        Some(columns) => {
+            // From -1 at the foot to 1 at the top.
+            let to = |db: f32| 2.0 * ((db - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0) - 1.0;
+            super::waveform::paint(&graph.painter, columns.rect, columns.bars(|p| [-1.0, to(p.level.min(threshold))]), theme::text_dim().gamma_multiply(0.6));
+            super::waveform::paint(&graph.painter, columns.rect, columns.bars(|p| if p.level > threshold { [to(threshold), to(p.level)] } else { super::waveform::GAP }), color.gamma_multiply(0.9));
+        }
+        None => widgets::placeholder(&graph.painter, rect, "Play the song to see what it goes by"),
+    }
+    let y = graph.y(threshold);
+    graph.painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.5_f32, color));
+    graph
+}
+
 /// A device's input and output across `table`, scrolling by as it plays, optionally with the
 /// sidechain below and the gain it applied drawn on top. Effect editors share it.
 pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, sidechain: bool, gain_line: bool) {
-    let (history, playing) = (session.probes.get(&device), session.hearing(device));
-    let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
     let (painter, graph) = table.graph("Levels", height, Sense::hover());
     let (ui, rect) = (table.ui(), graph.rect);
     let inner = rect.shrink2(vec2(8.0, 8.0));
@@ -72,67 +178,31 @@ pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, heigh
     if sidechain {
         painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
     }
-    let Some(history) = history.filter(|h| !h.is_empty()) else {
+    let id = ui.id().with(("duck_scope", device));
+    let Some(columns) = Columns::of(ui, &painter, plot, device, session, id) else {
         let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
         widgets::placeholder(&painter, plot, hint);
         return;
     };
-    let id = ui.id().with(("duck_scope", device));
-    let mut clock: Clock = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let position = clock.advance(seen, ui.input(|i| i.time), playing);
-
-    // Columns hold a fixed number of probes counted from the very first one, so a column's contents
-    // never change as the picture scrolls; only the newest column fills up.
-    let px = 1.0 / ui.ctx().pixels_per_point();
-    let columns = super::waveform::columns_for(&painter, plot);
-    let per = (crate::audio::PROBE_HISTORY / columns).max(1) as u64;
-    let oldest = seen.saturating_sub(history.len() as u64);
-    let end = position / per as f64;
-    let shift = end.fract() as f32 * px;
-    let last = end.floor() as i64;
-    let mut buckets: Vec<Option<Probe>> = Vec::with_capacity(columns + 1);
-    for c in 0..=columns as i64 {
-        let b = last - columns as i64 + c;
-        let (a, z) = ((b.max(0) as u64 * per).max(oldest), ((b + 1).max(0) as u64 * per).min(seen).min(position.ceil() as u64));
-        if b < 0 || z <= a {
-            buckets.push(None);
-            continue;
-        }
-        let mut p = Probe { gain: 1.0, ..Default::default() };
-        for s in history.range((a - oldest) as usize..(z - oldest) as usize) {
-            p.key = p.key.max(s.key);
-            p.input = p.input.max(s.input);
-            p.output = p.output.max(s.output);
-            p.gain = p.gain.min(s.gain);
-        }
-        buckets.push(Some(p));
-    }
-    let frame_peak = buckets.iter().flatten().fold(1e-4f32, |m, p| m.max(p.input).max(p.output));
-    clock.level = frame_peak.max(clock.level * (1.0 - (ui.input(|i| i.stable_dt) * 0.7).min(1.0)));
-    ui.data_mut(|d| d.insert_temp(id, clock));
-    let lin = |v: f32| (v / clock.level).clamp(0.0, 1.0) * 0.96;
-    let bars = |f: &dyn Fn(&Probe) -> [f32; 2]| buckets.iter().map(|b| b.as_ref().map_or(super::waveform::GAP, f)).collect::<Vec<_>>();
-    let band = |r: Rect| Rect::from_min_max(pos2(r.left() - shift, r.top()), pos2(r.left() - shift + (columns + 1) as f32 * px, r.bottom()));
+    // The scale rises at once to the loudest in sight and falls slowly.
+    let frame_peak = columns.probes.iter().flatten().fold(1e-4f32, |m, p| m.max(p.input).max(p.output));
+    let scale = ui.data(|d| d.get_temp::<f32>(id.with("scale"))).unwrap_or(0.0);
+    let scale = frame_peak.max(scale * (1.0 - (ui.input(|i| i.stable_dt) * 0.7).min(1.0)));
+    ui.data_mut(|d| d.insert_temp(id.with("scale"), scale));
+    let lin = |v: f32| (v / scale).clamp(0.0, 1.0) * 0.96;
     let clipped = painter.with_clip_rect(plot);
-    super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
-    super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
+    super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
+    super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
     if sidechain {
-        super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
+        let whole = Rect::from_x_y_ranges(columns.rect.x_range(), lane.y_range());
+        super::waveform::paint(&painter.with_clip_rect(lane), whole, columns.bars(|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
     }
-    let gain: Vec<_> = buckets
-        .iter()
-        .enumerate()
-        .filter_map(|(c, b)| b.map(|p| pos2(plot.left() - shift + (c as f32 + 0.5) * px, plot.top() + (1.0 - p.gain) * plot.height())))
-        .collect();
     if gain_line {
-        clipped.add(egui::Shape::line(gain, Stroke::new(1.6_f32, theme::text())));
+        clipped.add(columns.line(|p| plot.top() + (1.0 - p.gain) * plot.height(), Stroke::new(1.6_f32, theme::text())));
     }
     painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
-    if playing {
-        ui.ctx().request_repaint();
-    }
     if gain_line {
-        let latest = history.back().copied().unwrap_or_default();
+        let latest = session.probes.get(&device).and_then(|h| h.back().copied()).unwrap_or_default();
         let reduction = 20.0 * latest.gain.max(1e-4).log10();
         painter.text(
             rect.right_top() + vec2(-10.0, 8.0),

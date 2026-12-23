@@ -1,5 +1,5 @@
 pub mod acid;
-mod bands;
+pub mod bands;
 mod body;
 mod chorus;
 pub mod delay;
@@ -7,6 +7,7 @@ pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
 pub mod dsp;
+pub mod de_esser;
 pub mod dynamics;
 pub mod eq;
 mod denormal;
@@ -170,6 +171,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// What a de-esser goes by, in dB: its band against what is under it, or its level.
+    pub level: f32,
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note

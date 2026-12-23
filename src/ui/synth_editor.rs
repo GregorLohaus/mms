@@ -159,7 +159,7 @@ fn granular_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::
                 let length = size_ms / 1000.0 * b.rate as f32 / b.len().max(1) as f32;
                 hump(position, position + length, tall * 0.6, color.gamma_multiply(0.15), Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
             }
-            let overlap = (density * size_ms / 1000.0).max(1.0);
+            let overlap = (density * size_ms / 1000.0).clamp(1.0, crate::audio::synth::GRAINS as f32);
             painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, format!("{overlap:.0} at once"), FontId::proportional(10.0), theme::text_dim());
         }
     }

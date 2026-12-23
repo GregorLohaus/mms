@@ -1290,6 +1290,51 @@ pub mod pitch_correct {
     pub const MIX: usize = 6;
 }
 
+/// The Pitch Shifter: the sound moved up or down (see `audio::pitch_shifter`).
+pub mod pitch_shifter {
+    pub const MODE: usize = 0;
+    pub const SEMITONES: usize = 1;
+    pub const CENTS: usize = 2;
+    /// How far the formants are moved, and how much of the pitch's way they are kept from going too.
+    pub const FORMANTS: usize = 3;
+    pub const KEEP: usize = 4;
+    /// How long the Grain mode's grains are.
+    pub const GRAIN: usize = 5;
+    /// How far apart the sides are, the left down and the right up by half of it.
+    pub const DETUNE: usize = 6;
+    /// How late what is moved is heard, in ms or as a note value, and how much of it goes in again.
+    pub const TIME: usize = 7;
+    pub const SYNC: usize = 8;
+    pub const DIVISION: usize = 9;
+    pub const FEEL: usize = 10;
+    pub const FEEDBACK: usize = 11;
+    pub const LOW_CUT: usize = 12;
+    pub const HIGH_CUT: usize = 13;
+    pub const MIX: usize = 14;
+    pub const MODES: [&str; 3] = ["Tonal", "Voice", "Grain"];
+    pub const TONAL: usize = 0;
+    pub const VOICE: usize = 1;
+    pub const GRAINS: usize = 2;
+    /// The furthest it moves, in semitones.
+    pub const FURTHEST: f32 = 24.0;
+
+    /// The note value the Delay takes with Sync on, in beats; none with it off.
+    pub fn beats(params: &[f32]) -> Option<f64> {
+        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
+        (p(SYNC, 0.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
+    }
+
+    /// How far each side's pitch and its formants are moved, in semitones, `pitch` semitones up with
+    /// the sides `detune` cents apart, `keep` percent of the formants kept where they are and those
+    /// moved `formants` semitones on top.
+    pub fn shifts(pitch: f64, detune: f64, keep: f64, formants: f64) -> [[f64; 2]; 2] {
+        [-0.5, 0.5].map(|side| {
+            let pitch = pitch + detune * side / 100.0;
+            [pitch, pitch * (1.0 - keep / 100.0) + formants]
+        })
+    }
+}
+
 /// The Vocoder: the shape a voice's spectrum has, given to another sound (see `audio::vocoder`).
 pub mod vocoder {
     use super::super::pattern::note_name;
@@ -1814,6 +1859,7 @@ impl Device {
             "Limiter" => Some(limiter::LOOKAHEAD),
             "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
+            "Pitch Shifter" => Some(pitch_shifter::MODE),
             "String Synth" => Some(strings::BODY),
             _ => None,
         }
@@ -1830,6 +1876,8 @@ impl Device {
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
+                // Each mode has to hear a different stretch of the sound to move it.
+                "Pitch Shifter" => return crate::audio::pitch_shifter::latency(self.params.get(pitch_shifter::MODE).map_or(0, |p| p.denormalize(p.value).round() as usize), sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
@@ -1920,7 +1968,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
@@ -2111,6 +2159,7 @@ impl Device {
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
+            "Pitch Shifter" => (DeviceKind::AudioFx, pitch_shifter_params()),
             "Beat Repeat" => (DeviceKind::AudioFx, super::beat_repeat::params()),
             "Pitch Correct" => (
                 DeviceKind::AudioFx,
@@ -2225,6 +2274,28 @@ impl Device {
             plugin: None,
         })
     }
+}
+
+/// Moving nothing, all of it heard: as the sound comes until the Semitones are turned.
+fn pitch_shifter_params() -> Vec<Param> {
+    use pitch_shifter as p;
+    vec![
+        Param::choice("Mode", &p::MODES, p::TONAL),
+        Param::new("Semitones", -p::FURTHEST, p::FURTHEST, 0.0, "st"),
+        Param::new("Cents", -100.0, 100.0, 0.0, "ct"),
+        Param::new("Formants", -12.0, 12.0, 0.0, "st"),
+        Param::new("Keep Formants", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Grain", 10.0, 100.0, 40.0, "ms", Curve::Log),
+        Param::new("Detune", 0.0, 100.0, 0.0, "ct"),
+        Param::with_curve("Delay", 0.0, 2000.0, 0.0, "ms", Curve::Square),
+        Param::choice("Delay Sync", &["Off", "On"], 0),
+        Param::choice("Delay Division", &note_value_names(), 3),
+        Param::choice("Delay Feel", &feel_names(), 0),
+        Param::new("Feedback", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+        Param::with_curve("High Cut", 1000.0, 20000.0, 20000.0, "Hz", Curve::Log),
+        Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+    ]
 }
 
 /// A 303-style bass line: one saw or square through a resonant filter, played by its own step

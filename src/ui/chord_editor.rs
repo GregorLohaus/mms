@@ -63,20 +63,22 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         key = down.trailing_zeros() as u8;
     }
     let of_key = settings.chord(key, None);
-    let plays = |pitch: u8| sounding & 1 << pitch != 0;
     let live = sounding != 0;
-    let names: Vec<String> = of_key.tones().iter().map(|t| note_name(t.pitch)).collect();
-    let named = of_key.name().map_or_else(String::new, |n| format!("{n}: "));
+    // One key's chord is written as it sounds, led on from the one before.
+    let pitches: Vec<u8> = if live && down.count_ones() == 1 { (0..128).filter(|p| sounding & 1 << p != 0).collect() } else { of_key.tones().iter().map(|t| t.pitch).collect() };
+    let named = pitches.first().and_then(|foot| of_key.name(*foot)).map_or_else(String::new, |n| format!("{n}: "));
+    let names: Vec<String> = pitches.iter().map(|p| note_name(*p)).collect();
     table.title("Keys", &format!("{} plays {named}{}", note_name(key), names.join(" ")));
     let piano = Piano::new(table, "Keys", OCTAVES, of_key.tones().iter().map(|t| t.pitch).chain([key]));
     let held = piano.held();
     piano.paint(settings.scale(), |pitch| {
-        let part = of_key.tones().iter().find(|t| t.pitch == pitch).map(|t| t.part);
-        let color = match part {
-            _ if plays(pitch) => part_color(part.unwrap_or(1)),
-            // While others sound, a led chord's among them, where it would lie by itself is faint.
-            Some(part) => part_color(part).gamma_multiply(if live { 0.25 } else { 0.7 }),
-            None => return None,
+        // A note led to another octave is the same part of the chord.
+        let part = |same: &dyn Fn(u8) -> bool| of_key.tones().iter().find(|t| same(t.pitch)).map(|t| t.part);
+        let itself = part(&|p| p == pitch);
+        let color = match live {
+            true if sounding & 1 << pitch != 0 => part_color(itself.or_else(|| part(&|p| p % 12 == pitch % 12)).unwrap_or(1)),
+            true => return None,
+            false => part_color(itself?).gamma_multiply(0.7),
         };
         Some(Mark { color, label: NOTE_NAMES[pitch as usize % 12].into() })
     });

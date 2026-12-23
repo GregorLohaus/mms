@@ -168,12 +168,11 @@ impl Chord {
         self.tones().iter().filter(|t| t.part != BASS_PART).map(|t| t.pitch as i32)
     }
 
-    /// What it is called, with the note at its foot where that isn't its root: `Am7`, `C/E`. None
-    /// for one without a name.
-    pub fn name(&self) -> Option<String> {
+    /// What it is called over the note `foot`, which it says where that isn't its root: `Am7`, `C/E`.
+    /// None for one without a name.
+    pub fn name(&self, foot: u8) -> Option<String> {
         let kind = KINDS.iter().find(|k| k.notes.iter().fold(1u16, |m, (over, _)| m | 1 << (over % 12)) == self.over).filter(|_| self.count > 1)?;
         let of = |pitch: u8| NOTE_NAMES[pitch as usize % 12];
-        let foot = self.tones[0].pitch;
         let under = if foot % 12 == self.root % 12 { String::new() } else { format!("/{}", of(foot)) };
         Some(format!("{}{}{under}", of(self.root), kind.sign))
     }
@@ -392,7 +391,8 @@ mod tests {
     }
 
     fn named_on(params: &[f32], song: u16, key: u8) -> String {
-        Settings::read(params, song).chord(key, None).name().unwrap_or_default()
+        let chord = Settings::read(params, song).chord(key, None);
+        chord.name(chord.tones()[0].pitch).unwrap_or_default()
     }
 
     const C_MAJOR: u16 = 0b1010_1011_0101;

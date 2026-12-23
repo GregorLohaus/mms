@@ -9,7 +9,7 @@ pub const PADS: usize = 16;
 pub const PATTERNS: usize = 16;
 pub const MAX_STEPS: usize = 64;
 /// How loud each level of a pattern's step plays: off, soft, normal, accent.
-pub const LEVELS: [f32; 4] = [0.0, 0.45, 0.75, 1.0];
+pub const LEVELS: [f32; 4] = [0.0, 0.3, 0.7, 1.0];
 /// Choke groups: 0 is none.
 pub const CHOKES: [&str; 5] = ["Off", "1", "2", "3", "4"];
 
@@ -26,15 +26,36 @@ pub fn pan(pad: usize) -> usize {
     4 + pad * 2
 }
 
+/// The starter kit's mix, which each pad's level and pan start at: the hats, cymbals and percussion
+/// under the kick and the snare, and to the sides.
+const MIX: [(f32, f32); PADS] = [
+    (75.0, 0.0),
+    (85.0, -10.0),
+    (59.0, 0.0),
+    (63.0, 0.0),
+    (52.0, 15.0),
+    (43.0, 15.0),
+    (35.0, 15.0),
+    (68.0, -25.0),
+    (64.0, 0.0),
+    (60.0, 25.0),
+    (58.0, -25.0),
+    (43.0, 30.0),
+    (55.0, -20.0),
+    (33.0, -30.0),
+    (73.0, 20.0),
+    (80.0, 0.0),
+];
+
 pub fn params() -> Vec<Param> {
     let mut params = vec![
         Param::new("Volume", -24.0, 6.0, 0.0, "dB"),
         Param::choice("Rate", &super::device::note_value_names(), 4),
         Param::choice("Feel", &super::device::feel_names(), 0),
     ];
-    for pad in 1..=PADS {
-        params.push(Param::new(&format!("Pad {pad} Level"), 0.0, 100.0, 80.0, "%"));
-        params.push(Param::new(&format!("Pad {pad} Pan"), -100.0, 100.0, 0.0, "%"));
+    for (pad, (level, pan)) in (1..).zip(MIX) {
+        params.push(Param::new(&format!("Pad {pad} Level"), 0.0, 100.0, level, "%"));
+        params.push(Param::new(&format!("Pad {pad} Pan"), -100.0, 100.0, pan, "%"));
     }
     params
 }
@@ -85,6 +106,8 @@ pub mod sample {
     pub const START: usize = 1;
     pub const DECAY: usize = 2;
     pub const VELOCITY: usize = 3;
+    /// The longest decay, at which the sample plays as it is.
+    pub const WHOLE: f32 = 5000.0;
 }
 
 /// The parameters of a pad playing `source`, at their defaults.
@@ -95,7 +118,7 @@ pub fn template(source: Source) -> Vec<Param> {
         Source::Sample => vec![
             Param::new("Tune", -24.0, 24.0, 0.0, "st"),
             Param::new("Start", 0.0, 100.0, 0.0, "%"),
-            Param::with_curve("Decay", 10.0, 5000.0, 2000.0, "ms", Curve::Square),
+            Param::with_curve("Decay", 10.0, sample::WHOLE, sample::WHOLE, "ms", Curve::Square),
             Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
         ],
     }
@@ -300,7 +323,7 @@ impl Kit {
         kick.load(Source::Kick, "House", &[(k::OUTPUT, -2.0)]);
         let pads = vec![
             kick,
-            synth("Side Stick", 37, "Sidestick", &[]),
+            synth("Side Stick", 37, "Sidestick", &[(d::OUTPUT, 3.0)]),
             synth("Snare", 38, "Snare", &[]),
             synth("Clap", 39, "Clap", &[]),
             hat("Closed Hat", 42, 70.0),

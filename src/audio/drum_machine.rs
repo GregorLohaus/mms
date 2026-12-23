@@ -1,16 +1,23 @@
 //! The Drum Machine: sixteen pads, each a Drum Synth, a Kick Synth or a sample, played by their
 //! notes, and patterns of those pads played by notes of their own.
 
+use std::f64::consts::{FRAC_PI_4, SQRT_2};
 use std::sync::Arc;
 
 use super::drum::DrumSynth;
-use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param};
+use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, param};
 use super::kick::KickSynth;
 use crate::audio_data::AudioBuffer;
 use crate::model::drum_machine::{self as dm, Kit, LEVELS, MAX_STEPS, PADS, PATTERNS, Source};
 
-/// Room for the most parameters a pad's sound has.
-const VALUES: usize = 32;
+/// Room for the most parameters a pad's sound has: the Drum Synth's 65.
+const VALUES: usize = 72;
+/// How long a sample choked or struck again takes to fade out, as the synths' hits do.
+const FADE: f64 = 0.004;
+/// How long a hit that starts inside its sample takes to come in, and one whose sample ends while
+/// it still sounds to go out: just enough not to click.
+const EDGE: f64 = 0.0003;
+const TAIL: f64 = 0.001;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct CompiledPad {
@@ -79,15 +86,56 @@ impl Compiled {
     }
 }
 
-/// A pad's sample, played from its start, falling over its decay.
+/// One hit of a pad's sample: played from its start, falling over its decay.
 #[derive(Clone, Copy, Default)]
-struct Sampler {
+struct Hit {
     active: bool,
     pos: f64,
     gain: f64,
     env: f64,
+    /// 0 to 1 over the first moment of a hit that starts inside its sample.
+    rise: f64,
+    /// 1 until choked or struck again, then falling to 0.
     fade: f64,
     fading: bool,
+}
+
+impl Hit {
+    fn render(&mut self, ctx: &Context, values: &[f32], buffer: &AudioBuffer, out: &mut Block) {
+        let rate = ctx.sample_rate as f64;
+        let step = buffer.rate as f64 / rate * 2f64.powf(param(values, dm::sample::TUNE, 0.0) / 12.0);
+        // Down 40 dB over the decay; at its longest the sample plays as it is.
+        let decay = param(values, dm::sample::DECAY, dm::sample::WHOLE as f64);
+        let fall = if decay >= dm::sample::WHOLE as f64 { 1.0 } else { (-100f64.ln() / (decay.max(1.0) / 1000.0 * rate)).exp() };
+        let len = buffer.len();
+        // How much of the sample its end fades over, never much of a short one.
+        let tail = (TAIL * buffer.rate as f64).min(len as f64 / 8.0);
+        for i in 0..ctx.len {
+            if self.pos as usize + 1 >= len || self.env < 1e-4 || self.fade <= 0.0 {
+                self.active = false;
+                return;
+            }
+            // Between its samples as clips are read, lowpassed when tuned up, so neither its top end
+            // nor what it holds above the output's Nyquist frequency is lost or folds back.
+            let [l, r] = super::stretch::sinc(self.pos, step, |k| super::stretch::frame(buffer, k));
+            let g = self.gain * self.env * self.fade * self.rise * ((len as f64 - self.pos) / tail).min(1.0);
+            out.l[i] += (l * g) as f32;
+            out.r[i] += (r * g) as f32;
+            self.pos += step;
+            self.env *= fall;
+            self.rise = (self.rise + 1.0 / (EDGE * rate)).min(1.0);
+            if self.fading {
+                self.fade -= 1.0 / (FADE * rate);
+            }
+        }
+    }
+}
+
+/// A pad's sample: the hit sounding, and the one before it fading out under it.
+#[derive(Clone, Copy, Default)]
+struct Sampler {
+    hits: [Hit; 2],
+    current: usize,
 }
 
 impl Sampler {
@@ -95,34 +143,31 @@ impl Sampler {
         let Some(buffer) = buffer else { return };
         let sensitivity = param(values, dm::sample::VELOCITY, 70.0) / 100.0;
         let start = param(values, dm::sample::START, 0.0) / 100.0;
-        *self = Self { active: true, pos: start * buffer.len() as f64, gain: 1.0 - sensitivity + sensitivity * velocity, env: 1.0, fade: 1.0, fading: false };
+        self.choke();
+        self.current = 1 - self.current;
+        self.hits[self.current] = Hit {
+            active: true,
+            pos: start * buffer.len() as f64,
+            gain: 1.0 - sensitivity + sensitivity * velocity,
+            env: 1.0,
+            rise: if start > 0.0 { 0.0 } else { 1.0 },
+            fade: 1.0,
+            fading: false,
+        };
+    }
+
+    fn choke(&mut self) {
+        self.hits.iter_mut().for_each(|h| h.fading = true);
+    }
+
+    fn kill(&mut self) {
+        self.hits.iter_mut().for_each(|h| h.active = false);
     }
 
     fn render(&mut self, ctx: &Context, values: &[f32], buffer: Option<&AudioBuffer>, out: &mut Block) {
-        let Some(buffer) = buffer.filter(|_| self.active) else {
-            self.active = false;
-            return;
-        };
-        let step = buffer.rate as f64 / ctx.sample_rate as f64 * 2f64.powf(param(values, dm::sample::TUNE, 0.0) / 12.0);
-        let fall = (-1.0 / (param(values, dm::sample::DECAY, 2000.0).max(1.0) / 1000.0 * ctx.sample_rate as f64) * 4.6).exp();
-        let len = buffer.len();
-        for i in 0..ctx.len {
-            let at = self.pos as usize;
-            if at + 1 >= len || self.env < 1e-4 || self.fade <= 0.0 {
-                self.active = false;
-                return;
-            }
-            // Between its samples as clips are read, lowpassed when tuned up, so neither its top end
-            // nor what it holds above the output's Nyquist frequency is lost or folds back.
-            let [l, r] = super::stretch::sinc(self.pos, step, |k| super::stretch::frame(buffer, k));
-            let g = self.gain * self.env * self.fade;
-            out.l[i] += (l * g) as f32;
-            out.r[i] += (r * g) as f32;
-            self.pos += step;
-            self.env *= fall;
-            if self.fading {
-                self.fade -= 1.0 / (0.004 * ctx.sample_rate as f64);
-            }
+        let Some(buffer) = buffer else { return self.kill() };
+        for hit in self.hits.iter_mut().filter(|h| h.active) {
+            hit.render(ctx, values, buffer, out);
         }
     }
 }
@@ -134,12 +179,15 @@ struct Running {
     /// The note holding it, by which it is found again when the kit's patterns change.
     note: u8,
     velocity: f32,
-    /// Where the note starts in the song, if a clip plays it; a key's starts whenever it is pressed.
+    /// Where its note starts, and where it ends; a key's has no end until it is let go.
     at: f64,
     end: f64,
     /// Where it started, as heard.
     from: Option<f64>,
-    step: Option<i64>,
+    /// Where the step it last struck fell, as heard.
+    struck: Option<f64>,
+    /// Where the clock is to be at the next block.
+    now: f64,
 }
 
 pub struct DrumMachine {
@@ -151,7 +199,9 @@ pub struct DrumMachine {
     /// Pads struck since the last block, played when it starts with the samples it is given.
     pending: [Option<NoteOn>; PADS],
     scratch: Block,
-    glides: Glides,
+    /// Each pad's gain on each side at the last block's end, which the next glides from; NaN
+    /// before there was one.
+    gains: [[f64; 2]; PADS],
 }
 
 impl DrumMachine {
@@ -164,7 +214,7 @@ impl DrumMachine {
             running: [None; PATTERNS],
             pending: [None; PADS],
             scratch: Block::default(),
-            glides: Glides::new(),
+            gains: [[f64::NAN; 2]; PADS],
         }
     }
 
@@ -175,10 +225,12 @@ impl DrumMachine {
             for other in (0..PADS).filter(|o| *o != pad && self.kit.pads[*o].choke == p.choke) {
                 self.synths[other].choke();
                 self.kicks[other].choke();
-                self.samplers[other].fading = true;
+                self.samplers[other].choke();
             }
         }
-        let played = NoteOn { pitch: p.source.root(), ..note };
+        // What a hit plays at random is drawn from where its note falls (`dsp::note_seed`): each
+        // pad's from a place of its own, or pads struck together would sound the same noise.
+        let played = NoteOn { pitch: p.source.root(), beat: note.beat + pad as f64 * 1e-6, ..note };
         let v = &p.values[..p.len];
         match p.source {
             Source::Synth => self.synths[pad].note_on(played, v),
@@ -211,7 +263,7 @@ impl Instrument for DrumMachine {
                 self.running[pattern] = self.running[pattern].filter(|r| r.end.is_finite());
             } else {
                 // From its first step on the next sample, for as long as the note lasts.
-                self.running[pattern] = Some(Running { pattern, note: note.pitch, velocity: note.velocity, at: note.beat, end: note.end, from: None, step: None });
+                self.running[pattern] = Some(Running { pattern, note: note.pitch, velocity: note.velocity, at: note.beat, end: note.end, from: None, struck: None, now: f64::NAN });
             }
             return;
         }
@@ -242,7 +294,7 @@ impl Instrument for DrumMachine {
         // A pattern held with no end (a key down) plays on, from its first step on the clock it
         // is on now; the others stop.
         for r in &mut self.running {
-            *r = r.filter(|r| r.end.is_infinite()).map(|r| Running { from: None, step: None, ..r });
+            *r = r.filter(|r| r.end.is_infinite()).map(|r| Running { from: None, struck: None, ..r });
         }
         for pad in 0..PADS {
             self.synths[pad].release_all();
@@ -267,7 +319,7 @@ impl Instrument for DrumMachine {
         for pad in 0..PADS {
             self.synths[pad].kill_all();
             self.kicks[pad].kill_all();
-            self.samplers[pad].active = false;
+            self.samplers[pad].kill();
         }
     }
 
@@ -281,7 +333,69 @@ impl Instrument for DrumMachine {
     }
 }
 
+/// Pad `pad`'s gain on each side: its level and the volume, panned as a track is, as loud all told
+/// wherever it is.
+fn gains(params: &[f32], pad: usize) -> [f64; 2] {
+    let level = param(params, dm::level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
+    let angle = ((param(params, dm::pan(pad), 0.0) / 100.0).clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
+    [level * SQRT_2 * angle.cos(), level * SQRT_2 * angle.sin()]
+}
+
 impl DrumMachine {
+    /// Strikes the steps of the patterns held that fall `pos` samples into the block, and says where
+    /// in it the next ones do. Each starts its own clock at its first block and steps on the grid.
+    fn strike_steps(&mut self, ctx: &Context, pos: usize, step_beats: f64, samples: &[Option<Arc<AudioBuffer>>]) -> usize {
+        let block_end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
+        let mut next = ctx.len;
+        for r in 0..PATTERNS {
+            let Some(mut run) = self.running[r] else { continue };
+            if ctx.beat >= run.end {
+                self.running[r] = None;
+                continue;
+            }
+            // A clip's pattern swings on the song's grid; one a key starts, from its own first step,
+            // and it plays on where the song's clock jumps, as a loop comes round.
+            let of_a_key = run.end.is_infinite();
+            if of_a_key && pos == 0 && (ctx.beat - run.now).abs() > ctx.beats_per_sample {
+                run.from = run.from.map(|from| from + ctx.beat - run.now);
+                run.struck = run.struck.map(|struck| struck + ctx.beat - run.now);
+            }
+            run.now = block_end;
+            let start = *run.from.get_or_insert(if of_a_key { ctx.beat } else { run.at.max(ctx.beat - 1e-9).min(block_end) });
+            let groove = if of_a_key { crate::model::Groove { origin: start, ..ctx.swing } } else { ctx.swing };
+            let from = groove.written(start);
+            let steps_to = |beat: f64| (groove.written(beat) - from) / step_beats;
+            loop {
+                // The step after the last, but none that was to come before this block (the step
+                // length may have changed, or the clock jumped).
+                let after = run.struck.map_or(0.0, |struck| (steps_to(struck) + 1e-6).floor() + 1.0);
+                let step = after.max((steps_to(ctx.beat - ctx.beats_per_sample) - 1e-6).ceil());
+                let heard = |step: f64| groove.heard(from + step * step_beats);
+                let beat = heard(step);
+                if beat >= run.end - 1e-9 {
+                    break;
+                }
+                // On the sample a note there is played on.
+                let at = ((beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as usize;
+                if at > pos {
+                    next = next.min(at);
+                    break;
+                }
+                run.struck = Some(beat);
+                let p = self.kit.patterns[run.pattern];
+                for pad in 0..PADS {
+                    let level = LEVELS[p.steps[pad][step as usize % p.length.max(1)] as usize % 4];
+                    if level > 0.0 {
+                        let note = NoteOn { pitch: self.kit.pads[pad].note, velocity: level * run.velocity, beat, end: heard(step + 1.0), channel: 0 };
+                        self.hit(pad, note, sample(samples, pad));
+                    }
+                }
+            }
+            self.running[r] = Some(run);
+        }
+        next
+    }
+
     /// Plays a block: each pad into `outs[pad]` when there is one for each, else all into the first.
     fn play(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], outs: &mut [Block]) {
         for pad in 0..PADS {
@@ -289,65 +403,40 @@ impl DrumMachine {
                 self.hit(pad, note, sample(samples, pad));
             }
         }
-        // The patterns held: each starts its own clock at its first block and steps on the grid.
         let step_beats = crate::model::note_value(param(params, dm::RATE, 4.0) as f32, param(params, dm::FEEL, 0.0) as f32).max(1e-3);
-        let block_end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
-        for r in 0..PATTERNS {
-            let Some(mut run) = self.running[r] else { continue };
-            if ctx.beat >= run.end {
-                self.running[r] = None;
-                continue;
-            }
-            // A clip's pattern swings on the song's grid; one a key starts, from its own first step.
-            let start = *run.from.get_or_insert(if run.at.is_finite() { run.at.max(ctx.beat - 1e-9).min(block_end) } else { ctx.beat });
-            let groove = if run.at.is_finite() { ctx.swing } else { crate::model::Groove { origin: start, ..ctx.swing } };
-            let from = groove.written(start);
-            // The steps starting before this block ends (one starting right at its end belongs to
-            // the next), and before the note does.
-            let written = groove.written(block_end.min(run.end)) - from;
-            let k = (((written - 1e-9) / step_beats).floor() as i64).max(0);
-            if run.step.is_none_or(|last| k > last) {
-                let first = run.step.map_or(0, |last| last + 1);
-                run.step = Some(k);
-                let p = self.kit.patterns[run.pattern];
-                for step in first..=k {
-                    let at = (step as usize) % p.length.max(1);
-                    let end = groove.heard(from + (step + 1) as f64 * step_beats);
-                    for pad in 0..PADS {
-                        let level = LEVELS[p.steps[pad][at] as usize % 4];
-                        if level > 0.0 {
-                            let note = NoteOn { pitch: self.kit.pads[pad].note, velocity: level * run.velocity, beat: f64::NEG_INFINITY, end, channel: 0 };
-                            self.hit(pad, note, sample(samples, pad));
-                        }
-                    }
+        // The volume and each pad's level and pan glide from where they were.
+        let to: [[f64; 2]; PADS] = std::array::from_fn(|pad| gains(params, pad));
+        let from = if self.gains[0][0].is_nan() { to } else { self.gains };
+        self.gains = to;
+        // Up to each step that falls in the block and on from it, so it sounds on its sample.
+        let mut pos = 0;
+        while pos < ctx.len {
+            let next = self.strike_steps(ctx, pos, step_beats, samples);
+            let gone = pos as f64 * ctx.beats_per_sample;
+            let part = Context { beat: ctx.beat + gone, position: if ctx.playing { ctx.position + gone } else { ctx.position }, frame: ctx.frame + pos as u64, len: next - pos, ..*ctx };
+            for pad in 0..PADS {
+                let p = self.kit.pads[pad];
+                if p.len == 0 {
+                    continue;
+                }
+                self.scratch.clear();
+                let v = &p.values[..p.len];
+                match p.source {
+                    Source::Synth => self.synths[pad].render(&part, v, samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
+                    // A kick's click can be the pad's sample.
+                    Source::Kick => self.kicks[pad].render(&part, v, samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
+                    Source::Sample => self.samplers[pad].render(&part, v, sample(samples, pad), &mut self.scratch),
+                }
+                let split = outs.len() >= PADS;
+                let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
+                for i in 0..part.len {
+                    let share = (pos + i + 1) as f64 / ctx.len as f64;
+                    let gain = |side: usize| from[pad][side] + (to[pad][side] - from[pad][side]) * share;
+                    out.l[pos + i] += (self.scratch.l[i] as f64 * gain(0)) as f32;
+                    out.r[pos + i] += (self.scratch.r[i] as f64 * gain(1)) as f32;
                 }
             }
-            self.running[r] = Some(run);
-        }
-        // The volume and each pad's level and pan glide from where they were.
-        let knobs = self.glides.begin(params, ctx.len);
-        for pad in 0..PADS {
-            let p = self.kit.pads[pad];
-            if p.len == 0 {
-                continue;
-            }
-            self.scratch.clear();
-            let v = p.values;
-            match p.source {
-                Source::Synth => self.synths[pad].render(ctx, &v[..p.len], samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
-                // A kick's click can be the pad's sample.
-                Source::Kick => self.kicks[pad].render(ctx, &v[..p.len], samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
-                Source::Sample => self.samplers[pad].render(ctx, &v[..p.len], sample(samples, pad), &mut self.scratch),
-            }
-            let split = outs.len() >= PADS;
-            let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
-            for i in 0..ctx.len {
-                let level = knobs.at(dm::level(pad), i, 80.0) / 100.0 * db_to_gain(knobs.at(dm::VOLUME, i, 0.0));
-                let pan = (knobs.at(dm::pan(pad), i, 0.0) / 100.0).clamp(-1.0, 1.0);
-                let (gl, gr) = (level * (1.0 - pan.max(0.0)), level * (1.0 + pan.min(0.0)));
-                out.l[i] += (self.scratch.l[i] as f64 * gl) as f32;
-                out.r[i] += (self.scratch.r[i] as f64 * gr) as f32;
-            }
+            pos = next;
         }
     }
 }
@@ -480,12 +569,13 @@ mod tests {
                 machine.render(&ctx, &params, &[], &mut Block::default());
                 *frame += 1;
             }
-            machine.running[0].and_then(|r| r.step)
+            machine.running[0].and_then(|r| r.struck).map(|struck| struck - start)
         };
         let mut frame = 0;
-        assert_eq!(step_at(0.30, &mut machine, &mut frame), Some(0), "straight, the second step would have come at 0.25");
-        assert_eq!(step_at(0.345, &mut machine, &mut frame), Some(1), "it comes at a third late, 0.333");
-        assert_eq!(step_at(0.51, &mut machine, &mut frame), Some(2), "and the third on time");
+        for (beats, due, why) in [(0.30, 0.0, "straight, the second step would have come at 0.25"), (0.345, 1.0 / 3.0, "it comes at a third late"), (0.51, 0.5, "and the third on time")] {
+            let struck = step_at(beats, &mut machine, &mut frame).unwrap();
+            assert!((struck - due).abs() < 1e-6, "{struck} at {beats}: {why}");
+        }
     }
 
     #[test]
@@ -516,5 +606,270 @@ mod tests {
         let lost = 20.0 * (high / low).log10();
         assert!(lost.abs() < 0.3, "15 kHz against 1 kHz: {lost:.2} dB");
         assert!(junk < 1e-4, "{:.1} dB isn't the tone", super::super::measure::db(junk));
+    }
+
+    /// A block of 64 samples as the renderer gives it, starting at `beat`, at 120 bpm.
+    fn context(beat: f64, frame: u64) -> Context {
+        Context { sample_rate: RATE, beat, position: beat, beats_per_sample: 2.0 / RATE as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
+    }
+
+    /// A machine whose first pattern strikes `pad` as `line` has it, and nothing else.
+    fn striking(pad: usize, line: &str) -> DrumMachine {
+        let mut kit = Kit::starter();
+        kit.patterns[0].steps = [[0; MAX_STEPS]; PADS];
+        kit.patterns[0].set_line(pad, line);
+        let mut machine = DrumMachine::new();
+        machine.follow_kit(&Compiled::new(&kit));
+        machine
+    }
+
+    /// The samples of a machine whose last pad has `sample`.
+    fn sampled(sample: Vec<f32>) -> Vec<Option<Arc<AudioBuffer>>> {
+        let mut samples: Vec<Option<Arc<AudioBuffer>>> = vec![None; PADS];
+        samples[15] = Some(Arc::new(AudioBuffer::new(RATE as u32, sample.clone(), sample)));
+        samples
+    }
+
+    /// A machine whose sample pad has the settings in `edits`.
+    fn sampler(edits: &[(usize, f32)]) -> DrumMachine {
+        let mut kit = Kit::starter();
+        let mut params = kit.pads[15].params(Source::Sample);
+        for (i, v) in edits {
+            params[*i].value = params[*i].normalize(*v);
+        }
+        kit.pads[15].set_params(Source::Sample, &params);
+        let mut machine = DrumMachine::new();
+        machine.follow_kit(&Compiled::new(&kit));
+        machine
+    }
+
+    fn alike(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() / (rms(a) * rms(b) * a.len() as f32)
+    }
+
+    #[test]
+    fn a_pad_sounds_as_its_synth_does_alone() {
+        // A pad gave its synth only the first 32 of its settings and left the rest as they start: an
+        // acoustic snare had no snares (its spectrum centred at 217 Hz, where it is at 978), and no
+        // pad its velocity's, flam's, drive's or output's settings, nor a kick its punch or rumble.
+        assert!(Source::ALL.into_iter().all(|s| dm::template(s).len() <= VALUES));
+        for preset in crate::presets::built_in("Drum Machine") {
+            let mut d = Device::create("Drum Machine", Uid(1)).unwrap();
+            preset.apply(&mut d);
+            let kit = d.kit.unwrap();
+            let params = values(&(0..PADS).flat_map(|pad| [(dm::level(pad), 100.0), (dm::pan(pad), 0.0)]).collect::<Vec<_>>());
+            for (i, pad) in kit.pads.iter().enumerate() {
+                let Some(alone) = pad.as_device(Uid(2), None) else { continue };
+                let note = NoteOn { beat: 1.0, ..NoteOn::held(pad.note, 0.6) };
+                let mut machine = DrumMachine::new();
+                machine.follow_kit(&Compiled::new(&kit));
+                let (l, r) = play(&mut machine, &params, &[], &[(0.0, note)], 0.1);
+                let Some(super::super::dsp::Processor::Instrument(mut synth)) = super::super::dsp::create(&alone.name, RATE) else { panic!("{} is no instrument", alone.name) };
+                let own: Vec<f32> = alone.params.iter().map(|p| p.denormalize(p.value)).collect();
+                synth.note_on(NoteOn { pitch: pad.source.root(), beat: 1.0 + i as f64 * 1e-6, ..note }, &own);
+                for frame in 0..l.len() / SLICE {
+                    let mut block = Block::default();
+                    synth.render(&context(frame as f64 * SLICE as f64 / 24000.0, (frame * SLICE) as u64), &own, &[], &mut block);
+                    let here = frame * SLICE..(frame + 1) * SLICE;
+                    let off = l[here.clone()].iter().zip(&block.l).chain(r[here].iter().zip(&block.r)).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+                    assert!(off < 1e-5, "{}'s {} is {off} off what its synth plays", preset.name, pad.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_patterns_steps_fall_on_their_sample() {
+        // At 133 bpm a sixteenth is no whole number of blocks. Every step was struck at the start of
+        // the block it fell in, up to 64 samples (1.4 ms) early.
+        let mut click = vec![0.0; 64];
+        click[0] = 1.0;
+        let (params, samples) = (values(&[]), sampled(click));
+        let mut machine = striking(15, "xxxxxxxxxxxxxxxx");
+        machine.note_on(NoteOn { pitch: 24, velocity: 1.0, beat: 0.0, end: 4.0, channel: 0 }, &params);
+        let bps = 133.0 / 60.0 / RATE as f64;
+        let mut hits = Vec::new();
+        for frame in (0..(4.0 / bps) as u64).step_by(SLICE) {
+            let ctx = Context { beats_per_sample: bps, tempo: 133.0, ..context(frame as f64 * bps, frame) };
+            let mut block = Block::default();
+            machine.render(&ctx, &params, &samples, &mut block);
+            hits.extend((0..SLICE).filter(|i| block.l[*i] > 0.3).map(|i| frame + i as u64));
+        }
+        assert_eq!(hits.len(), 16);
+        for (step, hit) in hits.iter().enumerate() {
+            let due = step as f64 * 0.25 / bps;
+            assert!((*hit as f64 - due).abs() <= 0.5, "step {step} came at {hit}, due at {due:.1}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_plays_what_its_steps_written_as_notes_would() {
+        // Every hit of a pattern had the same noise, whatever step it was on: a snare's were all one
+        // recording (alike by 1.000), where those of notes differ.
+        let mut params = values(&[]);
+        params[dm::RATE] = 2.0;
+        let mut patterned = striking(2, "xxxx");
+        let held = NoteOn { pitch: 24, velocity: 1.0, beat: 0.0, end: 4.0, channel: 0 };
+        let (pattern, _) = play(&mut patterned, &params, &[], &[(0.0, held)], 2.0);
+        let written: Vec<(f32, NoteOn)> = (0..4).map(|b| (b as f32 * 0.5, NoteOn { pitch: 38, velocity: LEVELS[2], beat: b as f64, end: b as f64 + 1.0, channel: 0 })).collect();
+        let (notes, _) = play(&mut DrumMachine::new(), &params, &[], &written, 2.0);
+        assert!(rms(&notes) > 0.01);
+        assert!(pattern.iter().zip(&notes).all(|(a, b)| (a - b).abs() < 1e-6));
+        let hit = |b: f32| &pattern[at(b * 0.5)..at(b * 0.5 + 0.1)];
+        let same = alike(hit(0.0), hit(1.0));
+        assert!(same < 0.6, "one hit is like the next by {same}, the drum itself aside");
+    }
+
+    #[test]
+    fn pads_struck_together_have_noise_of_their_own() {
+        // Both were the same noise, filtered: 0.41 alike, and 1.4 dB louder together than two sounds.
+        let params = values(&[]);
+        let hit = |note: u8| play(&mut DrumMachine::new(), &params, &[], &[(0.0, NoteOn { beat: 1.0, ..NoteOn::held(note, 1.0) })], 0.1).0;
+        let same = alike(&hit(38), &hit(39));
+        assert!(same.abs() < 0.1, "the snare and the clap are alike by {same}");
+    }
+
+    #[test]
+    fn a_keys_pattern_plays_on_where_the_song_comes_round() {
+        let params = values(&[]);
+        let samples = sampled((0..480).map(|i| if i == 0 { 1.0 } else { 0.0 }).collect());
+        // Live notes come with the beat they are played at, and no end.
+        let key = NoteOn { beat: 1.0, ..NoteOn::held(24, 1.0) };
+        // A loop of four beats, the key pressed on the second: it fell silent when the song came
+        // round to before that, and stayed so.
+        let mut machine = striking(15, "x...x...x...x...");
+        machine.note_on(key, &params);
+        let mut hits = Vec::new();
+        for frame in (24000..10 * 24000u64).step_by(SLICE) {
+            let mut block = Block::default();
+            machine.render(&context(frame as f64 / 24000.0 % 4.0, frame), &params, &samples, &mut block);
+            hits.extend((0..SLICE).filter(|i| block.l[*i] > 0.3).map(|i| frame + i as u64));
+        }
+        assert_eq!(hits, (1..10).map(|b| b * 24000).collect::<Vec<_>>(), "a hit on every beat");
+        // Its swing is its own, from where the key was pressed: with the second sixteenth of each
+        // pair late by a third, pressed on the song's second it swung the other way round.
+        let mut machine = striking(15, "xxxxxxxxxxxxxxxx");
+        machine.note_on(NoteOn { beat: 0.25, ..key }, &params);
+        let swing = crate::model::Groove { origin: 0.0, unit: 0.25, amount: 1.0 };
+        machine.render(&Context { swing, ..context(0.25, 0) }, &params, &samples, &mut Block::default());
+        let mut frame = SLICE as u64;
+        while machine.running[0].unwrap().struck == Some(0.25) {
+            machine.render(&Context { swing, ..context(0.25 + frame as f64 / 24000.0, frame) }, &params, &samples, &mut Block::default());
+            frame += SLICE as u64;
+        }
+        let second = machine.running[0].unwrap().struck.unwrap() - 0.25;
+        assert!((second - 1.0 / 3.0).abs() < 1e-6, "the second step comes {second} beats after the first");
+    }
+
+    #[test]
+    fn a_patterns_steps_may_change_length_as_it_plays() {
+        // A roll: from quarters to 32nds and back. Going slower, no step was struck until the count
+        // was back where it had been.
+        let samples = sampled((0..480).map(|i| if i == 0 { 1.0 } else { 0.0 }).collect());
+        let mut machine = striking(15, &"x".repeat(MAX_STEPS));
+        let mut params = values(&[]);
+        machine.note_on(NoteOn { pitch: 24, velocity: 1.0, beat: 0.0, end: 12.0, channel: 0 }, &params);
+        let mut hits = [0; 3];
+        for frame in (0..12 * 24000u64).step_by(SLICE) {
+            let beat = frame as f64 / 24000.0;
+            params[dm::RATE] = if (4.0..8.0).contains(&beat) { 5.0 } else { 2.0 };
+            let mut block = Block::default();
+            machine.render(&context(beat, frame), &params, &samples, &mut block);
+            hits[(beat / 4.0) as usize] += block.l.iter().filter(|v| **v > 0.3).count();
+        }
+        assert_eq!(hits, [4, 32, 4]);
+    }
+
+    #[test]
+    fn a_sample_plays_whole_until_a_decay_is_set() {
+        // It fell over a decay of 2 s unless set otherwise: 8 dB down after 400 ms, 18 after 900.
+        let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let level = |machine: &mut DrumMachine| {
+            let (l, _) = play(machine, &values(&[]), &sampled(tone.clone()), &[(0.0, NoteOn::held(40, 1.0))], 1.0);
+            20.0 * (rms(&l[at(0.85)..at(0.95)]) / rms(&l[at(0.05)..at(0.15)])).log10()
+        };
+        assert!(level(&mut sampler(&[])).abs() < 0.1, "as it is");
+        let falling = level(&mut sampler(&[(dm::sample::DECAY, 2000.0)]));
+        assert!((falling + 16.0).abs() < 0.2, "40 dB in its decay: {falling} dB over 800 ms of 2 s");
+    }
+
+    #[test]
+    fn a_sample_pad_does_not_click() {
+        // A low tone's top end where its hit is cut into: struck again it was cut off, a sample that
+        // ends as it sounds stopped, and one started inside itself stepped in.
+        let tone: Vec<f32> = (0..48000).map(|i| (std::f32::consts::TAU * 60.0 * i as f32 / RATE).sin() * 0.8).collect();
+        let click = |machine: &mut DrumMachine, tone: &[f32], again: Option<f32>, from: f32| {
+            let hits: Vec<(f32, NoteOn)> = [Some(0.02), again].into_iter().flatten().map(|t| (t, NoteOn::held(40, 1.0))).collect();
+            let (l, _) = play(machine, &values(&[]), &sampled(tone.to_vec()), &hits, 0.5);
+            let mut high = [super::super::dsp::Biquad::default(); 2];
+            high.iter_mut().for_each(|h| h.highpass(2000.0, RATE as f64));
+            let [a, b] = &mut high;
+            let peak = l.iter().map(|v| b.run(a.run(*v as f64, 0), 0).abs()).skip(at(from)).fold(0.0, f64::max);
+            20.0 * peak.log10()
+        };
+        let quarter = at(0.2042);
+        let again = click(&mut sampler(&[]), &tone, Some(0.02 + 0.2042), 0.1);
+        assert!(again < -35.0, "struck again at its crest, {again:.1} dB; it was -11");
+        let ending = click(&mut sampler(&[]), &tone[..quarter], None, 0.1);
+        assert!(ending < -30.0, "ending at its crest, {ending:.1} dB; it was -11");
+        let inside = click(&mut sampler(&[(dm::sample::START, 100.0 * quarter as f32 / 48000.0)]), &tone, None, 0.0);
+        assert!(inside < -22.0, "starting at its crest, {inside:.1} dB; it was -7");
+    }
+
+    #[test]
+    fn a_pad_is_as_loud_wherever_it_is_panned() {
+        // Panned, it only lost a side: 3 dB down at either end, 2 halfway, where a track or a layer
+        // keeps its loudness.
+        let power = |pan: f32| {
+            let (l, r) = play(&mut DrumMachine::new(), &values(&[(dm::pan(7), pan)]), &[], &[(0.0, NoteOn::held(41, 1.0))], 0.2);
+            10.0 * (rms(&l).powi(2) + rms(&r).powi(2)).log10()
+        };
+        for pan in [-100.0, -50.0, 50.0, 100.0] {
+            let off = power(pan) - power(0.0);
+            assert!(off.abs() < 0.1, "panned {pan}: {off:.2} dB from the middle's");
+        }
+    }
+
+    /// The loudest 100 ms of a sound, K-weighted, in dB.
+    fn loudness(l: &[f32], r: &[f32]) -> f64 {
+        let mut power = super::super::meter::KPower::new(RATE as f64);
+        10.0 * l.iter().zip(r).filter_map(|(l, r)| power.feed([*l as f64, *r as f64])).fold(1e-12, f64::max).log10()
+    }
+
+    #[test]
+    fn a_kits_drums_are_in_balance() {
+        // Every pad was as high as the others, at its peak: an open hat 5 dB louder than the 909's
+        // kick and a crash 2 dB, a closed hat only 5 dB under it, and the kits' beats went up to
+        // 5.9 dB over full scale.
+        let mut kits: Vec<Device> = crate::presets::built_in("Drum Machine").into_iter().map(|p| {
+            let mut d = Device::create("Drum Machine", Uid(1)).unwrap();
+            p.apply(&mut d);
+            d
+        }).collect();
+        kits.push(Device::create("Drum Machine", Uid(1)).unwrap());
+        for d in &kits {
+            let name = d.preset.as_deref().unwrap_or("the first kit");
+            let params: Vec<f32> = d.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let kit = d.kit.as_ref().unwrap();
+            let played = |note: NoteOn, seconds: f32| {
+                let mut machine = DrumMachine::new();
+                machine.follow_kit(&Compiled::new(kit));
+                play(&mut machine, &params, &[], &[(0.0, note)], seconds)
+            };
+            let loud = |note: u8| {
+                let (l, r) = played(NoteOn { beat: 1.0, ..NoteOn::held(note, 1.0) }, 0.5);
+                loudness(&l, &r)
+            };
+            let kick = loud(36);
+            for (note, least, most) in [(42, -16.0, -7.0), (46, -11.0, -4.0), (49, -8.0, -2.0), (51, -13.0, -6.0)] {
+                let off = loud(note) - kick;
+                assert!((least..most).contains(&off), "{name}: {} is {off:.1} dB against the kick", kit.pads[kit.pad_for(note).unwrap()].name);
+            }
+            for pattern in &kit.patterns {
+                let (l, r) = played(NoteOn { pitch: pattern.note, velocity: 1.0, beat: 0.0, end: 8.0, channel: 0 }, 4.0);
+                let peak = l.iter().chain(&r).fold(0f32, |m, v| m.max(v.abs()));
+                assert!(peak < 1.55, "{name}: the pattern on {} reaches {peak}", pattern.note);
+            }
+        }
     }
 }

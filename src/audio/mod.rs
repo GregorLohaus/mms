@@ -1,6 +1,7 @@
 pub mod acid;
 mod bands;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;
@@ -182,6 +183,8 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// The keys down on a note effect and the pitches they sound, a bit for each.
+    pub notes: [u128; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

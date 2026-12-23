@@ -1,7 +1,7 @@
 //! The Chord's editor: the chord a key plays on a keyboard to play it with, the notes sounding over
 //! it, and under it which chord it is, how it is laid out and how loud each of its notes is.
 
-use eframe::egui::{self, Color32, Ui};
+use eframe::egui::{Color32, Ui};
 
 use super::devices::param_row;
 use super::piano::{Mark, Piano, Shown};

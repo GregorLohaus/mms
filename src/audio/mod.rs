@@ -15,6 +15,7 @@ mod follower;
 mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod gate;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]

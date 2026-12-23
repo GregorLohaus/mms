@@ -65,7 +65,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let notes = shown(&values, tempo, from, BEATS * STRETCHES);
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
-            table.title("Spread", "early or late, soft to hard");
+            table.title("Spread", "early or late, soft to hard, and chance");
             spread(table, &values, tempo, &notes, color);
         });
         row.block(|table| {
@@ -122,11 +122,12 @@ fn spread(table: &mut Table<'_>, values: &[f32], tempo: f64, notes: &[Shown], co
     painter.vline(chances.left(), whole.y_range(), Stroke::new(1.0_f32, theme::separator()));
     let settings = Settings::new(values, tempo);
     let inner = chances.shrink2(vec2(4.0, 0.0));
-    let mut area = vec![pos2(inner.left(), y(0.0)), pos2(inner.left(), y(1.0))];
-    area.extend((0..=40).rev().map(|k| k as f32 / 40.0).map(|v| pos2(inner.left() + settings.likely(v as f64) as f32 * inner.width(), y(v))));
-    // Not always convex: a strip for each step of it.
-    for pair in area[2..].windows(2) {
-        painter.add(Shape::convex_polygon(vec![pos2(inner.left(), pair[0].y), pair[0], pair[1], pos2(inner.left(), pair[1].y)], color.gamma_multiply(0.35), Stroke::NONE));
+    // Bent only where it reaches all or none, so what is left of it is convex.
+    let likely = (0..=40).map(|k| k as f32 / 40.0).map(|v| (v, settings.likely(v as f64) as f32)).filter(|(_, share)| *share > 0.0);
+    let mut area: Vec<Pos2> = likely.map(|(v, share)| pos2(inner.left() + share * inner.width(), y(v))).collect();
+    if let (Some(first), Some(last)) = (area.first().copied(), area.last().copied()) {
+        area.extend([pos2(inner.left(), last.y), pos2(inner.left(), first.y)]);
+        painter.add(Shape::convex_polygon(area, color.gamma_multiply(0.35), Stroke::NONE));
     }
     let left_out = notes.iter().filter(|n| !n.plays).count();
     if left_out > 0 {

@@ -10,9 +10,12 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, SLICE, midi_hz, param};
+use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Ramp, Route, SLICE, midi_hz, param};
+use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
 use crate::audio_data::AudioBuffer;
+use crate::model::filter::{COMB, KINDS};
+use crate::model::lfo::triangle;
 use crate::model::poly::{self, Target};
 use crate::model::{Cycle, ParamScale};
 
@@ -40,8 +43,6 @@ const PARAMS: usize = 320;
 const PARTIALS: usize = poly::PARTIALS;
 /// The most held keys a mono synth, and the arpeggiator, remember.
 const HELD: usize = 64;
-/// The lowest a comb filter tunes to, in Hz: how long its line is.
-const COMB_LOWEST: f64 = 40.0;
 /// How far the modulation targets' pitches move at full: two octaves.
 const PITCH_RANGE: f64 = 24.0;
 
@@ -380,10 +381,6 @@ fn square(p: f64) -> f64 {
     if p < 0.5 { 1.0 } else { -1.0 }
 }
 
-pub(super) fn triangle(p: f64) -> f64 {
-    1.0 - 4.0 * ((p + 0.25).fract() - 0.5).abs()
-}
-
 fn formant(t: f64, p: f64) -> f64 {
     let vowels = [[800.0, 1150.0, 2900.0], [400.0, 1600.0, 2700.0], [300.0, 2300.0, 3000.0], [450.0, 800.0, 2830.0], [325.0, 700.0, 2530.0]];
     let x = t * (vowels.len() - 1) as f64;
@@ -552,208 +549,6 @@ impl Envelope {
     }
 }
 
-/// A value gliding to where it is asked to be, a sample at a time.
-#[derive(Clone, Copy, Default)]
-struct Ramp {
-    at: f64,
-    step: f64,
-}
-
-impl Ramp {
-    /// To reach `to` in `samples`, or, with none given, there at once.
-    fn aim(&mut self, to: f64, samples: Option<usize>) {
-        match samples {
-            Some(n) => self.step = (to - self.at) / n as f64,
-            None => *self = Self { at: to, step: 0.0 },
-        }
-    }
-
-    fn next(&mut self) -> f64 {
-        self.at += self.step;
-        self.at
-    }
-}
-
-/// A state-variable filter stage (Zavalishin's), low, band or high.
-#[derive(Clone, Copy, Default)]
-struct Svf {
-    ic1: f64,
-    ic2: f64,
-}
-
-/// What a stage computes with, from its warped cutoff `g` and its damping `k`.
-#[derive(Clone, Copy)]
-struct Stage {
-    k: f64,
-    a1: f64,
-    a2: f64,
-    a3: f64,
-}
-
-impl Stage {
-    fn new(g: f64, k: f64) -> Self {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        Self { k, a1, a2, a3: g * a2 }
-    }
-}
-
-impl Svf {
-    fn run(&mut self, x: f64, s: &Stage, mode: usize) -> f64 {
-        let v3 = x - self.ic2;
-        let v1 = s.a1 * self.ic1 + s.a2 * v3;
-        let v2 = self.ic2 + s.a2 * self.ic1 + s.a3 * v3;
-        self.ic1 = 2.0 * v1 - self.ic1;
-        self.ic2 = 2.0 * v2 - self.ic2;
-        match mode {
-            1 => v1,
-            2 => x - s.k * v1 - v2,
-            _ => v2,
-        }
-    }
-}
-
-/// The vowels a Formant filter moves through, each as three formants.
-const VOWELS: [[f64; 3]; 5] = [[800.0, 1150.0, 2900.0], [400.0, 1600.0, 2700.0], [300.0, 2300.0, 3000.0], [450.0, 800.0, 2830.0], [325.0, 700.0, 2530.0]];
-
-/// A voice's filter, for both its sides: its warped cutoff (each formant's), how it is damped or fed
-/// back, and a comb's length in samples, each gliding to where the cutoff and resonance have it.
-#[derive(Clone, Copy, Default)]
-struct Filter {
-    kind: usize,
-    g: [Ramp; 3],
-    k: Ramp,
-    length: Ramp,
-}
-
-/// A filter as one sample goes through it.
-enum Tuned {
-    Plain(Stage, usize),
-    Steep([Stage; 2], usize),
-    Ladder { g: f64, k: f64 },
-    Comb { length: f64, feedback: f64 },
-    Formant([Stage; 3], f64),
-}
-
-impl Filter {
-    /// To `kind` at `hz` with `resonance` (0 to 1) at the rate `fast`, in `samples` (see `Ramp::aim`).
-    fn aim(&mut self, kind: usize, hz: f64, resonance: f64, fast: f64, samples: Option<usize>) {
-        // Another kind reads its settings another way: there at once.
-        let samples = samples.filter(|_| kind == self.kind);
-        self.kind = kind;
-        let hz = hz.clamp(20.0, fast * 0.45);
-        let warped = |hz: f64| (PI * hz / fast).tan();
-        match kind {
-            poly::LADDER => {
-                self.g[0].aim(warped(hz), samples);
-                self.k.aim(resonance * 4.1, samples);
-            }
-            poly::COMB => {
-                self.length.aim(fast / hz, samples);
-                self.k.aim(resonance * 0.98, samples);
-            }
-            poly::FORMANT_FILTER => {
-                // The cutoff moves through the vowels, A to U; the resonance narrows them.
-                let t = ((hz / 20.0).ln() / 1000f64.ln()).clamp(0.0, 1.0) * (VOWELS.len() - 1) as f64;
-                let (i, frac) = ((t as usize).min(VOWELS.len() - 2), t - t.floor());
-                for (f, g) in self.g.iter_mut().enumerate() {
-                    g.aim(warped((VOWELS[i][f] + (VOWELS[i + 1][f] - VOWELS[i][f]) * frac).min(fast * 0.45)), samples);
-                }
-                self.k.aim(1.0 / (2.0 + resonance * 18.0), samples);
-            }
-            _ => {
-                self.g[0].aim(warped(hz), samples);
-                // Two stages, Butterworth when the resonance is down, its peak on the second; or one.
-                self.k.aim(if kind >= 3 { 0.7654 - 0.7154 * resonance } else { 2.0 - 1.95 * resonance }, samples);
-            }
-        }
-    }
-
-    fn next(&mut self) -> Tuned {
-        let k = self.k.next();
-        match self.kind {
-            poly::LADDER => Tuned::Ladder { g: self.g[0].next(), k },
-            poly::COMB => Tuned::Comb { length: self.length.next(), feedback: k },
-            // Narrower vowels ring louder: held level.
-            poly::FORMANT_FILTER => Tuned::Formant(std::array::from_fn(|f| Stage::new(self.g[f].next(), k)), 0.8 / (1.0 + (1.0 / k - 2.0) / 9.0)),
-            kind => {
-                let g = self.g[0].next();
-                if kind >= 3 { Tuned::Steep([Stage::new(g, 1.8478), Stage::new(g, k)], kind % 3) } else { Tuned::Plain(Stage::new(g, k), kind) }
-            }
-        }
-    }
-}
-
-/// One filter's state for one side: two stages for the 24 dB kinds, a ladder's four poles, a
-/// comb's line, and a formant's three bands.
-#[derive(Clone, Default)]
-struct FilterState {
-    svf: [Svf; 2],
-    ladder: [f64; 4],
-    formants: [Svf; 3],
-    comb: Vec<f64>,
-    comb_at: usize,
-}
-
-impl FilterState {
-    fn clear(&mut self) {
-        self.svf = [Svf::default(); 2];
-        self.ladder = [0.0; 4];
-        self.formants = [Svf::default(); 3];
-        self.comb.fill(0.0);
-        self.comb_at = 0;
-    }
-
-    fn run(&mut self, x: f64, tuned: &Tuned) -> f64 {
-        match tuned {
-            Tuned::Plain(stage, mode) => self.svf[0].run(x, stage, *mode),
-            Tuned::Steep([first, second], mode) => {
-                let x = self.svf[0].run(x, first, *mode);
-                self.svf[1].run(x, second, *mode)
-            }
-            Tuned::Ladder { g, k } => {
-                // A four-pole ladder (Moog's, as Zavalishin has it): the input saturated, the
-                // output fed back round all four poles, singing on its own at full resonance.
-                let big_g = g / (1.0 + g);
-                let s = &mut self.ladder;
-                let fed = ((big_g * big_g * big_g * s[0] + big_g * big_g * s[1] + big_g * s[2] + s[3]) / (1.0 + g)).tanh();
-                let mut u = (x.tanh() - k * fed) / (1.0 + k * big_g.powi(4));
-                for state in s.iter_mut() {
-                    let v = big_g * (u - *state);
-                    let y = v + *state;
-                    *state = y + v;
-                    u = y;
-                }
-                // The passband drops as the feedback rises: made up for in part.
-                u * (1.0 + 0.5 * k)
-            }
-            Tuned::Comb { length, feedback } => {
-                // A comb tuned to the cutoff, feeding back as much as the resonance.
-                let len = self.comb.len();
-                if len < 8 {
-                    return x;
-                }
-                let delay = length.clamp(2.0, (len - 4) as f64);
-                let back = self.comb_at as f64 + len as f64 - delay;
-                let i = back as usize;
-                let frac = back - i as f64;
-                let at = |k: usize| self.comb[(i + k) % len];
-                // By cubics: along straight lines, a string tuned with it lost its highs by where
-                // between two samples its length fell, each note's elsewhere.
-                let fed = hermite(at(len - 1), at(0), at(1), at(2), frac);
-                let y = x + feedback * fed;
-                self.comb[self.comb_at] = y;
-                self.comb_at = (self.comb_at + 1) % len;
-                y * (1.0 - feedback * 0.4)
-            }
-            Tuned::Formant(stages, level) => {
-                let gains = [1.0, 0.7, 0.35];
-                self.formants.iter_mut().zip(stages).zip(gains).map(|((band, stage), gain)| band.run(x, stage, 1) * gain).sum::<f64>() * level
-            }
-        }
-    }
-}
-
 /// Where an oscillator's unison voices lie, for each number of them from one: each one's pitch
 /// across the detune and its place across the width, the middle one (two of an even number) first,
 /// then outward in pairs. Evenly apart in pitch they all fell back in step together as often as two
@@ -858,7 +653,7 @@ struct Voice {
     rounding: [[f64; UNISON]; poly::OSC_COUNT],
     folded: [[f64; UNISON]; poly::OSC_COUNT],
     /// What each side last went into the drive with.
-    driven: [f64; 2],
+    driven: [Drive; 2],
     grains: [Granulator; poly::OSC_COUNT],
     lfos: [Lfo; poly::LFO_COUNT],
     /// Its own random number, -1 to 1, for the modulation.
@@ -1262,40 +1057,9 @@ pub struct Polysynth {
     mix: [[f64; SLICE]; 2],
 }
 
-/// An LFO's wave at `phase` (0 to 1), from -1 to 1; a Random one holds `held`.
-fn lfo_wave(shape: usize, phase: f64, held: f64) -> f64 {
-    match shape {
-        0 => (TAU * phase).sin(),
-        1 => triangle(phase),
-        2 => if phase < 0.5 { 1.0 } else { -1.0 },
-        3 => 1.0 - 2.0 * phase,
-        _ => held,
-    }
-}
-
 /// An oscillator's own saturation: none at 0, a soft clip at full.
 fn saturate(s: f64, drive: f64) -> f64 {
     if drive <= 0.0 { s } else { s + drive * ((s * 3.0).tanh() * 1.05 - s) }
-}
-
-/// How loud what goes into the drive is taken to be: driven, it comes out as loud.
-const DRIVEN: f64 = 0.6;
-
-/// The drive before the first filter: a soft clip up to 24 dB into, coming in over its first
-/// twentieth, held at the level it went in with. (At one over the root of the gain, full drive came
-/// out 6 dB quieter than none.)
-///
-/// The clip is the mean of it on the way from the sample `before`, as a fold is (see `fold_from`).
-fn driven(before: &mut f64, s: f64, drive: f64) -> f64 {
-    let gain = 1.0 + 15.0 * drive * drive;
-    let x = s * gain;
-    let way = x - std::mem::replace(before, x);
-    if drive <= 0.0 {
-        return s;
-    }
-    let area = |x: f64| x.abs() + (-2.0 * x.abs()).exp().ln_1p();
-    let clipped = if way.abs() < 1e-3 { (x - 0.5 * way).tanh() } else { (area(x) - area(x - way)) / way };
-    s + (drive * 20.0).min(1.0) * (clipped * DRIVEN / (DRIVEN * gain).tanh() - s)
 }
 
 /// White noise's level at the rate `fast`: as loud in what is heard at any (as ±1 is at twice 48 kHz),
@@ -1722,7 +1486,7 @@ impl Polysynth {
     #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
     fn render_voices(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], knobs: &super::dsp::Glide, from: usize, to: usize, beat0: f64, bps: f64) {
         let sr = self.rate;
-        let filters = [(param(params, poly::FILTER, 0.0).round() as usize).min(poly::FILTERS.len() - 1), (param(params, poly::FILTER2, 2.0).round() as usize).min(poly::FILTERS.len() - 1)];
+        let filters = [(param(params, poly::FILTER, 0.0).round() as usize).min(KINDS.len() - 1), (param(params, poly::FILTER2, 2.0).round() as usize).min(KINDS.len() - 1)];
         let series = param(params, poly::ROUTING, 0.0).round() as usize == poly::SERIES;
         let drive_at = |i: usize| (knobs.at(poly::DRIVE, i, 0.0) / 100.0).clamp(0.0, 1.0);
         let routes = super::dsp::Routes::new(&self.routes);
@@ -1737,7 +1501,7 @@ impl Polysynth {
         // Every voice runs at twice the output's rate, four times with a warp, drive or saturation,
         // as far as the settings let it, so what they add above its Nyquist frequency is filtered
         // away coming down.
-        let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && (osc.mode < poly::SAMPLE && osc.warp != 0 || osc.drive > 0.0)) || filters.contains(&poly::LADDER);
+        let warped = oscs.iter().enumerate().any(|(o, osc)| runs[o] && (osc.mode < poly::SAMPLE && osc.warp != 0 || osc.drive > 0.0)) || filters.iter().any(|kind| filter::bends(*kind));
         let os = if warped || driving { ctx.oversample } else { ctx.oversample.min(2) };
         let fast = sr * os as f64;
         if os != self.oversampled {
@@ -1749,7 +1513,6 @@ impl Polysynth {
         for side in &mut self.fast {
             side[..(to - from) * os].fill(0.0);
         }
-        let comb_len = (fast / COMB_LOWEST) as usize + 4;
         let shape_of = |p: &dyn Fn(usize, f64) -> f64, a: usize, h: usize, d: usize, s: usize, r: usize, c: usize, l: usize, defaults: (f64, f64, f64)| {
             EnvShape::new(ms(p(a, defaults.0), sr), p(h, 0.0) / 1000.0 * sr, ms(p(d, defaults.1), sr), p(s, defaults.2) / 100.0, ms(p(r, 300.0), sr), (p(c, 0.0) / 100.0).clamp(-1.0, 1.0), p(l, 0.0) >= 0.5)
         };
@@ -1805,13 +1568,9 @@ impl Polysynth {
         let mut sounding = false;
         for v in self.voices.iter_mut().filter(|v| v.active) {
             sounding = true;
-            for side in v.states.iter_mut().flatten() {
-                if side.comb.len() != comb_len && (filters[0] == poly::COMB || filters[1] == poly::COMB) {
-                    // Room for the comb, taken on the audio thread once a voice at each rate.
-                    side.comb.clear();
-                    side.comb.resize(comb_len, 0.0);
-                    side.comb_at = 0;
-                }
+            if filters.contains(&COMB) {
+                // Room for the comb, taken on the audio thread once a voice at each rate.
+                v.states.iter_mut().flatten().for_each(|side| side.room(fast));
             }
             let mut i = from;
             while i < to {
@@ -1866,7 +1625,8 @@ impl Polysynth {
                     lfo.t += n as f64 / sr;
                     let delay = p(poly::LFO_DELAY, 0.0) / 1000.0;
                     let came_in = if delay > 0.0 { (lfo.t / delay).min(1.0) } else { 1.0 };
-                    let value = lfo_wave(p(poly::LFO_SHAPE, 0.0).round() as usize, lfo.phase, lfo.held) * came_in;
+                    let wave = poly::LFO_WAVES[(p(poly::LFO_SHAPE, 0.0).round() as usize).min(poly::LFO_WAVES.len() - 1)];
+                    let value = wave.at(lfo.phase, [lfo.held; 2]) * came_in;
                     lfo_values[l] = value;
                     lfo_pitch += value * p(poly::LFO_PITCH, 0.0) / 100.0;
                     lfo_cut += value * p(poly::LFO_CUTOFF, 0.0) / 100.0 * 3.0;
@@ -2247,7 +2007,7 @@ impl Polysynth {
                     }
                     let level = if v.stolen { a * v.fade } else { a };
                     for side in 0..2 {
-                        let f1 = v.states[0][side].run(driven(&mut v.driven[side], in1[side], drive), &tuned[0]);
+                        let f1 = v.states[0][side].run(v.driven[side].run(in1[side], drive), &tuned[0]);
                         let f2 = v.states[1][side].run(in2[side] + if series { f1 } else { 0.0 }, &tuned[1]);
                         let out = f2 + direct[side] + if series { 0.0 } else { f1 };
                         mix[side][(i - from) * os + j] += out * level * v.gains[side].next();
@@ -2747,16 +2507,16 @@ mod tests {
     #[test]
     fn the_ladder_sings_on_its_own_the_comb_rings_at_its_cutoff_and_the_formant_moves_with_it() {
         // A ladder at full resonance, fed a click: a tone at the cutoff holds.
-        let ladder = values(&[(poly::FILTER, poly::LADDER as f32), (poly::CUTOFF, 1000.0), (poly::RESONANCE, 100.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::ON), 0.0), (poly::NOISE_LEVEL, 30.0), (poly::NOISE_DECAY, 5.0), (poly::NOISE_SUSTAIN, 0.0), (poly::ATTACK, 0.0)]);
+        let ladder = values(&[(poly::FILTER, crate::model::filter::LADDER as f32), (poly::CUTOFF, 1000.0), (poly::RESONANCE, 100.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::ON), 0.0), (poly::NOISE_LEVEL, 30.0), (poly::NOISE_DECAY, 5.0), (poly::NOISE_SUSTAIN, 0.0), (poly::ATTACK, 0.0)]);
         let (l, _) = play(&ladder, &[], 60, 1.0);
         let late = &l[24000..];
         assert!(rms(late) > 0.01 && (fine_pitch(late) - 1000.0).abs() < 30.0, "sings at {} Hz, {}", fine_pitch(late), rms(late));
         // A comb at the cutoff on noise: its peaks at multiples of the cutoff.
-        let comb = values(&[(poly::FILTER, poly::COMB as f32), (poly::CUTOFF, 500.0), (poly::RESONANCE, 90.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::WAVE), 5.0)]);
+        let comb = values(&[(poly::FILTER, COMB as f32), (poly::CUTOFF, 500.0), (poly::RESONANCE, 90.0), (poly::KEY_TRACK, 0.0), (poly::osc(0, poly::WAVE), 5.0)]);
         let (l, _) = play(&comb, &[], 60, 0.5);
         assert!(db_at(&l, 500.0) > db_at(&l, 750.0) + 10.0 && db_at(&l, 1000.0) > db_at(&l, 1250.0) + 10.0, "{} {} {} {}", db_at(&l, 500.0), db_at(&l, 750.0), db_at(&l, 1000.0), db_at(&l, 1250.0));
         // A formant filter on a saw: the cutoff low sounds an A (800 Hz up), high an I (2300 Hz).
-        let vowel = |cutoff: f32| play(&values(&[(poly::FILTER, poly::FORMANT_FILTER as f32), (poly::CUTOFF, cutoff), (poly::RESONANCE, 60.0), (poly::KEY_TRACK, 0.0)]), &[], 45, 0.5).0;
+        let vowel = |cutoff: f32| play(&values(&[(poly::FILTER, crate::model::filter::FORMANT as f32), (poly::CUTOFF, cutoff), (poly::RESONANCE, 60.0), (poly::KEY_TRACK, 0.0)]), &[], 45, 0.5).0;
         let (a, i) = (vowel(20.0), vowel(2000.0));
         assert!(db_at(&a, 770.0) - db_at(&a, 2310.0) > db_at(&i, 770.0) - db_at(&i, 2310.0) + 6.0, "A against I");
         // Two filters in series cut twice; in parallel a band-pass and a high-pass add.
@@ -3466,7 +3226,7 @@ mod quality_tests {
         let sine = (poly::WAVE, 0.0);
         let lfo = |rate: f32| [(poly::lfo(0, poly::LFO_ON), 1.0), (poly::lfo(0, poly::LFO_RATE), rate)];
         let level = [lfo(8.0).to_vec(), vec![(poly::slot(0, poly::MOD_SOURCE), 1.0), (poly::slot(0, poly::MOD_TARGET), 17.0), (poly::slot(0, poly::MOD_AMOUNT), 60.0)]].concat();
-        let comb = [lfo(2.0).to_vec(), vec![(poly::FILTER, poly::COMB as f32), (poly::RESONANCE, 60.0), (poly::CUTOFF, 300.0), (poly::KEY_TRACK, 0.0), (poly::lfo(0, poly::LFO_SHAPE), 1.0), (poly::lfo(0, poly::LFO_CUTOFF), 40.0)]].concat();
+        let comb = [lfo(2.0).to_vec(), vec![(poly::FILTER, COMB as f32), (poly::RESONANCE, 60.0), (poly::CUTOFF, 300.0), (poly::KEY_TRACK, 0.0), (poly::lfo(0, poly::LFO_SHAPE), 1.0), (poly::lfo(0, poly::LFO_CUTOFF), 40.0)]].concat();
         // It was -51 dB for the level, -58 for the comb.
         for (name, more, limit) in [("an oscillator's level", level, -80.0), ("a comb's cutoff", comb, -78.0)] {
             let zipper = share(&render(&plain(&[sine, (poly::LEVEL, 50.0)], &more), &[], &[(0, 45)], 1200), 2000.0, 23900.0);
@@ -3530,9 +3290,10 @@ mod quality_tests {
     fn a_comb_rings_as_long_at_its_top() {
         // Its line read between samples in a straight line dulled it: tuned to D sharp 4, its 16th harmonic
         // fell 60 dB in 0.30 s against its first's 0.36.
-        let mut state = FilterState { comb: vec![0.0; (96000.0 / COMB_LOWEST) as usize + 4], ..Default::default() };
+        let mut state = FilterState::default();
+        state.room(96000.0);
         let mut filter = Filter::default();
-        filter.aim(poly::COMB, midi_hz(63.0), 0.8, 96000.0, None);
+        filter.aim(COMB, midi_hz(63.0), 0.8, 96000.0, None);
         let ring: Vec<f32> = (0..48000).map(|i| state.run(if i == 0 { 1.0 } else { 0.0 }, &filter.next()) as f32).collect();
         let at = |h: f64, from: usize| {
             let turn = std::f64::consts::TAU * midi_hz(63.0) * h / 96000.0;

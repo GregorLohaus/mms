@@ -16,6 +16,7 @@ pub mod mask;
 mod meter;
 mod modulator;
 pub mod pattern;
+pub mod phaser;
 pub mod note_ops;
 mod ranges;
 mod scale;

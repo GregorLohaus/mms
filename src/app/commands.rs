@@ -76,13 +76,14 @@ tabbed-panel [list | add <name> <view>... | tabs <name> <view>... | rename <name
 automation <track|master>
 show-automation on|off
 expand-automation [on|off]   (opens or closes the lanes of every track that has some, the master's too, as A in the arranger; without on|off, opens them unless they all are open and shown)
-automation-lane <track|master> volume|pan|<device> <param index>
+automation-lane <track|master> volume|pan|send <return>|<device> <param index>
 automation-point <track|master> <lane> add <beat> <value> | set <index> [beat=] [value=] [shape=] [tension=] [handles=t1,v1,t2,v2] | remove <index>
 group <track>... | ungroup <group> | move-to-group <track> <group|none> | collapse <group> [on|off]
 render <path.mp4|mov|wav|mp3|flac> [song|loop] | render-status | render-cancel
 select <track>
 duplicate-track <track>...
-add-track [name]
+add-track [name] | add-return [name] | remove-track <track>   (a return takes what others send to it through its audio effects, and no clips; removing one takes what is sent to it away too, as one step)
+send <track> <return> [<dB>|off] [pre|post]   (how much of a track goes to a return, before or after its fader, both by index; without more, says how much. A track sends to none that sends back to it)
 plugins
 rescan-plugins
 add-plugin <track> <plugin index|name> [clap|vst3|au]
@@ -109,11 +110,11 @@ pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide]
 kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern add | pattern <n> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear | double | duplicate | remove | play | stop   (the Drum Machine's pads and patterns; up to 16 patterns; play holds the pattern's note live on its track, its editor open)
 preset <device> [list] | load <name> | next | previous | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder; list marks the one it is on with *, and says when it is changed from it; next and previous step through them round the ends)
 set-param <device> <param index> <0..1>
-param-value <track> volume|pan|<device> <param index> [beat]   (where automation and modulators have it)
+param-value <track> volume|pan|send <return>|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
 cycle <device> [length <1/4|1 bar|...> | preset normal|reverse|half speed|tape stop|stutter|freeze | point add <beat> <value 0..1> | point remove <i>]   (the Time device's map: 0.5 is the cycle's start, 1 its end, 0 the cycle before's start)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
-modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
+modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|send <return>|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
 session [host <password> | join <code> <password> | leave | kick <person> | find <person>]   (editing a project together: alone it tells how it goes, who is in it and where they are; find goes there; host gives the code others join with; leaving one's own ends it)
@@ -203,13 +204,32 @@ fn point_line(j: usize, p: &crate::model::AutomationPoint) -> String {
     format!("  {j} beat={:.3} value={:.3} shape={} tension={:.2}{handles}", p.beat, p.value, p.shape.key(), p.tension)
 }
 
+/// What a track sends, for its line in the state: each return it sends anything to, by index.
+fn sends(track: &crate::model::Track, project: &crate::model::Project) -> String {
+    let sent = track.sends.iter().filter(|s| !s.untouched());
+    let sent: Vec<String> = sent.filter_map(|s| Some(format!("{} {}", project.track_index(s.to)?, describe_send(s)))).collect();
+    if sent.is_empty() { String::new() } else { format!(" sends=[{}]", sent.join(", ")) }
+}
+
+fn describe_send(send: &crate::model::TrackSend) -> String {
+    format!("{} {}", send.amount.format(send.amount.value), if send.pre { "pre" } else { "post" })
+}
+
 fn ok(text: impl Into<String>) -> Reply {
     let text = text.into();
     Reply::Now(if text.is_empty() { "ok".into() } else { format!("ok\n{text}") })
 }
 
 /// Why a parameter takes no automation lane or modulator.
-const LATENCY_FIXED: &str = "the lookahead sets how late the device is, so it can't be automated or modulated";
+fn fixed(target: crate::model::ParamTarget) -> String {
+    match target {
+        crate::model::ParamTarget::Send(_) => NO_SEND.into(),
+        _ => "the lookahead sets how late the device is, so it can't be automated or modulated".into(),
+    }
+}
+
+/// Why a track has no send for a return.
+const NO_SEND: &str = "what that track sends there would come back to it";
 
 /// Why a device can't go in a parallel chain of `chain`.
 fn nested(chain: crate::model::ChainKind) -> String {
@@ -285,12 +305,19 @@ impl App {
             .ok_or_else(|| format!("no device {}", id.0))
     }
 
-    /// A parameter named from `args[i]` on: volume, pan, or a device and a parameter index. Says
-    /// how many arguments it took.
+    /// The return at the index `args[i]` says.
+    fn returned(&self, args: &[String], i: usize) -> Result<Uid, String> {
+        let track = &self.project.tracks[self.track_index(args, i)?];
+        if track.is_return { Ok(track.id) } else { Err(format!("\"{}\" is no return", track.name)) }
+    }
+
+    /// A parameter named from `args[i]` on: volume, pan, send and a return, or a device and a
+    /// parameter index. Says how many arguments it took.
     fn target(&self, args: &[String], i: usize) -> Result<(crate::model::ParamTarget, usize), String> {
         Ok(match args.get(i).map(String::as_str) {
             Some("volume") => (crate::model::ParamTarget::Volume, 1),
             Some("pan") => (crate::model::ParamTarget::Pan, 1),
+            Some("send") => (crate::model::ParamTarget::Send(self.returned(args, i + 1)?), 2),
             _ => {
                 let (_, d) = self.device(args, i)?;
                 let param: usize = arg(args, i + 1, "param index")?;
@@ -300,6 +327,11 @@ impl App {
                 (crate::model::ParamTarget::Device { device: d.id, param }, 2)
             }
         })
+    }
+
+    /// Whether a device of `kind` goes in the chain of the track at `t`, or why not.
+    fn takes(&self, t: usize, kind: crate::model::DeviceKind) -> Result<(), String> {
+        if self.project.tracks[t].chain_kind(None).takes(kind) { Ok(()) } else { Err("a return takes audio effects only".into()) }
     }
 
     fn state(&mut self) -> String {
@@ -353,7 +385,7 @@ impl App {
             let level = self.session.meters.get(&track.id).map_or(0.0, |m| m[0].max(m[1]));
             let _ = writeln!(
                 out,
-                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}{}{}",
+                "track {i} id={} \"{}\" mute={} solo={} clips={} level={:.3}{}{}{}{}{}{}",
                 track.id.0,
                 track.name,
                 track.mute,
@@ -361,7 +393,8 @@ impl App {
                 track.clips.len(),
                 level,
                 if track.invert { " inverted" } else { "" },
-                if track.group { if track.collapsed { " group collapsed" } else { " group" } } else { "" },
+                if track.is_return { " return" } else if track.group { if track.collapsed { " group collapsed" } else { " group" } } else { "" },
+                sends(track, &self.project),
                 track.parent.map_or(String::new(), |p| format!(" parent={}", p.0)),
                 if track.own_process { " own-process" } else { "" },
                 match self.video.ofx.lead(track.id) {
@@ -818,7 +851,7 @@ impl App {
                 let (target, _) = self.target(args, 2)?;
                 let track = self.lane_track(args, 1)?;
                 if !track.automatable(target) {
-                    return Err(LATENCY_FIXED.into());
+                    return Err(fixed(target));
                 }
                 let lane = track.ensure_lane(target);
                 track.automation_open = true;
@@ -1329,8 +1362,8 @@ impl App {
                 };
                 let start: f64 = arg(args, 3, "start")?;
                 let length: f64 = arg(args, 4, "length")?;
-                if self.project.tracks[t].group {
-                    return Err("groups hold no clips".into());
+                if !self.project.tracks[t].takes_clips() {
+                    return Err(self.project.tracks[t].no_clips().into());
                 }
                 let clip = self.project.new_clip(kind, start, length);
                 let id = clip.id;
@@ -2178,10 +2211,45 @@ impl App {
                 ok("")
             }
             "add-track" => {
-                let name = args.get(1).cloned().unwrap_or_else(|| format!("Track {}", self.project.tracks.len() + 1));
+                let name = args.get(1).cloned().unwrap_or_else(|| self.project.next_track_name());
                 let id = self.project.add_track(name);
                 self.session.selection.track = Some(id);
-                ok(format!("{}", self.project.tracks.len() - 1))
+                ok(self.project.track_index(id).map_or(String::new(), |i| i.to_string()))
+            }
+            "add-return" => {
+                let id = self.project.add_return(args.get(1).cloned());
+                self.session.selection.track = Some(id);
+                self.session.action_label = Some("Add Return".into());
+                ok(self.project.track_index(id).map_or(String::new(), |i| i.to_string()))
+            }
+            "remove-track" => {
+                let id = self.project.tracks[self.track_index(args, 1)?].id;
+                crate::ui::arranger::apply_group_action(&mut self.project, &mut self.session, crate::ui::arranger::GroupAction::Delete(id));
+                ok("")
+            }
+            "send" => {
+                let (t, to) = (self.track_index(args, 1)?, self.returned(args, 2)?);
+                let mut words = args.iter().skip(3).map(String::as_str).peekable();
+                let amount = match words.next_if(|w| !matches!(*w, "pre" | "post")) {
+                    Some("off") => Some(crate::model::Param::OFF),
+                    Some(db) => Some(db.parse::<f32>().ok().filter(|db| db.is_finite()).ok_or_else(|| format!("expected dB or off, not {db}"))?),
+                    None => None,
+                };
+                let pre = match words.next() {
+                    Some("pre") => Some(true),
+                    Some("post") => Some(false),
+                    Some(other) => return Err(format!("expected pre or post, not {other}")),
+                    None => None,
+                };
+                let send = self.project.tracks[t].send_mut(to).ok_or(NO_SEND)?;
+                if let Some(db) = amount {
+                    send.amount.value = send.amount.normalize(db);
+                }
+                send.pre = pre.unwrap_or(send.pre);
+                let reply = describe_send(send);
+                // What this one closes the way for goes at once, not with the next frame.
+                self.project.fit_sends();
+                ok(reply)
             }
             "plugins" => {
                 let mut out = String::new();
@@ -2218,6 +2286,7 @@ impl App {
                 }
                 .ok_or_else(|| format!("no plugin {query}"))?;
                 let id = self.project.new_id();
+                self.takes(t, info.kind())?;
                 let device = self.audio.plugins.create_device(id, &info)?;
                 self.project.tracks[t].insert_device(device);
                 self.session.selection.track = Some(self.project.tracks[t].id);
@@ -2285,7 +2354,10 @@ impl App {
                         self.session.show_output(branch);
                     }
                     Some(other) => return Err(format!("expected output <device> <n>, not {other}")),
-                    None => self.project.tracks[t].insert_device(device),
+                    None => {
+                        self.takes(t, device.kind)?;
+                        self.project.tracks[t].insert_device(device);
+                    }
                 }
                 ok(format!("{}", id.0))
             }
@@ -2442,8 +2514,8 @@ impl App {
             "track-arm" => {
                 let t = self.track_index(args, 1)?;
                 let track = &mut self.project.tracks[t];
-                if track.group {
-                    return Err("a group doesn't record".into());
+                if !track.takes_clips() {
+                    return Err(track.no_clips().into());
                 }
                 track.arm = match args.get(2).map(String::as_str) {
                     Some("on") => true,
@@ -2458,8 +2530,8 @@ impl App {
                 let t = self.track_index(args, 1)?;
                 let track = &mut self.project.tracks[t];
                 let Some(key) = args.get(2) else { return Ok(ok(track.input.key())) };
-                if track.group {
-                    return Err("a group has no input".into());
+                if !track.takes_clips() {
+                    return Err(track.no_clips().into());
                 }
                 track.input = crate::model::TrackInput::from_key(key).ok_or("expected none, a channel from 1, two channels side by side (1+2) or system")?;
                 self.session.action_label = Some("Track Input".into());
@@ -2970,8 +3042,8 @@ impl App {
                     Some("map" | "unmap") => Some(self.target(args, 4)?),
                     _ => None,
                 };
-                if args.get(3).map(String::as_str) == Some("map") && target.is_some_and(|(target, _)| !self.project.tracks[t].automatable(target)) {
-                    return Err(LATENCY_FIXED.into());
+                if let Some((target, _)) = target.filter(|(target, _)| args[3] == "map" && !self.project.tracks[t].automatable(*target)) {
+                    return Err(fixed(target));
                 }
                 let modulators = &mut self.project.tracks[t].devices.iter_mut().find(|x| x.id == device).unwrap().modulators;
                 match args.get(3).map(String::as_str) {

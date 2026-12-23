@@ -465,6 +465,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
             egui::Popup::menu(&response).id(response.id.with("lanes")).show(|ui| {
                 widgets::long_list(ui, |ui| {
                     let mut targets = vec![ParamTarget::Volume, ParamTarget::Pan];
+                    targets.extend(track.sends.iter().map(|s| ParamTarget::Send(s.to)));
                     for d in &track.devices {
                         for p in 0..d.params.len() {
                             targets.push(ParamTarget::Device { device: d.id, param: p });

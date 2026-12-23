@@ -20,10 +20,11 @@ use crate::media_cache::MediaCache;
 use crate::model::{Project, Uid};
 use crate::session::{BankDrag, Session, SlotDrag};
 
-/// The tracks the launcher shows as columns, by index: all of them but those in a group folded
-/// there (`folded`, which is the launcher's own: a group folded in the arranger isn't here).
+/// The tracks the launcher shows as columns, by index: all of them but the returns, which hold no
+/// clips, and those in a group folded there (`folded`, which is the launcher's own: a group folded
+/// in the arranger isn't here).
 pub fn columns(project: &Project, folded: &BTreeSet<Uid>) -> Vec<usize> {
-    (0..project.tracks.len()).filter(|i| !folded.iter().any(|g| project.is_inside(project.tracks[*i].id, *g))).collect()
+    (0..project.first_return()).filter(|i| !folded.iter().any(|g| project.is_inside(project.tracks[*i].id, *g))).collect()
 }
 
 /// The tracks a column launches and stops: its own, or a group's in it.
@@ -319,6 +320,8 @@ mod tests {
         project.add_track("Bass");
         let names = |project: &Project, cols: Vec<usize>| cols.into_iter().map(|i| project.tracks[i].name.clone()).collect::<Vec<_>>();
         let mut folded = BTreeSet::new();
+        // A return plays no clips, so it has none.
+        project.add_return(None);
         assert_eq!(names(&project, columns(&project, &folded)), ["Drums", "Kick", "Hats", "Bass"]);
         assert_eq!(members(&project, 0), [kick, hats]);
         // Folded in the arranger, its tracks still have their columns here.

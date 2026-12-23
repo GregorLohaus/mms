@@ -846,13 +846,6 @@ impl Biquad {
         self.set(b0, b1, b2, a0, a1, a2);
     }
 
-    /// An analog first-order section, (b1 s + b0) / (a1 s + a0), made digital as `analog` does. Its
-    /// own order, rather than a second-order section with a pole and a zero cancelling at Nyquist.
-    pub(super) fn analog_first(&mut self, [b1, b0]: [f64; 2], [a1, a0]: [f64; 2], freq: f64, sr: f64) {
-        let k = (PI * freq.clamp(10.0, sr * 0.45) / sr).tan();
-        self.set(b1 + b0 * k, b0 * k - b1, 0.0, a1 + a0 * k, a0 * k - a1, 0.0);
-    }
-
     /// How much it passes `freq`, and how many samples it holds it back by (its phase delay there).
     pub(super) fn at(&self, freq: f64, sr: f64) -> (f64, f64) {
         let w = TAU * freq / sr;

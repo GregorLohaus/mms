@@ -1,7 +1,7 @@
-# Dynamics and crossovers: what the Compressor, Multiband and Band Split are built on
+# Dynamics and crossovers: what the Compressor, Multiband, Limiter and Band Split are built on
 
-This is a short annotated bibliography: the papers behind how mms's Compressor, Multiband and Band
-Split work, and the one finding taken from each. The measurements quoted are mms's own, from the
+This is a short annotated bibliography: the papers behind how mms's Compressor, Multiband, Limiter
+and Band Split work, and the one finding taken from each. The measurements quoted are mms's own, from the
 tests named in brackets: `src/audio/dsp.rs` (`dynamics_tests`) and `src/audio/split.rs` (`tests`).
 Where only an abstract or a summary could be read, it says so.
 
@@ -116,6 +116,52 @@ Limiter, which put most of the link in the first quarter of the knob: 14.3 dB of
 reached a quiet right side by 6.2 dB at 25% and 10.1 dB at 50%; now by 3.6 and 7.1 dB. Measured: a
 −26 dB right side beside a −1 dB left one, 10:1 from −20 dB, passes within 0.01 dB unlinked and is
 held down 16+ dB linked [`linked_sides_are_turned_down_together_and_unlinked_each_by_its_own`].
+
+## The Limiter
+
+Its parts, in order: the gain each sample asks for, the least of them over the lookahead, a release, a
+moving average over the lookahead. Tests in `dynamics_tests` and `lookahead_tests` of
+`src/audio/dsp.rs`.
+
+**G. Luff, "Designing a straightforward limiter", Signalsmith Audio, 2022.**
+<https://signalsmith-audio.co.uk/writing/2022/limiter/> (an article, not a paper).
+
+- The same order: a moving minimum, then the release, then a finite smoothing filter, since "if the
+  moving-average is finite, the output will be strictly below the input". It adds a fixed hold (15 ms
+  in its example) by lengthening the moving minimum: "if there are lots of peaks in a row, this
+  prevents our gain envelope from fluttering".
+- *Hold.* Without one the gain let go between the peaks of a low tone: 40 Hz, 6 dB over, 1 ms ahead,
+  came out with the rest 19, 25 and 36 dB under it at 5, 20 and 100 ms of release. A fixed 25 ms, as
+  the Compressor's, cures it, but holds every drum hit as long: 0.8 to 1 LU quieter and 25 to 70%
+  more pumping on the demo song pushed 12 dB. So it looks back for a peak only over 1.7
+  times the longest the last ones were apart (peaks within 2 dB of what it is turned down by), at most
+  25 ms: −150 dB on the steady tone, and a 40 Hz tone dying at 20 dB/s has its gain rise without ever
+  being pulled down again (it fell by up to 2.3 dB) [`the_limiter_turns_a_low_tone_down_without_bending_it`].
+
+**FabFilter, *Pro-L 2* help, "Advanced settings".**
+<https://www.fabfilter.com/help/pro-l/using/advancedsettings> (a manufacturer's manual).
+
+- Apart from its fast transient stage it has "a slower 'release' envelope stage that responds to the
+  average dynamics of the incoming audio". That is Giannoulis et al.'s program-dependent release
+  (above) with the fast stage quicker still. mms's lets go in half the Release, and in five times it
+  (at most 1.5 s) from a second stage that fills with a time constant of 0.2 s
+  [`the_limiter_lets_go_quickly_after_a_hit_and_slowly_after_holding_down_for_long`].
+- The half and the five were chosen so that a mix comes out as loud as it did at the same Release (the
+  demo song pushed 3, 6 and 12 dB at 100 ms: within 0.05 LU). Pumping (the gain in dB between 0.5 and
+  20 Hz, one standard deviation) went from 0.83 to 0.56 dB pushed 6 dB and from 1.79 to 1.39 dB pushed
+  12; what faster movement of the gain adds, K-weighted, from −23.0 to −23.5 and −16.6 to −17.6 dB.
+
+**Peaks between samples.** The copy at four times the rate reads a peak that falls between its own
+samples low (at 0.4 of the rate, up to 0.42 dB; at twice the rate 1.23 dB at a third of it). The top
+of the parabola through three of its samples leaves 0.03 and 0.23 dB
+[`a_limiter_keeps_peaks_between_samples_under_its_ceiling`]. What lies above 0.4 of the rate is still
+heard low, as the copy's lowpass falls off there (24 samples long): full-band white noise in bursts
+12 dB over comes out up to 1 dB over. A longer lowpass would make the device later.
+
+**Tried and left out.** A second average after the first takes the corners off the slide: at 5 ms ahead
+what it adds above 1 kHz to a low tone went from 70 to 84 dB under it, neither to be heard, while at
+1 ms it added 3 dB more between 500 and 1000 Hz. A quicker stage for lone peaks multiplied with the
+slow one overshot (15.7 dB down where 12.2 were asked) and distorted more.
 
 ## Crossovers
 

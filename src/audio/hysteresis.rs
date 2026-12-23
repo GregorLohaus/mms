@@ -7,7 +7,7 @@
 //! curve is wide. Without it the part of the magnet that is slow to turn, which is M' = (Man - M) / ±k as
 //! the field rises or falls, comes nearer to where the curve has it by the same share over every stretch
 //! of field, which is solved whole: there is nothing to iterate, it can't run away at any rate, and it
-//! goes the same way, within a fiftieth, however coarsely the field is sampled.
+//! goes the same way, within a hundredth, however coarsely the field is sampled.
 
 /// What a magnet is made of.
 #[derive(Clone, Copy, Debug)]
@@ -24,15 +24,16 @@ pub struct Magnet {
 pub struct Magnetised(f64);
 
 impl Magnetised {
-    /// The field having moved by `way`, where the curve alone would have it at `curve`: how magnetised
-    /// it is.
+    /// The field having moved by `way`, over which the curve alone would have it at `curve` on average:
+    /// how magnetised it was over that, on average too.
     pub fn follow(&mut self, magnet: &Magnet, curve: f64, way: f64) -> f64 {
         // What is slow to turn stays put while it would have to go against the field.
-        let lags = curve - self.0;
+        let (was, lags) = (self.0, curve - self.0);
         if lags * way > 0.0 {
             self.0 += lags * (1.0 - (-way.abs() / magnet.width).exp());
         }
-        self.0 + (curve - self.0) * magnet.free
+        let slow = (was + self.0) * 0.5;
+        slow + (curve - slow) * magnet.free
     }
 }
 
@@ -51,27 +52,28 @@ mod tests {
         most * ((TAU * t).sin() * 0.8 + (TAU * 5.0 * t).sin() * 0.2)
     }
 
-    /// How magnetised tape is over its second cycle, at 400 points, sampled `steps` times between them.
+    /// How magnetised tape is over its second cycle, on average over each of 400 stretches of it, sampled
+    /// `steps` times in each.
     fn run(magnet: &Magnet, most: f64, steps: usize) -> Vec<f64> {
         let mut held = Magnetised::default();
         let mut from = 0.0;
-        let mut out = Vec::new();
+        let (mut out, mut sum) = (Vec::new(), 0.0);
         for k in 1..=800 * steps {
             let to = field(k as f64 / (400 * steps) as f64, most);
-            let m = held.follow(magnet, langevin((from + to) * 1.5), to - from);
+            sum += held.follow(magnet, langevin((from + to) * 1.5), to - from);
             from = to;
-            if k > 400 * steps && k % steps == 0 {
-                out.push(m);
+            if k % steps == 0 {
+                out.push(std::mem::take(&mut sum) / steps as f64);
             }
         }
-        out
+        out.split_off(400)
     }
 
     /// The whole of Jiles and Atherton's equation (Chowdhury's eq. 18), stepped finely, over the same.
     fn jiles_atherton(most: f64) -> Vec<f64> {
         let (ms, a, alpha, k, c) = (3.5e5, 2.2e4, 1.6e-3, 2.7e4, 0.17);
         let (mut m, mut from) = (0.0f64, 0.0);
-        let mut out = Vec::new();
+        let (mut out, mut sum) = (Vec::new(), 0.0);
         const FINE: usize = 400;
         for n in 1..=800 * FINE {
             let to = field(n as f64 / (400 * FINE) as f64, most) * 3.0 * a;
@@ -81,12 +83,13 @@ mod tests {
             let lags = ms * langevin(q) - m;
             let slow = if lags * way > 0.0 { (1.0 - c) * lags / ((1.0 - c) * k * way.signum() - alpha * lags) } else { 0.0 };
             m += way * (slow + c * ms / a * steep) / (1.0 - c * alpha * ms / a * steep);
+            sum += m / ms;
             from = to;
-            if n > 400 * FINE && n % FINE == 0 {
-                out.push(m / ms);
+            if n % FINE == 0 {
+                out.push(std::mem::take(&mut sum) / FINE as f64);
             }
         }
-        out
+        out.split_off(400)
     }
 
     #[test]
@@ -108,7 +111,7 @@ mod tests {
             let (coarse, fine) = (run(&magnet, most, 1), run(&magnet, most, 64));
             let off = coarse.iter().zip(&fine).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
             let top = fine.iter().fold(0f64, |m, v| m.max(v.abs()));
-            assert!(off < 0.02 * top, "swinging {most}: {off:.5} off where it reaches {top:.3}");
+            assert!(off < 0.003 * top, "swinging {most}: {off:.5} off where it reaches {top:.3}");
         }
     }
 

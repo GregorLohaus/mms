@@ -2,9 +2,8 @@
 //! harmonics a shape makes above what the output holds are filtered away rather than folding back;
 //! then a tone control, mixed with the dry signal held back to meet it.
 
-use std::f64::consts::PI;
-
 use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
+use super::filter::{Stage, Svf, warped};
 use super::shaping::{FOLD, HARD, Held, SOFT, Shape, Shaper, TUBE};
 use crate::model::distortion as d;
 
@@ -33,28 +32,8 @@ pub fn shape(mode: usize, drive_db: f64, bias: f64) -> Shape {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Svf {
-    s1: f64,
-    s2: f64,
-}
-
-impl Svf {
-    fn run(&mut self, x: f64, g: f64, k: f64) -> [f64; 3] {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
-        let v3 = x - self.s2;
-        let v1 = a1 * self.s1 + a2 * v3;
-        let v2 = self.s2 + a2 * self.s1 + a3 * v3;
-        self.s1 = 2.0 * v1 - self.s1;
-        self.s2 = 2.0 * v2 - self.s2;
-        [v2, v1, x - k * v1 - v2]
-    }
-}
-
 fn coefficient(freq: f64, rate: f64) -> f64 {
-    (PI * freq.clamp(10.0, rate * 0.45) / rate).tan()
+    warped(freq.clamp(10.0, rate * 0.45), rate)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -131,7 +110,7 @@ impl Effect for Distortion {
                     whole[c][i] = low + x;
                 }
                 let cut = glide.at(d::LOW_CUT, i, 20.0);
-                shaped[c][i] = if cut > 21.0 { ch.low_cut.run(x, coefficient(cut, rate), std::f64::consts::SQRT_2)[2] } else { x };
+                shaped[c][i] = if cut > 21.0 { ch.low_cut.run(x, &Stage::new(coefficient(cut, rate), std::f64::consts::SQRT_2))[2] } else { x };
             }
         }
         self.shaper.run(&shapes[..n], &mut shaped, n, rate, ctx.oversample);
@@ -143,7 +122,7 @@ impl Effect for Distortion {
             let tone = glide.at(d::TONE, i, 12000.0);
             let (mix, output) = (glide.at(d::MIX, i, 100.0) / 100.0, db_to_gain(glide.at(d::OUTPUT, i, 0.0)));
             for (c, x) in [&mut buf.l[i], &mut buf.r[i]].into_iter().enumerate() {
-                let wet = if tone < 19999.0 { self.channels[c].tone.run(shaped[c][i], coefficient(tone, rate), std::f64::consts::SQRT_2)[0] } else { shaped[c][i] };
+                let wet = if tone < 19999.0 { self.channels[c].tone.run(shaped[c][i], &Stage::new(coefficient(tone, rate), std::f64::consts::SQRT_2))[0] } else { shaped[c][i] };
                 let wet = wet + low[c];
                 *x = ((dry[c] + (wet - dry[c]) * mix) * output) as f32;
             }

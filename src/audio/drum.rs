@@ -7,6 +7,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param, white};
+use super::filter::{Stage, Svf, warped};
 use super::kick::{amp_at, sweep_at};
 use super::modal::{Body, Shape, Strike};
 use super::synth::{Level, band_limited_square, square_level};
@@ -308,29 +309,8 @@ pub fn length(params: &[f32]) -> f32 {
     Settings::read(params).length() as f32
 }
 
-/// A state-variable filter giving low-, band- and high-pass at once.
-#[derive(Clone, Copy, Default)]
-struct Svf {
-    s1: f64,
-    s2: f64,
-}
-
-impl Svf {
-    fn run(&mut self, x: f64, g: f64, k: f64) -> [f64; 3] {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
-        let v3 = x - self.s2;
-        let v1 = a1 * self.s1 + a2 * v3;
-        let v2 = self.s2 + a2 * self.s1 + a3 * v3;
-        self.s1 = 2.0 * v1 - self.s1;
-        self.s2 = 2.0 * v2 - self.s2;
-        [v2, v1, x - k * v1 - v2]
-    }
-}
-
 fn coefficient(freq: f64, rate: f64) -> f64 {
-    (PI * freq.clamp(20.0, rate * 0.45) / rate).tan()
+    warped(freq.clamp(20.0, rate * 0.45), rate)
 }
 
 /// The pink filter at a rate: Kellet's poles moved so their frequencies stay where they are at
@@ -543,7 +523,7 @@ impl DrumSynth {
 }
 
 fn wave(phase: f64, triangle: bool) -> f64 {
-    if triangle { super::synth::triangle(phase) } else { (TAU * phase).sin() }
+    if triangle { crate::model::lfo::triangle(phase) } else { (TAU * phase).sin() }
 }
 
 /// What the drive does to `x` at `amount` (0 to 1), as loud as a clean hit at its loudest.
@@ -716,8 +696,8 @@ impl Instrument for DrumSynth {
                     let env = shape * level_at(drum::NOISE_LEVEL, i, 70.0) * spread * v.noise_mul;
                     for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
                         let which = s.noise_filter.min(2);
-                        let filtered = v.noise_filter[side].run(shared + sign * apart, noise_g, s.noise_k)[which];
-                        let filtered = if s.noise_poles { v.noise_filter2[side].run(filtered, noise_g, s.noise_k)[which] } else { filtered };
+                        let filtered = v.noise_filter[side].run(shared + sign * apart, &Stage::new(noise_g, s.noise_k))[which];
+                        let filtered = if s.noise_poles { v.noise_filter2[side].run(filtered, &Stage::new(noise_g, s.noise_k))[which] } else { filtered };
                         // A band-pass passes less of the noise the narrower it is.
                         let filtered = if s.noise_filter == 1 { filtered * (1.0 + s.noise_k) } else { filtered };
                         sides[side] += filtered * env;
@@ -739,14 +719,14 @@ impl Instrument for DrumSynth {
                         let filters = &mut v.metal_filter[side];
                         sides[side] += env * match s.metal_type {
                             // Two squares through a band-pass, as an 808's cowbell.
-                            2 => filters[0].run((square[COWBELL[0]] + square[COWBELL[1]]) * COWBELL_LEVEL, metal_g, 1.0)[1],
+                            2 => filters[0].run((square[COWBELL[0]] + square[COWBELL[1]]) * COWBELL_LEVEL, &Stage::new(metal_g, 1.0))[1],
                             _ => {
                                 // The six summed, or multiplied in pairs (as XOR gates do): a denser,
                                 // clangier spectrum of their sums and differences.
                                 let sum = if s.metal_type == 1 { (square[0] * square[1] + square[2] * square[3] + square[4] * square[5]) * RING_LEVEL } else { square.iter().sum::<f64>() / 6.0 };
-                                let high = filters[0].run(sum, metal_g, 1.2)[2];
-                                let high = filters[1].run(high, metal_g, 1.2)[2];
-                                filters[2].run(high, metal_top, 1.4)[0] * 2.2
+                                let high = filters[0].run(sum, &Stage::new(metal_g, 1.2))[2];
+                                let high = filters[1].run(high, &Stage::new(metal_g, 1.2))[2];
+                                filters[2].run(high, &Stage::new(metal_top, 1.4))[0] * 2.2
                             }
                         };
                     }
@@ -770,7 +750,7 @@ impl Instrument for DrumSynth {
                         let pushed = (SNARE_FULL * v.rattle).sqrt();
                         let (shared, apart) = (white(&mut v.snare_noise[0]) * loud, white(&mut v.snare_noise[1]) * loud * s.width);
                         for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
-                            let rattle = v.snare_filter[side].run(shared + sign * apart, snare_g, 1.5)[1] * 1.5;
+                            let rattle = v.snare_filter[side].run(shared + sign * apart, &Stage::new(snare_g, 1.5))[1] * 1.5;
                             sides[side] += rattle * pushed * snares * spread * SNARE_LEVEL;
                         }
                     }

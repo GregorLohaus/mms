@@ -223,14 +223,15 @@ impl Shape {
     }
 
     /// What it makes of a cycle of a sine `level` loud, once it has settled: `N` times round it, from
-    /// where it starts rising from its middle, what goes in and what comes out.
+    /// where it starts rising from its middle, what goes in and what comes out, each on average since the
+    /// last: a curve is one line, however steep.
     pub fn cycle<const N: usize>(&self, level: f64) -> [[f64; 2]; N] {
         let (mut bend, swing) = (Bend::default(), level * self.drive);
         let mut round = [[0.0; 2]; N];
         for _ in 0..3 {
             for (k, at) in round.iter_mut().enumerate() {
-                let x = (TAU * k as f64 / N as f64).sin();
-                *at = [x * level, bend.run(self, x * swing, swing)];
+                let [from, x] = [k as f64 - 1.0, k as f64].map(|k| (TAU * k / N as f64).sin());
+                *at = [(from + x) * 0.5 * level, bend.run(self, x * swing, swing)];
             }
         }
         // What stays in a magnet, and a lopsided shape's offset, don't reach the output.

@@ -15,6 +15,7 @@
 use rustfft::num_complex::Complex64;
 
 use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, STRETCH, db_to_gain, param, peak, scrambled};
+use super::filter::{Pole, warped};
 use super::hysteresis::Magnet;
 use super::makeup::AutoMakeup;
 use super::shaping::{self, Core, Held, SOFT, Shape, Shaper, Swing, TAPE, TRIODE};
@@ -67,34 +68,8 @@ pub fn matched(shape: &Shape) -> f64 {
     (power(0) / power(1).max(1e-12)).sqrt()
 }
 
-/// A one-pole lowpass (Zavalishin's, by the trapezoidal rule), so what it leaves of the sound is as an
-/// analog one's at any rate too.
-#[derive(Clone, Copy, Default)]
-struct Pole(f64);
-
-impl Pole {
-    fn low(&mut self, x: f64, pull: f64) -> f64 {
-        let half = (x - self.0) * pull;
-        let low = self.0 + half;
-        self.0 = low + half;
-        low
-    }
-
-    /// `x` with its top dulled, `keeps` of it as it is and the rest where it was.
-    fn dull(&mut self, x: f64, keeps: f64) -> f64 {
-        self.0 += (x - self.0) * keeps;
-        self.0
-    }
-}
-
-/// How far a `Pole` goes to what comes in a sample for its corner to be at `hz`.
-fn pull(hz: f64, rate: f64) -> f64 {
-    let g = (std::f64::consts::PI * hz / rate).tan();
-    g / (1.0 + g)
-}
-
-/// How much `Pole::dull` keeps to lose as much of 12 kHz as an analog pole at `hz` would, which can be
-/// above what the rate holds.
+/// How much of the way to what comes in the top's one-pole goes in a sample to lose as much of 12 kHz as
+/// an analog one at `hz` would, which can be above what the rate holds.
 fn dulls(hz: f64, rate: f64) -> f64 {
     let at = 12000f64.min(rate * 0.4);
     let passes = 1.0 / (1.0 + (at / hz) * (at / hz));
@@ -110,7 +85,7 @@ struct Side {
     highs: Swing,
     /// What of the other side leaks into it: its lows.
     leak: Pole,
-    top: Pole,
+    top: f64,
     tilt: Pole,
     hiss: Pole,
 }
@@ -201,11 +176,10 @@ pub fn response(params: &[f32], freqs: &[f32], rate: f64) -> Vec<f32> {
     let tape = param(params, s::MODE, 0.0).round() as usize == s::TAPE;
     let tone = param(params, s::TONE, 0.0) / 100.0 * TILTS;
     let (dark, bright) = (db_to_gain(-tone), db_to_gain(tone));
-    let warped = |hz: f64| (std::f64::consts::PI * hz / rate).tan();
     let top = dulls(speed.top, rate);
     freqs.iter().map(|hz| {
         let hz = (*hz as f64).min(rate * 0.49);
-        let low = (Complex64::new(0.0, warped(hz) / warped(TILT)) + 1.0).inv();
+        let low = (Complex64::new(0.0, warped(hz, rate) / warped(TILT, rate)) + 1.0).inv();
         let tone = (low * dark + (1.0 - low) * bright).norm();
         let dulled = top / (1.0 - (1.0 - top) * Complex64::from_polar(1.0, -std::f64::consts::TAU * hz / rate));
         let tape = if tape { sound.head.iter().map(|f| f.at(hz, rate).0).product::<f64>() * dulled.norm() } else { 1.0 };
@@ -257,10 +231,10 @@ impl Effect for Saturator {
         let dry = sound;
         match mode {
             s::TAPE => {
-                let under = pull(HIGHS, rate);
+                let under = Pole::part(HIGHS, rate);
                 for (side, sound) in self.sides.iter_mut().zip(&mut sound) {
                     for (i, x) in sound[..n].iter_mut().enumerate() {
-                        let low = side.under.iter_mut().fold(*x, |x, pole| pole.low(x, under));
+                        let low = side.under.iter_mut().fold(*x, |x, pole| pole.run(x, under));
                         let high = *x - low;
                         // More bias wipes out more of them.
                         let holds = speed.holds * 2f64.powf(-glide.at(s::BIAS, i, 0.0) / 100.0);
@@ -270,14 +244,14 @@ impl Effect for Saturator {
                 }
             }
             s::CONSOLE => {
-                let leak = pull(4000.0, rate);
+                let leak = Pole::part(4000.0, rate);
                 for i in 0..n {
                     let db = glide.at(s::CROSSTALK, i, s::NO_CROSSTALK);
                     let from = [sound[1][i], sound[0][i]];
                     for (side, (sound, other)) in self.sides.iter_mut().zip(sound.iter_mut().zip(from)) {
                         // The highs get across what is between the two the easier: 7 dB more of 10 kHz than
                         // of 1.
-                        let low = side.leak.low(other, leak);
+                        let low = side.leak.run(other, leak);
                         if db > s::NO_CROSSTALK {
                             sound[i] += (other + (other - low) * 2.0) * db_to_gain(db) * 0.83;
                         }
@@ -300,7 +274,9 @@ impl Effect for Saturator {
                 for (c, sound) in sound.iter_mut().enumerate() {
                     for x in &mut sound[start..end] {
                         let y = self.head.iter_mut().fold(*x, |x, f| f.run(x, c));
-                        *x = self.sides[c].top.dull(y, top);
+                        let held = &mut self.sides[c].top;
+                    *held += (y - *held) * top;
+                    *x = *held;
                     }
                 }
             }
@@ -316,7 +292,7 @@ impl Effect for Saturator {
             self.grain = (crate::model::beats_to_seconds(ctx.beat, ctx.tempo) * rate).round() as i64;
         }
         self.playing = ctx.playing;
-        let (tilt, hiss, starting) = (pull(TILT, rate), pull(2000.0, rate), pull(30.0, rate));
+        let (tilt, hiss, starting) = (Pole::part(TILT, rate), Pole::part(2000.0, rate), Pole::part(30.0, rate));
         // White, as loud for each Hz at any rate, and of it what is above 2 kHz and under it.
         let grit = (rate / 48000.0).sqrt() * 3f64.sqrt();
         let [over, under] = [[1.12, 0.5], [1.0, 1.0], [0.42, 2.4]][mode];
@@ -327,7 +303,7 @@ impl Effect for Saturator {
             let dry = self.dry.pass([dry[0][i], dry[1][i]]);
             let mut wet = [sound[0][i], sound[1][i]];
             for (side, x) in self.sides.iter_mut().zip(&mut wet) {
-                let low = side.tilt.low(*x, tilt);
+                let low = side.tilt.run(*x, tilt);
                 *x = low * dark + (*x - low) * bright;
             }
             if auto {
@@ -342,7 +318,7 @@ impl Effect for Saturator {
                 let loud = db_to_gain(noise) * self.hissing * grit;
                 for (c, (side, x)) in self.sides.iter_mut().zip(&mut wet).enumerate() {
                     let grain = scrambled((self.grain * 2 + c as i64) as u64) as f64 / u32::MAX as f64 * 2.0 - 1.0;
-                    let low = side.hiss.low(grain, hiss);
+                    let low = side.hiss.run(grain, hiss);
                     *x += ((grain - low) * over + low * under) * loud;
                 }
             }

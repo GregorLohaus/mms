@@ -957,7 +957,7 @@ impl App {
             }
         }
         // Notes go into the selected track, unless it records what comes in.
-        let selected = self.session.selection.track.filter(|t| !armed.contains(t) && self.project.track(*t).is_some_and(|t| !t.group) && self.project.track_index(*t).is_some());
+        let selected = self.session.selection.track.filter(|t| !armed.contains(t) && self.project.track(*t).is_some_and(|t| t.takes_clips()) && self.project.track_index(*t).is_some());
         match selected {
             Some(track) => {
                 let options = crate::recorder::Options { playhead, looping: self.session.transport.looping, comping: self.project.settings.comping, lap_base: self.audio.lap() };
@@ -975,7 +975,7 @@ impl App {
             // With no track to record notes into, what the launcher plays is recorded.
             None if self.audio_recorder.is_none() && !self.project.slots.is_empty() => self.session.transport.recording = true,
             None if self.audio_recorder.is_none() => {
-                self.session.status = Some(("Select a track (not a group) or arm one with an input to record into".into(), std::time::Instant::now()));
+                self.session.status = Some(("Select a track (not a group or a return) or arm one with an input to record into".into(), std::time::Instant::now()));
                 return;
             }
             None => {}
@@ -1099,19 +1099,21 @@ impl App {
         if self.session.probes_seen.values().sum::<u64>() != probes {
             ctx.request_repaint();
         }
-        // Devices whose editors show what they hear (a spectrum), or their grains (a Polysynth).
+        // Devices whose editors show what they hear (a spectrum), their grains (a Polysynth) or bands.
         let watched: Vec<crate::model::Uid> = self
             .session
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || d.name == "Polysynth")))
+            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder"))))
             .collect();
         self.audio.watch(&watched);
         self.session.taps.retain(|id, _| watched.contains(id));
         self.audio.take_taps(&mut self.session.taps, crate::ui::spectrum::SIZE);
         self.session.grains.retain(|(id, _), (_, when)| watched.contains(id) && when.elapsed().as_secs_f32() < 1.0);
         self.audio.take_grains(&mut self.session.grains);
+        self.session.bands.retain(|id, _| watched.contains(id));
+        self.audio.take_bands(&mut self.session.bands);
         // Grains move while they play.
         if self.session.grains.values().any(|(_, when)| when.elapsed().as_secs_f32() < 0.3) {
             ctx.request_repaint();
@@ -1500,6 +1502,7 @@ impl eframe::App for App {
             session.plugin_disabled = video.ofx.disabled.clone();
         }
         *links = project.sync_links(links);
+        project.fit_sends();
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some() || audio_recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);

@@ -1,3 +1,4 @@
+pub mod auto_filter;
 mod automation;
 mod bank;
 pub mod beat_repeat;
@@ -10,6 +11,7 @@ pub mod drum_machine;
 mod drawing;
 pub mod filter;
 pub mod harmonizer;
+mod graph;
 pub mod humanize;
 pub mod ids;
 mod input;
@@ -22,6 +24,7 @@ pub mod pattern;
 pub mod phaser;
 pub mod note_ops;
 mod ranges;
+mod returns;
 pub mod scale;
 mod settings;
 mod slices;
@@ -34,12 +37,14 @@ pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
-pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, gate, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, winds, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds, Sidechain};
 pub use device_board::DeviceBoard;
 pub use pattern::{Pattern, Step};
+pub use graph::{Edge, Flow, Graph};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
+pub use returns::TrackSend;
 pub use ranges::{Material, SliceBoard};
 pub use time_ranges::{TimeBoard, View};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind, nearest_note, steps_from};
@@ -96,6 +101,10 @@ pub struct Track {
     pub height: f32,
     pub automation_open: bool,
     pub group: bool,
+    /// It plays what the others send to it rather than clips (see `returns`).
+    pub is_return: bool,
+    /// What it sends to each return there is (see `Project::fit_sends`).
+    pub sends: Vec<TrackSend>,
     pub parent: Option<Uid>,
     pub collapsed: bool,
     /// Its plugins run together in a process of their own rather than in mms.
@@ -119,7 +128,7 @@ impl Track {
             clips: Vec::new(),
             devices: Vec::new(),
             automation: Vec::new(),
-            volume: Param::new("Volume", -60.0, 6.0, 0.0, "dB"),
+            volume: Param::level("Volume", 0.0),
             pan: Param::new("Pan", -100.0, 100.0, 0.0, "%"),
             mute: false,
             invert: false,
@@ -131,6 +140,8 @@ impl Track {
             automation_open: false,
             own_process: false,
             group: false,
+            is_return: false,
+            sends: Vec::new(),
             parent: None,
             collapsed: false,
         }
@@ -140,6 +151,7 @@ impl Track {
         match target {
             ParamTarget::Volume => Some(&self.volume),
             ParamTarget::Pan => Some(&self.pan),
+            ParamTarget::Send(to) => self.send(to).map(|s| &s.amount),
             ParamTarget::Device { device, param } => self
                 .devices
                 .iter()
@@ -152,6 +164,7 @@ impl Track {
         match target {
             ParamTarget::Volume => Some(&mut self.volume),
             ParamTarget::Pan => Some(&mut self.pan),
+            ParamTarget::Send(to) => self.send_mut(to).map(|s| &mut s.amount),
             ParamTarget::Device { device, param } => self
                 .devices
                 .iter_mut()
@@ -164,6 +177,7 @@ impl Track {
         match target {
             ParamTarget::Volume => "Volume".into(),
             ParamTarget::Pan => "Pan".into(),
+            ParamTarget::Send(to) => self.send(to).map_or("Missing".into(), |s| format!("Send · {}", s.amount.name)),
             ParamTarget::Device { device, param } => {
                 match self.devices.iter().find(|d| d.id == device) {
                     Some(d) => match d.params.get(param) {
@@ -247,18 +261,21 @@ impl Track {
         }
     }
 
-    /// Whether automation and modulators can move `target`: not a device's latency.
+    /// Whether automation and modulators can move `target`: not a device's latency, nor what the
+    /// track can't send.
     pub fn automatable(&self, target: ParamTarget) -> bool {
         match target {
             ParamTarget::Device { device, param } => self.devices.iter().find(|d| d.id == device).is_none_or(|d| d.latency_param() != Some(param)),
+            ParamTarget::Send(to) => self.send(to).is_some(),
             _ => true,
         }
     }
 
-    /// What a chain takes: the track's own (`None`) every kind, a parallel chain what the device
-    /// it follows gives its chains.
+    /// What a chain takes: the track's own (`None`) every kind, a return's audio effects, a parallel
+    /// chain what the device it follows gives its chains.
     pub fn chain_kind(&self, branch: Option<Branch>) -> ChainKind {
         match branch {
+            None if self.is_return => ChainKind::Effects,
             None => ChainKind::Track,
             Some(b) => self.devices.iter().find(|d| d.id == b.source).map_or(ChainKind::Effects, Device::chain_kind),
         }
@@ -434,7 +451,8 @@ impl Project {
     pub fn add_track(&mut self, name: impl Into<String>) -> Uid {
         let id = self.new_id();
         let color = PALETTE[self.tracks.len() % PALETTE.len()];
-        self.tracks.push(Track::new(id, name, color));
+        self.tracks.insert(self.first_return(), Track::new(id, name, color));
+        self.fit_sends();
         id
     }
 
@@ -493,41 +511,6 @@ impl Project {
         false
     }
 
-    pub fn audible(&self) -> Vec<bool> {
-        let n = self.tracks.len();
-        let index: HashMap<Uid, usize> = self.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
-        let parent = |i: usize| self.tracks[i].parent.and_then(|p| index.get(&p).copied());
-        let chain = |i: usize| {
-            let mut out = Vec::new();
-            let mut at = parent(i);
-            while let Some(p) = at {
-                if out.len() > n {
-                    break;
-                }
-                out.push(p);
-                at = parent(p);
-            }
-            out
-        };
-        let any_solo = self.tracks.iter().any(|t| t.solo);
-        let mut soloed_below = vec![false; n];
-        for i in 0..n {
-            if self.tracks[i].solo {
-                for p in chain(i) {
-                    soloed_below[p] = true;
-                }
-            }
-        }
-        (0..n)
-            .map(|i| {
-                let ancestors = chain(i);
-                let muted = self.tracks[i].mute || ancestors.iter().any(|p| self.tracks[*p].mute);
-                let soloed = self.tracks[i].solo || ancestors.iter().any(|p| self.tracks[*p].solo) || soloed_below[i];
-                !muted && (!any_solo || soloed)
-            })
-            .collect()
-    }
-
     pub fn add_track_in(&mut self, name: impl Into<String>, parent: Option<Uid>) -> Uid {
         let id = self.add_track(name);
         if let Some(group) = parent.filter(|g| self.track(*g).is_some_and(|t| t.group)) {
@@ -573,6 +556,7 @@ impl Project {
             let follow = |id: Uid| map.get(&id).copied().unwrap_or(id);
             for track in &mut copy {
                 track.parent = track.parent.map(follow);
+                track.sends.iter_mut().for_each(|s| s.to = follow(s.to));
                 for device in &mut track.devices {
                     device.sidechain = device.sidechain.map(|s| match s {
                         Sidechain::Track(t) => Sidechain::Track(follow(t)),
@@ -585,8 +569,10 @@ impl Project {
                     }
                 }
                 let retarget = |target: &mut ParamTarget| {
-                    if let ParamTarget::Device { device, param } = *target {
-                        *target = ParamTarget::Device { device: follow(device), param };
+                    match target {
+                        ParamTarget::Device { device, .. } => *device = follow(*device),
+                        ParamTarget::Send(to) => *to = follow(*to),
+                        ParamTarget::Volume | ParamTarget::Pan => {}
                     }
                 };
                 for lane in &mut track.automation {
@@ -600,16 +586,18 @@ impl Project {
             created.push(copy[0].id);
             self.tracks.splice(end..end, copy);
         }
+        self.fit_sends();
         created.reverse();
         created
     }
 
     pub fn add_group(&mut self, name: impl Into<String>, parent: Option<Uid>) -> Uid {
         let id = self.add_track(name);
-        let t = self.tracks.last_mut().unwrap();
-        t.group = true;
-        t.parent = parent;
-        t.height = 44.0;
+        if let Some(t) = self.track_mut(id) {
+            t.group = true;
+            t.parent = parent;
+            t.height = 44.0;
+        }
         id
     }
 
@@ -626,12 +614,13 @@ impl Project {
             .iter()
             .map(|i| self.tracks[*i].id)
             .filter(|id| !ids.iter().any(|other| other != id && self.is_inside(*id, *other)))
+            .filter(|id| self.track(*id).is_some_and(|t| !t.is_return))
             .collect();
         let first = *roots.first()?;
         let parent = self.track(first)?.parent;
         let count = self.tracks.iter().filter(|t| t.group).count();
         let group = self.add_group(format!("Group {}", count + 1), parent);
-        let group_track = self.tracks.pop()?;
+        let group_track = self.tracks.remove(self.track_index(group)?);
         let at = self.track_index(first)?;
         let mut blocks = Vec::new();
         for id in &roots {
@@ -649,10 +638,14 @@ impl Project {
     }
 
     pub fn move_tracks(&mut self, ids: &[Uid], before: Option<Uid>, parent: Option<Uid>) -> bool {
-        let roots: Vec<Uid> = self.tracks.iter().map(|t| t.id).filter(|id| ids.contains(id) && !ids.iter().any(|o| o != id && self.is_inside(*id, *o))).collect();
-        if roots.is_empty() {
+        // Returns keep to themselves, after the tracks: they move along with other returns only.
+        let Some(returns) = self.tracks.iter().find(|t| ids.contains(&t.id)).map(|t| t.is_return) else { return false };
+        let same = |id: Uid| self.track(id).is_some_and(|t| t.is_return == returns);
+        let roots: Vec<Uid> = self.tracks.iter().map(|t| t.id).filter(|id| ids.contains(id) && same(*id) && !ids.iter().any(|o| o != id && self.is_inside(*id, *o))).collect();
+        if returns && (parent.is_some() || before.is_some_and(|b| !same(b))) {
             return false;
         }
+        let before = before.filter(|b| same(*b));
         let blocked = |t: Uid| roots.iter().any(|r| *r == t || self.is_inside(t, *r));
         if parent.is_some_and(|p| blocked(p) || !self.track(p).is_some_and(|t| t.group)) || before.is_some_and(blocked) {
             return false;
@@ -667,11 +660,13 @@ impl Project {
         let at = match (before.and_then(|b| self.track_index(b)), parent.and_then(|p| self.track_index(p))) {
             (Some(i), _) => i,
             (None, Some(p)) => self.block_end(p),
-            (None, None) => self.tracks.len(),
+            (None, None) if returns => self.tracks.len(),
+            (None, None) => self.first_return(),
         };
         for (k, t) in moved.into_iter().enumerate() {
             self.tracks.insert(at + k, t);
         }
+        self.fit_sends();
         true
     }
 
@@ -694,14 +689,14 @@ impl Project {
         }
         let groups: std::collections::HashSet<Uid> = self.tracks.iter().filter(|t| t.group).map(|t| t.id).collect();
         for t in &mut self.tracks {
-            t.parent = t.parent.filter(|p| groups.contains(p));
+            t.parent = t.parent.filter(|p| groups.contains(p) && !t.is_return);
         }
         for i in 0..self.tracks.len() {
             if self.is_inside(self.tracks[i].id, self.tracks[i].id) {
                 self.tracks[i].parent = None;
             }
         }
-        // Each group with all that is in it right after it, as they come.
+        // Each group with all that is in it right after it, as they come, and the returns at the end.
         let mut inside: HashMap<Option<Uid>, Vec<usize>> = HashMap::new();
         for (i, t) in self.tracks.iter().enumerate().rev() {
             inside.entry(t.parent).or_default().push(i);
@@ -712,12 +707,14 @@ impl Project {
             order.push(i);
             next.extend(inside.remove(&Some(self.tracks[i].id)).unwrap_or_default());
         }
+        order.sort_by_key(|i| self.tracks[*i].is_return);
         if !order.is_sorted() {
             let mut tracks: Vec<Option<Track>> = std::mem::take(&mut self.tracks).into_iter().map(Some).collect();
             self.tracks = order.into_iter().filter_map(|i| tracks[i].take()).collect();
         }
         self.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
         self.sections.dedup_by(|b, a| a.start == b.start);
+        self.fit_sends();
     }
 
     /// Sees to it that each stand-in plays only where what it stands in for is on and isn't
@@ -751,12 +748,12 @@ impl Project {
         {
             return false;
         }
-        let Some(index) = self.track_index(id) else { return false };
+        let Some(index) = self.track_index(id).filter(|i| !self.tracks[*i].is_return) else { return false };
         let mut block = self.take_block(index);
         block[0].parent = group;
         let at = match group.and_then(|g| self.track_index(g)) {
             Some(gi) => self.block_end(gi),
-            None => self.tracks.len(),
+            None => self.first_return(),
         };
         for (k, t) in block.into_iter().enumerate() {
             self.tracks.insert(at + k, t);
@@ -770,22 +767,25 @@ impl Project {
             // Its slots in the launcher go with it.
             let tracks: std::collections::HashSet<Uid> = self.tracks.iter().map(|t| t.id).collect();
             self.slots.retain(|s| tracks.contains(&s.track));
+            // And with a return what was sent to it.
+            self.fit_sends();
         }
     }
 
     pub fn shift_track(&mut self, id: Uid, up: bool) -> bool {
         let Some(index) = self.track_index(id) else { return false };
-        let parent = self.tracks[index].parent;
+        let (parent, returns) = (self.tracks[index].parent, self.tracks[index].is_return);
         let end = self.block_end(index);
         let sibling = if up {
             (0..index).rev().find(|i| self.tracks[*i].parent == parent && self.block_end(*i) == index)
         } else {
             (end < self.tracks.len() && self.tracks[end].parent == parent).then_some(end)
         };
-        let Some(other) = sibling else { return false };
+        let Some(other) = sibling.filter(|i| self.tracks[*i].is_return == returns) else { return false };
         let (a, b) = if up { (other, index) } else { (index, other) };
         let b_end = self.block_end(b);
         self.tracks[a..b_end].rotate_left(b - a);
+        self.fit_sends();
         true
     }
 
@@ -829,8 +829,7 @@ impl Project {
     pub fn move_clip_to_track(&mut self, id: Uid, track: usize) {
         if let Some((from, ci)) = self.locate_clip(id)
             && from != track
-            && track < self.tracks.len()
-            && !self.tracks[track].group
+            && self.tracks.get(track).is_some_and(Track::takes_clips)
         {
             let clip = self.tracks[from].clips.remove(ci);
             self.tracks[track].clips.push(clip);

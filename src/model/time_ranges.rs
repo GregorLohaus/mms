@@ -113,7 +113,7 @@ impl Clip {
 impl Project {
     /// The tracks clips are on, from the top: a board's go down these.
     fn clip_tracks(&self) -> Vec<Uid> {
-        self.tracks.iter().filter(|t| !t.group).map(|t| t.id).collect()
+        self.tracks.iter().filter(|t| t.takes_clips()).map(|t| t.id).collect()
     }
 
     /// What is heard from `start` to `end` of the song in clips `ids`. None where they play nothing.

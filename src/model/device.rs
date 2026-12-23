@@ -1185,8 +1185,7 @@ pub mod transient {
 
 /// Pitch Correct: a sung line pulled to the notes of a scale (see `audio::pitch_correct`).
 pub mod pitch_correct {
-    use super::super::{NOTE_NAMES, Scale, ScaleKind};
-
+    /// What it pulls to, one of `scale::choices`, and the root of one of its own.
     pub const SCALE: usize = 0;
     pub const ROOT: usize = 1;
     pub const SPEED: usize = 2;
@@ -1194,25 +1193,6 @@ pub mod pitch_correct {
     pub const TOLERANCE: usize = 4;
     pub const AMOUNT: usize = 5;
     pub const MIX: usize = 6;
-
-    /// What it pulls to: the song's scale where it plays, every note, or a scale of its own on the Root.
-    pub fn scales() -> Vec<&'static str> {
-        ["Song", "Chromatic"].into_iter().chain(ScaleKind::ALL.iter().map(|k| k.label())).collect()
-    }
-
-    pub fn roots() -> Vec<&'static str> {
-        NOTE_NAMES.to_vec()
-    }
-
-    /// The notes it pulls to, a bit for each of the twelve, from the Scale and Root chosen and the
-    /// song's scale `song` there (every note when the song has none).
-    pub fn mask(scale: usize, root: usize, song: u16) -> u16 {
-        match scale {
-            0 if song != 0 => song,
-            0 | 1 => 0xFFF,
-            k => ScaleKind::ALL.get(k - 2).map_or(0xFFF, |&kind| Scale { root: (root % 12) as u8, kind }.mask()),
-        }
-    }
 }
 
 pub mod limiter {
@@ -1341,7 +1321,7 @@ pub mod poly {
     pub const SUB_WAVE: usize = 47;
     pub const SUB_OCTAVE: usize = 48;
     pub const SUB_LEVEL: usize = 49;
-    /// The arpeggiator and the chord each note plays (`CHORDS`).
+    /// The arpeggiator and the chord each note plays (one of `chord::choices`).
     pub const ARP: usize = 50;
     pub const ARP_MODE: usize = 51;
     pub const ARP_RATE: usize = 52;
@@ -1467,9 +1447,6 @@ pub mod poly {
     pub const SUB_WAVES: [&str; 3] = ["Sine", "Triangle", "Square"];
     pub const SUB_OCTAVES: [&str; 2] = ["-1", "-2"];
     pub const ARP_MODES: [&str; 6] = ["Up", "Down", "Up & Down", "Random", "As Played", "Chord"];
-    pub const CHORDS: [&str; 12] = ["Off", "Octave", "Fifth", "Octave & Fifth", "Major", "Minor", "Sus 2", "Sus 4", "Major 7", "Minor 7", "Dominant 7", "Minor 9"];
-    /// Each chord's notes over the one played, in semitones.
-    pub const CHORD_NOTES: [&[i32]; 12] = [&[], &[12], &[7], &[7, 12], &[4, 7], &[3, 7], &[2, 7], &[5, 7], &[4, 7, 11], &[3, 7, 10], &[4, 7, 10], &[3, 7, 10, 14]];
     pub const TUNINGS: [&str; 9] = ["12-TET", "Just", "Pythagorean", "Meantone", "Werckmeister III", "Kirnberger III", "19-TET", "24-TET", "Scale File"];
     pub const SCALE_FILE: usize = 8;
     pub const MOD_SOURCES: [&str; 16] = ["Off", "LFO 1", "LFO 2", "LFO 3", "Filter Env", "Amp Env", "Mod Env", "Velocity", "Key", "Pressure", "Timbre", "Random", "Macro 1", "Macro 2", "Macro 3", "Macro 4"];
@@ -1759,7 +1736,7 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
@@ -1822,6 +1799,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Quantize" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -1947,8 +1925,8 @@ impl Device {
             "Pitch Correct" => (
                 DeviceKind::AudioFx,
                 vec![
-                    Param::choice("Scale", &pitch_correct::scales(), 0),
-                    Param::choice("Root", &pitch_correct::roots(), 0),
+                    Param::choice("Scale", &super::scale::choices(), 0),
+                    Param::choice("Root", &super::NOTE_NAMES, 0),
                     Param::with_curve("Speed", 0.0, 500.0, 60.0, "ms", Curve::Square),
                     Param::with_curve("Humanize", 0.0, 1000.0, 300.0, "ms", Curve::Square),
                     Param::new("Tolerance", 1.0, 50.0, 15.0, "ct"),
@@ -2370,7 +2348,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::choice("Arp Rate", &note_value_names(), 4),
         Param::with_curve("Arp Octaves", 1.0, 4.0, 1.0, "", Curve::Steps),
         Param::new("Arp Gate", 5.0, 100.0, 50.0, "%"),
-        Param::choice("Chord", &poly::CHORDS, 0),
+        Param::choice("Chord", &super::chord::choices("Off"), 0),
         Param::choice("Delay Division", &note_value_names(), 3),
         Param::new("Delay Feedback", 0.0, 95.0, 40.0, "%"),
         Param::new("Delay Mix", 0.0, 100.0, 0.0, "%"),

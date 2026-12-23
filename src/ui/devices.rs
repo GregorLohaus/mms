@@ -184,6 +184,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Chord" {
+        use crate::model::chord;
+        return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];
+    }
     (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
 }
 
@@ -235,7 +239,8 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
     });
 }
 
-fn param_row(table: &mut Table<'_>, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session) {
+/// A row for a parameter of a device, on its card or in its editor: see `widgets::param_row`.
+pub fn param_row(table: &mut Table<'_>, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session) {
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
     // While modulators are being mapped, clicks and drags map the parameter or set how far they move it.

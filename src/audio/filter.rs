@@ -69,6 +69,11 @@ impl Svf {
         self.ic2 = 2.0 * v2 - self.ic2;
         [v2, v1, x - s.k * v1 - v2]
     }
+
+    /// What of its band this sample is from what it holds, before anything goes in.
+    pub(super) fn back(&self, s: &Stage) -> f64 {
+        s.a1 * self.ic1 - s.a2 * self.ic2
+    }
 }
 
 /// A one-pole lowpass (Zavalishin's), which passes what an analog one does at any rate.
@@ -87,6 +92,11 @@ impl Pole {
         let y = v + self.0;
         self.0 = y + v;
         y
+    }
+
+    /// What it gives this sample of what it holds, before anything goes in.
+    pub(super) fn back(&self, part: f64) -> f64 {
+        self.0 * (1.0 - part)
     }
 }
 

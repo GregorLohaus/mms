@@ -135,7 +135,7 @@ kick-sample <track> <path>
 synth-table <track> <osc> basic|pulse|harmonic|formant|sync|fm|sample
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
-reverb-impulse <device> <path>
+impulse <device> <path>   (the response a Reverb or an Amp's cabinet plays)
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-info | preview-stop [close]
@@ -1272,10 +1272,10 @@ impl App {
                 device.load_oscillator_sample(osc, path);
                 ok("")
             }
-            "reverb-impulse" => {
+            "impulse" => {
                 let (t, d) = self.device(args, 1)?;
-                if d.name != "Reverb" || d.plugin.is_some() {
-                    return Err(format!("device {} is no Reverb", d.id.0));
+                if !d.plays_impulse() {
+                    return Err(format!("device {} is no Reverb and no Amp", d.id.0));
                 }
                 let id = d.id;
                 let path = PathBuf::from(args.get(2..).filter(|a| !a.is_empty()).ok_or("missing path")?.join(" "));

@@ -15,29 +15,20 @@
 //! that grew.
 //!
 //! The convolution plays an impulse response (a file: a room, a plate, a spring, as recorded) for
-//! every sample that goes in, by uniformly partitioned FFT convolution: the response cut into
-//! `PARTITION`-sample pieces, each a spectrum, and the input's last two pieces' spectrum multiplied
-//! by each and summed. That is `PARTITION` samples late, which the device says so the mix lines up,
-//! and the dry is held back as long. The response is resampled to the output's rate and scaled to
-//! unit energy, so a sound through it comes out about as loud as it went in at full Mix.
+//! every sample that goes in (`convolve`). That is `PARTITION` samples late, which the device says so
+//! the mix lines up, and the dry is held back as long. The response is resampled to the output's rate
+//! and scaled to unit energy, so a sound through it comes out about as loud as it went in at full Mix.
 
 use std::f64::consts::TAU;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
-
+use super::convolve::{Convolver, Found, Impulse, PARTITION};
 use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, param, peak};
-use super::oversample::hermite;
+use super::line::Line;
 use super::stereo;
-use super::stretch;
 use crate::audio_data::AudioBuffer;
 use crate::model::reverb as r;
 
-/// How long a piece of the impulse response is, in samples: how late the convolution is.
-pub const PARTITION: usize = 512;
-/// The longest response played, in seconds.
-const LONGEST: f64 = 8.0;
 /// The longest pre-delay, in seconds, and how long moving it takes: a fade from where it was heard.
 const PRE_DELAY: f64 = 0.25;
 const MOVE: f64 = 0.03;
@@ -80,58 +71,6 @@ const BLUR: [[f64; 3]; 2] = [[67.0, 113.0, 179.0], [61.0, 127.0, 191.0]];
 /// seconds.
 const RESIZE: f64 = 0.08;
 const SETTLE: f64 = 0.03;
-
-/// A delay line read between samples.
-struct Line {
-    /// A power of two long, so going round it is a mask.
-    buffer: Vec<f64>,
-    at: usize,
-}
-
-impl Line {
-    /// One that can be read up to `delay` samples back.
-    fn new(delay: f64) -> Self {
-        Self { buffer: vec![0.0; (delay as usize + 4).next_power_of_two()], at: 0 }
-    }
-
-    /// Where what went in `delay` samples before what goes in next is (1 is what just went in): the
-    /// sample before it, and how far past that.
-    fn place(&self, delay: f64) -> (usize, f64) {
-        let len = self.buffer.len();
-        let back = self.at as f64 + len as f64 - delay.clamp(1.0, (len - 3) as f64);
-        (back as usize, back.fract())
-    }
-
-    fn sample(&self, i: usize) -> f64 {
-        self.buffer[i & (self.buffer.len() - 1)]
-    }
-
-    /// What went in `delay` samples ago, read between samples by a cubic (read by straight lines, a
-    /// loop's feedback dulled its tail more at 44.1 kHz than at 96); within a sample of what just
-    /// went in, by a straight line, as there is nothing newer to read round.
-    fn read(&self, delay: f64) -> f64 {
-        if delay < 2.0 {
-            return self.glance(delay);
-        }
-        let (i, part) = self.place(delay);
-        hermite(self.sample(i - 1), self.sample(i), self.sample(i + 1), self.sample(i + 2), part)
-    }
-
-    /// Read by a straight line, for what is heard once and doesn't go round.
-    fn glance(&self, delay: f64) -> f64 {
-        let (i, part) = self.place(delay);
-        self.sample(i) + (self.sample(i + 1) - self.sample(i)) * part
-    }
-
-    fn write(&mut self, x: f64) {
-        self.buffer[self.at] = x;
-        self.at = (self.at + 1) & (self.buffer.len() - 1);
-    }
-
-    fn clear(&mut self) {
-        self.buffer.fill(0.0);
-    }
-}
 
 /// An allpass: every frequency comes out as loud as it went in, spread out in time.
 struct Allpass {
@@ -409,217 +348,6 @@ impl Cut {
     }
 }
 
-/// An impulse response ready to convolve with at one rate: each side cut into partitions, each a
-/// spectrum of twice the partition's length, scaled so the whole has unit energy.
-pub struct Impulse {
-    partitions: usize,
-    spectra: [Vec<Complex<f32>>; 2],
-}
-
-impl Impulse {
-    fn build(buffer: &AudioBuffer, rate: f64) -> Self {
-        let n = 2 * PARTITION;
-        let ratio = buffer.rate as f64 / rate;
-        let frames = ((buffer.len() as f64 / ratio) as usize).min((LONGEST * rate) as usize).max(1);
-        let partitions = frames.div_ceil(PARTITION);
-        // Resampled to `rate`.
-        let (left, right) = (0..frames).map(|i| stretch::sinc(i as f64 * ratio, ratio, |k| stretch::frame(buffer, k)).into()).unzip();
-        let sides: [Vec<f64>; 2] = [left, right];
-        let energy: f64 = sides.iter().map(|s| s.iter().map(|v| v * v).sum::<f64>()).sum::<f64>() / 2.0;
-        let gain = if energy > 1e-12 { 1.0 / energy.sqrt() } else { 0.0 };
-        let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
-        let mut scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
-        let spectra = sides.map(|side| {
-            let mut out = Vec::with_capacity(partitions * n);
-            for p in 0..partitions {
-                let mut piece: Vec<Complex<f32>> = (0..n).map(|i| Complex::new(if i < PARTITION { side.get(p * PARTITION + i).copied().unwrap_or(0.0) as f32 * gain as f32 } else { 0.0 }, 0.0)).collect();
-                fft.process_with_scratch(&mut piece, &mut scratch);
-                out.extend_from_slice(&piece);
-            }
-            out
-        });
-        Self { partitions, spectra }
-    }
-
-    pub(super) fn partitions(&self) -> usize {
-        self.partitions
-    }
-}
-
-/// An impulse response built for a sample at a rate.
-type Built = (Arc<AudioBuffer>, u32, Arc<Impulse>);
-
-/// Impulse responses built off the audio thread, by the sample they came from and the rate.
-static IMPULSES: Mutex<Vec<Built>> = Mutex::new(Vec::new());
-
-/// Builds (or finds) the impulse response for `buffer` at `rate`. Call from the UI or when
-/// preparing a render, never from the audio thread.
-pub fn ensure_impulse(buffer: &Arc<AudioBuffer>, rate: u32) -> Arc<Impulse> {
-    if let Some(impulse) = impulse(buffer, rate) {
-        return impulse;
-    }
-    let impulse = Arc::new(Impulse::build(buffer, rate as f64));
-    let mut cache = IMPULSES.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|(b, _, _)| Arc::strong_count(b) > 1);
-    cache.push((buffer.clone(), rate, impulse.clone()));
-    impulse
-}
-
-/// The impulse response a device last found for its sample, so a block doesn't go without one
-/// while another thread holds the cache (building one for another device, a dropout).
-#[derive(Default)]
-pub(super) struct Found {
-    buffer: Option<Arc<AudioBuffer>>,
-    impulse: Option<Arc<Impulse>>,
-}
-
-impl Found {
-    pub(super) fn find(&mut self, buffer: &Arc<AudioBuffer>, rate: u32) -> Option<Arc<Impulse>> {
-        if self.buffer.as_ref().is_some_and(|b| Arc::ptr_eq(b, buffer)) && self.impulse.is_some() {
-            return self.impulse.clone();
-        }
-        let found = impulse(buffer, rate);
-        if found.is_some() {
-            (self.buffer, self.impulse) = (Some(buffer.clone()), found.clone());
-        }
-        found
-    }
-}
-
-/// The ready impulse response for `buffer` at `rate`, without waiting: the audio thread gets None
-/// while it is being built.
-pub fn impulse(buffer: &Arc<AudioBuffer>, rate: u32) -> Option<Arc<Impulse>> {
-    let cache = IMPULSES.try_lock().ok()?;
-    cache.iter().find(|(b, r, _)| Arc::ptr_eq(b, buffer) && *r == rate).map(|(_, _, i)| i.clone())
-}
-
-/// The convolution's running state: the input gathered a partition at a time, the spectra of its
-/// last partitions (as many as the response has), and the output ready to give out.
-pub(super) struct Convolver {
-    fft: Arc<dyn Fft<f32>>,
-    ifft: Arc<dyn Fft<f32>>,
-    scratch: Vec<Complex<f32>>,
-    frame: Vec<Complex<f32>>,
-    sum: Vec<Complex<f32>>,
-    /// The partition before the one gathering, each side, and the one gathering.
-    last: [Vec<f32>; 2],
-    pending: [Vec<f32>; 2],
-    filled: usize,
-    /// The input's spectra, newest at `head`, each side; sized for the response.
-    history: [Vec<Complex<f32>>; 2],
-    head: usize,
-    ready: [Vec<f32>; 2],
-    read: usize,
-    /// The dry, held back as long as the convolution is late.
-    dry: [Vec<f32>; 2],
-    dry_at: usize,
-    /// Which response the history is sized for.
-    for_impulse: Option<Arc<Impulse>>,
-}
-
-impl Convolver {
-    pub(super) fn new() -> Self {
-        let mut planner = FftPlanner::<f32>::new();
-        let n = 2 * PARTITION;
-        let (fft, ifft) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
-        let scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len().max(ifft.get_inplace_scratch_len())];
-        Self {
-            fft,
-            ifft,
-            scratch,
-            frame: vec![Complex::new(0.0, 0.0); n],
-            sum: vec![Complex::new(0.0, 0.0); n],
-            last: [vec![0.0; PARTITION], vec![0.0; PARTITION]],
-            pending: [vec![0.0; PARTITION], vec![0.0; PARTITION]],
-            filled: 0,
-            history: [Vec::new(), Vec::new()],
-            head: 0,
-            ready: [vec![0.0; PARTITION], vec![0.0; PARTITION]],
-            read: 0,
-            dry: [vec![0.0; PARTITION], vec![0.0; PARTITION]],
-            dry_at: 0,
-            for_impulse: None,
-        }
-    }
-
-    /// Makes ready for `impulse`, starting over when it is another than before.
-    pub(super) fn prepare(&mut self, impulse: &Arc<Impulse>) {
-        if self.for_impulse.as_ref().is_some_and(|i| Arc::ptr_eq(i, impulse)) {
-            return;
-        }
-        // Room for the response's partitions of input: taken here, on the audio thread, once
-        // for each response loaded.
-        let n = 2 * PARTITION * impulse.partitions;
-        for side in &mut self.history {
-            side.clear();
-            side.resize(n, Complex::new(0.0, 0.0));
-        }
-        for side in self.last.iter_mut().chain(&mut self.pending).chain(&mut self.ready) {
-            side.fill(0.0);
-        }
-        (self.filled, self.head, self.read) = (0, 0, 0);
-        self.for_impulse = Some(impulse.clone());
-    }
-
-    /// Has it start over with the next `prepare`.
-    fn forget(&mut self) {
-        self.for_impulse = None;
-    }
-
-    /// One sample in each side, one out, `used` of the response's partitions played: the sound
-    /// `PARTITION` samples late.
-    pub(super) fn next(&mut self, impulse: &Impulse, x: [f32; 2], used: usize) -> [f32; 2] {
-        let out = [self.ready[0][self.read], self.ready[1][self.read]];
-        self.pending[0][self.filled] = x[0];
-        self.pending[1][self.filled] = x[1];
-        self.filled += 1;
-        self.read += 1;
-        if self.filled == PARTITION {
-            self.convolve(impulse, used);
-            (self.filled, self.read) = (0, 0);
-        }
-        out
-    }
-
-    fn convolve(&mut self, impulse: &Impulse, used: usize) {
-        let n = 2 * PARTITION;
-        let parts = impulse.partitions;
-        self.head = (self.head + 1) % parts;
-        for side in 0..2 {
-            for i in 0..PARTITION {
-                self.frame[i] = Complex::new(self.last[side][i], 0.0);
-                self.frame[PARTITION + i] = Complex::new(self.pending[side][i], 0.0);
-            }
-            self.fft.process_with_scratch(&mut self.frame, &mut self.scratch);
-            self.history[side][self.head * n..(self.head + 1) * n].copy_from_slice(&self.frame);
-            self.sum.fill(Complex::new(0.0, 0.0));
-            for k in 0..used.min(parts) {
-                // The last few partitions played fade out, so a Length that moves doesn't step.
-                let weight = ((used - k) as f32 / 4.0).min(1.0);
-                let at = (self.head + parts - k) % parts;
-                let (x, h) = (&self.history[side][at * n..(at + 1) * n], &impulse.spectra[side][k * n..(k + 1) * n]);
-                for ((s, x), h) in self.sum.iter_mut().zip(x).zip(h) {
-                    *s += x * h * weight;
-                }
-            }
-            self.ifft.process_with_scratch(&mut self.sum, &mut self.scratch);
-            for i in 0..PARTITION {
-                self.ready[side][i] = self.sum[PARTITION + i].re / n as f32;
-            }
-            self.last[side].copy_from_slice(&self.pending[side]);
-        }
-    }
-
-    /// The dry, `PARTITION` samples late.
-    pub(super) fn delay_dry(&mut self, x: [f32; 2]) -> [f32; 2] {
-        let out = [self.dry[0][self.dry_at], self.dry[1][self.dry_at]];
-        self.dry[0][self.dry_at] = x[0];
-        self.dry[1][self.dry_at] = x[1];
-        self.dry_at = (self.dry_at + 1) % PARTITION;
-        out
-    }
-}
-
 pub struct Reverb {
     rate: f64,
     /// The Mode of the last block.
@@ -629,7 +357,7 @@ pub struct Reverb {
     low_cut: Cut,
     hall: Hall,
     convolver: Convolver,
-    found: Found,
+    found: Found<Impulse>,
     high_cut: Cut,
     glides: Glides,
     last: Option<super::Probe>,
@@ -678,7 +406,7 @@ impl Reverb {
         if mode == r::CONVOLUTION {
             if let Some(impulse) = samples.first().and_then(|s| s.as_ref()).and_then(|b| self.found.find(b, rate as u32)) {
                 self.convolver.prepare(&impulse);
-                let used = (share(r::LENGTH, 100.0) * impulse.partitions as f64).ceil() as usize;
+                let used = (share(r::LENGTH, 100.0) * impulse.partitions() as f64).ceil() as usize;
                 for i in 0..len {
                     let y = self.convolver.next(&impulse, [fed[0][i] as f32, fed[1][i] as f32], used);
                     (wet[0][i], wet[1][i]) = (y[0] as f64, y[1] as f64);
@@ -727,6 +455,10 @@ impl Effect for Reverb {
 
 #[cfg(test)]
 mod tests {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex;
+
+    use super::super::convolve::Response;
     use super::*;
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
@@ -924,7 +656,7 @@ mod tests {
         let mut click = vec![0.0f32; 4410];
         click[2205] = 1.0;
         let response = Arc::new(AudioBuffer::new(44100, click.clone(), click));
-        ensure_impulse(&response, 48000);
+        Impulse::ensure(&response, 48000);
         let params = values(&[(r::MODE, r::CONVOLUTION as f32), (r::MIX, 100.0), (r::LOW_CUT, 20.0), (r::HIGH_CUT, 20000.0)]);
         let (l, _) = ring(&params, 48000.0, 0.2, &[Some(response)]);
         let x = spectrum(&l, 1 << 14);
@@ -1036,8 +768,8 @@ mod tests {
     fn the_convolution_plays_the_response_for_an_impulse_a_partition_late() {
         let rate = 48000.0f32;
         let response = noise_response(1.3, 48000);
-        let impulse = ensure_impulse(&response, 48000);
-        assert!(Arc::ptr_eq(&impulse, &super::impulse(&response, 48000).unwrap()), "built once, then found");
+        let impulse = Impulse::ensure(&response, 48000);
+        assert!(Arc::ptr_eq(&impulse, &Impulse::find(&response, 48000).unwrap()), "built once, then found");
         let params = values(&[(r::MODE, r::CONVOLUTION as f32), (r::MIX, 100.0), (r::LOW_CUT, 20.0), (r::HIGH_CUT, 20000.0)]);
         let (l, rr) = ring(&params, rate, 2.0, &[Some(response.clone())]);
         assert!(l[..PARTITION].iter().all(|v| *v == 0.0), "nothing before the latency");
@@ -1059,7 +791,7 @@ mod tests {
         let mut click = vec![0.0f32; 24000];
         click[12000] = 1.0;
         let late = Arc::new(AudioBuffer::new(24000, click.clone(), click));
-        ensure_impulse(&late, 48000);
+        Impulse::ensure(&late, 48000);
         let (l, _) = ring(&params, rate, 1.0, &[Some(late)]);
         let at = l.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
         assert_eq!(at, PARTITION + 24000, "{at}");
@@ -1095,7 +827,7 @@ mod tests {
             assert_eq!(mode.denormalize(mode.value).round() as usize, r::CONVOLUTION, "{name} convolves");
             let path = device.samples[0].as_ref().and_then(|m| m.path.clone()).unwrap_or_else(|| panic!("{name} brings its response"));
             let response = Arc::new(crate::audio_data::decode(&path, rate as u32).unwrap());
-            ensure_impulse(&response, rate as u32);
+            Impulse::ensure(&response, rate as u32);
             let params = values(&[(r::MODE, r::CONVOLUTION as f32), (r::MIX, 100.0), (r::LOW_CUT, 20.0), (r::HIGH_CUT, 20000.0)]);
             let (l, rr) = ring(&params, rate, response.duration() as f32 + 0.2, &[Some(response.clone())]);
             let wet: Vec<f32> = l[PARTITION..].iter().zip(&rr[PARTITION..]).map(|(a, b)| (a + b) / 2.0).collect();

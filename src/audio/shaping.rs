@@ -79,13 +79,13 @@ fn ln_sinhc(x: f64) -> f64 {
 /// and Le Bivic, "Reducing the aliasing of nonlinear waveshaping using continuous-time convolution",
 /// DAFx-16). It comes out half a sample late and duller at the top, which `Lift` makes up for.
 #[derive(Clone, Copy, Default)]
-struct Sweep {
+pub(super) struct Sweep {
     /// Where the last sample was, and the area under the curve there; none before the first.
     last: Option<(f64, f64)>,
 }
 
 impl Sweep {
-    fn run(&mut self, curve: &Curve, x: f64) -> f64 {
+    pub(super) fn run(&mut self, curve: &Curve, x: f64) -> f64 {
         let area = (curve.area)(x);
         let (from, under) = self.last.replace((x, area)).unwrap_or((x, area));
         let way = x - from;

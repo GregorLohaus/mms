@@ -82,6 +82,8 @@ pub struct App {
     /// The pattern note held for the drum machine editor's Play, as sent: its track, its note,
     /// and whether the song was playing.
     pattern_note: Option<(crate::model::Uid, u8, bool)>,
+    /// The key held down on a device editor's keyboard, as sent: the track and the pitch.
+    key_note: Option<(crate::model::Uid, u8)>,
     /// One slot per project tab, in order: the projects behind the front one, and `None` where
     /// the front one is (its state is in the fields above).
     parked: Vec<Option<Box<projects::Parked>>>,
@@ -167,6 +169,7 @@ impl App {
             file_error: None,
             allow_close: false,
             pattern_note: None,
+            key_note: None,
             title: String::new(),
             title_bar: crate::ui::title_bar::TitleBar::new(cc),
             parked: vec![None],
@@ -868,6 +871,30 @@ impl App {
         let target = self.midi_target();
         self.audio.set_live_target(target);
         self.sync_pattern_play(target);
+        self.sync_key_play(target);
+    }
+
+    /// Plays the key the mouse holds down in a device's editor as a live note on its track, through
+    /// the track's devices.
+    fn sync_key_play(&mut self, target: Option<crate::model::Uid>) {
+        let wanted = self.session.key_play.filter(|(device, _)| self.session.synth_editors.contains(device)).and_then(|(device, pitch)| {
+            let track = self.project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device))?;
+            (target == Some(track.id)).then_some((track.id, pitch))
+        });
+        if wanted == self.key_note {
+            return;
+        }
+        let live = self.audio.live_sender();
+        // Where live notes went to another track, theirs ended with that.
+        if let Some((track, pitch)) = self.key_note
+            && target == Some(track)
+        {
+            live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
+        }
+        if let Some((_, pitch)) = wanted {
+            live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 100.0 / 127.0 });
+        }
+        self.key_note = wanted;
     }
 
     fn sync_recording(&mut self) {
@@ -1080,19 +1107,21 @@ impl App {
         if self.session.probes_seen.values().sum::<u64>() != probes {
             ctx.request_repaint();
         }
-        // Devices whose editors show what they hear (a spectrum), or their grains (a Polysynth).
+        // Devices whose editors show what they hear (a spectrum), their grains (a Polysynth) or bands.
         let watched: Vec<crate::model::Uid> = self
             .session
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || d.name == "Polysynth")))
+            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder"))))
             .collect();
         self.audio.watch(&watched);
         self.session.taps.retain(|id, _| watched.contains(id));
         self.audio.take_taps(&mut self.session.taps, crate::ui::spectrum::SIZE);
         self.session.grains.retain(|(id, _), (_, when)| watched.contains(id) && when.elapsed().as_secs_f32() < 1.0);
         self.audio.take_grains(&mut self.session.grains);
+        self.session.bands.retain(|id, _| watched.contains(id));
+        self.audio.take_bands(&mut self.session.bands);
         // Grains move while they play.
         if self.session.grains.values().any(|(_, when)| when.elapsed().as_secs_f32() < 0.3) {
             ctx.request_repaint();

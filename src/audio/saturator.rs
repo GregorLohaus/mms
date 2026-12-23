@@ -63,9 +63,8 @@ pub fn shape(mode: usize, drive_db: f64, bias: f64, rate: f64) -> Shape {
 
 /// What brings a tone as loud as music back to its level after `shape`.
 pub fn matched(shape: &Shape) -> f64 {
-    let round = shape.cycle::<32>(MUSIC);
-    let power = |k: usize| round.iter().map(|at| at[k] * at[k]).sum::<f64>();
-    (power(0) / power(1).max(1e-12)).sqrt()
+    let out = shape.cycle::<32>(MUSIC).iter().map(|[_, y]| y * y).sum::<f64>() / 32.0;
+    (MUSIC * MUSIC * 0.5 / out.max(1e-12)).sqrt()
 }
 
 /// How much of the way to what comes in the top's one-pole goes in a sample to lose as much of 12 kHz as

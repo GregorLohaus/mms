@@ -1172,6 +1172,27 @@ pub mod compressor {
     pub const RMS: usize = 1;
 }
 
+/// The Gate: what is under a threshold turned down, by degrees or shut out (see `audio::gate`).
+pub mod gate {
+    pub const THRESHOLD: usize = 0;
+    /// How far under the threshold the level has to fall before it closes again.
+    pub const HYSTERESIS: usize = 1;
+    pub const RATIO: usize = 2;
+    /// How far down it goes at most; at its top, `SHUT`, to silence.
+    pub const RANGE: usize = 3;
+    pub const KNEE: usize = 4;
+    pub const ATTACK: usize = 5;
+    pub const HOLD: usize = 6;
+    pub const RELEASE: usize = 7;
+    /// What of the key, or of its input, it listens to: between a low and a high cut.
+    pub const KEY_LOW: usize = 8;
+    pub const KEY_HIGH: usize = 9;
+    pub const LOOKAHEAD: usize = 10;
+    /// Whether it lets out what it listens to instead, for setting the cuts by ear.
+    pub const LISTEN: usize = 11;
+    pub const SHUT: f32 = 80.0;
+}
+
 pub mod transient {
     pub const ATTACK: usize = 0;
     pub const SUSTAIN: usize = 1;
@@ -1181,8 +1202,7 @@ pub mod transient {
 
 /// Pitch Correct: a sung line pulled to the notes of a scale (see `audio::pitch_correct`).
 pub mod pitch_correct {
-    use super::super::{NOTE_NAMES, Scale, ScaleKind};
-
+    /// What it pulls to, one of `scale::choices`, and the root of one of its own.
     pub const SCALE: usize = 0;
     pub const ROOT: usize = 1;
     pub const SPEED: usize = 2;
@@ -1190,25 +1210,6 @@ pub mod pitch_correct {
     pub const TOLERANCE: usize = 4;
     pub const AMOUNT: usize = 5;
     pub const MIX: usize = 6;
-
-    /// What it pulls to: the song's scale where it plays, every note, or a scale of its own on the Root.
-    pub fn scales() -> Vec<&'static str> {
-        ["Song", "Chromatic"].into_iter().chain(ScaleKind::ALL.iter().map(|k| k.label())).collect()
-    }
-
-    pub fn roots() -> Vec<&'static str> {
-        NOTE_NAMES.to_vec()
-    }
-
-    /// The notes it pulls to, a bit for each of the twelve, from the Scale and Root chosen and the
-    /// song's scale `song` there (every note when the song has none).
-    pub fn mask(scale: usize, root: usize, song: u16) -> u16 {
-        match scale {
-            0 if song != 0 => song,
-            0 | 1 => 0xFFF,
-            k => ScaleKind::ALL.get(k - 2).map_or(0xFFF, |&kind| Scale { root: (root % 12) as u8, kind }.mask()),
-        }
-    }
 }
 
 pub mod limiter {
@@ -1228,8 +1229,8 @@ pub mod makeup {
     pub const AUTO: usize = 1;
 }
 
-/// A compressor's lookahead: how far ahead of the sound it turns down it hears it, which makes the
-/// device that much late.
+/// A compressor's or a gate's lookahead: how far ahead of the sound it turns down it hears it, which
+/// makes the device that much late.
 pub mod lookahead {
     pub const CHOICES: [&str; 4] = ["Off", "1 ms", "5 ms", "10 ms"];
     const MS: [f32; 4] = [0.0, 1.0, 5.0, 10.0];
@@ -1337,7 +1338,7 @@ pub mod poly {
     pub const SUB_WAVE: usize = 47;
     pub const SUB_OCTAVE: usize = 48;
     pub const SUB_LEVEL: usize = 49;
-    /// The arpeggiator and the chord each note plays (`CHORDS`).
+    /// The arpeggiator and the chord each note plays (one of `chord::choices`).
     pub const ARP: usize = 50;
     pub const ARP_MODE: usize = 51;
     pub const ARP_RATE: usize = 52;
@@ -1463,9 +1464,6 @@ pub mod poly {
     pub const SUB_WAVES: [&str; 3] = ["Sine", "Triangle", "Square"];
     pub const SUB_OCTAVES: [&str; 2] = ["-1", "-2"];
     pub const ARP_MODES: [&str; 6] = ["Up", "Down", "Up & Down", "Random", "As Played", "Chord"];
-    pub const CHORDS: [&str; 12] = ["Off", "Octave", "Fifth", "Octave & Fifth", "Major", "Minor", "Sus 2", "Sus 4", "Major 7", "Minor 7", "Dominant 7", "Minor 9"];
-    /// Each chord's notes over the one played, in semitones.
-    pub const CHORD_NOTES: [&[i32]; 12] = [&[], &[12], &[7], &[7, 12], &[4, 7], &[3, 7], &[2, 7], &[5, 7], &[4, 7, 11], &[3, 7, 10], &[4, 7, 10], &[3, 7, 10, 14]];
     pub const TUNINGS: [&str; 9] = ["12-TET", "Just", "Pythagorean", "Meantone", "Werckmeister III", "Kirnberger III", "19-TET", "24-TET", "Scale File"];
     pub const SCALE_FILE: usize = 8;
     pub const MOD_SOURCES: [&str; 16] = ["Off", "LFO 1", "LFO 2", "LFO 3", "Filter Env", "Amp Env", "Mod Env", "Velocity", "Key", "Pressure", "Timbre", "Random", "Macro 1", "Macro 2", "Macro 3", "Macro 4"];
@@ -1657,6 +1655,15 @@ impl Device {
         Vec::new()
     }
 
+    /// Whether it listens to a key, so a sidechain can be picked for it: an audio plugin may (what
+    /// it does with one is its own affair), of the built-in devices those here do.
+    pub fn takes_key(&self) -> bool {
+        match self.plugin {
+            Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
+            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Gate"),
+        }
+    }
+
     /// The parameter that sets how late it makes its sound, which neither automation nor a
     /// modulator moves: a compressor's lookahead.
     pub fn latency_param(&self) -> Option<usize> {
@@ -1665,6 +1672,7 @@ impl Device {
             "Compressor" => Some(compressor::LOOKAHEAD),
             "Multiband" => Some(multiband::LOOKAHEAD),
             "Limiter" => Some(limiter::LOOKAHEAD),
+            "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
             "String Synth" => Some(strings::BODY),
             _ => None,
@@ -1755,8 +1763,8 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Key Filter", "Quantize", "Transpose"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1819,6 +1827,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Quantize" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -1890,6 +1899,23 @@ impl Device {
                     Param::new("Link", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
+            "Gate" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::new("Threshold", -80.0, 0.0, -40.0, "dB"),
+                    Param::new("Hysteresis", 0.0, 24.0, 6.0, "dB"),
+                    Param::with_curve("Ratio", 1.0, 100.0, 10.0, ":1", Curve::Log),
+                    Param::new("Range", 0.0, gate::SHUT, 40.0, "dB"),
+                    Param::new("Knee", 0.0, 24.0, 6.0, "dB"),
+                    Param::with_curve("Attack", 0.05, 100.0, 0.2, "ms", Curve::Log),
+                    Param::with_curve("Hold", 0.0, 1000.0, 50.0, "ms", Curve::Square),
+                    Param::with_curve("Release", 5.0, 2000.0, 150.0, "ms", Curve::Log),
+                    Param::with_curve("Key Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+                    Param::with_curve("Key High Cut", 50.0, 20000.0, 20000.0, "Hz", Curve::Log),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 0),
+                    Param::choice("Listen", &["Off", "On"], 0),
+                ],
+            ),
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
             "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
             "Band Split" => (DeviceKind::AudioFx, {
@@ -1927,8 +1953,8 @@ impl Device {
             "Pitch Correct" => (
                 DeviceKind::AudioFx,
                 vec![
-                    Param::choice("Scale", &pitch_correct::scales(), 0),
-                    Param::choice("Root", &pitch_correct::roots(), 0),
+                    Param::choice("Scale", &super::scale::choices(), 0),
+                    Param::choice("Root", &super::NOTE_NAMES, 0),
                     Param::with_curve("Speed", 0.0, 500.0, 60.0, "ms", Curve::Square),
                     Param::with_curve("Humanize", 0.0, 1000.0, 300.0, "ms", Curve::Square),
                     Param::new("Tolerance", 1.0, 50.0, 15.0, "ct"),
@@ -2371,7 +2397,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::choice("Arp Rate", &note_value_names(), 4),
         Param::with_curve("Arp Octaves", 1.0, 4.0, 1.0, "", Curve::Steps),
         Param::new("Arp Gate", 5.0, 100.0, 50.0, "%"),
-        Param::choice("Chord", &poly::CHORDS, 0),
+        Param::choice("Chord", &super::chord::choices("Off"), 0),
         Param::choice("Delay Division", &note_value_names(), 3),
         Param::new("Delay Feedback", 0.0, 95.0, 40.0, "%"),
         Param::new("Delay Mix", 0.0, 100.0, 0.0, "%"),

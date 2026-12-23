@@ -29,6 +29,7 @@ pub struct NoteOn {
     pub pitch: u8,
     pub velocity: f32,
     pub beat: f64,
+    /// Where a clip's note ends; infinite for a key's, which an end follows.
     pub end: f64,
     /// 0 for an ordinary note. Notes with their own expression (MPE input, slides) each get a member
     /// channel, 1 to 15, that their [`Expression`]s address.
@@ -336,13 +337,33 @@ pub trait Effect: Send {
 
 pub trait NoteEffect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
-    fn reset(&mut self);
+    /// What keeps the notes it plays, for one that has it: all below is done with that.
+    fn played(&mut self) -> Option<&mut super::note_fx::Played> {
+        None
+    }
+    fn reset(&mut self) {
+        if let Some(played) = self.played() {
+            played.clear();
+        }
+    }
     /// The song goes round its loop: a clip's notes start over, what the keys hold stays.
-    fn release_timed(&mut self) {}
+    fn release_timed(&mut self) {
+        if let Some(played) = self.played() {
+            played.release_timed();
+        }
+    }
     /// Ends, into `output`, what it still sounds for the keys held: it is switched off or taken away.
-    fn let_go(&mut self, _output: &mut NoteBuffer) {}
+    fn let_go(&mut self, output: &mut NoteBuffer) {
+        if let Some(played) = self.played() {
+            played.let_go(output);
+        }
+    }
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
+    }
+    /// The keys down and the pitches they sound, a bit for each, for its picture.
+    fn shown(&mut self) -> [u128; 2] {
+        self.played().map_or([0; 2], |p| p.shown())
     }
 }
 
@@ -382,11 +403,13 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
+        "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
+        "Gate" => Processor::Effect(Box::new(super::gate::Gate::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
@@ -704,6 +727,26 @@ mod effect_tests {
         move |t| {
             let v = (std::f32::consts::TAU * hz * t).sin() * amplitude;
             (v, v)
+        }
+    }
+
+    /// Every built-in effect that a key makes a difference to says that it takes one, so a sidechain can
+    /// be picked for it.
+    #[test]
+    fn what_listens_to_a_key_can_be_given_one() {
+        let mut keyed = Vec::new();
+        for name in crate::model::Device::catalog(crate::model::DeviceKind::AudioFx) {
+            let play = |key: Option<&dyn Fn(f32) -> f32>| match create(name, RATE) {
+                Some(Processor::Effect(mut fx)) => through(&mut *fx, &values(name, &[]), 0.3, sine(300.0, 0.2), key).0,
+                _ => Vec::new(),
+            };
+            if play(None) != play(Some(&|t| (t * 500.0).sin() * (t * 20.0).sin().max(0.0))) {
+                keyed.push(*name);
+                assert!(crate::model::Device::create(name, crate::model::Uid(1)).unwrap().takes_key(), "{name} listens to a key it can't be given");
+            }
+        }
+        for name in ["Compressor", "Gate", "Ducker"] {
+            assert!(keyed.contains(&name), "{name} takes no notice of its key");
         }
     }
 

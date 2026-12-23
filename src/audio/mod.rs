@@ -1,6 +1,7 @@
 pub mod acid;
 mod bands;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;
@@ -15,6 +16,7 @@ pub mod hysteresis;
 mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod gate;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]
@@ -29,11 +31,13 @@ pub mod note_fx;
 pub mod offline;
 pub mod oversample;
 pub mod pitch_correct;
+pub mod psola;
 pub mod reverb;
 mod render;
 pub mod saturator;
 pub mod scope;
 pub mod shaping;
+pub mod shift;
 mod snapshot;
 mod split;
 pub mod strings;
@@ -46,6 +50,7 @@ mod thiran;
 pub mod time;
 pub mod transient;
 pub use snapshot::Snapshot;
+pub mod stft;
 pub mod stretch;
 #[cfg(test)]
 mod audition;
@@ -186,6 +191,8 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// The keys down on a note effect and the pitches they sound, a bit for each.
+    pub notes: [u128; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

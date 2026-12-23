@@ -86,7 +86,7 @@ fn every_tool_is_as_agents_and_their_makers_want_it() {
                         left_out = left_out.or((!param.needed).then_some(*name));
                     }
                 }
-                let about_target = |name: &str| words.contains("{target}") && [TARGET_DEVICE.name, PARAM.name].contains(&name);
+                let about_target = |name: &str| words.contains("{target}") && [TARGET_RETURN.name, TARGET_DEVICE.name, PARAM.name].contains(&name);
                 for param in action.takes {
                     assert!(named.iter().any(|(name, _)| *name == param.name) || about_target(param.name), "{called} takes {} for nothing", param.name);
                 }
@@ -172,6 +172,17 @@ fn an_agent_makes_a_song_with_the_tools() {
     // The master track is one like the others.
     assert_eq!(mms.get("automation", json!({ "action": "add_lane", "track": master, "target": "volume" }))["lane"], 0);
     assert!(mms.call("tracks", json!({ "action": "select", "track": master })).unwrap_err().contains("master track"));
+
+    let reverb = mms.get("tracks", json!({ "action": "add_return", "name": "Room" }))["track"].clone();
+    assert_eq!(mms.get("tracks", json!({ "action": "send", "track": track, "return": reverb, "amount": -12, "taken": "pre" }))["send"], "-12.0 dB pre");
+    let state = mms.get("get_state", json!({}));
+    let sender = state["tracks"].as_array().unwrap().iter().find(|t| t["id"] == track).unwrap();
+    assert_eq!(sender["sends"], json!([{ "return": reverb, "amount": "-12.0 dB", "pre": true }]));
+    let sent = json!({ "action": "value", "track": track, "target": "send", "target_return": reverb });
+    assert_eq!(mms.get("get_song", sent.clone())["is"], "-12.0 dB");
+    assert_eq!(mms.get("automation", json!({ "action": "add_lane", "track": track, "target": "send", "target_return": reverb }))["lane"], 1);
+    mms.get("tracks", json!({ "action": "remove", "track": reverb }));
+    assert!(mms.call("get_song", sent).is_err());
 
     mms.get("song", json!({ "action": "scale", "root": "A", "scale": "minor" }));
     mms.get("song", json!({ "action": "time_signature", "beats_per_bar": 3 }));

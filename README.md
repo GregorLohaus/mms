@@ -108,7 +108,7 @@ Tells of what goes through the whole song, and of what is heard of it.
 | --- | --- |
 | `sections` | the song's sections: each one's time signature, swing and scale |
 | `automation track` | a track's automation lanes with their points |
-| `value track target [target_device] [param] [beat]` | what a parameter is at a beat, with its automation and modulators |
+| `value track target [target_return] [target_device] [param] [beat]` | what a parameter is at a beat, with its automation and modulators |
 | `history [entry]` | the undo history: the steps there are, and the one the project is at |
 | `bank` | the clip bank: every clip there was, to place again |
 | `launcher` | the Clip Launcher's columns and slots, and what plays in it |
@@ -116,7 +116,8 @@ Tells of what goes through the whole song, and of what is heard of it.
 | `scope` | how the Scope panel is set, and how far each sound's trace in it swings |
 
 - `track`: A track's id, or the master track's
-- `target`: What of the track: its volume, its pan, or `param` of `target_device`
+- `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
+- `target_return`: With target send: the return's id
 - `target_device`: With target param: the id of the device it is of
 - `param`: A parameter's index in its device, as get_device tells it
 - `beat`: Where in the song; else at the playhead (in beats)
@@ -195,11 +196,14 @@ Sets what goes for the whole song or a section of it: tempo, time signature, swi
 
 ### `tracks`
 
-Makes, groups and sets up tracks. get_state tells how they are.
+Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.
 
 | Action | What it does |
 | --- | --- |
-| `add [name]` | adds an empty track at the end, and selects it; gives its id |
+| `add [name]` | adds an empty track after the others, and selects it; gives its id |
+| `add_return [name]` | adds a return, and selects it; gives its id |
+| `remove track` | removes a track, a group (what is in it stays) or a return with all that is sent to it |
+| `send track return [amount] [taken]` | sets how much of a track goes to a return, and from where; gives what it is then |
 | `duplicate tracks` | copies tracks with all that is on them; gives the copies' ids |
 | `select track` | selects a track: the device panel shows its devices, and MIDI goes to it |
 | `group tracks` | puts tracks in a new group; gives its id |
@@ -213,8 +217,11 @@ Makes, groups and sets up tracks. get_state tells how they are.
 | `own_process track own` | runs a track's plugins in a process of their own, so that one that crashes takes nothing with it |
 
 - `name`: What the track is called
-- `tracks`: The ids of tracks
 - `track`: A track's id
+- `return`: A return's id
+- `amount`: How much of it goes there: -60 is off (in dB)
+- `taken`: Before the track's fader (pre) or after it (post)
+- `tracks`: The ids of tracks
 - `group`: The group it goes into, by its id; without it, out of its group
 - `on`: On (true) or off (false)
 - `input`: What it records: none, a channel of the input device from 1, two side by side as 1+2, or system for what the computer plays (get_library audio_inputs)
@@ -372,7 +379,7 @@ Draws how a track's volume, pan and device parameters change over the song. get_
 
 | Action | What it does |
 | --- | --- |
-| `add_lane track target [target_device] [param]` | gives a parameter a lane, or the one it has; gives its index |
+| `add_lane track target [target_return] [target_device] [param]` | gives a parameter a lane, or the one it has; gives its index |
 | `add_point track lane beat value` | adds a point; gives its index |
 | `set_point track lane point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point |
 | `remove_point track lane point` | takes a point away |
@@ -380,7 +387,8 @@ Draws how a track's volume, pan and device parameters change over the song. get_
 | `open_lanes on` | opens or closes the lanes of every track |
 
 - `track`: A track's id, or the master track's
-- `target`: What of the track: its volume, its pan, or `param` of `target_device`
+- `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
+- `target_return`: With target send: the return's id
 - `target_device`: With target param: the id of the device it is of
 - `param`: A parameter's index in its device, as get_device tells it
 - `lane`: A lane's index in its track (get_song automation)
@@ -528,8 +536,8 @@ Gives a device modulators: curves that go round and move parameters of its track
 | `remove device modulator` | takes one away |
 | `length device modulator length` | sets how long its curve is |
 | `source device modulator source` | sets what drives it |
-| `map device modulator target [target_device] [param] [amount]` | has it move a parameter |
-| `unmap device modulator target [target_device] [param]` | has it leave a parameter alone again |
+| `map device modulator target [target_return] [target_device] [param] [amount]` | has it move a parameter |
+| `unmap device modulator target [target_return] [target_device] [param]` | has it leave a parameter alone again |
 | `mapping device modulator on` | has what the user turns next be mapped to it, or stops that |
 | `add_point device modulator beat value` | adds a point to its curve; gives its index |
 | `set_point device modulator point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point |
@@ -539,7 +547,8 @@ Gives a device modulators: curves that go round and move parameters of its track
 - `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
 - `modulator`: A modulator's index in the device (get_device modulators)
 - `source`: What drives it: its curve, or each note's pressure, timbre or pitch
-- `target`: What of the track: its volume, its pan, or `param` of `target_device`
+- `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
+- `target_return`: With target send: the return's id
 - `target_device`: With target param: the id of the device it is of
 - `param`: A parameter's index in its device, as get_device tells it
 - `amount`: How far it moves the parameter, of its whole range; 0.25 without it
@@ -1082,7 +1091,7 @@ The command tables use `<required>`, `[optional]`, and `a|b` for choices. Do not
 | --- | --- |
 | `ping` | Returns `pong`. |
 | `help` | Returns the built-in command summary. |
-| `state` | Transport playing/recording/count-in state, playhead, the remembered play position (`cue`, `-` when none), tempo, loop range; view, detail tab/clip, selected track name and file; audio host, sample rate, load and xruns (or audio error); each track's index, ID, name, mute/solo, clip count and meter level; device IDs, kind, format, parameter count, disabled/editor/error flags; plugin count and scan flag. It does not list master-track devices. |
+| `state` | Transport playing/recording/count-in state, playhead, the remembered play position (`cue`, `-` when none), tempo, loop range; view, detail tab/clip, selected track name and file; audio host, sample rate, load and xruns (or audio error); each track's index, ID, name, mute/solo, clip count and meter level, `group` or `return` where it is one, and what it sends (`sends=[<return> <dB> pre\|post, …]`); device IDs, kind, format, parameter count, disabled/editor/error flags; plugin count and scan flag. It does not list master-track devices. |
 | `clips` | Every clip: ID, track index, kind, name, arrangement start, length, content offset, and MIDI note count or media path. |
 | `notes <clip>` | MIDI notes: note ID, pitch, content start, length and normalized velocity. `*` marks selected notes. Errors for non-MIDI clips. |
 | `status` | Current transient UI status text, or an empty payload. Useful for export and recording feedback, but not a durable job log. |
@@ -1153,7 +1162,10 @@ Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side]
 
 | Command | Behavior / payload |
 | --- | --- |
-| `add-track [name]` | Appends and selects a track. Default name is `Track <new track count>`. Returns the new **track index**. No instrument is added automatically. |
+| `add-track [name]` | Adds a track after the others (before the returns) and selects it. Default name is `Track <new track count>`, returns not counted. Returns the new **track index**. No instrument is added automatically. |
+| `add-return [name]` | Adds a [return track](#return-tracks-and-sends) after everything else and selects it. Default name is `Return 1`, `Return 2` and on. Returns its track index. |
+| `remove-track <track>` | Removes a track, a group (what is in it stays) or a return, with all that is sent to it. |
+| `send <track> <return> [<dB>\|off] [pre\|post]` | How much of a track, a group or a return goes to a return (both by index), from -60 dB, which is off, to +6, and whether before or after its fader. Returns what it is now, `-12.0 dB post`; with neither, only says so. An error where what is sent would come back round to the track. |
 | `select <track>` | Selects a track by index. Also determines the live MIDI target when the app synchronizes MIDI routing. |
 | `select-clips [clip ...]` | Replaces the selected clip-ID set. With no IDs, clears that set. Validates IDs in order; an error can leave a partial selection. |
 | `open-clip <clip>` | Selects only that clip, selects its owning track, opens the Clip detail tab and shows the detail panel. |
@@ -1183,6 +1195,19 @@ Sources: [the room and the connection](src/multiplayer/mod.rs), [the app's side]
 A `D` after a value makes it dotted, a `T` a triplet (`1/8T`); `finer` and `coarser` step from the grid there is. The **Auto** grid (also in the transport's Grid menu), the one mms starts with, changes with the zoom: each view (the arranger, the clip and automation editors) snaps to the finest note value, from a whole note to a 32nd, whose lines stand at least 24 points apart there. Finer and coarser (Cmd+1 and Cmd+2, or `snap finer`/`coarser`) make an automatic grid's lines denser or sparser, two steps either way, each halving or doubling that spacing. Recording's input quantize, the paint view's frame keys and the socket's `quantize` and `notes-edit` snap to it as the arranger shows it.
 
 Sources: [operations](src/ops.rs), [project edits](src/model/mod.rs), [selection and snap](src/session.rs).
+
+### Return tracks and sends
+
+A return is a track that plays what others send to it, through audio effects of its own, so that many tracks share one reverb. It takes no clips, notes or input and stands in no group. **+ Return** at the top left of the arranger, **+** beside the returns in the mixer, or `add-return` adds one; there can be any number. Returns are always the last tracks: at the bottom of the arranger, over the master, and at the right end of the mixer.
+
+Every track, group and return has a send for each return: how much of it goes there, from off to +6 dB, and whether it is taken after its fader, as one starts out, so turned down with the track, or before it (**P** beside its knob). They are on each strip of the mixer and, for the selected track, in the first card of the device panel. A send's amount is automated and modulated as the volume is: right-click its knob, or name it to the socket as `send <return>`, as in `automation-lane 2 send 9` or `modulator 41 0 map send 9 0.5`. A return can send to the other returns, as long as nothing comes back round to where it was: where it would, there is no send.
+
+- A muted track sends nothing, before its fader either. A soloed track is heard with the returns it sends to. A soloed return is heard alone, with what is sent to it from everywhere, though the tracks themselves aren't heard.
+- A late device (a look-ahead, a plugin with latency) in a return, a group or a track holds back whatever is mixed with it by as much, so all that is summed is in step to the sample.
+- A track's copy sends as it does. Removing a return takes what is sent to it away as well, with its automation and modulation, in one step of the history.
+- What a return still plays after its tracks have ended is in a rendered file as every device's tail is.
+
+Sources: [returns](src/model/returns.rs), [what goes where, in which order and how late](src/model/graph.rs), [mixing](src/audio/render.rs).
 
 ## Devices and plugins
 
@@ -1526,7 +1551,7 @@ Live MIDI commands do not insert an arranged note at a specified beat. To captur
 
 The handlers parse pitch/controller/value as unsigned 8-bit numbers and bend as an unsigned 16-bit number; they do not uniformly enforce MIDI's smaller ranges. Stay within the ranges above. A failed live-event enqueue returns `error audio engine not running`; that message can also result from a full event queue or unavailable sender, not just a stopped engine.
 
-`record` replies before recording synchronization. Check `state` and `status` to confirm it started; with neither a selected track nor an armed track with an input (and no Clip Launcher slots) the UI status says `Select a track (not a group) or arm one with an input to record into`. `record off` finishes recording but does not itself pause playback. Pausing/stopping also finishes an active recording.
+`record` replies before recording synchronization. Check `state` and `status` to confirm it started; with neither a selected track nor an armed track with an input (and no Clip Launcher slots) the UI status says `Select a track (not a group or a return) or arm one with an input to record into`. `record off` finishes recording but does not itself pause playback. Pausing/stopping also finishes an active recording.
 
 With looping and comping enabled, recording uses a MIDI clip matching the loop range and adds a take per lap that notes were played in; the drawn notes stay as take 0. The comp picks each new take only where it was recorded, a later lap over an earlier one: the first lap from where recording began, the last up to where it stopped, a whole lap over the whole clip, and wherever its notes are (one quantized to before the start, say). Elsewhere the comp stays as it was, so punching in over part of a comped clip replaces only that part. A single take recorded into an empty clip simply becomes its notes. With comping disabled, recorded notes are overdubbed. Without looping, it reuses a MIDI clip containing the playhead or creates one and grows it by bars. Input quantization, when enabled with a non-Off snap grid, snaps newly recorded note starts on finishing. It does not quantize arbitrary existing MIDI clips. MIDI recording captures note events (with MPE expression), not CC/bend automation; a track's audio input is recorded as below.
 
@@ -1534,7 +1559,7 @@ Sources: [MIDI routing and messages](src/midi_input.rs), [live events](src/audio
 
 ## Audio recording
 
-Each track (not a group) has an **Input** and **Monitoring**, chosen in its header in the arranger (tall enough to show the row under its name) and at the top of its strip in the mixer. Both are project state: undoable, saved, and shared in a session. In a session each computer plays and records its own input device.
+Each track (not a group or a return) has an **Input** and **Monitoring**, chosen in its header in the arranger (tall enough to show the row under its name) and at the top of its strip in the mixer. Both are project state: undoable, saved, and shared in a session. In a session each computer plays and records its own input device.
 
 | Command | Behavior |
 | --- | --- |

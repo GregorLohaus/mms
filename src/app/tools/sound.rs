@@ -5,7 +5,7 @@ use eframe::egui;
 use serde_json::json;
 
 use super::arrange::{HANDLES, POINT_BEAT, POINT_VALUE, SHAPE, TENSION};
-use super::{App, DEVICE, Gives, ON, PARAM, PATH, Reply, Run, TARGET, TARGET_DEVICE, TRACK, changes, loses};
+use super::{App, DEVICE, Gives, ON, PARAM, PATH, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, changes, loses};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::{Device, DeviceKind, ModSource, Uid};
 
@@ -148,8 +148,8 @@ pub static MODULATORS: Tool<Run> = Tool {
         changes("remove", "takes one away", &[DEVICE, MODULATOR], Run::Says("modulator {device} {modulator} remove", Gives::Nothing)),
         changes("length", "sets how long its curve is", &[DEVICE, MODULATOR, MOD_LENGTH.needed()], Run::Says("modulator {device} {modulator} length {length}", Gives::Nothing)),
         changes("source", "sets what drives it", &[DEVICE, MODULATOR, SOURCE], Run::Says("modulator {device} {modulator} source {source}", Gives::Nothing)),
-        changes("map", "has it move a parameter", &[DEVICE, MODULATOR, TARGET, TARGET_DEVICE, PARAM, AMOUNT], Run::Says("modulator {device} {modulator} map {target} {amount}", Gives::Nothing)),
-        changes("unmap", "has it leave a parameter alone again", &[DEVICE, MODULATOR, TARGET, TARGET_DEVICE, PARAM], Run::Says("modulator {device} {modulator} unmap {target}", Gives::Nothing)),
+        changes("map", "has it move a parameter", &[DEVICE, MODULATOR, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AMOUNT], Run::Says("modulator {device} {modulator} map {target} {amount}", Gives::Nothing)),
+        changes("unmap", "has it leave a parameter alone again", &[DEVICE, MODULATOR, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM], Run::Says("modulator {device} {modulator} unmap {target}", Gives::Nothing)),
         changes("mapping", "has what the user turns next be mapped to it, or stops that", &[DEVICE, MODULATOR, ON.needed()], Run::Says("modulator {device} {modulator} mapping {on}", Gives::Nothing)),
         changes("add_point", "adds a point to its curve; gives its index", &[DEVICE, MODULATOR, Param { needed: true, ..POINT_BEAT }, Param { needed: true, ..POINT_VALUE }], Run::Says("modulator {device} {modulator} point add {beat} {value}", Gives::Number("point"))),
         changes(

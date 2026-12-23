@@ -6,7 +6,7 @@ use std::path::Path;
 use eframe::egui::{self, Color32, ColorImage};
 use serde_json::{Value, json};
 
-use super::{App, BEAT, CLIP, Gives, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, reads, round, told};
+use super::{App, BEAT, CLIP, Gives, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
 use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
 use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, Note, PluginFormat, Track, WarpMarker};
@@ -72,7 +72,7 @@ pub static SONG: Tool<Run> = Tool {
     actions: &[
         reads("sections", "the song's sections: each one's time signature, swing and scale", &[], Run::Does(sections)),
         reads("automation", "a track's automation lanes with their points", &[LANE_TRACK], Run::Does(automation)),
-        reads("value", "what a parameter is at a beat, with its automation and modulators", &[LANE_TRACK, TARGET, TARGET_DEVICE, PARAM, AT], Run::Does(value)),
+        reads("value", "what a parameter is at a beat, with its automation and modulators", &[LANE_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AT], Run::Does(value)),
         reads("history", "the undo history: the steps there are, and the one the project is at", &[ENTRY], Run::Does(history)),
         reads("bank", "the clip bank: every clip there was, to place again", &[], Run::Does(bank)),
         reads("launcher", "the Clip Launcher's columns and slots, and what plays in it", &[], Run::Does(launcher)),
@@ -150,10 +150,12 @@ impl App {
             "id": t.id.0,
             "name": t.name,
             "group": t.group,
+            "return": t.is_return,
             "in_group": t.parent.map(|p| p.0),
             "collapsed": t.collapsed,
             "volume": t.volume.format(t.volume.value),
             "pan": t.pan.format(t.pan.value),
+            "sends": t.sends.iter().filter(|s| !s.untouched()).map(|s| json!({ "return": s.to.0, "amount": s.amount.format(s.amount.value), "pre": s.pre })).collect::<Vec<_>>(),
             "mute": t.mute,
             "solo": t.solo,
             "inverted": t.invert,
@@ -491,6 +493,7 @@ fn value(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     let target = match args.need::<String>("target")?.as_str() {
         "volume" => crate::model::ParamTarget::Volume,
         "pan" => crate::model::ParamTarget::Pan,
+        "send" => crate::model::ParamTarget::Send(crate::model::Uid(args.need("target_return")?)),
         _ => crate::model::ParamTarget::Device { device: crate::model::Uid(args.need("target_device")?), param: args.need("param")? },
     };
     let beat = args.get("beat").unwrap_or(app.session.transport.playhead);

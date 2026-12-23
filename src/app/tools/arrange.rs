@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{App, BEAT, CLIP, CLIPS as CLIP_IDS, END, Gives, LANE_TRACK, LENGTH, ON, PARAM, PATH, Reply, Run, START, TARGET, TARGET_DEVICE, TRACK, TRACKS as TRACK_IDS, changes};
+use super::{App, BEAT, CLIP, CLIPS as CLIP_IDS, END, Gives, LANE_TRACK, LENGTH, ON, PARAM, PATH, Reply, Run, START, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, TRACKS as TRACK_IDS, changes};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::{AutomationShape, ScaleKind};
 
@@ -54,15 +54,21 @@ const TRACK_NAME: Param = Param::new("name", Kind::Text, "What the track is call
 const GROUP: Param = Param::new("group", Kind::Id, "The group it goes into, by its id; without it, out of its group");
 const INPUT: Param = Param::new("input", Kind::Text, "What it records: none, a channel of the input device from 1, two side by side as 1+2, or system for what the computer plays (get_library audio_inputs)").needed();
 const MONITOR: Param = Param::new("monitor", Kind::Choice(|| crate::model::Monitor::ALL.into_iter().map(|m| m.key()).collect()), "When its input is heard: auto is while it is armed, unless the song plays without recording").needed();
+const RETURN: Param = Param::new("return", Kind::Id, "A return's id").needed();
+const SENT: Param = Param::new("amount", Kind::Number { least: -60.0, most: 6.0, unit: "dB" }, "How much of it goes there: -60 is off");
+const TAKEN: Param = Param::new("taken", Kind::Choice(|| vec!["pre", "post"]), "Before the track's fader (pre) or after it (post)");
 const OWN: Param = Param::new("own", Kind::Flag, "In a process of its own").needed();
 
 pub static TRACKS: Tool<Run> = Tool {
     name: "tracks",
     title: "Tracks",
-    about: "Makes, groups and sets up tracks. get_state tells how they are.",
+    about: "Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.",
     open: false,
     actions: &[
-        changes("add", "adds an empty track at the end, and selects it; gives its id", &[TRACK_NAME], Run::Says("add-track {name}", Gives::Track("track"))),
+        changes("add", "adds an empty track after the others, and selects it; gives its id", &[TRACK_NAME], Run::Says("add-track {name}", Gives::Track("track"))),
+        changes("add_return", "adds a return, and selects it; gives its id", &[TRACK_NAME], Run::Says("add-return {name}", Gives::Track("track"))),
+        changes("remove", "removes a track, a group (what is in it stays) or a return with all that is sent to it", &[TRACK], Run::Says("remove-track {#track}", Gives::Nothing)),
+        changes("send", "sets how much of a track goes to a return, and from where; gives what it is then", &[TRACK, RETURN, SENT, TAKEN], Run::Says("send {#track} {#return} {amount} {taken}", Gives::Text("send"))),
         changes("duplicate", "copies tracks with all that is on them; gives the copies' ids", &[TRACK_IDS], Run::Says("duplicate-track {#tracks}", Gives::Tracks("tracks"))),
         changes("select", "selects a track: the device panel shows its devices, and MIDI goes to it", &[TRACK], Run::Says("select {#track}", Gives::Nothing)),
         changes("group", "puts tracks in a new group; gives its id", &[TRACK_IDS], Run::Says("group {#tracks}", Gives::Number("group"))),
@@ -285,7 +291,7 @@ pub static AUTOMATION: Tool<Run> = Tool {
     about: "Draws how a track's volume, pan and device parameters change over the song. get_song automation tells the lanes and points.",
     open: false,
     actions: &[
-        changes("add_lane", "gives a parameter a lane, or the one it has; gives its index", &[LANE_TRACK, TARGET, TARGET_DEVICE, PARAM], Run::Says("automation-lane {~track} {target}", Gives::Number("lane"))),
+        changes("add_lane", "gives a parameter a lane, or the one it has; gives its index", &[LANE_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM], Run::Says("automation-lane {~track} {target}", Gives::Number("lane"))),
         changes("add_point", "adds a point; gives its index", &[LANE_TRACK, LANE, BEAT, VALUE.needed()], Run::Says("automation-point {~track} {lane} add {beat} {value}", Gives::Number("point"))),
         changes(
             "set_point",

@@ -142,7 +142,8 @@ const START: Param = Param::new("start", Kind::from_zero("beats"), "Where it sta
 const END: Param = Param::new("end", Kind::from_zero("beats"), "Where it ends").needed();
 const LENGTH: Param = Param::new("length", Kind::from_zero("beats"), "How long it is").needed();
 /// What automation, a modulator or a reading is of.
-const TARGET: Param = Param::new("target", Kind::Choice(|| vec!["volume", "pan", "param"]), "What of the track: its volume, its pan, or `param` of `target_device`").needed();
+const TARGET: Param = Param::new("target", Kind::Choice(|| vec!["volume", "pan", "send", "param"]), "What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`").needed();
+const TARGET_RETURN: Param = Param::new("target_return", Kind::Id, "With target send: the return's id");
 const TARGET_DEVICE: Param = Param::new("target_device", Kind::Id, "With target param: the id of the device it is of");
 const PARAM: Param = Param::new("param", Kind::INDEX, "A parameter's index in its device, as get_device tells it");
 
@@ -264,6 +265,7 @@ impl App {
             }
             if name == TARGET.name {
                 match args.need::<String>(name)?.as_str() {
+                    "send" => words.extend(["send".into(), self.track_word(args.raw(TARGET_RETURN.name).unwrap_or(&Value::Null), false)?]),
                     "param" => words.extend([args.need::<u64>(TARGET_DEVICE.name)?.to_string(), args.need::<u64>(PARAM.name)?.to_string()]),
                     other => words.push(other.to_string()),
                 }

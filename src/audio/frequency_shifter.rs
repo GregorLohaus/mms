@@ -299,7 +299,7 @@ impl Effect for FrequencyShifter {
             *from = from.saturating_sub(n);
         }
         self.ways = Some(ways);
-        self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), shift: sides.map(|hz| hz as f32), ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), swept: sides.map(|hz| hz as f32), ..Default::default() });
     }
 
     fn probe(&self) -> Option<super::Probe> {

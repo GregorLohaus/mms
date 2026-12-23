@@ -3,7 +3,7 @@
 
 use eframe::egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use super::fx_editor::{PLOT_H, SIDE_W, latest, lfo_phase, set};
+use super::fx_editor::{PLOT_H, SIDE_W, latest, wave_phase, set};
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
@@ -128,11 +128,11 @@ fn motion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         let line: Vec<Pos2> = (0..=160).map(|i| i as f64 / 160.0).map(|turn| pos2(to_x(turn), to_y(at(turn.min(0.9999))[side]))).collect();
         painter.add(Shape::line(line, stroke));
     }
-    let phase = lfo_phase(table.ui(), session, device);
+    let phase = wave_phase(table.ui(), session, device);
     if let Some(p) = latest(session, device) {
         painter.line_segment([pos2(to_x(phase), plot.top()), pos2(to_x(phase), plot.bottom())], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.3)));
         for side in [1, 0] {
-            painter.circle_filled(pos2(to_x(phase), to_y(p.shift[side] as f64)), if side == 0 { 3.0 } else { 4.5 }, colors[side]);
+            painter.circle_filled(pos2(to_x(phase), to_y(p.swept[side] as f64)), if side == 0 { 3.0 } else { 4.5 }, colors[side]);
         }
     }
     let handle = Handle::new((), "LFO Depth", pos2(to_x(0.25), to_y((shift - spread + depth).clamp(-far, far))), theme::text());
@@ -167,7 +167,7 @@ fn partials(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         widgets::placeholder(&painter, plot, "Each of the sound's partials moved up and down by each of the key's");
         return;
     }
-    let sides = latest(session, device).map_or_else(|| f::sides(values[f::SHIFT] as f64, values[f::SPREAD] as f64, 0.0, [0.0; 2]).map(|hz| hz as f32), |p| p.shift);
+    let sides = latest(session, device).map_or_else(|| f::sides(values[f::SHIFT] as f64, values[f::SPREAD] as f64, 0.0, [0.0; 2]).map(|hz| hz as f32), |p| p.swept);
     // How far, and how loud, each of what a side makes of a partial is moved.
     let ways = |hz: f32| -> Vec<(f32, f32)> {
         if !ring {

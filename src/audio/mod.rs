@@ -12,6 +12,7 @@ pub mod eq;
 pub mod filter;
 mod follower;
 mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod frequency_shifter;
 mod hilbert;
@@ -29,9 +30,11 @@ pub mod note_fx;
 pub mod offline;
 pub mod oversample;
 pub mod pitch_correct;
+pub mod psola;
 pub mod reverb;
 mod render;
 pub mod scope;
+pub mod shift;
 mod snapshot;
 mod split;
 pub mod strings;
@@ -43,6 +46,7 @@ mod thiran;
 pub mod time;
 pub mod transient;
 pub use snapshot::Snapshot;
+pub mod stft;
 pub mod stretch;
 mod tape;
 #[cfg(test)]
@@ -177,14 +181,13 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// Where an effect's sweep is on each side, in Hz: a phaser's; how far a frequency shifter moves it.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
-    /// How far a Frequency Shifter moves the left and the right side now, in Hz: its Shift, where
-    /// the notes, the Spread and the LFO have it.
-    pub shift: [f32; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

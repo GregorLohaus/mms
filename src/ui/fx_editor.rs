@@ -8,6 +8,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense,
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::devices::sidechain_row;
 use super::duck_editor::{Lane, legend, scope, scope_over};
+use super::response::Response;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
@@ -19,22 +20,22 @@ use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, eq, gate
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
-const PLOT_H: f32 = 180.0;
+pub(super) const PLOT_H: f32 = 180.0;
 /// How tall the levels going in and out are.
-const SCOPE_H: f32 = 120.0;
+pub(super) const SCOPE_H: f32 = 120.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
-const SIDE_W: f32 = 220.0;
+pub(super) const SIDE_W: f32 = 220.0;
 /// How far from its middle an EQ band's dot takes the pointer.
 const HIT: f32 = 9.0;
 
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
+pub(super) fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
     if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
         p.value = p.normalize(real);
     }
 }
 
 /// The most recent probe while playing.
-fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
+pub(super) fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
     session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device))
 }
 
@@ -55,16 +56,12 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
     table.title("EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type, slope and place");
     let (painter, plot) = table.graph("Curve", PLOT_H, Sense::click());
     let (ui, rect) = (table.ui(), plot.rect);
-    frequency_grid(&painter, rect);
-    let db_y = |db: f32| rect.center().y - db / EQ_RANGE * rect.height() * 0.5;
-    let y_db = |y: f32| ((rect.center().y - y) / (rect.height() * 0.5) * EQ_RANGE).clamp(-EQ_RANGE, EQ_RANGE);
-    for db in [-12.0, 0.0, 12.0] {
-        painter.line_segment([pos2(rect.left(), db_y(db)), pos2(rect.right(), db_y(db))], Stroke::new(1.0_f32, if db == 0.0 { theme::grid_bar() } else { theme::grid_sub() }));
-    }
+    let drawn = Response::new(&painter, rect, [-EQ_RANGE, EQ_RANGE]);
+    let db_y = |db: f32| drawn.db_y(db);
+    let y_db = |y: f32| drawn.y_db(y);
     spectrum::paint(ui, &painter, rect, device, session, [theme::accent(); 3], [rect.right(); 2]);
-    let xs: Vec<f32> = (0..=rect.width() as usize).map(|i| rect.left() + i as f32).collect();
-    let freqs: Vec<f32> = xs.iter().map(|x| x_hz(rect, *x)).collect();
-    let line = |values: &[f32]| -> Vec<Pos2> { xs.iter().zip(values).map(|(x, db)| pos2(*x, db_y(db.clamp(-EQ_RANGE * 1.2, EQ_RANGE * 1.2)))).collect() };
+    let freqs = drawn.freqs();
+    let line = |values: &[f32]| drawn.line(&freqs, values);
     let on: Vec<(usize, EqBand)> = bands.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).collect();
     // Drawn at the rate the engine runs at, as the bands are played there.
     let rate = session.tap_rate;
@@ -821,9 +818,9 @@ fn distortion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
     });
 }
 
-/// Where the Chorus's wave is as it plays, held where it was while it doesn't.
-fn chorus_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
-    let id = egui::Id::new(("chorus_phase", device));
+/// Where an effect's wave is as it plays, held where it was while it doesn't.
+pub(super) fn wave_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
+    let id = egui::Id::new(("wave_phase", device));
     match latest(session, device) {
         Some(p) => {
             ui.ctx().request_repaint();
@@ -872,7 +869,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     let voices = (get(track, ch::VOICES).round() as usize + 1).clamp(1, ch::MOST);
     let shape = get(track, ch::SHAPE).round() as usize;
     let (rate, depth, delay, spread) = (get(track, ch::RATE), get(track, ch::DEPTH), get(track, ch::DELAY), get(track, ch::SPREAD) / 100.0);
-    let phase = chorus_phase(table.ui(), session, device);
+    let phase = wave_phase(table.ui(), session, device);
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Motion", "further out is later");
@@ -1004,7 +1001,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 10] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Chorus", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 11] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Chorus", "Phaser", "Delay", "Reverb"];
 
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
     table.set_width(WIDTH);
@@ -1019,6 +1016,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Reverb" => reverb(table, track, device, session, media),
         "Distortion" => distortion(table, track, device, session),
         "Chorus" => chorus(table, track, device, session),
+        "Phaser" => super::phaser_editor::body(table, track, device, session),
         _ => {}
     }
 }

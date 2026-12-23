@@ -22,6 +22,7 @@ pub mod hysteresis;
 pub mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod fm;
 pub mod gate;
 pub mod input;
 mod capture;
@@ -567,6 +568,9 @@ impl AudioEngine {
     }
 
     fn open(&mut self) -> Result<(), String> {
+        if cfg!(test) {
+            return Err("Tests make no sound".into());
+        }
         let host = match self.settings.host {
             Some(id) => cpal::host_from_id(id).map_err(|e| e.to_string())?,
             None => cpal::default_host(),

@@ -115,13 +115,19 @@ impl EnvShape {
         match stage.way {
             Way::Rise => from + (to - from) * self.rise(x),
             Way::Fall => to + (from - to) * self.fall(x),
-            Way::Points | Way::Drop if to > from => {
-                let start = from.max(FIRST).min(to);
-                PAST_TOP - (PAST_TOP - start) * ((PAST_TOP - to) / (PAST_TOP - start)).powf(x)
-            }
-            _ => from + (to - from) * x,
+            Way::Points | Way::Drop => points_between(from, to, x),
+            Way::Straight => from + (to - from) * x,
         }
     }
+}
+
+/// Where an envelope in points is, `x` of the way from one level to another (see `Way::Points`).
+pub fn points_between(from: f64, to: f64, x: f64) -> f64 {
+    if to <= from {
+        return from + (to - from) * x;
+    }
+    let start = from.max(FIRST).min(to);
+    PAST_TOP - (PAST_TOP - start) * ((PAST_TOP - to) / (PAST_TOP - start)).powf(x)
 }
 
 /// Where a DX7's attack heads, a sixth past the top, and where it starts at once, 50 dB down: its chip
@@ -204,9 +210,8 @@ pub struct Lfo {
 
 impl Lfo {
     /// Its value, from -1 to 1, `n` output samples (at `sr`) on: turning `rate` times a second in
-    /// `shape` (one of `poly::LFO_SHAPES`), coming in over `delay` seconds, a Random one drawing a new
-    /// value from `seed` each cycle.
-    pub fn advance(&mut self, rate: f64, delay: f64, shape: usize, n: usize, sr: f64, seed: &mut u32) -> f64 {
+    /// `wave`, coming in over `delay` seconds, a Random one drawing a new value from `seed` each cycle.
+    pub fn advance(&mut self, rate: f64, delay: f64, wave: Wave, n: usize, sr: f64, seed: &mut u32) -> f64 {
         let was = self.phase;
         self.phase = (self.phase + rate * n as f64 / sr).fract();
         if self.phase < was {
@@ -214,15 +219,8 @@ impl Lfo {
         }
         self.t += n as f64 / sr;
         let came_in = if delay > 0.0 { (self.t / delay).min(1.0) } else { 1.0 };
-        lfo_wave(shape, self.phase, self.held) * came_in
+        wave.at(self.phase, [self.held; 2]) * came_in
     }
-}
-
-/// An LFO's wave at `phase` (0 to 1), from -1 to 1, by `poly::LFO_SHAPES` and one more, a saw going
-/// up; a Random one holds `held`.
-pub fn lfo_wave(shape: usize, phase: f64, held: f64) -> f64 {
-    let wave = if shape == poly::LFO_WAVES.len() { Wave::Ramp } else { poly::LFO_WAVES[shape.min(poly::LFO_WAVES.len() - 1)] };
-    wave.at(phase, [held; 2])
 }
 
 /// How fast an LFO turns, in Hz: a note value at `tempo` when `sync` picks one (from 1, as

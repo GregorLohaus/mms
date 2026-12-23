@@ -20,6 +20,7 @@ pub mod pitch_shifter_editor;
 pub mod placing;
 pub mod editor;
 pub mod filter_plot;
+pub mod fm_editor;
 pub mod fx_editor;
 mod glow_editor;
 pub mod hints;

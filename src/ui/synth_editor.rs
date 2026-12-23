@@ -634,7 +634,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Strum" | "Glow" | "Mask" | "Displace" | "Vocoder") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Strum" | "Glow" | "Vocoder" | "Mask" | "Displace") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {

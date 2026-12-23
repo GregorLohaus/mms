@@ -407,7 +407,7 @@ fine:   (at(v) - at(min)) / (at(max) - at(min)), where at(x) = asinh(x / m * sin
 
 For example, a 2400 Hz Polysynth cutoff is `ln(2400/20)/ln(20000/20)`, about `0.69306`; a 5 ms attack is `sqrt(5/2000) = 0.05`. Use `params` to read current values and confirm the result. Plugin parameters come from the plugin; do not apply built-in ranges to them.
 
-The video devices work on their track's picture in the order of the chain, on the GPU, the same in the Preview and in an exported video. Sizes in px are those of a picture 1080 lines high, so a smaller preview looks as the export does.
+The video effects run on the GPU in the order of the chain, the same in the preview and in a render. Their pixels are those of a 1080-line picture, so a radius looks the same whatever the size of the video or the render.
 
 ### Kick Synth
 

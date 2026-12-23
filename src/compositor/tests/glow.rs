@@ -13,7 +13,7 @@ fn glow(set: &[(&str, f32)]) -> Effect {
     }
     let mut track = Track::new(Uid(2), "Glow", eframe::egui::Color32::WHITE);
     track.devices.push(device);
-    look(&track, 0.0).effects[0].clone()
+    look(&track, 0.0).effects.remove(0)
 }
 
 const ALONE: (&str, f32) = ("View", 1.0);
@@ -74,7 +74,7 @@ fn an_even_picture_glows_evenly_as_much_as_the_threshold_lets_it() {
     for (threshold, knee) in [(60.0, 50.0), (0.0, 0.0), (80.0, 0.0), (90.0, 100.0)] {
         let set = [("Threshold", threshold), ("Knee", knee), ("Radius", 400.0), ALONE];
         let effect = glow(&set);
-        let Effect::Glow(device) = effect else { panic!() };
+        let Effect::Glow(device) = effect.clone() else { panic!() };
         for v in [30u8, 90, 140, 170, 210, 240, 255] {
             let out = seen(&mut c, &Image::raw(1, Arc::new([v, v, v, 255].repeat((w * h) as usize)), [w, h]), vec![effect.clone()]);
             let want = device.over(v as f32 / 255.0) * 255.0;
@@ -153,7 +153,7 @@ fn it_reaches_over_what_is_see_through_and_covers_what_is_behind() {
     let effect = glow(&[("Threshold", 0.0), ("Intensity", 300.0)]);
     let at = |px: &[u8], x: usize, y: usize| <[u8; 4]>::try_from(&px[(y * 640 + x) * 4..][..4]).unwrap();
     // As a picture for a plugin or a film with an alpha: the light is there, and its colour.
-    let out = c.process(&drawn, std::slice::from_ref(&effect)).unwrap();
+    let out = c.process(&drawn, &[effect.clone()]).unwrap();
     let (line, near, far) = (at(&out, 320, 180), at(&out, 320, 200), at(&out, 320, 20));
     assert_eq!(line[3], 255);
     assert!(near[3] > 60 && near[3] < 250 && near[2] > 240 && near[2] > near[1] && near[1] > near[0], "around the line it is see-through, in its colour at full: {near:?}");

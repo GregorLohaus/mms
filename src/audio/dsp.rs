@@ -84,6 +84,11 @@ impl NoteBuffer {
         }
     }
 
+    /// How many more it takes; those past it are left out.
+    pub fn room(&self) -> usize {
+        self.notes.len() - self.len
+    }
+
     /// Takes out the note at `index`; the last one takes its place.
     pub fn remove(&mut self, index: usize) -> NoteOn {
         let note = self.as_slice()[index];
@@ -308,7 +313,11 @@ pub trait Effect: Send {
     /// The device's cycle, for an effect shaped by one, and how many samples late what reaches it
     /// is, so it can keep to the song all the same; given before each block.
     fn follow(&mut self, _cycle: &crate::model::Cycle, _late: u32) {}
-    /// The notes its track plays in the block, for an effect tuned by them; given before each block.
+    /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to
+    /// the song without a cycle (an LFO synced to it); given before each block.
+    fn comes_late(&mut self, _samples: u32) {}
+    /// The notes its track plays in the block, for an effect tuned by them; given before each block,
+    /// once it knows how late what they sound as reaches it.
     fn hear(&mut self, _ctx: &Context, _notes: &[NoteOn]) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
@@ -336,9 +345,10 @@ pub trait Effect: Send {
 pub trait NoteEffect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
     fn reset(&mut self);
-    fn release_timed(&mut self) {
-        self.reset();
-    }
+    /// The song goes round its loop: a clip's notes start over, what the keys hold stays.
+    fn release_timed(&mut self) {}
+    /// Ends, into `output`, what it still sounds for the keys held: it is switched off or taken away.
+    fn let_go(&mut self, _output: &mut NoteBuffer) {}
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
     }
@@ -376,11 +386,11 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
-        "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
-        "Transpose" => Processor::NoteEffect(Box::new(super::note_fx::Transpose)),
+        "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new(sample_rate as f64))),
+        "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
-        "Quantize" => Processor::NoteEffect(Box::new(super::note_fx::Quantize::new())),
-        "Key Filter" => Processor::NoteEffect(Box::new(super::note_fx::KeyFilter::default())),
+        "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
+        "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
@@ -507,6 +517,35 @@ impl Glide<'_> {
     /// Whether any of `indices` moves in this block.
     pub(super) fn moved(&self, indices: impl IntoIterator<Item = usize>) -> bool {
         indices.into_iter().any(|i| self.to.get(i).is_some_and(|to| i < MOST_PARAMS && *to as f64 != self.from[i]))
+    }
+}
+
+/// A value gliding to where it is asked to be, a sample at a time.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ramp {
+    pub(super) at: f64,
+    pub(super) step: f64,
+}
+
+impl Ramp {
+    /// To reach `to` in `samples`, or, with none given, there at once.
+    pub(super) fn aim(&mut self, to: f64, samples: Option<usize>) {
+        match samples {
+            Some(n) => self.step = (to - self.at) / n as f64,
+            None => *self = Self { at: to, step: 0.0 },
+        }
+    }
+
+    pub(super) fn next(&mut self) -> f64 {
+        self.at += self.step;
+        self.at
+    }
+
+    /// The way to `to` over `samples` (or all at once), for a stretch to be worked out by; it is there
+    /// itself then.
+    pub(super) fn stretch(&mut self, to: f64, samples: Option<usize>) -> Self {
+        self.aim(to, samples);
+        std::mem::replace(self, Self { at: to, step: 0.0 })
     }
 }
 
@@ -750,7 +789,7 @@ mod effect_tests {
         // Clean lows: a bass under a hard drive keeps its harmonics out.
         let third = |clean: f32| {
             let p = values("Distortion", &[(di::MODE, 1.0), (di::DRIVE, 36.0), (di::CLEAN_LOWS, clean), (di::TONE, 20000.0)]);
-            let (l, _) = through(&mut super::super::distortion::Distortion::new(), &p, 0.5, |t| { let v = (std::f32::consts::TAU * 60.0 * t).sin() * 0.3 + (std::f32::consts::TAU * 3000.0 * t).sin() * 0.3; (v, v) }, None);
+            let (l, _) = through(&mut super::super::distortion::Distortion::new(RATE as f64), &p, 0.5, |t| { let v = (std::f32::consts::TAU * 60.0 * t).sin() * 0.3 + (std::f32::consts::TAU * 3000.0 * t).sin() * 0.3; (v, v) }, None);
             (level_at(&l[at(0.2)..], 180.0), level_at(&l[at(0.2)..], 60.0))
         };
         let (dirty, clean) = (third(20.0), third(200.0));

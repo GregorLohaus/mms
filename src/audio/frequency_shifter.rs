@@ -75,10 +75,12 @@ pub struct FrequencyShifter {
     playing: bool,
     /// How much of each of the `WAYS` is heard; none before the first block.
     ways: Option<[f64; WAYS]>,
-    /// The note the Shift follows, and the one from a sample of this block on.
+    /// The note the Shift follows, and the one it will once its sound is here, that many samples on.
     note: f64,
     next: Option<(usize, f64)>,
     lfo: Lfo,
+    /// How many samples late what reaches it is, by the devices before it.
+    late: f64,
     tape: Tape,
     cuts: Cuts,
     /// What came out over the last stretch, not on the tape yet; the sound held back to meet what is
@@ -110,6 +112,7 @@ impl FrequencyShifter {
             note: f::ROOT as f64,
             next: None,
             lfo: Lfo::default(),
+            late: 0.0,
             tape: Tape::new(LONGEST, rate),
             cuts: Cuts::default(),
             made: [[0.0; 2]; STRETCH],
@@ -126,8 +129,15 @@ impl Effect for FrequencyShifter {
     fn hear(&mut self, ctx: &Context, notes: &[NoteOn]) {
         // The latest of them; it stays with that once the note is let go.
         if let Some(note) = notes.iter().filter(|n| !n.is_off()).max_by(|a, b| a.beat.total_cmp(&b.beat)) {
-            self.next = Some((note.sample(ctx), note.pitch as f64));
+            let from = note.sample(ctx) + self.late as usize + oversample::DELAY;
+            if let Some((_, before)) = self.next.replace((from, note.pitch as f64)) {
+                self.note = before;
+            }
         }
+    }
+
+    fn comes_late(&mut self, samples: u32) {
+        self.late = samples as f64;
     }
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
@@ -150,6 +160,8 @@ impl Effect for FrequencyShifter {
         let way = if ring { 1 + (param(params, f::CARRIER, 0.0).round() as usize).min(f::CARRIERS.len() - 1) } else { 0 };
         let is = |k: usize| if k == way { 1.0 } else { 0.0 };
         let mut ways = self.ways.unwrap_or(std::array::from_fn(is));
+        // What the carriers and the LFO meet is as late as going up to their rate makes it besides.
+        let late = self.late + oversample::DELAY as f64;
         let wave = f::WAVES[(param(params, f::LFO_SHAPE, 0.0).round() as usize).min(f::WAVES.len() - 1)];
         let turning = |hz: f64| Rate::of(param(params, f::LFO_SYNC, 0.0) >= 0.5, param(params, f::LFO_DIVISION, 3.0), param(params, f::LFO_FEEL, 0.0), hz);
         let time = param(params, f::TIME, 20.0) / 1000.0;
@@ -211,15 +223,14 @@ impl Effect for FrequencyShifter {
                     (self.note, self.next) = (note, None);
                 }
                 let track = 2f64.powf((self.note - f::ROOT as f64) / 12.0 * glide.at(f::KEY_TRACK, at, 0.0) / 100.0);
-                self.lfo.place(ctx, at, oversample::DELAY as f64, turning(glide.at(f::LFO_RATE, at, 0.2)));
+                self.lfo.place(ctx, at, late, turning(glide.at(f::LFO_RATE, at, 0.2)));
                 let depth = glide.at(f::LFO_DEPTH, at, 0.0);
                 let apart = glide.at(f::LFO_PHASE, at, 0.0) / 360.0;
                 let waves = if depth > 0.0 { [self.lfo.at(wave, 0.0), self.lfo.at(wave, apart)] } else { [0.0; 2] };
                 let (shift, spread) = (glide.at(f::SHIFT, at, 0.3) * track, glide.at(f::SPREAD, at, 0.0));
                 sides = f::sides(shift, spread, depth, waves);
                 if starts && at == 0 {
-                    // What the carriers meet is as late as going up to them makes it.
-                    let seconds = crate::model::beats_to_seconds(ctx.beat, ctx.tempo) - oversample::DELAY as f64 / rate;
+                    let seconds = crate::model::beats_to_seconds(ctx.beat, ctx.tempo) - late / rate;
                     let from = f::sides(shift, spread, 0.0, [0.0; 2]);
                     for (carrier, hz) in self.carriers.iter_mut().zip(from) {
                         carrier.jump(seconds * hz);
@@ -238,8 +249,8 @@ impl Effect for FrequencyShifter {
                 for side in 0..2 {
                     let (carrier, step) = (&mut self.carriers[side], sides[side] / (rate * factor as f64));
                     for (x, key) in fast[side][i * factor..(i + 1) * factor].iter_mut().zip(&keyed[side][i * factor..(i + 1) * factor]) {
-                        carrier.turns += step;
                         let turns = carrier.turns + carrier.off;
+                        carrier.turns += step;
                         let mut y = 0.0;
                         let (sin, cos) = if ways[0] + ways[1] > 0.0 { (TAU * turns).sin_cos() } else { (0.0, 0.0) };
                         if ways[0] > 0.0 {
@@ -283,6 +294,9 @@ impl Effect for FrequencyShifter {
                 buf.r[at] = (dry[1] * left + made[1] * loud) as f32;
             }
             self.at = (self.at + m) % (STRETCH * LATENCY);
+        }
+        if let Some((from, _)) = &mut self.next {
+            *from = from.saturating_sub(n);
         }
         self.ways = Some(ways);
         self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), shift: sides.map(|hz| hz as f32), ..Default::default() });
@@ -394,17 +408,19 @@ mod tests {
         s[..n / 2].iter().map(|c| c.norm()).collect()
     }
 
-    /// The loudest within a few bins of `hz`, in dB.
+    /// How loud a tone at `hz` is, in dB, wherever between two bins it falls: what is in the few round
+    /// it together, which the window spreads one over as 2.0044 whole ones.
     fn near(spectrum: &[f64], hz: f64, rate: f64) -> f64 {
         let bin = hz / rate * 2.0 * spectrum.len() as f64;
         let (from, to) = ((bin - 3.0).max(0.0) as usize, ((bin + 4.0) as usize).min(spectrum.len()));
-        db(spectrum[from..to].iter().fold(0.0, |m, v| m.max(*v)))
+        db((spectrum[from..to].iter().map(|v| v * v).sum::<f64>() / 2.0044).sqrt())
     }
 
-    /// The loudest below 20 kHz away from all of `wanted`, in dB, and where.
+    /// The loudest away from all of `wanted`, in dB, and where: up to 0.4 of the rate, over which what
+    /// is past the top folds back as far as `oversample` lets it.
     fn stray(spectrum: &[f64], wanted: &[f64], rate: f64) -> (f64, f64) {
         let bin = rate / 2.0 / spectrum.len() as f64;
-        let (level, hz) = spectrum.iter().enumerate().map(|(k, v)| (*v, k as f64 * bin)).filter(|(_, hz)| *hz < 20000.0 && wanted.iter().all(|w| (hz - w.abs()).abs() > 6.0 * bin)).fold((0.0, 0.0), |m, v| if v.0 > m.0 { v } else { m });
+        let (level, hz) = spectrum.iter().enumerate().map(|(k, v)| (*v, k as f64 * bin)).filter(|(_, hz)| *hz < (0.4 * rate).min(20000.0) && wanted.iter().all(|w| (hz - w.abs()).abs() > 6.0 * bin)).fold((0.0, 0.0), |m, v| if v.0 > m.0 { v } else { m });
         (db(level), hz)
     }
 
@@ -618,10 +634,12 @@ mod tests {
     fn it_is_the_same_however_it_is_played() {
         let sound = |t: f64| [220.0, 1330.0, 5210.0].map(|hz| tone(hz, 0.2)(t)[0]).iter().sum::<f64>();
         let music = |t: f64| [sound(t); 2];
-        for edits in [
-            vec![(f::SHIFT, 0.4), (f::FEEDBACK, 50.0), (f::TIME, 5.0)],
-            vec![(f::SHIFT, -310.0), (f::SPREAD, 2.0), (f::LFO_DEPTH, 40.0), (f::LFO_SYNC, 1.0), (f::MIX, 100.0)],
-            vec![(f::MODE, f::RING as f32), (f::CARRIER, 1.0), (f::SHIFT, 660.0), (f::MIX, 100.0)],
+        // How far off at another rate each may be, in dB: made for that, the chains turn the sound a few
+        // degrees further or less far, more each time round.
+        for (edits, apart) in [
+            (vec![(f::SHIFT, 0.4), (f::FEEDBACK, 50.0), (f::TIME, 5.0)], -11.0),
+            (vec![(f::SHIFT, -310.0), (f::SPREAD, 2.0), (f::LFO_DEPTH, 40.0), (f::LFO_SYNC, 1.0), (f::MIX, 100.0)], -14.0),
+            (vec![(f::MODE, f::RING as f32), (f::SHIFT, 660.0), (f::MIX, 100.0)], -50.0),
         ] {
             let params = values(&edits);
             let [whole, _] = run(USUAL, 6.0, &params, music);
@@ -632,7 +650,7 @@ mod tests {
             // Each as late in samples, half as late in time: read half as far on.
             let slow = &whole[48000 + LATENCY..280000];
             let fast: Vec<f64> = fast[96000 + LATENCY..].iter().step_by(2).copied().collect();
-            assert!(off(slow, &fast) < -20.0, "{edits:?} at 96 kHz is {:.1} dB off", off(slow, &fast));
+            assert!(off(slow, &fast) < apart, "{edits:?} at 96 kHz is {:.1} dB off", off(slow, &fast));
             // From beat 4, two seconds in.
             let [later, _] = run(At { beat: 4.0, ..USUAL }, 4.0, &params, |t| music(t + 2.0));
             assert!(off(&whole[96000 * 2..280000], &later[96000..280000 - 96000]) < -40.0, "{edits:?} from halfway is {:.1} dB off", off(&whole[96000 * 2..280000], &later[96000..280000 - 96000]));

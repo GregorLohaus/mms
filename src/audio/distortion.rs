@@ -4,9 +4,11 @@
 //! then a tone control, mixed with the dry signal held back to meet it. Where on its curve a sound sits
 //! moves with how far it swings, so a shape bends it the same way however hard it is driven.
 
-use std::f64::consts::{FRAC_PI_2, LN_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
 
 use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
+use super::filter::{Stage, Svf, warped};
+use super::hilbert::{Pair, Quarter};
 use super::oversample::{self, Decimator, Interpolator};
 use crate::model::distortion as d;
 
@@ -178,64 +180,32 @@ impl Lift {
     }
 }
 
-/// How far a sound swings at each moment, without riding its waves: two chains of allpasses that turn
-/// it to a quarter of a cycle apart (within 1° from 40 Hz up; O. Niemitalo's design), so a tone becomes
-/// its sine and its cosine, and the length of the two is as far as it goes at any point of the wave.
+/// The sections of the chains that turn a sound a quarter of a cycle (see `hilbert`) and the band they
+/// do it over, in Hz: within 1° there at any rate.
+const TURNS: usize = 5;
+const TURNED: [f64; 2] = [30.0, 18000.0];
+
+/// How far a sound swings at each moment, without riding its waves: with itself a quarter of a cycle
+/// behind a tone is its sine and its cosine, and the length of the two is as far as it goes at any
+/// point of the wave.
 #[derive(Clone, Copy, Default)]
 struct Swing {
-    chains: [[Allpass; 4]; 2],
-    /// The first chain's last: it goes a sample later.
-    held: f64,
+    pair: Pair<TURNS>,
     level: f64,
 }
 
-/// (a - z^-2) / (1 - a z^-2).
-#[derive(Clone, Copy, Default)]
-struct Allpass {
-    x: [f64; 2],
-    y: [f64; 2],
-}
-
 impl Swing {
-    const TURNS: [[f64; 4]; 2] = [[0.479401, 0.876218, 0.976598, 0.997499], [0.161758, 0.733029, 0.945350, 0.990599]];
-
-    fn run(&mut self, x: f64, rate: f64) -> f64 {
-        let [a, b] = std::array::from_fn(|c| {
-            self.chains[c].iter_mut().zip(Self::TURNS[c]).fold(x, |x, (s, a)| {
-                let y = a * (x + s.y[1]) - s.x[1];
-                (s.x, s.y) = ([x, s.x[0]], [y, s.y[0]]);
-                y
-            })
-        });
-        let level = std::mem::replace(&mut self.held, a).hypot(b);
+    fn run(&mut self, quarter: &Quarter<TURNS>, x: f64, rate: f64) -> f64 {
+        let [this, behind] = self.pair.run(quarter, x);
+        let level = this.hypot(behind);
         // Smoothed below 200 Hz, so it moves the curve's middle and isn't heard itself.
         self.level += (TAU * 200.0 / rate).min(1.0) * (level - self.level);
         self.level
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Svf {
-    s1: f64,
-    s2: f64,
-}
-
-impl Svf {
-    fn run(&mut self, x: f64, g: f64, k: f64) -> [f64; 3] {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
-        let v3 = x - self.s2;
-        let v1 = a1 * self.s1 + a2 * v3;
-        let v2 = self.s2 + a2 * self.s1 + a3 * v3;
-        self.s1 = 2.0 * v1 - self.s1;
-        self.s2 = 2.0 * v2 - self.s2;
-        [v2, v1, x - k * v1 - v2]
-    }
-}
-
 fn coefficient(freq: f64, rate: f64) -> f64 {
-    (PI * freq.clamp(10.0, rate * 0.45) / rate).tan()
+    warped(freq.clamp(10.0, rate * 0.45), rate)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -265,6 +235,7 @@ pub const LATENCY: usize = 2 * oversample::DELAY;
 
 pub struct Distortion {
     channels: [Channel; 2],
+    quarter: Quarter<TURNS>,
     up: Interpolator,
     down: Decimator,
     /// What came in, held back as long as the shaping takes, for the mix.
@@ -276,8 +247,8 @@ pub struct Distortion {
 }
 
 impl Distortion {
-    pub fn new() -> Self {
-        Self { channels: [Channel::default(); 2], up: Interpolator::default(), down: Decimator::default(), dry: [[0.0; LATENCY]; 2], at: 0, mode: 0, glides: Glides::new(), last: None }
+    pub fn new(rate: f64) -> Self {
+        Self { channels: [Channel::default(); 2], quarter: Quarter::new(TURNED[0], TURNED[1], rate), up: Interpolator::default(), down: Decimator::default(), dry: [[0.0; LATENCY]; 2], at: 0, mode: 0, glides: Glides::new(), last: None }
     }
 }
 
@@ -334,8 +305,8 @@ impl Effect for Distortion {
                     whole[c][i] = low + x;
                 }
                 let cut = glide.at(d::LOW_CUT, i, 20.0);
-                driven[c][i] = if cut > 21.0 { ch.low_cut.run(x, coefficient(cut, rate), std::f64::consts::SQRT_2)[2] } else { x } * shapes[i].drive;
-                swings[c][i] = ch.swing.run(driven[c][i], rate);
+                driven[c][i] = if cut > 21.0 { ch.low_cut.run(x, &Stage::new(coefficient(cut, rate), std::f64::consts::SQRT_2))[2] } else { x } * shapes[i].drive;
+                swings[c][i] = ch.swing.run(&self.quarter, driven[c][i], rate);
             }
             for start in (0..n).step_by(STRETCH) {
                 let end = (start + STRETCH).min(n);
@@ -372,7 +343,7 @@ impl Effect for Distortion {
                 ch.dc_in = shaped;
                 ch.dc_out = centred;
                 let tone = glide.at(d::TONE, i, 12000.0);
-                let wet = if tone < 19999.0 { ch.tone.run(centred, coefficient(tone, rate), std::f64::consts::SQRT_2)[0] } else { centred };
+                let wet = if tone < 19999.0 { ch.tone.run(centred, &Stage::new(coefficient(tone, rate), std::f64::consts::SQRT_2))[0] } else { centred };
                 // The dry as late as the wet, so a mix doesn't comb; the lows held back as long join
                 // the wet, as clean as they went in.
                 let k = (self.at + i) % LATENCY;
@@ -408,7 +379,7 @@ mod tests {
 
     /// What it makes of `sound`, given the time in seconds.
     fn through(oversample: usize, params: &[f32], sound: impl Fn(f32) -> f32) -> Vec<f32> {
-        let mut fx = Distortion::new();
+        let mut fx = Distortion::new(RATE as f64);
         let mut out = Vec::new();
         for frame in 0..200u64 {
             let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample, behind: 0.0 };

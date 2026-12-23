@@ -40,6 +40,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
 use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, peak};
+use super::hilbert::{Pair, Quarter};
 use crate::model::transient as t;
 
 /// How long a frame is, in seconds: about this, a power of two of samples.
@@ -74,11 +75,11 @@ const HOLD: f64 = 0.025;
 const FLOOR: f64 = 1e-7;
 /// A bin this many dB under the frame's loudest is only that one's spill.
 const QUIET: f64 = 80.0;
-/// Where the two chains' first-order allpasses turn (Hz): what comes out of the first is 90° ahead
-/// of what comes out of the second, within 2° from 18 Hz to 1.2 kHz. Above, a tone's bins are far
-/// enough from its mirror image below zero that its level holds still anyway.
-const IN_PHASE: [f64; 3] = [38.91, 308.23, 3347.56];
-const QUADRATURE: [f64; 3] = [9.41, 112.07, 856.98];
+/// The sections of the chains that give the input a quarter of a cycle behind itself (see `hilbert`)
+/// and the band they do it over, in Hz: within 1.5° there. Above, a tone's bins are far enough from
+/// its mirror image below zero that its level holds still anyway.
+const TURNS: usize = 3;
+const TURNED: [f64; 2] = [18.0, 1400.0];
 
 /// A hit is looked for in a frame where some bin's share of the Attack has risen by this much, in it
 /// or the one before (where the hit was at the very end, too little of it to find its start). It
@@ -97,34 +98,6 @@ pub fn latency(sample_rate: f32) -> usize {
 
 fn frame_len(sample_rate: f32) -> usize {
     ((sample_rate as f64 * WINDOW).ceil() as usize).next_power_of_two().max(64)
-}
-
-/// A chain of first-order allpasses, one side's.
-#[derive(Clone, Copy, Default)]
-struct Allpass {
-    coef: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-}
-
-impl Allpass {
-    fn new(turns: [f64; 3], sample_rate: f64) -> Self {
-        let coef = turns.map(|hz| {
-            let t = (std::f64::consts::PI * hz / sample_rate).tan();
-            (t - 1.0) / (t + 1.0)
-        });
-        Self { coef, ..Default::default() }
-    }
-
-    fn run(&mut self, mut v: f64) -> f64 {
-        for s in 0..3 {
-            let y = self.coef[s] * (v - self.y[s]) + self.x[s];
-            self.x[s] = v;
-            self.y[s] = if y.abs() < 1e-30 { 0.0 } else { y };
-            v = self.y[s];
-        }
-        v
-    }
 }
 
 /// A bin, and how it is followed.
@@ -201,8 +174,9 @@ pub struct TransientShaper {
     look: Vec<f64>,
     /// What the frames add up to where they overlap, times the transform's length.
     norm: f64,
-    /// Each side's allpass chains: in phase and a quarter turn behind.
-    chains: [[Allpass; 2]; 2],
+    /// What gives each side a quarter turn behind itself.
+    quarter: Quarter<TURNS>,
+    pairs: [Pair<TURNS>; 2],
     /// The last `n` samples in, each side, as they are and made complex; and what the shaped frames
     /// add up to, ahead of what comes out. All rings at `at`.
     input: [Vec<f64>; 2],
@@ -268,7 +242,6 @@ impl TransientShaper {
         let step = ((STEP * sample_rate).round() as usize).max(4);
         let coef = |seconds: f64| (-(hop as f64 / sample_rate) / seconds).exp();
         let hold = (HOLD * sample_rate / hop as f64).round().max(1.0) as usize;
-        let chain = [Allpass::new(IN_PHASE, sample_rate), Allpass::new(QUADRATURE, sample_rate)];
         let zero = Complex::new(0.0, 0.0);
         Self {
             n,
@@ -283,7 +256,8 @@ impl TransientShaper {
             window,
             look,
             norm,
-            chains: [chain, chain],
+            quarter: Quarter::new(TURNED[0], TURNED[1], sample_rate),
+            pairs: [Pair::default(); 2],
             input: [vec![0.0; n], vec![0.0; n]],
             complex: [vec![zero; n], vec![zero; n]],
             output: [vec![0.0; n], vec![0.0; n]],
@@ -527,8 +501,8 @@ impl Effect for TransientShaper {
             for (side, x) in [buf.l[i], buf.r[i]].into_iter().enumerate() {
                 let x = x as f64;
                 self.input[side][at] = x;
-                let [real, imaginary] = &mut self.chains[side];
-                self.complex[side][at] = Complex::new(real.run(x), imaginary.run(x));
+                let [real, imaginary] = self.pairs[side].run(&self.quarter, x);
+                self.complex[side][at] = Complex::new(real, imaginary);
             }
             let next = (at + 1) % n;
             self.count += 1;

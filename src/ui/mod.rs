@@ -49,6 +49,7 @@ pub mod render_dialog;
 pub mod response;
 pub mod scope;
 pub mod sections;
+pub mod sends;
 pub mod settings;
 pub mod slices;
 pub mod spectrogram;

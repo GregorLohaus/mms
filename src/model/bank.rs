@@ -61,18 +61,7 @@ impl Project {
     /// in a group dropped on, or at the end with none. Gives the new clip's id.
     pub fn place_from_bank(&mut self, entry: Uid, track: Option<usize>, beat: f64) -> Option<Uid> {
         let clip = self.clip_from_bank(entry, beat.max(0.0))?;
-        let index = match track.filter(|t| *t < self.tracks.len()) {
-            Some(t) if !self.tracks[t].group => t,
-            Some(t) => {
-                let group = self.tracks[t].id;
-                let id = self.add_track_in(clip.name.clone(), Some(group));
-                self.track_index(id)?
-            }
-            None => {
-                self.add_track(clip.name.clone());
-                self.tracks.len() - 1
-            }
-        };
+        let index = self.track_for_clip(track, &clip.name);
         let id = clip.id;
         self.tracks[index].clips.push(clip);
         Some(id)

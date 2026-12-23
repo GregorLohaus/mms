@@ -136,9 +136,19 @@ pub struct Param {
     pub unit: &'static str,
     pub curve: Curve,
     pub labels: Arc<[String]>,
+    /// How loud something is, down to not at all: its least reads as off.
+    pub level: bool,
 }
 
 impl Param {
+    /// The dB a `level` is off at.
+    pub const OFF: f32 = -60.0;
+
+    /// How loud a track is or what it sends, from off to +6 dB.
+    pub fn level(name: &str, default: f32) -> Self {
+        Self { level: true, ..Self::new(name, Self::OFF, 6.0, default, "dB") }
+    }
+
     pub fn new(name: &str, min: f32, max: f32, default: f32, unit: &'static str) -> Self {
         Self::with_curve(name, min, max, default, unit, Curve::Linear)
     }
@@ -161,6 +171,7 @@ impl Param {
             unit,
             curve,
             labels: Arc::from(Vec::new()),
+            level: false,
         };
         param.default = param.normalize(default);
         param.value = param.default;
@@ -220,6 +231,9 @@ impl Param {
 
     pub fn format(&self, value: f32) -> String {
         let v = self.denormalize(value);
+        if self.level && v < Self::OFF + 0.05 {
+            return "Off".into();
+        }
         if !self.labels.is_empty() {
             return self.labels[(v.round().max(0.0) as usize).min(self.labels.len() - 1)].clone();
         }
